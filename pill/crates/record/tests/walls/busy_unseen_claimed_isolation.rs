@@ -327,12 +327,12 @@ impl Probe {
         }
     }
 
-    /// What holds it back beside a claimed item on `secret` the project's
-    /// work sees.
-    fn held_by(self, secret: Secret) -> String {
+    /// What holds it back beside `blocker`, a claimed item on `secret` the
+    /// project's work sees: named by the item, never its claim thread.
+    fn held_by(self, secret: Secret, blocker: &ItemId) -> String {
         match self {
-            Probe::Path => format!("touches `{}` {UNDER_WAY}", secret.path),
-            Probe::Touch => format!("touches `{}` {UNDER_WAY}", secret.touch),
+            Probe::Path => format!("claimed `{blocker}` touches `{}` {UNDER_WAY}", secret.path),
+            Probe::Touch => format!("claimed `{blocker}` touches `{}` {UNDER_WAY}", secret.touch),
             Probe::Lane => format!("lane `{HOT}` full 1/1"),
         }
     }
@@ -548,7 +548,7 @@ fn held_back(build: impl Fn() -> Built, secret: Secret) {
     let mut b = build();
     let seen = surfaces(&mut b.w, &b.side);
     for ((probe, item), conflict) in seen.ready.iter().zip(&seen.conflicts) {
-        let words = probe.held_by(secret);
+        let words = probe.held_by(secret, &b.blocker);
         assert_eq!(conflict.as_deref(), Some(words.as_str()), "{probe:?} {item}: the digest: {}", seen.digest);
         assert!(seen.burst.contains(&format!("waits: {words}")), "{probe:?}: the close burst: {}", seen.burst);
         assert!(seen.capacity.contains(&format!("waits: {words}")), "{probe:?}: the capacity digest: {}", seen.capacity);
@@ -795,7 +795,7 @@ fn a_repo_root_read_grant_beside_leaf_touches_holds_back_only_what_its_touches_m
     let same_path = ready_on(&mut w, &side, "Jobs audit", &[&jobs_path], &[]);
     drain(&mut w, &side.project);
 
-    let held = |touch: &str| Some(format!("touches `{touch}` {UNDER_WAY}"));
+    let held = |touch: &str| Some(format!("claimed `{blocker}` touches `{touch}` {UNDER_WAY}"));
     assert_eq!(
         conflicts(&w, &side, &[&elsewhere, &granted, &same_touch, &same_path]),
         vec![None, None, held(JOBS), held(JOBS)],
@@ -818,13 +818,14 @@ fn a_repo_root_path_with_no_touches_still_holds_work_under_it_back() {
 
     assert_eq!(
         conflicts(&w, &side, &[&under]),
-        vec![Some(format!("touches `{REPO_ROOT}` {UNDER_WAY}"))],
+        vec![Some(format!("claimed `{blocker}` touches `{REPO_ROOT}` {UNDER_WAY}"))],
         "paths are all an item with no touches says it works on",
     );
 }
 
 /// One claimed item, then what the digest says holds back each item filed
-/// after it: `(paths, touches)` each.
+/// after it: `(paths, touches)` each. A path the claimed item holds is
+/// said as [`by_blocker`] says it.
 fn held_beside(tag: &str, claimed: (&[&str], &[&str]), ready: &[(&[&str], &[&str])]) -> Vec<Option<String>> {
     let (mut w, _, _scratch) = file_world(tag);
     let side = side(&mut w, "Spring launch");
@@ -834,14 +835,25 @@ fn held_beside(tag: &str, claimed: (&[&str], &[&str]), ready: &[(&[&str], &[&str
     claim(&mut w, &worker, &blocker);
     let items: Vec<ItemId> = ready.iter().enumerate().map(|(n, (paths, touches))| ready_on(&mut w, &side, &format!("Ready {n}"), paths, touches)).collect();
     drain(&mut w, &side.project);
-    conflicts(&w, &side, &items.iter().collect::<Vec<_>>())
+    // Named by the claimed item, never its worker: said with the item's id
+    // put back as [`by_blocker`] has it, so a test need not know the id.
+    let named = format!("claimed `{blocker}` ");
+    let said = conflicts(&w, &side, &items.iter().collect::<Vec<_>>());
+    assert!(said.iter().flatten().all(|c| c.starts_with(&named) && !c.contains(worker.as_str())), "{said:?}");
+    said.into_iter().map(|c| c.map(|c| by_blocker(&c[named.len()..]))).collect()
+}
+
+/// [`held_beside`]'s words for what its claimed item holds: `rest` after
+/// the item named.
+fn by_blocker(rest: &str) -> String {
+    format!("claimed `the blocker` {rest}")
 }
 
 #[test]
 fn a_repo_root_sweep_with_no_touches_holds_back_a_narrowed_item_in_the_repo() {
     assert_eq!(
         held_beside("probe-a", (&[REPO_ROOT], &[]), &[(&[REPO_ROOT], &[COMPOSER])]),
-        vec![Some(format!("touches `{REPO_ROOT}` {UNDER_WAY}"))],
+        vec![Some(by_blocker(&format!("touches `{REPO_ROOT}` {UNDER_WAY}")))],
         "the narrowed item's touch, anchored under its grant, is inside the sweep",
     );
 }
@@ -850,7 +862,7 @@ fn a_repo_root_sweep_with_no_touches_holds_back_a_narrowed_item_in_the_repo() {
 fn a_repo_root_sweep_with_no_touches_waits_for_a_narrowed_claim_in_the_repo() {
     assert_eq!(
         held_beside("probe-b", (&[REPO_ROOT], &[JOBS]), &[(&[REPO_ROOT], &[])]),
-        vec![Some(format!("touches `{REPO_ROOT}/{JOBS}` {UNDER_WAY}"))],
+        vec![Some(by_blocker(&format!("touches `{REPO_ROOT}/{JOBS}` {UNDER_WAY}")))],
         "the claim's touch, anchored under its grant, is inside the sweep",
     );
 }
@@ -860,7 +872,7 @@ fn a_narrowed_item_touching_inside_a_claimed_crate_folder_is_held_back() {
     let hub_crate = format!("{REPO_ROOT}/pill/crates/hub");
     assert_eq!(
         held_beside("probe-c", (&[&hub_crate], &[]), &[(&[REPO_ROOT], &[JOBS]), (&[REPO_ROOT], &[COMPOSER])]),
-        vec![Some(format!("touches `{hub_crate}` {UNDER_WAY}")), None],
+        vec![Some(by_blocker(&format!("touches `{hub_crate}` {UNDER_WAY}"))), None],
         "a touch inside the claimed crate meets it; one outside does not",
     );
 }
@@ -871,7 +883,7 @@ fn a_home_rooted_grant_anchors_its_touches_as_a_repo_root_does() {
     let hub_crate = format!("{HOME_REPO}/pill/crates/hub");
     assert_eq!(
         held_beside("probe-home", (&[&hub_crate], &[]), &[(&[HOME_REPO], &[JOBS]), (&[HOME_REPO], &[COMPOSER])]),
-        vec![Some(format!("touches `{hub_crate}` {UNDER_WAY}")), None],
+        vec![Some(by_blocker(&format!("touches `{hub_crate}` {UNDER_WAY}"))), None],
         "`~/code/pill` and a touch inside the claimed crate meet it; one outside does not",
     );
 }

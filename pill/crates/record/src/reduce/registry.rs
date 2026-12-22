@@ -605,12 +605,14 @@ pub(crate) fn thread_answers_for(conn: &Connection, sender: &ThreadId, row: &Thr
 
 /// Writes a registration: a new revision when the title, description or
 /// paths changed, when a thread first says it finished (`reason: finish`
-/// over a latest revision that does not), or when a thread or the member
+/// over a latest revision that does not), when one that said it finished
+/// registers again as under way, giving its `focus_paths` (any reason but
+/// `finish` or the hourly re-confirmation, `hourly_refresh`), or when a thread or the member
 /// claims one the record wrote ([`record_written`]); else a confirmation. Syncs the thread's title unless the
 /// member named it. Returns the revision it stands at and whether it is new.
 fn write(ctx: &mut Ctx, row: &mut Thread, fields: RegFields, reason: Option<RegReason>) -> R<(u32, bool)> {
     let by = ctx.actor.clone();
-    write_with(ctx, row, fields, reason, &by, true, true, false)
+    write_with(ctx, row, fields, reason, &by, true, true, true, false)
 }
 
 /// Marks the event of a registration the record wrote from words typed in
@@ -626,7 +628,8 @@ pub(crate) const TYPED: &str = "typed";
 /// and who named it, so the small model still names a thread named from
 /// its words. `titled`: the caller gave the title itself, rather than
 /// leaving the one registered; then it is the thread's own even where it
-/// reads as the hub's did. `typed`: its event is marked [`TYPED`], for words
+/// reads as the hub's did. `paths_given`: so too its `focus_paths`, which
+/// alone reopens one that said it finished. `typed`: its event is marked [`TYPED`], for words
 /// of a message [`typed_in`] the thread alone.
 #[allow(clippy::too_many_arguments)]
 fn write_with(
@@ -637,6 +640,7 @@ fn write_with(
     by: &Actor,
     sync_title: bool,
     titled: bool,
+    paths_given: bool,
     typed: bool,
 ) -> R<(u32, bool)> {
     let id = row.id.to_string();
@@ -655,11 +659,22 @@ fn write_with(
     // Saying it finished is a revision of its own, even with the same
     // fields, so the registration's latest reason says so (the stale-work
     // guard reads it); said again, it is only a confirmation.
-    let finishing = reason == Some(RegReason::Finish)
-        && before.is_some()
-        && latest_reason(ctx.conn, &id)? != Some(RegReason::Finish);
+    let finished_last = before.is_some() && latest_reason(ctx.conn, &id)? == Some(RegReason::Finish);
+    let finishing = reason == Some(RegReason::Finish) && before.is_some() && !finished_last;
+    // Registered again as under way after saying it finished, giving its
+    // focus paths: a revision of its own, even with the same fields, so its
+    // latest reason no longer says finished and those paths hold work back
+    // again (`hub::Busy::of` passes over a finished thread's). Left out,
+    // the same title and description are only a confirmation, whatever
+    // reason is named: it claims no path, and stays finished. The hourly
+    // re-confirmation (`reminder` asks for the same fields, `reason:
+    // hourly_refresh`) never reopens one, as a finished thread woken again
+    // answers it too; with fields changed it is a revision as any is. Nor
+    // does the hub's summary refresh: `register` keeps its `finish`.
+    let reopening = finished_last && paths_given && !matches!(reason, Some(RegReason::Finish | RegReason::HourlyRefresh));
     let same = !claimed
         && !finishing
+        && !reopening
         && before.as_ref().is_some_and(|b| {
             b.current_title == fields.title && b.current_desc == fields.short_desc && b.focus_paths == fields.focus_paths
         });
@@ -853,11 +868,20 @@ pub(crate) fn register(ctx: &mut Ctx, a: &ThreadRegister) -> R<Output> {
         _ => fields_of(&title, &short_desc, a.focus_paths.as_deref().unwrap_or_default(), a.lineage_note.as_deref())?,
     };
     let note = fields.cut.clone();
+    // The hub's summary of a thread that said it finished keeps it
+    // finished, whatever reason it names (`discussion_refresh` names
+    // `update`): copying its paths over, it never makes them hold work
+    // back again. Only the thread (or the member) reopens it.
+    let reason = if summary_only && before.is_some() && latest_reason(ctx.conn, id.as_str())? == Some(RegReason::Finish) {
+        Some(RegReason::Finish)
+    } else {
+        a.reason
+    };
     // Left out, the registered title names the thread only where someone
     // gave it: never one taken from the first message or from the hub's
     // name for the thread, which nobody chose.
     let sync_title = !summary_only && (titled || (before.is_some() && has_non_hub_registration_title(ctx.conn, id.as_str())?));
-    let (seq, changed) = write_with(ctx, &mut row, fields, a.reason, &by, sync_title, titled, false)?;
+    let (seq, changed) = write_with(ctx, &mut row, fields, reason, &by, sync_title, titled, a.focus_paths.is_some(), false)?;
     Ok(Output::Registered { thread: id, seq, changed, note })
 }
 
@@ -1097,7 +1121,7 @@ fn auto_register(ctx: &mut Ctx) -> R<()> {
                     continue;
                 }
                 let Some(fields) = auto_fields(&row, &msg.text) else { continue };
-                write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, false, true)?;
+                write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, false, false, true)?;
             }
             None => {
                 let current = load(ctx.conn, &id)?;
@@ -1145,7 +1169,7 @@ fn reregister(ctx: &mut Ctx, row: &mut Thread, current: Option<&ThreadRegistrati
         purge(ctx.conn, row.id.as_str())?;
     }
     if let Some(fields) = wanted {
-        write_with(ctx, row, fields, Some(RegReason::Initial), &Actor::Hub, false, false, true)?;
+        write_with(ctx, row, fields, Some(RegReason::Initial), &Actor::Hub, false, false, false, true)?;
     }
     Ok(())
 }
@@ -1194,7 +1218,7 @@ fn at_first_turn(ctx: &mut Ctx) -> R<()> {
             None if row.project.is_some() => {
                 // Never marked typed: these may be the hub's words.
                 if let Some(fields) = first_turn_fields(ctx.conn, &row)? {
-                    write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, false, false)?;
+                    write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, false, false, false)?;
                 }
             }
             None => {}

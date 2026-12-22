@@ -17077,7 +17077,10 @@ fn writing_helper_active(ctx: &Ctx, thread: &Thread, reads: &mut ResumeReads) ->
 /// sees (Hive's hidden workers, the assistant's conversations and threads
 /// straddling a sealed wall aside), and by each thread holding one of those
 /// claims, running or idle between turns, whose claim the project's
-/// check-in governs (`AskSight::governed_claim_thread`); and how full each
+/// check-in governs (`AskSight::governed_claim_thread`), save a thread
+/// whose latest registration says it finished (`reason: finish`): its
+/// paths are kept but hold nothing back, woken again or claiming, until it
+/// registers again as under way; and how full each
 /// lane its policy limits is (`lane_limits`), counting those seen claimed
 /// items only. A thread across a sealed wall, of another project, one of
 /// the assistant's conversations or gone adds no paths: they would be
@@ -17105,7 +17108,10 @@ pub(crate) struct Busy {
     pub(crate) claimed: Vec<Item>,
     /// The project whose work it is: overlaps are weighed by its sight.
     pub(crate) project: ProjectId,
-    focus: Vec<String>,
+    /// The focus paths of each running, queued or claiming thread the
+    /// project's work sees, by thread id, so they come in the same order
+    /// every time; a thread that said it finished adds none.
+    focus: Vec<(ThreadId, String)>,
     /// Claimed items in each lane, the project's work's sight held to.
     pub(crate) lane_counts: BTreeMap<String, u32>,
     /// The project's lane WIP limits (`CheckInPolicy::lane_limits`).
@@ -17134,16 +17140,28 @@ pub(crate) struct Busy {
     path_exempt: BTreeSet<ItemId>,
 }
 
+/// What holds a path or touch under way ([`ConflictReason::PathOrTouchOverlap`]):
+/// only ever one the project's work sees. A claimed item is named by its own
+/// id, never by its claim thread (which may be ungoverned, or across a wall);
+/// a thread only when its focus paths were admitted ([`Busy::of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PathHolder {
+    /// A claimed item's paths or touches.
+    ClaimedItem(ItemId),
+    /// A seen running, queued or governed claim thread's focus paths.
+    Thread(ThreadId),
+}
+
 /// Why an item may not start beside what is under way ([`Busy::conflict_reason`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConflictReason {
     /// It and a claimed item name each other as overlapping.
     NamedOverlap(ItemId),
     /// Its paths or touches meet a claimed item's, or a busy thread's
-    /// focus paths: the path under way, and whether it is broad (one an
+    /// focus paths: the path under way, whether it is broad (one an
     /// item's `touches` would refuse now; an anchored touch judged by the
-    /// touch itself, [`ScopeEntry::judge`]).
-    PathOrTouchOverlap { path: String, broad: bool },
+    /// touch itself, [`ScopeEntry::judge`]), and what holds it.
+    PathOrTouchOverlap { path: String, broad: bool, by: PathHolder },
     /// A lane it is in is at its limit.
     LaneWipFull { lane: String, used: u32, limit: u32 },
 }
@@ -17158,12 +17176,30 @@ impl ConflictReason {
         }
     }
 
-    /// In words, on one line.
+    /// In words, on one line: a path or touch under way names what holds
+    /// it, which the reader sees: a digest read for a caller weighs only
+    /// what it sees ([`Busy::seen_by`]).
     pub(crate) fn words(&self) -> String {
         match self {
             ConflictReason::NamedOverlap(other) => format!("overlaps claimed `{other}`"),
-            ConflictReason::PathOrTouchOverlap { path, .. } => format!("touches `{}` under way", path.split_whitespace().collect::<Vec<_>>().join(" ")),
+            ConflictReason::PathOrTouchOverlap { path, by, .. } => {
+                let clean = one_line(path);
+                match by {
+                    PathHolder::ClaimedItem(id) => format!("claimed `{id}` touches `{clean}` under way"),
+                    PathHolder::Thread(id) => format!("thread `{id}` touches `{clean}` under way"),
+                }
+            }
             ConflictReason::LaneWipFull { lane, used, limit } => format!("lane `{lane}` full {used}/{limit}"),
+        }
+    }
+
+    /// A broad path or touch under way ([`ConflictReason::is_broad_touch`])
+    /// in words with no holder: what the check-in's friction groups a
+    /// queue held back by, one line per path whoever holds it.
+    pub(crate) fn broad_touch_words(&self) -> Option<String> {
+        match self {
+            ConflictReason::PathOrTouchOverlap { path, .. } if self.is_broad_touch() => Some(format!("touches `{}` under way", one_line(path))),
+            _ => None,
         }
     }
 
@@ -17175,6 +17211,11 @@ impl ConflictReason {
     pub(crate) fn is_broad_touch(&self) -> bool {
         matches!(self, ConflictReason::PathOrTouchOverlap { broad: true, .. })
     }
+}
+
+/// `text` on one line, its runs of whitespace one space each.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether the work of `project` sees `item`, an item of `project`, of
@@ -17272,13 +17313,13 @@ impl ScopeEntry {
         }
     }
 
-    /// The conflict it names, judged now.
-    fn into_conflict(self) -> ConflictReason {
+    /// The conflict it names, judged now, held by `by`.
+    fn into_conflict(self, by: PathHolder) -> ConflictReason {
         let broad = !pill_proto::registry::is_valid_touch_path(self.judge());
         let path = match self {
             ScopeEntry::Raw(path) | ScopeEntry::Anchored { path, .. } => path,
         };
-        ConflictReason::PathOrTouchOverlap { path, broad }
+        ConflictReason::PathOrTouchOverlap { path, broad, by }
     }
 }
 
@@ -17355,17 +17396,21 @@ fn meets_scope(path: &str, scope: &[ScopeEntry]) -> bool {
 
 /// The first of a claimed item's scope (`claimed`) that meets one of
 /// `scope`, as a conflict: broad as that entry is, judged for it alone
-/// ([`ScopeEntry::into_conflict`]).
-fn claimed_meeting(claimed: Vec<ScopeEntry>, scope: &[ScopeEntry]) -> Option<ConflictReason> {
-    claimed.into_iter().find(|entry| meets_scope(entry.path(), scope)).map(ScopeEntry::into_conflict)
+/// ([`ScopeEntry::into_conflict`]), and held by that item (`by`), never
+/// its claim thread (that one may be ungoverned, or across a wall).
+fn claimed_meeting(claimed: Vec<ScopeEntry>, scope: &[ScopeEntry], by: &ItemId) -> Option<ConflictReason> {
+    claimed.into_iter().find(|entry| meets_scope(entry.path(), scope)).map(|entry| entry.into_conflict(PathHolder::ClaimedItem(by.clone())))
 }
 
-/// The first of busy threads' focus paths (`focus`) that meets one of
-/// `scope`, as a conflict: broad when an item's `touches` would refuse it.
-fn focus_meeting<'a>(mut focus: impl Iterator<Item = &'a String>, scope: &[ScopeEntry]) -> Option<ConflictReason> {
-    focus
-        .find(|path| meets_scope(path, scope))
-        .map(|path| ConflictReason::PathOrTouchOverlap { path: path.clone(), broad: !pill_proto::registry::is_valid_touch_path(path) })
+/// The first of busy threads' focus paths (`focus`, each with its thread)
+/// that meets one of `scope`, as a conflict held by that thread: broad when
+/// an item's `touches` would refuse it.
+fn focus_meeting<'a>(mut focus: impl Iterator<Item = &'a (ThreadId, String)>, scope: &[ScopeEntry]) -> Option<ConflictReason> {
+    focus.find(|(_, path)| meets_scope(path, scope)).map(|(thread, path)| ConflictReason::PathOrTouchOverlap {
+        path: path.clone(),
+        broad: !pill_proto::registry::is_valid_touch_path(path),
+        by: PathHolder::Thread(thread.clone()),
+    })
 }
 
 /// The role an item is held for, if an agent's.
@@ -17628,7 +17673,11 @@ impl Busy {
         // A thread's registered paths, read first: one with none adds
         // nothing, so its sight is never worked out. A path kept before
         // focus paths were checked that would not pass now (a repo root, a
-        // crate) is left out, so it holds nothing back.
+        // crate) is left out, so it holds nothing back. A thread whose
+        // latest registration says it finished (`reason: finish`) adds
+        // none either, even woken again or claiming: its paths are kept
+        // (`threads_index` still finds it by them) but hold nothing back
+        // until it registers again as under way.
         let paths_of = |thread: &str| -> R<Vec<String>> {
             let json: Option<String> = ctx
                 .conn
@@ -17636,10 +17685,14 @@ impl Busy {
                 .query_row([thread], |row| row.get(0))
                 .optional()?;
             let kept = json.map(|json| serde_json::from_str::<Vec<String>>(&json).unwrap_or_default()).unwrap_or_default();
-            Ok(kept.into_iter().filter(|path| pill_proto::registry::is_valid_focus_path(path)).collect())
+            let kept: Vec<String> = kept.into_iter().filter(|path| pill_proto::registry::is_valid_focus_path(path)).collect();
+            if kept.is_empty() || crate::reduce::registry::latest_reason(ctx.conn, thread)? == Some(RegReason::Finish) {
+                return Ok(Vec::new());
+            }
+            Ok(kept)
         };
         // By thread id, so the paths come in the same order every time.
-        let mut admitted: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut admitted: BTreeMap<ThreadId, Vec<String>> = BTreeMap::new();
         for thread in ctx.list::<Thread>("project = ? AND state IN ('running', 'queued')", &of)? {
             if is_check_in(&thread) {
                 continue;
@@ -17653,7 +17706,7 @@ impl Busy {
             }
             if let Some(threads) = threads.as_deref_mut() {
                 if threads.thread_seen(ctx, &thread.id)? {
-                    admitted.insert(thread.id.to_string(), paths);
+                    admitted.insert(thread.id.clone(), paths);
                 }
                 continue;
             }
@@ -17662,14 +17715,16 @@ impl Busy {
             }
             let mine = &work.as_ref().expect("made above").mine;
             if crate::reduce::ask::walls_seen(ctx, mine, &thread)? {
-                admitted.insert(thread.id.to_string(), paths);
+                admitted.insert(thread.id.clone(), paths);
             }
         }
         let mut sight: Option<crate::check_in::AskSight<'_>> = None;
         // A claim is weighed by the thread holding it, never by the role
         // the item is held for. One whose thread changes nothing now
         // (gone, archived, or only reading) holds nothing back by its scope
-        // or its thread's paths; an idle thread still holding a claim does.
+        // or its thread's paths; an idle thread still holding a claim does
+        // by its item's scope, and by its own paths unless it said it
+        // finished (`paths_of`).
         // A policy-exempt thread's own paths never count, and its claims
         // only while a writing helper is at work under it (running,
         // queued, or between turns with something under way to bring it
@@ -17712,11 +17767,10 @@ impl Busy {
                 }
                 continue;
             }
-            let id = claim.thread.to_string();
-            if admitted.contains_key(&id) {
+            if admitted.contains_key(&claim.thread) {
                 continue;
             }
-            let paths = paths_of(&id)?;
+            let paths = paths_of(claim.thread.as_str())?;
             if paths.is_empty() {
                 continue;
             }
@@ -17725,10 +17779,10 @@ impl Busy {
                 None => sight.get_or_insert_with(|| crate::check_in::AskSight::new(project, None)).governed_claim_thread(ctx, item, &claim.thread)?,
             };
             if governed.is_some() {
-                admitted.insert(id, paths);
+                admitted.insert(claim.thread.clone(), paths);
             }
         }
-        busy.focus = admitted.into_values().flatten().collect();
+        busy.focus = admitted.into_iter().flat_map(|(thread, paths)| paths.into_iter().map(move |path| (thread.clone(), path))).collect();
         for item in claimed {
             busy.record_claimed(item);
         }
@@ -17839,7 +17893,7 @@ impl Busy {
         let scope = if exempt { Vec::new() } else { scope_of(item) };
         if !scope.is_empty() {
             for claimed in self.claimed.iter().filter(|c| c.id != item.id && !self.path_exempt.contains(&c.id)) {
-                if let Some(why) = claimed_meeting(scope_of(claimed), &scope) {
+                if let Some(why) = claimed_meeting(scope_of(claimed), &scope, &claimed.id) {
                     return Some(why);
                 }
             }
@@ -25447,9 +25501,26 @@ mod paths_meet_tests {
     //! (`Cargo.toml`, `src/lib.rs`) never globs every file of that name; and
     //! a conflict says whether its path is broad, an anchored touch judged
     //! by the touch itself, never by the absolute folder it makes.
-    use super::{claimed_meeting, focus_meeting, paths_meet, scope_from, ConflictReason};
+    use pill_proto::{ItemId, ThreadId};
+
+    use super::{claimed_meeting, focus_meeting, paths_meet, scope_from, ConflictReason, PathHolder};
 
     const REPO: &str = "/Volumes/ExternalSSD/pill";
+
+    /// A claimed item holding a path, as a conflict names it.
+    fn held_item() -> ItemId {
+        ItemId::parse("itm_01M7MBR2M0430FKZZ2PMXXR2TA").expect("an item id")
+    }
+
+    /// A busy thread holding focus paths, as a conflict names it.
+    fn held_thread() -> ThreadId {
+        ThreadId::parse("thr_01M7MBR2M0430FKZZ2PMXXR2TB").expect("a thread id")
+    }
+
+    /// Focus paths, each held by [`held_thread`].
+    fn held_focus(paths: &[&str]) -> Vec<(ThreadId, String)> {
+        paths.iter().map(|p| (held_thread(), (*p).to_owned())).collect()
+    }
 
     /// `paths_meet` both ways round, which it must say alike.
     fn meet(a: &str, b: &str) -> bool {
@@ -25545,7 +25616,7 @@ mod paths_meet_tests {
     fn a_repo_grant_anchors_a_shallow_touch_to_its_own_file() {
         // `paths: [REPO], touches: ["Cargo.toml"]` weighs `REPO/Cargo.toml`.
         let claimed = scope_from(&strings(&[REPO]), &strings(&["Cargo.toml"]));
-        let meets = |other: &[&str]| claimed_meeting(claimed.clone(), &scope_from(&strings(other), &[])).is_some();
+        let meets = |other: &[&str]| claimed_meeting(claimed.clone(), &scope_from(&strings(other), &[]), &held_item()).is_some();
         assert!(meets(&[format!("{REPO}/Cargo.toml").as_str()]));
         assert!(meets(&["Cargo.toml"]));
         assert!(meets(&[REPO]), "a whole-repo sweep");
@@ -25556,18 +25627,23 @@ mod paths_meet_tests {
     #[test]
     fn a_conflict_says_whether_its_path_is_broad() {
         let sweep = scope_from(&strings(&[REPO]), &[]);
-        let against = |paths: &[&str], touches: &[&str]| claimed_meeting(scope_from(&strings(paths), &strings(touches)), &sweep).expect("meets the sweep");
+        let against = |paths: &[&str], touches: &[&str]| claimed_meeting(scope_from(&strings(paths), &strings(touches)), &sweep, &held_item()).expect("meets the sweep");
         // A valid nested leaf folder anchored under a repo grant: not broad,
         // though its path reads as an absolute folder.
         let leaf = against(&[REPO], &["pill/client/app/src/asks/new-drawer"]);
-        assert_eq!(leaf, ConflictReason::PathOrTouchOverlap { path: format!("{REPO}/pill/client/app/src/asks/new-drawer"), broad: false });
+        assert_eq!(
+            leaf,
+            ConflictReason::PathOrTouchOverlap { path: format!("{REPO}/pill/client/app/src/asks/new-drawer"), broad: false, by: PathHolder::ClaimedItem(held_item()) }
+        );
         assert!(!leaf.is_broad_touch());
-        assert_eq!(leaf.words(), format!("touches `{REPO}/pill/client/app/src/asks/new-drawer` under way"), "words as before");
+        assert_eq!(leaf.words(), format!("claimed `{}` touches `{REPO}/pill/client/app/src/asks/new-drawer` under way", held_item()), "names its holder");
+        assert_eq!(leaf.broad_touch_words(), None, "not broad: no friction");
         assert_eq!(leaf.code(), "path_overlap");
         // A legacy broad touch anchored under it: broad.
         let legacy = against(&[REPO], &["pill/crates/hub"]);
-        assert_eq!(legacy, ConflictReason::PathOrTouchOverlap { path: format!("{REPO}/pill/crates/hub"), broad: true });
+        assert_eq!(legacy, ConflictReason::PathOrTouchOverlap { path: format!("{REPO}/pill/crates/hub"), broad: true, by: PathHolder::ClaimedItem(held_item()) });
         assert!(legacy.is_broad_touch());
+        assert_eq!(legacy.broad_touch_words(), Some(format!("touches `{REPO}/pill/crates/hub` under way")), "holder-free");
         // A repo grant with no touches: the repo itself, broad.
         assert!(against(&[REPO], &[]).is_broad_touch());
         // A specific file kept beside touches: not broad.
@@ -25575,14 +25651,19 @@ mod paths_meet_tests {
 
         // A busy thread's focus path, judged as itself.
         let scope = scope_from(&strings(&["pill/client/app/src/asks/new-drawer/Drawer.tsx", "pill/crates/hub/src/jobs.rs"]), &[]);
-        let broad_focus = strings(&["pill/client/app/src/asks"]);
-        assert!(focus_meeting(broad_focus.iter(), &scope).is_some_and(|why| why.is_broad_touch()));
-        let leaf_focus = strings(&["pill/crates/hub/src/jobs.rs"]);
+        let broad_focus = held_focus(&["pill/client/app/src/asks"]);
+        let broad = focus_meeting(broad_focus.iter(), &scope).expect("meets");
+        assert!(broad.is_broad_touch());
+        assert_eq!(broad.words(), format!("thread `{}` touches `pill/client/app/src/asks` under way", held_thread()));
+        assert_eq!(broad.broad_touch_words().as_deref(), Some("touches `pill/client/app/src/asks` under way"));
+        let leaf_focus = held_focus(&["pill/crates/hub/src/jobs.rs"]);
         assert!(focus_meeting(leaf_focus.iter(), &scope).is_some_and(|why| !why.is_broad_touch()));
-        assert!(focus_meeting(strings(&["pill/crates/record/src/hub.rs"]).iter(), &scope).is_none());
+        assert!(focus_meeting(held_focus(&["pill/crates/record/src/hub.rs"]).iter(), &scope).is_none());
 
         // Neither other reason is a broad touch.
-        assert!(!ConflictReason::LaneWipFull { lane: "hub".into(), used: 1, limit: 1 }.is_broad_touch());
+        let lane = ConflictReason::LaneWipFull { lane: "hub".into(), used: 1, limit: 1 };
+        assert!(!lane.is_broad_touch());
+        assert_eq!(lane.broad_touch_words(), None);
     }
 }
 

@@ -237,7 +237,8 @@ fn a_broad_touch_kept_from_before_reads_as_kept_its_fanout_is_friction_until_nar
     };
 
     let (conflicts, fanouts, text) = read(&w);
-    assert!(conflicts.iter().all(|c| c.as_deref() == Some("touches `pill/crates/hub` under way")), "{conflicts:?}");
+    let crate_held = format!("claimed `{blocker}` touches `pill/crates/hub` under way");
+    assert!(conflicts.iter().all(|c| c.as_deref() == Some(crate_held.as_str())), "named by the claimed item: {conflicts:?}");
     assert_eq!(fanouts, [fanout(5, "pill/crates/hub")], "{text}");
     assert!(text.contains(&fanout(5, "pill/crates/hub")), "the digest's text says it: {text}");
 
@@ -260,7 +261,8 @@ fn a_broad_touch_kept_from_before_reads_as_kept_its_fanout_is_friction_until_nar
         w.ok(w.member(), set_touches(item, &["pill/crates/hub/src/jobs.rs"]));
     }
     let (conflicts, fanouts, text) = read(&w);
-    assert!(conflicts.iter().all(|c| c.as_deref() == Some("touches `pill/crates/hub/src/jobs.rs` under way")), "{conflicts:?}");
+    let file_held = format!("claimed `{blocker}` touches `pill/crates/hub/src/jobs.rs` under way");
+    assert!(conflicts.iter().all(|c| c.as_deref() == Some(file_held.as_str())), "{conflicts:?}");
     assert!(fanouts.is_empty(), "{text}");
 }
 
@@ -269,9 +271,10 @@ fn a_broad_touch_kept_from_before_reads_as_kept_its_fanout_is_friction_until_nar
 /// A repo root an item reads, as `item.paths` grants it.
 const REPO_ROOT: &str = "/Volumes/ExternalSSD/pill";
 
-/// What the check-in digest says beside one claimed item: each ready
-/// item's conflict, the friction lines on broad touches, and its text.
+/// What the check-in digest says beside one claimed item (`blocker`): each
+/// ready item's conflict, the friction lines on broad touches, and its text.
 struct Beside {
+    blocker: ItemId,
     conflicts: Vec<Option<String>>,
     fanouts: Vec<String>,
     text: String,
@@ -305,11 +308,12 @@ fn beside(tag: &str, claimed: (&[&str], &[&str]), kept: Option<&str>, ready: &[(
         .map(|id| digest.ready.iter().find(|r| r.item == *id).unwrap_or_else(|| panic!("{id} not ready in {text}")).conflict.clone())
         .collect();
     let fanouts = digest.friction.iter().filter(|line| line.contains("narrow to leaf files")).cloned().collect();
-    Beside { conflicts, fanouts, text }
+    Beside { blocker, conflicts, fanouts, text }
 }
 
-fn held(path: &str) -> Option<String> {
-    Some(format!("touches `{path}` under way"))
+/// A ready item's conflict on `path`, held by the claimed item `blocker`.
+fn held(blocker: &ItemId, path: &str) -> Option<String> {
+    Some(format!("claimed `{blocker}` touches `{path}` under way"))
 }
 
 #[test]
@@ -321,7 +325,7 @@ fn a_shallow_touch_under_a_repo_grant_holds_back_its_own_file_never_one_of_that_
         let said = beside(tag, (&[REPO_ROOT], &[shallow]), None, &ready);
         assert_eq!(
             said.conflicts,
-            vec![held(&own), held(shallow), held(&own), None, None],
+            vec![held(&said.blocker, &own), held(&said.blocker, shallow), held(&said.blocker, &own), None, None],
             "`{shallow}` holds back its own file and the whole repo, never `{elsewhere}`: {}",
             said.text,
         );
@@ -336,15 +340,36 @@ fn a_leaf_folder_anchored_under_a_repo_grant_holding_five_sweeps_back_is_content
     let sweeps = [sweep; 5];
     let said = beside("anchored-leaf", (&[REPO_ROOT], &[leaf]), None, &sweeps);
     let anchored = format!("{REPO_ROOT}/{leaf}");
-    assert_eq!(said.conflicts, vec![held(&anchored); 5], "{}", said.text);
+    // Named by the claimed item, its words cut to the digest's length
+    // (the path still whole): never weighed as friction either way.
+    let named = format!("claimed `{}` touches `{anchored}`", said.blocker);
+    assert!(said.conflicts.iter().all(|c| c.as_deref().is_some_and(|c| c.starts_with(&named) && c.ends_with('…'))), "{:?}\n{}", said.conflicts, said.text);
     assert!(said.fanouts.is_empty(), "a nested leaf folder blames nobody: {:?}\n{}", said.fanouts, said.text);
 
     // A broad touch kept from before, anchored the same way: friction.
     let said = beside("anchored-legacy", (&[REPO_ROOT], &[leaf]), Some(r#"["pill/crates/hub"]"#), &sweeps);
     let anchored = format!("{REPO_ROOT}/pill/crates/hub");
-    assert_eq!(said.conflicts, vec![held(&anchored); 5], "{}", said.text);
+    assert_eq!(said.conflicts, vec![held(&said.blocker, &anchored); 5], "{}", said.text);
     // Its words, cut to the friction label's length, still name the path.
     assert_eq!(said.fanouts.len(), 1, "{:?}\n{}", said.fanouts, said.text);
     let line = &said.fanouts[0];
     assert!(line.starts_with(&format!("5 ready items blocked on touches `{anchored}`")) && line.ends_with(" — narrow to leaf files"), "{line}");
+}
+
+/// A broad path long enough that its holder's name pushes the digest's
+/// words past their cut still holds five sweeps back as friction: the
+/// friction weighs the path whole and with no holder, while each ready
+/// item's conflict still names the claimed item that holds it.
+#[test]
+fn a_long_broad_path_named_by_its_holder_is_still_friction() {
+    let long_root = format!("/Volumes/ExternalSSD/{}/pill", "a".repeat(70));
+    let within: Vec<String> = ["runner.rs", "gateway.rs", "tools.rs", "files.rs", "board.rs"].iter().map(|leaf| format!("{long_root}/pill/crates/hub/src/{leaf}")).collect();
+    let paths: Vec<[&str; 1]> = within.iter().map(|path| [path.as_str()]).collect();
+    let ready: Vec<(&[&str], &[&str])> = paths.iter().map(|path| (&path[..], &[][..])).collect();
+    let said = beside("long-broad", (&[long_root.as_str()], &[]), None, &ready);
+    let words = format!("claimed `{}` touches `{long_root}` under way", said.blocker);
+    assert!(words.chars().count() > 120, "the premise: past the digest's cut");
+    assert!(said.conflicts.iter().all(|c| c.as_deref().is_some_and(|c| c.starts_with(&format!("claimed `{}` touches `", said.blocker)))), "named by the claimed item: {:?}", said.conflicts);
+    assert_eq!(said.fanouts.len(), 1, "{:?}\n{}", said.fanouts, said.text);
+    assert!(said.fanouts[0].starts_with("5 ready items blocked on touches `/Volumes/ExternalSSD/aaa") && said.fanouts[0].ends_with(" — narrow to leaf files"), "{}", said.fanouts[0]);
 }

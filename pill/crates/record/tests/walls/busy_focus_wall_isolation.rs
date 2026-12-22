@@ -432,7 +432,8 @@ fn never_seen(build: impl Fn() -> (World, Side), secrets: &[&str], scopes: &[&st
             assert!(found.ok, "{item}: dispatch refused: {said}");
         } else {
             assert_eq!(found.code.as_deref(), Some("path_overlap"), "{said}");
-            assert_eq!(found.error.as_deref(), Some(format!("touches `{}` {UNDER_WAY}", scopes[0]).as_str()), "{item}: held back on more than the probe started beside it: {said}");
+            // Named by the probe claimed in this pass, never a thread.
+            assert_eq!(found.error.as_deref(), Some(format!("claimed `{}` touches `{}` {UNDER_WAY}", seen.ready[0], scopes[0]).as_str()), "{item}: held back on more than the probe started beside it: {said}");
         }
     }
     for scope in scopes {
@@ -444,8 +445,18 @@ fn never_seen(build: impl Fn() -> (World, Side), secrets: &[&str], scopes: &[&st
 /// A world built by `build`, its project `side`: a ready item touching
 /// `scope` waits on `path` under way, said by every surface.
 fn held_back_on(build: impl Fn() -> (World, Side), path: &str, scope: &str) {
-    let words = format!("touches `{path}` {UNDER_WAY}");
     let (mut w, side) = build();
+    // The one thread registered on `path`: what the words name.
+    let holder = w
+        .store
+        .all::<Thread>()
+        .unwrap()
+        .into_iter()
+        .filter(|t| w.store.registration(&t.id).unwrap().is_some_and(|r| r.focus_paths.iter().any(|p| p == path)))
+        .map(|t| t.id)
+        .collect::<Vec<_>>();
+    assert_eq!(holder.len(), 1, "the premise: one thread on `{path}`: {holder:?}");
+    let words = format!("thread `{}` touches `{path}` {UNDER_WAY}", holder[0]);
     let seen = surfaces(&mut w, &side, &[scope]);
     assert_eq!(seen.conflicts[0].as_deref(), Some(words.as_str()), "the digest: {}", seen.digest);
     assert!(seen.burst.contains(&format!("waits: {words}")), "the close burst: {}", seen.burst);
@@ -772,8 +783,9 @@ fn an_ungoverned_claims_own_scope_and_lanes_still_count() {
 
     let (digest, text) = w.store.check_in_digest(&open.project, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
     let conflict = |id: &ItemId| digest.ready.iter().find(|r| r.item == *id).unwrap_or_else(|| panic!("{id} not ready in {text}")).conflict.clone();
-    assert_eq!(conflict(&scoped).as_deref(), Some(format!("touches `{RUNNER}` {UNDER_WAY}").as_str()), "{text}");
-    assert_eq!(conflict(&pathed).as_deref(), Some(format!("touches `{HANDBOOK}` {UNDER_WAY}").as_str()), "{text}");
+    // Named by the claimed item, never its claim thread across the wall.
+    assert_eq!(conflict(&scoped).as_deref(), Some(format!("claimed `{claimed}` touches `{RUNNER}` {UNDER_WAY}").as_str()), "{text}");
+    assert_eq!(conflict(&pathed).as_deref(), Some(format!("claimed `{claimed}` touches `{HANDBOOK}` {UNDER_WAY}").as_str()), "{text}");
     assert_eq!(conflict(&named).as_deref(), Some(format!("overlaps claimed `{claimed}`").as_str()), "{text}");
     assert_eq!(conflict(&laned).as_deref(), Some("lane `hot` full 1/1"), "{text}");
     assert_eq!(conflict(&walled), None, "{text}");
@@ -785,6 +797,8 @@ fn an_ungoverned_claims_own_scope_and_lanes_still_count() {
     };
     assert_eq!(result_of(&results, &scoped).code.as_deref(), Some("path_overlap"), "{results:?}");
     assert_eq!(result_of(&results, &pathed).code.as_deref(), Some("path_overlap"), "{results:?}");
+    assert_eq!(result_of(&results, &scoped).error.as_deref(), Some(format!("claimed `{claimed}` touches `{RUNNER}` {UNDER_WAY}").as_str()), "{results:?}");
+    assert!(!serde_json::to_string(&results).unwrap().contains(far.as_str()), "the claim thread across the wall is never named: {results:?}");
     assert_eq!(result_of(&results, &named).code.as_deref(), Some("overlap_conflict"), "{results:?}");
     assert_eq!(result_of(&results, &laned).code.as_deref(), Some("lane_wip_full"), "{results:?}");
     assert!(result_of(&results, &walled).ok, "{results:?}");

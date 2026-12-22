@@ -2968,11 +2968,12 @@ struct RankedReady {
     item: Item,
     row: ReadyItem,
     role: Option<RoleId>,
-    /// Its conflict (`row.conflict`) is paths or touches meeting on a broad
-    /// path (`hub::ConflictReason::is_broad_touch`), judged before its words
-    /// were cut and before an anchored touch read as an absolute folder:
-    /// what [`touch_fanout`] weighs.
-    broad_touch_conflict: bool,
+    /// Its conflict, when paths or touches meet on a broad path
+    /// (`hub::ConflictReason::broad_touch_words`), in words naming no
+    /// holder and never cut: judged before `row.conflict`'s words were cut
+    /// and before an anchored touch read as an absolute folder, and the
+    /// same whoever holds the path, so [`touch_fanout`] groups by path.
+    broad_touch_words: Option<String>,
 }
 
 /// What holds one ready item back from being placed now, as the digest
@@ -3109,7 +3110,7 @@ fn ranked_ready(
         } else {
             "held_for_hive"
         };
-        let broad_touch_conflict = conflict.as_ref().is_some_and(hub::ConflictReason::is_broad_touch);
+        let broad_touch_words = conflict.as_ref().and_then(hub::ConflictReason::broad_touch_words);
         let row = ReadyItem {
             title: cut(&item.title, TITLE_CHARS),
             outcome_rank: outcome_rank.map(|rank| rank.to_string()),
@@ -3127,7 +3128,7 @@ fn ranked_ready(
             worker_conflict: worker_conflict.map(|why| cut(&why.words(), WORDS_CHARS)),
             item: item.id.clone(),
         };
-        out.push(RankedReady { item, row, role: role_id, broad_touch_conflict });
+        out.push(RankedReady { item, row, role: role_id, broad_touch_words });
     }
     Ok(ordered_ready(out, turns))
 }
@@ -3774,7 +3775,7 @@ fn digest_inner(
     // Counted from every ready item, borrowed before the page takes them.
     let friction = {
         let all_ready: Vec<&ReadyItem> = ranked.iter().map(|r| &r.row).collect();
-        let broad_touch: Vec<&str> = ranked.iter().filter(|r| r.broad_touch_conflict).filter_map(|r| r.row.conflict.as_deref()).collect();
+        let broad_touch: Vec<&str> = ranked.iter().filter_map(|r| r.broad_touch_words.as_deref()).collect();
         friction(&Friction {
             cards: &project.check_in_scorecards,
             ready: &all_ready,
@@ -4575,10 +4576,10 @@ pub(crate) struct Friction<'a> {
     pub cards: &'a [CheckInScorecard],
     /// Every ready item the digest sees, before its cap.
     pub ready: &'a [&'a ReadyItem],
-    /// Of `ready`, the conflicts (each item's, in words) that are paths or
-    /// touches meeting on a broad path, as the hub judged them
-    /// (`hub::ConflictReason::is_broad_touch`): what [`touch_fanout`]
-    /// weighs, never re-judged from the words.
+    /// Of `ready`, the conflicts (each item's, in words naming no holder,
+    /// never cut) that are paths or touches meeting on a broad path, as the
+    /// hub judged them (`hub::ConflictReason::broad_touch_words`): what
+    /// [`touch_fanout`] weighs, never re-judged from the words.
     pub broad_touch: &'a [&'a str],
     /// Of `ready`, those nothing holds back ([`ReadyItem::actionable`]).
     pub ready_actionable_count: usize,
@@ -6534,6 +6535,49 @@ mod tests {
         let wrote = serde_json::to_value(&counted).unwrap();
         assert_eq!((wrote["ready_waiting_after"].as_u64(), wrote["ready_actionable_after"].as_u64()), (Some(0), Some(7)));
         assert_eq!(serde_json::from_value::<pill_proto::CheckInScorecard>(wrote).unwrap(), counted);
+    }
+
+    /// A broad path held back by several holders (claimed items and a
+    /// thread's focus paths alike) is one friction line, counted by path
+    /// whoever holds it: `ConflictReason::broad_touch_words` names no
+    /// holder and is never cut, so a long path a holder's name pushes past
+    /// the digest's cut (`WORDS_CHARS`) is still weighed. Words naming a
+    /// holder, or cut short, are never weighed.
+    #[test]
+    fn a_broad_touch_held_by_several_holders_is_one_friction_line() {
+        use super::{cut, touch_fanout, WORDS_CHARS};
+        use crate::hub::{ConflictReason, PathHolder};
+        use pill_proto::{ItemId, ThreadId};
+        let item = |tail: char| PathHolder::ClaimedItem(ItemId::parse(&format!("itm_01M7MBR2M0430FKZZ2PMXXR2T{tail}")).expect("an item id"));
+        let thread = PathHolder::Thread(ThreadId::parse("thr_01M7MBR2M0430FKZZ2PMXXR2TE").expect("a thread id"));
+        let held = |path: &str, by: PathHolder| ConflictReason::PathOrTouchOverlap { path: path.to_owned(), broad: true, by };
+        let fanout_of = |words: &[String]| touch_fanout(&words.iter().map(String::as_str).collect::<Vec<_>>());
+
+        let path = "pill/client/app/src/asks";
+        let conflicts = [held(path, item('A')), held(path, item('B')), held(path, item('B')), held(path, item('C')), held(path, thread.clone())];
+        let words: Vec<String> = conflicts.iter().filter_map(ConflictReason::broad_touch_words).collect();
+        assert_eq!(words.len(), 5, "every one broad");
+        assert_eq!(fanout_of(&words), [format!("5 ready items blocked on touches `{path}` under way — narrow to leaf files")], "one line for the path, whoever holds it");
+        let named: Vec<String> = conflicts.iter().map(ConflictReason::words).collect();
+        assert!(named.iter().all(|w| !w.starts_with("touches `")), "the premise: each names its holder: {named:?}");
+        assert!(fanout_of(&named).is_empty(), "a holder's words are never weighed: {named:?}");
+
+        // A long path: named by its holder, cut to the digest's words; the
+        // friction weighs the path whole.
+        let long = format!("/Volumes/ExternalSSD/{}/pill", "a".repeat(70));
+        let long_held = held(&long, item('D'));
+        assert!(long_held.words().chars().count() > WORDS_CHARS, "the premise: its holder's name pushes it past the cut");
+        let cut_words = vec![cut(&long_held.words(), WORDS_CHARS); 5];
+        assert!(fanout_of(&cut_words).is_empty(), "cut words are never weighed");
+        let whole = vec![long_held.broad_touch_words().expect("broad"); 5];
+        let said = fanout_of(&whole);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("5 ready items blocked on touches `/Volumes/ExternalSSD/aaa"), "{said:?}");
+
+        // Never for a path that is not broad, nor another reason.
+        let leaf = ConflictReason::PathOrTouchOverlap { path: path.to_owned(), broad: false, by: thread };
+        assert_eq!(leaf.broad_touch_words(), None);
+        assert_eq!(ConflictReason::LaneWipFull { lane: "hub".into(), used: 1, limit: 1 }.broad_touch_words(), None);
     }
 
     /// A `touches` conflict the hub judged broad (`Friction::broad_touch`)

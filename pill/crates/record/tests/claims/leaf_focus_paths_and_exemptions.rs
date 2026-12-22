@@ -23,6 +23,11 @@
 //! 5. A claim whose thread is archived or gone, and an idle thread with no
 //!    claim, hold nothing back; an idle thread holding a claim still does.
 //! 6. Broad focus paths kept from before the check are ignored.
+//! 7. A thread whose latest registration says it finished holds nothing
+//!    back by the paths it kept, woken or claiming, and the hub's summary
+//!    keeps it finished; registering again as under way re-arms them. A
+//!    path under way is said with what holds it: `thread` or `claimed`
+//!    (the item, never its claim thread) (`bugs/triage #33783`).
 //!
 //! `itm_01M9XC1256Z2HSB6NNHXADWR0E` (`waves/active #18160`).
 //!
@@ -33,6 +38,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
+use pill_proto::reads::ThreadsIndexArgs;
 use pill_record::{SqliteStore, EVENT_COALESCE_MS, FAILED, FOLDED};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -156,8 +162,20 @@ fn conflict(w: &World, project: &ProjectId, item: &ItemId) -> Option<String> {
     digest.ready.iter().find(|r| r.item == *item).unwrap_or_else(|| panic!("{item} not ready in {text}")).conflict.clone()
 }
 
-fn under_way(path: &str) -> String {
-    format!("touches `{path}` under way")
+/// A path under way a seen thread's focus paths hold.
+fn by_thread(thread: &ThreadId, path: &str) -> String {
+    format!("thread `{thread}` touches `{path}` under way")
+}
+
+/// A path under way a claimed item's scope holds: named by the item, never
+/// its claim thread.
+fn by_item(item: &ItemId, path: &str) -> String {
+    format!("claimed `{item}` touches `{path}` under way")
+}
+
+/// The item `thread` holds a claim on.
+fn claim_of(w: &World, thread: &ThreadId) -> ItemId {
+    w.store.all::<Item>().unwrap().into_iter().find(|i| i.claim.as_ref().is_some_and(|c| c.thread == *thread)).expect("the premise: it claims one").id
 }
 
 /// An item held for `role` the hub starts itself, touching `scope`:
@@ -331,7 +349,7 @@ fn a_read_only_roles_threads_and_helpers_hold_nothing_back_by_paths() {
     focus(&mut w, &writer, &[RUNNER]);
     start(&mut w, &writer);
     let held = probe(&mut w, &outcome, &workhorse, "Beside the writer", touching(HUB_FILES));
-    assert_eq!(conflict(&w, &project, &held).as_deref(), Some(under_way(RUNNER).as_str()));
+    assert_eq!(conflict(&w, &project, &held).as_deref(), Some(by_thread(&writer, RUNNER).as_str()));
     assert!(!hub_starts(&mut w, &outcome, &workhorse, RUNNER), "the hub started work beside a writer");
     let review_more = probe(&mut w, &outcome, &reviewer, "Review beside the writer", touching(HUB_FILES));
     assert_eq!(conflict(&w, &project, &review_more), None, "an item for a read-only role is never held back by paths");
@@ -417,7 +435,7 @@ fn a_policy_exempt_role_holds_nothing_back_by_paths_both_ways_while_names_and_la
     assert_eq!(conflict(&w, &project, &beside_focus), None);
     assert_eq!(conflict(&w, &project, &beside_scope), None);
     assert_eq!(conflict(&w, &project, &docs_beside), None, "an item for an exempt role is never held back by paths");
-    assert_eq!(conflict(&w, &project, &work_beside).as_deref(), Some(under_way(record).as_str()), "a writer's claim still holds");
+    assert_eq!(conflict(&w, &project, &work_beside).as_deref(), Some(by_item(&busy, record).as_str()), "a writer's claim still holds");
     assert_eq!(conflict(&w, &project, &named).as_deref(), Some(format!("overlaps claimed `{handbook}`").as_str()));
     assert_eq!(conflict(&w, &project, &in_lane).as_deref(), Some("lane `hot` full 1/1"));
 
@@ -499,7 +517,7 @@ fn archived_gone_and_idle_unclaimed_threads_hold_nothing_back_while_an_idle_clai
     };
     let (archived, archived_item) = claimant(&mut w, "alpha");
     let (gone, gone_item) = claimant(&mut w, "beta");
-    let (idle, _) = claimant(&mut w, "delta");
+    let (idle, idle_item) = claimant(&mut w, "delta");
     let unclaimed = w.thread_in(&project, &workhorse, "gamma");
     focus(&mut w, &unclaimed, &["crates/gamma/src/main.rs"]);
     archived_keeping_claims(&w, &path, &archived);
@@ -515,9 +533,9 @@ fn archived_gone_and_idle_unclaimed_threads_hold_nothing_back_while_an_idle_clai
         assert_eq!(conflict(&w, &project, &scoped), None, "{name}: held back by its claimed item");
     }
     let focused = probe(&mut w, &outcome, &workhorse, "Beside the idle claimant", touching(&["crates/delta/src/main.rs"]));
-    assert_eq!(conflict(&w, &project, &focused).as_deref(), Some(under_way("crates/delta/src/main.rs").as_str()), "an idle claimant still holds its leaf");
+    assert_eq!(conflict(&w, &project, &focused).as_deref(), Some(by_thread(&idle, "crates/delta/src/main.rs").as_str()), "an idle claimant still holds its leaf");
     let scoped = probe(&mut w, &outcome, &workhorse, "Beside the idle claimant's item", pathed(&["/srv/repo/crates/delta/src"]));
-    assert_eq!(conflict(&w, &project, &scoped).as_deref(), Some(under_way("/srv/repo/crates/delta/src/lib.rs").as_str()));
+    assert_eq!(conflict(&w, &project, &scoped).as_deref(), Some(by_item(&idle_item, "/srv/repo/crates/delta/src/lib.rs").as_str()));
     assert!(hub_starts(&mut w, &outcome, &workhorse, "crates/alpha/src/lib.rs"), "the hub held back work beside an archived thread's claim");
     assert!(!hub_starts(&mut w, &outcome, &workhorse, "crates/delta/src/lib.rs"), "the hub started work beside an idle claimant");
 }
@@ -546,7 +564,7 @@ fn broad_focus_paths_kept_from_before_the_check_hold_nothing_back() {
     assert_eq!(conflict(&w, &project, &hub), None, "a kept crate path holds nothing back");
     assert_eq!(conflict(&w, &project, &volume), None, "a kept mount holds nothing back");
     let echo = probe(&mut w, &outcome, &workhorse, "Beside the leaf", touching(&["crates/echo/src/main.rs"]));
-    assert_eq!(conflict(&w, &project, &echo).as_deref(), Some(under_way("crates/echo/src/main.rs").as_str()), "a kept leaf still holds");
+    assert_eq!(conflict(&w, &project, &echo).as_deref(), Some(by_thread(&old, "crates/echo/src/main.rs").as_str()), "a kept leaf still holds");
     assert!(hub_starts(&mut w, &outcome, &workhorse, RUNNER), "the hub held back work on a kept crate path");
 }
 
@@ -635,7 +653,7 @@ fn a_dispatch_weighs_paths_by_the_role_it_hands_the_item_to() {
     assert!(w.item(&to_writer).claim.is_none());
     // Held for the workhorse, handed to docs: its paths do not.
     let to_docs = probe(&mut w, &outcome, &workhorse, "Writer work handed to docs", touching(HUB_FILES));
-    assert_eq!(conflict(&w, &project, &to_docs).as_deref(), Some(under_way(RUNNER).as_str()), "the premise: held for a writer");
+    assert_eq!(conflict(&w, &project, &to_docs).as_deref(), Some(by_thread(&writer, RUNNER).as_str()), "the premise: held for a writer");
     let results = dispatch(&mut w, &project, &[&to_docs], &docs);
     assert!(results[0].ok, "{results:?}");
     assert_eq!(w.item(&to_docs).holder, Holder::Agent { role: Some(docs.clone()) });
@@ -697,7 +715,7 @@ fn an_item_held_for_an_exempt_hive_is_weighed_as_its_workers() {
     for (item, path) in [(&met, RUNNER), (&by_path, HANDBOOK)] {
         assert_eq!(
             conflict(&w, &project, item).as_deref(),
-            Some(under_way(path).as_str()),
+            Some(by_thread(&writer, path).as_str()),
             "{}",
             w.item(item).title
         );
@@ -869,7 +887,7 @@ fn a_workers_hand_back_to_hive_stays_placeable_beside_work_on_its_file() {
                 .find(|r| r.item == *item)
                 .unwrap_or_else(|| panic!("{item} not ready in {text}"))
         };
-        let runner = under_way(RUNNER);
+        let runner = by_thread(&writer, RUNNER);
         let says = |item: &ItemId| {
             (
                 row(item).actionable(),
@@ -939,7 +957,7 @@ fn an_outsiders_note_on_an_item_for_hive_never_hides_its_conflict() {
         let row = digest.ready.iter().find(|r| r.item == *item).unwrap_or_else(|| panic!("{item} not ready in {text}"));
         (row.actionable(), row.conflict.clone(), row.worker_conflict.clone())
     };
-    let runner = under_way(RUNNER);
+    let runner = by_thread(&writer, RUNNER);
     assert_eq!(says(&homes), (false, Some(runner.clone()), None), "{text}");
     assert_eq!(says(&approved), (true, None, Some(runner)), "{text}");
     assert_eq!((digest.ready_actionable_count, digest.ready_conflicted_count), (1, 1), "a writer's wait is no conflict: {text}");
@@ -992,7 +1010,7 @@ fn work_done_from_outside_the_project_is_handed_back_as_its_own() {
         let row = digest.ready.iter().find(|r| r.item == *item).unwrap_or_else(|| panic!("{item} not ready in {text}"));
         (row.actionable(), row.conflict.clone(), row.worker_conflict.clone())
     };
-    let runner = under_way(RUNNER);
+    let runner = by_thread(&writer, RUNNER);
     assert_eq!(says(&picked_up), (true, None, Some(runner.clone())), "the claim it handed on was its own: {text}");
     assert_eq!(says(&helped), (true, None, Some(runner.clone())), "its work is the project's: {text}");
     assert_eq!(says(&noted), (false, Some(runner), None), "it did none of it: {text}");
@@ -1015,7 +1033,7 @@ fn a_helper_takes_read_only_from_its_parent_but_never_a_policy_exemption() {
     let beside_lead = probe(&mut w, &outcome, &workhorse, "Beside the lead", touching(&[RUNNER]));
     let beside_helper = probe(&mut w, &outcome, &workhorse, "Beside the helper", touching(&[GATEWAY]));
     assert_eq!(conflict(&w, &project, &beside_lead), None, "the exempt role's own thread holds nothing back");
-    assert_eq!(conflict(&w, &project, &beside_helper).as_deref(), Some(under_way(GATEWAY).as_str()), "its helper may write: it still holds");
+    assert_eq!(conflict(&w, &project, &beside_helper).as_deref(), Some(by_thread(&helper, GATEWAY).as_str()), "its helper may write: it still holds");
     // The same helper under a read-only parent holds nothing back
     // (`a_read_only_roles_threads_and_helpers_hold_nothing_back_by_paths`).
 }
@@ -1052,7 +1070,7 @@ fn the_policy_takes_at_most_64_roles_and_an_item_for_any_role_is_weighed() {
     file.auto_dispatch = Some(false);
     file.touches = HUB_FILES.iter().map(|t| t.to_string()).collect();
     let (any, _) = w.file(w.member(), file);
-    assert_eq!(conflict(&w, &project, &any).as_deref(), Some(under_way(RUNNER).as_str()), "held for no role in particular: weighed");
+    assert_eq!(conflict(&w, &project, &any).as_deref(), Some(by_thread(&writer, RUNNER).as_str()), "held for no role in particular: weighed");
 }
 
 /// M5: a removed role leaves every policy that exempted it: its project's,
@@ -1228,7 +1246,9 @@ fn job_of(w: &mut World, thread: &ThreadId) -> JobId {
 /// and nothing waiting, holds nothing, and is still looked under.
 #[test]
 fn a_policy_exempt_leads_claims_hold_while_a_writing_helper_works_under_it() {
-    let held = under_way(RUNNER);
+    // The lead's claim (or one claimed beside it) holds the runner, named
+    // by the item, never by its claim thread.
+    let held = |item: &ItemId| by_item(item, RUNNER);
     let (mut w, project, outcome, workhorse, docs, lead) = exempt_lead_claiming_the_runner();
     let beside = probe(&mut w, &outcome, &workhorse, "Beside the lead's claim", touching(HUB_FILES));
     assert_eq!(conflict(&w, &project, &beside), None, "the premise: an exempt lead alone holds nothing back");
@@ -1237,7 +1257,7 @@ fn a_policy_exempt_leads_claims_hold_while_a_writing_helper_works_under_it() {
     idle(&w, &writer);
     assert_eq!(conflict(&w, &project, &beside), None, "an idle writing helper writes nothing now");
     start(&mut w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "its writing helper at work on what it claimed");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "its writing helper at work on what it claimed");
     assert!(!hub_starts(&mut w, &outcome, &workhorse, RUNNER), "the hub starts nothing beside a helper at work");
 
     // Two links down, through an idle exempt helper.
@@ -1249,7 +1269,7 @@ fn a_policy_exempt_leads_claims_hold_while_a_writing_helper_works_under_it() {
     idle(&w, &below);
     assert_eq!(conflict(&w, &project, &beside), None, "an idle writer two links down writes nothing now");
     start(&mut w, &below);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "a writer at work two links down still works under it");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "a writer at work two links down still works under it");
 
     // Two links down, through an idle writing helper: looked under.
     let (mut w, project, outcome, workhorse, _, lead) = exempt_lead_claiming_the_runner();
@@ -1259,7 +1279,7 @@ fn a_policy_exempt_leads_claims_hold_while_a_writing_helper_works_under_it() {
     assert_eq!(conflict(&w, &project, &beside), None, "the premise: both idle, nothing written");
     start(&mut w, &below);
     idle(&w, &resting);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "a writer at work under an idle one still holds the lead's claim");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "a writer at work under an idle one still holds the lead's claim");
 
     // Queued, and idle with background work held or a turn waiting.
     let (w, path) = file_world("active-writing-helper");
@@ -1269,17 +1289,17 @@ fn a_policy_exempt_leads_claims_hold_while_a_writing_helper_works_under_it() {
     idle(&w, &writer);
     assert_eq!(conflict(&w, &project, &beside), None, "the premise: idle, nothing written");
     put_state(&path, &w, &writer, "queued", ThreadState::Queued);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "a queued writing helper is at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "a queued writing helper is at work");
     for (state, is) in [("warm", ThreadState::Warm), ("asleep", ThreadState::Asleep)] {
         put_state(&path, &w, &writer, state, is);
         idle(&w, &writer);
         assert_eq!(conflict(&w, &project, &beside), None, "{state}, its turn done: nothing written");
         holds_work(&mut w, &writer, true);
-        assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "{state}, holding background work: at work");
+        assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "{state}, holding background work: at work");
         holds_work(&mut w, &writer, false);
         assert_eq!(conflict(&w, &project, &beside), None, "{state}, its background work done: nothing written");
         told(&mut w, &writer, "Document the runner's lease");
-        assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "{state}, a turn waiting for it: at work");
+        assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "{state}, a turn waiting for it: at work");
         for message in thread_row(&w, &writer).queued {
             w.ok(w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: writer.clone(), message: message.id }));
         }
@@ -1397,7 +1417,9 @@ fn a_policy_exempt_leads_claims_hold_nothing_back_once_its_helpers_write_nothing
 /// a failed turn aside). Each gone, the claim holds nothing back again.
 #[test]
 fn a_writing_helper_something_under_way_brings_back_holds_the_leads_claim() {
-    let held = under_way(RUNNER);
+    // The lead's claim (or one claimed beside it) holds the runner, named
+    // by the item, never by its claim thread.
+    let held = |item: &ItemId| by_item(item, RUNNER);
 
     // A job of its own, started in its turn, as the job rule says.
     let (mut w, project, outcome, workhorse, _, lead) = exempt_lead_claiming_the_runner();
@@ -1407,20 +1429,20 @@ fn a_writing_helper_something_under_way_brings_back_holds_the_leads_claim() {
     start(&mut w, &writer);
     let job = job_of(&mut w, &writer);
     finish(&mut w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "its job under way brings it back: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "its job under way brings it back: at work");
     let (held_back, started) = hub_filed(&mut w, &outcome, &workhorse, RUNNER);
     assert!(!started, "the hub starts nothing beside a helper whose job runs");
     w.hub(Command::HubJobState(JobStateSet { job, state: JobState::Done, exit_code: Some(0), reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();
     let row = thread_row(&w, &writer);
     assert!(row.queued.iter().any(|m| !m.id.starts_with(FAILED)), "the premise: its job's end waits for a turn: {:?}", row.queued);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "its job's end waiting for a turn: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "its job's end waiting for a turn: at work");
     assert!(w.item(&held_back).claim.is_none(), "still held back while its job's end waits");
     turn_done(&mut w, &writer);
     // Released at that turn's end: the hub starts what it held back there
     // and then. That worker's claim touches the same leaf as the lead's,
     // so close it: `beside` then meets nothing, the lead's claim included.
     let worker = w.item(&held_back).claim.expect("the job's end taken, its turn done: the hub starts what it held back").thread;
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "the premise: beside meets the worker's claim");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&held_back).as_str()), "the premise: beside meets the worker's claim");
     w.ok(World::agent(&worker), Command::ItemClose(ItemClose { retention_sources: Default::default(), item: held_back.clone(), proof: ProofOf::Manual { note: "done".into() }, version: None, epoch: None, result: None, tags: Vec::new() }));
     assert_eq!(conflict(&w, &project, &beside), None, "the lead's claim holds nothing back");
 
@@ -1439,14 +1461,14 @@ fn a_writing_helper_something_under_way_brings_back_holds_the_leads_claim() {
     let row = thread_row(&w, &writer);
     assert!(row.waits_on_helpers.contains(&reading), "the premise: it waits on its helper: {:?}", row.waits_on_helpers);
     assert!(matches!(row.state, ThreadState::Warm | ThreadState::Asleep) && row.queued.is_empty() && !row.holds_work, "the premise: otherwise idle");
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "waiting on its helper, it comes back by itself: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "waiting on its helper, it comes back by itself: at work");
     turn_done(&mut w, &reading);
     // Its helper's answer wakes it at once (`resume_parent`): a turn for it,
     // started, its wait on that helper over.
     let back = thread_row(&w, &writer);
     assert_eq!(back.state, ThreadState::Running, "its helper's answer starts its turn: {:?}, queued {:?}", back.state, back.queued);
     assert!(back.waits_on_helpers.is_empty(), "the premise: its wait on that helper over: {:?}", back.waits_on_helpers);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "its helper's answer runs: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "its helper's answer runs: at work");
     turn_done(&mut w, &writer);
     let row = thread_row(&w, &writer);
     assert!(row.waits_on_helpers.is_empty() && !row.helper_wait_indefinite, "the premise: its wait over: {:?}", row.waits_on_helpers);
@@ -1459,7 +1481,7 @@ fn a_writing_helper_something_under_way_brings_back_holds_the_leads_claim() {
     idle(&w, &writer);
     let wake: WakeId = made(&w.ok(w.member(), Command::WakeSet(WakeSet { id: None, target: WakeTarget::Thread { thread: writer.clone() }, due_at: Some(w.now + 6 * HOUR), event: None })));
     idle(&w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "a wake will bring it back: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "a wake will bring it back: at work");
     w.ok(w.member(), Command::WakeCancel(OnWake { wake }));
     assert_eq!(conflict(&w, &project, &beside), None, "its wake cancelled: nothing written");
 
@@ -1469,7 +1491,7 @@ fn a_writing_helper_something_under_way_brings_back_holds_the_leads_claim() {
     let beside = probe(&mut w, &outcome, &workhorse, "Beside the lead's claim", touching(HUB_FILES));
     let ask = blocking_ask(&mut w, &writer);
     idle(&w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "blocked on its own ask, it writes again once answered: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "blocked on its own ask, it writes again once answered: at work");
     assert!(!hub_starts(&mut w, &outcome, &workhorse, RUNNER), "the hub starts nothing beside it");
     w.ok(World::agent(&writer), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
     assert_ne!(w.ask(&ask).state, AskState::Open, "the premise: withdrawn");
@@ -1484,7 +1506,7 @@ fn a_writing_helper_something_under_way_brings_back_holds_the_leads_claim() {
     w.hub(Command::HubSteerFolded(SteerFolded::plain(writer.clone(), "Also the lease".into(), member.clone(), Vec::new(), None))).unwrap();
     let queued = thread_row(&w, &writer).queued;
     assert!(queued.len() == 1 && queued[0].id.starts_with(FOLDED), "the premise: folded back: {queued:?}");
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "a message folded back waits for a turn: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "a message folded back waits for a turn: at work");
     w.ok(w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: writer.clone(), message: queued[0].id.clone() }));
     assert_eq!(conflict(&w, &project, &beside), None, "the premise: nothing waiting again");
     w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed: true, ..SteerFolded::plain(writer.clone(), "Also the lease".into(), member, Vec::new(), None) })).unwrap();
@@ -1522,7 +1544,9 @@ fn starts_nothing_beside(w: &mut World, outcome: &OutcomeId, workhorse: &RoleId,
 /// end. Each gone, the claim holds nothing back again.
 #[test]
 fn a_writing_helper_a_schedule_watch_or_wait_brings_back_holds_the_leads_claim() {
-    let held = under_way(RUNNER);
+    // The lead's claim (or one claimed beside it) holds the runner, named
+    // by the item, never by its claim thread.
+    let held = |item: &ItemId| by_item(item, RUNNER);
 
     // A live board schedule of its own: each send wakes it.
     let (mut w, project, outcome, workhorse, _, lead) = exempt_lead_claiming_the_runner();
@@ -1535,7 +1559,7 @@ fn a_writing_helper_a_schedule_watch_or_wait_brings_back_holds_the_leads_claim()
         Command::BoardSchedule(BoardScheduleArgs { channel: Some("dev/hub".into()), body: "Check the runner docs".into(), in_secs: Some(30 * 24 * 3600), ..BoardScheduleArgs::default() }),
     ));
     idle(&w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "a live schedule of its own will wake it: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "a live schedule of its own will wake it: at work");
     starts_nothing_beside(&mut w, &outcome, &workhorse, "its schedule is live");
     w.ok(World::agent(&writer), Command::BoardScheduleCancel(OnBoardSchedule { schedule }));
     idle(&w, &writer);
@@ -1549,7 +1573,7 @@ fn a_writing_helper_a_schedule_watch_or_wait_brings_back_holds_the_leads_claim()
     assert_eq!(conflict(&w, &project, &beside), None, "the premise: idle, nothing written");
     let watch: BoardWatchId = board_row(&w.ok(World::agent(&writer), Command::BoardWatch(BoardWatchArgs { scope: Some("*".into()), on: vec![WatchOn::Post], ..BoardWatchArgs::default() })));
     idle(&w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "a watch of its own will wake it: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "a watch of its own will wake it: at work");
     starts_nothing_beside(&mut w, &outcome, &workhorse, "its watch is active");
     w.ok(World::agent(&writer), Command::BoardUnwatch(OnBoardWatch { watch }));
     idle(&w, &writer);
@@ -1567,7 +1591,7 @@ fn a_writing_helper_a_schedule_watch_or_wait_brings_back_holds_the_leads_claim()
     let kept = w.store.find::<pill_proto::board::BoardWatch>(watch.as_str()).unwrap().expect("the premise: its watch kept through the move");
     assert!(kept.thread == writer && kept.project == project, "the premise: a Home helper's watch on the project's board: {kept:?}");
     idle(&w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "a Home helper's watch on the project's board will wake it: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "a Home helper's watch on the project's board will wake it: at work");
     w.ok(w.member(), Command::BoardUnwatch(OnBoardWatch { watch }));
     idle(&w, &writer);
     assert_eq!(conflict(&w, &project, &beside), None, "its watch removed: nothing written");
@@ -1590,13 +1614,13 @@ fn a_writing_helper_a_schedule_watch_or_wait_brings_back_holds_the_leads_claim()
     assert!(thread_row(&w, &writer).waiting_on.is_none(), "the premise: its turn's end let the wait go");
     assert!(thread_row(&w, &peer).peer_questions.iter().any(|q| q.id == question && q.from == writer), "the premise: its question still open at the peer");
     idle(&w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "a question of its own open at a peer, its answer brings it back: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "a question of its own open at a peer, its answer brings it back: at work");
     starts_nothing_beside(&mut w, &outcome, &workhorse, "its question is open at a peer");
     w.ok(World::agent(&peer), Command::ThreadAnswerPeer(ThreadAnswerPeer { question: question.clone(), text: "The six-hour one.".into() }));
     assert!(thread_row(&w, &peer).peer_questions.iter().all(|q| q.id != question), "the premise: answered, the question is closed");
     let back = thread_row(&w, &writer);
     assert!(back.state == ThreadState::Running || back.queued.iter().any(|m| !m.id.starts_with(FAILED)), "the premise: the answer brings it back: {:?}, queued {:?}", back.state, back.queued);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "the answer waits for its turn or runs: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "the answer waits for its turn or runs: at work");
     turn_done(&mut w, &writer);
     assert_eq!(conflict(&w, &project, &beside), None, "answered, its turn done: nothing written");
 
@@ -1623,7 +1647,7 @@ fn a_writing_helper_a_schedule_watch_or_wait_brings_back_holds_the_leads_claim()
     assert!(thread_row(&w, &writer).waiting_on.is_some(), "the premise: it waits on a peer between turns");
     assert!(thread_row(&w, &peer).peer_questions.is_empty(), "the premise: no question open at the peer");
     idle(&w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "waiting on a peer, it comes back by itself: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "waiting on a peer, it comes back by itself: at work");
     wait_on(&raw, None);
     drop(raw);
     assert!(thread_row(&w, &writer).waiting_on.is_none(), "the premise: its wait gone");
@@ -1639,7 +1663,7 @@ fn a_writing_helper_a_schedule_watch_or_wait_brings_back_holds_the_leads_claim()
     let row = thread_row(&w, &writer);
     assert!(row.waits_on_helpers.is_empty() && row.helper_wait_indefinite, "the premise: a wait with no end, on no helper yet: {:?}", row.waits_on_helpers);
     idle(&w, &writer);
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "waiting on its helpers with no end: at work");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held(&claim_of(&w, &lead)).as_str()), "waiting on its helpers with no end: at work");
     starts_nothing_beside(&mut w, &outcome, &workhorse, "it waits on its helpers with no end");
     w.ok(World::agent(&writer), command("thread.wait_helpers", json!({ "clear": true })));
     let row = thread_row(&w, &writer);
@@ -1673,7 +1697,7 @@ fn a_claim_is_weighed_by_its_thread_never_the_role_it_is_held_for() {
     assert_eq!(w.item(&item).holder, Holder::Agent { role: Some(docs.clone()) }, "the premise: held for an exempt role");
     assert_eq!(w.item(&item).claim.map(|c| c.thread), Some(writer.clone()), "the premise: claimed by a writer");
     let beside = probe(&mut w, &outcome, &workhorse, "Beside the writer's claim", touching(HUB_FILES));
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(under_way(RUNNER).as_str()), "the writer holding it decides");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(by_item(&item, RUNNER).as_str()), "the writer holding it decides");
 }
 
 // --------------------------------------- (9) Step 4c fix round (#19258)
@@ -1731,7 +1755,7 @@ fn a_writing_helper_at_home_still_holds_the_leads_claim() {
     move_thread(&mut w, &writer, None, &lead);
     assert!(thread_row(&w, &writer).holds_work, "the premise: still at work at Home");
     let beside = probe(&mut w, &outcome, &workhorse, "Beside the lead's claim", touching(HUB_FILES));
-    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(under_way(RUNNER).as_str()), "a Home helper writes under it too");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(by_item(&claim_of(&w, &lead), RUNNER).as_str()), "a Home helper writes under it too");
 }
 
 /// Read-only pruning: below a read-only helper every helper only reads,
@@ -1750,4 +1774,252 @@ fn helpers_below_a_read_only_helper_never_hold_the_leads_claim() {
     start(&mut w, &below);
     let beside = probe(&mut w, &outcome, &workhorse, "Beside the lead's claim", touching(HUB_FILES));
     assert_eq!(conflict(&w, &project, &beside), None, "below a read-only helper nothing writes");
+}
+
+// ------------------- (10) a finished thread's paths and who holds a path (#33783)
+
+/// `thread` says it finished, with `paths` (the same fields it registered).
+fn say_finished(w: &mut World, thread: &ThreadId, paths: &[&str]) {
+    let mut command = register(thread, paths);
+    if let Command::ThreadRegister(a) = &mut command {
+        a.reason = Some(RegReason::Finish);
+    }
+    w.ok(World::agent(thread), command);
+    assert_eq!(latest_reason(w, thread), Some(RegReason::Finish), "the premise: finished");
+}
+
+fn latest_reason(w: &World, thread: &ThreadId) -> Option<RegReason> {
+    w.store.registration_summary(thread).unwrap().latest_reason
+}
+
+/// The threads `threads_index` finds by `paths`, as the member asks.
+fn found_by_paths(w: &World, paths: &[&str]) -> Vec<ThreadId> {
+    let args: ThreadsIndexArgs = serde_json::from_value(json!({ "paths": paths, "all_projects": true, "status": "all" })).unwrap();
+    w.store.threads_index(&w.member(), &args, w.now).unwrap().threads.into_iter().map(|t| t.thread).collect()
+}
+
+/// A project whose workhorse `writer` registered [`RUNNER`], said it
+/// finished, then was woken again (running or queued) and, idle in
+/// between, claimed an item of no scope of its own.
+fn finished_then_woken() -> (World, ProjectId, OutcomeId, RoleId, ThreadId) {
+    let mut w = World::new();
+    let project = w.project("Spring launch");
+    let outcome = w.outcome(&project, "The work");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    set_at_once(&mut w, &workhorse, 8);
+    let writer = w.thread_in(&project, &workhorse, "Rework the runner");
+    focus(&mut w, &writer, &[RUNNER]);
+    say_finished(&mut w, &writer, &[RUNNER]);
+    let next = probe(&mut w, &outcome, &workhorse, "Next, no paths of its own", Probe::default());
+    claim(&mut w, &writer, &next);
+    start(&mut w, &writer);
+    assert_eq!(reg(&w, &writer).focus_paths, [RUNNER], "the premise: its paths kept");
+    (w, project, outcome, workhorse, writer)
+}
+
+/// A thread that said it finished holds nothing back by the paths it kept,
+/// woken again or claiming: not in the digest, a dispatch or the hub's own
+/// start. `threads_index` still finds it by them.
+#[test]
+fn a_finished_thread_woken_again_holds_nothing_back_by_its_kept_paths() {
+    let (mut w, project, outcome, workhorse, writer) = finished_then_woken();
+    assert_eq!(found_by_paths(&w, &[RUNNER]), vec![writer.clone()], "the index still finds it by its paths");
+    let beside = probe(&mut w, &outcome, &workhorse, "Beside the finished runner", touching(HUB_FILES));
+    assert_eq!(conflict(&w, &project, &beside), None, "a finished thread's paths held it back");
+    let results = dispatch(&mut w, &project, &[&beside], &workhorse);
+    assert!(results[0].ok, "{results:?}");
+    assert_eq!(latest_reason(&w, &writer), Some(RegReason::Finish));
+    // The hub's own start, in a world of its own (the dispatch above
+    // claimed the runner).
+    let (mut w, _, outcome, workhorse, _) = finished_then_woken();
+    assert!(hub_starts(&mut w, &outcome, &workhorse, RUNNER), "the hub held work back beside a finished thread");
+}
+
+/// The hub's summary of a finished thread (`discussion_refresh`: no title,
+/// its paths copied, `reason: update`) keeps it finished: its paths hold
+/// nothing back after it.
+#[test]
+fn a_hub_summary_of_a_finished_thread_keeps_it_finished() {
+    let (mut w, project, outcome, workhorse, writer) = finished_then_woken();
+    let at = reg(&w, &writer).revision_count;
+    let summary = Command::ThreadRegister(ThreadRegister {
+        thread: Some(writer.clone()),
+        title: String::new(),
+        short_desc: "The hub's summary, kept current.".into(),
+        focus_paths: None,
+        lineage_note: None,
+        reason: Some(RegReason::Update),
+        expect_revision: Some(at),
+    });
+    let written = w.hub(summary).expect("the hub's summary");
+    assert!(matches!(written.output, Output::Registered { changed: true, .. }), "{:?}", written.output);
+    let now = reg(&w, &writer);
+    assert_eq!((now.current_desc.as_str(), now.focus_paths.as_slice()), ("The hub's summary, kept current.", [RUNNER.to_owned()].as_slice()));
+    assert_eq!(latest_reason(&w, &writer), Some(RegReason::Finish), "the summary reopened it");
+    let beside = probe(&mut w, &outcome, &workhorse, "Beside the summarised runner", touching(HUB_FILES));
+    assert_eq!(conflict(&w, &project, &beside), None, "a summary re-armed a finished thread's paths");
+    assert!(hub_starts(&mut w, &outcome, &workhorse, RUNNER));
+}
+
+/// A finished thread registering again as under way with its paths given,
+/// even with every field the same, is a revision of its own: its paths hold
+/// work back again, named by the thread. With them left out, the same title
+/// and description only confirm it: finished still, holding nothing back.
+#[test]
+fn a_finished_thread_registering_again_holds_work_back_named_by_it() {
+    let (mut w, project, outcome, workhorse, writer) = finished_then_woken();
+    let at = reg(&w, &writer).revision_count;
+    let beside = probe(&mut w, &outcome, &workhorse, "Beside the reopened runner", touching(HUB_FILES));
+    for reason in [None, Some(RegReason::Update)] {
+        let mut left_out = register(&writer, &[]);
+        if let Command::ThreadRegister(a) = &mut left_out {
+            a.focus_paths = None;
+            a.reason = reason;
+        }
+        let said = w.ok(World::agent(&writer), left_out);
+        assert_eq!(said.output, Output::Registered { thread: writer.clone(), seq: at, changed: false, note: None }, "{reason:?}: its paths left out");
+        assert_eq!(latest_reason(&w, &writer), Some(RegReason::Finish), "{reason:?}");
+        assert_eq!(conflict(&w, &project, &beside), None, "{reason:?}: a confirmation re-armed its paths");
+    }
+    let again = w.ok(World::agent(&writer), register(&writer, &[RUNNER]));
+    assert_eq!(again.output, Output::Registered { thread: writer.clone(), seq: at + 1, changed: true, note: None }, "the same fields reopen it");
+    assert_eq!(latest_reason(&w, &writer), Some(RegReason::Update));
+    let words = by_thread(&writer, RUNNER);
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(words.as_str()));
+    let results = dispatch(&mut w, &project, &[&beside], &workhorse);
+    assert_eq!((results[0].code.as_deref(), results[0].error.as_deref()), (Some("path_overlap"), Some(words.as_str())), "{results:?}");
+    assert!(!hub_starts(&mut w, &outcome, &workhorse, RUNNER), "the hub started work beside a reopened thread");
+    // Said again, it is only a confirmation.
+    let confirmed = w.ok(World::agent(&writer), register(&writer, &[RUNNER]));
+    assert_eq!(confirmed.output, Output::Registered { thread: writer.clone(), seq: at + 1, changed: false, note: None });
+}
+
+/// A claimed item's scope is named by the item, never its claim thread:
+/// one the project's work sees, or one across a sealed wall it never
+/// names.
+#[test]
+fn a_claimed_items_scope_is_named_by_the_item_never_its_claim_thread() {
+    let mut w = World::new();
+    let project = w.project("Spring launch");
+    let outcome = w.outcome(&project, "The work");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    set_at_once(&mut w, &workhorse, 8);
+    // Held for no role in particular, claimed by a workspace role's
+    // thread, so the member may move it out later.
+    let mut file = item_under(&outcome, "Rework the runner");
+    file.holder = Some(Holder::Agent { role: None });
+    file.auto_dispatch = Some(false);
+    file.touches = vec![RUNNER.into()];
+    let (item, _) = w.file(w.member(), file);
+    let mover = w.role("Mover", |_| {});
+    let worker = w.thread_in(&project, &mover, "Runner");
+    claim(&mut w, &worker, &item);
+    // Its thread registered the same path: the claimed item is weighed
+    // first, and named.
+    focus(&mut w, &worker, &[RUNNER]);
+    let beside = probe(&mut w, &outcome, &workhorse, "Beside the claimed runner", touching(HUB_FILES));
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(by_item(&item, RUNNER).as_str()));
+
+    // Its claim thread moved behind a sealed wall: ungoverned, it is never
+    // named, while the item still holds by its own scope.
+    let sealed = w.project("Client A");
+    seal(&mut w, &sealed);
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: worker.clone(), project: Some(sealed.clone()) }));
+    assert_eq!(thread_row(&w, &worker).project.as_ref(), Some(&sealed), "the premise: moved behind the wall");
+    assert_eq!(w.item(&item).claim.map(|c| c.thread), Some(worker.clone()), "the premise: its claim kept");
+    let said = conflict(&w, &project, &beside);
+    assert_eq!(said.as_deref(), Some(by_item(&item, RUNNER).as_str()));
+    let results = dispatch(&mut w, &project, &[&beside], &workhorse);
+    assert_eq!(results[0].error.as_deref(), Some(by_item(&item, RUNNER).as_str()), "{results:?}");
+    assert!(!serde_json::to_string(&results).unwrap().contains(worker.as_str()), "the claim thread across the wall was named: {results:?}");
+}
+
+/// What holds `item` back, read for a caller that sees only the threads
+/// `sees` lets through (`project.check_in_state`), past the startup grace
+/// as [`conflict`] reads it.
+fn conflict_for(w: &World, project: &ProjectId, item: &ItemId, sees: &dyn Fn(&ThreadId) -> bool) -> Option<String> {
+    let (digest, text) = w.store.check_in_digest(project, w.now + EVENT_COALESCE_MS, Some(sees), Some(&pill_record::ReadGate::open())).unwrap();
+    digest.ready.iter().find(|r| r.item == *item).unwrap_or_else(|| panic!("{item} not ready in {text}")).conflict.clone()
+}
+
+/// Review 1 PoC A (#33783 Step 4, P2-1): the hourly check-in answered as
+/// `registry::reminder` asks ("re-confirm it with the same fields",
+/// `reason: hourly_refresh`, as `hub/tests/registry_nudge.rs` answers it)
+/// by a finished thread woken again is only a confirmation: it stays
+/// finished, and its kept paths hold nothing back.
+#[test]
+fn an_hourly_reconfirm_keeps_a_finished_thread_finished() {
+    let (mut w, project, outcome, workhorse, writer) = finished_then_woken();
+    let at = reg(&w, &writer).revision_count;
+    let mut hourly = register(&writer, &[RUNNER]);
+    if let Command::ThreadRegister(a) = &mut hourly {
+        a.reason = Some(RegReason::HourlyRefresh);
+    }
+    let said = w.ok(World::agent(&writer), hourly).output;
+    let latest = latest_reason(&w, &writer);
+    let beside = probe(&mut w, &outcome, &workhorse, "Beside the re-confirmed runner", touching(HUB_FILES));
+    let held = conflict(&w, &project, &beside);
+    let results = dispatch(&mut w, &project, &[&beside], &workhorse);
+    let report = format!("answer {said:?}; latest reason {latest:?}; digest conflict {held:?}; dispatch {:?}", results.first().map(|r| (r.ok, r.code.clone(), r.error.clone())));
+    assert_eq!(said, Output::Registered { thread: writer.clone(), seq: at, changed: false, note: None }, "{report}");
+    assert_eq!(latest, Some(RegReason::Finish), "{report}");
+    assert_eq!(held, None, "{report}");
+    assert!(results[0].ok, "{report}");
+}
+
+/// Review 1 PoC B (#33783 Step 4, P2-2): read for a caller that does not
+/// see the thread whose focus paths hold a ready item back
+/// (`project.check_in_state`'s `sees`), the item has no `conflict`
+/// (`hub::Busy::seen_by`): that thread is never named. One that sees it is
+/// told who.
+#[test]
+fn a_callers_digest_never_names_a_holder_thread_it_does_not_see() {
+    let mut w = World::new();
+    let project = w.project("Spring launch");
+    let outcome = w.outcome(&project, "The work");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    set_at_once(&mut w, &workhorse, 8);
+    let writer = w.thread_in(&project, &workhorse, "Rework the runner");
+    focus(&mut w, &writer, &[RUNNER]);
+    start(&mut w, &writer);
+    let beside = probe(&mut w, &outcome, &workhorse, "Beside the writer", touching(HUB_FILES));
+    let not_writer = |thread: &ThreadId| thread != &writer;
+    let said = conflict_for(&w, &project, &beside, &not_writer);
+    assert_eq!(said, None, "told of a thread the caller does not see");
+    let everyone = |_: &ThreadId| true;
+    assert_eq!(conflict_for(&w, &project, &beside, &everyone).as_deref(), Some(by_thread(&writer, RUNNER).as_str()), "a caller that sees it is told who");
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(by_thread(&writer, RUNNER).as_str()), "the project's own read is told who");
+}
+
+/// P2-2's companion: read for a caller that does not see the thread that
+/// owes a claimed item (`check_in::BehindSight::sees`), a ready item that
+/// item's scope holds back has no `conflict`: that item is never named. One
+/// that sees it is told which item.
+#[test]
+fn a_callers_digest_never_names_a_holder_item_it_does_not_see() {
+    let mut w = World::new();
+    let project = w.project("Spring launch");
+    let outcome = w.outcome(&project, "The work");
+    let workhorse = w.project_role(&project, ProjectRole::Workhorse);
+    set_at_once(&mut w, &workhorse, 8);
+    // Owed by a thread of the project (under no outcome), claimed by a
+    // worker that registered no paths of its own.
+    let owner = w.thread_in(&project, &workhorse, "Plan the runner work");
+    let mut file = item_under(&outcome, "Rework the runner");
+    file.outcome = None;
+    file.thread = Some(owner.clone());
+    file.holder = Some(Holder::Agent { role: Some(workhorse.clone()) });
+    file.auto_dispatch = Some(false);
+    file.touches = vec![RUNNER.into()];
+    let (blocker, _) = w.file(w.member(), file);
+    assert_eq!(w.item(&blocker).thread.as_ref(), Some(&owner), "the premise: owed by its thread");
+    let worker = w.thread_in(&project, &workhorse, "Runner");
+    claim(&mut w, &worker, &blocker);
+    let beside = probe(&mut w, &outcome, &workhorse, "Beside the claimed runner", touching(HUB_FILES));
+    assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(by_item(&blocker, RUNNER).as_str()), "the premise: the project's own read names it");
+    let not_owner = |thread: &ThreadId| thread != &owner;
+    let said = conflict_for(&w, &project, &beside, &not_owner);
+    assert_eq!(said, None, "told of an item the caller does not see");
+    let everyone = |_: &ThreadId| true;
+    assert_eq!(conflict_for(&w, &project, &beside, &everyone).as_deref(), Some(by_item(&blocker, RUNNER).as_str()), "a caller that sees it is told which");
 }

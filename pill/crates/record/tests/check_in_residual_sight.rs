@@ -223,10 +223,10 @@ fn met(tag: &str) -> Met {
     let focus = d.ready("Meets its focus", |file| file.touches = vec!["work/crates/shared/mods/focus".into()]);
     let probes = vec![
         (named, format!("overlaps claimed `{secret}`")),
-        (path, format!("touches `{SECRET_PATH}` under way")),
-        (touch, format!("touches `{SECRET_TOUCH}` under way")),
+        (path, format!("claimed `{secret}` touches `{SECRET_PATH}` under way")),
+        (touch, format!("claimed `{secret}` touches `{SECRET_TOUCH}` under way")),
         (lane, format!("lane `{HOT}` full 1/1")),
-        (focus, format!("touches `{SECRET_FOCUS}` under way")),
+        (focus, format!("thread `{hidden}` touches `{SECRET_FOCUS}` under way")),
     ];
     Met { d, hidden, secret, probes }
 }
@@ -285,7 +285,7 @@ fn a_conflict_with_work_the_caller_sees_is_still_said() {
     let blind = |t: &ThreadId| *t != hidden;
     let (digest, text) = d.read(Some(&blind));
     let row = digest.ready.iter().find(|r| r.item == beside).unwrap_or_else(|| panic!("ready: {text}"));
-    assert_eq!(row.conflict.as_deref(), Some("touches `work/crates/shared/mods/handbook/guide.rs` under way"), "{text}");
+    assert_eq!(row.conflict.as_deref(), Some(format!("claimed `{own}` touches `work/crates/shared/mods/handbook/guide.rs` under way").as_str()), "{text}");
     assert_eq!(conflicts(&digest, &probes, &text), vec![None; 5], "{text}");
     assert_eq!((digest.ready_conflicted_count, digest.ready_actionable_count), (1, 5), "{text}");
     assert_eq!(placeable(&digest, &d.role), (6, 5), "{text}");
@@ -310,6 +310,7 @@ const HOLDINGS: [Holding; 6] = [Holding::Idle, Holding::Running, Holding::Archiv
 struct Shared {
     d: Desk,
     hidden: ThreadId,
+    item: ItemId,
     probes: [(ItemId, String); 3],
 }
 
@@ -344,7 +345,7 @@ fn shared(holding: Holding) -> Shared {
     }
     assert_eq!(d.w.item(&item).claim.map(|c| c.thread), Some(hidden.clone()), "the premise: claimed still");
     let none = String::new();
-    Shared { d, hidden, probes: [(by_scope, none.clone()), (by_focus, none.clone()), (by_lane, none)] }
+    Shared { d, hidden, item, probes: [(by_scope, none.clone()), (by_focus, none.clone()), (by_lane, none)] }
 }
 
 /// A claimed item the caller sees, held by a thread it does not, is told
@@ -356,10 +357,14 @@ fn shared(holding: Holding) -> Shared {
 fn an_unseen_claim_threads_state_backs_no_conflict() {
     let lane = Some(format!("lane `{HOT}` full 1/1"));
     for holding in HOLDINGS {
-        let Shared { d, hidden, probes } = shared(holding);
+        let Shared { d, hidden, item, probes } = shared(holding);
         let writing = matches!(holding, Holding::Idle | Holding::Running);
         let works = if writing {
-            vec![Some("touches `work/crates/shared/mods/type/mod.rs` under way".to_owned()), Some(format!("touches `{SECRET_FOCUS}` under way")), lane.clone()]
+            vec![
+                Some(format!("claimed `{item}` touches `work/crates/shared/mods/type/mod.rs` under way")),
+                Some(format!("thread `{hidden}` touches `{SECRET_FOCUS}` under way")),
+                lane.clone(),
+            ]
         } else {
             vec![None, None, lane.clone()]
         };
@@ -406,7 +411,7 @@ fn an_exempt_leads_claim_is_backed_only_by_a_writing_helper_the_caller_sees() {
     }
 
     d.start(&helper);
-    let held = Some("touches `work/crates/shared/mods/type/mod.rs` under way".to_owned());
+    let held = Some(format!("claimed `{item}` touches `work/crates/shared/mods/type/mod.rs` under way"));
     for ((caller, who), want) in callers.into_iter().zip([held.clone(), held, None]) {
         let (digest, text) = d.read(caller);
         assert_eq!(conflicts(&digest, &probes, &text), vec![want.clone()], "{who}: {text}");
