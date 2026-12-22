@@ -873,7 +873,7 @@ which certificates it trusts, or where a profile lives:
   `PYTHONHOME`, `PYTHONUSERBASE`, `PERL5OPT`, `PERL5LIB`, `PERLLIB`,
   `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`,
   `JDK_JAVA_OPTIONS`, `CLASSPATH`, `IBM_JAVA_OPTIONS`,
-  `OPENJ9_JAVA_OPTIONS`, `JAVA_HOME`, `JAVA_LIBRARY_PATH`,
+  `OPENJ9_JAVA_OPTIONS`, `JAVA_HOME`, `JAVA_LIBRARY_PATH`, `GHCRTS`,
   `DOTNET_STARTUP_HOOKS`, `LUA_INIT`, `LUA_INIT_*`,
   `LUA_PATH`, `LUA_PATH_*`, `LUA_CPATH`, `LUA_CPATH_*`,
   `ELECTRON_RUN_AS_NODE`, `BUN_BE_BUN`,
@@ -881,7 +881,9 @@ which certificates it trusts, or where a profile lives:
   (`BUN_BE_BUN=1` turns any Bun-compiled standalone CLI into a full `bun`,
   so not even an opt-out value may set it; `BUN_INSPECT` and
   `BUN_INSPECT_*`, `BUN_INSPECT_PRELOAD` among them, open Bun's debugger or
-  load code before the program.)
+  load code before the program. `GHCRTS` feeds a GHC program, hledger or
+  pandoc, runtime options such as `-S<file>`, which write a file even
+  behind a pinned `--RTS`.)
 - **Git:** `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS`,
   `GIT_EXEC_PATH`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
   `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`,

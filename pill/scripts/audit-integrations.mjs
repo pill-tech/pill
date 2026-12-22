@@ -277,6 +277,9 @@ const DANGEROUS_ENV = new Set([
   // Where Shopify CLI's own HTTP agent sends its traffic, and what it exempts.
   // Never a `SHOPIFY_` prefix: a profile's store is `SHOPIFY_FLAG_STORE`.
   'SHOPIFY_HTTP_PROXY', 'SHOPIFY_HTTPS_PROXY', 'SHOPIFY_NO_PROXY',
+  // A GHC program's runtime options: `GHCRTS=-S<file>` writes a file even
+  // behind a pinned `--RTS` (hledger, pandoc).
+  'GHCRTS',
 ]);
 const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'LUA_PATH_', 'LUA_CPATH_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
@@ -4686,6 +4689,8 @@ async function selfTest() {
   ok(!dangerousEnv('MAGICK_THREAD_LIMIT') && !dangerousEnv('MAGICK_MEMORY_LIMIT'), 'only ImageMagick\'s policy and coder folders are refused');
   for (const name of ['SHOPIFY_HTTP_PROXY', 'SHOPIFY_HTTPS_PROXY', 'SHOPIFY_NO_PROXY', 'shopify_http_proxy', 'shopify_https_proxy', 'shopify_no_proxy']) ok(dangerousEnv(name), `env ${name} allowed`);
   ok(!envReserved('SHOPIFY_FLAG_STORE') && !envReserved('SHOPIFY_CLI_NO_ANALYTICS'), 'only Shopify CLI\'s proxy variables are refused');
+  for (const name of ['GHCRTS', 'ghcrts', 'GhcRts']) ok(dangerousEnv(name), `env ${name} allowed`);
+  ok(!dangerousEnv('GHCRTS_TOKEN') && !dangerousEnv('HLEDGER_GHCRTS') && !dangerousEnv('GHC_RTS'), 'only GHCRTS itself is refused');
   for (const name of ['HF_HOME', 'STRIPE_NO_AUTO_UPDATE', 'BW_SESSION', 'SENTRY_CONFIG_DIR']) ok(!dangerousEnv(name), `env ${name} refused`);
   // The node's env_reserved: bare EDITOR/VISUAL/PAGER and the rest are
   // refused even emptied; a tool's own pager switch and the baseline pass.

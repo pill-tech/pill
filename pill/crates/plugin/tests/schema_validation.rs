@@ -3139,6 +3139,23 @@ fn imagemagicks_policy_and_coder_folders_cannot_be_set() {
     cases.valid("a variable that only starts like ImageMagick's", template(), |m| m["auth"]["secrets"][0]["env"] = json!("MAGICK_THREAD_LIMIT"));
 }
 
+/// #47908 R2: GHC's runtime options (`GHCRTS=-S<file>` writes a file even
+/// behind a pinned `--RTS`) are never set, nor named by a secret or a
+/// profile's config variable, whatever their case.
+#[test]
+fn ghc_runtime_options_cannot_be_set() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for name in ["GHCRTS", "ghcrts"] {
+        for value in ["-S/tmp/x", ""] {
+            cases.refused(&format!("an override {name}={value:?}"), template(), |m| m["runtime"]["env_overrides"][name] = json!(value), &format!("/runtime/env_overrides/{name}"), "propertyNames");
+        }
+    }
+    cases.refused("a secret in GHCRTS", template(), |m| m["auth"]["secrets"][0]["env"] = json!("GHCRTS"), "/auth/secrets/0/env", "not");
+    cases.refused("a config folder in GHCRTS", template(), |m| m["profiles"]["config_dir_env"] = json!("GHCRTS"), "/profiles/config_dir_env", "not");
+    cases.valid("a variable that only starts like GHC's", template(), |m| m["auth"]["secrets"][0]["env"] = json!("GHCRTS_TOKEN"));
+}
+
 #[test]
 fn uv_constraints_are_bounded_and_uv_only() {
     let schema = schema();

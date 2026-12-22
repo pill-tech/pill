@@ -5925,6 +5925,10 @@ pub const DANGEROUS_ENV: &[&str] = &[
     // exempts: the node's to say. Three names, never a `SHOPIFY_` prefix: a
     // profile's store is `SHOPIFY_FLAG_STORE`.
     "SHOPIFY_HTTP_PROXY", "SHOPIFY_HTTPS_PROXY", "SHOPIFY_NO_PROXY",
+    // A GHC program's runtime options (hledger, pandoc, ...): `GHCRTS=-S<file>`
+    // writes a statistics file wherever it points, even behind a pinned
+    // `--RTS`, which fences only the command line.
+    "GHCRTS",
 ];
 
 /// Prefixes of the same kind. `TELEGRAM_PROXY_*` is where telegram-mcp's
@@ -13895,6 +13899,20 @@ mod tests {
             assert!(is_dangerous_env(name) && env_reserved(name), "{name}");
         }
         assert!(!is_dangerous_env("MAGICK_THREAD_LIMIT") && !is_dangerous_env("MAGICK_MEMORY_LIMIT"));
+    }
+
+    /// #47908 R2: GHC's runtime reads `GHCRTS` whatever the command line
+    /// says (`GHCRTS=-S<file>` wrote behind a pinned `--RTS`), so no
+    /// manifest, secret or profile may name it, whatever its case, and the
+    /// node refuses it at every run.
+    #[test]
+    fn ghc_runtime_options_cannot_be_set() {
+        for name in ["GHCRTS", "ghcrts", "GhcRts"] {
+            assert!(is_dangerous_env(name) && env_reserved(name), "{name}");
+        }
+        for name in ["GHCRTS_TOKEN", "HLEDGER_GHCRTS", "GHC_RTS", "GHC_VERSION"] {
+            assert!(!is_dangerous_env(name), "{name}: only GHCRTS itself is GHC's runtime options");
+        }
     }
 
     /// Review 1 N2 (#13527): the node's backstop refuses every variable a
