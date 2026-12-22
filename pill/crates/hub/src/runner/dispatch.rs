@@ -1676,7 +1676,9 @@ impl Runner {
 
     /// A project's check-in turn ended (`TurnEnded`): its scorecard goes
     /// to the record, with the calls it made and how it began, from a task
-    /// of its own so the turn's end never waits on that write. An end of
+    /// of its own so the turn's end never waits on that write. What it did
+    /// is counted up to the revision its turn ended at (`end_rev`): a next
+    /// turn begun before that write lands is never this one's. An end of
     /// another turn of the thread than the one counted scores nothing.
     pub(super) fn score_check_in(&mut self, thread: &ThreadId, event: &Event) {
         let Some(start) = self.check_in_turns.get(thread) else { return };
@@ -1691,6 +1693,7 @@ impl Runner {
             thread: thread.clone(),
             started_at: start.started_at,
             start_rev: start.start_rev,
+            end_rev: Some(event.rev.0),
             tool_calls: calls.tool_calls,
             read_calls: calls.read_calls,
             free_slots_before: start.free_slots_before,

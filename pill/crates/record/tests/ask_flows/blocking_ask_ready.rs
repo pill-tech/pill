@@ -414,6 +414,7 @@ fn a_blocking_ask_keeps_an_ungated_item_out_of_ready_and_friction() {
                 thread: check_in.id.clone(),
                 started_at,
                 start_rev: 0,
+                end_rev: None,
                 tool_calls: 0,
                 read_calls: 0,
                 free_slots_before: 4,

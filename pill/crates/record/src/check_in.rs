@@ -109,6 +109,11 @@ const SCORECARDS_SHOWN: usize = 3;
 /// A day, in ms: an item untouched `stale_item_days` of them nobody has is
 /// a stale candidate.
 const DAY_MS: Millis = 24 * 60 * 60 * 1000;
+/// The furthest back a check-in's delta reads: a project checked in with
+/// last longer ago (one back after weeks of quiet) has its delta read from
+/// the newest revision this old ([`delta`]), never the whole history since,
+/// and says so.
+pub const DELTA_LOOKBACK_MS: Millis = DAY_MS;
 /// How long after the last Horizon check an active project's periodic
 /// check-in carries the next one.
 pub const HORIZON_ACTIVE_MS: Millis = 4 * 60 * 60 * 1000;
@@ -243,7 +248,14 @@ pub struct BoardDepth {
 /// What changed since the last periodic check-in opened.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Delta {
+    /// The revision it is read from: the last periodic check-in's, or, when
+    /// that is older than [`DELTA_LOOKBACK_MS`], the newest that old.
     pub since_rev: u64,
+    /// The last periodic check-in's revision, when it was older than
+    /// [`DELTA_LOOKBACK_MS`] and the delta reads from `since_rev` instead:
+    /// only the last day is counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capped_from_rev: Option<u64>,
     pub closed: Vec<String>,
     pub closed_count: usize,
     pub asks_raised: Vec<String>,
@@ -1245,7 +1257,19 @@ pub(crate) fn time_of(ctx: &Ctx, since: Revision) -> R<Option<Millis>> {
 /// (`behind_seen`): closed, unblocked, lapsed, reclaimed or said stuck,
 /// one it does not see is neither named nor counted. Nor is a failed turn
 /// of a thread it does not see (`seen`, [`failed_turns`]).
+///
+/// Read from no further back than [`DELTA_LOOKBACK_MS`]: a project whose
+/// last check-in is older reads from the newest revision that old
+/// (`rev_at_or_before`, a search on the events' sequence), so none of its
+/// reads walks weeks of history inside the tick's write or a
+/// `project.check_in_state` read, and the delta says it was capped.
 fn delta(ctx: &Ctx, project: &Project, since: Revision, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Delta> {
+    let last = since;
+    let since = match rev_at_or_before(ctx.conn, ctx.now.saturating_sub(DELTA_LOOKBACK_MS))? {
+        Some(floor) if floor > since.0 => Revision(floor),
+        _ => since,
+    };
+    let capped_from_rev = (since != last).then_some(last.0);
     let rev = Sql::Integer(since.0 as i64);
     let of = Sql::Text(project.id.to_string());
     let mut closed = Vec::new();
@@ -1275,14 +1299,22 @@ fn delta(ctx: &Ctx, project: &Project, since: Revision, seen: &mut AskSight<'_>,
     }
     // Ready now, and its last wait resolved since: written again for any
     // other reason (reserved, released, a new item behind it, a hold), an
-    // item ready long before is never counted again.
+    // item ready long before is never counted again. Since is by the
+    // revision it was resolved at, as every other count here is: one
+    // resolved as the last check-in opened (that revision, the same
+    // millisecond) was the last one's, never this one's too. A resolution
+    // kept before its revision was goes by its time.
     let mut unblocked: Vec<Item> = Vec::new();
-    if let Some(from) = time_of(ctx, since)? {
-        for item in ctx.list::<Item>(FREED_SINCE, &[of, rev])? {
-            let freed = item.open_waits().next().is_none() && item.waits_on.iter().filter_map(|w| w.resolved.as_ref().map(|r| r.at)).max().is_some_and(|at| at >= from);
-            if freed && behind_seen.sees(ctx, &item)? {
-                unblocked.push(item);
-            }
+    let from = time_of(ctx, since)?;
+    for item in ctx.list::<Item>(FREED_SINCE, &[of, rev])? {
+        let last = item.waits_on.iter().filter_map(|w| w.resolved.as_ref()).max_by_key(|r| (r.at, r.rev));
+        let freed = item.open_waits().next().is_none()
+            && last.is_some_and(|r| match r.rev {
+                Some(at) => at > since,
+                None => from.is_some_and(|from| r.at >= from),
+            });
+        if freed && behind_seen.sees(ctx, &item)? {
+            unblocked.push(item);
         }
     }
     unblocked.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
@@ -1296,6 +1328,7 @@ fn delta(ctx: &Ctx, project: &Project, since: Revision, seen: &mut AskSight<'_>,
         claims_reclaimed: of(EventKind::ItemClaimReclaimed),
         items_stuck: of(EventKind::ItemStuck),
         since_rev: since.0,
+        capped_from_rev,
         closed: items(&closed),
         closed_count: closed.len(),
         asks_raised: asks(&raised),
@@ -5041,12 +5074,18 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
                 }
                 text
             };
-            let mut delta = vec![
+            let mut delta = Vec::new();
+            // Its last check-in longer ago than the delta reads: said first,
+            // so no count below reads as the whole time since.
+            if d.capped_from_rev.is_some() {
+                delta.push(format!("last {}h only (the last check-in was longer ago)", DELTA_LOOKBACK_MS / 3_600_000));
+            }
+            delta.extend([
                 part("closed or dropped", &d.closed, d.closed_count),
                 part("asks raised", &d.asks_raised, d.asks_raised_count),
                 part("asks answered", &d.asks_answered, d.asks_answered_count),
                 part("unblocked", &d.unblocked, d.unblocked_count),
-            ];
+            ]);
             for (n, one, many) in [
                 (d.failed_turns, "failed turn", "failed turns"),
                 (d.claims_lapsed, "claim lapsed", "claims lapsed"),
@@ -5591,22 +5630,34 @@ pub(crate) struct OpenedPeriodic {
 /// the Horizon check it failed with), none is worked out or stamped.
 pub(crate) fn open_periodic_with(ctx: &mut Ctx, project: &ProjectId, count_down: bool, horizon: bool) -> R<OpenedPeriodic> {
     let row: Project = ctx.need(project.as_str())?;
-    let (mut row, since, pruned) = opened_row(ctx, row, count_down, horizon)?;
-    if pruned {
-        ctx.emit(
-            EventKind::ProjectCheckInLedgerSet,
-            ctx::row_ref(&row),
-            json!({ "holds": row.check_in_ledger.holds.len(), "commitments": row.check_in_ledger.commitments.len(), "pending_asks": row.check_in_ledger.pending_asks.len(), "by": Actor::Hub, "pruned": true }),
-        );
+    let (mut row, since, changed) = opened_row(ctx, row, count_down, horizon)?;
+    if let Some(changed) = changed {
+        let l = &row.check_in_ledger;
+        let mut detail = json!({ "holds": l.holds.len(), "commitments": l.commitments.len(), "pending_asks": l.pending_asks.len(), "by": Actor::Hub });
+        match changed {
+            LedgerChange::Pruned => detail["pruned"] = json!(true),
+            LedgerChange::CountedDown => detail["counted_down"] = json!(true),
+        }
+        ctx.emit(EventKind::ProjectCheckInLedgerSet, ctx::row_ref(&row), detail);
     }
     ctx.put(&mut row)?;
     Ok(since)
 }
 
+/// How a check-in opening changed the ledger, as its event says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LedgerChange {
+    /// A hold, an ask no longer open or an expired mark was let go of.
+    Pruned,
+    /// Nothing went: its holds only counted one check-in down.
+    CountedDown,
+}
+
 /// The project's row as [`open_periodic_with`] leaves it, what it opened
-/// from, and whether its ledger changed. Reads only: a check-in prepared
-/// beside the writer (`hub::prepare_check_in`) tells what this row says.
-pub(crate) fn opened_row(ctx: &Ctx, mut row: Project, count_down: bool, horizon: bool) -> R<(Project, OpenedPeriodic, bool)> {
+/// from, and how its ledger changed, if it did. Reads only: a check-in
+/// prepared beside the writer (`hub::prepare_check_in`) tells what this row
+/// says.
+pub(crate) fn opened_row(ctx: &Ctx, mut row: Project, count_down: bool, horizon: bool) -> R<(Project, OpenedPeriodic, Option<LedgerChange>)> {
     let project = &row.id.clone();
     // Worked out before this check-in counts as the last one.
     let horizon_since = if horizon { horizon_due_since(&row, ctx.now) } else { None };
@@ -5670,8 +5721,17 @@ pub(crate) fn opened_row(ctx: &Ctx, mut row: Project, count_down: bool, horizon:
     row.check_in_ask_refreshed_at = refreshed;
     row.last_check_in_rev = Some(ctx.rev);
     row.last_check_in_at = Some(ctx.now);
-    let pruned = row.check_in_ledger != before;
-    Ok((row, since, pruned))
+    // Pruned only when something went (a hold, an ask no longer open, an
+    // expired mark): holds that only counted one check-in down are said so,
+    // never as pruned.
+    let l = &row.check_in_ledger;
+    let went = l.holds.len() != before.holds.len() || l.pending_asks.len() != before.pending_asks.len() || l.efficiency_marks.len() != before.efficiency_marks.len();
+    let changed = match (went, *l != before) {
+        (true, _) => Some(LedgerChange::Pruned),
+        (false, true) => Some(LedgerChange::CountedDown),
+        (false, false) => None,
+    };
+    Ok((row, since, changed))
 }
 
 /// Whether a hold's `release_item` is closed and seen by the project's
@@ -6124,15 +6184,19 @@ struct Done {
     asks_answered: u32,
 }
 
-/// Whether a holder is one of the project's roles that takes handed work,
-/// not its Hive: an item held for it is placed.
+/// Whether a holder is one of the project's roles the hub starts handed
+/// work in, as [`hub::dispatch_role`] has it: it takes handed work, is not
+/// the Hive, and its own `auto_dispatch` is on. An item held for it with
+/// its own `auto_dispatch` on is placed; one held for a role the hub never
+/// starts (`auto_dispatch` off on the role) waits for a hand, placed
+/// nowhere.
 fn placed_with(ctx: &Ctx, project: &ProjectId, holder: &serde_json::Value, roles: &mut HashMap<String, bool>) -> R<bool> {
     let Ok(Holder::Agent { role: Some(role) }) = serde_json::from_value::<Holder>(holder.clone()) else { return Ok(false) };
     if let Some(known) = roles.get(role.as_str()) {
         return Ok(*known);
     }
     let worker = ctx.get::<Role>(role.as_str())?.is_some_and(|r| {
-        matches!(&r.scope, Scope::Project { project: of } if of == project) && r.project_role != Some(ProjectRole::Hive) && r.takes_handovers()
+        matches!(&r.scope, Scope::Project { project: of } if of == project) && r.project_role != Some(ProjectRole::Hive) && r.takes_handovers() && r.auto_dispatch
     });
     roles.insert(role.to_string(), worker);
     Ok(worker)
@@ -6142,18 +6206,25 @@ fn placed_with(ctx: &Ctx, project: &ProjectId, holder: &serde_json::Value, roles
 /// thread), read with [`crate::store::read_events_since_where`].
 pub(crate) const DONE_BY_WHERE: &str = "json_extract(actor, '$.thread') = ?2";
 
-/// What `thread` did after `start_rev`, by the record's events:
-/// - placed (each item once): an item it claimed for a worker it started, one it filed or
-///   held for a worker role the hub may start (`auto_dispatch` not
-///   false); never one held back to Hive, the member, a time or nobody;
+/// What `thread` did after `start_rev`, up to `end_rev` (its turn's end,
+/// when known: what it did in a later turn is that turn's), by the
+/// record's events:
+/// - placed (each item once): an item it claimed for a worker it started
+///   (never one it claimed for itself), one it filed or held for a worker
+///   role the hub may start with the item's own `auto_dispatch` on as it
+///   stands once handed on ([`placed_with`]); never one held back to Hive,
+///   the member, a time or nobody;
 /// - released: a claim it let go of, or another thread's claim its hold
 ///   cleared;
 /// - closed: an item closed or dropped;
 /// - asked: an ask raised;
 /// - answered: an ask answered (kept by no scorecard: it says only that the
 ///   turn did something).
-fn done_by(ctx: &Ctx, project: &ProjectId, thread: &ThreadId, start_rev: u64) -> R<Done> {
-    let events = crate::store::read_events_since_where(ctx.conn, Revision(start_rev), DONE_BY_WHERE, &[Sql::Text(thread.to_string())])?;
+fn done_by(ctx: &Ctx, project: &ProjectId, thread: &ThreadId, start_rev: u64, end_rev: Option<u64>) -> R<Done> {
+    let mut events = crate::store::read_events_since_where(ctx.conn, Revision(start_rev), DONE_BY_WHERE, &[Sql::Text(thread.to_string())])?;
+    if let Some(end) = end_rev {
+        events.retain(|event| event.rev.0 <= end);
+    }
     let mut roles = HashMap::new();
     // Each item placed once, however many of its events say so (filed for
     // a role, then claimed for the worker the thread started).
@@ -6164,16 +6235,20 @@ fn done_by(ctx: &Ctx, project: &ProjectId, thread: &ThreadId, start_rev: u64) ->
         match event.kind {
             // Claimed for a worker it started, or started by its
             // `item.batch` (the dispatch is the thread's own).
+            // A claim it took for itself (`item.claim` by the check-in)
+            // starts no worker: it is its own work, never a dispatch.
             EventKind::ItemClaimed | EventKind::ItemDispatched => {
-                placed.insert(&event.row.id);
+                if d["thread"].as_str() != Some(thread.as_str()) {
+                    placed.insert(&event.row.id);
+                }
             }
             EventKind::ItemFiled => {
-                if d["auto_dispatch"] != false && placed_with(ctx, project, &d["holder"], &mut roles)? {
+                if d["auto_dispatch"] == true && placed_with(ctx, project, &d["holder"], &mut roles)? {
                     placed.insert(&event.row.id);
                 }
             }
             EventKind::ItemHeld => {
-                if d["auto_dispatch"] != false && placed_with(ctx, project, &d["to"], &mut roles)? {
+                if d["auto_dispatch"] == true && placed_with(ctx, project, &d["to"], &mut roles)? {
                     placed.insert(&event.row.id);
                 }
                 if d["cleared"]["thread"].as_str().is_some_and(|by| by != thread.as_str()) {
@@ -6241,7 +6316,7 @@ pub(crate) fn scored(ctx: &mut Ctx, a: &CheckInScored) -> R<Output> {
     if !is_its_check_in {
         return Ok(Output::Skipped { reason: "not the project's check-in".into() });
     }
-    let done = done_by(ctx, &project.id, &a.thread, a.start_rev)?;
+    let done = done_by(ctx, &project.id, &a.thread, a.start_rev, a.end_rev)?;
     let (ready_waiting_after, ready_actionable_after) = ready_after(ctx, &project)?;
     let card = CheckInScorecard {
         thread: a.thread.clone(),
@@ -8181,6 +8256,10 @@ mod digest_read_tests {
     /// are: far fewer than one for each.
     const GROWTH: i64 = 200;
 
+    /// When the scene is read: within [`super::DELTA_LOOKBACK_MS`] of all it
+    /// did, so its delta is read from its last check-in, uncapped.
+    const READ_AT: pill_proto::Millis = super::DELTA_LOOKBACK_MS / 2;
+
     /// Each statement this connection keeps that ran since it was last
     /// asked, with the virtual machine steps it took; counted from nothing
     /// after.
@@ -8280,7 +8359,7 @@ mod digest_read_tests {
         ran(store.test_conn());
         let asked = CheckInStateArgs { actionable_only: true, ready_limit: Some(50), ..Default::default() };
         let gate = crate::board::ReadGate::open();
-        let (digest, _) = store.check_in_digest_filtered(project, 100_000_000, None, Some(&gate), None, None, &asked, true).unwrap();
+        let (digest, _) = store.check_in_digest_filtered(project, READ_AT, None, Some(&gate), None, None, &asked, true).unwrap();
         (digest, ran(store.test_conn()))
     }
 
@@ -8373,7 +8452,7 @@ mod digest_read_tests {
         let callers: [(Caller<'_>, bool); 3] = [(None, true), (Some(&everyone), true), (Some(&blind), false)];
         for (caller, sees) in callers {
             ran(store.test_conn());
-            let ledger = store.check_in_ledger_filtered(&project, 100_000_000, caller).unwrap();
+            let ledger = store.check_in_ledger_filtered(&project, READ_AT, caller).unwrap();
             let ran = ran(store.test_conn());
             let holds: Vec<_> = ledger.holds.iter().map(|hold| (&hold.item, hold.release_item.as_ref())).collect();
             if sees {

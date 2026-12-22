@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use pill_hub::{Config, Hub, ManualClock};
+use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::command::*;
 use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome};
 use pill_proto::*;
@@ -564,6 +564,67 @@ async fn a_check_in_turn_is_scored_with_the_calls_it_made_as_it_ends() {
     let cards = scorecards(&hub, &project_id, 2).await;
     let card = cards.last().unwrap();
     assert_eq!((&card.thread, card.tool_calls, card.read_calls, card.outcome.as_str()), (&next, 0, 0, "failed"), "{card:?}");
+}
+
+/// A role with a limit, through the runner: its free slots as the check-in
+/// began and as it was scored are both said, and differ by the worker the
+/// check-in placed, its one dispatch (made before the revision its turn
+/// ended at, so counted).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_in_that_places_a_worker_is_scored_with_the_slot_it_took() {
+    let scratch = Scratch::new("check-in-scored-slots");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node_id: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(NODE_KEY) }));
+    member.harness("a-harness");
+    let (project, _) = member.project_with("Spring launch", json!({ "harness": "a-harness" }));
+    let project_id = ProjectId::parse(&project).unwrap();
+    let of = project_id.clone();
+    let workhorse = hub
+        .record
+        .read(move |store| Ok(store.all::<Role>()?.into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && r.scope == Scope::Project { project: of.clone() }).expect("its workhorse").id))
+        .await
+        .unwrap();
+    member.done("role.update", json!({ "role": workhorse, "harness": "a-harness", "at_once": 3 }));
+    let (mut node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), NODE_KEY).await;
+    // Open work for the schedule's check-in to look at.
+    member.done("board.task_create", json!({ "project": project, "channel": "ops/queue", "text": "Post the weekly note" }));
+
+    clock.advance(11 * MINUTE);
+    let turn = check_in_turn(&hub, &mut node).await;
+    let check_in = turn.thread.clone();
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&check_in, 1, started()))).await;
+    node.until("the start, acknowledged", |frame| acked(frame, &check_in, 1)).await;
+    // Filed by the check-in itself, held back from the hub: no placement
+    // until it starts the worker.
+    let filed = tool(&mut node, "c1", &check_in, "item_file", json!({ "project": project, "title": "Print the kit", "closes_on": { "kind": "manual" }, "holder": { "kind": "agent", "role": workhorse }, "auto_dispatch": false })).await;
+    let item = filed["output"]["item"].as_str().unwrap_or_else(|| panic!("filed: {filed}")).to_owned();
+    tool(&mut node, "c2", &check_in, "thread_create", json!({ "project": project, "role": workhorse, "title": "Printer", "claim_item": item, "first_message": "Print the kit." })).await;
+    // Its worker takes a slot as its first turn is wanted.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (of, now) = (project_id.clone(), clock.now());
+        if hub.record.read(move |store| store.check_in_free_slots(&of, now)).await.unwrap() == 2 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the worker never took its slot");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    node.send(&NodeFrame::Entry(mark_piece(&check_in, 2, ended(TurnOutcome::Completed)))).await;
+    node.until("the end, acknowledged", |frame| acked(frame, &check_in, 2)).await;
+
+    let cards = scorecards(&hub, &project_id, 1).await;
+    let card = &cards[0];
+    assert_eq!((&card.thread, card.outcome.as_str()), (&check_in, "completed"), "{card:?}");
+    assert_eq!((card.free_slots_before, card.free_slots_after, card.dispatches), (3, 2, 1), "{card:?}");
 }
 
 /// The member makes a connection for `reach`, and the hub finds it broken.

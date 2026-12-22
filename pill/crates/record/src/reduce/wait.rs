@@ -92,6 +92,7 @@ pub(crate) fn needs_wait(
             wait.resolved = Some(Resolved {
                 at: now,
                 how: "up".into(),
+                rev: Some(ctx.rev),
             });
         }
     }
@@ -301,6 +302,7 @@ pub(crate) fn remove(ctx: &mut Ctx, a: &WaitRemove) -> R<Output> {
                     wait.resolved = Some(Resolved {
                         at: now,
                         how: "cleared".into(),
+                        rev: Some(ctx.rev),
                     });
                     found = true;
                 }
@@ -565,6 +567,7 @@ fn came_up(ctx: &mut Ctx, needs: &Needs) -> R<()> {
             wait.resolved = Some(Resolved {
                 at: now,
                 how: "recovered".into(),
+                rev: Some(ctx.rev),
             });
             resolved = true;
         }

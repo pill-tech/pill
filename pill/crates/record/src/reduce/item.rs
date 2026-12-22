@@ -2590,7 +2590,11 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
             }
         }
     }
-    let mut said = json!({ "from": from, "to": a.holder, "note": a.note, "auto_dispatch": auto_dispatch, "cleared": cleared, "has_handoff": item.handoff.is_some(), "handoff_post": a.handoff_post });
+    // Its `auto_dispatch` as it stands once handed on (as `item.filed`
+    // says it), never only what was asked: one left as it was, or turned
+    // off for going round, says so, and a check-in's scorecard never counts
+    // a hold the hub will not start as placed.
+    let mut said = json!({ "from": from, "to": a.holder, "note": a.note, "auto_dispatch": item.auto_dispatch, "cleared": cleared, "has_handoff": item.handoff.is_some(), "handoff_post": a.handoff_post });
     if auto_dispatch_ignored {
         said["auto_dispatch_ignored"] = json!(true);
     }
@@ -2693,6 +2697,7 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
                 wait.resolved = Some(Resolved {
                     at: now,
                     how: "cleared".into(),
+                    rev: Some(ctx.rev),
                 });
                 dropped.push(wait.on.clone());
             }

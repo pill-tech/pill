@@ -21441,6 +21441,7 @@ mod check_in_state_cap {
         let board = pill_record::BoardDepth { open: 14, claimed: 6, blocked: 2, ready_threads: vec![("waves/active".into(), 5), ("ops/prompt-hillclimb".into(), 2), ("waves/merges".into(), 1)], leases: 6 };
         let delta = pill_record::Delta {
             since_rev: 5_300_000,
+            capped_from_rev: Some(5_100_000),
             closed: (0..4).map(|n| format!("Closed wave item {n} `{}`", item(40 + n))).collect(),
             closed_count: 4,
             asks_raised: vec![format!("May we ship the redpill `{}`", id("ask", 50))],

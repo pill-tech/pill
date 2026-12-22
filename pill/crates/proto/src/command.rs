@@ -722,6 +722,11 @@ pub struct CheckInScored {
     /// The record's revision when it started: what the thread did after
     /// is counted.
     pub start_rev: u64,
+    /// The record's revision its turn ended at (`turn.ended`): what the
+    /// thread did after it is another turn's, never counted here. Left
+    /// out, everything after `start_rev` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_rev: Option<u64>,
     pub tool_calls: u32,
     pub read_calls: u32,
     pub free_slots_before: u32,

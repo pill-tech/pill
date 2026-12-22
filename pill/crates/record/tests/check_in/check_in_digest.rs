@@ -40,8 +40,15 @@ fn check_in_thread(w: &World, project: &ProjectId) -> Thread {
 /// taken first, so none is under way): its thread and the digest it is
 /// told, before its standing line.
 fn scheduled(w: &mut World, project: &ProjectId) -> (ThreadId, String) {
+    scheduled_with(w, project, |_| {})
+}
+
+/// [`scheduled`], `then` done just before the tick, at the very time it
+/// opens.
+fn scheduled_with(w: &mut World, project: &ProjectId, then: impl FnOnce(&mut World)) -> (ThreadId, String) {
     drain(w, project);
     w.pass(10 * MINUTE);
+    then(w);
     w.tick();
     let thread = check_in_thread(w, project);
     let message = thread.queued.iter().find(|m| m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub)).expect("the check-in is told");
@@ -402,6 +409,33 @@ fn stale_holds_are_pruned_before_the_bound() {
     assert!(!held(&w).contains(&more[0]));
 }
 
+/// A check-in opening that only counts its holds one check-in down says so
+/// (`counted_down`), never that the ledger was pruned; one that lets a hold
+/// go (expired, nobody renewing it) says it was pruned.
+#[test]
+fn a_hold_only_counted_down_is_never_said_pruned() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let (item, _) = w.file(World::agent(&hive), held_for(&outcome, "Print the kit", &workhorse));
+    w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(hold(&item, "waiting on proofs", "the proofs are back")));
+    let opening = |w: &mut World| -> Vec<serde_json::Value> {
+        drain(w, &project);
+        w.pass(10 * MINUTE);
+        let events = w.tick();
+        events.iter().filter(|e| e.kind == EventKind::ProjectCheckInLedgerSet && e.row.id == project.as_str()).map(|e| e.detail.clone()).collect()
+    };
+    for left in [1, 0] {
+        let set = opening(&mut w);
+        assert_eq!(project_row(&w, &project).check_in_ledger.holds[0].remaining_check_ins, left);
+        assert_eq!(set.len(), 1, "{set:?}");
+        assert!(set[0].get("pruned").is_none() && set[0]["counted_down"] == true, "counted down only: {set:?}");
+    }
+    let set = opening(&mut w);
+    assert!(project_row(&w, &project).check_in_ledger.holds.is_empty());
+    assert_eq!(set.len(), 1, "{set:?}");
+    assert!(set[0]["pruned"] == true && set[0].get("counted_down").is_none(), "let go of: {set:?}");
+}
+
 /// Commitments and asks waited on are kept whole as given; an ask answered
 /// is let go as the next check-in opens; bounds are held.
 #[test]
@@ -439,6 +473,7 @@ fn commitments_and_tracked_asks_are_kept_and_pruned() {
 #[test]
 fn a_check_in_turn_is_scored_and_the_last_ones_are_told() {
     let mut w = World::new();
+    w.place("The office machine", 16);
     let (project, hive, outcome, workhorse) = launch(&mut w);
     w.ok(w.member(), set_at_once(&workhorse, 3));
     let (place, _) = w.file(World::agent(&hive), held_for(&outcome, "Write the copy", &workhorse));
@@ -452,8 +487,10 @@ fn a_check_in_turn_is_scored_and_the_last_ones_are_told() {
     let mut worker = new_thread(Some(&project), "A worker");
     worker.role = Some(workhorse.clone());
     worker.claim_item = Some(place.clone());
-    w.ok(World::agent(&check_in), Command::ThreadCreate(worker));
+    let worker: ThreadId = made(&w.ok(World::agent(&check_in), Command::ThreadCreate(worker)));
     assert!(w.item(&place).claim.is_some(), "placed");
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: worker, person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "the premise: the worker takes one of the role's three slots");
     w.ok(World::agent(&check_in), Command::ItemClose(ItemClose { retention_sources: Default::default(), item: close.clone(), proof: ProofOf::Manual { note: "done long ago".into() }, version: None, epoch: None, result: None, tags: Vec::new() }));
     raise(&mut w, &check_in, "May we print?");
     w.pass(3 * MINUTE);
@@ -464,6 +501,7 @@ fn a_check_in_turn_is_scored_and_the_last_ones_are_told() {
             thread: thread.clone(),
             started_at,
             start_rev,
+            end_rev: None,
             tool_calls: 12,
             read_calls: 5,
             free_slots_before: 3,
@@ -481,6 +519,10 @@ fn a_check_in_turn_is_scored_and_the_last_ones_are_told() {
     assert_eq!((card.tool_calls, card.read_calls, card.duration_ms), (12, 5, (3 * MINUTE) as u64));
     assert_eq!((card.dispatches, card.reclaims, card.closes, card.asks_raised), (1, 0, 1, 1));
     assert_eq!((card.free_slots_before, card.outcome.as_str()), (3, "completed"));
+    // Free slots after are read as it is scored: the bounded workhorse,
+    // three at once, runs the one placed (non-zero either side).
+    assert_eq!(card.free_slots_after, 2, "{card:?}");
+    assert_eq!(card.free_slots_after, w.store.check_in_free_slots(&project, w.now).unwrap());
     assert!(w.hub(scored(&check_in, "sideways")).is_err());
 
     for _ in 0..11 {
@@ -561,6 +603,7 @@ fn scored_since(project: &ProjectId, thread: &ThreadId, start_rev: u64, started_
         thread: thread.clone(),
         started_at,
         start_rev,
+        end_rev: None,
         tool_calls: 0,
         read_calls: 0,
         free_slots_before: 0,
@@ -569,17 +612,24 @@ fn scored_since(project: &ProjectId, thread: &ThreadId, start_rev: u64, started_
 }
 
 /// What a check-in placed is what it handed to a worker role the hub may
-/// start (held or filed with `auto_dispatch` not false, or claimed for a
-/// worker it started); a hold back to Hive, the member, a time or nobody,
-/// or one with `auto_dispatch: false`, places nothing. A hold that took a
-/// claim from another thread is a release, as letting go of one is.
+/// start (held or filed with the item's `auto_dispatch` on as it stands
+/// once handed on, for a role whose own `auto_dispatch` is on, or claimed
+/// for a worker it started); a hold back to Hive, the member, a time or
+/// nobody, one whose `auto_dispatch` is off (asked so, or left off as it
+/// was filed), one for a role the hub never starts, and a claim it took for
+/// itself place nothing. A hold that took a claim from another thread is a
+/// release, as letting go of one is.
 #[test]
 fn a_scorecard_counts_only_what_was_placed_with_a_worker_role_and_claims_taken_back() {
     let mut w = World::new();
     let (project, hive, outcome, workhorse) = launch(&mut w);
     let hive_role = w.project_role(&project, ProjectRole::Hive);
+    let by_hand = w.role("Reviewer", |r| {
+        r.scope = Scope::Project { project: project.clone() };
+        r.auto_dispatch = Some(false);
+    });
     let Actor::Member { member } = w.member() else { unreachable!("the member") };
-    let ids: Vec<ItemId> = (0..7).map(|i| w.file(World::agent(&hive), held_for(&outcome, &format!("Item {i}"), &workhorse)).0).collect();
+    let ids: Vec<ItemId> = (0..10).map(|i| w.file(World::agent(&hive), held_for(&outcome, &format!("Item {i}"), &workhorse)).0).collect();
     // One a worker holds, for the check-in to take back.
     let worker = w.thread_in(&project, &workhorse, "A worker");
     w.claim(&worker, &ids[6], 10 * HOUR).unwrap();
@@ -587,8 +637,20 @@ fn a_scorecard_counts_only_what_was_placed_with_a_worker_role_and_claims_taken_b
     let (start_rev, started_at) = (w.store.revision().0, w.now);
     let by = World::agent(&check_in);
 
-    // Placed: held for the worker role, `auto_dispatch` left as it was.
-    w.ok(by.clone(), hold_to(&ids[0], Holder::Agent { role: Some(workhorse.clone()) }, None));
+    // Placed: held for the worker role, the hub let start it.
+    let placed_hold = w.ok(by.clone(), hold_to(&ids[0], Holder::Agent { role: Some(workhorse.clone()) }, Some(true)));
+    assert_eq!(events_of(&placed_hold.events, EventKind::ItemHeld)[0].detail["auto_dispatch"], true, "the hold says its `auto_dispatch` as it stands");
+    // Not placed: held for the worker role with `auto_dispatch` left as it
+    // was filed (off), said so on the hold.
+    let kept = w.ok(by.clone(), hold_to(&ids[7], Holder::Agent { role: Some(workhorse.clone()) }, None));
+    assert_eq!(events_of(&kept.events, EventKind::ItemHeld)[0].detail["auto_dispatch"], false, "the hold says its `auto_dispatch` as it stands, never only what was asked");
+    // Not placed: held for a role the hub never starts, even with the
+    // item's own `auto_dispatch` on.
+    w.ok(by.clone(), hold_to(&ids[8], Holder::Agent { role: Some(by_hand.clone()) }, Some(true)));
+    // Not placed: claimed by the check-in for itself (held for its own
+    // role first), no worker started.
+    w.ok(by.clone(), hold_to(&ids[9], Holder::Agent { role: Some(hive_role.clone()) }, None));
+    w.claim(&check_in, &ids[9], HOUR).unwrap();
     // Not placed: held back from the hub, or to Hive, the member, a time
     // or nobody.
     w.ok(by.clone(), hold_to(&ids[1], Holder::Agent { role: Some(workhorse.clone()) }, Some(false)));
@@ -606,10 +668,124 @@ fn a_scorecard_counts_only_what_was_placed_with_a_worker_role_and_claims_taken_b
     placed.auto_dispatch = Some(true);
     w.file(by.clone(), placed);
     w.file(by.clone(), held_for(&outcome, "Filed and held back", &workhorse));
+    // Filed for the role the hub never starts: placed nowhere.
+    let mut by_hand_filed = item_under(&outcome, "Filed for the hand-started role");
+    by_hand_filed.holder = Some(Holder::Agent { role: Some(by_hand.clone()) });
+    by_hand_filed.auto_dispatch = Some(true);
+    w.file(by.clone(), by_hand_filed);
 
     w.hub(scored_since(&project, &check_in, start_rev, started_at)).unwrap();
     let card = project_row(&w, &project).check_in_scorecards.pop().expect("scored");
     assert_eq!((card.dispatches, card.reclaims, card.closes, card.asks_raised), (2, 1, 0, 0), "{card:?}");
+}
+
+/// A check-in shown as its turn ends (it set a lasting watch:
+/// `show_lasting_worker` makes it a shown thread of the hub's, with no
+/// scope) is still the project's check-in, and is scored. What its thread
+/// does after the revision its turn ended at (`end_rev`) is a later
+/// turn's, never counted; left out, everything after `start_rev` is.
+#[test]
+fn a_check_in_shown_as_its_turn_ends_is_scored_up_to_its_end() {
+    let mut w = World::new();
+    w.place("The office machine", 16);
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    // Open work, so the schedule's check-in opens.
+    w.file(World::agent(&hive), held_for(&outcome, "Keep the lights on", &workhorse));
+    let (check_in, _) = scheduled(&mut w, &project);
+    let (start_rev, started_at) = (w.store.revision().0, w.now);
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: check_in.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "{:?}", started.output);
+    for message in w.store.find::<Thread>(check_in.as_str()).unwrap().unwrap().queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: check_in.clone(), message: message.id })).unwrap();
+    }
+    w.ok(World::agent(&check_in), Command::BoardWatch(BoardWatchArgs { scope: Some("*".into()), on: vec![WatchOn::Post], ..BoardWatchArgs::default() }));
+    raise(&mut w, &check_in, "May we print?");
+    let turn = w.store.find::<Thread>(check_in.as_str()).unwrap().unwrap().turn;
+    let ended = w.hub(Command::HubTurnEnd(TurnEnd { thread: check_in.clone(), turn, how: HowEnded::Failed, reason: Some("it went wrong".into()) })).unwrap();
+    let end_rev = events_of(&ended.events, EventKind::TurnEnded).first().expect("its turn ended").rev.0;
+    let row = w.store.find::<Thread>(check_in.as_str()).unwrap().unwrap();
+    assert!(matches!(&row.origin, ThreadOrigin::Hub { hidden: false, scope: None, .. }), "the premise: shown as its turn ended: {:?}", row.origin);
+    // After its end: a later turn's.
+    raise(&mut w, &check_in, "May we post?");
+
+    let scored = |end_rev: Option<u64>| match scored_since(&project, &check_in, start_rev, started_at) {
+        Command::HubCheckInScored(mut card) => {
+            card.end_rev = end_rev;
+            Command::HubCheckInScored(card)
+        }
+        _ => unreachable!("a scorecard"),
+    };
+    w.hub(scored(Some(end_rev))).unwrap();
+    let card = project_row(&w, &project).check_in_scorecards.pop().expect("a shown check-in is scored");
+    assert_eq!(card.asks_raised, 1, "only what it did up to its turn's end: {card:?}");
+    w.hub(scored(None)).unwrap();
+    let card = project_row(&w, &project).check_in_scorecards.pop().expect("scored");
+    assert_eq!(card.asks_raised, 2, "with no end, everything after its start: {card:?}");
+}
+
+/// A project whose last check-in is older than the delta reads back
+/// (`DELTA_LOOKBACK_MS`, a day) has its delta read from the newest revision
+/// that old, never the whole history since, and says so first: what closed
+/// in the last day is counted, what closed before it is not. One checked
+/// in with within the day reads from its last check-in, uncapped.
+#[test]
+fn a_delta_after_a_long_quiet_reads_only_the_last_day_and_says_so() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    // Open work throughout, so every check-in the schedule brings opens.
+    w.file(World::agent(&hive), held_for(&outcome, "Keep the lights on", &workhorse));
+    let (old, _) = w.file(World::agent(&hive), held_for(&outcome, "Old news", &workhorse));
+    let (fresh, _) = w.file(World::agent(&hive), held_for(&outcome, "Fresh news", &workhorse));
+    scheduled(&mut w, &project);
+    w.close(&old, "long done");
+    w.pass(3 * DAY);
+    w.close(&fresh, "just done");
+    let (_, digest) = scheduled(&mut w, &project);
+    let delta = section(&digest, "Since the last check-in");
+    assert!(delta.starts_with("last 24h only (the last check-in was longer ago)"), "{delta}");
+    assert!(delta.contains(&format!("1 closed or dropped (Fresh news `{fresh}`)")) && !delta.contains(old.as_str()), "{delta}");
+    let row = project_row(&w, &project);
+    let (read, _) = w.store.check_in_digest(&project, w.now, None, None).unwrap();
+    let d = read.delta.expect("a delta");
+    assert!(d.capped_from_rev.is_none(), "checked in with just now: uncapped: {d:?}");
+    assert_eq!(Some(Revision(d.since_rev)), row.last_check_in_rev, "read from the last check-in");
+
+    // Within the day: from the last check-in, uncapped, nothing said.
+    let (again, _) = w.file(World::agent(&hive), held_for(&outcome, "Next news", &workhorse));
+    w.pass(6 * HOUR);
+    w.close(&again, "done");
+    let (_, digest) = scheduled(&mut w, &project);
+    let delta = section(&digest, "Since the last check-in");
+    assert!(delta.starts_with(&format!("1 closed or dropped (Next news `{again}`)")), "{delta}");
+}
+
+/// An item unblocked in the very millisecond a check-in opens, just
+/// before it (a revision the check-in's own follows), is that check-in's
+/// to count: by the revision it was resolved at, never by its time, the
+/// next one counts it no more once it is written again.
+#[test]
+fn an_item_unblocked_as_a_check_in_opens_is_counted_once() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let (first, _) = w.file(World::agent(&hive), held_for(&outcome, "Write the copy", &workhorse));
+    let mut then = held_for(&outcome, "Print the copy", &workhorse);
+    then.waits_on = vec![waits_on_item(&first)];
+    let (then, _) = w.file(World::agent(&hive), then);
+    scheduled(&mut w, &project);
+
+    let (_, digest) = scheduled_with(&mut w, &project, |w| {
+        w.close(&first, "written");
+    });
+    let delta = section(&digest, "Since the last check-in");
+    assert!(delta.contains(&format!("1 unblocked (Print the copy `{then}`)")), "{delta}");
+    let resolved = w.item(&then).waits_on.iter().find_map(|wait| wait.resolved.clone()).expect("resolved");
+    assert!(resolved.rev.is_some_and(|rev| Some(rev) < project_row(&w, &project).last_check_in_rev), "the premise: resolved just before the check-in opened: {resolved:?}");
+
+    // Written again since, at the same millisecond still: not again.
+    w.ok(World::agent(&hive), hold_to(&then, Holder::Agent { role: Some(workhorse.clone()) }, Some(false)));
+    let (_, digest) = scheduled(&mut w, &project);
+    let delta = section(&digest, "Since the last check-in");
+    assert!(delta.contains("0 unblocked") && !delta.contains(then.as_str()), "{delta}");
 }
 
 /// Unblocked is counted once, as the item's last wait is resolved: the

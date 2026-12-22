@@ -841,3 +841,27 @@ fn an_unseen_ask_is_never_due_a_refresh_and_wakes_no_quiet_project() {
     let told = serde_json::to_string(&check_in_thread(&w, &quiet).queued).unwrap();
     assert!(told.contains(seen.as_str()) && !told.contains(sealed.as_str()) && !told.contains(private.as_str()), "{told}");
 }
+
+// ----------------------------------------------------- who an ask goes to
+
+/// An ask the owner's assistant raises about a project's item goes to the
+/// member, never to that project's Hive (`hive_sees`), whose digest does
+/// not name it: no check-in is woken for an ask nobody there can answer.
+/// One the project's own worker raises about the same item is Hive's, and
+/// its digest names it.
+#[test]
+fn an_assistants_ask_about_a_project_item_is_the_members_never_hives() {
+    let Desk { mut w, launch, outcome, assistant, .. } = desk();
+    let (item, _) = w.file(w.member(), item_under(&outcome, "Print the kit"));
+    let his = ask_by(&mut w, &assistant, Some(&item), "Book the private dinner?");
+    let row = w.ask(&his);
+    assert_eq!(row.project.as_ref(), Some(&launch), "the premise: the project's by its item");
+    assert_eq!((row.for_hive.as_ref(), row.via.as_ref()), (None, None), "the member's: {row:?}");
+    hidden(&w, &launch, &his, None, "raised in the assistant's conversation");
+
+    let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
+    let worker = w.thread_in(&launch, &workhorse, "Printer");
+    let ours = ask_by(&mut w, &worker, Some(&item), "Print it on the heavy stock?");
+    assert!(w.ask(&ours).for_hive.is_some(), "the control: the project's own work asks its Hive");
+    shown(&w, &launch, &ours, None, "the control");
+}

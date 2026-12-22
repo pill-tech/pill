@@ -1333,8 +1333,11 @@ fn what_an_aged_out_check_in_left_is_its_projects_still() {
     let (walled, behind) = left_by_check_in(&mut w, &vault);
     w.ok(w.member(), set_check_in(&fair, Some(0)));
     let since = w.store.revision();
-    let digest = |w: &World, since: u64| w.store.check_in_digest_since(&launch, Some(Revision(since)), w.now).unwrap().delta.expect("a delta");
-    let answered = digest(&w, 1).asks_answered_count;
+    // Read as of when it was left: a delta reads back a day at most, and a
+    // check-in ages out only after two.
+    let left_at = w.now;
+    let digest = |w: &World, since: u64, at: Millis| w.store.check_in_digest_since(&launch, Some(Revision(since)), at).unwrap().delta.expect("a delta");
+    let answered = digest(&w, 1, left_at).asks_answered_count;
     assert!(answered > 0, "the premise: its ask was answered");
     swept(&mut w, &[&worker, &walled]);
 
@@ -1368,8 +1371,10 @@ fn what_an_aged_out_check_in_left_is_its_projects_still() {
     assert!(recalled_pages(&w, &inside, &launch).is_empty() && recalled_pages(&w, &hive, &vault).is_empty());
 
     // The digest names its ask as before, and its Hive may track it.
-    assert_eq!(digest(&w, 1).asks_answered_count, answered);
-    assert!(digest(&w, since.0).asks_answered.is_empty(), "nothing was answered since");
+    assert_eq!(digest(&w, 1, left_at).asks_answered_count, answered);
+    assert!(digest(&w, since.0, left_at).asks_answered.is_empty(), "nothing was answered since");
+    let now = digest(&w, 1, w.now);
+    assert_eq!((now.asks_answered_count, now.capped_from_rev), (0, Some(1)), "answered over a day ago: {now:?}");
     let track = |project: &ProjectId, ask: &AskId| command("project.set_check_in_ledger", serde_json::json!({ "project": project, "pending_asks": [{ "ask": ask, "note": "the venue" }] }));
     w.ok(World::agent(&hive), track(&launch, &left.ask));
     let refused = w.refused(World::agent(&hive), track(&launch, &behind.ask));

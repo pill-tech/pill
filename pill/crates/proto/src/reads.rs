@@ -1907,6 +1907,16 @@ pub enum CheckInStateSection {
     Roles,
 }
 
+// Its digest's delta ("since the last check-in") runs from the revision
+// the project's last periodic check-in opened at
+// (`Project::last_check_in_rev`). Read mid-check-in, that is the one now
+// under way: the delta then says what changed since this check-in opened
+// (its own placements and closes among them), never since the one before,
+// whose delta that check-in's opening digest already told. A last check-in
+// older than `pill_record::DELTA_LOOKBACK_MS` (a day) is read from no
+// further back than that, and the delta says it is capped. (A plain
+// comment: the doc comment below is the args schema's description, which
+// a thread's tool list carries.)
 /// `project.check_in_state`: a project, which of its ready items to page,
 /// and the one section to read alone, if any.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -3134,6 +3134,13 @@ pub(crate) mod tests {
         let hive = Exposed::held(catalog(), &AssistantCaller::Hive);
         assert!(project_brief_text(&[], &[], Seat::Hive, &hive).contains(HIVE_SEAT_RULE));
         assert!(!project_brief_text(&[], &[], Seat::Hive, &hive).contains(WIKI_REVIEW_SEAT_RULE));
+        // The Hive is told where it keeps what it holds between check-ins
+        // (`project_set_check_in_ledger` reachable); a worker is not.
+        let ledger = fit_reachable(HIVE_LEDGER_RULE, &hive);
+        assert!(ledger.contains("project_set_check_in_ledger"), "{ledger}");
+        assert!(project_brief_text(&[], &[], Seat::Hive, &hive).contains(&ledger), "the Hive's brief says the ledger rule");
+        let worker = Exposed::held(catalog(), &AssistantCaller::Worker { drafts_outward: false });
+        assert!(!project_brief_text(&[], &[], Seat::Worker, &worker).contains("project_set_check_in_ledger"), "a worker's brief never says it");
     }
 
     /// Every seat is told its own part in informing the other projects it

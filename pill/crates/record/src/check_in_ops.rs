@@ -838,7 +838,7 @@ impl Pass {
         if !auto {
             hub::auto_dispatch_off(ctx, &mut item, "held back by `item.batch`")?;
         }
-        let mut said = json!({ "from": from, "to": item.holder, "note": note, "auto_dispatch": auto, "cleared": null, "batch": true, "has_handoff": false, "handoff_cleared": had_handoff });
+        let mut said = json!({ "from": from, "to": item.holder, "note": note, "auto_dispatch": item.auto_dispatch, "cleared": null, "batch": true, "has_handoff": false, "handoff_cleared": had_handoff });
         // Held in the ledger alone, until that hold runs out: handed to no
         // role, nor to the hub to start.
         if words.is_some() && role.is_none() && !auto {

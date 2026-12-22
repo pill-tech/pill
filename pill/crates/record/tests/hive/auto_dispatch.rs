@@ -1438,11 +1438,12 @@ fn only_hive_or_the_member_turns_an_item_back_on_and_off_says_so() {
     let toggle = |on: bool| Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: None, epoch: None, auto_dispatch: Some(on), handoff: None, handoff_post: None });
     let off = w.ok(World::agent(&worker), toggle(false));
     assert_eq!(events_of(&off.events, EventKind::ItemAutoDispatchOff).len(), 1, "turned off by hand, said so");
-    // A worker's `true` hands it on as if left out: still off, and said so.
+    // A worker's `true` hands it on as if left out: still off, and said so
+    // (the hold says `auto_dispatch` as it stands, never what was asked).
     let ignored = w.ok(World::agent(&worker), toggle(true));
     assert!(!w.item(&item).auto_dispatch, "a worker never turns it on");
     let held = events_of(&ignored.events, EventKind::ItemHeld)[0].detail.clone();
-    assert_eq!((held["auto_dispatch_ignored"].clone(), held["auto_dispatch"].clone()), (serde_json::json!(true), serde_json::Value::Null));
+    assert_eq!((held["auto_dispatch_ignored"].clone(), held["auto_dispatch"].clone()), (serde_json::json!(true), serde_json::json!(false)));
     let hive = w.hive(&project);
     let on = w.ok(World::agent(&hive), toggle(true));
     assert!(events_of(&on.events, EventKind::ItemHeld)[0].detail.get("auto_dispatch_ignored").is_none(), "Hive's is heard");

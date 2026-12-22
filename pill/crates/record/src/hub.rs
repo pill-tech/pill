@@ -706,6 +706,7 @@ fn fire_wake_as(
                     wait.resolved = Some(Resolved {
                         at: now,
                         how: how.to_owned(),
+                        rev: Some(ctx.rev),
                     });
                     resolved = true;
                 }
@@ -1470,6 +1471,7 @@ fn resolve_waits_told(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&Wa
             wait.resolved = Some(Resolved {
                 at: now,
                 how: how.to_owned(),
+                rev: Some(ctx.rev),
             });
             resolved.push(wait.on.clone());
         }
@@ -14845,8 +14847,9 @@ fn waits_to_be_told_for(ctx: &Ctx, thread: &ThreadId, line: &str, mark: Option<&
 /// board task ready or claimed (to place or chase), or one waiting on a
 /// task that failed, was canceled or is gone, which will never be ready on
 /// its own (to re-plan); an open ask raised to Hive in the project
-/// (`for_hive`; any of its Hive threads may answer it, so one whose Hive
-/// thread has since gone still counts); or a thread
+/// that its digest names (`for_hive`, seen by `check_in::AskSight`; any of
+/// its Hive threads may answer it, so one whose Hive thread has since gone
+/// still counts); or a thread
 /// running or waiting for room, other than a Hive thread taking a member's
 /// turn (the member talking with Hive is no work of Hive's own, as
 /// [`running_in_role`] counts it), or one waiting for room that the member's
@@ -14874,18 +14877,27 @@ pub(crate) fn has_open_work_beside(ctx: &Ctx, project: &ProjectId, beside: &dyn 
     {
         return Ok(true);
     }
-    // A board task to place or chase, or an ask of Hive's to answer: each
-    // one count, so a project with either is told before any row is read.
+    // A board task to place or chase: one count, so a project with one is
+    // told before any row is read.
     if ctx.count(RowKind::BoardPost, "project = ? AND task_state IN ('ready', 'claimed')", &of)? > 0 {
         return Ok(true);
     }
-    if ctx.count(
-        RowKind::Ask,
+    // An open ask for Hive is work only where the project's digest names
+    // it (`check_in::AskSight`): one its work no longer sees (its asker or
+    // an item it names moved behind a sealed wall or into one of the
+    // assistant's conversations since it was raised) is no work of Hive's,
+    // so it never wakes check-ins that find nothing to answer.
+    let for_hive = ctx.list::<Ask>(
         "state = 'open' AND json_extract(body, '$.for_hive') IS NOT NULL AND json_extract(body, '$.project') = ?",
         &of,
-    )? > 0
-    {
-        return Ok(true);
+    )?;
+    if !for_hive.is_empty() {
+        let mut sight = crate::check_in::AskSight::new(project, None);
+        for ask in &for_hive {
+            if sight.sees(ctx, ask)? {
+                return Ok(true);
+            }
+        }
     }
     // An unclaimed item that is not stuck and that an open blocking ask
     // for the member is about waits on the member, not on Hive: no work of
@@ -20532,7 +20544,7 @@ mod thing_wall_briefs {
                 stuck_after: None,
                 last_looked: None,
                 failed_looks: 0,
-                resolved: Some(Resolved { at: NOW, how: "closed".into() }),
+                resolved: Some(Resolved { at: NOW, how: "closed".into(), rev: None }),
                 when: None,
                 on_skip: OnSkip::Satisfy,
             });
@@ -26110,6 +26122,92 @@ mod one_check_in_tests {
                     assert_eq!(theirs.iter().filter(|line| *line == said).count(), 1, "{said}: once: {theirs:?}");
                 }
                 assert!(!theirs.iter().any(|line| line == REACT_LINE), "never a sweep: {theirs:?}");
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod open_work_ask_sight_tests {
+    //! `itm_01M9KNAX3S22CPQXYQNPYCV1JE` (N2): an open ask for Hive is open
+    //! work ([`super::has_open_work_beside`]) only where the project's
+    //! digest names it (`check_in::AskSight`): one raised by the project's
+    //! own work and then held from it (its asker moved behind a sealed
+    //! wall) wakes no check-in that would find nothing to answer.
+
+    use pill_proto::*;
+    use serde_json::{json, Value};
+
+    use super::{has_open_work_beside, is_check_in};
+    use crate::{RecordStore, SqliteStore};
+
+    const NOW: Millis = 1_000;
+
+    struct Scene {
+        store: SqliteStore,
+        member: Actor,
+        sent: u32,
+    }
+
+    impl Scene {
+        fn send_as(&mut self, actor: Actor, name: &str, args: Value) -> Output {
+            self.sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            self.store.apply(&Envelope::new(format!("c{}", self.sent), actor, command), NOW).unwrap_or_else(|why| panic!("{name} refused: {why:?}")).output
+        }
+
+        fn made(&mut self, name: &str, args: Value) -> String {
+            match self.send_as(self.member.clone(), name, args) {
+                Output::Created { row } => row.id,
+                Output::Filed { item, .. } => item.to_string(),
+                other => panic!("{name} made nothing: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_ask_for_hive_its_work_no_longer_sees_is_no_open_work() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut s = Scene { store, member: Actor::Member { member }, sent: 0 };
+        let vault: ProjectId = s.made("project.create", json!({ "name": "Vault" })).parse().unwrap();
+        let launch: ProjectId = s.made("project.create", json!({ "name": "Spring launch" })).parse().unwrap();
+        let a = s.made("compartment.create", json!({ "name": "A", "sealed": true }));
+        s.send_as(s.member.clone(), "project.set_compartment", json!({ "project": vault, "compartment": a }));
+        // A worker's ask is Hive's; a discussion with the Hive's own is the
+        // member's.
+        let role_of = |s: &Scene, kind: ProjectRole| s.store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(kind) && r.scope == Scope::Project { project: launch.clone() }).expect("the project's role").id;
+        let workhorse = role_of(&s, ProjectRole::Workhorse);
+        let hive: ThreadId = s.made("thread.create", json!({ "project": launch, "title": "Hive" })).parse().unwrap();
+        let created = s.send_as(Actor::Thread { thread: hive }, "thread.create", json!({ "project": launch, "role": workhorse, "title": "Deployer" }));
+        let Output::Created { row } = created else { panic!("created nothing: {created:?}") };
+        let asker: ThreadId = row.id.parse().unwrap();
+        let mut part = PartKind::Approve.example();
+        part["id"] = "p1".into();
+        let raised = s.send_as(
+            Actor::Thread { thread: asker.clone() },
+            "ask.raise",
+            json!({ "thread": asker, "title": "May we deploy?", "parts": [part], "context": "The deployer asks so its work can go on: this ask is a test fixture." }),
+        );
+        let Output::Raised { ask } = raised else { panic!("raised nothing: {raised:?}") };
+        assert!(ask.for_hive.is_some(), "the premise: Hive's to answer: {ask:?}");
+        assert_eq!(ask.project.as_ref(), Some(&launch), "the premise: the project's");
+        let beside = |t: &Thread| is_check_in(t);
+        s.store
+            .with_ctx(Actor::Hub, NOW, |ctx| {
+                // Seen by the project's work: open work.
+                assert!(crate::check_in::AskSight::new(&launch, None).sees(ctx, &ask)?, "the premise: its digest names it");
+                assert!(has_open_work_beside(ctx, &launch, &beside)?, "an ask its digest names is open work");
+                // Its asker moved behind the sealed wall: the digest no
+                // longer names it, and it is no open work either.
+                let mut row: Thread = ctx.need(asker.as_str())?;
+                row.project = Some(vault.clone());
+                ctx.put(&mut row)?;
+                let ask: Ask = ctx.need(ask.id.as_str())?;
+                assert!(ask.state == AskState::Open && ask.for_hive.is_some(), "the premise: still open, still Hive's: {ask:?}");
+                assert!(!crate::check_in::AskSight::new(&launch, None).sees(ctx, &ask)?, "the premise: its digest no longer names it");
+                assert!(!has_open_work_beside(ctx, &launch, &beside)?, "an ask its digest does not name is no open work");
                 Ok(())
             })
             .unwrap();
