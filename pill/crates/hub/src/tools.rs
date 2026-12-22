@@ -2764,14 +2764,18 @@ pub const CONTACT_HIVE_TOOLS: &[&str] = &["assistant_note_write", "assistant_not
 /// itself), hands off only
 /// those (`run::own_or_member`), and moves a thread only into its own
 /// project (`run::thread_move`); it wakes an item only of its own project,
-/// or one it owes or holds (`item::own_project`), and never one parked or
-/// held until a time, in its own project or another: it sets no wake on a
-/// parked item and cancels none on one parked or time-held, which only
-/// its project's Hive does (`run::project_worker`); it links no thread to
-/// an outcome while its project is paused or stopped (`run::thread_link`);
-/// it writes only to a thread it sees, never across a sealed compartment,
-/// nor to a contact's conversation or the owner's own. None of them is in a worker's core
-/// list, so they are found with `tool_find`.
+/// or one it owes or holds (`item::own_project`). Parking (`Later`) and
+/// holds until a time (`Holder::Time`) are its project's Hive's
+/// (`run::project_worker`), as only a wake firing ends either: on a parked
+/// item a worker sets no wake (`wake.set`) and adds no wait on a time or
+/// an event (`item.wait`), nor holds it until a time (`item.hold`); on a
+/// parked or time-held item it cancels no wake (`wake.cancel`) and drops no
+/// such wait with a replace; and it hands no time-held item on. It links no
+/// thread to an outcome while its project is paused or stopped
+/// (`run::thread_link`); it writes only to a thread it sees, never across a
+/// sealed compartment, nor to a contact's conversation or the owner's own.
+/// None of them is in a worker's core list, so they are found with
+/// `tool_find`.
 pub const WORKER_TOOLS: &[&str] = &[
     // Its items.
     "item_claim",
