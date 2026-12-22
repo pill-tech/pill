@@ -2553,7 +2553,7 @@ impl Runner {
                 reset_passed,
             );
             if look.nudge {
-                self.pill_router_sync.notify_one();
+                self.ask_pill_router();
             }
             return look.probe;
         }

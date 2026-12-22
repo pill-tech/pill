@@ -140,6 +140,9 @@ async fn stopped_while_pill_router_cannot_serve(client: &mut Client, node: &mut 
     client.done("thread.send", json!({ "thread": thread, "text": text }));
     let first = turn_of(node, &tid, QUICK).await;
     run(node, &tid, &first, 1, failed(error)).await;
+    // Pointed: a held turn run again into the dry pool fails here at once,
+    // not as a wait for the row to settle that times out (Review 2 m2).
+    assert!(no_turn(node, Duration::from_millis(300)).await, "the held turn was run again while pill-router cannot serve its model");
     let row = wait("the turn failed for good", QUICK, || {
         let (row, _) = client.thread(thread);
         (row["state"] != "running").then_some(row)

@@ -761,6 +761,13 @@ pub(crate) struct Runner {
     /// Wakes the look at the workspace's pill-router
     /// ([`crate::pill_router::Syncer`]): a sync asked for.
     pub(crate) pill_router_sync: Arc<tokio::sync::Notify>,
+    /// When the runner last woke that look ([`Runner::ask_pill_router`]),
+    /// by its clock; in memory only. A held turn's retry asks again only
+    /// once the watches' period has passed since the later of this and the
+    /// last look kept ([`pill_router_nudge_due`]): while pill-router
+    /// stays unreachable for the same cause no look is kept, so the look's
+    /// own time alone would let every timed retry ask (Review 2 m1).
+    pub(crate) last_pill_router_nudge_at: Option<Millis>,
     /// The files each turn's message named, granted to the node it was
     /// sent to (`crate::attachments::Granted`).
     pub staged_grants: crate::attachments::Granted,
@@ -3030,7 +3037,7 @@ impl Runner {
         // member's `pill_router.sync`): the syncer is woken, once however
         // many asked, and keeps what it finds (`hub.pill_router_synced`).
         if events.iter().any(|event| event.kind == pill_proto::EventKind::PillRouterSyncWanted) {
-            self.pill_router_sync.notify_one();
+            self.ask_pill_router();
         }
         // pill-router connected, changed, synced, or a model of it turned on
         // or off: the gateway's views of it, and the format each model it

@@ -1564,6 +1564,7 @@ impl Hub {
             decider: decider.clone(),
             deciding: HashMap::new(),
             held_nudges: HashMap::new(),
+            last_pill_router_nudge_at: None,
             judging: Default::default(),
             retrying: HashMap::new(),
             signed_in_again: Default::default(),
