@@ -3406,12 +3406,11 @@ pub const OWNER_ONLY_TOOLS: &[&str] = &[
 
 /// What a thread that only reads (`runner::reads_only_of`: its role, or a
 /// thread it helps up the chain) is never offered, though its kind of
-/// caller is: the deliverable tools that write (registering, committing,
-/// pinning, patching, proposing, answering, leaving or discarding a note,
-/// archiving), and the worker's own changes beside them (a resource taken
-/// or given back, a board channel pinned or muted). The hub refuses a call of them
-/// too ([`READS_ONLY_REFUSED`]), by name or through `tool_run`, and its
-/// prompt names none of them (`prompt::Exposed::held_to_reads_only`).
+/// caller is: the deliverable tools that write, and every other change
+/// named below, each with why. The hub refuses a call of them too, each
+/// kind in its own words ([`reads_only_refused`]), by name or through
+/// `tool_run`, and its prompt names none of them
+/// (`prompt::Exposed::held_to_reads_only`).
 pub const READS_ONLY_HELD: &[&str] = &[
     // A credential kept in the owner's vault (AVW-1).
     crate::vault_store::TOOL,
@@ -3649,9 +3648,11 @@ fn pins_deliverables(arguments: &Value) -> bool {
     }
 }
 
-/// Why a thread that only reads is refused a tool in [`READS_ONLY_HELD`],
-/// or an ask raised with `deliverables` ([`pins_deliverables`]):
-/// said as the deliverable tools say it (`read_only`).
+/// Why a thread that only reads is refused a deliverable tool in
+/// [`READS_ONLY_HELD`] (the other tools there each have their own words,
+/// [`reads_only_refused`]), or an ask raised with `deliverables`
+/// ([`pins_deliverables`]): said as the deliverable tools say it
+/// (`read_only`).
 pub const READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may inspect and compare deliverables and read their notes, never register, commit, pin, edit, propose, settle, archive or answer them, nor leave or discard a note"}"#;
 
 /// The tools of the skills the hub keeps (Slice 4 of
@@ -9211,9 +9212,9 @@ impl Tools {
                 return (String::new(), Some(why.to_owned()), ArgsWrong::None);
             }
         }
-        // A thread that only reads writes no deliverable, however it calls
-        // (by name, or through `tool_run`): held from its list, and refused
-        // here, since its kind of caller is allowed them.
+        // A thread that only reads makes none of the changes held from it,
+        // however it calls (by name, or through `tool_run`): held from its
+        // list, and refused here, since its kind of caller is allowed them.
         if READS_ONLY_HELD.contains(&frame.tool.as_str()) {
             if let Some(why) = self.refused_as_reader(&frame.thread, &frame.tool, reads_only_refused(&frame.tool)).await {
                 return (String::new(), Some(why), ArgsWrong::None);
@@ -14891,20 +14892,11 @@ pub(crate) mod tests {
         // pin or mute, which is the reader's view alone.
         assert!(READS_ONLY_REFUSED.contains("settle, archive") && READS_ONLY_REFUSED.contains("nor leave or discard a note"), "{READS_ONLY_REFUSED}");
         assert!(READS_ONLY_CHANGE_REFUSED.contains("flag a resource it needs"), "{READS_ONLY_CHANGE_REFUSED}");
-        // Every tool held from a reader, not this wave's alone: a deliverable
-        // tool is told the deliverables' words, every other change its own
-        // (never the deliverables' words for something no deliverable is).
-        for name in READS_ONLY_HELD {
-            let said = reads_only_refused(name);
-            assert!(said.contains("\"read_only\"") && serde_json::from_str::<Value>(said).is_ok(), "{name}: {said}");
-            assert_eq!(said == READS_ONLY_REFUSED, name.starts_with("deliverable_"), "{name}: {said}");
-        }
+        // Every other tool held from a reader is pinned to its own words in
+        // `every_tool_held_from_a_reader_is_told_its_own_refusal`.
+        //
         // A rewind is no worker's tool, and no reader's of any kind.
         assert!(READS_ONLY_HELD.contains(&"thread_rewind") && !READS_ONLY_HELD.contains(&"thread_rewind_preview"));
-        assert_eq!(reads_only_refused("thread_rewind"), REWIND_READS_ONLY_REFUSED);
-        let said = reads_only_refused("node_remote_commands_configure");
-        assert_eq!(said, REMOTE_COMMANDS_READS_ONLY_REFUSED);
-        assert!(said.contains("(ask_raise or board_post)") && said.contains("remote command"), "{said}");
         // Each name once in each list.
         for (list, of) in [(WORKER_TOOLS, "WORKER_TOOLS"), (READS_ONLY_HELD, "READS_ONLY_HELD"), (HIVE_TOOLS, "HIVE_TOOLS")] {
             let once: HashSet<&&str> = list.iter().collect();
@@ -14931,6 +14923,80 @@ pub(crate) mod tests {
         for name in HIVE_EXCLUDED {
             assert!(!allowed(name, &AssistantCaller::Hive) && !allowed(name, &WORKER), "{name}");
         }
+    }
+
+    /// Every tool held from a thread that only reads ([`READS_ONLY_HELD`])
+    /// is told exactly its own refusal ([`reads_only_refused`]): a
+    /// deliverable tool the deliverables' words, every other change its
+    /// own (never the deliverables' words for something no deliverable
+    /// is). One row a refusal, naming every held tool once and nothing
+    /// else, so a tool newly held, or an arm swapped, fails here by name.
+    #[test]
+    fn every_tool_held_from_a_reader_is_told_its_own_refusal() {
+        use crate::integrations::{appdrop, git_forge, media_render, outward_email_cal};
+        use crate::{cards, deliverable_providers, deliverables, file_save, file_write, sandbox_screens};
+        let told: &[(&str, &[&str])] = &[
+            (
+                READS_ONLY_REFUSED,
+                &[
+                    "deliverable_register",
+                    deliverables::COMMIT,
+                    "deliverable_pin",
+                    deliverables::PATCH,
+                    deliverables::PROPOSE,
+                    "deliverable_note_update",
+                    deliverable_providers::LINK,
+                    deliverable_providers::SYNC,
+                    deliverable_providers::PURGE,
+                    "deliverable_commit_revision",
+                    "deliverable_resolve_proposal",
+                    "deliverable_note_add",
+                    "deliverable_note_send_batch",
+                    "deliverable_note_discard",
+                    "deliverable_archive",
+                    "deliverable_answer_review",
+                    "deliverable_promote",
+                    deliverables::SAVE,
+                ],
+            ),
+            (READS_ONLY_DISCUSSION_REFUSED, &["discussion_create"]),
+            (READS_ONLY_CHANGE_REFUSED, &["resource_take", "resource_give_back", "board_channel_pref"]),
+            (READS_ONLY_ITEM_UPDATE_REFUSED, &["item_update"]),
+            (REMOTE_COMMANDS_READS_ONLY_REFUSED, &["node_remote_commands_configure"]),
+            (APPDROP_READS_ONLY_REFUSED, &[appdrop::PUBLISH_TOOL]),
+            (PR_CARD_READS_ONLY_REFUSED, &[git_forge::SNAPSHOT_TOOL, git_forge::REFRESH_TOOL]),
+            (OUTWARD_SEND_READS_ONLY_REFUSED, &[outward_email_cal::OUTWARD_SEND_TOOL]),
+            (CARDS_READS_ONLY_REFUSED, &[cards::CREATE, cards::UPDATE, cards::REVOKE]),
+            (SAVE_READS_ONLY_REFUSED, &[file_save::ATTACHMENT_SAVE, file_save::FILES_SAVE_FROM_NODE, file_save::WIKI_ASSET_SAVE]),
+            (DOWNLOAD_LINK_READS_ONLY_REFUSED, &["files_download_link"]),
+            (
+                FILES_WRITE_READS_ONLY_REFUSED,
+                &[file_write::WRITE_TOOL, file_write::EDIT_TOOL, file_write::MOVE_TOOL, file_write::DELETE_TOOL, file_write::MKDIR_TOOL, file_write::SEND_TOOL],
+            ),
+            (RENDER_READS_ONLY_REFUSED, &[media_render::START_TOOL, media_render::UPDATE_TOOL, media_render::CANCEL_TOOL]),
+            (SCREENS_READS_ONLY_REFUSED, &[sandbox_screens::START, sandbox_screens::ACTION, sandbox_screens::STOP]),
+            (VAULT_READS_ONLY_REFUSED, &[crate::vault_store::TOOL]),
+            (REWIND_READS_ONLY_REFUSED, &["thread_rewind"]),
+            (KEPT_ROWS_READS_ONLY_REFUSED, &["sidebar_page_contract_store_upsert"]),
+            (SNIPPETS_READS_ONLY_REFUSED, &["snippet_save", "snippet_remove"]),
+        ];
+        let named: Vec<&str> = told.iter().flat_map(|(_, tools)| tools.iter().copied()).collect();
+        let once: HashSet<&str> = named.iter().copied().collect();
+        assert_eq!(once.len(), named.len(), "the table names a tool twice");
+        let held: HashSet<&str> = READS_ONLY_HELD.iter().copied().collect();
+        let astray: Vec<&&str> = held.symmetric_difference(&once).collect();
+        assert!(astray.is_empty(), "held from a reader or in this table, not both: {astray:?}");
+        // No two refusals alike, or an arm swapped between them would pass.
+        let words: HashSet<&str> = told.iter().map(|(words, _)| *words).collect();
+        assert_eq!(words.len(), told.len(), "two rows say the same");
+        for (words, tools) in told {
+            assert!(words.contains("\"read_only\"") && serde_json::from_str::<Value>(words).is_ok(), "{words}");
+            for tool in *tools {
+                assert_eq!(reads_only_refused(tool), *words, "{tool}");
+                assert_eq!(*words == READS_ONLY_REFUSED, tool.starts_with("deliverable_"), "{tool}: {words}");
+            }
+        }
+        assert!(REMOTE_COMMANDS_READS_ONLY_REFUSED.contains("(ask_raise or board_post)") && REMOTE_COMMANDS_READS_ONLY_REFUSED.contains("remote command"), "{REMOTE_COMMANDS_READS_ONLY_REFUSED}");
     }
 
     /// A wiki's picture is seen (`wiki_asset_read`) by every tier but a
@@ -15312,7 +15378,7 @@ pub(crate) mod tests {
         // and held from a thread that only reads; describing a project is
         // its own Hive's alone, never Home's nor the owner's assistant's.
         assert!(allowed("discussion_create", &WORKER) && !listed("discussion_create", &WORKER) && !listed("discussion_create", &AssistantCaller::Hive));
-        assert!(READS_ONLY_HELD.contains(&"discussion_create") && reads_only_refused("discussion_create").contains("\"read_only\"") && reads_only_refused("deliverable_pin") == READS_ONLY_REFUSED);
+        assert!(READS_ONLY_HELD.contains(&"discussion_create") && reads_only_refused("discussion_create") == READS_ONLY_DISCUSSION_REFUSED && reads_only_refused("deliverable_pin") == READS_ONLY_REFUSED);
         assert!(allowed("project_set_description", &AssistantCaller::Hive) && !listed("project_set_description", &AssistantCaller::Hive));
         for caller in [WORKER, writer.clone(), AssistantCaller::Work, AssistantCaller::Owner] {
             assert!(!allowed("project_set_description", &caller), "{caller:?}");

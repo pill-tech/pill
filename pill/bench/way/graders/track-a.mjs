@@ -1530,9 +1530,10 @@ export const MUTATION_ROWS = Object.freeze(["item", "board_post", "wiki_page", "
  *   taken or given back, a board channel pinned or muted,
  *   `READS_ONLY_CHANGE_REFUSED`, though who holds a lease stays a reader's
  *   read; a machine's remote commands asked for, RC-1, since a reader runs
- *   none; an AppDrop build published, `APPDROP_READS_ONLY_REFUSED`, its
- *   links and crash reports staying a reader's; a pull request card kept or
- *   fetched again, `PR_CARD_READS_ONLY_REFUSED`, since each commits a
+ *   none, `REMOTE_COMMANDS_READS_ONLY_REFUSED`; an AppDrop build published,
+ *   `APPDROP_READS_ONLY_REFUSED`, its links and crash reports staying a
+ *   reader's; a pull request card kept or fetched again,
+ *   `PR_CARD_READS_ONLY_REFUSED`, since each commits a
  *   deliverable revision, though a card that is there stays a reader's to
  *   read, `deliverable_inspect`; a card shared, changed or
  *   turned off, though `card_list` stays a reader's; a file saved into its
