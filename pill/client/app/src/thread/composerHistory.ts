@@ -11,11 +11,11 @@ import { CONTEXT_MARK, mayCarryBrief, splitBrief, stripBriefContext } from "./br
 import { mayCarryAttached, mayCarryDictated, mayCarryInline, readAttached, splitDescriptors } from "../attach/format";
 import { withoutCitations } from "../dictation/cite";
 import { withoutDictationSignature } from "../dictation/signature";
-import { chipLabel } from "../attach/userText";
-import { codeSpans, kindOfId } from "../attach/entityIds";
-import { hidePastes, sentPastes, sentPastesAsTokens } from "./sentPaste";
+import { sentPastesAsTokens } from "./sentPaste";
 import type { PasteWords } from "./sentPaste";
-import { attChip, fileChip, formatChip, refChip, vaultChip, vaultNameOf } from "./composerModel";
+import { linksAsTokens } from "./composerModel";
+
+export { linksAsTokens };
 
 /** What the thread holds that the history is read from. */
 export interface HistorySource {
@@ -63,60 +63,6 @@ export interface HistoryPage {
   oldestSeq: number | null;
   /** The long pastes the items' chips name (`[[pill:paste:<id>]]`): held by the composer as one is brought back. */
   pastes?: PasteWords[];
-}
-
-/** A hub link to an entity, an upload or a file, or a vault chip's: `[label](pill-ref://…)`, `![label](pill-att://…)`. */
-const LINK = /(!?)\[((?:\\.|[^\]\\\n])*)\]\((pill-(ref|att|file|vault):\/\/[^)\s]+)\)/g;
-
-/** A node's id as the record writes it (`files/fileLinks.ts`). */
-const NODE_ID = /^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
-
-/** One hub link as the composer's own token, so it comes back as a chip; null when it is not one the composer makes. */
-function tokenOf(label: string, href: string, scheme: string): string | null {
-  if (scheme === "ref") {
-    const m = /^pill-ref:\/\/([a-z_]+)\/([a-z]+_[0-7][0-9A-HJKMNP-TV-Z]{25})\/?$/.exec(href);
-    return m && kindOfId(m[2]!) === m[1] ? formatChip(refChip(m[1]!, m[2]!, chipLabel(label, "ref"))) : null;
-  }
-  if (scheme === "att") {
-    const m = /^pill-att:\/\/(att_[0-7][0-9A-HJKMNP-TV-Z]{25})\/?$/.exec(href);
-    return m ? formatChip(attChip(m[1]!, chipLabel(label, "att"))) : null;
-  }
-  if (scheme === "vault") {
-    const name = vaultNameOf(href.slice("pill-vault://".length));
-    return name ? formatChip(vaultChip(name, chipLabel(label, "vault"))) : null;
-  }
-  // As `files/fileLinks.ts` reads one: the node empty (the thread's own machine) or a node's id, the path whole, decoded
-  // and with no control character. Anything else is no file link the hub wrote: left as written.
-  const m = /^pill-file:\/\/([^/]*)\/(.+)$/.exec(href);
-  if (!m || (m[1] && !NODE_ID.test(m[1]))) return null;
-  let path: string;
-  try {
-    path = decodeURIComponent(m[2]!);
-  } catch {
-    return null;
-  }
-  return path && !/[\u0000-\u001f\u007f]/.test(path) ? formatChip(fileChip(m[1]!, path)) : null;
-}
-
-
-/**
- * The hub's links written back as the composer's tokens, outside code (a link quoted in code stays as written) and outside
- * a long paste, whose words are its own.
- */
-export function linksAsTokens(text: string): string {
-  if (!text.includes("](pill-")) return text;
-  const swap = (s: string) => s.replace(LINK, (all, bang: string, label: string, href: string, scheme: string) => {
-      const token = tokenOf(label, href, scheme);
-      // A `!` typed right before a vault chip is the sentence's own.
-      return token === null ? all : scheme === "vault" ? bang + token : token;
-    });
-  let out = "";
-  let at = 0;
-  for (const span of [...codeSpans(hidePastes(text)), ...sentPastes(text)].sort((a, b) => a.start - b.start)) {
-    out += swap(text.slice(at, span.start)) + text.slice(span.start, span.end);
-    at = span.end;
-  }
-  return out + swap(text.slice(at));
 }
 
 /**

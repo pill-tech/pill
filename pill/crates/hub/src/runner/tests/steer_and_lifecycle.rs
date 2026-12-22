@@ -5278,3 +5278,158 @@ fn an_unread_opened_files_word_is_his_only_once_his_words_joined_it() {
         assert_eq!((unread.text.as_str(), unread.opened_file, unread.local_key), (again.text.as_str(), opened_file, local_key));
     }
 }
+
+/// A message with every field a channel line, a routine and the app can
+/// give it: what the copy-through sites below are checked to carry whole.
+fn full_message(id: &str, attached: Option<bool>) -> QueuedMessage {
+    let mention: pill_proto::TurnMention = serde_json::from_value(serde_json::json!({ "kind": "model", "model": "Sonnet 5.5" })).unwrap();
+    QueuedMessage {
+        text: "Look at these".into(),
+        via: Some("iMessage".into()),
+        via_id: Some("msg-7".into()),
+        via_from: Some(pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550100".into() }),
+        via_from_name: Some("Sam".into()),
+        via_unproven: true,
+        via_group: Some("Climbing".into()),
+        via_event: pill_proto::InboundEvent::Edit,
+        attachments: vec![kept("shot.png", "image/png", 10, Some((2, 2)))],
+        mentions: vec![mention],
+        via_reply_to: Some("msg-6".into()),
+        via_reply_to_text: Some("Which one?".into()),
+        via_parts: vec![pill_proto::ChannelMessagePart { text: "Look".into(), id: Some("msg-7".into()), ..Default::default() }],
+        from_routine: Some(pill_proto::RoutineId::parse("rtn_01M90DMF1XHGBMYFXVJ7MR53FB").unwrap()),
+        local_key: true,
+        attached,
+        opened_file: true,
+        coalesced_ids: vec!["m0".into(), "m1".into()],
+        coalesced_from: vec![owner(), outside("Sam")],
+        in_transcript: true,
+        at: 1_234,
+        ..queued(id, owner(), Some("iMessage"))
+    }
+}
+
+/// #46333 m3: a failed turn's message put back (`requeue`) and a cut
+/// turn's carry-on kept in the record's queue (`keep_carry_on`) are asked
+/// of the record (`hub.steer_folded`) with all they came with, whether
+/// `thread.send_attached` wrote them included, as it was: never made the
+/// hub's own block, never made plain.
+#[test]
+fn a_message_folded_back_keeps_all_it_came_with_and_whether_send_attached_wrote_it() {
+    let thread: ThreadId = IdGen::new().id(1);
+    for attached in [Some(true), Some(false), None] {
+        let message = full_message("failed-01A", attached);
+        for (front, failed) in [(true, true), (true, false), (false, false)] {
+            let folded = folded_back(&thread, &message, front, failed);
+            let want = SteerFolded {
+                thread: thread.clone(),
+                text: message.text.clone(),
+                by: message.by.clone(),
+                mentions: message.mentions.clone(),
+                after: None,
+                via: message.via.clone(),
+                via_id: message.via_id.clone(),
+                via_from: message.via_from.clone(),
+                via_group: message.via_group.clone(),
+                via_event: message.via_event,
+                attachments: message.attachments.clone(),
+                front,
+                failed,
+                via_reply_to: message.via_reply_to.clone(),
+                via_reply_to_text: message.via_reply_to_text.clone(),
+                via_parts: message.via_parts.clone(),
+                via_unproven: true,
+                via_from_name: message.via_from_name.clone(),
+                from_routine: message.from_routine.clone(),
+                local_key: true,
+                attached,
+                opened_file: true,
+                coalesced_ids: message.coalesced_ids.clone(),
+                coalesced_from: message.coalesced_from.clone(),
+                sent_at: Some(1_234),
+                in_transcript: true,
+            };
+            assert_eq!(folded, want, "attached {attached:?}, front {front}, failed {failed}");
+        }
+    }
+}
+
+/// #46333 m3: steers that did not reach their turn, queued in the record
+/// behind `after`, keep their channel line whole and whether
+/// `thread.send_attached` wrote them (a stretch of several is the hub's
+/// own block only when each was: [`fold_runs`]).
+#[test]
+fn late_steers_folded_into_the_queue_keep_their_line_and_whether_send_attached_wrote_them() {
+    let thread: ThreadId = IdGen::new().id(1);
+    let m = full_message("s1", None);
+    for attached in [Some(true), Some(false), None] {
+        let channel = ChannelSteer {
+            via: m.via.clone(),
+            via_id: m.via_id.clone(),
+            via_from: m.via_from.clone(),
+            via_group: m.via_group.clone(),
+            via_event: m.via_event,
+            attachments: m.attachments.clone(),
+            keeps_reply: true,
+            via_reply_to: m.via_reply_to.clone(),
+            via_reply_to_text: m.via_reply_to_text.clone(),
+            via_parts: m.via_parts.clone(),
+            via_from_name: m.via_from_name.clone(),
+            via_unproven: true,
+            routine: m.from_routine.clone(),
+            local_key: true,
+            attached,
+            opened_file: true,
+            sent_at: Some(1_234),
+        };
+        let run = FoldRun { ids: vec!["s1".into()], text: m.text.clone(), by: owner(), mentions: m.mentions.clone(), channel, members: 1, plain: false, others: false, folded: Folded::of([&owner()]), said: Vec::new(), parts: Vec::new() };
+        let folded = late_folded(&thread, &run, Some("m0".into()));
+        assert_eq!(folded.attached, attached);
+        assert_eq!((folded.after.as_deref(), folded.front, folded.failed), (Some("m0"), false, false));
+        assert_eq!((&folded.text, &folded.by, &folded.mentions), (&m.text, &owner(), &m.mentions));
+        assert_eq!((&folded.via, &folded.via_id, &folded.via_from, &folded.via_from_name, &folded.via_group, folded.via_event), (&m.via, &m.via_id, &m.via_from, &m.via_from_name, &m.via_group, m.via_event));
+        assert_eq!((&folded.via_reply_to, &folded.via_reply_to_text, &folded.via_parts), (&m.via_reply_to, &m.via_reply_to_text, &m.via_parts));
+        assert_eq!((&folded.attachments, &folded.from_routine), (&m.attachments, &m.from_routine));
+        assert_eq!((folded.via_unproven, folded.local_key, folded.opened_file, folded.sent_at), (true, true, true, Some(1_234)));
+        // A steer took no other thread's message, and no turn showed it.
+        assert_eq!((&folded.coalesced_ids, &folded.coalesced_from, folded.in_transcript), (&Vec::new(), &Vec::new(), false));
+    }
+    // Through the fold as the runner makes it: one steer alone keeps what
+    // it said; joined with a plain one, plain (fail closed).
+    let said = |id: &str, attached| late(id, "words", owner(), ChannelSteer { attached, ..ChannelSteer::default() });
+    let one = fold_runs(vec![said("a", Some(true))], 0);
+    assert_eq!(late_folded(&thread, &one[0], None).attached, Some(true));
+    let joined = fold_runs(vec![said("a", Some(true)), said("b", Some(false))], 0);
+    assert_eq!(joined.len(), 1, "one sender's stretch");
+    assert_eq!(late_folded(&thread, &joined[0], None).attached, Some(false));
+}
+
+/// #46333 m3: a message stopped while its turn's files were copied is said
+/// into its thread (`say_stopped_message`) as it was sent: its words, its
+/// sender and line, its files as chips, and whether `thread.send_attached`
+/// wrote it, as the record stamped it.
+#[test]
+fn a_stopped_message_is_said_with_whether_send_attached_wrote_it() {
+    use pill_proto::transcript::EntryBody;
+    let thread: ThreadId = IdGen::new().id(1);
+    for attached in [Some(true), Some(false), None] {
+        let message = full_message("m1", attached);
+        let EntryBody::Message { from, text, mentions, files, via, in_app, via_from, sender_name, attached: said } = stopped_entry(&thread, &message, true) else {
+            panic!("a message");
+        };
+        assert_eq!(said, attached);
+        assert_eq!((text, mentions), (message.text.clone(), message.mentions.clone()));
+        assert_eq!(from, MessageFrom::Member { member: match owner() { Actor::Member { member } => member, _ => unreachable!() } });
+        assert_eq!(files.iter().map(|f| (f.id.clone(), f.name.as_str())).collect::<Vec<_>>(), vec![(message.attachments[0].id.clone(), "shot.png")]);
+        assert_eq!((via.as_deref(), in_app), (Some("iMessage"), false));
+        // Nothing proved who wrote it in its SMS group: said as such.
+        let unproven = pill_proto::ChannelAddress { kind: pill_proto::UNPROVEN_SENDER_KIND.into(), address: "+15550100".into() };
+        assert_eq!((via_from, sender_name.as_deref()), (Some(unproven), Some("Sam")));
+    }
+    // The hub's own words stay the hub's, plain, whoever's node reads them.
+    let hubs = QueuedMessage { attached: Some(false), ..queued("again-1", Actor::Hub, None) };
+    for system in [true, false] {
+        let EntryBody::Message { attached, in_app, via, .. } = stopped_entry(&thread, &hubs, system) else { panic!("a message") };
+        assert_eq!((attached, in_app, via), (Some(false), false, None));
+    }
+}

@@ -8,11 +8,13 @@
 
 import { codeSpans, idPattern, isEntityId, kindOfId } from "./entityIds";
 import type { EntityKind } from "./entityIds";
-import { baseName, readToken, tokensIn, vaultNameOf } from "../thread/composerModel";
+import { baseName, chipLabel, readToken, tokensIn, vaultNameOf } from "../thread/composerModel";
 import { hidePastes, pasteParts, pastesAsLabels, sentPastes } from "../thread/sentPaste";
 import { kindWord } from "./kindWords";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/threadBoot";
+
+export { chipLabel };
 
 export type Block = { t: "text"; s: string } | { t: "code"; lang: string; s: string };
 
@@ -105,26 +107,6 @@ const POINTERS = new RegExp(
   ].join("|"),
   "g",
 );
-
-/** Every backslash escape taken back, as the hub's `unescape_link_words` does (`\"`, `\[`, `\(`, `\\`). */
-const unescape = (s: string) => s.replace(/\\(.)/g, "$1");
-
-/**
- * What a chip shown as a link reads as, from the label the hub wrote (`chip_plain` in the hub's `attach.rs`): its words
- * up to the last ` (` (the id or the path it names), escapes taken back; an entity's title after `kind: `, its quotes
- * off; a file's name after `file: `, a vault entry's after `vault: `. A label written plainly (`[Payments](pill-ref://…)`) reads as it is.
- */
-export function chipLabel(raw: string, scheme: "ref" | "att" | "file" | "vault"): string {
-  const cut = raw.lastIndexOf(" (");
-  const head = unescape(cut >= 0 && raw.endsWith(")") ? raw.slice(0, cut) : raw);
-  if (scheme === "ref") {
-    const at = head.indexOf(": ");
-    const title = at >= 0 && /^[a-z_]+$/.test(head.slice(0, at)) ? head.slice(at + 2) : head;
-    return title.replace(/^"(.*)"$/s, "$1");
-  }
-  if (scheme === "vault") return head.startsWith("vault: ") ? head.slice(7) : head;
-  return head.startsWith("file: ") ? head.slice(6) : head;
-}
 
 function pointers(s: string, out: Piece[]): void {
   const re = new RegExp(POINTERS.source, "g");

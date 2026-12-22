@@ -5524,20 +5524,7 @@ impl Runner {
             return;
         }
         let system = self.transcripts.view(thread).and_then(|view| view.runner()).is_some_and(|node| self.outbox.speaks(&node).system_message);
-        let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref(), queued.via_unproven);
-        // Its files are drawn as chips beside its words, as a turn's are.
-        let entry = pill_proto::transcript::EntryBody::Message {
-            from: from_of(&queued.by, thread, &queued.text, system),
-            text: queued.text.clone(),
-            mentions: queued.mentions.clone(),
-            files: message_files(&queued.attachments),
-            via: entry_via(&queued.by, queued.via.as_deref()),
-            in_app: in_app(&queued.by, queued.via.as_deref()),
-            via_from,
-            sender_name,
-            attached: queued.attached,
-        };
-        self.tools.peer_entries().say(thread, &format!("stopped:{}", queued.id), entry);
+        self.tools.peer_entries().say(thread, &format!("stopped:{}", queued.id), stopped_entry(thread, queued, system));
     }
 
     /// Whether a member or an agent asked to stop `thread`'s turn `turn`
@@ -8810,6 +8797,27 @@ pub(super) const PROJECT_STOPPED: &str = "its project was stopped";
 /// names none) ([`Runner::settle_stopped_start`]).
 pub(super) fn ended_by_park(last: Option<&pill_proto::TurnOver>, frame_turn: Option<&str>) -> bool {
     last.is_some_and(|last| last.how == HowEnded::Interrupted && last.reason.as_deref() == Some(PROJECT_STOPPED) && frame_turn.is_none_or(|turn| turn == last.turn.to_string()))
+}
+
+/// A message stopped while its turn's files were copied, as it is said
+/// into its thread ([`Runner::say_stopped_message`]): as it was sent, by
+/// whom, on what channel and from whom there, with its tags, its files
+/// drawn as chips beside its words as a turn's are, and whether
+/// `thread.send_attached` wrote it. `system`: whether the thread's node
+/// draws the hub's own messages as the system's.
+pub(super) fn stopped_entry(thread: &ThreadId, queued: &QueuedMessage, system: bool) -> pill_proto::transcript::EntryBody {
+    let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref(), queued.via_unproven);
+    pill_proto::transcript::EntryBody::Message {
+        from: from_of(&queued.by, thread, &queued.text, system),
+        text: queued.text.clone(),
+        mentions: queued.mentions.clone(),
+        files: message_files(&queued.attachments),
+        via: entry_via(&queued.by, queued.via.as_deref()),
+        in_app: in_app(&queued.by, queued.via.as_deref()),
+        via_from,
+        sender_name,
+        attached: queued.attached,
+    }
 }
 
 /// Whether the record knows no provider whose cloud sandbox `row` runs in:

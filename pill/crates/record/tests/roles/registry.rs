@@ -504,6 +504,9 @@ fn a_running_thread_is_reminded_once_an_hour_and_an_idle_one_never_woken() {
     // ends first never carries it into the next.
     let nudge = events_of(&at_hour, EventKind::ThreadSteered).into_iter().find(|e| e.row.id == busy.as_str()).unwrap();
     assert_eq!((&nudge.detail["ephemeral"], &nudge.detail["kind"]), (&serde_json::json!(true), &serde_json::json!("registry_nudge")));
+    // The hub's own words, never a block `thread.send_attached` wrote
+    // (#44299 M1): stamped plain, so the runner hands it on as plain.
+    assert_eq!(nudge.detail["attached"], serde_json::json!(false), "{}", nudge.detail);
     assert!(told[0].contains("Gateway pick") && told[0].contains("thread_register"), "{}", told[0]);
     let nudged: Vec<&Event> = events_of(&at_hour, EventKind::ThreadRegistryNudged);
     assert!(nudged.iter().any(|e| e.row.id == busy.as_str() && e.detail["delivery"] == "steer" && e.detail["registered"] == true));

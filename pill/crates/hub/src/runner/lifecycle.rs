@@ -2662,40 +2662,7 @@ impl Runner {
             eprintln!("pill-hub: thread {thread}'s message could not be put back in its queue: refused for a test ({id})");
             return None;
         }
-        let folded = Command::HubSteerFolded(SteerFolded {
-            thread: thread.clone(),
-            text: message.text.clone(),
-            by: message.by.clone(),
-            mentions: message.mentions.clone(),
-            after: None,
-            via: message.via.clone(),
-            via_id: message.via_id.clone(),
-            via_from: message.via_from.clone(),
-            via_group: message.via_group.clone(),
-            via_event: message.via_event,
-            attachments: message.attachments.clone(),
-            front,
-            failed,
-            // What it answers, and each message it joins, kept as they came.
-            via_reply_to: message.via_reply_to.clone(),
-            via_reply_to_text: message.via_reply_to_text.clone(),
-            via_parts: message.via_parts.clone(),
-            via_unproven: message.via_unproven,
-            via_from_name: message.via_from_name.clone(),
-            // Whose run it was stays so (invariant 9), whatever turn the
-            // thread runs by the time it is put back.
-            from_routine: message.from_routine.clone(),
-            // Whether `thread.send_attached` wrote it, kept as it was.
-            local_key: message.local_key,
-            attached: message.attached,
-            opened_file: message.opened_file,
-            coalesced_ids: message.coalesced_ids.clone(),
-            coalesced_from: message.coalesced_from.clone(),
-            sent_at: Some(message.at),
-            // Shown already by the turn it is put back from: the turn that
-            // takes it again shows it no second time.
-            in_transcript: message.in_transcript,
-        });
+        let folded = Command::HubSteerFolded(folded_back(thread, message, front, failed));
         let applied = match self.record.hub(id, folded).await {
             Ok(applied) => applied,
             Err(err) => {
@@ -3314,34 +3281,7 @@ impl Runner {
     /// [`Runner::keep_carry_on`] under the command id `id`.
     pub(super) async fn keep_carry_on_as(&mut self, thread: &ThreadId, id: String) -> Option<String> {
         let carry = self.again.remove(thread)?;
-        let folded = Command::HubSteerFolded(SteerFolded {
-            thread: thread.clone(),
-            text: carry.text.clone(),
-            by: carry.by.clone(),
-            mentions: carry.mentions.clone(),
-            after: None,
-            via: carry.via.clone(),
-            via_id: carry.via_id.clone(),
-            via_from: carry.via_from.clone(),
-            via_group: carry.via_group.clone(),
-            via_event: carry.via_event,
-            attachments: carry.attachments.clone(),
-            front: true,
-            failed: false,
-            via_reply_to: carry.via_reply_to.clone(),
-            via_reply_to_text: carry.via_reply_to_text.clone(),
-            via_parts: carry.via_parts.clone(),
-            via_unproven: carry.via_unproven,
-            via_from_name: carry.via_from_name.clone(),
-            from_routine: carry.from_routine.clone(),
-            local_key: carry.local_key,
-            attached: carry.attached,
-            opened_file: carry.opened_file,
-            coalesced_ids: carry.coalesced_ids.clone(),
-            coalesced_from: carry.coalesced_from.clone(),
-            sent_at: Some(carry.at),
-            in_transcript: carry.in_transcript,
-        });
+        let folded = Command::HubSteerFolded(folded_back(thread, &carry, true, false));
         match self.record.hub(id, folded).await {
             // Its summary goes with it to the id the record queued it under.
             Ok(applied) => {
@@ -7346,6 +7286,81 @@ pub async fn prepare_stale_work(record: &Record, batch: StaleBatch) -> Option<Pr
         return None;
     }
     Some(PreparedStaleWork { projects, work_views, changes: prepared, through: 0 })
+}
+
+/// A queued message as the record is asked to queue it again
+/// (`hub.steer_folded`): a failed turn's message put back
+/// ([`Runner::requeue`]) or a cut turn's carry-on kept for a thread that
+/// takes no turn for now ([`Runner::keep_carry_on`]). Everything it came
+/// with goes again as it came: its words, its sender, its channel line and
+/// sender there, what it answers and each message it joins, its tags, its
+/// files, whose run it was (invariant 9), whether `thread.send_attached`
+/// wrote it, whose messages it took and when it was sent. `front` and
+/// `failed` as [`Runner::requeue`] says.
+pub(super) fn folded_back(thread: &ThreadId, message: &QueuedMessage, front: bool, failed: bool) -> SteerFolded {
+    // Every field named: one a queued message gains is decided here, never
+    // dropped unseen. The record gives it a new id and works out
+    // `directed_by` again; `job_ended` and `execution_target` are dropped.
+    let QueuedMessage {
+        id: _,
+        text,
+        by,
+        at,
+        via,
+        via_id,
+        via_from,
+        via_from_name,
+        via_unproven,
+        via_group,
+        via_event,
+        attachments,
+        mentions,
+        via_reply_to,
+        via_reply_to_text,
+        via_parts,
+        from_routine,
+        directed_by: _,
+        local_key,
+        job_ended: _,
+        execution_target: _,
+        attached,
+        opened_file,
+        coalesced_ids,
+        coalesced_from,
+        in_transcript,
+    } = message;
+    SteerFolded {
+        thread: thread.clone(),
+        text: text.clone(),
+        by: by.clone(),
+        mentions: mentions.clone(),
+        after: None,
+        via: via.clone(),
+        via_id: via_id.clone(),
+        via_from: via_from.clone(),
+        via_group: via_group.clone(),
+        via_event: *via_event,
+        attachments: attachments.clone(),
+        front,
+        failed,
+        via_reply_to: via_reply_to.clone(),
+        via_reply_to_text: via_reply_to_text.clone(),
+        via_parts: via_parts.clone(),
+        via_unproven: *via_unproven,
+        via_from_name: via_from_name.clone(),
+        // Whose run it was stays so (invariant 9), whatever turn the thread
+        // runs by the time it is put back.
+        from_routine: from_routine.clone(),
+        local_key: *local_key,
+        attached: *attached,
+        opened_file: *opened_file,
+        coalesced_ids: coalesced_ids.clone(),
+        coalesced_from: coalesced_from.clone(),
+        sent_at: Some(*at),
+        // Shown already by the turn it is put back from: the turn that takes
+        // it again shows it no second time.
+        in_transcript: *in_transcript,
+    }
 }
 
 #[cfg(test)]
