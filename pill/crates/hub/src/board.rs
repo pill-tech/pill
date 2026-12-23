@@ -5812,7 +5812,7 @@ mod tests {
         // A caller the record has not, or of another project: sees none of them.
         assert!(agent_seen_threads(&store, &ThreadId::parse("thr_01JD0000000000000000000098").unwrap(), &eng, named.clone()).unwrap().is_empty());
         assert!(agent_seen_threads(&store, &stranger, &eng, named.clone()).unwrap().is_empty());
-        let asked = |q: Option<&str>| pill_proto::reads::SandboxesList { provider: None, list: pill_proto::reads::SandboxList::Live, q: q.map(str::to_owned), project: Some("Engineering".into()), page: 1, per_page: Some(50) };
+        let asked = |q: Option<&str>| pill_proto::reads::SandboxesList { provider: None, list: pill_proto::reads::SandboxList::Live, q: q.map(str::to_owned), project: Some("Engineering".into()), thread: None, page: 1, per_page: Some(50) };
         let page = crate::sandboxes::thread_page(items.clone(), &jobs, &seen, &asked(None), false);
         assert_eq!(page["total"].as_u64(), Some(10), "the straddler's Blaxel sandbox dropped whole: {page}");
         let by_id = |id: &str| page["items"].as_array().unwrap().iter().find(|i| i["id"] == id).cloned().unwrap();
@@ -7096,7 +7096,7 @@ mod thread_job_tests {
         assert_eq!(named, ["bx_elsewhere", "bx_kept", "bx_vas8p4y5"], "{jobs:?}");
 
         // As the list says it: found by its job's id; nothing else told.
-        let asked = |q: Option<&str>| pill_proto::reads::SandboxesList { provider: None, list: pill_proto::reads::SandboxList::Live, q: q.map(str::to_owned), project: None, page: 1, per_page: None };
+        let asked = |q: Option<&str>| pill_proto::reads::SandboxesList { provider: None, list: pill_proto::reads::SandboxList::Live, q: q.map(str::to_owned), project: None, thread: None, page: 1, per_page: None };
         let items = crate::sandboxes::of_project(items, &labels);
         let page = crate::sandboxes::thread_page(items.clone(), &jobs, &HashSet::new(), &asked(None), false);
         assert!(page["items"].as_array().unwrap().iter().all(|i| i["id"] != "bx_elsewhere"), "another project's listing is never on the page: {page}");

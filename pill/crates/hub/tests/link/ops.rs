@@ -102,6 +102,13 @@
 //! 35. So is its `job_start` with a longer `wait_ms`, the job going on.
 //! 36. A wait is counted from when the call came in: one that waited for
 //!     its turn at the hub first never waits that time again.
+//! 37. A `job_start` its node sends again, its `at` as it was and its
+//!     `wait_ms` what is left (node `tools::replayed`), waits all of that:
+//!     what went by is never taken off twice. Sent again with none left, it
+//!     names its job at once,
+//! 38. an `op_wait` the same (never asked for less than its least), and
+//! 39. a `job_start` through a real kill and start of the hub names the same
+//!     job, and makes no second one.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
@@ -321,9 +328,14 @@ impl Ops {
     }
 
     async fn call(&mut self, thread: &ThreadId, tool: &str, arguments: Value) -> String {
+        self.call_made(thread, tool, arguments, now_ms()).await
+    }
+
+    /// A call its node first made at `at`.
+    async fn call_made(&mut self, thread: &ThreadId, tool: &str, arguments: Value, at: i64) -> String {
         self.calls += 1;
         let call = format!("call-{}", self.calls);
-        self.node.stand.send(&NodeFrame::ToolCall(ToolCallFrame { call: call.clone(), thread: thread.clone(), tool: tool.into(), arguments, at: now_ms() })).await;
+        self.node.stand.send(&NodeFrame::ToolCall(ToolCallFrame { call: call.clone(), thread: thread.clone(), tool: tool.into(), arguments, at })).await;
         call
     }
 
@@ -2130,4 +2142,123 @@ async fn a_wait_counts_the_time_its_call_waited_for_its_turn() {
         assert!(took < Duration::from_secs(9), "{tool}: its wait was spent by then, never begun afresh: {took:?}");
     }
     o.stop().await;
+}
+
+/// What a node of today says: it waits as long as a `job_start` or an
+/// `op_wait` asks, so neither is held to an older node's 25 s.
+const WAITS: &[&str] = &["consult_detach", "job_wait"];
+
+/// 37. A `job_start` of 20 s sent again 8 s in asks for the 12 s left, its
+/// `at` as it was: held those 12 s, not 4. Sent again past its wait it asks
+/// for none, and names its job at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_start_sent_again_waits_all_that_is_left_of_it() {
+    let mut o = Ops::open_saying("ops-job-start-again", WAITS).await;
+    let asker = o.asker.clone();
+    o.run(&asker, "Build it").await;
+    let asked = Instant::now();
+    let again = o.call_made(&asker, "job_start", json!({ "thread": asker, "command": "cargo build", "wait_ms": 12_000 }), now_ms() - 8_000).await;
+    let said = o.answer_of(&again, QUICK).await;
+    let took = asked.elapsed();
+    assert!(took >= Duration::from_millis(11_500) && took < Duration::from_secs(20), "the 12 s left: {took:?}");
+    let job = said["output"]["row"]["id"].as_str().unwrap_or_else(|| panic!("the job's id: {said}"));
+    assert_eq!((said["status"].as_str(), said["op"].as_str(), said["job_id"].as_str()), (Some("still_running"), Some(job), Some(job)), "{said}");
+
+    let asked = Instant::now();
+    let past = o.call_made(&asker, "job_start", json!({ "thread": asker, "command": "cargo test", "wait_ms": 0 }), now_ms() - 21_000).await;
+    let said = o.answer_of(&past, QUICK).await;
+    assert!(asked.elapsed() < Duration::from_secs(4), "at once: {:?}", asked.elapsed());
+    let next = said["output"]["row"]["id"].as_str().unwrap_or_else(|| panic!("the job's id: {said}"));
+    assert_eq!(said["op"].as_str(), Some(next), "{said}");
+}
+
+/// 38. An `op_wait` of 20 s the same: sent again 8 s in, held the 12 s
+/// left; past its wait, the least one is held (5 s), not another 20. One
+/// whose job ended meanwhile says so at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_op_wait_sent_again_waits_all_that_is_left_of_it() {
+    let mut o = Ops::open_saying("ops-wait-again", WAITS).await;
+    let asker = o.asker.clone();
+    o.run(&asker, "Build it").await;
+    let job = o.job(&asker, "cargo build").await;
+    o.says(&job, vec![JobOutKind::Started]).await;
+    for (left, ago, least, most) in [(12_000, 8_000, 11_500, 20_000), (5_000, 21_000, 4_500, 11_000)] {
+        let asked = Instant::now();
+        let again = o.call_made(&asker, "op_wait", json!({ "id": job, "wait_ms": left }), now_ms() - ago).await;
+        let said = o.answer_of(&again, QUICK).await;
+        let took = asked.elapsed();
+        assert!(took >= Duration::from_millis(least) && took < Duration::from_millis(most), "{left} ms left, sent again {ago} ms in: {took:?}");
+        assert_eq!((said["status"].as_str(), said["op"].as_str(), said["job_id"].as_str()), (Some("still_running"), Some(job.as_str()), Some(job.as_str())), "{said}");
+    }
+
+    o.says(&job, vec![JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+    let taken = o.call(&asker, "op_wait", json!({ "id": job, "wait_ms": 20_000 })).await;
+    assert_eq!(o.answer_of(&taken, QUICK).await["status"], "done");
+    let asked = Instant::now();
+    let again = o.call_made(&asker, "op_wait", json!({ "id": job, "wait_ms": 5_000 }), now_ms() - 21_000).await;
+    let said = o.answer_of(&again, QUICK).await;
+    assert!(asked.elapsed() < Duration::from_secs(4), "at once: {:?}", asked.elapsed());
+    assert_eq!((said["status"].as_str(), said["already_delivered"].as_bool()), (Some("done"), Some(true)), "{said}");
+}
+
+/// 39. The live failure: a `job_start` waiting 600 s on its job, its hub
+/// killed and started again meanwhile. Its node sends the same call again
+/// as it does past its wait, its `at` as it was and no wait left: answered
+/// at once with the same job (never a second one), before the node gives up
+/// and the job's id is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_start_sent_again_after_a_restart_past_its_wait_names_its_job_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("ops-job-start-restart");
+    let mut hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    // A provider whose sandbox is slow to be made: its job goes on.
+    let plugin = scratch.dir.join("pill-sandbox-slow");
+    std::fs::write(&plugin, "#!/bin/sh\ncase \"$1\" in describe) echo '{\"api\":1,\"name\":\"Slow\",\"fields\":{}}' ;; *) sleep 30; echo '{\"error\":{\"code\":\"unsupported\"}}'; exit 3 ;; esac\n").unwrap();
+    std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    client.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin.display().to_string(), "name": "Slow", "fields": {}, "use_for_heavy_jobs": true }));
+    client.done("workspace.set_asks_first", json!({ "asks_first": "nothing" }));
+    let (node_id, node_key) = hub.pair("the laptop");
+    let Greeted::Welcomed(stand, _) = StandIn::hello_full(&hub.address(), &node_id, &node_key, None, false, WAITS).await else { panic!("not welcomed") };
+    let mut node = Node { stand, held: Vec::new() };
+    let thread = thread_id(&client.created("thread.create", json!({ "title": "Builder", "harness": "a-harness" })));
+    client.done("thread.send", json!({ "thread": thread, "text": "Build it" }));
+    let turn = node.turn_of(&thread).await;
+    node.stand.applied(&turn.id).await;
+    node.stand.send(&NodeFrame::Entry(mark_piece(&thread, 1, started()))).await;
+    node.take("the start, acknowledged", QUICK, |frame| acked(frame, &thread, 1)).await;
+
+    let frame = |wait_ms: u64, at: i64| {
+        let arguments = json!({ "thread": thread, "command": "cargo test", "sandbox": { "upload": false }, "wait_ms": wait_ms });
+        NodeFrame::ToolCall(ToolCallFrame { call: "the-job".into(), thread: thread.clone(), tool: "job_start".into(), arguments, at })
+    };
+    let jobs = |client: &mut Client| -> Vec<String> {
+        let rows = client.get("rows", json!({ "kind": "job" }));
+        rows.as_array().into_iter().flatten().filter_map(|row| row["row"]["id"].as_str().map(str::to_owned)).collect()
+    };
+    node.stand.send(&frame(600_000, now_ms())).await;
+    let job = wait("the job", QUICK, || jobs(&mut client).pop());
+    node.none("an answer before its wait is out", Duration::from_millis(1_500), |frame| match frame {
+        HubFrame::ToolResult(result) => Some((result.content.clone(), result.error.clone())),
+        _ => None,
+    })
+    .await;
+
+    drop(client);
+    hub.kill();
+    drop(node);
+    hub.start_again();
+    let Greeted::Welcomed(stand, _) = StandIn::hello_full(&hub.address(), &node_id, &node_key, Some(std::slice::from_ref(&thread)), false, WAITS).await else { panic!("not welcomed back") };
+    let mut node = Node { stand, held: Vec::new() };
+    let asked = Instant::now();
+    // The same call, as if first made 605 s ago: none of its 600 s left.
+    node.stand.send(&frame(0, now_ms() - 605_000)).await;
+    let result = node.result_of("the-job", QUICK).await;
+    assert!(asked.elapsed() < Duration::from_secs(10), "answered at once: {:?}", asked.elapsed());
+    assert_eq!(result.error, None, "{}", result.content);
+    let said: Value = serde_json::from_str(&result.content).expect("a tool's answer is JSON");
+    assert_eq!((said["op"].as_str(), said["output"]["row"]["id"].as_str()), (Some(job.as_str()), Some(job.as_str())), "the same job: {said}");
+    assert!(said["wait_error"].is_null(), "{said}");
+    assert_eq!(jobs(&mut hub.client()), [job], "never a second one");
 }

@@ -944,8 +944,8 @@ pub struct SandboxDestroy {
 }
 
 /// One page of a sandbox provider's sandboxes or warm bases. A key it does
-/// not take (`thread`, `query`, `id`) is refused, naming the ones it does,
-/// rather than dropped for an unfiltered page.
+/// not take (`query`, `id`) is refused, naming the ones it does, rather
+/// than dropped for an unfiltered page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxesList {
@@ -960,15 +960,25 @@ pub struct SandboxesList {
     pub list: SandboxList,
     /// Words that an id, thread, project or base holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub q: Option<String>,
-    /// Only this project's, for a provider that reports owning threads.
+    /// Only this project's, where the provider says whose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub project: Option<String>,
+    // Only this thread's sandboxes (its own and its jobs'). No doc comment,
+    // and in the schema a plain string: it, `q`, `project` and `per_page`
+    // say no `null` (one sent still reads as left out), as the tools' lists
+    // have no room for more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub thread: Option<ThreadId>,
     /// From 1; 0 is read as 1.
     #[serde(default)]
     pub page: u32,
     /// 10 when left out, at most 50.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32")]
     pub per_page: Option<u32>,
 }
 
@@ -1485,6 +1495,9 @@ mod row_collection_tests {
         assert!(serde_json::from_value::<RowCollection>(json!(5)).is_err());
         assert!(serde_json::from_value::<RowCollection>(json!(null)).is_err());
         assert!(serde_json::from_value::<RecordRowsArgs>(json!({})).is_err(), "`collection` is still required");
+        // The schema says no `null` for these; one sent still reads as left out.
+        let nulls: RecordRowsArgs = serde_json::from_value(json!({ "collection": "jobs", "project": null, "thread": null, "id": null, "limit": null, "view": null, "cursor": null, "state": null })).expect("nulls");
+        assert_eq!(serde_json::to_value(&nulls).unwrap(), json!({ "collection": "jobs" }));
     }
 
     /// An id's prefix names the one collection its rows are in, in any
@@ -1649,11 +1662,19 @@ pub struct RecordRowsArgs {
     // and the Hive's lazy opening has no room for them beside the names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
-    // Only this id's row (no doc comment, as `project`).
+    // Only this thread's rows (no doc comment, as `project`; in the schema a
+    // plain string, for the same want of room: a `null` still reads as none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub thread: Option<ThreadId>,
+    // Only this id's row (no doc comment, as `project`; `id`, `limit`,
+    // `cursor` and `state` say no `null` in the schema, as `thread`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub id: Option<String>,
     /// Default 20 for threads, latest first; at most 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32")]
     pub limit: Option<u32>,
     // `brief` (a thread's default) or `full`: no doc comment, the words
     // say it and the schemas have no room for one.
@@ -1665,9 +1686,11 @@ pub struct RecordRowsArgs {
     pub fields: Vec<String>,
     // The last page's `next_cursor` (no doc comment, as `view`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub cursor: Option<String>,
     /// One state, no list (`all`: any); asks, notices: default `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
     pub state: Option<String>,
 }
 
@@ -3063,7 +3086,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "record.rows",
-            description: "Read record rows by `collection` (`items`, full item body with `id` + `view: \"full\"`; `asks`, `outcomes`, `notices`, `wakes`, `jobs`, `threads`, `projects`, `roles`, `rules`, `routines`, `channels`, ...) or `project`. For specific ids (`prj_`, `out_`, `itm_`, ...), managed servers (`agent_node_list`), versions or channel plugins, `tool_find` the tool. Sealed rows only from inside; no secrets.\n\nRead rows of the record by kind (`projects`, `outcomes`, open `items`, `asks`, `roles`, `playbooks`, `rules`, `routines`, `channels`, `contacts`, `devices`, `members`, `places`, `pages`, `notices`, `nodes`, `models`, `harnesses`, `connections`, `resources`, `holds`, `compartments`, `git_accounts`, `wakes`, `threads`, `skills`, `mcp_servers`, `decisions`, `workspace`, `health`, `sources`, `plugins`, `channel_rules`, `pr_links`, `jobs`, `runs`, `queue_entries`, `sign_ins`, `things`, `item_things`, `rule_uses`), optionally of one `project` or one `id`. A thread reads only the rows of the projects it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's) and of the threads it may see, the workspace's own (those of no project) only outside every sealed compartment, only what reaches it of channels, places, connections and Git accounts, and of a contact or a resource only the projects and holders it may see. No row holds a secret's value.",
+            description: "Read record rows by `collection` (`items`, full item body with `id` + `view: \"full\"`; `asks`, `outcomes`, `notices`, `wakes`, `jobs`, `threads`, `projects`, `roles`, `rules`, `routines`, `channels`, ...) or `project`. For specific ids (`prj_`, `out_`, `itm_`, ...), managed servers (`agent_node_list`), versions or channel plugins, `tool_find` the tool. Sealed rows only from inside; no secrets.\n\nRead rows of the record by kind (`projects`, `outcomes`, open `items`, `asks`, `roles`, `playbooks`, `rules`, `routines`, `channels`, `contacts`, `devices`, `members`, `places`, `pages`, `notices`, `nodes`, `models`, `harnesses`, `connections`, `resources`, `holds`, `compartments`, `git_accounts`, `wakes`, `threads`, `skills`, `mcp_servers`, `decisions`, `workspace`, `health`, `sources`, `plugins`, `channel_rules`, `pr_links`, `jobs`, `runs`, `queue_entries`, `sign_ins`, `things`, `item_things`, `rule_uses`), optionally of one `project`, one `thread` or one `id`. A thread reads only the rows of the projects it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's) and of the threads it may see, the workspace's own (those of no project) only outside every sealed compartment, only what reaches it of channels, places, connections and Git accounts, and of a contact or a resource only the projects and holders it may see. No row holds a secret's value.",
             args: schema_of::<RecordRowsArgs>(),
         },
         ReadSpec {
@@ -3337,28 +3360,33 @@ mod tests {
     }
 
     /// `sandboxes_list` takes its own keys alone: a guessed filter
-    /// (`thread`, `query`, `id`) is refused, naming it and the keys it
-    /// takes, instead of being dropped for the whole unfiltered page.
+    /// (`query`, `id`) is refused, naming it and the keys it takes, and so is
+    /// a `thread` that is no thread's id, instead of being dropped for the
+    /// whole unfiltered page.
     #[test]
     fn sandboxes_list_refuses_a_key_it_does_not_take() {
         let bare: SandboxesList = serde_json::from_value(serde_json::json!({})).expect("no keys");
+        // The schema says no `null` for most of these; one sent still reads as left out.
+        let nulls: SandboxesList = serde_json::from_value(serde_json::json!({ "provider": null, "q": null, "project": null, "thread": null, "per_page": null })).expect("nulls");
+        assert_eq!(nulls, bare);
         assert_eq!((bare.list, bare.q, bare.project, bare.page, bare.per_page), (SandboxList::Live, None, None, 0, None));
         let full: SandboxesList = serde_json::from_value(serde_json::json!({
-            "provider": "sbx_01JD0000000000000000000000", "list": "live", "q": "thr_123", "project": "pill", "page": 2, "per_page": 25
+            "provider": "sbx_01JD0000000000000000000000", "list": "live", "q": "thr_123", "project": "pill", "thread": "thr_01JD0000000000000000000001", "page": 2, "per_page": 25
         }))
         .expect("every key it takes");
         assert_eq!((full.q.as_deref(), full.project.as_deref(), full.page, full.per_page), (Some("thr_123"), Some("pill"), 2, Some(25)));
         assert!(full.provider.is_some());
+        assert_eq!(full.thread.as_ref().map(ThreadId::as_str), Some("thr_01JD0000000000000000000001"));
+        assert!(serde_json::from_value::<SandboxesList>(serde_json::json!({ "thread": "thr_123" })).is_err(), "no thread's id: refused, never dropped");
         let warm: SandboxesList = serde_json::from_value(serde_json::json!({ "list": "warm" })).expect("warm");
         assert_eq!(warm.list, SandboxList::Warm);
         for (args, key) in [
-            (serde_json::json!({ "thread": "thr_123" }), "thread"),
             (serde_json::json!({ "list": "live", "query": "bx_1" }), "query"),
             (serde_json::json!({ "id": "bx_1" }), "id"),
         ] {
             let err = serde_json::from_value::<SandboxesList>(args.clone()).expect_err(key).to_string();
             assert!(err.contains(&format!("unknown field `{key}`")), "{args}: {err}");
-            for valid in ["provider", "list", "q", "project", "page", "per_page"] {
+            for valid in ["provider", "list", "q", "project", "thread", "page", "per_page"] {
                 assert!(err.contains(&format!("`{valid}`")), "{args}: names `{valid}`: {err}");
             }
         }

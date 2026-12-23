@@ -8351,6 +8351,20 @@ fn row_key(collection: RowCollection, row: &Value) -> Option<String> {
     }
 }
 
+/// The thread a row of `collection` is of, as `record_rows`' `thread` names
+/// it: a thread's row itself, the thread that holds an item's claim, the
+/// one a wake wakes or that waits in the queue; else the row's `thread`.
+fn thread_of_row(collection: RowCollection, row: &Value) -> Option<&str> {
+    let thread = match collection {
+        RowCollection::Threads => row["id"].as_str(),
+        RowCollection::Items => row["claim"]["thread"].as_str(),
+        RowCollection::Wakes => row["target"]["thread"].as_str().or_else(|| row["thread"].as_str()),
+        RowCollection::QueueEntries => row["who"]["thread"].as_str().or_else(|| row["thread"].as_str()),
+        _ => row["thread"].as_str(),
+    };
+    thread.filter(|thread| !thread.is_empty())
+}
+
 /// Whether `record.rows` reads its one row by its key ([`point_row`]): one
 /// item by its `id`, the member's or a thread's, a `project` named or not
 /// (what it is seen and placed by is read by key beside it,
@@ -8647,6 +8661,13 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                 continue;
             }
         }
+        // Weighed on the row as the caller sees it: a thread it does not see
+        // is none of any row's.
+        if let Some(thread) = &asked.thread {
+            if thread_of_row(collection, &row) != Some(thread.as_str()) {
+                continue;
+            }
+        }
         if let Some(id) = &asked.id {
             if id_of(&row).as_deref() != Some(id.as_str()) {
                 continue;
@@ -8792,6 +8813,9 @@ fn listed(store: &SqliteStore, sight: &Sight, asked: &RecordRowsArgs, state: Opt
     let mut keys = match asked.collection {
         RowCollection::Threads => {
             let mut keys = store.thread_keys(project, state, asked.id.as_deref())?;
+            if let Some(thread) = &asked.thread {
+                keys.retain(|key| key.id == thread.as_str());
+            }
             if agent {
                 // As [`Seer::see`] decides a thread's row: by its id alone.
                 keys.retain(|key| ThreadId::parse(&key.id).is_ok_and(|id| sight.sees_thread_id(&id) || sight.granted_threads.contains(&id)));
@@ -8800,6 +8824,9 @@ fn listed(store: &SqliteStore, sight: &Sight, asked: &RecordRowsArgs, state: Opt
         }
         RowCollection::Jobs => {
             let mut keys = store.job_keys(state, asked.id.as_deref())?;
+            if let Some(thread) = &asked.thread {
+                keys.retain(|key| key.thread.as_deref() == Some(thread.as_str()));
+            }
             if let Some(project) = project {
                 // A job names no project: it is its thread's.
                 let of: HashMap<String, Option<String>> = store.thread_projects()?.into_iter().collect();
@@ -8813,6 +8840,12 @@ fn listed(store: &SqliteStore, sight: &Sight, asked: &RecordRowsArgs, state: Opt
         }
         RowCollection::Items => {
             let mut keys = store.item_keys(project, state, asked.id.as_deref())?;
+            if let Some(thread) = &asked.thread {
+                // As [`thread_of_row`] tells an item's: who holds its claim,
+                // told only where the caller sees that thread
+                // ([`scrub_item_threads`]).
+                keys.retain(|key| sight.sees_thread_id(thread) && key.claim_thread.as_deref() == Some(thread.as_str()));
+            }
             if agent {
                 // As [`Seer::see`] decides an item: by its project and the
                 // thread that owes it, which its key holds.
@@ -17795,6 +17828,15 @@ mod tp2_record_rows_walls {
             assert_eq!(changed, 1, "{item} is kept");
         }
 
+        /// Makes `thread` the one that holds an item's claim, in its row and
+        /// its column.
+        fn claim(&self, item: &str, thread: &str) {
+            self.write_item(item, "claim", &json!({ "thread": thread, "lease_until": 1_900_000_000_000i64, "epoch": 7 }));
+            let raw = rusqlite::Connection::open(self.dir.join("record.db")).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(raw.execute("UPDATE r_item SET claim_thread = ?2 WHERE id = ?1", [item, thread]).unwrap(), 1, "{item} is kept");
+        }
+
         /// Keeps a row of `kind` as it is given, made or changed. A job's
         /// thread and state stand beside its body, as every write of one
         /// leaves them: jobs are listed by those columns.
@@ -18115,6 +18157,11 @@ mod tp2_record_rows_walls {
                     json!({ "project": launch }),
                     json!({ "project": secret, "limit": 4 }),
                     json!({ "project": books, "state": state }),
+                    json!({ "thread": thread }),
+                    json!({ "thread": thread, "project": launch, "limit": 2 }),
+                    json!({ "thread": thread, "id": id }),
+                    json!({ "thread": readers[4], "limit": 1000 }),
+                    json!({ "thread": "thr_01JZ0000000000000000000099" }),
                     json!({ "cursor": "offset:9999" }),
                 ] {
                     let mut args = more.clone();
@@ -18270,6 +18317,12 @@ mod tp2_record_rows_walls {
         w.owe(&lost, gone_thread);
         let later = file(&mut w, "Send the thank-you cards", json!({ "project": launch })).await;
         w.member("item.park", json!({ "item": later, "until": 1_900_000_000_000i64 })).await;
+        // Of the open project: one its own thread claims, one a thread
+        // behind the wall does, and one a thread that is gone does.
+        for (title, thread) in [("Sweep the hall", ours.as_str()), ("Count the coats", sealed.as_str()), ("Lock the doors", gone_thread)] {
+            let item = file(&mut w, title, json!({ "project": launch })).await;
+            w.claim(&item, thread);
+        }
         // One reported by notes, by messages on lines there, and by the
         // assistant's conversation and an item it owes.
         let only = |project: &str| serde_json::to_string(&Reach { projects: pill_proto::ProjectReach::Only { projects: vec![ProjectId::parse(project).unwrap()] }, ..Reach::nowhere() }).unwrap();
@@ -18360,6 +18413,11 @@ mod tp2_record_rows_walls {
                 json!({ "project": launch, "state": "later" }),
                 json!({ "project": books, "limit": 1000 }),
                 json!({ "project": secret, "limit": 1000, "view": "full" }),
+                json!({ "thread": ours, "view": "full" }),
+                json!({ "thread": ours, "project": launch, "state": "open" }),
+                json!({ "thread": theirs }),
+                json!({ "thread": sealed, "limit": 1000, "view": "full" }),
+                json!({ "thread": gone_thread }),
                 json!({ "cursor": "offset:9999" }),
                 json!({ "cursor": "nowhere" }),
             ] {
@@ -18371,6 +18429,12 @@ mod tp2_record_rows_walls {
                 let answered = compared(read(&w.record, &with, reader, "record.rows", args.clone()).await);
                 assert_eq!(answered, every_row, "{reader:?}, read: {args}");
                 assert!(!answered.map(|answer| answer["rows"].to_string()).unwrap_or_default().contains("placed_by"), "{reader:?}: {args}");
+            }
+            // An item is found by the thread that claims it only where the
+            // caller sees that thread: never across the wall.
+            for (thread, seen) in [(ours.as_str(), whole_sight.sees_thread_id(&ThreadId::parse(&ours).unwrap())), (sealed.as_str(), *reader == w.me), (gone_thread, *reader == w.me)] {
+                let answer = record_rows_by(&w.record, whole_sight.clone(), asked(json!({ "collection": "items", "thread": thread })), with.now, true, None).await.unwrap();
+                assert_eq!(answer["total"], u64::from(seen), "{reader:?}, claimed by {thread}: {answer}");
             }
             // Read on to the end by each page's cursor, none skipped or told
             // twice, each page what reading every row gives.
@@ -18923,6 +18987,140 @@ mod tp2_record_rows_walls {
             assert_eq!(output(me.clone(), job.clone(), json!({})).await.to_string(), want.to_string());
         }
         w.finish();
+    }
+
+    /// The ids of the rows an answer of `rows` holds, in order.
+    fn ids_in(answer: &Value) -> Vec<String> {
+        answer["rows"].as_array().unwrap_or_else(|| panic!("no rows: {answer}")).iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
+    }
+
+    /// A thread's jobs, asked for by `thread`, are never crowded out by
+    /// another's: all of them come, newest first, though a page of newer
+    /// ones of another thread is more than a list holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_jobs_are_read_by_thread_past_a_page_of_anothers() {
+        let mut w = World::start("tp2-rows-by-thread-jobs");
+        let project = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let t1 = w.member("thread.create", json!({ "project": project, "title": "Print run" })).await;
+        let t2 = w.member("thread.create", json!({ "project": project, "title": "Mailing" })).await;
+        let mut mine = Vec::new();
+        for n in 0..2 {
+            mine.push(w.member("job.start", json!({ "thread": t1, "command": format!("make mine-{n}") })).await);
+        }
+        for n in 0..35 {
+            w.member("job.start", json!({ "thread": t2, "command": format!("make other-{n}") })).await;
+        }
+        mine.reverse();
+
+        let as_t1 = thread_actor(&t1);
+        let crowded = ids_in(&w.rows(&as_t1, json!({ "collection": "jobs" })).await);
+        assert!(!crowded.is_empty() && mine.iter().all(|job| !crowded.contains(job)), "the premise: a plain list is another thread's jobs alone: {crowded:?}");
+
+        let answer = w.rows(&as_t1, json!({ "collection": "jobs", "thread": t1 })).await;
+        assert_eq!((ids_in(&answer), answer["total"].as_u64()), (mine.clone(), Some(2)), "{answer}");
+        // With its project or a job's id beside it; and of the other's.
+        let answer = w.rows(&as_t1, json!({ "collection": "jobs", "thread": t1, "project": project })).await;
+        assert_eq!(ids_in(&answer), mine, "{answer}");
+        let answer = w.rows(&as_t1, json!({ "collection": "jobs", "thread": t1, "id": mine[0] })).await;
+        assert_eq!(ids_in(&answer), mine[..1], "{answer}");
+        let answer = w.rows(&as_t1, json!({ "collection": "jobs", "thread": t2, "id": mine[0] })).await;
+        assert_eq!(answer["total"], json!(0), "another thread's: {answer}");
+        let answer = w.rows(&as_t1, json!({ "collection": "jobs", "thread": t2 })).await;
+        assert_eq!(answer["total"], json!(35), "{answer}");
+        // The member's read is held to it too.
+        let me = w.me.clone();
+        let mut all = ids_in(&w.rows(&me, json!({ "collection": "jobs", "thread": t1 })).await);
+        all.sort();
+        mine.sort();
+        assert_eq!(all, mine);
+        w.finish();
+    }
+
+    /// Each collection's rows, by the thread they are of: a thread's own
+    /// row, the item it claimed, the wake that wakes it, the ask it raised.
+    /// An ask read by its `id` is held to the `thread` named beside it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rows_are_read_by_the_thread_they_are_of() {
+        let mut w = World::start("tp2-rows-by-thread");
+        let project = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let mut made: Vec<(String, [(&str, String); 4])> = Vec::new();
+        for title in ["Print run", "Mailing"] {
+            let thread = w.member("thread.create", json!({ "project": project, "title": title })).await;
+            let item = w.member("item.file", json!({ "project": project, "title": format!("{title}: a proof"), "auto_dispatch": false })).await;
+            w.as_actor(thread_actor(&thread), "item.claim", json!({ "item": item })).await;
+            let wake = w.member("wake.set", json!({ "target": { "kind": "thread", "thread": thread }, "due_at": 1_900_000_000_000_i64 })).await;
+            let ask = json!({
+                "title": format!("{title}: which paper?"), "blocking": false,
+                "context": "A test ask: the printer wants to know which paper to use this week. The first is cheaper, the second is heavier. I recommend the first, since the budget is tight.",
+                "parts": [{ "id": "d", "kind": "choice", "question": format!("{title}: which paper?"), "required": true, "options": [{ "id": "a", "label": "Plain", "consequence": "." }, { "id": "b", "label": "Heavy", "consequence": "." }] }]
+            });
+            let ask = w.as_actor(thread_actor(&thread), "ask.raise", ask).await;
+            made.push((thread.clone(), [("threads", thread), ("items", item), ("wakes", wake), ("asks", ask)]));
+        }
+        let me = w.me.clone();
+        for (thread, rows) in &made {
+            for (collection, row) in rows {
+                for actor in [me.clone(), thread_actor(thread)] {
+                    let answer = w.rows(&actor, json!({ "collection": collection, "thread": thread })).await;
+                    assert_eq!(ids_in(&answer), std::slice::from_ref(row), "{collection} of {thread}: {answer}");
+                }
+            }
+        }
+        // One ask by its `id`: its own thread's, and never another's.
+        let ((t1, rows), (t2, _)) = (&made[0], &made[1]);
+        let ask = &rows[3].1;
+        for (thread, total) in [(t1, 1), (t2, 0)] {
+            let answer = w.rows(&me, json!({ "collection": "asks", "id": ask, "thread": thread })).await;
+            assert_eq!(answer["total"], json!(total), "{answer}");
+        }
+        w.finish();
+    }
+
+    /// Naming a thread across a sealed wall reads nothing of it, exactly as
+    /// naming one that is not there: its jobs, its row, or that it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sealed_threads_rows_are_never_read_by_naming_it() {
+        let mut w = World::start("tp2-rows-by-thread-sealed");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let books = w.member("project.create", json!({ "name": "Client books" })).await;
+        let wall = w.member("compartment.create", json!({ "name": "Clients", "sealed": true })).await;
+        w.member("project.set_compartment", json!({ "project": books, "compartment": wall })).await;
+        let open = w.member("thread.create", json!({ "project": launch, "title": "Print run" })).await;
+        let sealed = w.member("thread.create", json!({ "project": books, "title": "Ledger" })).await;
+        let job = w.member("job.start", json!({ "thread": sealed, "command": format!("./deploy.sh {COMMAND_MARK}") })).await;
+
+        // The premise: its own thread reads it so.
+        let answer = w.rows(&thread_actor(&sealed), json!({ "collection": "jobs", "thread": sealed })).await;
+        assert_eq!(ids_in(&answer), std::slice::from_ref(&job), "{answer}");
+
+        let as_open = thread_actor(&open);
+        for collection in ["jobs", "threads", "items", "wakes", "asks", "notices"] {
+            let named = w.rows(&as_open, json!({ "collection": collection, "thread": sealed })).await;
+            assert_eq!((named["total"].as_u64(), ids_in(&named).len()), (Some(0), 0), "{collection}: {named}");
+            let absent = w.rows(&as_open, json!({ "collection": collection, "thread": "thr_01JZ0000000000000000000099" })).await;
+            assert_eq!(named, absent, "{collection}: told apart from a thread that is not there");
+        }
+        w.finish();
+    }
+
+    /// Which thread a row is of, in every shape a collection's rows have.
+    #[test]
+    fn a_row_says_which_thread_it_is_of() {
+        use RowCollection as C;
+        let of = |collection: C, row: Value| thread_of_row(collection, &row).map(str::to_owned);
+        let t = Some("thr_1".to_owned());
+        assert_eq!(of(C::Threads, json!({ "id": "thr_1", "thread": "thr_2" })), t);
+        assert_eq!(of(C::Items, json!({ "claim": { "thread": "thr_1" }, "thread": "thr_2" })), t, "who holds its claim");
+        assert_eq!(of(C::Items, json!({ "thread": "thr_2" })), None, "claimed by none");
+        assert_eq!(of(C::Wakes, json!({ "target": { "kind": "thread", "thread": "thr_1" } })), t);
+        assert_eq!(of(C::Wakes, json!({ "target": { "kind": "item", "item": "itm_1" } })), None);
+        assert_eq!(of(C::QueueEntries, json!({ "who": { "kind": "thread", "thread": "thr_1" } })), t);
+        assert_eq!(of(C::QueueEntries, json!({ "who": { "kind": "job", "job": "job_1" } })), None);
+        for collection in [C::Jobs, C::Asks, C::Notices, C::PrLinks, C::IntegrationThreadGrants] {
+            assert_eq!(of(collection, json!({ "thread": "thr_1" })), t, "{collection:?}");
+            assert_eq!(of(collection, json!({ "thread": "" })), None, "{collection:?}");
+            assert_eq!(of(collection, json!({ "thread": null })), None, "{collection:?}");
+        }
     }
 
     /// A job named by an id with no row (one a thread asked for and that

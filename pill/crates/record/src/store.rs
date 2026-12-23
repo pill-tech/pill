@@ -559,6 +559,8 @@ pub struct RowKey {
     pub thread_live: bool,
     /// An item's own project.
     pub project: Option<String>,
+    /// The thread that holds an item's claim.
+    pub claim_thread: Option<String>,
 }
 
 /// [`SqliteStore::threads_under`]: `UNION`, so a loop of parents ends. The
@@ -575,7 +577,7 @@ pub(crate) const THREADS_UNDER: &str = "WITH RECURSIVE under(id) AS (\
 /// index on `project, state` alone (its key holds the id): a row's columns
 /// lie after its body, so telling a closed item by its row would read it.
 pub(crate) fn item_keys_sql(project: bool, state: bool, id: bool) -> String {
-    let mut sql = "SELECT i.id, i.rev, ifnull(json_extract(i.body, '$.own_rev'), i.rev), i.project, i.thread, t.id IS NOT NULL \
+    let mut sql = "SELECT i.id, i.rev, ifnull(json_extract(i.body, '$.own_rev'), i.rev), i.project, i.thread, t.id IS NOT NULL, i.claim_thread \
          FROM r_item i LEFT JOIN r_thread t ON t.id = i.thread AND t.gone = 0 \
          WHERE i.gone = 0 AND i.state IN ('open', 'later')"
         .to_owned();
@@ -2919,8 +2921,8 @@ impl SqliteStore {
     }
 
     /// The keys of the items still owed (open, or put off), by id, each with
-    /// its project, the thread that owes it and the revision of its own last
-    /// write, held to a project, a state and one id where they are named
+    /// its project, the thread that owes it, the one that holds its claim and
+    /// the revision of its own last write, held to a project, a state and one id where they are named
     /// ([`SqliteStore::thread_keys`]). An item of no project is of the
     /// project of the thread that owes it, where that thread is there. No
     /// item is read whole, and which are owed is told by the index on
@@ -2943,6 +2945,7 @@ impl SqliteStore {
                     project: row.get(3)?,
                     thread: row.get(4)?,
                     thread_live: row.get(5)?,
+                    claim_thread: row.get(6)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -10840,8 +10843,8 @@ mod claim_thread_tests {
                 .execute("INSERT INTO r_thread (id, rev, created_rev, gone, body, project) VALUES (?1, 1, 1, ?2, '{}', ?3)", rusqlite::params![thread(n).as_str(), i64::from(gone), project(if n == 2 { 2 } else { 1 }).as_str()])
                 .unwrap();
         }
-        // The rows as they are kept, by id: gone, state, own project, thread
-        // and own revision.
+        // The rows as they are kept, by id: gone, state, own project, thread,
+        // own revision and who claims it.
         let mut kept = Vec::new();
         for n in 1..=120u32 {
             let state = ["open", "later", "closed", "dropped"][(n % 4) as usize];
@@ -10854,17 +10857,18 @@ mod claim_thread_tests {
                 body["own_rev"] = serde_json::json!(own);
             }
             let gone = n % 11 == 0;
+            let claimer = [None, Some(2), Some(4)][(n / 2 % 3) as usize].map(thread);
             store
                 .conn
                 .execute(
-                    "INSERT INTO r_item (id, rev, created_rev, gone, body, project, state, thread) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    rusqlite::params![id, i64::from(n), i64::from(gone), body.to_string(), of.as_ref().map(|p| p.as_str()), state, owner.as_ref().map(|t| t.as_str())],
+                    "INSERT INTO r_item (id, rev, created_rev, gone, body, project, state, thread, claim_thread) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    rusqlite::params![id, i64::from(n), i64::from(gone), body.to_string(), of.as_ref().map(|p| p.as_str()), state, owner.as_ref().map(|t| t.as_str()), claimer.as_ref().map(|t| t.as_str())],
                 )
                 .unwrap();
             let live = owner.as_ref().is_some_and(|t| *t == thread(1) || *t == thread(2));
             let placed = of.clone().or_else(|| live.then(|| project(if owner == Some(thread(2)) { 2 } else { 1 })));
             if !gone && matches!(state, "open" | "later") {
-                let key = super::RowKey { id, rev: u64::from(n), own_rev: own.unwrap_or(u64::from(n)), thread: owner.map(|t| t.to_string()), thread_live: live, project: of.map(|p| p.to_string()) };
+                let key = super::RowKey { id, rev: u64::from(n), own_rev: own.unwrap_or(u64::from(n)), thread: owner.map(|t| t.to_string()), thread_live: live, project: of.map(|p| p.to_string()), claim_thread: claimer.map(|t| t.to_string()) };
                 kept.push((key, state, placed));
             }
         }

@@ -14672,7 +14672,7 @@ esac
         let reads: std::sync::Weak<dyn NodeReads> = weak;
         jobs.use_reads(reads);
         let provider = w.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.unwrap().sandbox_providers.into_iter().find(|p| p.name == "Mock").unwrap())).await.unwrap();
-        let live = pill_proto::reads::SandboxesList { provider: Some(provider.id.clone()), list: pill_proto::reads::SandboxList::Live, q: None, project: None, page: 1, per_page: None };
+        let live = pill_proto::reads::SandboxesList { provider: Some(provider.id.clone()), list: pill_proto::reads::SandboxList::Live, q: None, project: None, thread: None, page: 1, per_page: None };
         let listed = |page: Value| -> Vec<String> { page["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
         let lists_asked = || lines(&plugin_dir.join("calls")).iter().filter(|c| *c == "list").count();
 

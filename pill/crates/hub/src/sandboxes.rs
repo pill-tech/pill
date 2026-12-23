@@ -3676,7 +3676,7 @@ pub fn thread_items(mut items: Vec<Value>, jobs: &[BoundJob], seen: &std::collec
     items
 }
 
-/// One page of the items, searched and filtered by project.
+/// One page of the items, searched and filtered by project and thread.
 fn paged(items: Vec<Value>, asked: &SandboxesList, capped: bool) -> Value {
     let mut projects: Vec<String> = items.iter().filter_map(|i| i["project"].as_str().map(str::to_owned)).collect();
     projects.sort();
@@ -3685,6 +3685,7 @@ fn paged(items: Vec<Value>, asked: &SandboxesList, capped: bool) -> Value {
     let found: Vec<Value> = items
         .into_iter()
         .filter(|i| asked.project.as_deref().is_none_or(|p| p.is_empty() || i["project"].as_str() == Some(p)))
+        .filter(|i| asked.thread.as_ref().is_none_or(|t| i["thread"].as_str() == Some(t.as_str())))
         .filter(|i| {
             let text = ["id", "name", "thread", "project", "image", "thread_title", "job", "job_name", "kind", "state"].iter().filter_map(|k| i[*k].as_str()).collect::<Vec<_>>().join(" ").to_lowercase();
             words.iter().all(|w| text.contains(w.as_str()))
@@ -3725,7 +3726,7 @@ mod page_of_tests {
     #[test]
     fn one_provider_that_fails_never_hides_the_others() {
         let (a, b, c) = (named("sbx_01JD0000000000000000000001", "Alpha"), named("sbx_01JD0000000000000000000002", "Beta"), named("sbx_01JD0000000000000000000003", "Gamma"));
-        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: None, project: None, page: 1, per_page: Some(2) };
+        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: None, project: None, thread: None, page: 1, per_page: Some(2) };
         let leaked = || Err(not_listed(&b, false, "list: its answer was dropped"));
         let page = page_of_several(vec![(&a, Ok((vec![json!({ "id": "sb-1" }), json!({ "id": "sb-2" })], false))), (&b, leaked()), (&c, Ok((vec![json!({ "id": "sb-1" })], true)))], &asked, false).unwrap();
         assert_eq!((page["total"].as_u64(), page["pages"].as_u64(), page["capped"].as_bool()), (Some(3), Some(2), Some(true)), "paged as one list, cut where any was: {page}");
@@ -3778,7 +3779,7 @@ mod page_of_tests {
         let items = merged(Vec::new(), threads(vec![bound("sb-2", "sleeping")]), false);
         assert_eq!(items[0]["can_wake"], false);
         // Paged and searched as any list.
-        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: Some("sb-2".into()), project: None, page: 1, per_page: None };
+        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: Some("sb-2".into()), project: None, thread: None, page: 1, per_page: None };
         let page = paged(merged(vec![json!({ "id": "sb-1" })], threads(vec![bound("sb-2", "sleeping")]), true), &asked, false);
         assert_eq!((page["total"].as_u64(), page["items"][0]["id"].as_str()), (Some(1), Some("sb-2")));
         assert_eq!(page["projects"], json!(["prj_1"]));
@@ -3839,7 +3840,7 @@ mod page_of_tests {
         let x = by_id(&items, "sb-x");
         assert_eq!((x.get("kind"), x["state"].as_str(), x.get("thread_title")), (None, Some("running"), None), "a friendly name kept as it is, no kind on no evidence: {x}");
         // Searched by its title, its command, its kind and its state.
-        let page = |q: &str, items: Vec<Value>| paged(items, &SandboxesList { provider: None, list: SandboxList::Live, q: Some(q.into()), project: None, page: 1, per_page: None }, false);
+        let page = |q: &str, items: Vec<Value>| paged(items, &SandboxesList { provider: None, list: SandboxList::Live, q: Some(q.into()), project: None, thread: None, page: 1, per_page: None }, false);
         assert_eq!(page("landing", items.clone())["items"][0]["id"], "sb-t");
         assert_eq!(page("CARGO test", items.clone())["items"][0]["id"], "sb-j");
         assert_eq!(page("docs", items.clone())["items"][0]["id"], "sb-n");
@@ -3911,7 +3912,7 @@ mod page_of_tests {
     /// or search is asked.
     #[test]
     fn a_members_page_counts_what_runs_in_the_whole_list() {
-        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: Some("nothing-matches".into()), project: None, page: 1, per_page: Some(1) };
+        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: Some("nothing-matches".into()), project: None, thread: None, page: 1, per_page: Some(1) };
         let page = member_page(vec![json!({ "id": "a" }), json!({ "id": "b" })], false, threads(vec![bound("c", "sleeping"), bound("d", "starting")]), &asked, true);
         assert_eq!((page["running"].as_u64(), page["total"].as_u64()), (Some(2), Some(0)), "{page}");
         assert_eq!(page["running_other"].as_u64(), Some(2), "neither a thread's nor a job's: {page}");
@@ -3930,7 +3931,7 @@ mod page_of_tests {
         const JOB: &str = "job_01JD0000000000000000000007";
         let jobs = [BoundJob { sandbox: "bx_2".into(), job: JOB.into(), job_name: Some("cargo test -p pill-hub".into()), thread: Some(T1.into()), thread_title: Some("  Fix the hub ".into()), project: Some("prj_other".into()), last_active_at: Some(9) }];
         let items = vec![json!({ "id": "bx_1", "project": "Engineering" }), json!({ "id": "bx_2", "project": "Engineering" }), json!({ "id": "bx_3", "project": "Ops" })];
-        let asked = |q: Option<&str>, per_page: Option<u32>| SandboxesList { provider: None, list: SandboxList::Live, q: q.map(str::to_owned), project: Some("Engineering".into()), page: 1, per_page };
+        let asked = |q: Option<&str>, per_page: Option<u32>| SandboxesList { provider: None, list: SandboxList::Live, q: q.map(str::to_owned), project: Some("Engineering".into()), thread: None, page: 1, per_page };
         let page = thread_page(items.clone(), &jobs, &Default::default(), &asked(None, None), false);
         assert_eq!((page["total"].as_u64(), page["pages"].as_u64()), (Some(2), Some(1)), "{page}");
         assert_eq!(by_id(page["items"].as_array().unwrap(), "bx_1"), &json!({ "id": "bx_1", "project": "Engineering" }), "no job bound: nothing more");
@@ -3951,6 +3952,46 @@ mod page_of_tests {
         let ledger = MemberBindings { jobs: jobs.to_vec(), ..MemberBindings::default() };
         let members = member_page(vec![json!({ "id": "bx_1" }), json!({ "id": "bx_2" })], false, ledger, &SandboxesList { project: None, ..asked(Some(JOB), None) }, true);
         assert_eq!((members["total"].as_u64(), members["items"][0]["id"].as_str()), (Some(1), Some("bx_2")), "{members}");
+    }
+
+    /// Only one thread's sandboxes, asked for by `thread`: its own and those
+    /// its jobs run in (bound before the page is held to it). A thread the
+    /// caller does not see is scrubbed first, so naming it, by its exact
+    /// id, finds nothing and counts nothing.
+    #[test]
+    fn a_page_is_held_to_one_threads_sandboxes_and_never_an_unseen_ones() {
+        let parse = |t: &str| pill_proto::ThreadId::parse(t).unwrap();
+        let asked = |thread: Option<&str>| SandboxesList { provider: None, list: SandboxList::Live, q: None, project: Some("Engineering".into()), thread: thread.map(parse), page: 1, per_page: None };
+        let ids = |page: &Value| -> Vec<String> { page["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
+        let items = vec![
+            json!({ "id": "bx_t1", "project": "Engineering", "thread": T1 }),
+            json!({ "id": "bx_t2", "project": "Engineering", "thread": T2 }),
+            json!({ "id": "bx_job1", "project": "Engineering" }),
+            json!({ "id": "bx_job2", "project": "Engineering" }),
+            json!({ "id": "bx_none", "project": "Engineering" }),
+            json!({ "id": "bx_ops", "project": "Ops", "thread": T1 }),
+        ];
+        let job = |sandbox: &str, job: &str, thread: &str| BoundJob { sandbox: sandbox.into(), job: job.into(), job_name: None, thread: Some(thread.into()), thread_title: None, project: None, last_active_at: None };
+        let (one, two) = (job("bx_job1", "job_01JD0000000000000000000001", T1), job("bx_job2", "job_01JD0000000000000000000002", T2));
+
+        // Both seen: each thread's own sandbox and its job's, no other's.
+        let both: std::collections::HashSet<_> = [parse(T1), parse(T2)].into_iter().collect();
+        let page = |thread: Option<&str>| thread_page(items.clone(), &[one.clone(), two.clone()], &both, &asked(thread), false);
+        assert_eq!(page(None)["total"].as_u64(), Some(5), "the premise: all of the project's");
+        assert_eq!((ids(&page(Some(T1))), page(Some(T1))["total"].as_u64()), (vec!["bx_t1".to_owned(), "bx_job1".to_owned()], Some(2)));
+        assert_eq!(ids(&page(Some(T2))), ["bx_t2", "bx_job2"]);
+
+        // T2 across a wall (its job never bound): nothing by its exact id.
+        let seen: std::collections::HashSet<_> = [parse(T1)].into_iter().collect();
+        let hidden = thread_page(items.clone(), std::slice::from_ref(&one), &seen, &asked(Some(T2)), false);
+        assert_eq!((hidden["total"].as_u64(), ids(&hidden).len()), (Some(0), 0), "{hidden}");
+        assert!(!hidden.to_string().contains(T2), "{hidden}");
+        let absent = thread_page(items.clone(), std::slice::from_ref(&one), &seen, &asked(Some("thr_01JD0000000000000000000099")), false);
+        assert_eq!(hidden, absent, "told apart from a thread that is not there");
+        assert_eq!(ids(&thread_page(items.clone(), std::slice::from_ref(&one), &seen, &asked(Some(T1)), false)), ["bx_t1", "bx_job1"]);
+
+        // The member's page, and a provider's own list, are held to it too.
+        assert_eq!(ids(&paged(items, &asked(Some(T2)), false)), ["bx_t2"]);
     }
 
     /// A project's thread's page keeps a provider's word of a thread (its
@@ -3996,7 +4037,7 @@ mod page_of_tests {
         let named: Vec<_> = items.iter().flat_map(threads_named).collect();
         let count = |t: &pill_proto::ThreadId| named.iter().filter(|n| *n == t).count();
         assert_eq!((count(&seen_t), count(&walled_t), named.len()), (8, 7, 15), "{named:?}");
-        let asked = |q: Option<&str>| SandboxesList { provider: None, list: SandboxList::Live, q: q.map(str::to_owned), project: Some("Engineering".into()), page: 1, per_page: Some(PER_PAGE_MOST) };
+        let asked = |q: Option<&str>| SandboxesList { provider: None, list: SandboxList::Live, q: q.map(str::to_owned), project: Some("Engineering".into()), thread: None, page: 1, per_page: Some(PER_PAGE_MOST) };
         let page = thread_page(items.clone(), &[], &seen, &asked(None), false);
         let all = page["items"].as_array().unwrap();
         assert_eq!(page["total"].as_u64(), Some(14), "scrubbed; dropped only where its id names an unseen thread: {page}");
@@ -4064,7 +4105,7 @@ mod page_of_tests {
         let seen: std::collections::HashSet<_> = [own.clone()].into_iter().collect();
         assert!(names_seen_alone(&slug, &seen));
         let items = vec![json!({ "id": &slug }), json!({ "id": "ib_own", "name": &slug })];
-        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: None, project: None, page: 1, per_page: Some(PER_PAGE_MOST) };
+        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: None, project: None, thread: None, page: 1, per_page: Some(PER_PAGE_MOST) };
         let page = thread_page(items.clone(), &[], &seen, &asked, false);
         assert_eq!(page["items"], json!([{ "id": &slug }, { "id": "ib_own", "name": &slug }]), "a seen thread's sandbox kept whole: {page}");
         let blind = thread_page(items, &[], &Default::default(), &asked, false);
@@ -4095,7 +4136,7 @@ mod page_of_tests {
         assert_eq!(kept_items(&[json!({ "id": "b", "name": "base", "job": JOB })], true, shown), [json!({ "id": "b", "name": "base" })], "a warm base is no job's");
 
         let seen: std::collections::HashSet<_> = [pill_proto::ThreadId::parse(T1).unwrap()].into_iter().collect();
-        let asked = |q: Option<&str>| SandboxesList { provider: None, list: SandboxList::Live, q: q.map(str::to_owned), project: None, page: 1, per_page: Some(PER_PAGE_MOST) };
+        let asked = |q: Option<&str>| SandboxesList { provider: None, list: SandboxList::Live, q: q.map(str::to_owned), project: None, thread: None, page: 1, per_page: Some(PER_PAGE_MOST) };
         let page = thread_page(kept.clone(), &[], &seen, &asked(None), false);
         assert_eq!(page["items"], json!([{ "id": "bx_seen", "thread": T1, "kind": "job", "job": JOB }, { "id": "bx_walled", "kind": "job" }, { "id": "bx_nobodys", "kind": "job" }]), "{page}");
         assert_eq!(thread_page(kept.clone(), &[], &seen, &asked(Some(JOB)), false)["total"].as_u64(), Some(1));
@@ -4128,7 +4169,7 @@ mod page_of_tests {
             json!({ "id": { "slug": &hidden } }),
             json!({ "id": 7, "name": "seven" }),
         ];
-        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: None, project: None, page: 1, per_page: Some(PER_PAGE_MOST) };
+        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: None, project: None, thread: None, page: 1, per_page: Some(PER_PAGE_MOST) };
         let page = page_of(all.clone(), &asked, fields);
         assert_eq!(page["items"], json!([{ "id": "sb-ok", "name": "nightly", "image": "base" }, { "id": "sb-img", "name": "n" }, { "id": "sb-imgs" }]), "{page}");
         // A thread's page, handed such items as they came, scrubs them the same.
@@ -4210,7 +4251,7 @@ mod page_of_tests {
     fn a_threads_page_is_never_enriched_with_other_projects() {
         let all = vec![json!({ "id": "sb-a", "name": format!("pill-{T1}"), "thread": T1, "project": "mine" }), json!({ "id": "sb-b", "name": format!("pill-{T2}"), "thread": T2, "project": "theirs" })];
         let fields = SandboxFields { live_sandboxes: true, owning_thread: true, ..SandboxFields::default() };
-        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: None, project: Some("mine".into()), page: 1, per_page: None };
+        let asked = SandboxesList { provider: None, list: SandboxList::Live, q: None, project: Some("mine".into()), thread: None, page: 1, per_page: None };
         let page = page_of(all, &asked, fields);
         assert_eq!(page["items"], json!([{ "id": "sb-a", "name": format!("pill-{T1}"), "thread": T1, "project": "mine" }]));
         // The page's `projects` is the hub's to replace with the thread's own (board.rs); its items are what leak.
@@ -4221,7 +4262,7 @@ mod page_of_tests {
     }
 
     fn live(q: Option<&str>) -> SandboxesList {
-        SandboxesList { provider: Some(pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap()), list: SandboxList::Live, q: q.map(str::to_owned), project: None, page: 1, per_page: None }
+        SandboxesList { provider: Some(pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap()), list: SandboxList::Live, q: q.map(str::to_owned), project: None, thread: None, page: 1, per_page: None }
     }
 
     #[test]
@@ -10832,7 +10873,7 @@ mod tests {
     use super::*;
 
     fn asked(list: SandboxList, q: Option<&str>, page: u32) -> SandboxesList {
-        SandboxesList { provider: Some(pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap()), list, q: q.map(str::to_owned), project: None, page, per_page: None }
+        SandboxesList { provider: Some(pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap()), list, q: q.map(str::to_owned), project: None, thread: None, page, per_page: None }
     }
 
     #[test]
@@ -17207,7 +17248,7 @@ esac
         let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
         let mut provider = mock_provider(plugin);
         provider.fields = SandboxFields { live_sandboxes: true, warm_bases: true, age: true, ..SandboxFields::default() };
-        let live = SandboxesList { provider: Some(provider.id.clone()), list: SandboxList::Live, q: None, project: None, page: 1, per_page: None };
+        let live = SandboxesList { provider: Some(provider.id.clone()), list: SandboxList::Live, q: None, project: None, thread: None, page: 1, per_page: None };
         (Sandboxes::new(keys), provider, live)
     }
 

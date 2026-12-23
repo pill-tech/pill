@@ -873,20 +873,21 @@ async fn a_live_open_sandbox_is_never_handed_to_a_contacts_turn() {
     assert!(s.hub.record.read(|s| s.all::<pill_proto::Node>()).await.unwrap().is_empty());
 }
 
-/// `sandboxes.list` takes its own keys alone: a guessed filter (`thread`,
-/// `query`, `id`) is refused with the key and the ones it takes named,
-/// never dropped for the whole unfiltered list; `q` still filters. (Read
-/// on the warm list: the live one is cached once the provider is counted.)
+/// `sandboxes.list` takes its own keys alone: a guessed filter (`query`,
+/// `id`) is refused with the key and the ones it takes named, never dropped
+/// for the whole unfiltered list; `q` still filters, and so does `thread`
+/// (a warm base is no thread's). (`q` is read on the warm list: the live one
+/// is cached once the provider is counted.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sandboxes_list_refuses_an_unknown_key_and_q_still_filters() {
     let mut s = setup("sandbox-ui-unknown-key").await;
     for list in ["live", "warm"] {
-        for (key, value) in [("thread", "thr_01JD0000000000000000000000"), ("query", "node-24"), ("id", "node-24")] {
+        for (key, value) in [("query", "node-24"), ("id", "node-24")] {
             let mut args = json!({ "provider": s.provider.id, "list": list });
             args[key] = json!(value);
             let refused = s.member.try_get("read", json!({ "name": "sandboxes.list", "args": args })).expect_err(key).to_string();
             assert!(refused.contains(&format!("unknown field `{key}`")), "{list} {key}: {refused}");
-            for valid in ["provider", "list", "q", "project", "page", "per_page"] {
+            for valid in ["provider", "list", "q", "project", "thread", "page", "per_page"] {
                 assert!(refused.contains(&format!("`{valid}`")), "{list} {key}: names `{valid}`: {refused}");
             }
         }
@@ -903,4 +904,9 @@ async fn sandboxes_list_refuses_an_unknown_key_and_q_still_filters() {
     assert_eq!(warm(&mut s, None), vec!["node-24"], "unfiltered");
     assert_eq!(warm(&mut s, Some("node-24")), vec!["node-24"], "q matches");
     assert!(warm(&mut s, Some("nothing-matches")).is_empty(), "q filters out");
+    for list in ["live", "warm"] {
+        let args = json!({ "provider": s.provider.id, "list": list, "thread": "thr_01JD0000000000000000000000" });
+        let page = s.member.get("read", json!({ "name": "sandboxes.list", "args": args }));
+        assert_eq!((page["total"].as_u64(), page["items"].as_array().map(Vec::len)), (Some(0), Some(0)), "{list}, a thread with none: {page}");
+    }
 }
