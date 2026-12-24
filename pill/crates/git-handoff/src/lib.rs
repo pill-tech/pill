@@ -93,6 +93,8 @@ const LOW_SPEED_BYTES: u32 = 1000;
 /// minutes as it packs or runs its hooks, and a push cut off then may have
 /// landed all the same. Those are bounded by their run's wait alone.
 const LS_REMOTE_STALL_SECS: u32 = 15;
+/// What a push cut off is told ([`push_failed`]).
+const PUSH_MAY_HAVE_LANDED: &str = " (it may still have landed: check origin with git_remote_refs before pushing again)";
 /// How often a wait before a try again looks for a cancel.
 const CANCEL_POLL: Duration = Duration::from_millis(25);
 /// The least that must be left of a whole wait ([`Git::with_total_wait`])
@@ -360,6 +362,15 @@ fn http_codes(text: &str) -> Vec<u16> {
 /// What a push's run said: its error output and its porcelain lines.
 fn push_said(ran: &Ran) -> String {
     format!("{} {}", said(&ran.stderr), said(&String::from_utf8_lossy(&ran.stdout)))
+}
+
+/// Why a push failed that origin did not refuse. One cut off (its
+/// connection dropped, a 5xx) may have landed before origin could say so:
+/// said, so it is looked for before it is sent again.
+fn push_failed(ran: &Ran) -> String {
+    let why = push_said(ran);
+    let cut = is_transient_remote_error(&format!("{} {}", ran.stderr, String::from_utf8_lossy(&ran.stdout)));
+    format!("the push failed: {}{}", why.trim(), if cut { PUSH_MAY_HAVE_LANDED } else { "" })
 }
 
 /// What git said of each ref a push or deletion named, by its full name on
@@ -1734,8 +1745,14 @@ impl Git {
 
     /// Ends what git runs, with every helper it started, once `cancel` is
     /// set, and starts nothing more: for a caller that no longer waits.
-    /// What it writes to the hub's cache itself is let finish
-    /// ([`Git::uncancelled`]).
+    /// Of what it writes to the hub's cache, only these are let finish
+    /// ([`Git::uncancelled`]): its making ([`Git::ensure_cache`]), the pins
+    /// a sync keeps of what origin dropped, older pins let go of, origin's
+    /// default branch kept there, and the ref [`Git::fetch_origin_commit`]
+    /// fetched onto let go of. Any other write (a fetch,
+    /// [`Git::import_bundle`], [`Git::delete_ref`] called for itself, a
+    /// deleted branch forgotten) is ended partway like the rest: let it
+    /// finish too before a flow that makes one is given a cancel.
     pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Git {
         self.cancel = Some(cancel);
         self
@@ -4106,7 +4123,7 @@ impl Git {
         // while, never once it refused it; one that landed before origin
         // failed to say so is found there after. Neither for one that failed
         // past the retry budget or ran out of its own time: what happened is
-        // said, and it may have landed.
+        // said, and it may have landed ([`push_failed`]).
         let (ran, tried) = self.with_remote_retried(cache, remote, &args, |ran| {
             let Ok(ran) = ran else { return false };
             let all = format!("{} {}", ran.stderr, String::from_utf8_lossy(&ran.stdout));
@@ -4123,7 +4140,7 @@ impl Git {
                 }
                 NotTaken::Moved => format!("origin refused the push as not a fast-forward (its `{remote_branch}` moved): {}", why.trim()),
                 NotTaken::Refused => format!("origin refused the push to `{remote_branch}`: {}", why.trim()),
-                NotTaken::Failed => format!("the push failed: {}", why.trim()),
+                NotTaken::Failed => push_failed(&ran),
             });
         }
         Ok(Pushed { old, new: commit.to_owned(), pushed: true })
@@ -4155,7 +4172,7 @@ impl Git {
             return Err(match not_taken(&ran, &format!("refs/heads/{remote_branch}")) {
                 NotTaken::Moved => format!("lease mismatch: origin refused the replace (its `{remote_branch}` moved off {}): {}", &expected[..12], why.trim()),
                 NotTaken::Refused => format!("origin refused the replace of `{remote_branch}`: {}", why.trim()),
-                NotTaken::Failed => format!("the push failed: {}", why.trim()),
+                NotTaken::Failed => push_failed(&ran),
             });
         }
         Ok(Pushed { old: Some(expected.to_owned()), new: commit.to_owned(), pushed: true })
@@ -4628,7 +4645,7 @@ impl Git {
             return Err(if why.contains("already exists") || why.contains("rejected") {
                 format!("origin refused tag `{tag}` (made meanwhile, or held by a rule): {}", why.trim())
             } else {
-                format!("the push failed: {}", why.trim())
+                push_failed(&ran)
             });
         }
         Ok(TagPushed { tag, object, commit: commit.to_owned(), annotated })

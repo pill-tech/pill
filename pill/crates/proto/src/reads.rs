@@ -2295,6 +2295,32 @@ pub struct RequestAttachmentArgs {
 /// capability (a one-shot link anyone holding it may fetch).
 pub const READS_THAT_WRITE: &[&str] = &["render.image", "fleet.check", "sandbox.destroy", "sandbox.preview_revoke", DOWNLOAD_LINK_READ, "memory.import_sessions", "sidebar_page.call", "sidebar_page.action_run", CONTRACT_STORE_UPSERT_READ];
 
+/// The hub's own tools that only read, by the names they are offered under:
+/// none but `integration_catalog` is in the list of reads ([`reads`]), so a
+/// node told of one its thread's list leaves out (the tiered surface) knows
+/// by this that a retry is safe. `git_fetch` is not among them: offered to a
+/// thread that only reads, yet it moves refs.
+pub const HUB_TOOL_READS: &[&str] = &[
+    "op_wait",
+    "integration_catalog",
+    "integration_suggest",
+    "integration_plugin_check",
+    "integration_owner_step_poll",
+    "integration_subscriptions",
+    "integration_appdrop_drops",
+    "integration_appdrop_crashes",
+    "media_render_estimate",
+    "media_render_status",
+    "deliverable_inspect",
+    "deliverable_diff",
+    "deliverable_provider_status",
+    "card_list",
+    "branch_list",
+    "git_remote_refs",
+    "workflow_guide",
+    "workflow_match",
+];
+
 /// Reads the member's app makes over its line, outside the list of reads
 /// ([`reads`]): never a tool, never in a thread's list, refused to a
 /// thread. `files.stream_ticket` makes a short-lived ticket for

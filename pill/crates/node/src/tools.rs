@@ -211,10 +211,6 @@ const SCREEN_ACTION_WAIT: Duration = Duration::from_secs(180);
 /// its own ([`GIT_REMOTE_REFS_WAIT`]); `branch_list`, a read of the hub's
 /// own record, is not one.
 const GIT_HANDOFFS: &[&str] = &["branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag"];
-/// The hub's git tools that only read. None is a read of the record
-/// ([`proto_kinds`]), so they are named here for a thread whose list leaves
-/// them out.
-const GIT_READS: &[&str] = &["branch_list", "git_remote_refs"];
 /// The versions of the tool protocol this server answers in. What it says
 /// is the same in each.
 const VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -1622,11 +1618,11 @@ pub(crate) enum CallKind {
 /// are among them: the hub honours no `idempotency_key` for them.
 /// `git_fetch` is offered to readers (`reads`) yet moves refs (and may
 /// check out), so it is listed here to be told it may still run.
-/// `branch_list` and `git_remote_refs` only read ([`GIT_READS`]). A save
-/// into the thread's folder (`deliverable_save`, `attachment_save`,
-/// `files_save_from_node`, `wiki_asset_save`) writes a file there: told it
-/// may have landed. So does a file sent to a machine
-/// (`files_send_to_node`). `deliverable_commit` is the hub's own tool, no command
+/// `branch_list` and `git_remote_refs` only read
+/// ([`pill_proto::reads::HUB_TOOL_READS`]). A save into the thread's folder
+/// (`deliverable_save`, `attachment_save`, `files_save_from_node`,
+/// `wiki_asset_save`) writes a file there: told it may have landed. So does
+/// a file sent to a machine (`files_send_to_node`). `deliverable_commit` is the hub's own tool, no command
 /// of the record's: a retry may make a second deliverable. Nor is
 /// `media_render_update`, which may register a render's output, nor a cloud
 /// sandbox's screen's: a click sent again is a second click.
@@ -1634,11 +1630,12 @@ const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "b
 
 /// The record's reads and commands by the tool names the hub offers them
 /// under (`board.read` as `board_read`): reads that write anything
-/// (`render.image`) left out of the reads.
+/// (`render.image`) left out of the reads, and the hub's own tools that only
+/// read ([`pill_proto::reads::HUB_TOOL_READS`]) among them.
 fn proto_kinds() -> &'static (std::collections::HashSet<String>, std::collections::HashSet<String>) {
     static KINDS: OnceLock<(std::collections::HashSet<String>, std::collections::HashSet<String>)> = OnceLock::new();
     KINDS.get_or_init(|| {
-        let reads = pill_proto::reads::reads().into_iter().filter(|read| !pill_proto::reads::READS_THAT_WRITE.contains(&read.name)).map(|read| read.name.replace('.', "_")).collect();
+        let reads = pill_proto::reads::reads().into_iter().filter(|read| !pill_proto::reads::READS_THAT_WRITE.contains(&read.name)).map(|read| read.name.replace('.', "_")).chain(pill_proto::reads::HUB_TOOL_READS.iter().map(|tool| (*tool).to_owned())).collect();
         let commands = pill_proto::registry().into_iter().map(|spec| spec.name.replace('.', "_")).collect();
         (reads, commands)
     })
@@ -1647,14 +1644,15 @@ fn proto_kinds() -> &'static (std::collections::HashSet<String>, std::collection
 /// What a call of `name` with `arguments` does: the tool it runs (a
 /// `tool_run` call's, [`runs`]) as the thread's list says it, else (a
 /// tool the tiered surface does not list) as the record's own lists of
-/// reads and commands say; a tool known to neither may still run.
+/// reads and commands, and the hub's own tools that only read, say
+/// ([`proto_kinds`]); a tool known to none may still run.
 pub(crate) fn call_kind(tools: &[ToolSpec], name: &str, arguments: &Value) -> CallKind {
     let run = runs(name, arguments);
     let tool = run.tool.as_ref();
     if MAY_RUN.contains(&tool) {
         return CallKind::MayRun;
     }
-    if tool == "tool_find" || tool == TOOL_RUN || GIT_READS.contains(&tool) {
+    if tool == "tool_find" || tool == TOOL_RUN {
         return CallKind::Reads;
     }
     if let Some(spec) = tools.iter().find(|spec| spec.name == tool) {
@@ -3228,6 +3226,25 @@ mod tests {
         assert_eq!(late("wiki_read", wait, LinkPhase::Connected, 1, CallKind::Reads, Attempt { transmitted: true, ..Attempt::default() }), "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=1)");
     }
 
+    /// The hub's own tools that only read, in none of the record's lists,
+    /// are safe to retry on the tiered surface too, by their own name or
+    /// through `tool_run`; `git_fetch`, offered as a read, never is.
+    #[test]
+    fn a_late_read_of_the_hubs_own_is_safe_to_retry_though_unlisted() {
+        let tiered = [ToolSpec { name: TOOL_RUN.into(), ..ToolSpec::default() }];
+        let (_, commands) = proto_kinds();
+        for tool in pill_proto::reads::HUB_TOOL_READS {
+            assert!(!MAY_RUN.contains(tool) && !commands.contains(*tool), "{tool}");
+            assert_eq!(call_kind(&tiered, tool, &json!({})), CallKind::Reads, "{tool} unlisted, by its own name");
+            for name in [(*tool).to_owned(), format!("mcp__pill__{tool}")] {
+                assert_eq!(call_kind(&tiered, TOOL_RUN, &json!({ "name": name, "args": {} })), CallKind::Reads, "{name} through tool_run");
+            }
+        }
+        for tool in ["op_cancel", "card_revoke", "deliverable_patch", "integration_exec", "media_render_start"] {
+            assert_ne!(call_kind(&tiered, tool, &json!({})), CallKind::Reads, "{tool} changes something");
+        }
+    }
+
     /// A git tool the hub long-polls is waited for as long as the hub may
     /// run git for it (`HUB_GIT_WAIT`) plus the grace, called by its own
     /// name or through `tool_run` (plain, prefixed or dotted), a longer
@@ -3505,7 +3522,7 @@ mod tests {
         // Those that only read, said so on every surface: late, never told
         // they may still be running.
         for tool in ["branch_list", "git_remote_refs"] {
-            assert!(!MAY_RUN.contains(&tool) && GIT_READS.contains(&tool), "{tool}");
+            assert!(!MAY_RUN.contains(&tool), "{tool}");
             assert_eq!(call_kind(&full, tool, &json!({})), CallKind::Reads, "{tool} on the full surface");
             assert_eq!(call_kind(&tiered, tool, &json!({})), CallKind::Reads, "{tool} unlisted, by its own name");
             for name in [tool.to_owned(), format!("mcp__pill__{tool}")] {

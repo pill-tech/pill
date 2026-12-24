@@ -11844,6 +11844,18 @@ pub(crate) mod tests {
         }
     }
 
+    /// The hub's own tools offered as reads are the ones a node is told only
+    /// read (`HUB_TOOL_READS`), but `git_fetch`, which moves refs: one added
+    /// or gone here is added or gone there.
+    #[test]
+    fn the_hubs_own_reads_are_the_ones_a_node_is_told_of() {
+        let mut offered: Vec<String> = hub_tools(None).into_iter().filter(|tool| tool.reads && tool.name != crate::git_handoff::GIT_FETCH).map(|tool| tool.name).collect();
+        let mut told: Vec<String> = pill_proto::reads::HUB_TOOL_READS.iter().map(|tool| (*tool).to_owned()).collect();
+        offered.sort();
+        told.sort();
+        assert_eq!(offered, told);
+    }
+
     /// A blocking peer question's call is held what is left of one call's
     /// most since its node made it: a call sent again after a reconnect, or
     /// one that waited for room, is not held its whole most again. One

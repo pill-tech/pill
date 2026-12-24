@@ -3555,10 +3555,25 @@ fn a_fast_forward_is_tried_again_only_while_origin_fails_for_a_while_and_one_tha
     ] {
         flaky.fail("push", 3, said, false);
         let refused = git.push_fast_forward_with(&cache, &remote, &c3, "main", PushOptions::default()).unwrap_err();
-        assert!(refused.contains(why), "{said}: {refused}");
+        assert!(refused.contains(why) && !refused.contains("may still have landed"), "{said}: {refused}");
         assert_eq!(flaky.tries("push"), 1, "{said}");
     }
     assert_eq!(sh(&bare, &["rev-parse", "refs/heads/main"]), c2, "nothing more went up");
+
+    // Cut off too late to be tried again, or on every try, or where it is
+    // never tried again (a replace, a tag): said to look on origin first.
+    let looks = |why: String| assert!(why.starts_with("the push failed: ") && why.ends_with(" (it may still have landed: check origin with git_remote_refs before pushing again)"), "{why}");
+    flaky.fail("push", 9, BUSY, false);
+    looks(git.push_fast_forward_with(&cache, &remote, &c3, "main", PushOptions::default()).unwrap_err());
+    assert_eq!(flaky.tries("push"), 4);
+    flaky.fail("push", 9, BUSY, false);
+    looks(git.push_with_lease(&cache, &remote, &c3, "wip/feat-a", &c1, PushOptions::default()).unwrap_err());
+    looks(git.push_tag(&cache, &remote, "nightly-a", &c3, None, PushOptions::default()).unwrap_err());
+    assert_eq!(flaky.tries("push"), 2);
+    flaky.fail("push", 1, landed, true);
+    looks(git.clone().with_retry_budget(std::time::Duration::ZERO).push_fast_forward_with(&cache, &remote, &c3, "main", PushOptions::default()).unwrap_err());
+    assert_eq!(flaky.tries("push"), 1);
+    assert_eq!(sh(&bare, &["rev-parse", "refs/heads/main"]), c3, "and it had landed");
 }
 
 /// Curl is told to give a stalled listing of refs up, and never a fetch or
