@@ -306,7 +306,7 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
   const V = pick(tsx.Dictation, ["rowActions"]);
   assert.deepEqual(V.rowActions(true, [{ act: "cancel_runner" }]), []);
   assert.deepEqual(V.rowActions(false, [{ act: "install" }]), [{ act: "install" }]);
-  assert.match(tsx.Dictation, /if \(held\(\) && v\.runner === "downloading"\) return "Installing runner";/);
+  assert.match(tsx.Dictation, /const setup = \(\) => setupSays\(props\.m, view\(\)\);/, "a runner on its way is said on the held row (setup-wait.test.mjs)");
 });
 
 test("the list of areas: what Models, Voice and Devices say of themselves, and what waits there", () => {

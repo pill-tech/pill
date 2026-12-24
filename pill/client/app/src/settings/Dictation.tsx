@@ -22,7 +22,7 @@ import { useAuthOf } from "./Auth";
 import { HeldCount, SelectIn, Why, uid, useAct } from "./Form";
 import { plainError, setSetupHint, setupHint } from "../dictation/record";
 import { ffmpegNote } from "../dictation/wav";
-import { modelView } from "../dictation/models";
+import { modelView, setupSays } from "../dictation/models";
 import type { CatalogItem, ModelAct } from "../dictation/models";
 import { parseVocabCsv, searchVocab, vocabCsv } from "../dictation/vocab";
 import { ReadAloudPart } from "./ReadAloud";
@@ -31,6 +31,7 @@ import type { ShortSkipCleanup } from "../dictation/shortSkip";
 import { Btn } from "../kit/Button";
 import { Row as LRow, Sec } from "../kit/Row";
 import { Confirm } from "../kit/Sheet";
+import { SetupWait } from "../kit/States";
 import { toast } from "../kit/Toast";
 import { saveFileData } from "../files/download";
 import type { VocabEntry } from "../dictation/vocab";
@@ -838,11 +839,14 @@ function ModelRow(props: { m: CatalogItem; t: Row; status: Status | null; go: Go
   const inUse = () => props.t.mode === "local" && props.t.local_model === props.m.id;
   const view = () => modelView(props.m, inUse(), props.status?.runners);
   const held = () => props.m.state === "installed";
-  const second = () => [props.m.language, size(props.m.bytes), props.m.note ? props.m.note.toLowerCase() : ""].filter(Boolean).join(", ");
+  // Its runner on its way, or its download not yet a percent in: said in words beside the spinner, and on the second
+  // line how long to expect, in place of what it is. A held model's progress and Cancel are on its own page.
+  const setup = () => setupSays(props.m, view());
+  const second = () =>
+    setup() ? "May take a few minutes" : [props.m.language, size(props.m.bytes), props.m.note ? props.m.note.toLowerCase() : ""].filter(Boolean).join(", ");
   const word = () => {
     const v = view();
-    // A model the hub holds whose runner is on its way: said in words; its progress and Cancel are on its own page.
-    if (held() && v.runner === "downloading") return "Installing runner";
+    if (setup()) return "";
     if (v.fetching) return `${v.pct}%`;
     if (v.line?.error) return v.runner === "failed" ? "Runner failed" : "Download failed";
     if (inUse() && (v.runner === "missing" || v.runner === "auto_installable")) return "Runner not installed";
@@ -862,6 +866,7 @@ function ModelRow(props: { m: CatalogItem; t: Row; status: Status | null; go: Go
   const here = () => rowActions(held(), view().actions);
   const trail = () => (
     <span class="u-set-acts">
+      <Show when={setup()}>{(says) => <SetupWait inline title={says()} />}</Show>
       <Show when={word()}>
         <span class={view().line?.error || word() === "Runner not installed" ? "u-set-v fault" : "u-set-v num"}>{word()}</span>
       </Show>
@@ -953,7 +958,7 @@ function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictatio
   const runnerSays = () => {
     const v = view();
     if (!v) return "";
-    if (v.runner === "downloading") return `${v.pct}%`;
+    if (v.runner === "downloading") return "Setting up";
     if (v.runner === "failed") return "Failed";
     if (v.runner === "missing" || v.runner === "auto_installable") return "Not installed";
     return "";
@@ -983,10 +988,16 @@ function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictatio
               <li>
                 <LRow
                   name="Runner"
-                  second={view()?.line?.error ? view()!.line!.text : undefined}
+                  second={view()?.line?.error ? view()!.line!.text : view()?.runner === "downloading" ? (view()!.pct ? `${view()!.pct}%` : "May take a few minutes") : undefined}
                   trail={
                     <span class="u-set-acts">
-                      <span class={runnerSays() === "Failed" || (inUse() && runnerSays() === "Not installed") ? "u-set-v fault" : "u-set-v num"}>{runnerSays()}</span>
+                      <Show
+                        when={view()?.runner === "downloading"}
+                        fallback={<span class={runnerSays() === "Failed" || (inUse() && runnerSays() === "Not installed") ? "u-set-v fault" : "u-set-v num"}>{runnerSays()}</span>}
+                      >
+                        {/* Its second line says how long to expect, then how far it is: beside Cancel, a phone has no room for either. */}
+                        <SetupWait inline title={runnerSays()} />
+                      </Show>
                       <Show when={has("cancel_runner")}>
                         <Btn kind="quiet" onClick={() => void only(runner).act("dictation.local_model_remove", { model_id: props.id, runner_only: true })}>
                           Cancel

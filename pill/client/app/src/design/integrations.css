@@ -726,16 +726,11 @@ html[data-u-at="phone"] .um-int-session > .u-ib {
   inline-size: min(calc(var(--um-int-qr-side, 216px) + 30px), 100%);
   align-self: center;
   margin-inline: auto;
-  padding: 14px;
-  border: 1px solid var(--u-rule);
-  border-radius: 14px;
-  /* The paper is the drawing's own (#F4F4F1, src/qr.ts): one surface, never a box inside a box. */
+  padding: 15px;
+  border-radius: var(--u-r-panel);
+  /* The paper is the drawing's own (#F4F4F1, src/qr.ts): one surface, never a box inside a box. Flat, no outline. */
   background: var(--u-paper);
   color: var(--u-ink);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.24);
-}
-html[data-mode="paper"] .um-int-qr {
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
 }
 .um-int-qr > svg {
   display: block;
@@ -1682,6 +1677,7 @@ html[data-u-at] .um-int-setup-sheet.um-int-in-place.u-sheet.u-sheet-in,
 
 /* ── a QR to scan: one centred column, the plate, then what to do with it ───────────────────────────────────── */
 .um-int-qr-stage {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1691,20 +1687,49 @@ html[data-u-at] .um-int-setup-sheet.um-int-in-place.u-sheet.u-sheet-in,
 }
 /* The plate's place until the first QR comes, the size a WhatsApp QR is drawn at (wacli v0.28's version 12 at ECC M:
    73 modules with its quiet zone, 3px each, 219px, and the plate's 30px): nothing moves when it lands. */
+.um-int-qr-place,
 .um-int-qr-loading {
   box-sizing: border-box;
+  inline-size: min(249px, 100%);
+  aspect-ratio: 1;
+}
+.um-int-qr-loading {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  inline-size: min(249px, 100%);
-  aspect-ratio: 1;
-  border: 1px solid var(--u-rule);
-  border-radius: 14px;
+  border-radius: var(--u-r-panel);
   background: var(--u-step);
   color: var(--u-text-2);
   font: var(--u-t-small);
+}
+/* The words of a code not there yet, and a phone's "Waiting for scan…": laid out where they will stand, never seen, read
+   or heard, so the stage is as tall before the code as with it. */
+.um-int-qr-unseen {
+  display: contents;
+  visibility: hidden;
+}
+.um-int-qr-later {
+  visibility: hidden;
+}
+/* A slow first setup is drawn over the whole stage: its own words in the middle, nothing that looks like a code. */
+.um-int-qr-stage > .u-setup {
+  box-sizing: border-box;
+  position: absolute;
+  inset-block: 4px;
+  inset-inline: 0;
+  justify-items: center;
+  align-content: center;
+  padding: 24px;
+  text-align: center;
+}
+.um-int-qr-stage > .u-setup > .u-setup-h {
+  max-width: 34ch;
+  text-wrap: balance;
+}
+.um-int-qr-stage > .u-setup > .u-setup-bar {
+  inline-size: min(160px, 100%);
 }
 .um-int-qr-copy {
   display: grid;
@@ -1732,18 +1757,11 @@ html[data-u-at] .um-int-setup-sheet.um-int-in-place.u-sheet.u-sheet-in,
 }
 
 /* Telegram's sign-in: flat steps, no outline or shadow at rest, its controls whole pills. */
-.um-int-tg .um-int-qr,
-.um-int-tg .um-int-qr-loading,
 .um-int-tg .um-int-status {
   border: 0;
   border-radius: var(--u-r-panel);
-  box-shadow: none;
 }
-/* The light plate's own shadow is set under its mode: taken off there too. */
-html[data-mode="paper"] .um-int-tg .um-int-qr {
-  box-shadow: none;
-}
-.um-int-tg .um-int-qr-loading {
+.um-int-tg :is(.um-int-qr-place, .um-int-qr-loading) {
   inline-size: min(235px, 100%);
 }
 /* "Stopped waiting." is a line over the switch, as a failure is: a box of its own read as an empty field. */
@@ -1764,7 +1782,7 @@ html[data-mode="paper"] .um-int-tg .um-int-qr {
   gap: 4px;
   min-width: 0;
 }
-.um-int-qr-stage > .um-int-tg-how {
+.um-int-qr-stage .um-int-tg-how {
   justify-items: center;
 }
 .um-int-tg-path,

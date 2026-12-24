@@ -1511,7 +1511,7 @@ test("AWS: a profile from before its ways in reads as its access key; an IAM Ide
   const at = kinds.indexOf("function DeviceKind");
   const device = kinds.slice(at, kinds.indexOf("\nfunction ", at + 10));
   assert.match(device, /const f = useInputs\(x, \{ onEnter: /);
-  assert.match(device, /const open = \(\) => \{\n[^]*?if \(!f\.check\(\)\) return;\n[^]*?void x\.run\(\{ step: "login", stream: true, secrets: f\.secrets, clear: f\.clear, account: f\.account,/);
+  assert.match(device, /const open = \(\) => \{\n[^]*?if \(!f\.check\(\)\) return;\n[^]*?void x\.run\(\{\s*step: "login",\s*stream: true,\s*secrets: f\.secrets,\s*clear: f\.clear,\s*account: f\.account,/);
   assert.match(device, /<Show when=\{!ready\(\)\}>\{f\.el\(\)\}<\/Show>/);
 });
 
@@ -1526,7 +1526,7 @@ test("Shopify's device-code sheet asks for what it needs before its sign-in (Rev
   const at = kinds.indexOf("function DeviceKind");
   const device = kinds.slice(at, kinds.indexOf("\nfunction ", at + 10));
   assert.doesNotMatch(device, /useInputs\(x, \{[^}]*secrets: false/);
-  assert.match(device, /secrets: f\.secrets, clear: f\.clear/);
+  assert.match(device, /secrets: f\.secrets,\s*clear: f\.clear/);
 });
 
 test("a vendor's hosted server: no Official Remote MCP chip in the head or What runs; where it runs is the fact, never who runs it", () => {

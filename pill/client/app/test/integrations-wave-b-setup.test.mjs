@@ -1386,6 +1386,7 @@ async function pairedUpToConnect({ again } = {}) {
     to: (s) => (gen++, (stage = s)),
     say: () => {},
     every: (_, f) => (look = f),
+    whileInstalling: (_name, work) => work(),
     words: (r, w) => r || w,
     connection: async () => ({ id: "icn_1" }),
     profile: async () => ({ id: "ipr_1" }),

@@ -1,0 +1,203 @@
+// A tool's first install on a machine, held as long as a test wants, for its browser test and pictures
+// (integrations-setup-wait-e2e.test.mjs, integrations-setup-wait-shots.mjs): every way in, how each is started, what
+// its sheet may not say while the tool is still on its way, and what it says once it is there.
+
+import { execFileSync } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { OS_AS, STUB } from "./integrations-stand-in.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const HUB = resolve(here, "../../../target/release/pill-hub");
+const J = JSON.stringify;
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The answers to the commands in `__held` (names) are kept from the page until `__release()`: the real hub and machine
+ * have answered, and the page has not heard. `__heldSent` counts the ones sent. Those in `__unsent` never leave the page
+ * until then: for one whose rows would come of it before its answer (a harness added). `__catalogIn`: the hub's catalog
+ * has answered (`telegramSheet`).
+ */
+export const HOLD = `(() => {
+  const held = (globalThis.__held = new Set());
+  const ids = new Set();
+  let queue = [];
+  const unsent = (globalThis.__unsent = new Set());
+  globalThis.__heldSent = 0;
+  globalThis.__release = () => { held.clear(); unsent.clear(); ids.clear(); const q = queue; queue = []; q.forEach((f) => f()); return q.length; };
+  const wrap = (fn, self) => (ev) => {
+    const id = ev.data?.op === "answer" ? ev.data.answer?.id : undefined;
+    if (id !== undefined && ids.has(id)) return void queue.push(() => fn.call(self, ev));
+    return fn.call(self, ev);
+  };
+  const Real = globalThis.Worker;
+  const catalog = new Set();
+  globalThis.__catalogIn = false;
+  globalThis.Worker = class extends Real {
+    constructor(...args) {
+      super(...args);
+      super.addEventListener("message", ({ data }) => data?.op === "reply" && !data.failed && catalog.has(data.req) && setTimeout(() => (globalThis.__catalogIn = true)));
+    }
+    postMessage(m, ...rest) {
+      if (m?.req !== undefined && m.ask?.name === "integration.catalog") catalog.add(m.req);
+      if (m?.op === "cmd" && unsent.has(m.name)) return void (globalThis.__heldSent++, queue.push(() => super.postMessage(m, ...rest)));
+      if (m?.op === "cmd" && held.has(m.name)) (ids.add(m.id), globalThis.__heldSent++);
+      return super.postMessage(m, ...rest);
+    }
+    addEventListener(type, fn, ...rest) { return super.addEventListener(type, type === "message" && typeof fn === "function" ? wrap(fn, this) : fn, ...rest); }
+    set onmessage(fn) { super.onmessage = typeof fn === "function" ? wrap(fn, this) : fn; }
+    get onmessage() { return super.onmessage; }
+  };
+})();`;
+
+/**
+ * Every state the sheet is drawn in, as it is drawn: `__seen` holds `{ t, text, setup, plate, title, tall }`, one for each
+ * change (what a member could have read, a frame or a minute). Empty it to begin again.
+ */
+export const RECORD = `(() => {
+  globalThis.__seen = [];
+  const look = () => {
+    const s = [...document.querySelectorAll('.u-sheet')].at(-1);
+    const now = { text: s ? s.innerText.replace(/\\s+/g, ' ') : null, setup: !!s?.querySelector('.u-setup'), plate: !!s?.querySelector('.um-int-qr-loading, .um-int-qr'), title: s?.querySelector('.u-setup-t')?.textContent ?? '', tall: Math.round(s?.querySelector('.u-sheet-in')?.offsetHeight ?? s?.offsetHeight ?? 0) };
+    const last = globalThis.__seen.at(-1);
+    if (last && last.text === now.text && last.setup === now.setup && last.plate === now.plate) return;
+    globalThis.__seen.push({ t: Date.now(), ...now });
+  };
+  const start = () => new MutationObserver(look).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
+  document.body ? start() : addEventListener('DOMContentLoaded', start);
+})();`;
+
+/** What only a tool that is there can lead to: none of it is said while it is on its way. */
+export const TOO_SOON = /Getting a |Generating QR|Scan with|Waiting for (?:you|code|scan|sign-in page|approval)|Testing (?:the|your|with|it)|Reading your sign-in|Syncing your|not handed|Asking for a code|New code|Link Desktop Device|Linked Devices|Paste the link|turn on its connection/;
+/** What only a slow install says. */
+export const MINUTES = /few minutes/;
+
+/**
+ * Each way in that puts a tool on a machine: `press`, what begins it; `name`, what is set up; `next`, what the sheet
+ * says once it is there (none for one that is then done). `stops`: "Stop waiting" stands in for Cancel. Telegram's own
+ * is on a real machine (integrations-telegram-live.mjs).
+ */
+export const KINDS = [
+  { id: "helm", kind: "none", press: /^Add$/, name: "Helm" },
+  { id: "whoop", kind: "oauth_pkce", press: /^Continue in browser$/, name: "WHOOP", next: /Waiting for you to approve at/ },
+  { id: "firebase", kind: "oauth_pkce, a code pasted back", press: /^Continue in browser$/, name: "Firebase", next: /Waiting for sign-in page/, stops: true },
+  { id: "zoho-cliq", kind: "oauth_pkce, run by the hub", press: /^Continue to /, name: "Zoho Cliq", next: /Waiting for /, stops: true },
+  { id: "github", kind: "device_code", press: /^Get a code$/, name: "GitHub", next: /Getting a code from GitHub/, stops: true },
+  { id: "resend", kind: "api_key_guided", press: /^Test and connect$/, name: "Resend", next: /Testing/ },
+  { id: "flighty", kind: "api_key_guided, read from an app", press: /^Connect from Flighty app$/, name: "Flighty", next: /Reading your sign-in from Flighty/ },
+  { id: "bitwarden", kind: "session_vault", press: /^Sign in$/, name: "Bitwarden", next: /Testing/ },
+  { id: "uber", kind: "browser_session, its companion", press: /^Add Web Browser$/, name: "Web Browser", next: /Added/ },
+  { id: "wacli", kind: "qr_code", press: /^Show a QR code$/, name: "WhatsApp", next: /Generating QR code/, stops: true },
+  { id: "dia", kind: "local_permission", press: /^Install & check$/, name: "Dia Browser", missing: true, next: /Allowed|Not allowed yet|Unchecked|Checking/ },
+  { id: "your-browser", kind: "extension_pair", press: /^Continue$/, name: "BrowserSkill", next: /turn on its connection/ },
+];
+
+export const cmd = (hub, name, args) => {
+  try {
+    return JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--data", hub], { stdio: ["ignore", "pipe", "pipe"] }).toString());
+  } catch (e) {
+    return JSON.parse(String(e.stdout || "{}") || "{}");
+  }
+};
+export const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
+/** A machine the sheets can put a tool on. */
+export const studioOf = (hub) => {
+  const nodes = rows(hub, "node").filter((n) => !n.revoked && !n.sandbox);
+  return nodes.find((n) => /studio/i.test(String(n.name))) ?? nodes[0];
+};
+/** What a sheet left on the hub for `id`: none, once it was called off. */
+export const left = (hub, id) => [...rows(hub, "integration_profile"), ...rows(hub, "integration_connection")].filter((r) => r.integration_id === id);
+export function unseed(hub, id) {
+  for (const p of rows(hub, "integration_profile").filter((p) => p.integration_id === id)) cmd(hub, "integration.profile_remove", { profile: p.id });
+  for (const c of rows(hub, "integration_connection").filter((c) => c.integration_id === id)) cmd(hub, "integration.disconnect", { connection: c.id });
+}
+
+/** Puts the stand-in machine (a Mac, the page on it) and the recorder in the page; `load` opens the app on them. */
+export async function standIn(app) {
+  const studio = studioOf(app.hub);
+  for (const source of [STUB({ here: studio.id }), OS_AS, RECORD]) await app.send("Page.addScriptToEvaluateOnNewDocument", { source });
+  return studio;
+}
+export async function load(app, mode = "ink", hash = "") {
+  await app.run(`(localStorage.setItem("stand-in-os", "macOS"), true)`).catch(() => {});
+  await app.send("Page.navigate", { url: "about:blank" });
+  await sleep(200);
+  await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/${hash}` });
+  await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
+  await sleep(500);
+}
+
+/**
+ * Telegram's sheet by `open` (integrations-telegram-live.mjs `openSheet`), once the hub's catalog has answered: until then
+ * the app draws Telegram with its one way from before (a pasted session string), and a sheet keeps the ways it opened with.
+ * The page asks for the catalog, so it is gone to first. For a page with `HOLD`.
+ */
+export async function telegramSheet(app, open, more) {
+  await app.run(`(__pill.go({ project: null, screen: { kind: "settings-page", area: "integrations", path: ["telegram"] } }), true)`);
+  await app.until("globalThis.__catalogIn === true", 60_000);
+  await open(app, more);
+}
+
+export const SHEET = `[...document.querySelectorAll('.u-sheet')].at(-1)`;
+export const words = (app) => app.run(`(${SHEET}?.innerText ?? '').replace(/\\s+/g, ' ')`);
+
+/** The middle of the last enabled button of the foot whose words match, where a press would land on it; else null. */
+export const button = (app, re) =>
+  app.run(`(() => {
+    const re = new RegExp(${J(re.source)});
+    const b = [...(${SHEET}?.querySelectorAll('.u-sheet-f button') ?? [])].filter((b) => b.getClientRects().length && !b.disabled && re.test((b.textContent || '').trim())).at(-1);
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    const at = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    return b.contains(document.elementFromPoint(at.x, at.y)) ? at : null;
+  })()`);
+export async function press(app, re, ms = 10_000) {
+  let at = null;
+  for (let i = 0; i < ms / 100 && !(at = await button(app, re)); i++) await sleep(100);
+  if (!at) throw new Error(`no ${re} to press: ${await words(app)}`);
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+}
+
+/** The sheet of `k` on `node`, what it asks for typed in, up to the press that begins it. */
+export async function openKind(app, k, node) {
+  if (k.id === "uber") unseed(app.hub, "agent-browser");
+  await app.run(`(globalThis.__wbFail = ${J(k.missing ? { "integration.owner_step": `${k.id} is not installed on this machine` } : {})}, true)`);
+  await app.run(`(__pill.go({ project: null, screen: { kind: "settings-page", area: "integrations", path: [${J(k.id)}] } }), true)`);
+  await app.until(`!!document.querySelector('.us-page #us-t')?.textContent`, 20_000);
+  await sleep(300);
+  await app.run(`(__pill.integrations.openSetup(${J({ integration: k.id, node })}), true)`);
+  await app.until(`!!${SHEET}`, 10_000);
+  await sleep(500);
+  await fill(app, k);
+}
+/** Types what the sheet of `k` asks for: an address where one is shown as the example, else the sheet refuses it. */
+export async function fill(app, k) {
+  const boxes = await app.run(`${SHEET}.querySelectorAll('input.u-input, textarea.um-secret-in').length`);
+  for (let i = 0; i < boxes; i++) {
+    const text = await app.run(`(() => {
+      const el = ${SHEET}.querySelectorAll('input.u-input, textarea.um-secret-in')[${i}];
+      if (!el || !el.getClientRects().length || el.disabled || el.readOnly) return '';
+      const label = (el.closest('.u-field, .um-secret, .um-int-f')?.innerText ?? '') + (el.getAttribute('aria-label') ?? '');
+      if (/optional/i.test(label)) return '';
+      el.focus();
+      el.select?.();
+      return el.tagName === 'TEXTAREA' ? ${J(k.id === "resend" ? `re_${"e2e0".repeat(8)}` : "e2e-secret-0123456789")} : (el.placeholder || '').includes('@') ? 'e2e@example.com' : ${J(k.id === "zoho-cliq" ? `1000.${"E2E0".repeat(7)}` : "e2e-client-id")};
+    })()`);
+    if (text) await app.send("Input.insertText", { text });
+  }
+  await sleep(200);
+}
+/** Where the wait stands in its sheet: whether all of it is in the body's view, and whether the body scrolls at all. */
+export const waitAt = (app) =>
+  app.run(`(() => {
+    const wait = ${SHEET}?.querySelector('.u-setup');
+    const body = wait?.closest('.u-sheet-b');
+    if (!body) return null;
+    const w = wait.getBoundingClientRect(), b = body.getBoundingClientRect();
+    return { inView: w.top >= b.top - 0.5 && w.bottom <= b.bottom + 0.5, scrolls: body.scrollHeight > body.clientHeight + 1, top: Math.round(body.scrollTop), under: Math.round(b.bottom - w.bottom) };
+  })()`);
+export async function closeSheet(app) {
+  await app.run(`(${SHEET}?.querySelector('.u-sheet-x')?.click(), true)`);
+  await app.until(`!${SHEET}`, 5000).catch(() => {});
+  await sleep(300);
+}

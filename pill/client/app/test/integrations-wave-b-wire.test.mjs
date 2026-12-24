@@ -399,7 +399,7 @@ test("the setup names the profile on every step, and makes the connection and th
   assert.match(s, /if \(onHost\) return pairPoll\(e\.id, onHost\.id\);\n\s*return !mine\.length && x\.conn\(\)\?\.default_node_id === x\.host\(\) \? pairPoll\(e\.id\) : null;/);
   // "Continue": the connection, then the profile on the chosen machine, then the tool, then the poll.
   const go = s.slice(s.indexOf("const start = async () => {"), s.indexOf("const back = () => {"));
-  const order = ["await x.connection()", "await x.profile({ name: freeName(store()?.name ?? label, taken), node: x.host(), fields: {} })", "pid = p.id;", "await install(e.id, x.host())", "void poll();"].map((w) => go.indexOf(w));
+  const order = ["await x.connection()", "await x.profile({ name: freeName(store()?.name ?? label, taken), node: x.host(), fields: {} })", "pid = p.id;", "await x.whileInstalling(tool, () => install(e.id, x.host()))", "void poll();"].map((w) => go.indexOf(w));
   assert.ok(order.every((i) => i >= 0), `each step is there: ${order}`);
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in that order");
   // "Connect": the profile bound, not made.

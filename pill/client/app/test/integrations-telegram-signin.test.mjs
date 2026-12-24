@@ -101,7 +101,14 @@ test("the sheet: a server with no screen will do, a phone starts on its number, 
   assert.match(KINDS, /if \(p\.x\.way\.telegram_auth\) return <TelegramKind x=\{p\.x\} \/>;/);
   const kind = KINDS.slice(KINDS.indexOf("function TelegramKind("), KINDS.indexOf("// ------------------------------------------------------------------ local_permission"));
   assert.match(kind, /<SealedSecretField\s+name=\{`Cloud password for/, "the cloud password is typed in the sealed field, never kept in a signal");
-  assert.match(source("design/integrations.css"), /\.um-int-tg \.um-int-qr,\n\.um-int-tg \.um-int-qr-loading,\n\.um-int-tg \.um-int-status \{\n  border: 0;/);
+  // The plate and its place are flat for every tool that shows a QR, Telegram's among them.
+  const CSS = source("design/integrations.css");
+  for (const plate of [".um-int-qr", ".um-int-qr-loading"]) {
+    const at = CSS.indexOf(`\n${plate} {`);
+    assert.ok(at > 0, plate);
+    assert.doesNotMatch(CSS.slice(at, CSS.indexOf("\n}", at)), /\bborder: |box-shadow/, plate);
+  }
+  assert.match(CSS, /\.um-int-tg \.um-int-status \{\n  border: 0;/);
   const roster = source("settings/integrations/roster.gen.ts");
   assert.match(roster, /"telegram_auth":\{"modes":\["qr","phone"\]\}/);
   // It asks for nothing and hands over no secret: Pill's own Telegram app is the only one.

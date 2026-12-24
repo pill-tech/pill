@@ -22,7 +22,7 @@ export { Field, Seg, Toggle, fieldId } from "./Field";
 export type { FieldProps } from "./Field";
 export { Sheet, Confirm } from "./Sheet";
 export type { SheetProps, ConfirmProps } from "./Sheet";
-export { Empty, Fail, Skeleton, Note, Live } from "./States";
+export { Empty, Fail, Skeleton, SetupWait, Note, Live } from "./States";
 export { Menu } from "./Menu";
 export type { MenuChoice, MenuLine, MenuProps, MenuSection } from "./Menu";
 export { PhoneFoot } from "./PhoneFoot";

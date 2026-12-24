@@ -29,13 +29,13 @@ import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
 import { NOT_APPROVED, couldNotFinish, membersApp, pasteMissWords, remoteFinishWords, remoteStartWords } from "./remoteWords";
-import { Inputs, Wait, WayLine, an, asksAnything, clock, noun, openOut, permissionsOf, secsLeft, useWay, waitsOn } from "./SetupFields";
+import { Inputs, SettingUp, SlowSetup, Wait, WayLine, an, asksAnything, clock, noun, openOut, permissionsOf, secsLeft, useWay, waitsOn } from "./SetupFields";
 import type { InputsHandle } from "./SetupFields";
 import { ExtensionPairSetup } from "./ExtensionPairSetup";
 import { IMPORT_SOURCES, appOf, importsLocally, wayFits, waySystems } from "./localImport";
 import { SealedSecretField } from "./secretField";
 import type { SealedSecretFieldHandle } from "./secretField";
-import type { Act, Setup } from "./SetupSheet";
+import type { Act, FlowPhase, Setup } from "./SetupSheet";
 import type { Entry, RawWay, SetupStepItem } from "./types";
 import { hasFeature } from "../../features";
 
@@ -79,7 +79,9 @@ export const LONG_WAIT_MS = 45_000;
 
 /**
  * A wait for a step whose code, page or QR may be slow to come (a device code, a QR): it can be stopped at any time and
- * tried again, and after a while the sheet says plainly that the code is on the machine. Stopping ends a live sign-in
+ * tried again, and after a while the sheet says plainly that the code is on the machine. That while is counted from
+ * `begin`, called as the step itself starts (`Flow.phase`'s "login"): the tool's install before it may take minutes, and
+ * no machine is holding back a code meanwhile. Stopping ends a live sign-in
  * on the machine (the stage moves on, and the frame calls it off), and what the sheet made for a first sign-in goes
  * with it (`Setup.fall`), so no new profile is left behind the idle sheet; the next try waits for that.
  */
@@ -400,7 +402,9 @@ function NoneKind(p: { x: Setup }): JSX.Element {
       {f.el()}
       <Show when={makes}>{f.can()}</Show>
       <Show when={working(x)}>
-        <Wait>{hosted ? `Reaching ${name}.` : `Adding ${name} to ${x.hostName()}.`}</Wait>
+        <SettingUp x={x} own>
+          <Wait>{hosted ? `Reaching ${name}.` : `Adding ${name} to ${x.hostName()}.`}</Wait>
+        </SettingUp>
       </Show>
     </>
   );
@@ -444,7 +448,9 @@ function OauthKind(p: { x: Setup }): JSX.Element {
     <>
       {f.el()}
       <Show when={working(x)} fallback={f.can()}>
-        <Wait>{`Waiting for you to approve at ${at()}.`}</Wait>
+        <SettingUp x={x}>
+          <Wait>{`Waiting for you to approve at ${at()}.`}</Wait>
+        </SettingUp>
       </Show>
     </>
   );
@@ -580,10 +586,12 @@ function PasteKind(p: { x: Setup }): JSX.Element {
       }
     >
       {/* What it waits on, and on the end edge the site the code comes from: a row of the sheet's ledger, as Runs on is. */}
-      <div class="um-int-paste-now">
-        <Wait label={sent() ? "Checking" : "Waiting"}>{sent() ? "Checking code" : asks() ? "Waiting for code" : "Waiting for sign-in page"}</Wait>
-        <Show when={asks() && siteOf(found().url)}>{(site) => <span class="um-int-paste-at">{site()}</span>}</Show>
-      </div>
+      <SettingUp x={x}>
+        <div class="um-int-paste-now">
+          <Wait label={sent() ? "Checking" : "Waiting"}>{sent() ? "Checking code" : asks() ? "Waiting for code" : "Waiting for sign-in page"}</Wait>
+          <Show when={asks() && siteOf(found().url)}>{(site) => <span class="um-int-paste-at">{site()}</span>}</Show>
+        </div>
+      </SettingUp>
       <Show when={asks()}>
         <div class="um-int-paste" data-k="code" ref={(el: HTMLElement) => (field = el)}>
           {/* Enter finishes, as the primary does. Never a form: a browser offers to keep what one submits. */}
@@ -771,9 +779,17 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
     // A page this run gives before its code is one not opened yet.
     setWent(false);
     paste.clear();
-    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: take, ...paste.flow(), fail: failSays });
-    // After the run's own move to "working", whose stop ends every timer of the stage before it.
-    waits.begin();
+    void x.run({
+      step: "login",
+      stream: true,
+      secrets: f.secrets,
+      clear: f.clear,
+      account: f.account,
+      phase: (p) => p === "login" && waits.begin(),
+      found: take,
+      ...paste.flow(),
+      fail: failSays,
+    });
   };
   const f = useInputs(x, { onEnter: () => !working(x) && open() });
   createEffect(
@@ -940,7 +956,7 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
         }
       >
         {/* Until it comes, the wait is the stage's one object; once it is shown, the foot says it (a phone: here). */}
-        <Show when={ready()} fallback={<Wait>{link ? `Getting a verification phrase from ${who}.` : page ? `Getting a sign-in link from ${who}.` : `Getting a code from ${who}.`}</Wait>}>
+        <Show when={ready()} fallback={<SettingUp x={x}><Wait>{link ? `Getting a verification phrase from ${who}.` : page ? `Getting a sign-in link from ${who}.` : `Getting a code from ${who}.`}</Wait></SettingUp>}>
           <Show when={phone() && !paste.sent()}>
             <p class="um-int-qr-wait">{waiting()}</p>
           </Show>
@@ -967,7 +983,9 @@ function KeyKind(p: { x: Setup }): JSX.Element {
     <>
       {f.el()}
       <Show when={working(x)} fallback={f.can()}>
-        <Wait label="Testing">{f.testSays()}</Wait>
+        <SettingUp x={x}>
+          <Wait label="Testing">{f.testSays()}</Wait>
+        </SettingUp>
       </Show>
     </>
   );
@@ -995,7 +1013,7 @@ function ImportKind(p: { x: Setup }): JSX.Element {
   const x = p.x;
   const app = appOf(x.way, x.entry.name);
   const reads = IMPORT_SOURCES[x.way.local_secret_import ?? ""]?.reads ?? "";
-  const [phase, setPhase] = createSignal<"import" | "test">("import", { ownedWrite: true });
+  const [phase, setPhase] = createSignal<FlowPhase>("import", { ownedWrite: true });
   const os = () => x.machine()?.os ?? "";
   const fits = () => wayFits(x.way, os());
   /** What the way needs, where the machine chosen is not it: "Mac". */
@@ -1035,7 +1053,9 @@ function ImportKind(p: { x: Setup }): JSX.Element {
         />
       </div>
       <Show when={working(x)}>
-        <Wait label={phase() === "import" ? "Reading" : "Testing"}>{phase() === "import" ? `Reading your sign-in from ${app} on ${where()}` : `Syncing your ${app} account, read-only`}</Wait>
+        <SettingUp x={x}>
+          <Wait label={phase() === "test" ? "Testing" : "Reading"}>{phase() === "test" ? `Syncing your ${app} account, read-only` : `Reading your sign-in from ${app} on ${where()}`}</Wait>
+        </SettingUp>
       </Show>
     </>
   );
@@ -1118,7 +1138,9 @@ function VaultKind(p: { x: Setup }): JSX.Element {
         {f.can()}
       </div>
       <Show when={working(x)}>
-        <Wait label="Testing">{f.testSays()}</Wait>
+        <SettingUp x={x}>
+          <Wait label="Testing">{f.testSays()}</Wait>
+        </SettingUp>
       </Show>
     </>
   );
@@ -1434,7 +1456,9 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       }
     >
       {/* Until the vendor's page is open (a take-back still going, the start on its way) there is nothing to approve. */}
-      <Wait>{started() ? `Waiting for you to approve in ${who}.` : `Waiting for ${who}.`}</Wait>
+      <SettingUp x={x}>
+        <Wait>{started() ? `Waiting for you to approve in ${who}.` : `Waiting for ${who}.`}</Wait>
+      </SettingUp>
       <Show when={started()}>
         <Show
           when={pasting()}
@@ -1523,7 +1547,7 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
     setAdding(true);
     setWhy("");
     x.say(`Adding ${tool.name}`);
-    const a = await install(tool.id, x.host());
+    const a = await x.whileInstalling(tool.name, () => install(tool.id, x.host()));
     const made = a.ok ? await connect({ integration_id: tool.id, default_node: x.host() }) : undefined;
     const k = made ?? a;
     // Made by this press (none was there as it began): this sheet's to take back if it is called off.
@@ -1550,11 +1574,11 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
     act: () => (working(x) || adding() || away() ? null : !has() && tool ? { label: `Add ${tool.name}`, on: () => void add() } : { label: "Open sign-in window", icon: "i-open", on: open }),
   });
   return (
-    <Show when={!working(x)} fallback={<Wait>{x.here() ? "Waiting for you to finish in the browser window." : `Waiting for you to sign in on ${x.hostName()}.`}</Wait>}>
+    <Show when={!working(x)} fallback={<SettingUp x={x}><Wait>{x.here() ? "Waiting for you to finish in the browser window." : `Waiting for you to sign in on ${x.hostName()}.`}</Wait></SettingUp>}>
       <Show when={asked && tool}>
         {(t) => (
           <LRows label="What it needs first">
-            <LRow name={t().name} line="Opens the window and keeps the session" value={has() ? "Added" : adding() ? <Spin label="Adding" /> : undefined} fault={!!why()} />
+            <LRow name={t().name} line="Opens the window and keeps the session" value={has() ? "Added" : adding() && !x.installSlow() ? <Spin label="Adding" /> : undefined} fault={!!why()} />
           </LRows>
         )}
       </Show>
@@ -1562,7 +1586,10 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
         <FaultNote text={why()} details={x.detailsOf(why())} />
       </Show>
       {f.el()}
-      <p class="um-int-say">{x.here() ? "A browser window opens here. Sign in as you would in any browser." : `A browser window opens on ${x.hostName()}'s screen. Sign in there as you would in any browser.`}</p>
+      {/* The companion on its way: what the window will do waits until there is one to open. */}
+      <SettingUp x={x} name={tool?.name} own>
+        <p class="um-int-say">{x.here() ? "A browser window opens here. Sign in as you would in any browser." : `A browser window opens on ${x.hostName()}'s screen. Sign in there as you would in any browser.`}</p>
+      </SettingUp>
       {f.can()}
     </Show>
   );
@@ -1615,6 +1642,42 @@ export function QrPlate(props: { qr: string; label: string }): JSX.Element {
   return <div class="um-int-qr" style={{ "--um-int-qr-side": `${qrSide(modules())}px` }} innerHTML={svg()} />;
 }
 
+/**
+ * A QR's stage: the plate (or its place, until the first QR comes) over the words that go with it, one size from the
+ * press to the code. While the tool is being put on the machine there is no code yet and nothing is said of one: its
+ * words are laid out unseen, so the room they take is their own at any width, and a slow setup is drawn over it all.
+ */
+function QrStage(p: { x: Setup; plate: JSX.Element; words: () => JSX.Element }): JSX.Element {
+  const unseen = () => (
+    <div class="um-int-qr-unseen" aria-hidden="true">
+      {p.words()}
+    </div>
+  );
+  return (
+    <div class="um-int-qr-stage">
+      <SettingUp
+        x={p.x}
+        quiet={
+          <>
+            <div class="um-int-qr-loading">
+              <Spin label="Setting up" />
+              <span>Setting up…</span>
+            </div>
+            {unseen()}
+          </>
+        }
+      >
+        {p.plate}
+        {p.words()}
+      </SettingUp>
+      <Show when={p.x.installSlow()}>
+        <span class="um-int-qr-place" aria-hidden="true" />
+        {unseen()}
+      </Show>
+    </div>
+  );
+}
+
 function QrKind(p: { x: Setup }): JSX.Element {
   // Telegram's is the machine's own sign-in, not a program's: it asks for more than a scan.
   if (p.x.way.telegram_auth) return <TelegramKind x={p.x} />;
@@ -1636,6 +1699,7 @@ function QrKind(p: { x: Setup }): JSX.Element {
     void x.run({
       step: "login",
       stream: true,
+      phase: (p) => p === "login" && waits.begin(),
       // Live (§15.3): each QR the machine draws replaces the last in place while the step waits for the phone.
       found: (f) => {
         const was = found();
@@ -1644,8 +1708,6 @@ function QrKind(p: { x: Setup }): JSX.Element {
       },
       fail: () => `${app} did not finish linking.`,
     });
-    // After the run's own move to "working", whose stop ends every timer of the stage before it.
-    waits.begin();
   };
   /** What to do with it, said once under the plate: a phone cannot scan its own screen (Ruling 6). */
   const scan = () => (phone() ? `Open this on another screen to scan with ${app}` : `Scan with ${app} on your phone`);
@@ -1688,28 +1750,36 @@ function QrKind(p: { x: Setup }): JSX.Element {
         }
       >
         {/* One centred column: the plate (or its place, the same size, until the first QR comes), then what to do. */}
-        <div class="um-int-qr-stage">
-          <Show
-            when={live()}
-            fallback={
-              <div class="um-int-qr-loading">
-                <Spin label="Waiting" />
-                <span>Generating QR code…</span>
-              </div>
-            }
-          >
-            {(q) => <QrPlate qr={q()} label={`QR code to link ${app}`} />}
-          </Show>
-          <div class="um-int-qr-copy">
-            <p class="um-int-qr-lead">{scan()}</p>
-            <Show when={where}>
-              <p class="um-int-qr-sub">{where}</p>
+        <QrStage
+          x={x}
+          plate={
+            <Show
+              when={live()}
+              fallback={
+                <div class="um-int-qr-loading">
+                  <Spin label="Waiting" />
+                  <span>Generating QR code…</span>
+                </div>
+              }
+            >
+              {(q) => <QrPlate qr={q()} label={`QR code to link ${app}`} />}
             </Show>
-          </div>
-          <Show when={phone() && !!live()}>
-            <p class="um-int-qr-wait">{waiting()}</p>
-          </Show>
-        </div>
+          }
+          words={() => (
+            <>
+              <div class="um-int-qr-copy">
+                <p class="um-int-qr-lead">{scan()}</p>
+                <Show when={where}>
+                  <p class="um-int-qr-sub">{where}</p>
+                </Show>
+              </div>
+              {/* A phone's: its place is kept until there is a QR to wait on. */}
+              <Show when={phone()}>
+                <p class={live() ? "um-int-qr-wait" : "um-int-qr-wait um-int-qr-later"}>{waiting()}</p>
+              </Show>
+            </>
+          )}
+        />
       </Show>
       <Show when={waits.long()}>
         <Note>{`${cap(x.hostName())} has not handed the code over yet. If it shows on ${x.hostName()}'s own screen, scan it there, or stop waiting and try again.`}</Note>
@@ -1888,8 +1958,6 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
       },
       fail,
     });
-    // After the run's own move to "working", whose stop ends every timer of the stage before it.
-    waits.begin();
   };
   /** The other way to sign in: a sign-in under way ends on the machine first; a QR then comes at once. */
   const swap = (to: TelegramMode) => {
@@ -1939,7 +2007,7 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
   };
 
   /** What it waits on now, in a word or two; "" while it waits on the member's typing. */
-  const waitsOn = () => (!working(x) || checking() ? "" : live() ? "Waiting for scan" : busy() && asked() !== "phone" ? "Checking" : numberShown() && (!prompt() || busy()) ? "Asking for a code" : "");
+  const waitsOn = () => (!working(x) || checking() ? "" : x.installing() ? (mode() === "phone" && !x.installSlow() ? "Setting up" : "") : live() ? "Waiting for scan" : busy() && asked() !== "phone" ? "Checking" : numberShown() && (!prompt() || busy()) ? "Asking for a code" : "");
   const waiting = () => (
     <>
       <Spin label="Waiting" />
@@ -2024,25 +2092,35 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
         </Show>
       </Show>
       <Show when={mode() === "qr" && working(x) && !checking() && !asked()}>
-        <div class="um-int-qr-stage">
-          <Show
-            when={live()}
-            fallback={
-              <div class="um-int-qr-loading">
-                <Spin label="Waiting" />
-                <span>Getting a code…</span>
-              </div>
-            }
-          >
-            {(q) => <QrPlate qr={q()} label={`QR code to link ${app}`} />}
-          </Show>
-          <ScanWith lead={phone() ? `Scan with ${app} on another device` : `Scan with ${app} on your phone`} />
-          {/* Its place is kept from the start, so the sheet never grows as the first QR lands. */}
-          <p class="um-int-tg-next">{!live() || !found().expiresIn ? "" : left() ? `New code in ${left()}s` : "Getting a new code…"}</p>
-        </div>
+        <QrStage
+          x={x}
+          plate={
+            <Show
+              when={live()}
+              fallback={
+                <div class="um-int-qr-loading">
+                  <Spin label="Waiting" />
+                  <span>Getting a code…</span>
+                </div>
+              }
+            >
+              {(q) => <QrPlate qr={q()} label={`QR code to link ${app}`} />}
+            </Show>
+          }
+          words={() => (
+            <>
+              <ScanWith lead={phone() ? `Scan with ${app} on another device` : `Scan with ${app} on your phone`} />
+              {/* Its place is kept from the start, so the sheet never grows as the first QR lands. */}
+              <p class="um-int-tg-next">{!live() || !found().expiresIn ? "" : left() ? `New code in ${left()}s` : "Getting a new code…"}</p>
+            </>
+          )}
+        />
       </Show>
       <Show when={numberShown()}>
         <Ask label="Phone number" value={number()} onInput={setNumber} error={wrong()} placeholder="+1 555 555 0100" hint="Include your country code." type="tel" inputmode="tel" autocomplete="tel" />
+      </Show>
+      <Show when={mode() === "phone" && x.installSlow()}>
+        <SlowSetup x={x} />
       </Show>
       <Show when={asked() === "code"}>
         <Ask label="Code" value={typed()} onInput={setTyped} error={wrong()} hint={prompt()?.delivery} inputmode={/word|phrase/.test(prompt()?.delivery ?? "") ? "text" : "numeric"} autocomplete="one-time-code" />
@@ -2085,9 +2163,6 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
             {wrong() || (phone() && busy() ? "Checking…" : "")}
           </p>
         </div>
-      </Show>
-      <Show when={waits.long()}>
-        <Note>{`Still setting up ${app} on ${x.hostName()}. The first time takes a few minutes.`}</Note>
       </Show>
       {phone() ? otherLine() : null}
       <div class="um-int-setup-held" hidden={working(x) || !!without()} inert={working(x) || without() ? true : undefined}>
@@ -2477,7 +2552,9 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
         </For>
       </LRows>
       <Show when={installing()} fallback={<Show when={where()}><p class="um-int-say">{where()}</p></Show>}>
-        <Wait label="Installing">{`Installing ${name} on ${x.hostName()}.`}</Wait>
+        <SettingUp x={x} own>
+          <Wait label="Installing">{`Installing ${name} on ${x.hostName()}.`}</Wait>
+        </SettingUp>
       </Show>
       {/* Said for a press, or before the first answer: a line that came and went at each 5s look moved the sheet. */}
       <Show when={checking() && !installing() && (asking() || !(answered() || notAsked() || probeError()))}>

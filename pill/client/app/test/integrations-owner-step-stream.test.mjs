@@ -253,8 +253,10 @@ test("the sheet runs a device code's and a QR's login live, and ends it on the m
     const at = KINDS.indexOf(`function ${k}`);
     const body = KINDS.slice(at, KINDS.indexOf("\nfunction ", at + 10));
     assert.match(body, /replacesCancel: \(\) => working\(x\)/, k);
-    // Review 1 Minor 10: the long-wait note is armed after the run's own move to "working".
-    assert.match(body, /void x\.run\(\{[\s\S]*?\}\);\n\s*\/\/ After the run's own move to "working"[^\n]*\n\s*waits\.begin\(\);/, k);
+    // Review 1 Minor 10: the long-wait note is armed by the run as its step starts, so
+    // after its own move to "working" (whose stop ends every timer before it) and never while the tool is installing.
+    assert.match(body, /void x\.run\(\{[\s\S]*?phase: \(p\) => p === "login" && waits\.begin\(\),[\s\S]*?\}\);/, k);
+    assert.equal((body.match(/waits\.begin\(\)/g) ?? []).length, 1, `${k}: armed there alone`);
   }
   assert.match(KINDS, /<a\s+class="um-int-link"\s+href=\{found\(\)\.url\}\s+target="_blank"\s+rel="noopener noreferrer"/);
   assert.match(KINDS, /Expires in <span class="um-int-clock">/);
@@ -296,7 +298,7 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   assert.match(run, /ours\.handed\(id\);\n\s*f\.clear\?\.\(\);/);
   // Review 1 P2-1: every try first waits for each take-back begun before it ("Stop waiting", then the next try at
   // once), and a connection the sheet took back is never built on, even while the rows still list it.
-  assert.match(run, /^const run = async \(f: Flow\): Promise<void> => \{\n\s*to\("working"\);\n\s*const my = gen;\n(\s*\/\/[^\n]*\n)*\s*await ours\.settled\(\);\n\s*if \(!live\(my\)\) return;\n/);
+  assert.match(run, /^const run = async \(f: Flow\): Promise<void> => \{\n\s*to\("working"\);\n\s*const my = gen;\n(\s*\/\/[^\n]*\n|\s*const adds = [^\n]*\n|\s*if \(adds\) setInstalling\(true\);\n)*\s*await ours\.settled\(\);\n\s*if \(!live\(my\)\) return;\n/);
   assert.ok(run.indexOf("await ours.settled();") < run.indexOf("await install(at)") && run.includes("await install(at)"), "before anything is built");
   assert.match(SHEET, /const k = conn\(\);\n\s*if \(k && !ours\.tookBack\(k\.id\)\) return \{ id: k\.id \};/);
   // The kind's take-back: a create still on its way lands first, then what was made goes, and it ends once every

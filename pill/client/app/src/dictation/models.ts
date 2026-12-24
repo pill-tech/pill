@@ -46,6 +46,15 @@ export interface ModelView {
 
 const RUNNER: Record<string, string> = { parakeet_onnx: "Parakeet", whisper_ggml: "Whisper" };
 
+/**
+ * What a model waits on while there is no progress to show for it: the runner it needs being set up, or a download not
+ * yet a percent in. "" once a percent says more, and where nothing is on its way.
+ */
+export function setupSays(m: Pick<CatalogItem, "state">, v: Pick<ModelView, "runner" | "fetching" | "pct">): string {
+  if (m.state === "installed" && v.runner === "downloading") return "Setting up runner";
+  return v.fetching && v.pct === 0 ? "Downloading" : "";
+}
+
 export const pct = (a: number, b: number) => (b ? Math.min(100, Math.floor((a / b) * 100)) : 0);
 
 /** Why the hub's install of a runner failed, as the member reads it. */

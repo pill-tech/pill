@@ -121,8 +121,8 @@ test("B: a mark that already turns by its own scaleX(-1) right to left is never 
         }
   }
   // Marks the generic rule never reaches, so nothing to reset: not the sprite's (a chat bubble's
-  // tail).
-  const NOT_SPRITE = new Set([".s10k .rn[data-side=out] .cctail"]);
+  // tail). A first setup's track is no mark: an empty bar whose run is mirrored whole.
+  const NOT_SPRITE = new Set([".s10k .rn[data-side=out] .cctail", ".u-setup-bar"]);
   const missing = found.filter(([, s]) => !NOT_SPRITE.has(s) && !covered.includes(s)).map(([f, s]) => `${f}: ${s}`);
   assert.deepEqual([...new Set(missing)], [], "a mirrored mark the reset misses: it would point back");
   // And the other way: a mark the list stands aside for that no longer turns itself would point as left to right does.

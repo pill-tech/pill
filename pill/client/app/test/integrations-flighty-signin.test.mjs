@@ -205,7 +205,7 @@ test("the consent: facts, not a paragraph; one press to connect or refresh; a ma
   assert.match(kind, /<Chip class="um-int-needs">\{`Needs a \$\{needs\(\)\}`\}<\/Chip>/);
   assert.match(kind, /label: `Use \$\{o\.name \?\? "another way"\}`, on: \(\) => x\.pick\(o\.id \?\? ""\)/, "the pasted way one press away");
   assert.match(kind, /void x\.run\(\{ imports: true, phase: setPhase/);
-  assert.match(kind, /<Wait label=\{phase\(\) === "import" \? "Reading" : "Testing"\}>/, "reading, then testing, is said while it waits");
+  assert.match(kind, /<SettingUp x=\{x\}>\s*<Wait label=\{phase\(\) === "test" \? "Testing" : "Reading"\}>/, "setting up, reading, then testing, is said while it waits");
   assert.doesNotMatch(kind, /<p class="um-int-say">/, "no paragraph of consent");
   assert.doesNotMatch(kind, /Field|SealedSecret|secrets:/, "nothing is typed or handed over here");
   assert.match(L.IMPORT_SOURCES.flighty_macos_app.reads, /^Flights, gates, delays, friends$/);

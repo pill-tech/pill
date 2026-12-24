@@ -76,7 +76,7 @@ import type { BrowserPicking } from "./BrowserChips";
 import { fillWords } from "./ExtensionPairSetup";
 import { DIA, browserOptions, firstPick, storeNamed } from "./browserPick";
 import type { BrowserOption } from "./browserPick";
-import { WayLine, WaysChoice, WaysList, quietWay, waysMode } from "./SetupFields";
+import { WayLine, WaysChoice, WaysList, quietWay, setupHint, waysMode } from "./SetupFields";
 import { LinkScopes } from "./StripeLinkWallet";
 import { isLinkScoped } from "./stripeLink";
 import { clampOffered, grantsOf, wholeStart } from "./AccessSheet";
@@ -155,6 +155,15 @@ export interface Made {
   accountKept?: boolean;
 }
 
+/** The parts of a run a kind may want to know of (`Flow.phase`). */
+export type FlowPhase = "install" | "import" | "login" | "test";
+
+/**
+ * How long an install goes before it is said to be slow. A tool the machine already has answers well within it, so
+ * "may take a few minutes" is never flashed for one.
+ */
+export const INSTALL_SLOW_MS = 650;
+
 /** A sign-in run through the hub's calls, as a kind asks for it. */
 export interface Flow {
   /** The owner's step on the machine: `login` (a browser, a code, a QR, a vault), `probe` (a machine's settings). */
@@ -190,8 +199,12 @@ export interface Flow {
    * profile is made: nothing secret is sent or shown, and the app's account name, where it says one, is the account.
    */
   imports?: boolean;
-  /** Where a one-click sign-in has got to: the machine reading the app, then the test. */
-  phase?: (p: "import" | "test") => void;
+  /**
+   * Where the run has got to, as each part begins: the tool added to the machine (`install`; never for a
+   * profile signed in again, nor a hosted server), the app read (`import`), the owner's step (`login`: only from here
+   * can a code, a page or a QR come), then the test.
+   */
+  phase?: (p: FlowPhase) => void;
   /**
    * The machine copies a sign-in its own CLI keeps into the profile, and checks it live before it does (`localAdopt.ts`):
    * `way`, the way in the profile signs in with ("" for the integration's own, or the one kept from before its ways);
@@ -267,6 +280,15 @@ export interface Setup {
   Can: (p?: { label?: string; lines?: (l: Level) => string[]; always?: boolean }) => JSX.Element;
   /** Adds the tool to the chosen machine: "" when it is there, else why not. */
   install: () => Promise<string>;
+  /**
+   * The tool is on its way to the machine: nothing of the sign-in has begun, so nothing of it may be said (no code on
+   * its way, no page to approve, nothing to scan). `SettingUp` draws it.
+   */
+  installing: () => boolean;
+  /** It has taken `INSTALL_SLOW_MS`: a first setup, which may take minutes. */
+  installSlow: () => boolean;
+  /** Runs an install of the kind's own (a companion tool, an extension's helper) as `install` runs: `name` is what is set up. */
+  whileInstalling: <T>(name: string, work: () => Promise<T>) => Promise<T>;
   /** The connection, made where there is none: its id, or why not. */
   connection: () => Promise<{ id: string } | { reason: string }>;
   /** A profile for this sign-in, made where it is a new one: its id, or why not. */
@@ -907,11 +929,26 @@ function Frame(props: FrameProps): JSX.Element {
   };
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const ticks = new Set<ReturnType<typeof setInterval>>();
+  /** An install under way (`Setup.installing`), and one that has proved slow (`Setup.installSlow`). */
+  const [installing, setInstalling] = createSignal(false, { ownedWrite: true });
+  const [installSlow, setInstallSlow] = createSignal(false, { ownedWrite: true });
+  /** Which install is on show: one overtaken (stopped, then tried again) ends with nothing to say. */
+  let installNo = 0;
+  let slowTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The install on show is over, or its stage is. A sheet on its way out keeps what it drew: it has nothing next to say. */
+  const installOver = () => {
+    installNo++;
+    clearTimeout(slowTimer);
+    if (ends.closed) return;
+    setInstalling(false);
+    setInstallSlow(false);
+  };
   const stop = () => {
     timers.forEach((t) => clearTimeout(t));
     ticks.forEach((t) => clearInterval(t));
     timers.clear();
     ticks.clear();
+    installOver();
   };
   const tick = () => ticks.add(setInterval(() => setNow(Date.now()), 1000));
   tick();
@@ -1100,9 +1137,31 @@ function Frame(props: FrameProps): JSX.Element {
   const faultDetails = () => raws.get(fault()) ?? "";
 
   // ---------------------------------------------------------------- the hub's calls, in the order a sign-in needs them
+  const whileInstalling = async <T,>(name: string, work: () => Promise<T>): Promise<T> => {
+    installOver();
+    const mine = installNo;
+    const at = hostName();
+    setInstalling(true);
+    let slow = false;
+    slowTimer = setTimeout(() => {
+      if (mine !== installNo) return;
+      slow = true;
+      setInstallSlow(true);
+      say(`Setting up ${name}. ${setupHint(at)}`);
+    }, INSTALL_SLOW_MS);
+    try {
+      return await work();
+    } finally {
+      if (mine === installNo) {
+        // What was said of a slow one goes with it: a screen reader never finds "Setting up" over a code to scan.
+        if (slow) say("");
+        installOver();
+      }
+    }
+  };
   const install = async (at = host()): Promise<string> => {
     if (e.tier === "remote") return "";
-    const a = await installCall(e.id, at);
+    const a = await whileInstalling(e.name, () => installCall(e.id, at));
     return a.ok ? "" : toolWords(a.reason, `${e.name} could not be added to ${hostName()}.`);
   };
   const connection = async (way?: string, at?: string): Promise<{ id: string } | { reason: string }> => {
@@ -1219,6 +1278,9 @@ function Frame(props: FrameProps): JSX.Element {
   const run = async (f: Flow): Promise<void> => {
     to("working");
     const my = gen;
+    const adds = !again && e.tier !== "remote";
+    // Setting up from the press on, a take-back still going included: the sign-in's own words wait for the tool.
+    if (adds) setInstalling(true);
     // A take-back an earlier try began (its failure, `fell`) ends first: this try never builds on a connection or a
     // profile about to go (Review 1 P2-1), however fast it follows "Stop waiting".
     await ours.settled();
@@ -1247,7 +1309,8 @@ function Frame(props: FrameProps): JSX.Element {
     const strayed = () => at !== undefined && host() !== at;
     const STRAYED = "The machine changed before it finished. Check again, or sign in below.";
     if (strayed()) return void fail(STRAYED);
-    const added = again ? "" : await install(at);
+    if (adds) f.phase?.("install");
+    const added = adds ? await install(at) : "";
     if (!live(my)) return;
     if (added) return void fail(added);
     if (strayed()) return void fail(STRAYED);
@@ -1302,6 +1365,7 @@ function Frame(props: FrameProps): JSX.Element {
       }
     }
     if (f.step) {
+      f.phase?.("login");
       const args = { integration: e.id, ...(id ? { profile: id } : {}), ...(provider() ? { provider: provider() } : {}), node: host() };
       let oneShot = !(f.stream && f.step === "login");
       if (!oneShot) {
@@ -1727,6 +1791,9 @@ function Frame(props: FrameProps): JSX.Element {
       },
       Can,
       install,
+      installing,
+      installSlow,
+      whileInstalling,
       connection,
       profile,
       run,

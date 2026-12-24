@@ -1496,6 +1496,90 @@ html[data-u-at="phone"] {
   flex: 1;
   min-width: 0;
 }
+/* A first setup that may take minutes (`SetupWait`): a flat step of the surface it is on. What, how long to expect and
+   a track share one start edge, and the track is the one thing that moves: it says only that it is still going. */
+.u-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 2px;
+  padding: 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+  color: var(--u-text);
+  text-align: start;
+  /* Scrolled to, it stands clear of the edge it is scrolled to. */
+  scroll-margin-block: 16px;
+}
+.u-setup > p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.u-setup > .u-setup-t {
+  font: var(--u-t-name);
+}
+.u-setup > .u-setup-h {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* `direction`: the run is drawn left to right and mirrored whole below, as a transform knows no reading order. */
+.u-setup-bar {
+  block-size: 4px;
+  margin-block-start: 14px;
+  overflow: hidden;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 12%, transparent);
+  direction: ltr;
+}
+.u-setup-bar:is([dir="rtl"], [dir="rtl"] *) {
+  scale: -1 1;
+}
+.u-setup-bar > i {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--u-text-2);
+}
+/* Under reduced motion nothing in the app moves (board9a.css): the track is one soft line then, its words say the rest.
+   Else the run, and the panel arrives as a fade: the plain line it takes over from was the size of its words. */
+.u-setup-bar > i {
+  opacity: 0.4;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .u-setup {
+    animation: u-fade 160ms linear both;
+  }
+  .u-setup-bar > i {
+    inline-size: 36%;
+    opacity: 1;
+    animation: u-setup-run 2s cubic-bezier(0.45, 0.25, 0.55, 0.75) infinite;
+  }
+}
+@keyframes u-setup-run {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(278%);
+  }
+}
+@media (forced-colors: active) {
+  .u-setup-bar > i {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+/* At a row's end: the spinner and what it is doing, on one line with the row's own button. */
+.u-setup-in {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-val);
+  text-align: start;
+}
 .u-note {
   display: flex;
   align-items: flex-start;

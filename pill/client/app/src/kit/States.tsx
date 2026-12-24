@@ -1,5 +1,6 @@
 // States every screen shares (spec 5.1; rulings 29, 30 and 44): nothing here yet, a load that failed with "Try again",
-// skeleton lines while loading (flat bars, no shimmer), a note, and a live region that says what a press did.
+// skeleton lines while loading (flat bars, no shimmer), a first setup that may take minutes, a note, and a live region
+// that says what a press did.
 
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -51,6 +52,39 @@ export function Skeleton(props: { lines?: number }): JSX.Element {
     <div class="u-sk" aria-hidden="true">
       <For each={Array.from({ length: props.lines ?? 3 }, (_, i) => i)}>{() => <i />}</For>
     </div>
+  );
+}
+
+/**
+ * Something is being set up on a machine for the first time (a tool, a runner), which may take minutes. A flat panel:
+ * what, how long to expect, and a track, the one thing on it that moves, which never claims how far it has got. Its
+ * words are the caller's to announce (the sheet's `Live`). `inline`, at a row's end: a spinner and a word or two, and
+ * the row's own second line says how long. Drawn only once a wait has proved slow.
+ */
+export function SetupWait(props: { title: string; hint?: string; inline?: boolean; ref?: (el: HTMLElement) => void }): JSX.Element {
+  return (
+    <Show
+      when={!props.inline}
+      fallback={
+        // Heard once: the words are the status, and the spinner beside them is only drawn.
+        <span class="u-setup-in" role="status">
+          <span class="u-spin" aria-hidden="true">
+            <i />
+          </span>
+          <span>{props.title}</span>
+        </span>
+      }
+    >
+      <div class="u-setup u-kit" ref={(el: HTMLElement) => props.ref?.(el)}>
+        <p class="u-setup-t">{props.title}</p>
+        <Show when={props.hint}>
+          <p class="u-setup-h">{props.hint}</p>
+        </Show>
+        <span class="u-setup-bar" aria-hidden="true">
+          <i />
+        </span>
+      </div>
+    </Show>
   );
 }
 

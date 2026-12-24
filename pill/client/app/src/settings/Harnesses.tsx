@@ -32,6 +32,7 @@ import { Ic, Pg, cap, now, str } from "../ui";
 import { Btn } from "../kit/Button";
 import { toast } from "../kit/Toast";
 import { Sheet as KitSheet } from "../kit/Sheet";
+import { SetupWait } from "../kit/States";
 import { Code } from "../kit/Code";
 import { Row as LRow, Sec } from "../kit/Row";
 import { Toggle } from "../kit/Field";
@@ -753,8 +754,14 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
 /** One machine under "Installation": its name over the version installed there, and what its state calls for at its end. */
 function MachineRow(props: { m: MachineUpdate; label: string; sending?: boolean; onUpdate: () => void; onCancel: () => void; onRetry: () => void; onManual: () => void; onNewer: () => void }): JSX.Element {
   const end = createMemo(() => machineEnd(props.m));
-  // Updating: why it waits, when it does (Track 2A drains running threads first, never stops them).
-  const second = () => (end().kind === "failed" ? (end() as { why: string }).why : end().kind === "updating" && str(props.m.wait_reason).trim() ? normalizeLegacyBrand(str(props.m.wait_reason).trim()) : shownVersion(props.m.installed_version ?? props.m.version));
+  // Updating: why it waits, when it does (Track 2A drains running threads first, never stops them); else how long to
+  // expect.
+  const second = () => {
+    const e = end();
+    if (e.kind === "failed") return e.why;
+    if (e.kind === "updating") return normalizeLegacyBrand(str(props.m.wait_reason).trim()) || "May take a few minutes";
+    return shownVersion(props.m.installed_version ?? props.m.version);
+  };
   const name = () => str(props.m.name) || "This machine";
   // The kit's row is a button or not once, as it is drawn: a row whose end leads somewhere is drawn again as one.
   const leads = createMemo(() => (end().kind === "manual" || end().kind === "newer" ? end().kind : ""));
@@ -767,7 +774,7 @@ function MachineRow(props: { m: MachineUpdate; label: string; sending?: boolean;
     if (e.kind === "updating")
       return (
         <span class="u-set-acts">
-          <span class="u-set-v">Updating</span>
+          <SetupWait inline title="Updating" />
           <Btn kind="quiet" disabled={props.sending} onClick={props.onCancel}>
             Cancel
           </Btn>
@@ -1044,9 +1051,11 @@ function InstallRow(props: { item: { name: string; label: string; desc: string }
         name={props.item.label}
         second={removedNote(props.item.name) || props.item.desc || undefined}
         trail={
-          <Btn disabled={busy()} onClick={() => (clearRemovedNote(props.item.name), void act("harness.add", { name: str(props.row?.name) || props.item.name, version: str(props.row?.version) || "latest" }))}>
-            Install
-          </Btn>
+          <span class="u-set-acts">
+            <Show when={!busy()} fallback={<SetupWait inline title="Setting up" />}>
+              <Btn onClick={() => (clearRemovedNote(props.item.name), void act("harness.add", { name: str(props.row?.name) || props.item.name, version: str(props.row?.version) || "latest" }))}>Install</Btn>
+            </Show>
+          </span>
         }
       />
       <Why why={why()} />

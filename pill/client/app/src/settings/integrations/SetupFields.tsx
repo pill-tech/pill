@@ -14,14 +14,15 @@
 //
 // Nothing here is drawn that the manifest does not say: a sign-in with no inputs draws none.
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Field, Fold, Facts, Seg, Select, Spin } from "../../kit";
+import { Field, Fold, Facts, Seg, Select, SetupWait, Spin } from "../../kit";
 import { Ic } from "../../ui";
 import { LRow, LRows } from "../DetailParts";
 import { fillUrl, linkLabel, pinnedSubdomain, tidySubdomain } from "./catalog";
 import { SealedSecretField } from "./secretField";
 import type { SealedSecretFieldHandle } from "./secretField";
+import type { Setup } from "./SetupSheet";
 import type { Level, RawInput, RawOption, RawWay } from "./types";
 
 // ------------------------------------------------------------------ words
@@ -721,6 +722,54 @@ export function Wait(props: { children: JSX.Element; label?: string }): JSX.Elem
       <Spin label={props.label ?? "Waiting"} />
       <span>{props.children}</span>
     </p>
+  );
+}
+
+/** How long a slow install goes before its wait says, once, that it is still going. */
+export const INSTALL_LONG_MS = 45_000;
+
+/**
+ * What a first setup on a machine may take. Said only of an install that has proved slow (`INSTALL_SLOW_MS`). The
+ * machine's name is kept on one line ("Studio server" never parts over two) unless it is as long as a line itself.
+ */
+export const setupHint = (hostName: string): string => `First-time setup on ${hostName.length > 24 ? hostName : hostName.replace(/ /g, "\u00a0")} may take a few minutes.`;
+
+/**
+ * A slow install's wait. Slower still, its title says "Still setting up", heard once too: the words change in place, so
+ * nothing moves minutes in.
+ *
+ * It stands under the form it was asked from, which with a guide over it is taller than a phone's sheet: brought into the
+ * sheet's view as it comes, and only then, so a member who scrolls back up is left there.
+ */
+export function SlowSetup(props: { x: Setup; name?: string }): JSX.Element {
+  const [long, setLong] = createSignal(false, { ownedWrite: true });
+  const title = (still: boolean) => `${still ? "Still setting" : "Setting"} up ${props.name ?? props.x.entry.name}`;
+  const t = setTimeout(() => {
+    setLong(true);
+    // By its own words: `long()` still reads false here, as a write is seen only once it is flushed.
+    props.x.say(title(true));
+  }, INSTALL_LONG_MS);
+  onCleanup(() => clearTimeout(t));
+  let panel: HTMLElement | undefined;
+  onSettled(() => {
+    panel?.scrollIntoView({ block: "nearest" });
+  });
+  return <SetupWait ref={(el) => (panel = el)} title={title(long())} hint={setupHint(props.x.hostName())} />;
+}
+
+/**
+ * What a kind waits on (`children`), and the tool's own install before it: nothing the sign-in says (a code, a page to
+ * approve, a test) is true until the tool is on the machine. A tool there already answers at once, so an install is
+ * "Setting up…" at first and says it may take minutes only once it is slow. `quiet`: what stands there meanwhile
+ * instead; `own`, the kind's own words, where they already say what the install does ("Adding Docker to MacBook.").
+ */
+export function SettingUp(props: { x: Setup; name?: string; own?: boolean; quiet?: JSX.Element; children: JSX.Element }): JSX.Element {
+  return (
+    <Show when={props.x.installing()} fallback={props.children}>
+      <Show when={props.x.installSlow()} fallback={props.own ? props.children : (props.quiet ?? <Wait label="Setting up">Setting up…</Wait>)}>
+        <SlowSetup x={props.x} name={props.name} />
+      </Show>
+    </Show>
   );
 }
 

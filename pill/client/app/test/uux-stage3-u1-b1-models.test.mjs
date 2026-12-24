@@ -269,7 +269,7 @@ test("Settings 17: the words, the sheet for a machine its own installer updates,
   // waits is its second line; "Run this on" only with a command to run; a machine, never a node.
   assert.ok(H.includes('lead="Waits for running threads on it to finish before updating."'));
   assert.ok(!H.includes("stops while it updates"));
-  assert.match(H, /end\(\)\.kind === "updating" && str\(props\.m\.wait_reason\)\.trim\(\)/);
+  assert.match(H, /if \(e\.kind === "updating"\) return normalizeLegacyBrand\(str\(props\.m\.wait_reason\)\.trim\(\)\)/);
   assert.match(H, /manualSays\(\)\?\.kind === "command" \? ` Run this on/);
   assert.ok(!H.includes("Every node installs"));
   const sec = H.slice(H.indexOf("function InstallationSection"), H.indexOf("function RemoveSection"));
@@ -410,7 +410,7 @@ test("#25863 review 1 N1: a machine's failure and why it waits read Zeron as Pil
   assert.deepEqual(end({ state: "error", error: "  " }), { kind: "failed", why: "It didn't say why." });
   assert.equal(M.normalizeLegacyBrand("Waiting for 2 Zeron threads"), "Waiting for 2 Pill threads");
   const row = H.slice(H.indexOf("function MachineRow"), H.indexOf("const name = () =>", H.indexOf("function MachineRow")));
-  assert.match(row, /end\(\)\.kind === "updating" && str\(props\.m\.wait_reason\)\.trim\(\) \? normalizeLegacyBrand\(str\(props\.m\.wait_reason\)\.trim\(\)\)/);
+  assert.match(row, /if \(e\.kind === "updating"\) return normalizeLegacyBrand\(str\(props\.m\.wait_reason\)\.trim\(\)\) \|\| "May take a few minutes";/);
 });
 
 test("#25863: the sheet for each kind: Pill's own update leads to Updates with nothing to copy; words are words; only a command has its block", () => {
