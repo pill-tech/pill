@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -898,19 +898,28 @@ test("steps: inputs that share a page are one step, titled by the catalog or 'Cr
   assert.deepEqual([F.stepsOf(dd.fields ?? [], dd.secrets ?? []), (dd.secrets ?? []).length, (dd.fields ?? []).map((d) => d.name)], [[], 0, ["site"]]);
   assert.match(FIELDS, /um-int-steps um-int-steps-1/);
   assert.match(FIELDS, /"Give it these permissions"/);
-  assert.match(FIELDS, /props\.can\("Give it these permissions", \(l\) => p\[l\] \?\? \[\], true\)/, "permissions by level, as code");
+  assert.match(FIELDS, /props\.can\("Give it these permissions", \(l\) => p\[l\] \?\? \[\]\)/, "permissions by level, in words");
 });
 
 test("an app the member makes says what to tick by level, a step of its own right after the app's (Zoom)", async () => {
   // Solid's own, read once: enough to draw the steps with no page.
-  const once = { createMemo: (fn) => ((v) => () => v)(fn()), createSignal: (v) => [() => v, () => {}] };
+  const Show = Symbol("Show");
+  const once = { createMemo: (fn) => ((v) => () => v)(fn()), createSignal: (v) => [() => v, () => {}], Show };
   const I = await loadTsx(`${DIR}/SetupFields`, { ...real, "solid-js": once });
   const drawn = (way, more = {}) => {
     const order = [];
     const was = globalThis.__wbsSeen;
-    globalThis.__wbsSeen = (t) => void (t === "li" && order.push("step"));
+    // Children are made before their `Show` is seen here: what a closed one holds is taken back out.
+    globalThis.__wbsSeen = (t, p, kids) => {
+      if (t === "li") order.push("step");
+      if (t === Show && !p.when) for (const k of kids) if (order.includes(k)) order.splice(order.indexOf(k), 1);
+    };
     try {
-      const can = (label, lines, code) => void order.push({ label, code, read_only: lines("read_only"), standard: lines("standard") });
+      const can = (label, lines, ...more) => {
+        const said = { label, more, read_only: lines("read_only"), standard: lines("standard") };
+        order.push(said);
+        return said;
+      };
       I.Inputs({ way, name: "Zoom", who: "Zoom", values: () => ({}), setValue: () => {}, level: () => "read_only", can, ref: () => {}, ...more });
     } finally {
       globalThis.__wbsSeen = was;
@@ -921,19 +930,22 @@ test("an app the member makes says what to tick by level, a step of its own righ
   assert.deepEqual(zoom.secrets ?? [], [], "a public client has no secret");
   const [field] = zoom.fields;
   assert.deepEqual([field.permissions.read_only.length, field.permissions.standard.length], [4, 8]);
-  assert.deepEqual(drawn(zoom), ["step", { label: "Give it these permissions", code: true, ...field.permissions }, "step"], "the app's page and its field, then its scopes as step 2");
+  const picks = ({ read_only, standard }) => ({ label: "Give it these permissions", more: [], read_only, standard });
+  assert.deepEqual(drawn(zoom), ["step", picks(field.permissions), "step"], "the app's page and its field, then its scopes as step 2");
   assert.match(field.create_note, /http:\/\/127\.0\.0\.1:51138\/callback as its redirect URL .* the ones in step 2\.$/, "the address to add, whole, and where the scopes are");
   // Under the guide, whose first step opens that page: no step of the fields' own, the scopes still listed.
   // The same where its app is made already, and the guide is not drawn.
   const bare = { ...zoom, fields: [{ ...field, create_url: undefined }] };
-  const listed = [{ label: "Give it these permissions", code: true, ...field.permissions }];
+  const listed = [picks(field.permissions)];
   assert.deepEqual(drawn(bare, { guided: true, guide: () => null }), listed);
   assert.deepEqual(drawn(bare, { guided: true }), listed, "signed in before: no guide, the scopes still");
-  // A way with no guide draws no such list for a key without a page (Proxmox): none of this is its sheet's.
-  assert.deepEqual(drawn(bare), []);
+  // A way with no guide and no page (a member's own manifest) still has its level to choose, once.
+  assert.deepEqual(drawn(bare), listed);
+  // A lone key: its page, the level and what to tick, then the key (Proxmox).
   const proxmox = byId("proxmox").setup;
-  assert.ok(proxmox.secrets.some((d) => d.permissions && !d.create_url), "Proxmox's secret: permissions, and no page");
-  assert.deepEqual(drawn(proxmox), []);
+  const key = proxmox.secrets.find((d) => d.permissions);
+  assert.ok(key.create_url, "Proxmox's secret names its page");
+  assert.deepEqual(drawn(proxmox), ["step", picks(key.permissions), "step", "step"]);
   // Without any, no such step.
   assert.deepEqual(drawn({ ...zoom, fields: [{ ...field, permissions: undefined }] }), ["step"]);
   assert.deepEqual(drawn({ ...zoom, fields: [{ ...field, permissions: {} }] }), ["step"]);
@@ -2679,4 +2691,193 @@ test("a program's Add sheet says its tool, its source and its version", () => {
   assert.deepEqual(of("kicad"), [["Source", "Open source, GPL-3.0-or-later"], ["Version", "Your own install"]]);
   assert.deepEqual(of("ffmpeg"), [["Source", "Open source, GPL-3.0-or-later"], ["Version", "Homebrew or your own install"]]);
   assert.deepEqual(of("uk-legislation")[1], ["Version", "Pinned", "The download is checked before it runs."]);
+});
+
+// ------------------------------------------------------------------ what a level lets it do, in words
+
+const PARTS = await loadTsx(`${DIR}/parts`);
+const LEVELS = ["read_only", "standard", "admin"];
+/** Every built-in's ways in, from the manifests themselves: `{ at, tiers, way }`. */
+const WAYS = readdirSync(resolve(SRC, "../../../plugins/integrations"), { withFileTypes: true })
+  .filter((d) => d.isDirectory())
+  .map((d) => [d.name, resolve(SRC, `../../../plugins/integrations/${d.name}/pill-plugin.json`)])
+  .filter(([, file]) => existsSync(file))
+  .flatMap(([id, file]) => {
+    const m = JSON.parse(readFileSync(file, "utf8"));
+    const ways = m.auth?.providers ?? [m.auth ?? {}];
+    return ways.map((way) => ({ at: way.id ? `${id} (${way.id})` : id, tiers: m.runtime?.capability_tiers ?? [], way, runtime: m.runtime ?? {} }));
+  });
+/**
+ * What holds a way at `level`, above Read-only: the level's own command list and pinned settings, the flags blocked at it,
+ * and the scopes its sign-in asks for. Two levels held to the same are the same, whatever they are called.
+ */
+function heldTo({ way, runtime }, level) {
+  const scopes = (s) => (Array.isArray(s) ? s : s?.[level]) ?? null;
+  const flags = (runtime.blocked_flags ?? []).filter((f) => !f.tier || LEVELS.indexOf(f.tier) >= LEVELS.indexOf(level)).map((f) => JSON.stringify([f.subcommand ?? null, f.flag]));
+  return JSON.stringify([runtime.tier_subcommands?.[level] ?? null, runtime.tier_runtime?.[level] ?? null, flags, scopes(way.oauth?.scopes), scopes(way.remote_mcp_oauth?.scopes)]);
+}
+/** What is wrong with a way's Standard and Admin lists beside what holds each: "" where they are honest. */
+function levelsWrong(w) {
+  const { standard, admin } = w.way.permissions ?? {};
+  if (!standard || !admin) return "";
+  const alike = heldTo(w, "standard") === heldTo(w, "admin");
+  const kept = admin.filter((line) => !standard.includes(line));
+  if (alike && kept.length) return `Standard is held to no less than Admin, and does not say: ${kept.join("; ")}`;
+  if (alike && standard.length !== admin.length) return "Standard is held to no less than Admin, and Admin does not say it all";
+  if (!alike && standard.join() === admin.join()) return "Admin is held to more than Standard, and says the same";
+  return "";
+}
+/** Why a line is a vendor's tag and not words: "" where it reads as words. */
+function tagIn(line) {
+  if (!/^[A-Z]/.test(line)) return "does not start as a sentence does";
+  if (/[A-Za-z0-9]_[A-Za-z0-9]/.test(line)) return "snake_case";
+  if (/[A-Za-z]:[A-Za-z]/.test(line)) return "a colon tag";
+  if (/:\/\//.test(line)) return "an address";
+  if (/[a-z]\.[A-Za-z]/.test(line)) return "a dotted scope";
+  if (/\bPVE/.test(line)) return "an internal role";
+  return "";
+}
+
+test("no built-in's permission list shows a raw scope or permission tag", () => {
+  // The check itself knows each kind of tag that was once shown.
+  for (const raw of ["repo", "read:org", "delete_repo", "https://mail.google.com/", "ZohoCliq.Chats.READ", "VIEW_PORTFOLIO", "PVEAuditor", "accounting.invoices.read", "read_api", "organization:read"]) assert.notEqual(tagIn(raw), "", raw);
+  for (const words of ["Zone: Read", "Places API (New)", "Read & Write", "Manage members, CI/CD variables, deploy keys and access tokens"]) assert.equal(tagIn(words), "", words);
+  let lists = 0;
+  for (const { at, tiers, way } of WAYS) {
+    for (const [what, map] of [["permissions", way.permissions], ...(way.secrets ?? []).map((s) => [`${s.name}'s permissions`, s.permissions])]) {
+      if (!map) continue;
+      lists++;
+      for (const [level, lines] of Object.entries(map)) {
+        assert.ok(tiers.includes(level), `${at}: ${what} at ${level}, a level it does not offer`);
+        for (const line of lines) assert.equal(tagIn(line), "", `${at}: ${what} at ${level}: "${line}"`);
+      }
+    }
+  }
+  assert.ok(lists >= 61, `${lists} lists read`);
+});
+
+test("every way that asks for scopes says what each level lets it do, in a few words of its own", () => {
+  let oauth = 0;
+  let hosted = 0;
+  for (const { at, tiers, way } of WAYS) {
+    if (way.oauth?.scopes) oauth++;
+    if (way.remote_mcp_oauth?.scopes) hosted++;
+    if (way.oauth?.scopes || way.remote_mcp_oauth?.scopes) assert.deepEqual(Object.keys(way.permissions ?? {}), tiers, `${at}: a list for each level it offers`);
+    const seen = new Set();
+    for (const [level, lines] of Object.entries(way.permissions ?? {})) {
+      assert.ok(lines.length >= 2 && lines.length <= 5, `${at}: ${lines.length} lines at ${level}`);
+      for (const line of lines) assert.ok(line.length <= 80 && !line.endsWith("."), `${at}: "${line}"`);
+      // Admin beside Standard is `levelsWrong`'s, below: Read-only is held to less than either.
+      if (level !== "admin") assert.ok(!seen.has(lines.join()), `${at}: ${level} says what a lower level does`);
+      seen.add(lines.join());
+    }
+  }
+  assert.ok(oauth >= 9 && hosted >= 38, `${oauth} oauth ways, ${hosted} hosted`);
+});
+
+test("Standard and Admin say the same exactly where they are held to the same", () => {
+  for (const w of WAYS) assert.equal(levelsWrong(w), "", w.at);
+  const of = (at) => WAYS.find((w) => w.at === at);
+  for (const at of ["github", "gitlab (browser)"]) assert.deepEqual(of(at).way.permissions.standard, of(at).way.permissions.admin, at);
+  assert.ok(of("github").way.permissions.standard.includes("Delete repositories and packages"));
+  // The mistake this holds off: a power said under Admin alone, where nothing keeps Standard from it.
+  const gh = of("github");
+  const less = (permissions, runtime = gh.runtime) => levelsWrong({ ...gh, runtime, way: { ...gh.way, permissions } });
+  assert.match(less({ standard: ["Change code"], admin: ["Change code", "Delete repositories"] }), /does not say: Delete repositories/);
+  assert.match(less({ standard: ["Change code", "Delete repositories"], admin: ["Change code"] }), /Admin does not say it all/);
+  // Held apart, by commands, flags or scopes, the two must differ.
+  const lists = { standard: ["Change code"], admin: ["Change code"] };
+  assert.match(less(lists, { ...gh.runtime, tier_subcommands: { ...gh.runtime.tier_subcommands, standard: [["pr"]] } }), /says the same/);
+  assert.match(less(lists, { ...gh.runtime, blocked_flags: [{ flag: "--admin", tier: "standard" }] }), /says the same/);
+  assert.match(levelsWrong({ ...gh, way: { ...gh.way, oauth: { scopes: { standard: ["repo"], admin: ["repo", "delete_repo"] } }, permissions: lists } }), /says the same/);
+});
+
+test("a choice of level never swaps the control it is made on: one row or a list, the same at every level", () => {
+  const says = (way) => (l) => {
+    const own = PARTS.permissionsFor(way, l);
+    return own.length ? own : [C.CAN[l]];
+  };
+  const one = (way, levels) => S.oneLineEach(levels, says(way));
+  const neon = WAYS.find((w) => w.at === "neon");
+  assert.equal(one(neon.way, neon.tiers), false);
+  // No words at all: the plain line beside the choice, at every level.
+  assert.equal(one({}, LEVELS), true);
+  assert.equal(one({ secrets: [{ name: "token", permissions: { standard: ["A: Read", "B: Read"] } }] }, LEVELS), true, "a key's own list is its step's");
+  // A member's own manifest that words some levels, or one level at length: a list at all of them.
+  assert.equal(one({ permissions: { standard: ["Read issues", "Change issues"] } }, LEVELS), false);
+  assert.equal(one({ permissions: { read_only: ["Read issues"], standard: ["Read issues", "Change issues"] } }, ["read_only", "standard"]), false);
+  assert.equal(one({ permissions: { read_only: ["Read issues"], standard: ["Change issues"] } }, ["read_only", "standard"]), true);
+  // A level it words but does not offer is not asked.
+  assert.equal(one({ permissions: { admin: ["Delete issues", "Manage members"] } }, ["read_only", "standard"]), true);
+  // The sheet asks it of every level offered, and never of the chosen one.
+  const inline = SHEET.match(/const inline = \(\) => ([^;]*);/)[1];
+  assert.match(inline, /oneLineEach\(levels, linesAt\)/);
+  assert.doesNotMatch(inline, /level\(\)|\blines\(\)/);
+});
+
+test("a key with permissions by level always has its level to choose, whether or not its page is named", () => {
+  // "Can do" is left to the key's own step, so a way whose step is never drawn would offer no level at all.
+  for (const { at, way } of WAYS) if (way.secrets?.some((s) => s.permissions)) assert.ok(F.stepsOf(way.fields ?? [], way.secrets).length, `${at}: the page its key is made on`);
+  const pve = WAYS.find((w) => w.at === "proxmox").way;
+  const [step] = F.stepsOf(pve.fields, pve.secrets);
+  assert.equal(step.title, "Create an API token");
+  assert.match(step.note, /Auditor, VM Admin and Datastore User start with PVE\.$/);
+  assert.equal(C.fillUrl(step.url, { server: "https://pve.example.lan:8006" }), "https://pve.example.lan:8006/");
+  assert.equal(F.loneKey(pve.fields, pve.secrets)?.name, "token_secret");
+  // A member's own manifest that names no page: the level and its permissions are drawn over the key.
+  assert.deepEqual(F.stepsOf([], [{ name: "token", label: "Token", permissions: { read_only: ["Read"] } }]), []);
+  assert.match(FIELDS, /<Show when=\{perms\(\) && !steps\(\)\.length\}>\{permsStep\(\)\}<\/Show>\s*<For each=\{loose\(\)\}>/);
+  assert.equal(FIELDS.match(/permsStep\(\)/g).length, 3, "in a lone key's steps, in any other's, and where there are none: never twice in one sheet");
+});
+
+test("the roster carries each way's words and no scopes", () => {
+  const words = new Map(WAYS.map((w) => [w.at, w.way.permissions]));
+  for (const m of BUNDLED_MANIFESTS) {
+    for (const w of m.auth?.providers ?? [m.auth ?? {}]) {
+      const at = w.id ? `${m.folder} (${w.id})` : m.folder;
+      assert.deepEqual(w.permissions, words.get(at), at);
+      assert.ok(!("scopes" in w) && !w.oauth?.scopes && !w.remote_mcp_oauth?.scopes, `${at}: no scopes`);
+    }
+  }
+});
+
+test("a level's list is the way's own words alone: never its scopes, nor what its key's page is ticked with", () => {
+  const of = PARTS.permissionsFor;
+  const scopes = { read_only: ["repo"], standard: ["repo", "read:org"] };
+  for (const way of [undefined, {}, { scopes }, { scopes: ["repo"] }, { oauth: { scopes } }, { remote_mcp_oauth: { scopes } }]) for (const l of LEVELS) assert.deepEqual(of(way, l), [], JSON.stringify(way));
+  const key = [{ name: "id" }, { name: "token", permissions: { read_only: ["Zone: Read"] } }];
+  assert.deepEqual(of({ oauth: { scopes }, permissions: { read_only: ["Read issues"] }, secrets: key }, "read_only"), ["Read issues"]);
+  assert.deepEqual(of({ secrets: key }, "read_only"), [], "what to tick is the setup step's to say, never what agents can do");
+  assert.deepEqual(of({ permissions: { standard: ["Change issues"] } }, "read_only"), [], "a level with no words: the caller says the level's own line");
+  for (const m of BUNDLED_MANIFESTS) for (const w of m.auth?.providers ?? [m.auth ?? {}]) for (const l of LEVELS) assert.deepEqual(of(w, l), w.permissions?.[l] ?? [], m.folder);
+  // Drawn as words wherever they are drawn: no code type, and no guess at what is a tag.
+  const profile = source(`${DIR}/Profile.tsx`);
+  for (const [name, src] of [["SetupSheet", SHEET], ["Profile", profile]]) {
+    assert.doesNotMatch(src, /\bRAW\b|scopesFor/, name);
+    assert.doesNotMatch(src, /<Scopes[^>]*\bcode=/, name);
+  }
+  assert.doesNotMatch(source(`${DIR}/parts.tsx`).match(/export function Scopes[\s\S]*?\n}\n/)[0], /<code/);
+});
+
+test("a hub from before the words keeps the roster's, way by way; one that says its own is taken at its word", () => {
+  const strip = ({ permissions: _p, ...way }) => way;
+  const before = (id, change = (a) => a) => {
+    const [m] = hubManifests(id);
+    return { ...m, auth: change({ ...strip(m.auth), ...(m.auth.providers ? { providers: m.auth.providers.map(strip) } : {}) }) };
+  };
+  const merged = (m) => HUB.mergeManifests(BUNDLED_MANIFESTS, [m])[0].auth;
+  const bundled = (id) => shipped(id).raw.auth;
+  // One way in.
+  assert.deepEqual(merged(before("github")).permissions, bundled("github").permissions);
+  // Several: each by its id, a way with no words left with none, a way only the hub has left as it is.
+  const old = merged(before("emails", (a) => ({ ...a, providers: [...a.providers, { id: "hub_only", flow: "api_key_guided" }] })));
+  assert.ok(old.providers.length > 2);
+  for (const w of old.providers) assert.deepEqual(w.permissions, bundled("emails").providers.find((b) => b.id === w.id)?.permissions, w.id);
+  assert.ok(old.providers.find((w) => w.id === "google_oauth").permissions.read_only.length);
+  // The hub's own words win.
+  const own = { read_only: ["Read what the hub says"] };
+  assert.deepEqual(merged({ ...before("github"), auth: { ...before("github").auth, permissions: own } }).permissions, own);
+  assert.deepEqual(merged(before("emails", (a) => ({ ...a, providers: a.providers.map((w) => (w.id === "google_oauth" ? { ...w, permissions: own } : w)) }))).providers.find((w) => w.id === "google_oauth").permissions, own);
+  // Another sign-in than the roster's: none of the roster's words are laid under it.
+  assert.equal(merged({ ...before("github"), auth: { flow: "api_key_guided" } }).permissions, undefined);
 });

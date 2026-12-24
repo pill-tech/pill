@@ -102,8 +102,8 @@ export interface RawWay {
   requires_integrations?: string[];
   /** For `qr_code`: where on the phone the code is scanned ("In WhatsApp, open Linked Devices…"), said under the QR. */
   scan_hint?: string;
-  /** OAuth scopes: one list, or one for each level. */
-  scopes?: string[] | Partial<Record<Level, string[]>>;
+  /** What each level lets agents do, in words (`auth.permissions`). The scopes a sign-in asks for are never drawn. */
+  permissions?: Partial<Record<Level, string[]>>;
   vault?: { unlock_ttl_secs?: number; session_env?: string };
   extension_pair?: RawExtensionPair;
   account_from?: string;

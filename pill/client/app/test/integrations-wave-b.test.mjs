@@ -411,9 +411,12 @@ test("Linear, Sentry and Supabase sign in on their vendors' own servers: one pre
   const hosts = { linear: ["mcp.linear.app", "both"], sentry: ["mcp.sentry.dev", "tool_annotations"], supabase: ["mcp.supabase.com", "tool_annotations"] };
   for (const [id, [host, read_only_enforcement]] of Object.entries(hosts)) {
     const m = BUNDLED_MANIFESTS.find((x) => x.folder === id);
-    // The screen is given the way in, that the hub registers the client, and what holds Read-only: no client, address or scope to read or fill.
-    assert.deepEqual(m.auth, { flow: "remote_mcp_oauth", remote_mcp_oauth: { registration: "dcr", read_only_enforcement } }, id);
-    const shipped = JSON.parse(readFileSync(join(PLUGINS, id, "pill-plugin.json"), "utf8")).auth.remote_mcp_oauth;
+    const auth = JSON.parse(readFileSync(join(PLUGINS, id, "pill-plugin.json"), "utf8")).auth;
+    // The screen is given the way in, what each level allows in words, that the hub registers the client, and what holds
+    // Read-only: no client, address or scope to read or fill.
+    assert.deepEqual(m.auth, { flow: "remote_mcp_oauth", permissions: auth.permissions, remote_mcp_oauth: { registration: "dcr", read_only_enforcement } }, id);
+    assert.deepEqual(Object.keys(auth.permissions), ["read_only", "standard"], `${id}: words for each level`);
+    const shipped = auth.remote_mcp_oauth;
     assert.deepEqual([shipped.registration, shipped.redirect_uri], ["dcr", undefined], `${id}: the hub registers its own client, at its own callback`);
     assert.deepEqual([m.auth.fields ?? [], m.auth.secrets ?? [], m.auth.providers ?? []], [[], [], []], `${id}: no key, token or slug`);
     assert.equal(m.runtime.execution_locality, "hub_direct", id);

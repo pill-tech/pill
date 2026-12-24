@@ -128,6 +128,9 @@
         "name": "Google",
         "note": "With your own Google Cloud app",
         "flow": "oauth_pkce",
+        "permissions": {
+          "standard": ["Read, add, change and delete calendar events", "Read, add, change and delete contacts"]
+        },
         "fields": [
           {
             "name": "client_id",

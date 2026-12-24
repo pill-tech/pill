@@ -83,6 +83,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Search and read projects, transcripts, notes and highlights", "Read docs, channels, comments and files", "See contacts and people in your workspace"],
+      "standard": ["Read projects, transcripts, highlights, docs and channels", "Create and change projects, folders, notes and docs", "Add highlights, tags and comments", "Change who can see a doc", "Import files"]
+    },
     "remote_mcp_oauth": {
       "registration": "cimd",
       "cimd_url": "https://pill.dev/oauth/client.json",

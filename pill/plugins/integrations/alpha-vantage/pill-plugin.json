@@ -79,6 +79,9 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read stock, forex, crypto and commodity prices", "Read company fundamentals, earnings and options", "Read news sentiment and technical indicators"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

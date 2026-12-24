@@ -52,6 +52,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Query traces and events", "Read boards, SLOs and triggers"],
+      "standard": ["Query traces and events", "Create and change boards, SLOs and triggers"]
+    },
     "fields": [
       {
         "name": "region",

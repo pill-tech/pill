@@ -303,7 +303,7 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
         values={x.values}
         setValue={x.setValue}
         level={x.level}
-        can={(label, lines, code) => x.Can({ label, lines, code, always: true })}
+        can={(label, lines) => x.Can({ label, lines, always: true })}
         secrets={opts.secrets}
         busy={working(x)}
         onEnter={opts.onEnter}

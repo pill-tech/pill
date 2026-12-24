@@ -62,6 +62,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read files and folders", "See shared links and file requests", "See your account details"],
+      "standard": ["Read files, folders and account details", "Upload, change, move and delete files", "Restore earlier versions", "Create shared links and invite people", "Create and change file requests"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "redirect_uri": "http://127.0.0.1:51136/callback",

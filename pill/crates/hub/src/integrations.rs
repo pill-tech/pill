@@ -9104,9 +9104,10 @@ mod tests {
         raw["runtime"]["capability_tiers"] = json!(["read_only"]);
         raw["runtime"]["tier_subcommands"] = json!({ "read_only": [["store", "info"]] });
         // This copy tests the levels, not GitHub's contract adapters, whose
-        // ops its narrowed levels no longer offer.
+        // ops its narrowed levels no longer offer, nor its words for them.
         raw.as_object_mut().unwrap().remove("provides");
         raw.as_object_mut().unwrap().remove("adapters");
+        raw["auth"].as_object_mut().unwrap().remove("permissions");
         let entry = checked(raw);
         assert_eq!(entry.offered_tiers(), vec![CapabilityTier::ReadOnly]);
         let run = |granted, own, argv: &[&str]| tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own, &v(argv));

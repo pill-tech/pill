@@ -239,6 +239,11 @@
   },
   "auth": {
     "flow": "device_code",
+    "permissions": {
+      "read_only": ["Read repositories, pull requests and issues", "Read Actions runs and logs, releases and projects", "See gists, organizations, keys and secret names"],
+      "standard": ["Change code, pull requests, issues and workflows", "Manage releases, projects, packages and codespaces", "Delete repositories and packages", "Manage organization members, teams and webhooks", "Manage your profile, SSH keys and GPG keys"],
+      "admin": ["Change code, pull requests, issues and workflows", "Manage releases, projects, packages and codespaces", "Delete repositories and packages", "Manage organization members, teams and webhooks", "Manage your profile, SSH keys and GPG keys"]
+    },
     "oauth": {
       "device_url": "https://github.com/login/device/code",
       "token_url": "https://github.com/login/oauth/access_token",

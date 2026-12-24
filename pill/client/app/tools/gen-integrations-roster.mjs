@@ -196,10 +196,9 @@ const input = (f) => pick(f, INPUT);
 const PAIR = ["extension_name", "stores_label", "stores", "enable_instructions", "pair_instructions", "pair_note", "pair_ttl_secs", "verify_poll_ms", "test_note", "trust_disclosure"];
 
 function way(a) {
-  const w = pick(a, ["id", "name", "note", "flow", "preset", "os_permissions", "requires_integrations", "account_from", "local_secret_import", "telegram_auth", "os_support", "scan_hint"]);
+  const w = pick(a, ["id", "name", "note", "flow", "preset", "os_permissions", "requires_integrations", "account_from", "local_secret_import", "telegram_auth", "os_support", "scan_hint", "permissions"]);
   if (Array.isArray(a.fields)) w.fields = a.fields.map(input);
   if (Array.isArray(a.secrets)) w.secrets = a.secrets.map(input);
-  if (a.oauth?.scopes) w.scopes = a.oauth.scopes;
   // The hub signs it in itself (`AuthWay::hub_pkce`): the sheet runs the hub's sign-in, then the program's test.
   if (a.flow === "oauth_pkce" && (a.oauth?.authorize_url || a.oauth?.discovery_url) && a.oauth?.token_env && !(a.login_args ?? []).length) {
     w.hub_signin = true;

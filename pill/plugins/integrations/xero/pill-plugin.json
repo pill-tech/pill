@@ -85,6 +85,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read invoices, contacts and payments", "Read bank transactions and manual journals", "Read accounting settings and reports"],
+      "standard": ["Read accounting records, settings and reports", "Create and change invoices, quotes, bills and contacts", "Approve and void invoices", "Record payments, bank transactions and manual journals", "Change accounting settings"]
+    },
     "fields": [
       {
         "name": "client_id",

@@ -298,7 +298,7 @@ const CD = await loadTsx(
     "solid-js": { ...named("Show", "For"), createSignal },
     "../../kit": named("Confirm", "Menu", "Seg"),
     "../DetailParts": named("LActs", "LRow", "LRows", "LSection"),
-    "./parts": { Scopes: "Scopes", scopesFor: () => [] },
+    "./parts": { Scopes: "Scopes", permissionsFor: (way, l) => way?.permissions?.[l] ?? [] },
     "./launch": { openSetup: (a) => opened.push(a) },
     "./api": { integrationRows: () => ({ policies: () => [], profiles: () => [] }), profileUpdate: async (a) => (written.push(a), { ok: true }) },
   },
@@ -317,10 +317,27 @@ const canDo = (entry, tier) => {
   const draw = () => {
     cell = 0;
     const all = shown(CD.__CanDo({ entry: shipped(entry), p: prof({ id: "ipf_1", name: "Work", capability_tier: tier }), places: [] }));
-    return { level: all.find((n) => n.tag === "LRow" && n.props.name === "Level")?.props, seg: all.find((n) => n.tag === CD.__SegRow), confirm: all.find((n) => n.tag === "Confirm" && n.props.ok === "Sign in again").props };
+    return { level: all.find((n) => n.tag === "LRow" && n.props.name === "Level")?.props, seg: all.find((n) => n.tag === CD.__SegRow), confirm: all.find((n) => n.tag === "Confirm" && n.props.ok === "Sign in again").props, says: all.find((n) => n.tag === "Scopes").props.lines };
   };
   return draw;
 };
+
+test("Can do says what the level lets it do: the way's words, else the level's plain line, never what its key was ticked with", () => {
+  assert.ok(canDo("github", "admin")().says.includes("Delete repositories and packages"));
+  assert.deepEqual(canDo("buildkite", "read_only")().says, ["Reads only"]);
+  assert.deepEqual(canDo("buildkite", "standard")().says, ["Reads and makes changes"]);
+  assert.deepEqual(canDo("hetzner-cloud", "admin")().says, ["Also changes settings and members"]);
+  // A level no longer offered lets it do nothing until it is raised.
+  assert.deepEqual(canDo("vdirsyncer", "read_only")().says, []);
+  assert.deepEqual(canDo("quarto", "read_only")().says, []);
+  // "Reads only" under the one level "Read-only" says it twice.
+  assert.deepEqual(canDo("dependency-track", "read_only")().says, []);
+  // Kept above what is offered now, it says what the highest level offered does.
+  const standard = canDo("linear", "standard")().says;
+  assert.ok(standard.includes("Comment on issues as you"));
+  assert.deepEqual(canDo("linear", "admin")().says, standard);
+  assert.deepEqual(canDo("buildkite", "admin")().says, ["Reads and makes changes"]);
+});
 
 test("a profile kept under the one level offered says it cannot be used, and its button raises it through the confirm", async () => {
   const draw = canDo("vdirsyncer", "read_only");

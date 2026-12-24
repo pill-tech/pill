@@ -49,6 +49,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read shows, episodes and transcripts", "Read download analytics"],
+      "standard": ["Read shows, episodes, transcripts and downloads", "Draft, edit, schedule and publish episodes", "Order transcripts with your transcription credits"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": ["mcp"],

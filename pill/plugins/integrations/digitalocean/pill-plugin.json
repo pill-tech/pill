@@ -131,7 +131,7 @@
         "create_url": "https://cloud.digitalocean.com/account/api/tokens",
         "permissions": {
           "read_only": ["Read Only"],
-          "standard": ["Custom Scopes, with update for what agents manage"],
+          "standard": ["Custom Scopes: choose what agents may change"],
           "admin": ["Full Access"]
         },
         "placeholder": "dop_v1_...",

@@ -74,6 +74,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read payments, refunds and balance", "Read customers, subscriptions and invoices"],
+      "standard": ["Read payments, customers, invoices and balance", "Create and change customers, invoices and subscriptions", "Issue refunds, charge customers and send money", "Cancel subscriptions and delete records"]
+    },
     "remote_mcp_oauth": {
       "scopes": [
         "mcp"

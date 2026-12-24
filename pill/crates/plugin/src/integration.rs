@@ -2043,7 +2043,8 @@ fn is_per_profile(scope: &ConfigDirScope) -> bool {
     *scope == ConfigDirScope::PerProfile
 }
 
-/// Something listed per capability level: a vendor's own permission names
+/// Something listed per capability level: what a level lets agents do, in
+/// words (`auth.permissions`), a vendor's own permission names
 /// (`auth.secrets[].permissions`) or OAuth scopes (`auth.oauth.scopes`).
 /// A level left out asks for nothing of its own at that level.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3238,6 +3239,11 @@ pub struct IntegrationAuth {
     pub preset: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<IntegrationOauth>,
+    /// What each level lets agents do, a short line each, as the member
+    /// reads it under "Can do". Words alone: the scopes a sign-in asks for
+    /// are `oauth.scopes` and `remote_mcp_oauth.scopes`, never shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<LevelMap>,
     /// The integration's own arguments that start its sign-in, e.g.
     /// `["auth", "login", "--web"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3369,6 +3375,9 @@ pub struct AuthProvider {
     pub env_overrides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<IntegrationOauth>,
+    /// As [`IntegrationAuth::permissions`], for this way in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<LevelMap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub login_args: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -3520,6 +3529,8 @@ pub struct AuthWay<'a> {
     /// What it sets on every run of its profiles ([`AuthProvider::env_overrides`]).
     pub env_overrides: &'a BTreeMap<String, String>,
     pub oauth: Option<&'a IntegrationOauth>,
+    /// What each level lets agents do, in words.
+    pub permissions: Option<&'a LevelMap>,
     pub login_args: &'a [String],
     /// The program reads the pasted code on its standard input.
     pub login_stdin_code: bool,
@@ -3609,6 +3620,7 @@ impl IntegrationAuth {
                     preset: &p.preset,
                     env_overrides: &p.env_overrides,
                     oauth: p.oauth.as_ref(),
+                    permissions: p.permissions.as_ref(),
                     login_args: &p.login_args,
                     login_stdin_code: p.login_stdin_code,
                     login_complete_args: &p.login_complete_args,
@@ -3640,6 +3652,7 @@ impl IntegrationAuth {
                 preset: &self.preset,
                 env_overrides: &NO_WAY_ENV,
                 oauth: self.oauth.as_ref(),
+                permissions: self.permissions.as_ref(),
                 login_args: &self.login_args,
                 login_stdin_code: self.login_stdin_code,
                 login_complete_args: &self.login_complete_args,
@@ -3682,6 +3695,7 @@ impl IntegrationAuth {
             || !self.secrets.is_empty()
             || !self.preset.is_empty()
             || self.oauth.is_some()
+            || self.permissions.is_some()
             || !self.login_args.is_empty()
             || self.login_stdin_code
             || !self.login_complete_args.is_empty()
@@ -8037,6 +8051,9 @@ impl IntegrationManifest {
         self.check_local_secret_import(way, wrong);
         if way.flow != AuthFlow::ExtensionPair && way.extension_pair.is_some() {
             wrong.push(format!("{at}.extension_pair is only for flow extension_pair"));
+        }
+        if let Some(permissions) = way.permissions {
+            self.check_levels(&format!("{at}.permissions"), permissions, wrong);
         }
         if let Some(hint) = way.scan_hint {
             if way.flow != AuthFlow::QrCode {

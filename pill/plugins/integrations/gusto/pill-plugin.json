@@ -82,6 +82,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read employees, contractors, jobs and pay", "Read payrolls, pay schedules and reports", "Read time off, timesheets and benefits", "Read company details, bank accounts and federal taxes"],
+      "standard": ["Read people, pay, payrolls, taxes and company records", "Change employees, contractors and pay rates", "Change hours and prepare payroll", "Change company details and create reports"]
+    },
     "fields": [
       {
         "name": "environment",

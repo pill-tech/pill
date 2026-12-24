@@ -68,7 +68,7 @@
         "create_note": "API Tokens, Create a Personal Access Token: set each scope, and an expiry.",
         "permissions": {
           "read_only": ["Select All: Read Only"],
-          "standard": ["Read/Write: Linodes, Firewalls, Volumes, NodeBalancers, Domains, Images"],
+          "standard": ["Linodes, Firewalls, Volumes: Read/Write", "NodeBalancers, Domains, Images: Read/Write"],
           "admin": ["Select All: Read/Write"]
         }
       }

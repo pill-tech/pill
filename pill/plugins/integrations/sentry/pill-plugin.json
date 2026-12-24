@@ -74,6 +74,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read issues, events and stack traces", "Read releases, logs and traces"],
+      "standard": ["Read issues, events, releases, logs and traces", "Resolve, assign and change issues", "Create and change projects and teams", "Create, change and delete monitors, alerts and dashboards", "Send issues to Sentry's Seer AI"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "read_only_enforcement": "tool_annotations"

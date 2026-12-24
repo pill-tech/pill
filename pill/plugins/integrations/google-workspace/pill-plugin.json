@@ -86,6 +86,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read and search Gmail", "Read Drive files, Docs, Sheets and Slides", "Read Calendar events and availability", "Read Chat spaces, members and messages", "Read Tasks and contacts"],
+      "standard": ["Read Gmail, Drive, Calendar, Chat, Tasks and contacts", "Draft, send, label and trash mail", "Create, edit and share Drive files", "Create, change and delete Calendar events and Tasks", "Send Chat messages, add spaces and manage members"]
+    },
     "fields": [
       {
         "name": "client_id",

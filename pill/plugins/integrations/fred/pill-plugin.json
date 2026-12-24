@@ -78,6 +78,9 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Search economic data series", "Read each series and its details", "Make graphs and download links"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

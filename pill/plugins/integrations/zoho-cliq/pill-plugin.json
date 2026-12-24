@@ -115,6 +115,10 @@
   },
   "auth": {
     "flow": "oauth_pkce",
+    "permissions": {
+      "read_only": ["Read and search chats, channels and messages", "Look up people", "Download shared files"],
+      "standard": ["Read and search chats, channels and messages", "Send and edit messages as you", "Upload and download files"]
+    },
     "fields": [
       {
         "name": "region",

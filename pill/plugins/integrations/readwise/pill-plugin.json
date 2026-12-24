@@ -77,6 +77,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Search highlights and saved documents", "Read documents, tags and your daily review"],
+      "standard": ["Read highlights, documents and tags", "Save, tag and move documents", "Edit and delete highlights"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

@@ -46,6 +46,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Query metrics, events, logs and traces", "Read alerts, incidents and errors", "Read dashboards"],
+      "standard": ["Query metrics, events, logs and traces", "Read alerts, incidents and errors", "Create and change alert policies and conditions", "Create and change dashboards"]
+    },
     "fields": [
       {
         "name": "region",

@@ -529,6 +529,11 @@
   },
   "auth": {
     "flow": "oauth_pkce",
+    "permissions": {
+      "read_only": ["Read customers, vendors, invoices, estimates and bills", "Read payments, expenses, accounts and items", "Read reports and company details"],
+      "standard": ["Read your books, reports and company details", "Create and change customers, vendors, invoices, estimates and bills", "Email invoices to customers", "Record payments and expenses, and add items"],
+      "admin": ["Read your books, reports and company details", "Create and change customers, vendors, invoices, estimates and bills", "Email invoices, and record payments, expenses and items", "Void invoices and payments", "Delete invoices, estimates, bills, payments and expenses"]
+    },
     "fields": [
       {
         "name": "environment",

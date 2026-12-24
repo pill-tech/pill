@@ -84,6 +84,8 @@ export const ROSTER_ORDER: readonly string[] = [
 // ------------------------------------------------------------------ words (4)
 
 export const LEVEL_WORD: Readonly<Record<Level, string>> = { read_only: "Read-only", standard: "Standard", admin: "Admin" };
+/** What a level lets agents do, where the manifest has no words of its own (`permissionsFor`). */
+export const CAN: Readonly<Record<Level, string>> = { read_only: "Reads only", standard: "Reads and makes changes", admin: "Also changes settings and members" };
 export const levelWord = (l: string | undefined): string => LEVEL_WORD[l as Level] ?? "";
 export const lowLevel = (l: string | undefined): string => levelWord(l).toLowerCase();
 export const rankOf = (l: string | undefined): number => LEVELS.indexOf(l as Level);

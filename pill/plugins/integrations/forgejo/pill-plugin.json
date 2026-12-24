@@ -693,20 +693,8 @@
         "create_url": "https://{server}/user/settings/applications",
         "create_note": "Under Access tokens, give it a name, pick its permissions and choose Generate token.",
         "permissions": {
-          "read_only": [
-            "read:repository",
-            "read:issue",
-            "read:user",
-            "read:organization",
-            "read:notification"
-          ],
-          "standard": [
-            "write:repository",
-            "write:issue",
-            "read:user",
-            "read:organization",
-            "write:notification"
-          ]
+          "read_only": ["Repository: Read", "Issue: Read", "User: Read", "Organization: Read", "Notification: Read"],
+          "standard": ["Repository: Read and write", "Issue: Read and write", "User: Read", "Organization: Read", "Notification: Read and write"]
         }
       }
     ],

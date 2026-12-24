@@ -184,17 +184,13 @@ test("a Desktop client is shown its steps and no redirect address; every other c
   assert.deepEqual(ways.filter(([, d]) => d).map(([id]) => id).sort(), ["dev.pill.google-analytics:", "dev.pill.google-search-console:"]);
 });
 
-test("\"Can do\" says Read-only once: a scope that is only the level again is not listed, any other is as it was", () => {
-  const [fn] = /export function scopesFor[\s\S]*?\n\}\n/.exec(source("settings/integrations/parts.tsx"));
-  const scopesFor = new Function(`${ts.transpile(fn.replace("export ", ""), { target: ts.ScriptTarget.ES2022 })}\nreturn scopesFor;`)();
-  for (const id of ["google-analytics", "google-search-console"]) assert.deepEqual(scopesFor(rosterOf(`dev.pill.${id}`).auth, "read_only"), [], id);
-  const email = rosterOf("dev.pill.emails").auth.providers;
-  assert.deepEqual(scopesFor(email.find((w) => w.id === "google_oauth"), "read_only"), ["https://mail.google.com/"], "more than reading: said");
-  assert.equal(scopesFor(email.find((w) => w.id === "outlook_oauth"), "read_only").length, 2);
-  assert.ok(scopesFor(rosterOf("dev.pill.zoho-cliq").auth, "read_only").length > 0);
-  const two = ["https://x.example.com/drive.readonly", "https://x.example.com/calendar.readonly"];
-  assert.deepEqual(scopesFor({ scopes: two }, "read_only"), two, "several say which data is read");
-  assert.deepEqual(scopesFor({ scopes: { standard: ["https://x.example.com/a.readonly"] } }, "standard"), ["https://x.example.com/a.readonly"], "under another level it says something");
+test("\"Can do\" says what Google's Read-only programs read, in words: never the scope, nor the level again", () => {
+  for (const id of ["google-analytics", "google-search-console"]) {
+    const { permissions } = rosterOf(`dev.pill.${id}`).auth;
+    assert.deepEqual(Object.keys(permissions), ["read_only"], id);
+    assert.ok(permissions.read_only.length >= 2, `${id}: a list, not one line`);
+    for (const line of permissions.read_only) assert.doesNotMatch(line, /googleapis|\.readonly|read[- ]only|^Reads only$/i, `${id}: ${line}`);
+  }
 });
 
 test("the redirect shown is the one the hub sends: loopback where pinned or where no vendor takes the hub's name", () => {

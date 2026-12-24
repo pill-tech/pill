@@ -1644,6 +1644,24 @@ nothing: it signs in with Pill's own Telegram app, so it has no `fields` or `sec
 machine whose Pill says `integration_telegram_auth`, and `integration_telegram_default_app` (it
 holds that app, as every official build does), is sent one.
 
+`permissions` (optional, on any way) says in words what each level lets agents
+do, and is what "Can do" lists as the member connects and on the profile:
+
+```json
+"permissions": {
+  "read_only": ["Read tickets and their comments", "Look up customers and organizations"],
+  "standard": ["Read tickets, customers and organizations", "Reply to, assign and solve tickets"]
+}
+```
+
+Two to five short lines a level, and only levels in
+`runtime.capability_tiers`. Say everything the level allows, including what a
+lower level also allows; two levels held to the same rules and scopes say the
+same list. Write what agents can do, never a scope:
+`oauth.scopes` and `remote_mcp_oauth.scopes` are what the sign-in asks the
+service for, and are never shown. A way with no `permissions` says the level's
+own plain line ("Reads and makes changes").
+
 `scan_hint` (optional, on a `qr_code` way only) says where on the phone the
 code is scanned, and is shown under the QR: `"In WhatsApp, open Linked
 Devices and tap Link a Device."`. One line, not blank, at most 120
@@ -2023,7 +2041,7 @@ A sign-in is drawn from two lists, in this order:
 | `create_url` | The exact `https://` page where it is made. |
 | `create_label` | The step's title, where "Create a/an " and the label is not it: "Create an AccessKey pair". |
 | `create_note` | One line on where to look on that page. Not drawn where the sheet draws `setup_steps`: put what the member must do in the steps. A client from before the guide still shows it. |
-| `permissions` | The vendor's own names for what to tick, by level: `{ "read_only": ["Zone: Read"], "standard": ["Zone: Read", "DNS: Edit"] }`. Only levels in `runtime.capability_tiers`. |
+| `permissions` | What to tick on that page, by level, in the vendor's own words: `{ "read_only": ["Zone: Read"], "standard": ["Zone: Read", "DNS: Edit"] }`. Written to be read, never as a raw tag: "Repository: Read", not `read:repository`. Only levels in `runtime.capability_tiers`. |
 | `hint`, `placeholder`, `pattern`, `required` | As before. |
 
 Inputs that share a `create_url` are one step. A `create_url` (and an

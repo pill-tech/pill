@@ -80,6 +80,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Search and read issues and their comments", "See projects, boards, sprints and releases"],
+      "standard": ["Search and read issues, boards, sprints and releases", "Create, change and move issues", "Create and change boards, sprints and releases", "Comment on issues as you"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "scopes": {

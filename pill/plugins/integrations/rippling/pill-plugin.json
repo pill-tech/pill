@@ -83,6 +83,9 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "standard": ["Read people, the org chart and time off", "Request time off and draft new hires", "Change and delete custom objects and sites", "Use other apps your admin connected in Rippling"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "standard": [

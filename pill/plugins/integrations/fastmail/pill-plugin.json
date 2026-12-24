@@ -78,6 +78,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Search and read mail", "Look up contacts", "Read calendars"],
+      "standard": ["Read mail, contacts and calendars", "Draft, file and delete mail", "Change contacts and calendar events", "Send mail as you, if you allow it in Fastmail"]
+    },
     "remote_mcp_oauth": {
       "scopes": [
         "https://www.fastmail.com/dev/mcp",

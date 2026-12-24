@@ -345,7 +345,8 @@ const slugOf = (m: RawManifest): string => m.folder || m.id.replace(/^dev\.pill\
  * say: one whose entry signs in one way (an older hub, or one that does not offer the others) takes no other's id, so
  * the roster's choice of ways is never laid under it. Where the two sign in by different
  * flows (a hub from before Google Cloud signed in with a Google account still asks for its key), the hub's `auth` is
- * taken whole: nothing of the roster's flow is that hub's to run. `profiles.account_fields` is the roster's own (worked
+ * taken whole: nothing of the roster's flow is that hub's to run. A way's `permissions` (what each level lets agents do, in
+ * words) a hub from before them leaves out are the roster's, for the way of the same id. `profiles.account_fields` is the roster's own (worked
  * out from the manifest, never in a hub's answer), so it is kept beside the hub's `profiles`.
  */
 export function mergeManifests(bundled: readonly RawManifest[], hub: readonly RawManifest[]): RawManifest[] {
@@ -358,6 +359,8 @@ export function mergeManifests(bundled: readonly RawManifest[], hub: readonly Ra
     const under = apart ? {} : h.auth?.flow && !h.auth.providers?.length ? oneWay : b.auth;
     const auth = h.auth || b.auth ? { ...said(under), ...said(h.auth) } : undefined;
     if (auth && !apart && b.auth?.vault && h.auth?.vault) auth.vault = { ...said(b.auth.vault), ...said(h.auth.vault) };
+    const words = new Map((b.auth?.providers ?? []).map((w) => [w.id, w.permissions]));
+    if (auth?.providers) auth.providers = auth.providers.map((w) => (w.permissions || !words.get(w.id) ? w : { ...w, permissions: words.get(w.id) }));
     const account = b.profiles?.account_fields;
     const runtime = { ...said(b.runtime), ...said(h.runtime) };
     // A service of several hosted servers (Google Workspace's nine) names no one address in its manifest; the hub gives

@@ -2116,6 +2116,11 @@ fn the_catalog_and_sign_in_contract_refuse_what_they_should() {
     let cases = Cases { validator: Validator::new(&schema) };
     let built_in = |m: &mut Value| m["built_in"] = json!(true);
 
+    // What each level lets agents do, in words: a list per level.
+    cases.valid("a way's permissions by level", template(), |m| m["auth"]["permissions"] = json!({ "read_only": ["Read deploys"] }));
+    cases.refused("a level with no words", template(), |m| m["auth"]["permissions"] = json!({ "read_only": [] }), "/auth/permissions/read_only", "minItems");
+    cases.refused("permissions for no level", template(), |m| m["auth"]["permissions"] = json!({}), "/auth/permissions", "minProperties");
+
     // Names and shelves.
     cases.valid("a job's name with other names", template(), |m| {
         m["display_name"] = json!("Deploy Status");

@@ -1575,6 +1575,7 @@ fn levelled(plugins: &Path, id: &str, tiers: &[&str], listed: Option<Value>) {
     manifest.as_object_mut().unwrap().remove("adapters");
     // Only the lists the test gives: never GitHub's own, whose levels
     // these copies do not offer.
+    manifest["auth"].as_object_mut().unwrap().remove("permissions");
     match listed {
         Some(listed) => manifest["runtime"]["tier_subcommands"] = json!({ "read_only": listed }),
         None => {

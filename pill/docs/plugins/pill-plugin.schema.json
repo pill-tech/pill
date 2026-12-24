@@ -3209,7 +3209,7 @@
       "pattern": "^[a-z][a-z0-9_]*$"
     },
     "levels": {
-      "description": "Something listed per capability level: a vendor's own permission names, or OAuth scopes. A level left out lists nothing of its own; a level given lists at least one.",
+      "description": "Something listed per capability level: what it lets agents do in words, a vendor's own permission names, or OAuth scopes. A level left out lists nothing of its own; a level given lists at least one.",
       "type": "object",
       "propertyNames": {
         "enum": [
@@ -5035,6 +5035,7 @@
           "preset",
           "env_overrides",
           "oauth",
+          "permissions",
           "login_args",
           "login_stdin_code",
           "login_complete_args",
@@ -5121,6 +5122,10 @@
         },
         "oauth": {
           "$ref": "#/$defs/integration_oauth"
+        },
+        "permissions": {
+          "$ref": "#/$defs/levels",
+          "description": "What each level lets agents do, a short line each in plain words, shown under \"Can do\": `{ \"read_only\": [\"Read pull requests and issues\"] }`. Only levels in `runtime.capability_tiers`. Never a scope: those are `oauth.scopes` and `remote_mcp_oauth.scopes`, which are not shown."
         },
         "login_args": {
           "$ref": "#/$defs/argv",
@@ -5285,6 +5290,7 @@
           "secrets",
           "preset",
           "oauth",
+          "permissions",
           "login_args",
           "login_stdin_code",
           "login_complete_args",
@@ -5351,6 +5357,10 @@
         },
         "oauth": {
           "$ref": "#/$defs/integration_oauth"
+        },
+        "permissions": {
+          "$ref": "#/$defs/levels",
+          "description": "What each level lets agents do, a short line each in plain words, shown under \"Can do\": `{ \"read_only\": [\"Read pull requests and issues\"] }`. Only levels in `runtime.capability_tiers`. Never a scope: those are `oauth.scopes` and `remote_mcp_oauth.scopes`, which are not shown."
         },
         "login_args": {
           "$ref": "#/$defs/argv",

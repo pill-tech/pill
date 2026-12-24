@@ -82,6 +82,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Look up inventory by SKU", "Read orders, holds and shipments", "Read purchase orders and returns"],
+      "standard": ["Read inventory, orders, shipments and returns", "Change orders, tags and holds", "Adjust and move stock", "Create shipments"]
+    },
     "remote_mcp_oauth": {
       "registration": "byo_client",
       "client_id": "00ks8TNFn5J9SrqePsRSHKmiakONdWjU",

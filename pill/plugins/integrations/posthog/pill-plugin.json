@@ -75,6 +75,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Query events, funnels, trends and insights", "Look into tracked errors", "See feature flags and experiments"],
+      "standard": ["Query events, funnels, trends and insights", "Look into tracked errors", "Turn feature flags on and off, and change rollouts", "Create, change and end experiments"]
+    },
     "remote_mcp_oauth": {
       "read_only_enforcement": "tool_annotations"
     }

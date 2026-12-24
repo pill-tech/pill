@@ -80,6 +80,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Search and read documents and templates", "See who has viewed and signed"],
+      "standard": ["Read documents and templates, and who has signed", "Create and change documents, quotes and templates", "Send documents for signature, and send reminders", "Change recipients and document status", "Archive documents and delete templates"]
+    },
     "fields": [
       {
         "name": "region",

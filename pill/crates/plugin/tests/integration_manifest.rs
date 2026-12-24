@@ -5708,6 +5708,46 @@ fn a_scan_hint_is_for_a_qr_code_way_alone() {
     assert_eq!(wacli.way(None).unwrap().scan_hint, Some(shown));
 }
 
+/// What each level lets agents do, in words (`auth.permissions`, and each
+/// provider's own): kept by level and way, held to the levels offered, and
+/// never taking the place of the scopes a sign-in asks for.
+#[test]
+fn a_ways_permissions_are_words_by_level() {
+    let words = json!({ "read_only": ["Read payments and customers"], "standard": ["Read payments and customers", "Create invoices"] });
+    let one = |permissions: Value| {
+        let mut manifest = cli_manifest();
+        set(&mut manifest, &["runtime", "capability_tiers"], json!(["read_only", "standard"]));
+        set(&mut manifest, &["auth", "permissions"], permissions);
+        manifest
+    };
+    let kept = parse(one(words.clone()));
+    assert_eq!(kept.check(None, true), Ok(()));
+    let way = kept.way(None).unwrap();
+    assert_eq!(way.permissions.unwrap().at(integ::CapabilityTier::Standard), ["Read payments and customers", "Create invoices"]);
+    assert_eq!(serde_json::to_value(&kept).unwrap()["auth"]["permissions"], words, "given back as written");
+    assert!(parse(cli_manifest()).way(None).unwrap().permissions.is_none());
+    says(&wrong(one(json!({ "admin": ["Delete customers"] }))), "auth.permissions lists admin for a level runtime.capability_tiers does not offer");
+    says(&wrong(one(json!({ "read_only": [] }))), "auth.permissions lists nothing at read_only");
+    says(&wrong(one(json!({ "read_only": [" "] }))), "auth.permissions has an empty entry");
+    says(&wrong(one(json!({}))), "auth.permissions lists nothing at any level");
+    assert!(IntegrationManifest::from_value(one(json!(["Read payments"]))).is_err(), "a list per level, never one flat list");
+
+    // Each provider its own, and none beside `providers`.
+    let all = shipped();
+    let of = |folder: &str| &all.iter().find(|(name, _)| name == folder).unwrap_or_else(|| panic!("{folder} ships")).1;
+    let emails = of("emails");
+    let google = emails.way(Some("google_oauth")).unwrap();
+    assert!(!google.permissions.unwrap().at(integ::CapabilityTier::ReadOnly).is_empty());
+    assert_eq!(google.oauth.unwrap().scopes.for_tier(integ::CapabilityTier::ReadOnly), ["https://mail.google.com/"], "the scopes asked for stay");
+    let mut bad = serde_json::to_value(emails).unwrap();
+    for provider in bad["auth"]["providers"].as_array_mut().unwrap().iter_mut().filter(|p| p["id"] == "google_oauth") {
+        provider["permissions"] = json!({ "admin": ["Delete the mailbox"] });
+    }
+    says(&wrong(bad.clone()), "auth.providers[google_oauth].permissions lists admin");
+    bad["auth"]["permissions"] = json!({ "read_only": ["Read mail"] });
+    assert!(parse(bad).check(None, true).is_err(), "no permissions beside providers");
+}
+
 fn with_auth(auth: Value) -> Value {
     let mut manifest = cli_manifest();
     set(&mut manifest, &["auth"], auth);

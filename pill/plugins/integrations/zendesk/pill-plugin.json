@@ -294,6 +294,10 @@
   },
   "auth": {
     "flow": "oauth_pkce",
+    "permissions": {
+      "read_only": ["Read tickets and their comments", "Look up customers and organizations"],
+      "standard": ["Read tickets, customers and organizations", "Reply to, assign, change and delete tickets", "Add, change and delete users and organizations", "Reset passwords, end sessions and manage roles"]
+    },
     "fields": [
       {
         "name": "subdomain",
