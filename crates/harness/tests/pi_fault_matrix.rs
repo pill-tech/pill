@@ -27,6 +27,7 @@ fn harness() -> PiHarness {
 fn request(cwd: &Path, prompt: &str) -> RunRequest {
     RunRequest {
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

@@ -154,6 +154,7 @@ async fn transcript_survives_open_racing_create_chat() {
                     request: RunRequest {
                         mcp: None,
                         prompt: "what's the codeword?".into(),
+                        prompt_prefix: None,
                         harness: None,
                         model: None,
                         reasoning: None,

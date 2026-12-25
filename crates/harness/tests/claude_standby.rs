@@ -74,6 +74,7 @@ impl Rig {
         RunRequest {
             mcp: None,
             prompt: String::new(),
+            prompt_prefix: None,
             harness: None,
             model: Some("claude-haiku-5-5".into()),
             reasoning: None,

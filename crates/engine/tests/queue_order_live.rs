@@ -123,6 +123,7 @@ impl Rig {
         RunRequest {
             mcp: None,
             prompt,
+            prompt_prefix: None,
             harness: Some(self.id),
             model: self.model.clone(),
             reasoning: None,
@@ -331,6 +332,7 @@ async fn scenario(name: &str, which: &str) {
                     CHAT,
                     SessionCommandPayload::Steer {
                         prompt: Rig::follow_up(2),
+                        prompt_prefix: None,
                         message_id: Some("steer-2".into()),
                         only_if_running: false,
                         keep_if_orphaned: false,

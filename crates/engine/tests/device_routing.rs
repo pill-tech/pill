@@ -996,6 +996,7 @@ async fn target_device_id_routes_over_the_relay() {
         request: RunRequest {
             mcp: None,
             prompt: "run remotely".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -2097,6 +2098,7 @@ async fn a_run_from_another_device_names_the_hosts_copy_of_its_upload() {
             request: RunRequest {
                 mcp: None,
                 prompt,
+                prompt_prefix: None,
                 harness: None,
                 model: None,
                 reasoning: None,

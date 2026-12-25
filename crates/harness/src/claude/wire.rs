@@ -6,6 +6,9 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zeron_proto::ReasoningLevel;
+
+use super::catalog::apply_ultrathink;
 
 /// One parsed stdout line.
 #[allow(clippy::large_enum_variant)]
@@ -631,25 +634,96 @@ pub(crate) fn user_message_line(text: &str) -> String {
 /// its result, in the same turn. An interrupted turn still emits a `result`.
 #[cfg(test)]
 pub(crate) fn steer_message_line(text: &str, id: &str, immediate: bool) -> String {
-    steer_message_line_with_images(text, id, immediate, &[])
+    steer_message_line_with_images(&UserText::One(text.to_owned()), id, immediate, &[])
 }
 
 /// [`steer_message_line`] carrying inline images ahead of the text, in the
 /// same block shape as [`user_message_line_with_images`].
 pub(crate) fn steer_message_line_with_images(
-    text: &str,
+    text: &UserText,
     id: &str,
     immediate: bool,
     images: &[ImageBlock],
 ) -> String {
-    let content = if images.is_empty() {
-        Value::String(text.to_owned())
-    } else {
-        Value::Array(content_blocks(text, images))
-    };
+    let content = text.content(images);
     serde_json::json!({"type":"user", "uuid":id, "priority": if immediate { "now" } else { "next" },
         "message":{"role":"user","content":content}, "parent_tool_use_id":null})
     .to_string()
+}
+
+/// The text of one user line.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UserText {
+    /// One text: a plain string, or the one text block after the files.
+    One(String),
+    /// The message's own words in a text block of their own, byte for byte,
+    /// after a block of what the host says before them.
+    Framed {
+        prefix: String,
+        words: String,
+        /// The turn asks for ultrathink ([`ULTRATHINK_BLOCK`]).
+        ultrathink: bool,
+    },
+}
+
+/// The keyword that puts Claude Code in ultrathink, in a block of its own
+/// after a framed message's words. The CLI looks for it in a line's LAST text
+/// block alone (live-probed on 2.1.358): in the prefix block, or in one
+/// between, the turn silently ran without it.
+const ULTRATHINK_BLOCK: &str = "Ultrathink.";
+
+impl UserText {
+    /// `prompt` as a user line says it: `prefix` in a block before it where
+    /// there is one, `told` adding what the text is told besides (the files
+    /// left out). A framed message's words are left as they are: what would
+    /// go around them in one text goes to the blocks beside.
+    ///
+    /// One text all the same, the one the two make
+    /// ([`zeron_proto::agent::combine_prompt`]), where the words alone would
+    /// not be read as the member's message: the CLI runs a last block that
+    /// opens with `/` as a command (its framing kept it plain text), and
+    /// drops a blank one. So too behind a blank prefix, which the CLI would
+    /// drop as a block: still said before the words, never left out.
+    pub(crate) fn new(
+        prefix: Option<&str>,
+        prompt: &str,
+        reasoning: Option<ReasoningLevel>,
+        told: impl FnOnce(String) -> String,
+    ) -> Self {
+        let words = prompt.trim_start();
+        match prefix {
+            Some(prefix)
+                if !prefix.trim().is_empty() && !words.is_empty() && !words.starts_with('/') =>
+            {
+                Self::Framed {
+                    prefix: told(prefix.to_owned()),
+                    words: prompt.to_owned(),
+                    ultrathink: reasoning == Some(ReasoningLevel::Ultrathink),
+                }
+            }
+            _ => Self::One(told(apply_ultrathink(
+                reasoning,
+                &zeron_proto::agent::combine_prompt(prefix, prompt),
+            ))),
+        }
+    }
+
+    fn content(&self, images: &[ImageBlock]) -> Value {
+        match self {
+            Self::One(text) if images.is_empty() => Value::String(text.clone()),
+            Self::One(text) => Value::Array(content_blocks([text.as_str()], images)),
+            Self::Framed {
+                prefix,
+                words,
+                ultrathink,
+            } => Value::Array(content_blocks(
+                [prefix.as_str(), words.as_str()]
+                    .into_iter()
+                    .chain(ultrathink.then_some(ULTRATHINK_BLOCK)),
+                images,
+            )),
+        }
+    }
 }
 
 /// One inline file for a stdin user turn, as an Anthropic base64 source: an
@@ -669,12 +743,8 @@ pub(crate) struct ImageBlock {
 /// The run's opening prompt, tagged with `id` so its `command_lifecycle`
 /// frames can be told apart from a steer's. Images precede the text, as in
 /// [`user_message_line_with_images`].
-pub(crate) fn prompt_line(text: &str, id: &str, images: &[ImageBlock]) -> String {
-    let content = if images.is_empty() {
-        Value::String(text.to_owned())
-    } else {
-        Value::Array(content_blocks(text, images))
-    };
+pub(crate) fn prompt_line(text: &UserText, id: &str, images: &[ImageBlock]) -> String {
+    let content = text.content(images);
     json!({
         "type": "user",
         "uuid": id,
@@ -691,13 +761,16 @@ pub(crate) fn user_message_line_with_images(text: &str, images: &[ImageBlock]) -
     }
     json!({
         "type": "user",
-        "message": { "role": "user", "content": content_blocks(text, images) },
+        "message": { "role": "user", "content": content_blocks([text], images) },
         "parent_tool_use_id": null,
     })
     .to_string()
 }
 
-fn content_blocks(text: &str, images: &[ImageBlock]) -> Vec<Value> {
+fn content_blocks<'a>(
+    texts: impl IntoIterator<Item = &'a str>,
+    images: &[ImageBlock],
+) -> Vec<Value> {
     let mut blocks: Vec<Value> = images
         .iter()
         .map(|img| {
@@ -713,7 +786,11 @@ fn content_blocks(text: &str, images: &[ImageBlock]) -> Vec<Value> {
             })
         })
         .collect();
-    blocks.push(json!({ "type": "text", "text": text }));
+    blocks.extend(
+        texts
+            .into_iter()
+            .map(|text| json!({ "type": "text", "text": text })),
+    );
     blocks
 }
 
@@ -983,8 +1060,13 @@ mod tests {
             },
         ];
         for line in [
-            prompt_line("summarize", "u1", &blocks),
-            steer_message_line_with_images("summarize", "u2", false, &blocks),
+            prompt_line(&UserText::One("summarize".into()), "u1", &blocks),
+            steer_message_line_with_images(
+                &UserText::One("summarize".into()),
+                "u2",
+                false,
+                &blocks,
+            ),
         ] {
             let v: Value = serde_json::from_str(&line).expect("json");
             let content = v["message"]["content"].as_array().expect("array content");
@@ -995,6 +1077,148 @@ mod tests {
             );
             assert_eq!(content[1]["type"], "image");
             assert_eq!(content[2], json!({"type": "text", "text": "summarize"}));
+        }
+    }
+
+    const FRAMING: &str =
+        "<pill_instructions>\nBe brief.\n</pill_instructions>\n\n[From Owner (member)]";
+
+    fn image() -> ImageBlock {
+        ImageBlock {
+            media_type: "image/png".into(),
+            data: "QUJD".into(),
+        }
+    }
+
+    /// The content of the run's first line and of a steer's: the same.
+    fn content_of(text: &UserText, images: &[ImageBlock]) -> Value {
+        let of = |line: String| {
+            serde_json::from_str::<Value>(&line).expect("json")["message"]["content"].clone()
+        };
+        let first = of(prompt_line(text, "u1", images));
+        for immediate in [true, false] {
+            assert_eq!(
+                of(steer_message_line_with_images(
+                    text, "u2", immediate, images
+                )),
+                first
+            );
+        }
+        first
+    }
+
+    /// A message with a prefix is two text blocks, after any files: the
+    /// host's framing, then the member's words as they wrote them.
+    #[test]
+    fn a_prefixed_message_is_a_text_block_of_its_own() {
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        let framed = UserText::new(Some(FRAMING), "replay:seed", None, |text| text);
+        assert_eq!(
+            content_of(&framed, &[]),
+            json!([text(FRAMING), text("replay:seed")])
+        );
+        let with_image = content_of(&framed, &[image()]);
+        assert_eq!(with_image.as_array().unwrap().len(), 3);
+        assert_eq!(with_image[0]["type"], "image");
+        assert_eq!(
+            (&with_image[1], &with_image[2]),
+            (&text(FRAMING), &text("replay:seed"))
+        );
+        // Kept to the byte: nothing trimmed.
+        let spaced = UserText::new(Some(FRAMING), "  look \n", None, |text| text);
+        assert_eq!(content_of(&spaced, &[])[1], text("  look \n"));
+    }
+
+    /// Ultrathink and the note of files left out never touch the words of a
+    /// prefixed message. The keyword goes last, where the CLI looks for it.
+    #[test]
+    fn what_goes_around_a_prefixed_message_leaves_its_words_alone() {
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        let around = UserText::new(
+            Some(FRAMING),
+            "replay:seed",
+            Some(ReasoningLevel::Ultrathink),
+            |text| format!("{text}\n\n[a.mp4 left out]"),
+        );
+        assert_eq!(
+            content_of(&around, &[]),
+            json!([
+                text(&format!("{FRAMING}\n\n[a.mp4 left out]")),
+                text("replay:seed"),
+                text("Ultrathink.")
+            ])
+        );
+    }
+
+    /// With no prefix (or an empty one) a line is what it always was.
+    #[test]
+    fn a_message_with_no_prefix_is_as_it_was() {
+        for prefix in [None, Some("")] {
+            assert_eq!(
+                content_of(&UserText::new(prefix, "hi", None, |text| text), &[]),
+                "hi"
+            );
+            assert_eq!(
+                content_of(&UserText::new(prefix, "hi", None, |text| text), &[image()])[1],
+                json!({ "type": "text", "text": "hi" })
+            );
+            assert_eq!(
+                content_of(
+                    &UserText::new(
+                        prefix,
+                        "hi",
+                        Some(ReasoningLevel::Ultrathink),
+                        |text| format!("{text}\n\nnote")
+                    ),
+                    &[]
+                ),
+                "Ultrathink:\nhi\n\nnote"
+            );
+            assert_eq!(
+                content_of(
+                    &UserText::new(
+                        prefix,
+                        "/compact",
+                        Some(ReasoningLevel::Ultrathink),
+                        |text| text
+                    ),
+                    &[]
+                ),
+                "/compact"
+            );
+        }
+    }
+
+    /// Words the CLI would run as a command, or drop, in a block of their
+    /// own stay in the one text they were always sent in.
+    #[test]
+    fn words_that_would_be_a_command_or_blank_stay_behind_their_prefix() {
+        for words in [
+            "/compact",
+            "/review the diff",
+            "  /compact",
+            "/",
+            "/Users/me/x.png is broken",
+            "",
+            " \n",
+        ] {
+            assert_eq!(
+                content_of(&UserText::new(Some(FRAMING), words, None, |text| text), &[]),
+                format!("{FRAMING}\n\n{words}"),
+                "{words:?}"
+            );
+        }
+    }
+
+    /// A blank prefix makes no block, and is still said: no byte of the text
+    /// the two make goes, so a command behind it is not sent bare.
+    #[test]
+    fn a_blank_prefix_is_kept_in_the_one_text() {
+        for words in ["/compact", "hi"] {
+            assert_eq!(
+                content_of(&UserText::new(Some("   "), words, None, |text| text), &[]),
+                format!("   \n\n{words}")
+            );
         }
     }
 

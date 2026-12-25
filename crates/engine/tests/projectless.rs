@@ -338,6 +338,7 @@ async fn exercise_projectless(mode: Mode) {
                     request: RunRequest {
                         mcp: None,
                         prompt: "hello from no project".into(),
+                        prompt_prefix: None,
                         harness: None,
                         model: None,
                         reasoning: None,

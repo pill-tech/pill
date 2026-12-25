@@ -179,6 +179,7 @@ fn request(prompt: &str) -> RunRequest {
         env: Default::default(),
         bare_system_prompt: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: Some(HarnessId::Mock),
         model: Some("recorder-1".into()),
         reasoning: Some(ReasoningLevel::Medium),

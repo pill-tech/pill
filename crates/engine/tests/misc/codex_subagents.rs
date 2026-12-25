@@ -55,6 +55,7 @@ async fn check_persistence(
     let request = RunRequest {
         mcp: None,
         prompt: format!("scenario:{scenario}"),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

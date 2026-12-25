@@ -214,6 +214,7 @@ fn request(home: &Path, work: &Path, access: AccessMode, model: &str) -> RunRequ
     RunRequest {
         mcp: None,
         prompt: "Go".into(),
+        prompt_prefix: None,
         harness: None,
         model: Some(model.into()),
         reasoning: None,

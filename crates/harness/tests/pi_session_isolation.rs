@@ -34,6 +34,7 @@ fn controls() -> RunControls {
 fn request(cwd: &Path, agent: &Path, prompt: &str, resume: Option<String>) -> RunRequest {
     RunRequest {
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

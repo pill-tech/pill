@@ -241,6 +241,7 @@ fn request(prompt: &str) -> RunRequest {
         env: Default::default(),
         bare_system_prompt: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: Some(HarnessId::Mock),
         model: Some("step-1".into()),
         reasoning: Some(ReasoningLevel::Medium),
@@ -283,6 +284,7 @@ fn steer(rig: &Rig, prompt: &str, id: &str) {
             CHAT,
             SessionCommandPayload::Steer {
                 prompt: prompt.into(),
+                prompt_prefix: None,
                 message_id: Some(id.into()),
                 only_if_running: false,
                 keep_if_orphaned: false,

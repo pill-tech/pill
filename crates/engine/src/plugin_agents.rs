@@ -100,7 +100,7 @@ impl AgentHost for EngineAgentHost {
                     return Err("A steer carries words only: queue a message with files".into());
                 }
                 let id = crate::new_id();
-                let payload = SessionCommandPayload::Steer { prompt: text.to_owned(), message_id: Some(id.clone()), only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments: Vec::new() };
+                let payload = SessionCommandPayload::Steer { prompt: text.to_owned(), prompt_prefix: None, message_id: Some(id.clone()), only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments: Vec::new() };
                 self.doc_host.queue_command_with_transfers(chat, payload, Vec::new()).map_err(failed)?;
                 Ok(id)
             }

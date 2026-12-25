@@ -7173,6 +7173,7 @@ mod bare_tests {
     fn request(env: &[(&str, &str)]) -> RunRequest {
         RunRequest {
             prompt: "/init please".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

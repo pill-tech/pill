@@ -161,6 +161,7 @@ fn request(model: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: "hi".into(),
+        prompt_prefix: None,
         harness: None,
         model: Some(model.into()),
         reasoning: None,

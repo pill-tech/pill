@@ -35,6 +35,7 @@ fn request(dir: &std::path::Path, bare: bool) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: String::new(),
+        prompt_prefix: None,
         harness: None,
         model: Some("gpt-6-luna".into()),
         reasoning: None,

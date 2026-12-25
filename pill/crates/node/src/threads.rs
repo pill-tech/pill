@@ -3692,7 +3692,7 @@ mod unconfirmed {
     }
 
     fn message(id: &str) -> MessageRow {
-        MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), steer: true, model: None, mentions: "[]".into(), ephemeral: Some(false), files: "[]".into(), via: Some("imessage".into()), in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: Some(false), files: "[]".into(), via: Some("imessage".into()), in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
     }
 
     /// The agent's word retires the oldest steer given its turn, in the
@@ -3801,7 +3801,7 @@ mod ephemeral {
     use super::*;
 
     fn message(sender: &MessageFrom, ephemeral: Option<bool>) -> MessageRow {
-        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
     }
 
     /// Who of a group wrote a channel message, and the name its line
@@ -4153,7 +4153,7 @@ mod tokenless {
     fn a_members_message_that_misses_its_turn_is_durable() {
         let thread = thread();
         let member = MessageFrom::Member { member: "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap() };
-        let message = |sender: &MessageFrom, ephemeral: Option<bool>| MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = |sender: &MessageFrom, ephemeral: Option<bool>| MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
         assert!(!is_ephemeral(&thread, &message(&member, Some(false))));
         assert!(!turn_only(&thread, &message(&member, Some(false))), "kept for the next turn unless the frame says only_running");
         assert!(!from_the_hub(&thread, &message(&member, Some(false))));
@@ -4847,7 +4847,7 @@ mod release_held_queue {
     }
 
     fn message(id: &str, sender: &MessageFrom, ephemeral: Option<bool>) -> MessageRow {
-        MessageRow { id: id.into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: id.into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
     }
 
     fn hubs(fake: &Fake) -> MessageFrom {

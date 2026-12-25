@@ -29,6 +29,7 @@ fn run_request(prompt: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -307,6 +308,7 @@ async fn update_deferred_steering_preserves_the_active_turn_and_queued_prompt() 
         "deferred-steer",
         SessionCommandPayload::Steer {
             prompt: "follow up".into(),
+            prompt_prefix: None,
             message_id: Some("follow-up".into()),
             only_if_running: false,
             keep_if_orphaned: false,
@@ -952,6 +954,7 @@ async fn steer_with_no_live_run_falls_back_to_new_turn() {
         "cmd-steer-1",
         SessionCommandPayload::Steer {
             prompt: "also do this".into(),
+            prompt_prefix: None,
             message_id: Some("m-2".into()),
             only_if_running: false,
             keep_if_orphaned: false,
@@ -1049,6 +1052,7 @@ async fn steer_only_if_running_with_no_live_turn_is_rejected_without_a_turn() {
             command,
             SessionCommandPayload::Steer {
                 prompt: "only for the turn".into(),
+                prompt_prefix: None,
                 message_id: Some(message.into()),
                 only_if_running: true,
                 keep_if_orphaned,
@@ -1086,6 +1090,7 @@ async fn steer_only_if_running_with_no_live_turn_is_rejected_without_a_turn() {
 fn steer_only_if_running_is_optional_on_the_wire() {
     let plain = SessionCommandPayload::Steer {
         prompt: "p".into(),
+        prompt_prefix: None,
         message_id: None,
         only_if_running: false,
         keep_if_orphaned: false,
@@ -1096,6 +1101,7 @@ fn steer_only_if_running_is_optional_on_the_wire() {
     assert!(json.get("onlyIfRunning").is_none(), "{json}");
     let only = SessionCommandPayload::Steer {
         prompt: "p".into(),
+        prompt_prefix: None,
         message_id: None,
         only_if_running: true,
         keep_if_orphaned: false,
@@ -1107,6 +1113,7 @@ fn steer_only_if_running_is_optional_on_the_wire() {
     assert!(json.get("keepIfOrphaned").is_none(), "{json}");
     let kept = SessionCommandPayload::Steer {
         prompt: "p".into(),
+        prompt_prefix: None,
         message_id: None,
         only_if_running: true,
         keep_if_orphaned: true,
@@ -1211,6 +1218,7 @@ async fn steer_into_unsteerable_live_turn_holds_instead_of_interrupting() {
         "cmd-steer-1",
         SessionCommandPayload::Steer {
             prompt: "also do this".into(),
+            prompt_prefix: None,
             message_id: Some("m-2".into()),
             only_if_running: false,
             keep_if_orphaned: false,
@@ -2771,6 +2779,7 @@ async fn a_steers_attachments_reach_the_harness_on_the_run_it_starts() {
             &id,
             SessionCommandPayload::Steer {
                 prompt: prompt.into(),
+                prompt_prefix: None,
                 message_id: Some(format!("m-steer-{n}")),
                 only_if_running: false,
                 keep_if_orphaned: false,
@@ -2862,6 +2871,7 @@ async fn real_claude_sees_uploaded_image_inline() {
     let request = RunRequest {
         mcp: None,
         prompt,
+        prompt_prefix: None,
         harness: None,
         model: Some("haiku".into()),
         reasoning: None,
@@ -3307,6 +3317,7 @@ async fn parked_steer_restamps_started_at_and_idle_clears_it() {
         "cmd-steer-park-timer",
         SessionCommandPayload::Steer {
             prompt: "next".into(),
+            prompt_prefix: None,
             message_id: Some("m-2".into()),
             only_if_running: false,
             keep_if_orphaned: false,

@@ -40,6 +40,7 @@ fn request(prompt: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -553,6 +554,7 @@ async fn ultrathink_preserves_selected_commands_on_initial_and_steered_sends() {
             steer
                 .send(SteerMessage {
                     prompt,
+                    prompt_prefix: None,
                     message_id: None,
                     attachments: Vec::new(),
                     config: None,
@@ -579,6 +581,7 @@ async fn steering_lines_are_written_to_stdin_mid_run() {
     steer
         .send(SteerMessage {
             prompt: "redirect please".into(),
+            prompt_prefix: None,
             message_id: Some("m-redirect".into()),
             attachments: Vec::new(),
             config: None,
@@ -1527,6 +1530,7 @@ async fn a_replay_confirms_superseded_steers_and_the_turn_ends() {
         steer
             .send(SteerMessage {
                 prompt: prompt.into(),
+                prompt_prefix: None,
                 message_id: None,
                 attachments: Vec::new(),
                 config: None,
@@ -1670,6 +1674,7 @@ async fn a_cut_streamed_tool_call_does_not_hold_steers_after_the_retry() {
 fn steer_msg(prompt: &str) -> SteerMessage {
     SteerMessage {
         prompt: prompt.into(),
+        prompt_prefix: None,
         message_id: None,
         attachments: Vec::new(),
         config: None,
@@ -2541,6 +2546,7 @@ async fn an_unreplayed_steer_releases_the_turn_end() {
     steer
         .send(SteerMessage {
             prompt: "absorbed steer".into(),
+            prompt_prefix: None,
             message_id: None,
             attachments: Vec::new(),
             config: None,
@@ -2694,6 +2700,7 @@ async fn a_stopped_turn_keeps_the_process_and_its_background_work() {
     steer
         .send(SteerMessage {
             prompt: "carry on".into(),
+            prompt_prefix: None,
             message_id: None,
             attachments: vec![image.to_string_lossy().into_owned()],
             config: None,

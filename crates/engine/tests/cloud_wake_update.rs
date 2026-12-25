@@ -165,6 +165,7 @@ fn send(core: &EngineCore, id: &str, prompt: &str) {
                 request: RunRequest {
                     mcp: None,
                     prompt: prompt.into(),
+                    prompt_prefix: None,
                     harness: None,
                     model: None,
                     reasoning: None,

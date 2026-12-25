@@ -420,6 +420,7 @@ mod skill_home_tests {
     fn a_new_configuration_folder_is_a_new_process() {
         let shared = RunRequest {
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

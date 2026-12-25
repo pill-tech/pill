@@ -138,6 +138,7 @@ async fn steer_now_interrupts_a_streaming_answer() {
                     mcp: None,
                     prompt: "Write a long, detailed story (about 1500 words) about a lighthouse keeper. Do not use any tools."
                         .into(),
+                    prompt_prefix: None,
                     harness: Some(id),
                     model,
                     reasoning: None,

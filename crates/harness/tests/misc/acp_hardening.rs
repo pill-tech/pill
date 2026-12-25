@@ -34,6 +34,7 @@ fn request(mode: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: "hello".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
