@@ -2084,10 +2084,8 @@ async fn a_photo_sendblue_cannot_take_is_skipped_without_asking_it() {
     assert!(!gif.applied);
     assert!(gif.skipped_reason.as_deref().unwrap().contains("JPEG or PNG"), "{gif:?}");
     let missing = SetProfilePhoto { path: Some(run.dir.join("nothing.jpg").to_string_lossy().into_owned()), ..SetProfilePhoto::default() };
-    let missing = run.host.set_profile_photo(CHANNEL, missing).await.unwrap();
-    assert!(!missing.applied);
-    let why = missing.skipped_reason.as_deref().unwrap();
-    assert!(why.contains("could not be read") && !why.contains("JPEG or PNG"), "a missing file is not called the wrong kind: {why}");
+    let why = run.host.set_profile_photo(CHANNEL, missing).await.unwrap_err().message;
+    assert!(why.contains("nothing.jpg") && !why.contains("JPEG or PNG"), "a missing file is the host's to say, and not called the wrong kind: {why}");
     assert!(run.fake.said.lock().unwrap().uploads.is_empty());
     assert!(profile_posts(&run).is_empty());
     run.stop().await;

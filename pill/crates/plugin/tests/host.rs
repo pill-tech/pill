@@ -492,7 +492,8 @@ fn hung_texter(dir: &std::path::Path, beats: &std::path::Path) -> std::path::Pat
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_that_hangs_as_it_starts_holds_only_its_own_channel() {
     let data = scratch("hung-start");
-    let beats = data.join("beats");
+    // In its own folder, the one place it writes.
+    let beats = data.join("hung/beats");
     let hung = hung_texter(&data, &beats);
     let book = Arc::new(StandInBook::default());
     // The hung one first: started one after another, it would hold the other.

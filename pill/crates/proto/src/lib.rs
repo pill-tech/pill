@@ -80,6 +80,7 @@ pub mod blocks;
 pub mod board;
 pub mod capability;
 pub mod client;
+pub mod client_hello;
 pub mod command;
 pub mod composer;
 pub mod cua;

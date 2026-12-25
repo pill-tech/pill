@@ -431,6 +431,52 @@ rm "$mapp/Contents/Resources/THIRD_PARTY_NOTICES-cua-driver.md"
 exits "macos app: no THIRD_PARTY_NOTICES-cua-driver.md fails" 1 "$bash_bin" "$here/check-macos-app.sh" "$mapp"
 exits "macos app: not an app" 2 "$bash_bin" "$here/check-macos-app.sh" "$tmp/mac/none.app"
 
+# -------------------------------------------- install.sh: safe_tarball
+# install.sh's safe_tarball, run alone: a release's own files, folders and
+# links pass; a link out of its folder, by either kind, and anything else is
+# refused before a byte is unpacked.
+sed -n '/^safe_tarball() {/,/^}/p' "$here/install.sh" >"$tmp/safe_tarball.sh"
+grep -q '^safe_tarball "$tmp/$name" "$top" || exit 1$' "$here/install.sh" && ok "install.sh: checks the tarball before it unpacks it" || bad "install.sh: safe_tarball is not called"
+[ "$(grep -n '^safe_tarball "' "$here/install.sh" | cut -d: -f1)" -lt "$(grep -n '^tar -xzf ' "$here/install.sh" | cut -d: -f1)" ] && ok "install.sh: ... and only then unpacks" || bad "install.sh: unpacks before it checks"
+cat >"$tmp/safe.sh" <<'SAFE'
+set -euo pipefail
+die() { echo "pill install: $*" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$1"
+safe_tarball "$2" "$3" || exit 1
+echo safe
+SAFE
+safe() { "$bash_bin" "$tmp/safe.sh" "$tmp/safe_tarball.sh" "$tmp/safe/$1.tar.gz" top; }
+safe_case() { # <name> <0 or 1> <commands, run in the release's folder>
+  rm -rf "$tmp/safe/in"; mkdir -p "$tmp/safe/in/top/lib"
+  echo x >"$tmp/safe/in/top/pill"; echo y >"$tmp/safe/in/top/lib/a"
+  (cd "$tmp/safe/in/top" && eval "$3")
+  (cd "$tmp/safe/in" && tar -czf "$tmp/safe/case.tar.gz" top) 2>/dev/null
+  exits "install.sh: a tarball with $1" "$2" safe case
+}
+mkdir -p "$tmp/safe"
+safe_case "files, folders and links within it" 0 'ln -s a lib/b; ln -s lib/a c; ln pill hard; ln -s lib Current'
+safe_case "a link to a whole path" 1 'ln -s /etc/passwd lib/b'
+safe_case "a link up and out" 1 'ln -s ../../../etc lib/b'
+safe_case "a link up" 1 'ln -s ../pill lib/b'
+safe_case "a link whose name holds an arrow" 1 'ln -s /etc "x -> y"'
+safe_case "a pipe" 1 'mkfifo p'
+# Entries no tar here would write, as tar says them.
+mkdir -p "$tmp/safe/bin"
+printf '#!/bin/sh\ncase "$1" in -tzf) echo top/pill ;; *) printf "%%s\\n" "$SAFE_LISTED" ;; esac\n' >"$tmp/safe/bin/tar"
+chmod +x "$tmp/safe/bin/tar"
+listed() { # <name> <0 or 1> <what tar -tv says>
+  SAFE_LISTED="$3" PATH="$tmp/safe/bin:$PATH" exits "install.sh: $1" "$2" safe case
+}
+listed "a hard link within it" 0 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to top/pill'
+listed "a hard link to a whole path" 1 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to /etc/passwd'
+listed "a hard link up" 1 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to top/../../etc/passwd'
+listed "a hard link to a path beside its folder" 1 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to other/x'
+listed "a hard link that names two" 1 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to top/y link to /etc/passwd'
+listed "a link that says no target" 1 'lrwxrwxrwx a/b 0 2026-01-01 00:00 top/x'
+listed "a device" 1 'crw-r--r-- a/b 1,3 2026-01-01 00:00 top/null'
+listed "a kind of its own" 1 'Vrw-r--r-- a/b 0 2026-01-01 00:00 top/x'
+
 # ---------------------------------------------- install.sh: PillNode.app
 # install.sh's place_app, run alone (the whole script needs a release signed
 # by the release keys): a macOS tarball's PillNode.app goes whole into

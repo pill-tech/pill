@@ -178,23 +178,11 @@ async fn stage_package(
     super::download_release_file_from(base, manifest, &file, &archive).await?;
     let unpacked = temporary.path().join(PACKAGE);
     std::fs::create_dir(&unpacked)?;
-    // Windows' own tar (since Windows 10 1803), by its full path.
-    let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    let output = tokio::process::Command::new(system.join(r"System32\tar.exe"))
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&unpacked)
-        .creation_flags(CREATE_NO_WINDOW)
-        .kill_on_drop(true)
-        .output()
+    let (from, into) = (archive.clone(), unpacked.clone());
+    tokio::task::spawn_blocking(move || super::unpack::unpack_zip(&from, &into, super::unpack::RELEASE))
         .await
+        .context("unpacking the update")?
         .context("unpacking the update")?;
-    ensure!(
-        output.status.success(),
-        "unpacking the update failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
     std::fs::remove_file(&archive)?;
     // The zgx app's package has its version's folder; the old app's (a
     // release going back to it) has no such folder at all.
@@ -450,15 +438,8 @@ async fn pinned_release(edge_url: &str, version: &str) -> Option<(String, super:
         }
     };
     let client = super::http_client().ok()?;
-    let response = super::fetch_release_metadata(&client, &manifest_url).await.ok()?;
-    if !response.status.is_success() {
-        return None;
-    }
-    let mut manifest: super::Manifest = serde_json::from_slice(&response.body).ok()?;
-    if manifest.version.trim() != version {
-        return None;
-    }
-    manifest.channel = channel;
+    // Signed as the feed's latest one is, or none.
+    let manifest = super::signed::manifest(&client, &manifest_url, channel, super::signed::Asked::Version(version)).await.ok()?;
     Some((base, manifest))
 }
 
@@ -1200,6 +1181,7 @@ mod tests {
                 artifact("1.2.3"),
                 super::super::FileMeta {
                     sha256: Some(format!("{:x}", Sha256::digest(b"expected"))),
+                    ..Default::default()
                 },
             )]
             .into(),

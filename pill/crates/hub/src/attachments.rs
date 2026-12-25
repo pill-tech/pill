@@ -491,7 +491,7 @@ pub struct Wanted<'a> {
 }
 
 /// Fetches a file through its channel's plugin into a staging file in
-/// `staging` (the plugin's own `tmp`), then stores it by content under
+/// `staging` (the host's own, which no plugin writes), then stores it by content under
 /// `root`. The staging file is always removed. `max_bytes` is cut to the
 /// plugin's own `media_bytes`.
 ///

@@ -388,7 +388,20 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   `127.0.0.1:9`, which goes nowhere.
 - **The engine's release feed.** Read only from an address you set: `ZERON_RELEASES_URL`, the
   `releases_url` in a Windows install's `zeron-update.json`, or `ZERON_EDGE_URL` (its `/releases`).
-  With none of them, there is no feed and nothing is fetched.
+  With none of them, there is no feed and nothing is fetched. It is reached over HTTPS alone, and
+  its `manifest.json` counts only with a signature beside it (`manifest.json.sig`, SSH signature
+  namespace `zeron-release`) by the release keys pinned in the build, as pill.dev's own releases
+  have: a feed with no signature offers no update, and there is no fallback. Each file must match the
+  SHA-256 the signed manifest gives it, is downloaded up to a size, and is unpacked by the updater
+  itself into a folder of its own (no path or link out of it) before anything of it runs. What is
+  signed also says its channel (`channel`), its number (`manifest_seq`) and when it ends
+  (`expires_at`): a manifest of the other channel, a prerelease of any kind on the stable one, one
+  past its end, and one from before the last a device took are each refused. So a feed held by
+  someone else can hold a device back only until the newest manifest it has ends. An older release
+  is installed over a newer one in one case alone: when you leave Beta for Stable yourself, and then
+  only the stable feed's newest, unless its engine is older than the one your data was written by. A
+  device that has taken no manifest yet, or one started without a data folder, has no number to
+  compare and goes by the end alone.
 - **Computer use.** The bundled `cua-driver` a node runs for computer use is started with its
   telemetry and update checks off (`DO_NOT_TRACK=1`, `CUA_DRIVER_RS_TELEMETRY_ENABLED=0`,
   `CUA_TELEMETRY_ENABLED=false`, `CUA_TELEMETRY=0`, `CUA_DRIVER_RS_UPDATE_CHECK=false`), with
@@ -612,8 +625,10 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   followed, and nothing of a request is logged. A plain `http://` request carrying a credential
   header (`Authorization`, `Cookie`, `Private-Token`, `X-Api-Key`, `Token`, `X-Honeycomb-Team`,
   any name ending `-token`, `-key`, `-secret` and the like) is refused with `403 Forbidden` before
-  its host is looked up or dialed. `CONNECT` reaches port 443 alone, and the tunnel carries TLS
-  alone: `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
+  its host is looked up or dialed. `CONNECT` reaches port 443 alone, and the tunnel carries TLS to
+  the host it was opened for alone: the proxy reads the ClientHello whole before anything goes on,
+  and ends the tunnel when its `server_name` names another host (one behind the same CDN address),
+  is missing or malformed, or is hidden (Encrypted Client Hello). `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
   `http://` request through `CONNECT`, gets `403` for one; the vendor APIs manifests name are
   HTTPS. Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
   (`?private_token=`, `?api_key=`), which the header check never sees. A CLI whose manifest names
@@ -662,6 +677,8 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   ever saw. Only a CLI whose manifest says its Read-only subcommands read their input as data
   (`runtime.allow_read_only_stdin`: Betterleaks scans or scrubs it) takes it at Read-only.
 - **What is left.** Said plainly:
+  - Inside a tunnel's TLS the proxy sees nothing. A request whose `Host` names another site of the
+    same CDN than its `server_name` does is the CDN's to refuse.
   - Where Linux allows no user namespace (Ubuntu 24.04 and later restrict them with AppArmor by
     default), Landlock's TCP rules know ports, not addresses, and the call is told its proxy's
     port (`HTTPS_PROXY`). So code running inside such a call (a script its interpreter runs, a
@@ -701,6 +718,36 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
     manifest does not account for puts every word after it back under the full check. It never parses a scripting language or a coder's grammar
     embedded inside a word, nor refuses a bare `$VAR` in the middle of one, so the OS's filesystem
     and network confinement above stays the backstop.
+
+## Channel plugins
+
+A channel plugin (Telegram, WhatsApp, iMessage through Sendblue, Linq or Photon, or one you add) is a
+program the hub runs on its own machine. It is given its own secrets and nothing else of the hub's,
+and its OS holds it:
+
+- **Its files.** It reads the system's folders, its package, its program and what is installed beside
+  it, the `PATH`'s folders, and the files you approved (`permissions.files`); it writes its own folder
+  alone. It never reads the hub's data (keys, record, other channels, and the master key where
+  `PILL_KEY_FILE` puts it elsewhere), by that name or a link's, or the rest of your home. A file
+  it is to send is handed to it as a copy, and one it fetched is taken only when it is a plain file
+  with one name (no link of either kind), read from the one file the hub opened.
+- **Its network.** Its one connection is to the hub's proxy, which reaches the hosts you approved, on
+  ports 443 (`CONNECT`) and 80 (plain HTTP), or the one an entry names (`host:8443`). Each name is
+  looked up by the proxy, every address it gives must be public, and those very addresses are dialed.
+  This machine's own services are reached only when the approved list says `localhost` or `127.0.0.1`
+  itself. A tunnel carries TLS to the host it was opened for alone, as an integration's does.
+- **Its processes.** It and all it starts are ended together, and its connections through the proxy
+  with them. On Linux nothing it starts can leave the group that is ended, and on Windows nothing
+  leaves its Job. On macOS a program it starts can (`setsid`): that one may go on running, held to the
+  same files, with the proxy it was given gone and no other way out.
+
+Linux holds it with Landlock and seccomp, in a user and network namespace of its own where the kernel
+allows one, else by Landlock's TCP rules (Linux 6.7 or later); macOS with Seatbelt. A plugin you added
+is never run on a machine that can do neither. One that comes with pill.dev, whose code is the hub's
+own, still is, but only when the machine refuses each kind of walls it has, tried in that order, and
+the hub's log says so. **On Windows no plugin is held by the OS yet**: it runs in a
+Job that ends all it started, and is told of its proxy, which a program that opens its own sockets can
+pass by. The gaps said above of Landlock's TCP rules and of a tunnel's inside hold here too.
 
 ## Supply chain
 

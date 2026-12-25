@@ -4466,6 +4466,11 @@ pub fn ip_is_public(ip: std::net::IpAddr) -> bool {
                 || (segments[0] & 0xffc0) == 0xfe80
                 || (segments[0] & 0xffc0) == 0xfec0
                 || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+                // Benchmarking `2001:2::/48`, ORCHIDv2 `2001:20::/28` and the
+                // newer documentation space `3fff::/20`: no host's.
+                || segments[..3] == [0x2001, 2, 0]
+                || (segments[0] == 0x2001 && (segments[1] & 0xfff0) == 0x20)
+                || (segments[0] == 0x3fff && segments[1] < 0x1000)
                 || (segments[0] == 0x0100 && segments[1..4].iter().all(|s| *s == 0)))
         }
     }
@@ -11721,13 +11726,13 @@ mod tests {
 
     #[test]
     fn only_a_public_address_is_reached_from_a_profiles_values() {
-        for public in ["1.1.1.1", "93.184.216.34", "2606:4700:4700::1111", "2a00:1450:4001:80b::200e", "::ffff:8.8.8.8", "2002:0808:0808::1"] {
+        for public in ["1.1.1.1", "93.184.216.34", "2606:4700:4700::1111", "2a00:1450:4001:80b::200e", "::ffff:8.8.8.8", "2002:0808:0808::1", "2001:2:1::1", "2001:30::1", "3fff:1000::1"] {
             assert!(ip_is_public(public.parse().unwrap()), "{public}");
         }
         for private in [
             "127.0.0.1", "10.0.0.1", "172.16.5.4", "192.168.1.1", "169.254.169.254", "100.64.0.1", "100.127.255.254", "0.0.0.0", "0.1.2.3", "255.255.255.255", "224.0.0.1", "192.0.2.1", "198.18.0.1", "240.0.0.1",
             "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1", "2001:db8::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::127.0.0.1", "64:ff9b::a9fe:a9fe", "2002:7f00:0001::1", "fec0::1",
-            "2001:0:4136:e378:8000:63bf:3fff:fdd2", "64:ff9b:1::a9fe:a9fe", "::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2", "64:ff9b:1::a9fe:a9fe", "::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1", "2001:2::1", "2001:20::1", "2001:2f:ffff::1", "3fff::1", "100::1",
         ] {
             assert!(!ip_is_public(private.parse().unwrap()), "{private}");
         }

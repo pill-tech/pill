@@ -5,9 +5,11 @@
 //!
 //! Release layout (see `.github/workflows/release.yml` and `edge/src/install.sh`):
 //! artifacts live in the `comet-native-releases` R2 bucket, served pre-auth at
-//! `{edge}/releases/*`. `manifest.json` carries the latest version plus a
-//! sha256 per artifact; `latest.txt` (version only) remains as the fallback for
-//! releases published before the manifest existed.
+//! `{edge}/releases/*`, over HTTPS alone. `manifest.json` carries the latest
+//! version plus a sha256 per artifact, and counts only with its signature beside
+//! it, by the keys pinned in this build ([`signed`]). An artifact is downloaded
+//! up to a size, matched with the manifest, and unpacked here ([`unpack`]) before
+//! anything of it runs. A feed with no signed manifest offers no release.
 //!
 //! Install kinds and their update paths:
 //! - **Managed** (`~/.zeron/app/<ver>` + `current` symlink — the curl|sh
@@ -44,7 +46,9 @@ pub mod windows;
 
 pub mod channel;
 pub mod desktop;
+pub mod signed;
 pub mod transaction;
+mod unpack;
 pub use channel::Channel;
 pub use transaction::{UpdateReport, UpdateState};
 
@@ -115,6 +119,9 @@ const STAGED_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// forever or make every local install buffer an unbounded response.
 const RELEASE_METADATA_MAX_BYTES: usize = 1024 * 1024;
 const RELEASE_METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+/// The largest artifact downloaded, whatever its manifest says: several times
+/// the largest release's.
+const ARTIFACT_MAX_BYTES: u64 = 1 << 30;
 
 // ---------------------------------------------------------------------------
 // Release metadata
@@ -124,8 +131,7 @@ const RELEASE_METADATA_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: String,
-    /// Artifact file name → metadata. Empty for pre-manifest releases resolved
-    /// via `latest.txt` — downloads then skip checksum verification (with a log).
+    /// Artifact file name → metadata. One not named here is never downloaded.
     #[serde(default)]
     pub files: BTreeMap<String, FileMeta>,
     /// The engine inside the release's app, when it isn't `version`'s own (a
@@ -143,8 +149,12 @@ pub struct Manifest {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileMeta {
+    /// Its SHA-256, in hex: without one the file is never downloaded.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Its size in bytes, where the manifest says it: no more is downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// Artifact-name platform pair matching the packaging scripts. Unsupported
@@ -279,7 +289,7 @@ fn parse_version(v: &str) -> Option<Version> {
 
 /// Strictly-newer compare (`0.1.10` > `0.1.9` > `0.1`), semver's for
 /// prereleases: `0.2.135` < `0.2.136-beta.1` < `0.2.136-beta.2` < `0.2.136`.
-/// Unparseable versions never count as newer — a garbage `latest.txt` must not
+/// Unparseable versions never count as newer — a garbage manifest must not
 /// trigger an update loop.
 pub fn version_newer(latest: &str, current: &str) -> bool {
     match (parse_version(latest), parse_version(current)) {
@@ -377,56 +387,16 @@ fn offer_given(
     }
 }
 
-/// Fetch the newest release metadata: `manifest.json`, falling back to
-/// `latest.txt` (version only, no checksums) for pre-manifest releases.
+/// Fetch the newest release metadata: the feed's `manifest.json`, once its
+/// signature holds ([`signed`]).
 pub async fn fetch_latest(edge_url: &str) -> anyhow::Result<Manifest> {
     fetch_latest_on(edge_url, channel::selected()).await
 }
 
 /// [`fetch_latest`] from `channel`'s feed.
 pub async fn fetch_latest_on(edge_url: &str, channel: Channel) -> anyhow::Result<Manifest> {
-    let mut manifest = fetch_latest_from(&channel.base(&release_base(edge_url)?)).await?;
-    manifest.channel = channel;
-    Ok(manifest)
-}
-
-async fn fetch_latest_from(base: &str) -> anyhow::Result<Manifest> {
-    let client = http_client()?;
-    let manifest_url = format!("{base}/manifest.json");
-    match fetch_release_metadata(&client, &manifest_url).await {
-        Ok(response) if response.status.is_success() => {
-            let manifest: Manifest =
-                serde_json::from_slice(&response.body).context("parsing manifest.json")?;
-            if manifest.version.trim().is_empty() {
-                bail!("manifest.json has an empty version");
-            }
-            return Ok(manifest);
-        }
-        Ok(response) => {
-            tracing::debug!(status = %response.status, "manifest.json unavailable; trying latest.txt")
-        }
-        Err(err) => tracing::debug!(error = %err, "manifest.json fetch failed; trying latest.txt"),
-    }
-    let latest_url = format!("{base}/latest.txt");
-    let response = fetch_release_metadata(&client, &latest_url)
-        .await
-        .context("fetching latest.txt")?;
-    anyhow::ensure!(
-        response.status.is_success(),
-        "fetching latest.txt: HTTP {}",
-        response.status
-    );
-    let version = std::str::from_utf8(&response.body)
-        .context("reading latest.txt as UTF-8")?
-        .trim()
-        .to_string();
-    if version.is_empty() {
-        bail!("latest.txt is empty");
-    }
-    Ok(Manifest {
-        version,
-        ..Manifest::default()
-    })
+    let base = channel.base(&release_base(edge_url)?);
+    signed::manifest(&http_client()?, &format!("{base}/manifest.json"), channel, signed::Asked::Newest).await
 }
 
 #[derive(Debug)]
@@ -524,8 +494,9 @@ fn validate_release_override(value: &str) -> anyhow::Result<String> {
     let url = reqwest::Url::parse(value.trim()).context("invalid update feed URL")?;
     // A test install's local feed, in a debug build only: release builds can't be
     // pointed anywhere but HTTPS.
-    let local_test_feed =
-        cfg!(debug_assertions) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
+    let local_test_feed = cfg!(debug_assertions)
+        && url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
     anyhow::ensure!(
         local_test_feed || (url.scheme() == "https" && url.host_str().is_some()),
         "update feed must use HTTPS"
@@ -557,14 +528,14 @@ fn release_base(edge_url: &str) -> anyhow::Result<String> {
     }
     #[cfg(windows)]
     if let Some(url) = windows::release_url()? {
-        return Ok(url.trim_end_matches('/').to_owned());
+        return validate_release_override(&url);
     }
     let edge = edge_url.trim().trim_end_matches('/');
     anyhow::ensure!(
         !edge.is_empty(),
         "no release feed: set ZERON_RELEASES_URL, or ZERON_EDGE_URL to an edge that serves one"
     );
-    Ok(format!("{edge}/releases"))
+    Ok(format!("{}/releases", validate_release_override(edge)?))
 }
 
 // ---------------------------------------------------------------------------
@@ -1033,9 +1004,9 @@ fn plist_string(plist: &str, key: &str) -> Option<String> {
 // Download + verify
 // ---------------------------------------------------------------------------
 
-/// Stream `{edge}/releases/<file>` to `dest`, verifying the manifest sha256 when
-/// present. Writes through a `.partial` sidecar so an interrupted download never
-/// leaves a plausible-looking artifact behind.
+/// Stream `{edge}/releases/<file>` to `dest`, held to the manifest's sha256.
+/// Writes through a `.partial` sidecar so an interrupted download never leaves
+/// a plausible-looking artifact behind.
 pub async fn download_release_file(
     edge_url: &str,
     manifest: &Manifest,
@@ -1046,6 +1017,28 @@ pub async fn download_release_file(
     download_release_file_from(&manifest.channel.base(&release_base(edge_url)?), manifest, file, dest).await
 }
 
+/// Whether `name` is one plain name, in a folder and in an address alike: no
+/// path, and nothing either reads another way.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// The SHA-256 the manifest promises for `file`; one it says nothing of is
+/// never downloaded.
+fn expected_sha256(manifest: &Manifest, file: &str) -> anyhow::Result<String> {
+    let expected = manifest
+        .files
+        .get(file)
+        .and_then(|meta| meta.sha256.as_deref())
+        .with_context(|| format!("the release manifest names no SHA-256 for {file}"))?
+        .trim();
+    anyhow::ensure!(
+        expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
+        "the release manifest's SHA-256 for {file} is not one"
+    );
+    Ok(expected.to_ascii_lowercase())
+}
+
 /// [`download_release_file`] from the feed at `base`.
 pub(crate) async fn download_release_file_from(
     base: &str,
@@ -1053,45 +1046,60 @@ pub(crate) async fn download_release_file_from(
     file: &str,
     dest: &Path,
 ) -> anyhow::Result<()> {
-    let url = format!("{base}/{file}");
-    let expected = manifest.files.get(file).and_then(|m| m.sha256.as_deref());
-    if expected.is_none() {
-        tracing::warn!(
-            file,
-            "no checksum in release metadata; skipping verification"
-        );
-    }
+    anyhow::ensure!(plain_name(file), "{file:?} is not a release file's name");
+    let expected = expected_sha256(manifest, file)?;
+    let most = manifest.files.get(file).and_then(|meta| meta.size).unwrap_or(ARTIFACT_MAX_BYTES).min(ARTIFACT_MAX_BYTES);
     let partial = dest.with_extension("partial");
-    let resp = http_client()?
-        .get(&url)
-        .send()
-        .await
-        .with_context(|| format!("downloading {url}"))?
-        .error_for_status()
-        .with_context(|| format!("downloading {url}"))?;
-    let mut out = tokio::fs::File::create(&partial)
-        .await
-        .with_context(|| format!("creating {}", partial.display()))?;
-    let mut hasher = Sha256::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("reading download stream")?;
-        hasher.update(&chunk);
-        out.write_all(&chunk).await.context("writing download")?;
-    }
-    out.flush().await.context("flushing download")?;
-    drop(out);
-    if let Some(expected) = expected {
-        let actual = format!("{:x}", hasher.finalize());
-        if !actual.eq_ignore_ascii_case(expected.trim()) {
-            tokio::fs::remove_file(&partial).await.ok();
-            bail!("checksum mismatch for {file}: expected {expected}, got {actual}");
-        }
+    let result = download_within(&format!("{base}/{file}"), &partial, most).await.and_then(|actual| {
+        anyhow::ensure!(actual == expected, "checksum mismatch for {file}: expected {expected}, got {actual}");
+        Ok(())
+    });
+    if let Err(err) = result {
+        tokio::fs::remove_file(&partial).await.ok();
+        return Err(err);
     }
     tokio::fs::rename(&partial, dest)
         .await
         .with_context(|| format!("moving {} into place", dest.display()))?;
     Ok(())
+}
+
+/// `url`'s bytes written to `dest`, at most `most` of them: their SHA-256.
+async fn download_within(url: &str, dest: &Path, most: u64) -> anyhow::Result<String> {
+    let resp = http_client()?
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("downloading {url}"))?
+        .error_for_status()
+        .with_context(|| format!("downloading {url}"))?;
+    let too_large = || format!("{url} is larger than the {most} bytes a release's file may be");
+    anyhow::ensure!(resp.content_length().is_none_or(|length| length <= most), too_large());
+    let mut out = tokio::fs::File::create(dest)
+        .await
+        .with_context(|| format!("creating {}", dest.display()))?;
+    let mut hasher = Sha256::new();
+    let mut read: u64 = 0;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.context("reading download stream")?;
+        read = read.saturating_add(chunk.len() as u64);
+        anyhow::ensure!(read <= most, too_large());
+        hasher.update(&chunk);
+        out.write_all(&chunk).await.context("writing download")?;
+    }
+    out.flush().await.context("flushing download")?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// [`unpack::unpack`] of a downloaded release, off the runtime's workers.
+async fn unpack_release(archive: &Path, dest: &Path, strip: bool) -> anyhow::Result<()> {
+    let (archive, dest) = (archive.to_path_buf(), dest.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        unpack::unpack(&archive, &dest, strip, unpack::RELEASE).with_context(|| format!("unpacking {}", archive.display()))
+    })
+    .await
+    .context("unpacking the release")?
 }
 
 fn run(program: &str, args: &[&str]) -> anyhow::Result<()> {
@@ -1112,7 +1120,7 @@ fn run(program: &str, args: &[&str]) -> anyhow::Result<()> {
 
 /// Run a freshly unpacked binary's `--version` before it can replace anything:
 /// proves the payload is complete, executable on this machine, and the release
-/// the manifest promised.
+/// the manifest promised. Only ever one whose archive matched a signed manifest.
 async fn verify_staged_binary(binary: &Path, version: &str) -> anyhow::Result<()> {
     let output = tokio::time::timeout(
         STAGED_VERSION_TIMEOUT,
@@ -1164,10 +1172,13 @@ async fn stage_headless_on(
         "invalid release version {version:?}"
     );
     let dest = app_root.join(managed_dir(version));
-    if dest.join("zeron").exists() {
+    let file = headless_artifact(version);
+    // Staged before from these very bytes: only then is it used as it is.
+    let expected = expected_sha256(manifest, &file)?;
+    let staged = || dest.join("zeron").is_file() && std::fs::read_to_string(dest.join(STAGED_FROM)).is_ok_and(|was| was.trim() == expected);
+    if staged() {
         return Ok(dest);
     }
-    let file = headless_artifact(version);
     let stage = app_root.join(format!(".stage-{version}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage).with_context(|| format!("creating {}", stage.display()))?;
@@ -1178,16 +1189,7 @@ async fn stage_headless_on(
         std::fs::create_dir_all(&unpacked)?;
         // Tarball root is the versioned stage dir (see scripts/package-linux.sh);
         // strip it exactly as install.sh does.
-        run(
-            "tar",
-            &[
-                "-xzf",
-                &tarball.to_string_lossy(),
-                "-C",
-                &unpacked.to_string_lossy(),
-                "--strip-components=1",
-            ],
-        )?;
+        unpack_release(&tarball, &unpacked, true).await?;
         if !unpacked.join("zeron").is_file() {
             bail!("tarball {file} did not contain a zeron binary");
         }
@@ -1195,14 +1197,19 @@ async fn stage_headless_on(
         if cloud {
             strip_cloud_unused(&unpacked);
         }
-        match std::fs::rename(&unpacked, &dest) {
-            Ok(()) => {}
+        let from = unpacked.join(STAGED_FROM);
+        let _ = std::fs::remove_file(&from);
+        std::fs::write(&from, &expected).with_context(|| format!("writing {}", from.display()))?;
+        let into_place = || std::fs::rename(&unpacked, &dest);
+        let placed = match into_place() {
             // Lost a race with another stager — the staged copy is equivalent.
-            Err(_) if dest.join("zeron").exists() => {}
-            Err(err) => {
-                return Err(err).with_context(|| format!("moving {} into place", dest.display()));
-            }
-        }
+            Err(_) if staged() => Ok(()),
+            // Another build of that version, or what is left of one: put
+            // aside, it goes with the stage.
+            Err(_) if dest.exists() => std::fs::rename(&dest, stage.join("replaced")).and_then(|()| into_place()),
+            placed => placed,
+        };
+        placed.with_context(|| format!("moving {} into place", dest.display()))?;
         Ok(dest.clone())
     }
     .await;
@@ -1589,6 +1596,10 @@ fn restart_outcome(code: Option<i32>, stderr: &[u8]) -> anyhow::Result<()> {
 // macOS app-bundle installs — the desktop path
 // ---------------------------------------------------------------------------
 
+/// Beside a staged app, and in a staged install's folder: the SHA-256 of the
+/// archive it was unpacked from.
+const STAGED_FROM: &str = "staged-from";
+
 /// Download + unpack the app tarball into `{data_dir}/updates/<ver>/Zeron.app`
 /// (idempotent). The bundle is unpacked beside its final name and renamed in
 /// only after its binary answers with the expected version, so an interrupted
@@ -1609,27 +1620,24 @@ pub async fn stage_mac_app(
     let dir = updates.join(version);
     let staged = dir.join("Zeron.app");
     let staged_binary = staged.join("Contents/MacOS/zeron");
-    if staged_binary.exists() && verify_staged_binary(&staged_binary, version).await.is_ok() {
+    let file = mac_app_artifact(version);
+    // Staged before from these very bytes: only then is it run to see.
+    let expected = expected_sha256(manifest, &file)?;
+    let from = dir.join(STAGED_FROM);
+    if std::fs::read_to_string(&from).is_ok_and(|was| was.trim() == expected)
+        && staged_binary.exists()
+        && verify_staged_binary(&staged_binary, version).await.is_ok()
+    {
         return Ok(staged);
     }
     prune_stale_stages(&updates, version);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let file = mac_app_artifact(version);
     let tarball = dir.join(&file);
     download_release_file(edge_url, manifest, &file, &tarball).await?;
     let unpack = dir.join(".unpack");
     std::fs::create_dir_all(&unpack)?;
-    let unpacked = run(
-        "tar",
-        &[
-            "-xzf",
-            &tarball.to_string_lossy(),
-            "-C",
-            &unpack.to_string_lossy(),
-        ],
-    )
-    .map(|()| unpack.join("Zeron.app"));
+    let unpacked = unpack_release(&tarball, &unpack, false).await.map(|()| unpack.join("Zeron.app"));
     std::fs::remove_file(&tarball).ok();
     let unpacked = unpacked?;
     let unpacked_binary = unpacked.join("Contents/MacOS/zeron");
@@ -1643,6 +1651,7 @@ pub async fn stage_mac_app(
     }
     std::fs::rename(&unpacked, &staged)
         .with_context(|| format!("moving {} into place", staged.display()))?;
+    std::fs::write(&from, &expected).with_context(|| format!("writing {}", from.display()))?;
     let _ = std::fs::remove_dir_all(&unpack);
     Ok(staged)
 }
@@ -2985,12 +2994,11 @@ mod tests {
     }
 
     /// What a boot's look for a release costs: `fetch_latest`, client and all. Run by
-    /// hand, with `ZERON_BENCH_EDGE` for a real feed (TLS, and the fallback when a
-    /// feed has no manifest).
+    /// hand, with `ZERON_BENCH_EDGE` for a real feed (TLS).
     #[tokio::test]
     #[ignore = "benchmark"]
     async fn bench_boot_check() {
-        let (base, server) = serve_forever(br#"{"version":"0.0.1","files":{}}"#.to_vec()).await;
+        let (base, server) = serve_feed(&signed::manifest_for_tests(Channel::Stable, r#""version":"0.0.1","files":{}"#), Vec::new()).await;
         let mut targets = vec![base];
         if let Ok(edge) = std::env::var("ZERON_BENCH_EDGE") {
             targets.push(edge);
@@ -3026,7 +3034,8 @@ mod tests {
         std::fs::create_dir_all(&app_root).unwrap();
         std::fs::create_dir_all(&data).unwrap();
         let (base, server) = serve_nothing().await;
-        let manifest = Manifest { version: "9.9.9".into(), ..Manifest::default() };
+        let promised = FileMeta { sha256: Some("0".repeat(64)), ..FileMeta::default() };
+        let manifest = Manifest { version: "9.9.9".into(), files: [(headless_artifact("9.9.9"), promised)].into(), ..Manifest::default() };
         let started = std::time::Instant::now();
         let error = install_release_within(&base, &manifest, &app_root, &data, Duration::from_millis(300))
             .await
@@ -3054,7 +3063,7 @@ mod tests {
             version: "9.9.9".into(),
             files: [(
                 headless_artifact("9.9.9"),
-                FileMeta { sha256: Some(format!("{:x}", Sha256::digest(bytes))) },
+                FileMeta { sha256: Some(format!("{:x}", Sha256::digest(bytes))), ..FileMeta::default() },
             )]
             .into(),
             ..Manifest::default()
@@ -4109,6 +4118,132 @@ mod tests {
         assert_eq!(read_request_head(&mut server).await.unwrap(), b"GET / HT");
     }
 
+    /// A feed's `manifest.json`, signed beside it as a release's is, and
+    /// `body` for anything else; every path asked for goes to the log.
+    async fn serve_feed(manifest: &[u8], body: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+        let (base, server, _) = serve_with(manifest.to_vec(), Some(signed::sign_for_tests(manifest)), body).await;
+        (base, server)
+    }
+
+    type Asked = Arc<std::sync::Mutex<Vec<String>>>;
+
+    async fn serve_with(manifest: Vec<u8>, signature: Option<String>, body: Vec<u8>) -> (String, tokio::task::JoinHandle<()>, Asked) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked: Asked = Arc::default();
+        let log = asked.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let head = read_request_head(&mut socket).await.unwrap_or_default();
+                let path = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_owned();
+                log.lock().unwrap().push(path.clone());
+                let answer = if path.ends_with("/manifest.json") {
+                    Some(manifest.clone())
+                } else if path.ends_with("/manifest.json.sig") {
+                    signature.clone().map(String::into_bytes)
+                } else {
+                    Some(body.clone())
+                };
+                let (status, answer) = answer.map_or(("404 Not Found", Vec::new()), |answer| ("200 OK", answer));
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&answer).await;
+            }
+        });
+        (base, server, asked)
+    }
+
+    /// H-9: a feed is taken at its signature's word alone. Without one, with
+    /// another's, or with no manifest at all, there is no release, and nothing
+    /// is asked for in its place (`latest.txt`, once).
+    #[tokio::test]
+    async fn a_feed_without_its_signature_offers_nothing() {
+        let named = |channel, version: &str| signed::manifest_for_tests(channel, &format!(r#""version":"{version}","files":{{}}"#));
+        let manifest = named(Channel::Stable, "999.0.0");
+        for (what, signature) in [
+            ("none", None),
+            ("empty", Some(String::new())),
+            ("another manifest's", Some(signed::sign_for_tests(&named(Channel::Stable, "999.0.1")))),
+        ] {
+            let (base, server, asked) = serve_with(manifest.clone(), signature, b"999.0.0".to_vec()).await;
+            assert!(fetch_latest_on(&base, Channel::Stable).await.is_err(), "{what}");
+            server.abort();
+            assert_eq!(*asked.lock().unwrap(), ["/releases/manifest.json", "/releases/manifest.json.sig"], "{what}");
+        }
+        let (base, server) = serve_feed(&manifest, Vec::new()).await;
+        assert_eq!(fetch_latest_on(&base, Channel::Stable).await.unwrap().version, "999.0.0");
+        server.abort();
+        let (base, server) = serve_feed(&named(Channel::Beta, "999.0.0-beta.1"), Vec::new()).await;
+        assert!(fetch_latest_on(&base, Channel::Stable).await.is_err(), "a beta on the stable feed");
+        assert!(fetch_latest_on(&base, Channel::Beta).await.is_ok());
+        server.abort();
+    }
+
+    /// H-9: nothing is downloaded that the manifest gives no SHA-256 for, nor
+    /// more of it than a release's file may be, and what fails leaves nothing.
+    #[tokio::test]
+    async fn a_download_is_held_to_its_checksum_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("file");
+        let manifest = |meta: Option<FileMeta>| Manifest { version: "9.9.9".into(), files: meta.map(|meta| ("file".to_owned(), meta)).into_iter().collect(), ..Manifest::default() };
+        let of = |bytes: &[u8]| Some(format!("{:x}", Sha256::digest(bytes)));
+        let (base, server, asked) = serve_with(Vec::new(), None, b"0123456789".to_vec()).await;
+        for unnamed in [None, Some(FileMeta::default()), Some(FileMeta { sha256: Some("abc".into()), size: None }), Some(FileMeta { sha256: Some("z".repeat(64)), size: None })] {
+            let error = download_release_file(&base, &manifest(unnamed), "file", &dest).await.unwrap_err();
+            assert!(error.to_string().contains("SHA-256"), "{error:#}");
+        }
+        for path in ["../file", "a/file", "a\\file", "/file", "C:file", "%2e%2e", "file?x", "file#x", ".", "..", ""] {
+            let meta = FileMeta { sha256: of(b"0123456789"), size: None };
+            let manifest = Manifest { version: "9.9.9".into(), files: [(path.to_owned(), meta)].into(), ..Manifest::default() };
+            let error = download_release_file(&base, &manifest, path, &dest).await.unwrap_err();
+            assert!(error.to_string().contains("not a release file's name"), "{path}: {error:#}");
+        }
+        assert!(asked.lock().unwrap().is_empty(), "not asked for");
+        for (what, meta) in [
+            ("larger than said", FileMeta { sha256: of(b"0123456789"), size: Some(9) }),
+            ("other bytes", FileMeta { sha256: of(b"others"), size: None }),
+        ] {
+            assert!(download_release_file(&base, &manifest(Some(meta)), "file", &dest).await.is_err(), "{what}");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{what}");
+        }
+        // Told no length, it is cut off all the same.
+        assert!(download_within(&format!("{base}/file"), &dest, 9).await.is_err());
+        std::fs::remove_file(&dest).ok();
+        let good = FileMeta { sha256: of(b"0123456789").map(|sum| sum.to_uppercase()), size: Some(10) };
+        download_release_file(&base, &manifest(Some(good)), "file", &dest).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"0123456789");
+        server.abort();
+    }
+
+    /// H-9: bytes that aren't the promised release's never run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_archive_of_other_bytes_is_never_unpacked_or_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (app_root, pkg, ran) = (tmp.path().join("app"), tmp.path().join("pkg"), tmp.path().join("ran"));
+        std::fs::create_dir_all(&app_root).unwrap();
+        let evil = fake_headless_tarball_running(&pkg, &format!("touch {}; echo zeron 9.9.9", ran.display()));
+        let (base, server) = serve_forever(evil.clone()).await;
+        let named = |sha256: Option<String>| Manifest { version: "9.9.9".into(), files: [(headless_artifact("9.9.9"), FileMeta { sha256, ..FileMeta::default() })].into(), ..Manifest::default() };
+        for sha256 in [None, Some(format!("{:x}", Sha256::digest(b"the real one")))] {
+            assert!(stage_headless(&base, &named(sha256), &app_root).await.is_err());
+        }
+        assert!(!ran.exists() && std::fs::read_dir(&app_root).unwrap().count() == 0);
+        // (The same archive, promised, does run: the check above means something.)
+        stage_headless(&base, &named(Some(format!("{:x}", Sha256::digest(&evil)))), &app_root).await.unwrap();
+        assert!(ran.exists());
+        server.abort();
+    }
+
+    #[test]
+    fn the_feed_is_reached_over_https_alone() {
+        for bad in ["http://edge.example.com", "ftp://edge.example.com", "edge.example.com", "", "https://user:pass@edge.example.com", "http://127.0.0.1.example.com"] {
+            assert!(release_base(bad).is_err(), "{bad}");
+        }
+        assert_eq!(release_base("https://edge.example.com/").unwrap(), "https://edge.example.com/releases");
+    }
+
     /// Serves `body` for every request until aborted.
     async fn serve_forever(body: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -4137,7 +4272,7 @@ mod tests {
 
     #[tokio::test]
     async fn desktop_checker_reports_a_newer_release_on_demand() {
-        let (base, server) = serve_forever(br#"{"version":"999.0.0","files":{}}"#.to_vec()).await;
+        let (base, server) = serve_feed(&signed::manifest_for_tests(Channel::Stable, r#""version":"999.0.0","files":{}"#), Vec::new()).await;
         let updater = Updater::spawn_desktop(base);
         let status = updater.check().await.unwrap();
         assert!(status.update_available);
@@ -4152,11 +4287,17 @@ mod tests {
     /// A headless tarball whose `zeron` reports `reported` from `--version`.
     #[cfg(unix)]
     fn fake_headless_tarball(dir: &Path, reported: &str) -> Vec<u8> {
+        fake_headless_tarball_running(dir, &format!("echo \"zeron {reported}\""))
+    }
+
+    /// One whose `zeron` runs `script`.
+    #[cfg(unix)]
+    fn fake_headless_tarball_running(dir: &Path, script: &str) -> Vec<u8> {
         use std::os::unix::fs::PermissionsExt as _;
         let root = dir.join("zeron-pkg");
         std::fs::create_dir_all(&root).unwrap();
         let binary = root.join("zeron");
-        std::fs::write(&binary, format!("#!/bin/sh\necho \"zeron {reported}\"\n")).unwrap();
+        std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tarball = dir.join("pkg.tar.gz");
         run(
@@ -4185,6 +4326,7 @@ mod tests {
                 headless_artifact("9.9.9"),
                 FileMeta {
                     sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+                    ..FileMeta::default()
                 },
             )]
             .into(),
@@ -4214,6 +4356,38 @@ mod tests {
         assert!(staged.join("zeron").is_file());
     }
 
+    /// What is in a version's folder is used again only when it came of the
+    /// very archive the manifest promises, else staged anew in its place.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_version_already_there_is_used_only_if_it_is_the_promised_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_root = tmp.path().join("app");
+        let there = app_root.join("9.9.9");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join("zeron"), "planted").unwrap();
+        let bytes = fake_headless_tarball(&tmp.path().join("pkg"), "9.9.9");
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let manifest = Manifest { version: "9.9.9".into(), files: [(headless_artifact("9.9.9"), FileMeta { sha256: Some(sha256.clone()), size: None })].into(), ..Manifest::default() };
+        for from in [None, Some("0".repeat(64))] {
+            std::fs::write(there.join("zeron"), "planted").unwrap();
+            let _ = std::fs::remove_file(there.join(STAGED_FROM));
+            if let Some(from) = &from {
+                std::fs::write(there.join(STAGED_FROM), from).unwrap();
+            }
+            // Nothing to stage it from: not used as it is.
+            assert!(stage_headless("http://127.0.0.1:1", &manifest, &app_root).await.is_err(), "{from:?}");
+            let (base, server) = serve_forever(bytes.clone()).await;
+            assert_eq!(stage_headless(&base, &manifest, &app_root).await.unwrap(), there);
+            server.abort();
+            assert_ne!(std::fs::read(there.join("zeron")).unwrap(), b"planted", "{from:?}");
+            assert_eq!(std::fs::read_to_string(there.join(STAGED_FROM)).unwrap(), sha256);
+            assert_eq!(std::fs::read_dir(&app_root).unwrap().count(), 1, "what it replaced is gone");
+        }
+        // Now it is: no feed is asked.
+        assert_eq!(stage_headless("http://127.0.0.1:1", &manifest, &app_root).await.unwrap(), there);
+    }
+
     /// The release carries `zeron-engine`, which `zeron headless` runs: a
     /// Cloud machine stages it as anywhere else does.
     #[cfg(unix)]
@@ -4230,6 +4404,7 @@ mod tests {
                 headless_artifact("9.9.9"),
                 FileMeta {
                     sha256: Some(format!("{:x}", Sha256::digest(&bytes))),
+                    ..FileMeta::default()
                 },
             )]
             .into(),

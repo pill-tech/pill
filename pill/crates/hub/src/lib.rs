@@ -1738,6 +1738,7 @@ impl Hub {
         // one that hangs holds only its own channel.
         let host_options = pill_plugin::host::Options {
             check_every: Some(Duration::from_millis(config.channel_check_ms)),
+            data: Some(config.data.clone()),
             start_wait: startup_bound("PILL_HUB_STARTUP_CHANNEL_START_TIMEOUT_MS", pill_plugin::host::START_WAIT),
             ..pill_plugin::host::Options::default()
         };

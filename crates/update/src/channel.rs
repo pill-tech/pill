@@ -11,7 +11,7 @@
 //! back to Stable. Stable builds there, headless daemons and source builds are
 //! always on stable.
 //!
-//!   stable  `{edge}/releases/manifest.json` (and `latest.txt`), unchanged
+//!   stable  `{edge}/releases/manifest.json`
 //!   beta    `{edge}/releases/beta/manifest.json`
 //!
 //! Opting in: a "Get beta updates" choice in the app (`select`), or a beta
@@ -64,13 +64,11 @@ impl Channel {
         }
     }
 
-    /// The channel a build of `version` belongs to: a `-beta.N` prerelease
-    /// is beta's, anything else stable's.
+    /// The channel a build of `version` belongs to: stable's is a release,
+    /// and any prerelease (`-beta.N`, `-rc.1`, one no one has heard of) is
+    /// beta's.
     pub fn of_version(version: &str) -> Self {
-        match version.trim().split_once('-') {
-            Some((_, pre)) if pre.to_ascii_lowercase().starts_with("beta") => Self::Beta,
-            _ => Self::Stable,
-        }
+        if version.contains('-') { Self::Beta } else { Self::Stable }
     }
 
     /// The release feed's base for this channel, under `stable` (the edge's
@@ -302,7 +300,9 @@ mod tests {
     fn a_build_s_channel_follows_its_version() {
         assert_eq!(Channel::of_version("0.2.136-beta.1"), Channel::Beta);
         assert_eq!(Channel::of_version("0.2.136"), Channel::Stable);
-        assert_eq!(Channel::of_version("0.2.136-rc.1"), Channel::Stable);
+        for other in ["0.2.136-rc.1", "0.2.136-alpha.1", "0.2.136-Beta.1", "0.2.136-1", "0.2.136-", " 0.2.136-x "] {
+            assert_eq!(Channel::of_version(other), Channel::Beta, "{other}: never everyone's");
+        }
     }
 
     #[test]

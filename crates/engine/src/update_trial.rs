@@ -80,16 +80,17 @@ async fn answers_on_its_port(port: u16, data_dir: &Path) -> Result<(), String> {
 }
 
 /// Whether the servers answer at all. If they don't, the network is the problem
-/// and a new version can't be blamed for not reaching them.
+/// and a new version can't be blamed for not reaching them. What they answer of
+/// the release feed says nothing here: one that has none is still there.
 async fn edge_answers(edge_url: &str) -> bool {
-    let url = format!("{}/releases/latest.txt", edge_url.trim_end_matches('/'));
+    let url = format!("{}/releases/manifest.json", edge_url.trim_end_matches('/'));
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
     else {
         return false;
     };
-    client.get(url).send().await.is_ok_and(|reply| reply.status().is_success())
+    client.get(url).send().await.is_ok_and(|reply| !reply.status().is_server_error())
 }
 
 struct Proof {

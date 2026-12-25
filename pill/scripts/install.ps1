@@ -50,12 +50,22 @@ function Fetch([string]$url, [string]$out) {
 
 function Sha256([string]$path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() }
 
+# One argument as a Windows command line holds it, which the program reads
+# back as it was (CommandLineToArgvW's rules): in quotes, each quote in it and
+# the backslashes right before one (or before the closing quote) escaped.
+function Quote-Argument([string]$argument) {
+  '"' + (($argument -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+}
+
 # Runs a program with a file's exact bytes on its standard input; what it
-# printed (stdout, then stderr) is left in $script:lastOutput.
+# printed (stdout, then stderr) is left in $script:lastOutput. Each argument
+# reaches it as it is: in a list where .NET has one, else (Windows PowerShell
+# 5.1) quoted.
 function Invoke-WithInput([string]$program, [string[]]$arguments, [string]$inputFile) {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $program
-  $psi.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+  if ($psi.PSObject.Properties['ArgumentList']) { foreach ($argument in $arguments) { $psi.ArgumentList.Add($argument) } }
+  else { $psi.Arguments = ($arguments | ForEach-Object { Quote-Argument $_ }) -join ' ' }
   $psi.UseShellExecute = $false
   $psi.RedirectStandardInput = $true
   $psi.RedirectStandardOutput = $true
@@ -69,6 +79,17 @@ function Invoke-WithInput([string]$program, [string[]]$arguments, [string]$input
   $p.WaitForExit()
   $script:lastOutput = $outTask.Result + $errTask.Result
   return $p.ExitCode
+}
+
+# Whether an entry of the tarball, as `tar -tv` says it, is a file, a folder
+# or a link that stays under $top once unpacked.
+function Test-SafeEntry([string]$entry, [string]$top) {
+  if ($entry -cmatch '^[-d]') { return $true }
+  $arrow = if ($entry -cmatch '^l') { ' -> ' } elseif ($entry -cmatch '^h') { ' link to ' } else { return $false }
+  $parts = $entry -csplit [regex]::Escape($arrow)
+  if ($parts.Count -ne 2 -or -not $parts[1] -or $parts[1].Contains('..')) { return $false }
+  if ($arrow -ceq ' link to ') { return $parts[1].StartsWith("$top/") }
+  return $parts[1] -notmatch '^/|\\|^[A-Za-z]:'
 }
 
 # Did the YubiKey that made the release signature have its PIN given? As
@@ -479,13 +500,22 @@ yubikey-web-backup release-sign.pill.dev 1 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo
 
   # 4. Only now unpacked, checked, and moved into place.
   $top = $name.Substring(0, $name.Length - '.tar.gz'.Length)
-  foreach ($entry in (& tar -tzf $tarball)) {
+  # Windows' own tar, by its whole path: never one of that name found first.
+  $tar = if ($onWindows) { Join-Path $env:SystemRoot 'System32\tar.exe' } else { 'tar' }
+  foreach ($entry in (& $tar -tzf $tarball)) {
     $e = $entry.TrimEnd('/')
     if (-not ($e -eq $top -or $e.StartsWith("$top/")) -or $e.Contains('..')) { Fail "$name holds a path outside $top/" }
   }
+  if ($LASTEXITCODE -ne 0) { Fail "could not read $name" }
+  # Nor does a link in it lead out, as install.sh's safe_tarball says.
+  $lang = $env:LC_ALL
+  $env:LC_ALL = 'C'
+  try { $listed = @(& $tar -tvzf $tarball); $listedOk = $LASTEXITCODE -eq 0 } finally { $env:LC_ALL = $lang }
+  if (-not $listedOk) { Fail "could not read $name" }
+  foreach ($entry in $listed) { if (-not (Test-SafeEntry $entry $top)) { Fail "$name holds a link that leads out of it, or something that is no file, folder or link" } }
   $x = Join-Path $tmp 'x'
   New-Item -ItemType Directory -Path $x | Out-Null
-  & tar -xzf $tarball -C $x
+  & $tar -xzf $tarball -C $x
   if ($LASTEXITCODE -ne 0) { Fail "could not unpack $name" }
   $src = Join-Path $x $top
   $staged = Join-Path $src "pill$exe"
