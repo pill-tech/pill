@@ -53,6 +53,7 @@ use crate::clock::Clock;
 use crate::keys::Keys;
 use crate::nodes::{Line, Nodes, Socket, StreamProgress};
 use crate::outbox::Outbox;
+use crate::placement::{Scheduler, ThreadCap, ThreadSlot, ThreadWait, Turn};
 use crate::runner::Msg;
 use crate::sandboxes::{redact_token, ResumeOutcome, SandboxEndpoint, Sandboxes, StopOutcome, ThreadSandbox};
 use crate::transcripts::{Meta, Transcripts};
@@ -205,6 +206,21 @@ impl SandboxCheckpoint {
 /// `sandbox_threads.db`: one row per thread that has a sandbox.
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Told which threads' sandboxes are awake as each changes, under this
+    /// file's lock ([`Store::note`]). Set once as the hub starts.
+    ledger: std::sync::OnceLock<Arc<Scheduler>>,
+}
+
+/// Whether a sandbox standing so takes room at its provider: being made,
+/// running or waking.
+fn awake(state: BindingState) -> bool {
+    matches!(state, BindingState::Creating | BindingState::Running | BindingState::Waking)
+}
+
+/// Whether a sandbox standing so counts toward its provider's room: awake,
+/// or let go while it was and not known to be gone (`still_runs`).
+fn takes_room(state: BindingState, still_runs: bool) -> bool {
+    awake(state) || (still_runs && matches!(state, BindingState::Destroying | BindingState::Expired))
 }
 
 impl Store {
@@ -229,7 +245,8 @@ impl Store {
                  fresh INTEGER NOT NULL DEFAULT 0,
                  workspace TEXT NOT NULL DEFAULT '',
                  member_stopped INTEGER NOT NULL DEFAULT 0,
-                 shell_at INTEGER NOT NULL DEFAULT 0
+                 shell_at INTEGER NOT NULL DEFAULT 0,
+                 still_runs INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS idx_thread_sandboxes_link_id ON thread_sandboxes (link_id);
              CREATE TABLE IF NOT EXISTS link_helpers (
@@ -261,16 +278,52 @@ impl Store {
         let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN workspace TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN member_stopped INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN shell_at INTEGER NOT NULL DEFAULT 0", []);
+        // Those left `destroying` before `still_runs` was kept may run still.
+        if conn.execute("ALTER TABLE thread_sandboxes ADD COLUMN still_runs INTEGER NOT NULL DEFAULT 0", []).is_ok() {
+            let _ = conn.execute("UPDATE thread_sandboxes SET still_runs = 1 WHERE state = 'destroying'", []);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), ledger: std::sync::OnceLock::new() })
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Counts threads' sandboxes in `scheduler` from now on: those awake,
+    /// then each change. Read under the lock every write holds, so none is
+    /// missed between: one before is read here, one after tells itself.
+    fn count_in(&self, scheduler: Arc<Scheduler>) {
+        let conn = self.conn();
+        if self.ledger.set(scheduler.clone()).is_err() {
+            return;
+        }
+        let standing: Vec<(String, String, String, bool)> = conn
+            .prepare("SELECT thread_id, provider_id, state, still_runs FROM thread_sandboxes")
+            .and_then(|mut stmt| stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?.collect())
+            .unwrap_or_default();
+        let awake = standing.into_iter().filter(|(.., state, still_runs)| takes_room(BindingState::parse(state), *still_runs));
+        scheduler.note_threads(awake.filter_map(|(thread, provider, ..)| Some((ThreadId::parse(&thread).ok()?, SandboxProviderId::parse(&provider).ok()?))));
+        drop(conn);
+        scheduler.threads_changed();
+    }
+
+    /// Tells the scheduler how `thread`'s sandbox stands, as just written
+    /// over `conn`, still locked: the two never disagree. Whoever waits for
+    /// room it made is told once that lock is let go.
+    fn note(&self, conn: std::sync::MutexGuard<'_, Connection>, thread: &ThreadId) {
+        let Some(scheduler) = self.ledger.get() else { return };
+        let Ok(row) = conn.query_row("SELECT provider_id, state, still_runs FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?))).optional() else { return };
+        let at = row.filter(|(_, state, still_runs)| takes_room(BindingState::parse(state), *still_runs)).and_then(|(provider, ..)| SandboxProviderId::parse(&provider).ok());
+        let freed = scheduler.note_thread(thread, at);
+        drop(conn);
+        if freed {
+            scheduler.threads_changed();
+        }
     }
 
     fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Binding>> {
@@ -319,18 +372,18 @@ impl Store {
 
     /// The threads' sandboxes at each provider ([`ThreadVms`]), counted in
     /// one pass over the file without any binding read whole: live (being
-    /// made, running or waking), asleep, and of the live ones those that
-    /// run now (`running`: bound to a sandbox and `running` alone, as a
-    /// provider's row says it). Only a provider with one live or asleep is
-    /// there. None when the file cannot be read: a count not known is
+    /// made, running or waking, or let go and not destroyed yet), asleep,
+    /// and of the live ones those that run now (`running`: bound to a
+    /// sandbox and `running` alone, as a provider's row says it). Only a
+    /// provider with one live or asleep is there. None when the file cannot be read: a count not known is
     /// never said as none.
     pub fn thread_vm_counts(&self) -> Option<HashMap<SandboxProviderId, ThreadVms>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT provider_id, state, sandbox_id != '', COUNT(*) FROM thread_sandboxes GROUP BY provider_id, state, sandbox_id != ''").ok()?;
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?, row.get::<_, i64>(3)?))).ok()?;
+        let mut stmt = conn.prepare("SELECT provider_id, state, sandbox_id != '', COUNT(*), still_runs FROM thread_sandboxes GROUP BY provider_id, state, sandbox_id != '', still_runs").ok()?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?, row.get::<_, i64>(3)?, row.get::<_, bool>(4)?))).ok()?;
         let mut counts: HashMap<SandboxProviderId, ThreadVms> = HashMap::new();
         for row in rows {
-            let (provider, state, bound, n) = row.ok()?;
+            let (provider, state, bound, n, still_runs) = row.ok()?;
             let Ok(provider) = SandboxProviderId::parse(&provider) else { continue };
             let n = usize::try_from(n).unwrap_or(0);
             let at = counts.entry(provider).or_default();
@@ -343,7 +396,11 @@ impl Store {
                 }
                 BindingState::Creating | BindingState::Waking => at.live += n,
                 BindingState::Sleeping => at.sleeping += n,
-                BindingState::Destroying | BindingState::Expired => {}
+                state @ (BindingState::Destroying | BindingState::Expired) => {
+                    if takes_room(state, still_runs) {
+                        at.live += n;
+                    }
+                }
             }
         }
         counts.retain(|_, c| c.live > 0 || c.sleeping > 0);
@@ -358,20 +415,39 @@ impl Store {
     }
 
     pub fn put(&self, b: &Binding) -> Result<(), String> {
-        self.conn()
+        let conn = self.conn();
+        let put = conn
             .execute(
                 &format!("INSERT OR REPLACE INTO thread_sandboxes ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", Self::COLUMNS),
                 params![b.thread.as_str(), b.provider.as_str(), b.sandbox_id, b.link.as_str(), b.state.as_str(), b.isolated as i64, b.inbound, b.last_active_at, b.created_at, b.secret_key, b.closed as i64, b.fresh as i64, b.workspace],
             )
             .map(|_| ())
-            .map_err(|err| format!("sandbox_threads.db: {err}"))
+            .map_err(|err| format!("sandbox_threads.db: {err}"));
+        self.note(conn, &b.thread);
+        put
     }
 
     /// Moves the thread's sandbox to `state`. In any but running, no shell
     /// noted open in it ([`Store::shell_at`]) is left: every wake passes
     /// through one, so none noted before a sleep outlives it.
     pub fn set_state(&self, thread: &ThreadId, state: BindingState) {
-        let _ = self.conn().execute("UPDATE thread_sandboxes SET state = ?1, shell_at = CASE WHEN ?1 = 'running' THEN shell_at ELSE 0 END WHERE thread_id = ?2", params![state.as_str(), thread.as_str()]);
+        let conn = self.conn();
+        let _ = conn.execute("UPDATE thread_sandboxes SET state = ?1, shell_at = CASE WHEN ?1 = 'running' THEN shell_at ELSE 0 END WHERE thread_id = ?2", params![state.as_str(), thread.as_str()]);
+        self.note(conn, thread);
+    }
+
+    /// Lets the thread's sandbox go as `to` (`destroying` or `expired`). One
+    /// awake until now counts still, until its row is removed: true when it
+    /// does.
+    fn let_go(&self, thread: &ThreadId, to: BindingState) -> bool {
+        let conn = self.conn();
+        let _ = conn.execute(
+            "UPDATE thread_sandboxes SET still_runs = (state IN ('creating', 'running', 'waking') OR (still_runs != 0 AND state IN ('destroying', 'expired'))), state = ?1, shell_at = 0 WHERE thread_id = ?2",
+            params![to.as_str(), thread.as_str()],
+        );
+        let still_runs = conn.query_row("SELECT still_runs FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()], |row| row.get::<_, bool>(0)).unwrap_or(false);
+        self.note(conn, thread);
+        still_runs
     }
 
     /// Whether a member stopped the thread's sandbox (Settings, or at its
@@ -452,22 +528,28 @@ impl Store {
     /// did. No shell is taken as open in it from then on, even where its
     /// provider then fails to stop it.
     pub fn sleep_if_idle(&self, thread: &ThreadId, cutoff: Millis) -> bool {
-        self.conn()
+        let conn = self.conn();
+        let slept = conn
             .execute("UPDATE thread_sandboxes SET state = 'sleeping', shell_at = 0 WHERE thread_id = ?1 AND state = 'running' AND last_active_at <= ?2", params![thread.as_str(), cutoff])
-            .is_ok_and(|changed| changed > 0)
+            .is_ok_and(|changed| changed > 0);
+        self.note(conn, thread);
+        slept
     }
 
     /// Puts a running sandbox to sleep, idle or not, in one step with any
     /// use of it ([`Store::touch_running`]): for a member's stop, so no turn
     /// is handed to it while its grants are taken back. True when it did.
     pub fn sleep_if_running(&self, thread: &ThreadId) -> bool {
-        self.conn()
-            .execute("UPDATE thread_sandboxes SET state = 'sleeping' WHERE thread_id = ?1 AND state = 'running'", [thread.as_str()])
-            .is_ok_and(|changed| changed > 0)
+        let conn = self.conn();
+        let slept = conn.execute("UPDATE thread_sandboxes SET state = 'sleeping' WHERE thread_id = ?1 AND state = 'running'", [thread.as_str()]).is_ok_and(|changed| changed > 0);
+        self.note(conn, thread);
+        slept
     }
 
     pub fn remove(&self, thread: &ThreadId) {
-        let _ = self.conn().execute("DELETE FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()]);
+        let conn = self.conn();
+        let _ = conn.execute("DELETE FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()]);
+        self.note(conn, thread);
     }
 
     /// Notes that the thread's closed sandbox was let go: no binding is left
@@ -493,9 +575,10 @@ impl Store {
     /// Forgets the thread's binding only while it is still `link`'s, in one
     /// step: one made again since (a new link) is kept. True when it did.
     pub fn remove_if_link(&self, thread: &ThreadId, link: &NodeId) -> bool {
-        self.conn()
-            .execute("DELETE FROM thread_sandboxes WHERE thread_id = ?1 AND link_id = ?2", params![thread.as_str(), link.as_str()])
-            .is_ok_and(|changed| changed > 0)
+        let conn = self.conn();
+        let removed = conn.execute("DELETE FROM thread_sandboxes WHERE thread_id = ?1 AND link_id = ?2", params![thread.as_str(), link.as_str()]).is_ok_and(|changed| changed > 0);
+        self.note(conn, thread);
+        removed
     }
 
     /// The thread's sandbox has its conversation so far: and, the first
@@ -807,6 +890,66 @@ pub struct SandboxLinks {
     checkpointing: Mutex<HashMap<ThreadId, CheckpointSlot>>,
     /// How many refreshes run at once ([`CHECKPOINT_REFRESHES_MOST`]).
     refreshing: tokio::sync::Semaphore,
+    /// Whether threads may wait in the queue for a sandbox to have room
+    /// ([`SandboxLinks::admitting`]): nothing is looked for while none does.
+    waits: Arc<AtomicBool>,
+    /// Told that one waiting may have room now.
+    room: Arc<tokio::sync::Notify>,
+    /// Room taken for a thread as it was let in from the queue, until its
+    /// turn's wake uses it, and since when ([`KEPT_ROOM_MOST`]).
+    kept_room: Mutex<HashMap<ThreadId, (ThreadSlot, std::time::Instant)>>,
+    /// Threads let in that found no sandbox after all: the providers that
+    /// could not then, not tried for them again until when, and how many
+    /// times in a row.
+    turned_away: Mutex<HashMap<ThreadId, TurnedAway>>,
+    /// The limits threads in the queue wait on (None: the one across every
+    /// provider): room there, free or made by putting an idle sandbox to
+    /// sleep, is the first of theirs, never one's that came after.
+    line: Mutex<RoomLine>,
+    /// How many times the queue was looked at ([`SandboxLinks::room_looks`]).
+    looks: AtomicU64,
+    /// One look at who may be let in at a time ([`SandboxLinks::admit_waiting`]).
+    letting_in: tokio::sync::Mutex<()>,
+}
+
+/// Where one that asks for room ([`SandboxLinks::room_for`]) stands to the
+/// threads waiting for it in the queue. The limits hold for each alike.
+#[derive(Clone, Copy, Debug)]
+enum InLine {
+    /// Behind them: a turn that asks only now, or a member's wake.
+    Behind,
+    /// Ahead of them: the files of a job, sent from its thread's sandbox or
+    /// brought back to it. The job has no place in the queue to wait in, and
+    /// its thread may be waiting for that job; kept behind them, it would
+    /// fail, its files lost, while others wait on. At most one for each job
+    /// that runs, and its sandbox may be put to sleep again soon after.
+    Ahead,
+    /// Its turn in the queue, and how soon it is to have room jobs wait for
+    /// too.
+    Turn(Turn),
+}
+
+/// See [`SandboxLinks::line`].
+#[derive(Default)]
+struct RoomLine {
+    /// Of those waiting still as the queue was last looked at.
+    looked: HashSet<Option<SandboxProviderId>>,
+    /// Of those that began to wait since that look read the queue.
+    since: HashSet<Option<SandboxProviderId>>,
+}
+
+impl RoomLine {
+    fn waits(&self, on: &Option<SandboxProviderId>) -> bool {
+        self.looked.contains(on) || self.since.contains(on)
+    }
+}
+
+/// See [`SandboxLinks::turned_away`].
+#[derive(Clone, Debug)]
+struct TurnedAway {
+    providers: HashSet<SandboxProviderId>,
+    until: std::time::Instant,
+    times: u32,
 }
 
 /// One thread's sandbox's checkpoints, between passes over them.
@@ -1435,6 +1578,15 @@ impl SandboxLinks {
                 void_upgrade_holds(&holds, events);
             }
         });
+        // What may let in a thread waiting for a sandbox to have room, told
+        // the same way. Taken as waiting until looked at.
+        let (waits, room) = (Arc::new(AtomicBool::new(true)), Arc::new(tokio::sync::Notify::new()));
+        let told = (Arc::downgrade(&waits), room.clone());
+        record.subscribe(move |events| {
+            if told.0.upgrade().is_some_and(|waits| waits.load(Ordering::Acquire)) && events.iter().any(|e| may_let_in(e.kind)) {
+                told.1.notify_one();
+            }
+        });
         // Every link the hub knows is a sandbox's from the start, connected
         // or not, so none is ever taken for a node; and each thread is known
         // as its link's again, as before the hub stopped, so what comes for
@@ -1520,7 +1672,33 @@ impl SandboxLinks {
             unread: Default::default(),
             checkpointing: Mutex::default(),
             refreshing: tokio::sync::Semaphore::new(CHECKPOINT_REFRESHES_MOST),
+            waits,
+            room,
+            kept_room: Mutex::default(),
+            turned_away: Mutex::default(),
+            line: Mutex::default(),
+            looks: AtomicU64::new(0),
+            letting_in: tokio::sync::Mutex::default(),
         }))
+    }
+
+    /// Holds threads' sandboxes to the workspace's limits, counted beside
+    /// its jobs by `scheduler`. Set once as the hub starts; without it no
+    /// limit is held to.
+    pub fn use_scheduler(&self, scheduler: Arc<Scheduler>) {
+        let (waits, room) = (self.waits.clone(), self.room.clone());
+        scheduler.on_room(move || {
+            if waits.load(Ordering::Acquire) {
+                room.notify_one();
+            }
+        });
+        // Those a hub before this one could not destroy may run still.
+        for left in self.doomed.all() {
+            if let Ok(provider) = SandboxProviderId::parse(&left.provider) {
+                scheduler.note_undestroyed(provider, left.sandbox);
+            }
+        }
+        self.store.count_in(scheduler);
     }
 
     /// Whether cloud sandboxes' threads can reach the hub's gateway: what
@@ -1678,7 +1856,7 @@ impl SandboxLinks {
             BindingState::Destroying | BindingState::Expired => Err(Unwoken::failed("the sandbox is being destroyed")),
             // A member's wake never lets a sandbox go as wedged: only a
             // turn's reach does.
-            _ => match self.reach_said(&b, provider, false).await {
+            _ => match self.reach_said(&b, provider, false, InLine::Behind).await {
                 Ok(Reached::Link(_)) => Ok("running".into()),
                 Ok(Reached::Gone | Reached::Wedged) => Err(Unwoken::failed(format!("{} no longer has this sandbox: the thread's next turn starts a fresh one", provider.name))),
                 Err(why) => Err(why),
@@ -1728,7 +1906,7 @@ impl SandboxLinks {
     #[doc(hidden)]
     pub async fn redial_for_tests(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: EnsureOpts) -> Result<NodeId, String> {
         let _held = self.hold(thread).await;
-        self.ensure_ready_held(thread, std::slice::from_ref(provider), opts, true).await
+        self.ensure_ready_held(thread, std::slice::from_ref(provider), opts, true).await.map_err(|unready| unready.why)
     }
 
     /// Whether an older server's hold for a turn handed and not begun is
@@ -3066,7 +3244,7 @@ impl SandboxLinks {
             return Err(TRANSFER_PROVIDER_REMOVED.into());
         }
         let Some(provider) = self.try_provider_of(&b.provider).await? else { return Err(TRANSFER_PROVIDER_REMOVED.into()) };
-        match self.reach(&b, &provider, false).await {
+        match self.reach_for_files(&b, &provider).await {
             Ok(Reached::Link(link)) => {
                 self.store.touch(&owner, self.clock.now());
                 eprintln!("pill-hub: thread {owner}'s sandbox {} at {} was reached for a transfer{}", b.sandbox_id, provider.name, if &owner == thread { String::new() } else { format!(" of its helper {thread}") });
@@ -3142,7 +3320,7 @@ impl SandboxLinks {
                     self.store.touch(&owner, self.clock.now());
                     return Ok((b.link, self.begin_transfer(&owner)));
                 }
-                Some(provider) if !over && !leaving && !open => match self.reach(&b, &provider, false).await? {
+                Some(provider) if !over && !leaving && !open => match self.reach_for_files(&b, &provider).await? {
                     Reached::Link(link) => {
                         self.store.touch(&owner, self.clock.now());
                         eprintln!("pill-hub: thread {owner}'s sandbox {} at {} was reached to bring a job's files back{}", b.sandbox_id, provider.name, if &owner == thread { String::new() } else { format!(" for its helper {thread}") });
@@ -3190,7 +3368,7 @@ impl SandboxLinks {
             self.expire(&b, provider.as_ref()).await;
         }
         eprintln!("pill-hub: one is made in place of thread {owner}'s sandbox to bring a job's files back{}", if &owner == thread { String::new() } else { format!(" for its helper {thread}") });
-        let link = self.remake(&owner, &order, &opts, closed, false).await?;
+        let link = self.remake(&owner, &order, &opts, closed, false, InLine::Ahead).await.map_err(|unready| unready.why)?;
         self.forget_redials(&owner);
         self.store.touch(&owner, self.clock.now());
         Ok((link, self.begin_transfer(&owner)))
@@ -3335,7 +3513,8 @@ impl SandboxLinks {
     /// Makes, wakes or connects the thread's sandbox off the runner's loop,
     /// once at a time per thread, at the first of `candidates` that can;
     /// the runner hears when it is ready ([`Msg::SandboxReady`]) or why it
-    /// could not be ([`Msg::SandboxFailed`]). Neither is said of a turn left
+    /// could not be ([`Msg::SandboxFailed`]), or that the workspace's limits
+    /// let no more be awake now ([`Msg::SandboxFull`]). None is said of a turn left
     /// to its dropped link's redial ([`SandboxLinks::left_to_redial`]): the
     /// new link's `NodeUp`, or the away wait, sees it through.
     pub fn wake(self: &Arc<Self>, thread: &ThreadId, candidates: Vec<SandboxProvider>, opts: EnsureOpts) {
@@ -3345,11 +3524,21 @@ impl SandboxLinks {
         let (me, thread) = (self.clone(), thread.clone());
         tokio::spawn(async move {
             let got = me.ensure_ready_unless_redialled(&thread, &candidates, opts).await;
+            // Room kept for it and not used (it was up already) is let go.
+            drop(me.take_kept_room(&thread));
             me.waking.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&thread);
             let _ = match got {
-                Ok(Some(_)) => me.runner.send(Msg::SandboxReady { thread }),
+                Ok(Some(_)) => {
+                    me.turned_away.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&thread);
+                    me.runner.send(Msg::SandboxReady { thread })
+                }
                 Ok(None) => Ok(()),
-                Err(why) => {
+                Err(Unready { why, cap: Some(cap), full, failed }) => {
+                    eprintln!("pill-hub: thread {thread}'s sandbox waits for room: {why}");
+                    me.turn_away(&thread, failed);
+                    me.runner.send(Msg::SandboxFull { thread, provider: cap.provider, limits: full, why })
+                }
+                Err(Unready { why, .. }) => {
                     eprintln!("pill-hub: thread {thread}'s sandbox is not ready: {why}");
                     me.runner.send(Msg::SandboxFailed { thread, why })
                 }
@@ -3369,13 +3558,13 @@ impl SandboxLinks {
     /// drop and dial a server dropping in a loop without end.
     pub async fn ensure_ready(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts) -> Result<NodeId, String> {
         let _held = self.hold(thread).await;
-        self.ensure_ready_afresh(thread, candidates, opts).await
+        self.ensure_ready_afresh(thread, candidates, opts).await.map_err(|unready| unready.why)
     }
 
     /// [`SandboxLinks::ensure_ready`] for a wake: None, nothing dialled and
     /// the run of drops counted on, when the thread's turn is its dropped
     /// link's redial's to see through ([`SandboxLinks::left_to_redial`]).
-    async fn ensure_ready_unless_redialled(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts) -> Result<Option<NodeId>, String> {
+    async fn ensure_ready_unless_redialled(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts) -> Result<Option<NodeId>, Unready> {
         let _held = self.hold(thread).await;
         if self.left_to_redial(thread, candidates).await {
             return Ok(None);
@@ -3416,7 +3605,7 @@ impl SandboxLinks {
     }
 
     /// [`SandboxLinks::ensure_ready`], the thread's lock held.
-    async fn ensure_ready_afresh(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts) -> Result<NodeId, String> {
+    async fn ensure_ready_afresh(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts) -> Result<NodeId, Unready> {
         let found = self.live_generation(thread);
         let link = self.ensure_ready_held(thread, candidates, opts, false).await?;
         let made_anew = found.is_none() || self.live_generation(thread).is_some_and(|now| Some(now) != found);
@@ -3435,7 +3624,7 @@ impl SandboxLinks {
     async fn ensure_ready_recovering(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts, mark: Recovering) -> Result<NodeId, String> {
         let _held = self.hold(thread).await;
         let _mark = mark;
-        self.ensure_ready_held(thread, candidates, opts, false).await.inspect(|_| self.forget_redials(thread))
+        self.ensure_ready_held(thread, candidates, opts, false).await.map_err(|unready| unready.why).inspect(|_| self.forget_redials(thread))
     }
 
     /// After the hub started, a running sandbox with no turn over its link
@@ -3508,7 +3697,7 @@ impl SandboxLinks {
     /// for a dropped link's redial ([`SandboxLinks::redial`]), which makes
     /// a sandbox found gone again only for a turn of the thread's own
     /// ([`SandboxLinks::remake`]).
-    async fn ensure_ready_held(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts, from_drop: bool) -> Result<NodeId, String> {
+    async fn ensure_ready_held(self: &Arc<Self>, thread: &ThreadId, candidates: &[SandboxProvider], opts: EnsureOpts, from_drop: bool) -> Result<NodeId, Unready> {
         let usable = self.usable_of(candidates, &opts)?;
         let ids: Vec<SandboxProvider> = usable.iter().map(|p| (*p).clone()).collect();
         if let Some(link) = self.live_at(thread, &ids).filter(|_| self.live_fits(thread, &ids, &opts)) {
@@ -3536,7 +3725,7 @@ impl SandboxLinks {
                     } else {
                         None
                     };
-                    let Some(kept) = kept else { return self.upgrade_live(&b, provider).await };
+                    let Some(kept) = kept else { return self.upgrade_live(&b, provider).await.map_err(Unready::from) };
                     eprintln!("pill-hub: thread {}'s sandbox at {} serves an older pill-node and {kept}: kept as it is for now, upgraded at a later turn", b.thread, provider.name);
                     self.hold_upgrade(&b);
                 }
@@ -3559,18 +3748,18 @@ impl SandboxLinks {
                 // Kept where its files are.
                 // A dropped link's redial never takes a sandbox for wedged:
                 // only a turn's own reach does.
-                Some(provider) if !opts.contact || closed_enough(&b, provider) => match self.reach(&b, provider, !from_drop).await? {
+                Some(provider) if !opts.contact || closed_enough(&b, provider) => match self.reach_said(&b, provider, !from_drop, InLine::Behind).await.map_err(Unready::from)? {
                     Reached::Link(link) => return Ok(link),
                     // Gone at its provider: made again, there first.
                     Reached::Gone => {
                         let order: Vec<&SandboxProvider> = std::iter::once(*provider).chain(usable.iter().copied().filter(|p| p.id != b.provider)).collect();
-                        return self.remake(thread, &order, &opts, closed, from_drop).await;
+                        return self.remake(thread, &order, &opts, closed, from_drop, InLine::Behind).await;
                     }
                     // Wedged at its provider: made again at another that
                     // is usable first, there last.
                     Reached::Wedged => {
                         let order: Vec<&SandboxProvider> = usable.iter().copied().filter(|p| p.id != b.provider).chain(std::iter::once(*provider)).collect();
-                        return self.remake(thread, &order, &opts, closed, from_drop).await;
+                        return self.remake(thread, &order, &opts, closed, from_drop, InLine::Behind).await;
                     }
                 },
                 // Made at a provider it no longer runs at, or more open
@@ -3584,7 +3773,7 @@ impl SandboxLinks {
                 }
             }
         }
-        self.remake(thread, &usable, &opts, closed, from_drop).await
+        self.remake(thread, &usable, &opts, closed, from_drop, InLine::Behind).await
     }
 
     /// [`SandboxLinks::provision_in_order`], but from a dropped link's
@@ -3597,43 +3786,44 @@ impl SandboxLinks {
     ///
     /// `closed`, once asked, is kept until one is made: a try that fails
     /// leaves no binding to say so ([`Store::owe_closed`]).
-    async fn remake(self: &Arc<Self>, thread: &ThreadId, providers: &[&SandboxProvider], opts: &EnsureOpts, closed: bool, from_drop: bool) -> Result<NodeId, String> {
+    async fn remake(self: &Arc<Self>, thread: &ThreadId, providers: &[&SandboxProvider], opts: &EnsureOpts, closed: bool, from_drop: bool, line: InLine) -> Result<NodeId, Unready> {
         let closed = closed || self.store.owes_closed(thread);
         if closed {
             self.store.owe_closed(thread);
         }
         if from_drop && !self.own_turn_active(thread).await {
             eprintln!("pill-hub: thread {thread}'s sandbox was let go as its dropped link was dialled again for a helper's turn; none is made again until a turn of its own");
-            return Err("the thread's sandbox was let go, and no turn of its own runs".into());
+            return Err(String::from("the thread's sandbox was let go, and no turn of its own runs").into());
         }
-        let made = self.provision_in_order(thread, providers, opts, closed).await?;
+        let made = self.provision_in_order(thread, providers, opts, closed, line).await?;
         // Its binding says so from here.
         self.store.forget_owed_closed(thread);
         Ok(made)
     }
 
-    /// Reaches a thread's sandbox at its own provider: connected again,
-    /// woken, found gone (its binding let go), or, with
-    /// `allow_wedged_expire`, found wedged (let go too: see
-    /// [`SandboxLinks::wedged_or`]).
-    async fn reach(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool) -> Result<Reached, String> {
-        self.reach_said(b, provider, allow_wedged_expire).await.map_err(|why| why.why)
+    /// [`SandboxLinks::reach_said`] for a job's files, ahead of the threads
+    /// waiting for room ([`InLine::Ahead`]), and never let go as wedged.
+    async fn reach_for_files(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider) -> Result<Reached, String> {
+        self.reach_said(b, provider, false, InLine::Ahead).await.map_err(|why| why.why)
     }
 
-    /// As [`SandboxLinks::reach`], saying whether why it could not is
-    /// passing ([`Unwoken::transient`]: its provider out of room or busy
+    /// Reaches a thread's sandbox at its own provider: connected again,
+    /// woken (its room asked for as `line` says), found gone (its binding
+    /// let go), or, with `allow_wedged_expire`, found wedged (let go too:
+    /// see [`SandboxLinks::wedged_or`]). Err says whether why it could not
+    /// is passing ([`Unwoken::transient`]: its provider out of room or busy
     /// for now).
-    async fn reach_said(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool) -> Result<Reached, Unwoken> {
+    async fn reach_said(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
         match b.state {
             BindingState::Running | BindingState::Creating => match self.connect(b, provider, if b.state == BindingState::Creating { Start::Bootstrap } else { Start::Running }).await {
                 Ok(link) => Ok(Reached::Link(link)),
                 Err(why) => match self.on_connect_failed(b, provider, why, allow_wedged_expire, b.state == BindingState::Creating).await {
                     ConnectFailed::Settled(reached) => reached.map_err(Unwoken::failed),
                     // Asleep at its provider: woken.
-                    ConnectFailed::Stopped(_) => self.resume(b, provider, allow_wedged_expire).await,
+                    ConnectFailed::Stopped(_) => self.resume(b, provider, allow_wedged_expire, line).await,
                 },
             },
-            BindingState::Sleeping | BindingState::Waking => self.resume(b, provider, allow_wedged_expire).await,
+            BindingState::Sleeping | BindingState::Waking => self.resume(b, provider, allow_wedged_expire, line).await,
             BindingState::Destroying | BindingState::Expired => {
                 self.expire(b, Some(provider)).await;
                 Ok(Reached::Gone)
@@ -3709,8 +3899,17 @@ impl SandboxLinks {
     /// not be stopped, or still no room, it stays asleep, never let go, and
     /// why is said. One rate limited or overloaded ([`ResumeOutcome::Busy`])
     /// stays asleep as well, and no other is put to sleep for it.
-    async fn resume(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool) -> Result<Reached, Unwoken> {
+    async fn resume(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
         let never_welcomed = b.state == BindingState::Creating;
+        // Its room under the workspace's limits, held until it is awake (and
+        // counted as such) or is not to be.
+        let _slot = match self.room_for(&b.thread, provider, line).await {
+            Ok(slot) => slot,
+            Err(NoRoom { cap, tried }) => {
+                let why = format!("{} has no room to wake this thread's sandbox now: {tried} ({}). {WAKES_LATER}", provider.name, cap.why);
+                return Err(Unwoken { cap: Some(cap), ..Unwoken::transient(why) });
+            }
+        };
         self.store.set_state(&b.thread, BindingState::Waking);
         let mut said = self.sandboxes().resume(provider, &b.sandbox_id).await;
         let mut paused = 0;
@@ -3767,6 +3966,8 @@ impl SandboxLinks {
                 }
             }
             Ok(ResumeOutcome::SnapshotExpired | ResumeOutcome::NotFound) => {
+                // Never woken: nothing of it runs to be counted.
+                self.store.set_state(&b.thread, BindingState::Sleeping);
                 self.expire(b, Some(provider)).await;
                 Ok(Reached::Gone)
             }
@@ -3795,11 +3996,18 @@ impl SandboxLinks {
     /// there; with none other to put to sleep, its failure is said
     /// ([`Paused::StopBackedOff`]). Still at most one `stop` fails a call.
     async fn pause_idle_for(&self, b: &Binding, provider: &SandboxProvider) -> Paused {
-        if !(provider.effective_capabilities().resume && provider.fields.stop_action) {
+        self.pause_idle(&b.thread, &[provider]).await
+    }
+
+    /// [`SandboxLinks::pause_idle_for`], at whichever of `among` has the
+    /// sandbox idle longest: for room under a limit across them all.
+    async fn pause_idle(&self, thread: &ThreadId, among: &[&SandboxProvider]) -> Paused {
+        let among: Vec<&SandboxProvider> = among.iter().copied().filter(|p| p.effective_capabilities().resume && p.fields.stop_action).collect();
+        if among.is_empty() {
             return Paused::CannotStop;
         }
-        let mut others: Vec<Binding> =
-            self.store.all().into_iter().filter(|o| o.provider == provider.id && o.thread != b.thread && o.link != b.link && o.state == BindingState::Running && !o.sandbox_id.is_empty()).collect();
+        let at = |b: &Binding| among.iter().copied().find(|p| p.id == b.provider);
+        let mut others: Vec<Binding> = self.store.all().into_iter().filter(|o| at(o).is_some() && o.thread != *thread && o.state == BindingState::Running && !o.sandbox_id.is_empty()).collect();
         others.sort_by_cached_key(|o| self.link_last_active(o));
         let least = EVICT_IDLE_LEAST.as_millis().min(i64::MAX as u128) as i64;
         let mut backed_off: Option<String> = None;
@@ -3819,7 +4027,8 @@ impl SandboxLinks {
                 continue;
             }
             let now = self.clock.now();
-            let Some(o) = self.binding(&o.thread).filter(|o| o.state == BindingState::Running && o.provider == provider.id) else { continue };
+            let Some(o) = self.binding(&o.thread).filter(|o| o.state == BindingState::Running) else { continue };
+            let Some(provider) = at(&o) else { continue };
             if self.is_recovering(&o.thread) || now - self.link_last_active(&o) < least || self.has_active_transfer(&o.thread) || self.link_has_active_local_job(&o).await || self.link_has_active_turn(&o).await {
                 continue;
             }
@@ -3832,7 +4041,7 @@ impl SandboxLinks {
             let why = "the thread's sandbox is idle and goes to sleep to make room for another thread's";
             match self.sleep_idle(&o, provider, now - least, why, CHECKPOINT_EVICT_BUDGET).await {
                 Slept::Stopped => {
-                    eprintln!("pill-hub: thread {}'s idle sandbox {} at {} was put to sleep to make room to wake thread {}'s", o.thread, o.sandbox_id, provider.name, b.thread);
+                    eprintln!("pill-hub: thread {}'s idle sandbox {} at {} was put to sleep to make room for thread {thread}'s", o.thread, o.sandbox_id, provider.name);
                     return Paused::One;
                 }
                 // Used since it was looked at, or already gone at its
@@ -3853,6 +4062,9 @@ impl SandboxLinks {
     /// (`not_found`) is let go for good ([`SandboxLinks::expire_gone`]):
     /// never counted as running again, nor stopped again each sweep.
     async fn sleep_idle(&self, b: &Binding, provider: &SandboxProvider, cutoff: Millis, why: &str, budget: Duration) -> Slept {
+        // Counted as awake until its provider stopped it: nothing takes its
+        // room while it still runs there.
+        let _counted = self.store.ledger.get().map(|scheduler| scheduler.hold_awake_slot(&b.thread, &provider.id));
         if !self.store.sleep_if_idle(&b.thread, cutoff) {
             return Slept::InUse;
         }
@@ -3886,33 +4098,330 @@ impl SandboxLinks {
         }
     }
 
+    /// Room for `thread`'s sandbox to be awake at `provider`, under the
+    /// workspace's limits as they are now: what was kept for it there as it
+    /// was let in from the queue, else room free now, else room made by
+    /// putting another thread's idle sandbox to sleep ([`SandboxLinks::pause_idle`]),
+    /// at that provider or, for the limit across them all, at any; up to
+    /// [`RESUME_EVICTIONS_MOST`]. Held until dropped. None: no limit is
+    /// held to here ([`SandboxLinks::use_scheduler`]).
+    ///
+    /// `line`: where it stands to the threads waiting in the queue. One
+    /// [`InLine::Behind`] them takes none, free or made for it, at a limit
+    /// threads wait on already (this provider's, or the one across them all): it waits behind them,
+    /// in the queue's order. Nor is a sandbox put to sleep for it, for the
+    /// limit across them all, at a provider threads wait on: they need that
+    /// room and this one. (One in the queue's turn may: whoever waits on
+    /// that provider ahead of it was looked at first, and those behind it
+    /// come after. So may a job's files, [`InLine::Ahead`] of them all.)
+    ///
+    /// Room made is offered to the jobs waiting for it first, and theirs
+    /// where it is their turn ([`ThreadSlot::settle`]).
+    async fn room_for(&self, thread: &ThreadId, provider: &SandboxProvider, line: InLine) -> Result<Option<ThreadSlot>, NoRoom> {
+        let Some(scheduler) = self.store.ledger.get() else { return Ok(None) };
+        if let Some(kept) = self.take_kept_room(thread).filter(|kept| kept.provider == provider.id) {
+            return Ok(Some(kept));
+        }
+        let workspace = self.follow_limits().await;
+        // One counted as awake there already takes no more room.
+        let passes = !matches!(line, InLine::Behind) || self.binding(thread).is_some_and(|b| b.provider == provider.id && awake(b.state));
+        let behind = |on: Option<SandboxProviderId>| !passes && self.line.lock().unwrap_or_else(std::sync::PoisonError::into_inner).waits(&on);
+        let waits_behind = || {
+            let on = [None, Some(provider.id.clone())].into_iter().find(|on| behind(on.clone()))?;
+            let why = if on.is_none() { "threads wait for a cloud sandbox already".to_owned() } else { format!("threads wait for {} already", provider.name) };
+            Some(NoRoom { cap: ThreadCap { provider: on, why }, tried: "other threads wait for its room".to_owned() })
+        };
+        // Looked at before any claim is made: one that never gets its room
+        // is not in the way of those ahead of it meanwhile.
+        if let Some(ahead) = waits_behind() {
+            return Err(ahead);
+        }
+        let turn = match line {
+            InLine::Turn(turn) => turn,
+            InLine::Behind | InLine::Ahead => self.turn_to_be(thread).await,
+        };
+        let mut slot = scheduler.thread_slot_for(thread, &provider.id, turn);
+        let (mut slept, mut last) = (0, Paused::NoneIdle);
+        while let Some(cap) = slot.short.as_ref().filter(|_| slept < RESUME_EVICTIONS_MOST) {
+            // One may have begun to wait meanwhile.
+            if let Some(ahead) = waits_behind() {
+                return Err(ahead);
+            }
+            last = match (&cap.provider, &workspace) {
+                (None, Some(ws)) => self.pause_idle(thread, &ws.sandbox_providers.iter().filter(|p| !behind(Some(p.id.clone()))).collect::<Vec<_>>()).await,
+                _ => self.pause_idle(thread, &[provider]).await,
+            };
+            if last != Paused::One {
+                break;
+            }
+            slept += 1;
+            slot.settle();
+        }
+        match slot.short.take() {
+            None => Ok(Some(slot)),
+            Some(cap) => Err(NoRoom { cap, tried: no_room_tried(&last, slept) }),
+        }
+    }
+
+    /// How soon a thread not in the queue is to have room jobs wait for too:
+    /// as it would were it to wait there.
+    async fn turn_to_be(&self, thread: &ThreadId) -> Turn {
+        let (thread, now) = (thread.clone(), self.clock.now());
+        self.record.read(move |store| store.sandbox_wait_standing(&thread, now)).await.map_or(Turn::Fair, |(run_next, person_waiting)| turn_of(run_next, person_waiting))
+    }
+
+    /// The workspace now, its limits taken up by the scheduler: it reads
+    /// them itself only while jobs wait or run.
+    async fn follow_limits(&self) -> Option<pill_proto::Workspace> {
+        let workspace = self.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.ok().flatten();
+        if let (Some(scheduler), Some(_)) = (self.store.ledger.get(), &workspace) {
+            scheduler.configure(workspace.as_ref());
+        }
+        workspace
+    }
+
+    fn take_kept_room(&self, thread: &ThreadId) -> Option<ThreadSlot> {
+        self.kept_room.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread).map(|(slot, _)| slot)
+    }
+
     /// Makes the thread a fresh sandbox at the first of `providers` that
     /// can, in order. A provider that cannot now passes it to the next; one
     /// refused for what was asked of it ends the tries. Never anywhere but
     /// these: with none left, why each could not. Of several, those lately
     /// seen paused by their operator are tried last ([`unpaused_first`]).
-    async fn provision_in_order(self: &Arc<Self>, thread: &ThreadId, providers: &[&SandboxProvider], opts: &EnsureOpts, closed: bool) -> Result<NodeId, String> {
-        let ordered = unpaused_first(providers, |p| self.sandboxes().provider_paused_reason(&p.id).is_some());
+    ///
+    /// One with as many awake as the workspace's limits let it, and none
+    /// idle to put to sleep, passes it on as well; with none left to make
+    /// it, it waits for their room ([`Unready::cap`]): that provider's
+    /// where one alone is full, else any's, in line at each full one
+    /// ([`Unready::full`]).
+    async fn provision_in_order(self: &Arc<Self>, thread: &ThreadId, providers: &[&SandboxProvider], opts: &EnsureOpts, closed: bool, line: InLine) -> Result<NodeId, Unready> {
+        let mut ordered = unpaused_first(providers, |p| self.sandboxes().provider_paused_reason(&p.id).is_some());
+        // Where room was kept for it, first: one ahead was full then.
+        let kept = self.kept_room.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).map(|(slot, _)| slot.provider.clone());
+        if let Some(at) = ordered.iter().position(|p| Some(&p.id) == kept.as_ref()) {
+            let kept = ordered.remove(at);
+            ordered.insert(0, kept);
+        }
         let providers = ordered.as_slice();
         let mut refused: Vec<(String, String)> = Vec::new();
+        let mut full: Vec<ThreadCap> = Vec::new();
+        let mut failed: HashSet<SandboxProviderId> = HashSet::new();
         for (at, provider) in providers.iter().enumerate() {
             let next = providers.get(at + 1);
             let (isolated, inbound) = made_as(provider, closed);
+            let _slot = match self.room_for(thread, provider, line).await {
+                Ok(slot) => slot,
+                Err(NoRoom { cap, tried }) => {
+                    refused.push((provider.name.clone(), format!("at capacity: {}, and {tried}", cap.why)));
+                    let everywhere = cap.provider.is_none();
+                    full.push(cap);
+                    if everywhere {
+                        break;
+                    }
+                    continue;
+                }
+            };
             match self.provision(thread, provider, opts, (isolated, closed, &inbound), next.is_some()).await {
                 Ok(link) => return Ok(link),
                 Err(Unmade { why, failover, .. }) => {
                     refused.push((provider.name.clone(), why.clone()));
-                    match next {
-                        Some(next) if failover => eprintln!("pill-hub: thread {thread}'s sandbox could not be made at {}, so {} is tried: {why}", provider.name, next.name),
-                        _ => break,
+                    if !failover {
+                        // Refused for what was asked, or by the hub: room
+                        // elsewhere changes nothing of it. The last one's
+                        // own failure leaves the full ones to wait for.
+                        if next.is_some() {
+                            full.clear();
+                        }
+                        failed.insert(provider.id.clone());
+                        break;
+                    }
+                    failed.insert(provider.id.clone());
+                    if let Some(next) = next {
+                        eprintln!("pill-hub: thread {thread}'s sandbox could not be made at {}, so {} is tried: {why}", provider.name, next.name);
                     }
                 }
             }
         }
-        Err(match refused.as_slice() {
+        let why = match refused.as_slice() {
             [(_, why)] if providers.len() == 1 => why.clone(),
             _ => format!("no sandbox provider could make this thread's sandbox: {}", refused.iter().map(|(name, why)| format!("{name}: {why}")).collect::<Vec<_>>().join("; ")),
+        };
+        let limits = full.iter().map(|cap| cap.provider.clone()).collect();
+        let cap = match full.len() {
+            0 | 1 => full.pop(),
+            _ => Some(ThreadCap { provider: None, why: why.clone() }),
+        };
+        Err(Unready { why, cap: cap.map(Box::new), full: limits, failed })
+    }
+
+    /// A thread's turn waits in the queue for a sandbox to have room now
+    /// ([`pill_proto::Capacity::Sandbox`]), under each of `limits` (a
+    /// provider's, or None: the one across them all): looked for until it is
+    /// let in, and no thread that asks after it has that room first. Room at
+    /// any other provider is not in question.
+    pub fn waits_for_room(&self, limits: impl IntoIterator<Item = Option<SandboxProviderId>>) {
+        self.line.lock().unwrap_or_else(std::sync::PoisonError::into_inner).since.extend(limits);
+        self.waits.store(true, Ordering::Release);
+        self.room.notify_one();
+    }
+
+    /// The scheduler that counts its sandboxes with the jobs.
+    #[doc(hidden)]
+    pub fn scheduler_for_tests(&self) -> Option<Arc<Scheduler>> {
+        self.store.ledger.get().cloned()
+    }
+
+    /// How many times the queue was looked at for threads to let in.
+    pub fn room_looks(&self) -> u64 {
+        self.looks.load(Ordering::Relaxed)
+    }
+
+    /// `thread`, let in or tried for the first time, found every provider
+    /// full or, in `failed`, failing: those are not tried for it again for
+    /// a while, longer each time in a row, so it is never let in over and
+    /// over to one that fails it.
+    fn turn_away(&self, thread: &ThreadId, failed: HashSet<SandboxProviderId>) {
+        let mut away = self.turned_away.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if failed.is_empty() {
+            away.remove(thread);
+            return;
+        }
+        let times = away.get(thread).map_or(0, |a| a.times).saturating_add(1);
+        let wait = ROOM_LOOK_EVERY.saturating_mul(1 << times.min(5));
+        away.insert(thread.clone(), TurnedAway { providers: failed, until: std::time::Instant::now() + wait, times });
+    }
+
+    /// Lets in the threads waiting in the queue for a sandbox to have room,
+    /// as it does: looked at whenever a job or a thread's sandbox lets some
+    /// go, the limits or the queue's order change, and every
+    /// [`ROOM_LOOK_EVERY`] (a sandbox idle long enough to be put to sleep
+    /// tells nobody). Nothing is read while none waits.
+    pub fn admitting(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let kept = !me.kept_room.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty();
+                if me.waits.load(Ordering::Acquire) || kept {
+                    let _ = tokio::time::timeout(ROOM_LOOK_EVERY, me.room.notified()).await;
+                } else {
+                    me.room.notified().await;
+                }
+                me.admit_waiting().await;
+            }
         })
+    }
+
+    /// One look of [`SandboxLinks::admitting`]: each waiting thread, in the
+    /// queue's order, takes room first and only then is let in
+    /// (`hub.sandbox_admit`), so none starts to find none, nor passes one
+    /// ahead of it that could have had it. One whose providers are full is
+    /// passed over for those behind it that wait for others. How many were
+    /// let in.
+    pub async fn admit_waiting(&self) -> usize {
+        let _one = self.letting_in.lock().await;
+        self.looks.fetch_add(1, Ordering::Relaxed);
+        // Room kept for a turn that never came for it: this look's to give.
+        let stale: Vec<ThreadSlot> = {
+            let mut kept = self.kept_room.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let gone: Vec<ThreadId> = kept.iter().filter(|(_, (_, since))| since.elapsed() >= KEPT_ROOM_MOST).map(|(t, _)| t.clone()).collect();
+            gone.iter().filter_map(|t| kept.remove(t)).map(|(slot, _)| slot).collect()
+        };
+        stale.into_iter().for_each(ThreadSlot::let_go_untold);
+        {
+            // Those that began to wait until now are in what is read next.
+            let mut line = self.line.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let since = std::mem::take(&mut line.since);
+            line.looked.extend(since);
+        }
+        let now = self.clock.now();
+        let Ok((any, waiters)) = self.record.read(move |store| Ok((store.sandbox_wait_any()?, store.sandbox_waiters(now)?))).await else { return 0 };
+        if !any {
+            // One parked since that read says so itself, after this.
+            self.waits.store(false, Ordering::Release);
+            self.turned_away.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+            self.now_waiting(HashSet::new(), Vec::new());
+            return 0;
+        }
+        self.waits.store(true, Ordering::Release);
+        let Some(workspace) = self.follow_limits().await else { return 0 };
+        let leaving = self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        // The limits found full on this look: never tried twice in it.
+        let mut full: HashSet<Option<SandboxProviderId>> = HashSet::new();
+        // Those still waiting for room, and the limits they wait on.
+        let (mut line, mut waiting) = (HashSet::new(), Vec::new());
+        let mut let_in = 0;
+        for waiter in waiters {
+            let thread = &waiter.thread;
+            let bound = self.binding(thread).filter(|b| !b.sandbox_id.is_empty());
+            if !bound.as_ref().is_some_and(|b| awake(b.state)) {
+                let away = self.turned_away.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).filter(|a| a.until > std::time::Instant::now()).map(|a| a.providers.clone()).unwrap_or_default();
+                // One asleep wakes where its files are, and nowhere else.
+                let asleep = bound.filter(|b| b.state == BindingState::Sleeping && waiter.providers.contains(&b.provider)).map(|b| b.provider);
+                let among: Vec<&SandboxProvider> = waiter
+                    .providers
+                    .iter()
+                    .filter(|id| asleep.as_ref().is_none_or(|at| at == *id) && !leaving.contains(*id) && !away.contains(*id))
+                    .filter_map(|id| workspace.sandbox_providers.iter().find(|p| &p.id == id))
+                    .collect();
+                let mut slot = None;
+                let mut short: HashSet<Option<SandboxProviderId>> = HashSet::new();
+                for provider in &among {
+                    if full.contains(&None) {
+                        short.insert(None);
+                        break;
+                    }
+                    let here = Some(provider.id.clone());
+                    if full.contains(&here) {
+                        short.insert(here);
+                        continue;
+                    }
+                    match self.room_for(thread, provider, InLine::Turn(waiter_turn(&waiter))).await {
+                        Ok(got) => {
+                            slot = got;
+                            break;
+                        }
+                        Err(NoRoom { cap, .. }) => {
+                            short.insert(cap.provider.clone());
+                            full.insert(cap.provider);
+                        }
+                    }
+                }
+                let Some(slot) = slot else {
+                    if !short.is_empty() {
+                        line.extend(short);
+                        waiting.push(ThreadWait { providers: among.iter().map(|p| p.id.clone()).collect(), turn: waiter_turn(&waiter) });
+                    }
+                    continue;
+                };
+                self.kept_room.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(thread.clone(), (slot, std::time::Instant::now()));
+            }
+            let id = format!("sandbox-admit:{thread}:{}", self.fresh_link(self.clock.now()));
+            let command = pill_proto::Command::HubSandboxAdmit(pill_proto::command::OnThread { thread: thread.clone() });
+            match self.record.hub(id, command).await {
+                Ok(applied) if applied.output == pill_proto::Output::Started => let_in += 1,
+                // Something else holds it, or it waits no more: its room is
+                // those behind it's on this look, never a reason to look
+                // again for it at once.
+                _ => {
+                    if let Some(slot) = self.take_kept_room(thread) {
+                        slot.let_go_untold();
+                    }
+                }
+            }
+        }
+        self.now_waiting(line, waiting);
+        let_in
+    }
+
+    /// What a look at the queue left waiting: `line`, the limits they wait
+    /// on, for those that ask after them, and `waiting`, for the jobs that
+    /// share those limits.
+    fn now_waiting(&self, line: HashSet<Option<SandboxProviderId>>, waiting: Vec<ThreadWait>) {
+        self.line.lock().unwrap_or_else(std::sync::PoisonError::into_inner).looked = line;
+        if let Some(scheduler) = self.store.ledger.get() {
+            scheduler.threads_wait(waiting);
+        }
     }
 
     /// Makes the thread a fresh sandbox, with a fresh secret, and connects
@@ -4011,7 +4520,7 @@ impl SandboxLinks {
             }
         };
         if let Err(why) = self.store.put(&b) {
-            self.destroy_or_doom(provider, &b).await;
+            self.destroy_or_doom(provider, &b, true).await;
             forget(&b);
             return Err(Unmade::here(why));
         }
@@ -4663,11 +5172,12 @@ impl SandboxLinks {
             self.owe_closed(b, self.thread_fate(&b.thread).await);
         }
         self.close(&b.thread, why);
-        self.store.set_state(&b.thread, BindingState::Expired);
+        let still_runs = self.store.let_go(&b.thread, BindingState::Expired);
+        let _counted = self.count_until_gone(b, still_runs);
         if let Some(provider) = provider.filter(|p| p.id == b.provider) {
-            self.destroy_or_doom(provider, b).await;
+            self.destroy_or_doom(provider, b, still_runs).await;
         } else if let Some(provider) = self.provider_of(&b.provider).await {
-            self.destroy_or_doom(&provider, b).await;
+            self.destroy_or_doom(&provider, b, still_runs).await;
         }
         self.forget_expired(b, why).await;
     }
@@ -4771,9 +5281,18 @@ impl SandboxLinks {
         let _ = self.keys.drop_secret(&b.secret_key);
     }
 
+    /// `b`'s sandbox, let go while awake (`still_runs`), counted as awake
+    /// until this is dropped, whatever its row says meanwhile: nothing takes
+    /// its room before its provider destroyed it.
+    fn count_until_gone(&self, b: &Binding, still_runs: bool) -> Option<crate::placement::AwakeSlot> {
+        self.store.ledger.get().filter(|_| still_runs).map(|scheduler| scheduler.hold_awake_slot(&b.thread, &b.provider))
+    }
+
     /// Destroys a thread's sandbox let go; one that cannot be destroyed now
-    /// is said and noted, and the reaper destroys it once it can.
-    async fn destroy_or_doom(&self, provider: &SandboxProvider, b: &Binding) {
+    /// is said and noted, and the reaper destroys it once it can. Until then
+    /// one that may run still (`still_runs`) counts as it does, its binding
+    /// gone or not.
+    async fn destroy_or_doom(&self, provider: &SandboxProvider, b: &Binding, still_runs: bool) {
         if b.sandbox_id.is_empty() {
             return;
         }
@@ -4783,6 +5302,9 @@ impl SandboxLinks {
         if let Err(why) = self.sandboxes().destroy_gone_ok_fast(provider, &b.sandbox_id).await {
             eprintln!("pill-hub: thread {}'s sandbox {} at {} could not be destroyed yet, and is tried again: {why}", b.thread, b.sandbox_id, provider.name);
             self.doomed.add(crate::sandboxes::Leased { provider: provider.id.to_string(), sandbox: b.sandbox_id.clone(), job: format!("{DOOMED_OF}{}", b.thread), doomed: true, kept: false });
+            if let Some(scheduler) = self.store.ledger.get().filter(|_| still_runs) {
+                scheduler.note_undestroyed(b.provider.clone(), b.sandbox_id.clone());
+            }
         }
     }
 
@@ -4849,7 +5371,10 @@ impl SandboxLinks {
             return false;
         }
         // Going before its turn is ended: nothing reaches or wakes it since.
-        self.store.set_state(thread, BindingState::Destroying);
+        // Its room is its own until it is destroyed: past this too, by its
+        // row, where its provider cannot now.
+        let still_runs = self.store.let_go(thread, BindingState::Destroying);
+        let _counted = self.count_until_gone(&b, still_runs);
         if let Some(why) = end_turn {
             let open = self.transcripts.view(thread).is_some_and(|view| view.turn_open);
             let row = self.thread_row(thread).await;
@@ -5060,7 +5585,11 @@ impl SandboxLinks {
         // Asleep before its grants are taken back, in one step with any use
         // of it: a turn handed to it after this finds it asleep and waits to
         // wake it, never granted on it meanwhile.
+        // Counted as awake until its provider stopped it, or says it runs on:
+        // nothing takes its room while it still runs there.
+        let counted = self.store.ledger.get().map(|scheduler| scheduler.hold_awake_slot(&thread, &provider.id));
         let slept = self.store.sleep_if_running(&thread);
+        let _counted = counted.filter(|_| slept);
         // Never woken by the hub itself for a turn this cuts (P2-1).
         self.store.set_member_stopped(&thread, true);
         self.forget_redials(&thread);
@@ -5397,7 +5926,15 @@ impl SandboxLinks {
         // as they are, or as they were when removed.
         let mut at = providers.clone();
         at.extend(self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|p| !providers.iter().any(|q| q.id == p.id)).cloned());
+        let counted = self.store.ledger.get().map(|scheduler| (scheduler, scheduler.undestroyed()));
         crate::sandboxes::destroy_leftovers(self.sandboxes(), &at, &self.doomed, true).await;
+        // Noted before they are counted: one counted and noted no more is
+        // gone.
+        if let Some((scheduler, mut gone)) = counted {
+            let left = self.doomed.all();
+            gone.retain(|(provider, sandbox)| !left.iter().any(|l| l.provider == provider.as_str() && l.sandbox == *sandbox));
+            scheduler.note_destroyed(&gone);
+        }
         // Each provider's threads' live sandboxes now.
         let mut live = self.live_thread_counts();
         let mut slept = 0;
@@ -5406,13 +5943,18 @@ impl SandboxLinks {
         // from the last sweep that saw it open.
         let up: Vec<Binding> = self.store.all().into_iter().filter(|b| b.state == BindingState::Running).collect();
         futures_util::future::join_all(up.iter().map(|b| self.link_has_open_shell(b))).await;
-        let (destroying, mut running): (Vec<Binding>, Vec<Binding>) = self.store.all().into_iter().filter(|b| matches!(b.state, BindingState::Destroying | BindingState::Running)).partition(|b| b.state == BindingState::Destroying);
+        let (destroying, mut running): (Vec<Binding>, Vec<Binding>) = self.store.all().into_iter().filter(|b| matches!(b.state, BindingState::Destroying | BindingState::Expired | BindingState::Running)).partition(|b| b.state != BindingState::Running);
         for b in destroying {
             // Never one being torn down now (its checkpoint taken under
             // its lock): looked at again, held.
             let Some(_held) = self.try_hold(&b.thread) else { continue };
-            let Some(b) = self.binding(&b.thread).filter(|cur| cur.state == BindingState::Destroying && cur.link == b.link) else { continue };
-            self.destroy_now(&b).await;
+            let Some(b) = self.binding(&b.thread).filter(|cur| cur.link == b.link) else { continue };
+            match b.state {
+                BindingState::Destroying => self.destroy_now(&b).await,
+                // The hub stopped as it was let go.
+                BindingState::Expired => self.expire(&b, None).await,
+                _ => {}
+            }
         }
         // Idle longest first: under pressure, those go to sleep first.
         running.sort_by_cached_key(|b| self.link_last_active(b));
@@ -5512,9 +6054,10 @@ impl SandboxLinks {
     }
 }
 
-/// A provider's threads' sandboxes: live (being made, running or waking)
-/// and asleep, and of the live ones those that run now (`running`: bound
-/// to a sandbox and `running` alone, as a provider's row counts them).
+/// A provider's threads' sandboxes: live (being made, running or waking, or
+/// let go and not destroyed yet) and asleep, and of the live ones those that
+/// run now (`running`: bound to a sandbox and `running` alone, as a
+/// provider's row counts them).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThreadVms {
     pub live: usize,
@@ -5607,15 +6150,92 @@ fn no_room_tried(last: &Paused, paused: u32) -> String {
 pub struct Unwoken {
     pub why: String,
     pub transient: bool,
+    /// Kept asleep by the workspace's own limits: which.
+    pub cap: Option<ThreadCap>,
+}
+
+/// Why a thread's sandbox is not ready: its words, and, where all that
+/// keeps it is the workspace's limits, which: its turn waits in the queue
+/// for their room. `full`: each limit found full, `failed`: the providers
+/// tried that could not make it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Unready {
+    why: String,
+    cap: Option<Box<ThreadCap>>,
+    full: Vec<Option<SandboxProviderId>>,
+    failed: HashSet<SandboxProviderId>,
+}
+
+impl From<String> for Unready {
+    fn from(why: String) -> Unready {
+        Unready { why, cap: None, full: Vec::new(), failed: HashSet::new() }
+    }
+}
+
+impl From<Unwoken> for Unready {
+    fn from(unwoken: Unwoken) -> Unready {
+        let full = unwoken.cap.iter().map(|cap| cap.provider.clone()).collect();
+        Unready { why: unwoken.why, cap: unwoken.cap.map(Box::new), full, failed: HashSet::new() }
+    }
+}
+
+/// No room for one more thread's sandbox under a limit
+/// ([`SandboxLinks::room_for`]), and what was tried to make some.
+struct NoRoom {
+    cap: ThreadCap,
+    tried: String,
+}
+
+/// How soon a thread waiting in the queue is to have room jobs wait for too.
+fn waiter_turn(waiter: &pill_record::SandboxWaiter) -> Turn {
+    turn_of(waiter.run_next, waiter.person_waiting)
+}
+
+fn turn_of(run_next: bool, person_waiting: bool) -> Turn {
+    if run_next {
+        Turn::Next
+    } else if person_waiting {
+        Turn::Person
+    } else {
+        Turn::Fair
+    }
+}
+
+/// How often a thread waiting for a sandbox to have room is looked at with
+/// nothing told: past [`EVICT_IDLE_LEAST`], so one just gone idle is found.
+pub const ROOM_LOOK_EVERY: Duration = Duration::from_secs(10);
+
+/// How long room is kept for a turn let in from the queue that never comes
+/// to use it (stopped as it started).
+const KEPT_ROOM_MOST: Duration = Duration::from_secs(60);
+
+/// Whether an event may let in a thread waiting for a cloud sandbox's room:
+/// the queue's order, what else held it, or the limits changed. Room itself
+/// is told by the scheduler ([`Scheduler::on_room`]).
+fn may_let_in(kind: pill_proto::EventKind) -> bool {
+    use pill_proto::EventKind as E;
+    matches!(
+        kind,
+        E::QueueRunNext
+            | E::QueueMoved
+            | E::TurnEnded
+            | E::RoleUpdated
+            | E::HubStateSet
+            | E::ProjectResumed
+            | E::ProjectStarted
+            | E::SandboxProviderAdded
+            | E::SandboxProviderUpdated
+            | E::SandboxProviderReordered
+    )
 }
 
 impl Unwoken {
     fn failed(why: impl Into<String>) -> Unwoken {
-        Unwoken { why: why.into(), transient: false }
+        Unwoken { why: why.into(), transient: false, cap: None }
     }
 
     fn transient(why: impl Into<String>) -> Unwoken {
-        Unwoken { why: why.into(), transient: true }
+        Unwoken { why: why.into(), transient: true, cap: None }
     }
 }
 
@@ -5647,11 +6267,17 @@ enum Slept {
     StopFailed(String),
 }
 
-/// The most jobs a member set a provider: a number alone. Left unset (its
-/// default) or unlimited, None: no pressure is weighed there
-/// ([`pressure_idle`]).
+/// The most a member set a provider that its threads' sandboxes are weighed
+/// against: a number alone. The tightest of its threads' and its sandboxes'
+/// limits, else, with neither set, its jobs'. Left unset or unlimited, None:
+/// no pressure is weighed there ([`pressure_idle`]).
 pub fn member_set_most(limits: &pill_proto::places::SandboxJobLimits, provider: &SandboxProviderId) -> Option<u32> {
-    limits.providers.get(provider).and_then(|l| l.max_jobs).and_then(|cap| cap.count()).filter(|n| *n > 0)
+    let of = limits.providers.get(provider)?;
+    let set = match (of.max_threads, of.max_sandboxes) {
+        (None, None) => of.max_jobs,
+        (threads, both) => [threads, both].into_iter().flatten().reduce(|a, b| a.least(b)),
+    };
+    set.and_then(|cap| cap.count()).filter(|n| *n > 0)
 }
 
 /// At or past this share (in percent) of the most jobs a provider was set,
@@ -6565,6 +7191,19 @@ pub(crate) mod tests {
         assert_eq!(member_set_most(&limits, &unlimited), None);
         assert_eq!(member_set_most(&limits, &SandboxProviderId::parse("sbx_01JD0000000000000000000009").unwrap()), None, "never set at all");
         let full = Duration::from_secs(30 * 60);
+        // Threads' own limit and the sandboxes' weigh before the jobs': the
+        // tighter number, and jobs' only with neither set.
+        let of = |sandboxes: Option<JobCap>, threads: Option<JobCap>| {
+            let own = pill_proto::places::ProviderJobLimits { max_sandboxes: sandboxes, max_threads: threads, max_jobs: Some(JobCap::Count(3)), ..Default::default() };
+            member_set_most(&pill_proto::places::SandboxJobLimits { providers: [(set.clone(), own)].into(), ..Default::default() }, &set)
+        };
+        let n = JobCap::Count;
+        assert_eq!(of(None, None), Some(3));
+        assert_eq!(of(Some(n(50)), None), Some(50));
+        assert_eq!(of(Some(n(50)), Some(n(40))), Some(40));
+        assert_eq!(of(Some(n(30)), Some(n(40))), Some(30));
+        assert_eq!(of(Some(JobCap::Unlimited), Some(n(40))), Some(40));
+        assert_eq!(of(None, Some(JobCap::Unlimited)), None, "unlimited, whatever its jobs");
         assert_eq!(pressure_idle(full, 8, member_set_most(&limits, &unset)), full, "8 of a default 8: as set");
         assert_eq!(pressure_idle(full, 60, member_set_most(&limits, &set)), PRESSURE_IDLE_CRITICAL);
     }
@@ -7419,6 +8058,67 @@ pub(crate) mod tests {
         store.conn().execute_batch("DROP TABLE thread_sandboxes").unwrap();
         assert_eq!(store.thread_vm_counts(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sandbox let go while awake counts until its row is gone, across a
+    /// restart too; one asleep, or marked asleep since, does not. One a hub
+    /// from before this was kept left `destroying` counts as it may run.
+    #[test]
+    fn a_sandbox_let_go_counts_until_its_row_is_gone() {
+        let dir = std::env::temp_dir().join(format!("pill-let-go-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sandbox_threads.db");
+        let mut ids = pill_proto::IdGen::new();
+        let provider: SandboxProviderId = ids.id(1);
+        let live = |store: &Store| {
+            let (scheduler, _n) = Scheduler::new(16, crate::placement::Pace::default(), None);
+            store.count_in(scheduler.clone());
+            let counts = store.thread_vm_counts().unwrap().get(&provider).map_or(0, |c| c.live);
+            (scheduler.status()["live_sandboxes"].as_u64().unwrap() as usize, counts)
+        };
+        let threads: Vec<ThreadId> = (0..6).map(|_| ids.id(2)).collect();
+        let store = Store::open(&path).unwrap();
+        for (thread, state) in threads.iter().zip([BindingState::Running, BindingState::Creating, BindingState::Waking, BindingState::Sleeping, BindingState::Running, BindingState::Running]) {
+            let link = ids.id(3);
+            store
+                .put(&Binding { thread: thread.clone(), provider: provider.clone(), sandbox_id: format!("sb-{thread}"), link, state, isolated: true, inbound: String::new(), last_active_at: 1, created_at: 1, secret_key: String::new(), closed: false, fresh: false, workspace: String::new() })
+                .unwrap();
+        }
+        let gone = |n: usize, to| store.let_go(&threads[n], to);
+        assert!(gone(0, BindingState::Destroying) && gone(1, BindingState::Expired) && gone(2, BindingState::Destroying));
+        assert!(gone(0, BindingState::Expired), "let go twice, it runs still");
+        assert!(!gone(3, BindingState::Destroying), "asleep: it ran nothing");
+        assert!(gone(4, BindingState::Destroying));
+        store.set_state(&threads[4], BindingState::Sleeping);
+        assert!(!gone(4, BindingState::Destroying), "stopped meanwhile");
+        assert_eq!(live(&store), (4, 4), "three let go awake, and the one running");
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(live(&store), (4, 4), "as the hub starts again");
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let (scheduler, _n) = Scheduler::new(16, crate::placement::Pace::default(), None);
+        store.count_in(scheduler.clone());
+        for thread in &threads[..3] {
+            store.remove(thread);
+        }
+        assert_eq!(scheduler.status()["live_sandboxes"], serde_json::json!(1));
+        store.conn().execute_batch("ALTER TABLE thread_sandboxes DROP COLUMN still_runs").unwrap();
+        drop(store);
+        assert_eq!(live(&Store::open(&path).unwrap()), (3, 3), "the two left destroying, and the one running");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// In line at two full providers, a thread holds back who asks after it
+    /// there alone: neither at a third nor under the limit across them all.
+    #[test]
+    fn a_thread_in_line_at_full_providers_holds_no_other_back() {
+        let mut ids = pill_proto::IdGen::new();
+        let [a, b, c]: [SandboxProviderId; 3] = std::array::from_fn(|n| ids.id(n as i64 + 1));
+        let mut line = RoomLine::default();
+        line.since.extend([Some(a.clone()), Some(b.clone())]);
+        assert!(line.waits(&Some(a)) && line.waits(&Some(b)));
+        assert!(!line.waits(&Some(c)) && !line.waits(&None));
     }
 
     /// Transfers to and from a thread's cloud sandbox
@@ -8511,6 +9211,101 @@ esac
             assert!(w.links().binding(&thread).is_none());
             let (_, _pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
             assert_eq!(w.made_so_far(), 3);
+        }
+
+        /// One made for a pull is held to the limits as a turn's is: with no
+        /// room it is made later, the files kept, never past the limit; with
+        /// an idle one to put to sleep, in its place.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_pull_waits_for_room_under_the_limits() {
+            let mut w = World::start("pull-full").await;
+            let (busy, _) = w.placed("Busy").await;
+            let (thread, _) = w.placed("Build").await;
+            assert!(w.links().teardown(&thread, None).await);
+            let provider = w.provider.id.clone();
+            w.said("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 1 })).await;
+            let why = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap_err();
+            assert!(transfer_wake_passes(&why) && !transfer_wake_is_final(&why), "{why}");
+            assert_eq!((w.made_so_far(), w.state(&busy)), (2, BindingState::Running), "none made, none cut: {why}");
+            assert!(!w.links().has_active_transfer(&thread));
+
+            w.clock.advance(EVICT_IDLE_LEAST.as_millis() as i64 + 1_000);
+            let (_, _pin) = w.links().ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+            assert_eq!((w.made_so_far(), w.state(&busy), w.state(&thread)), (3, BindingState::Sleeping, BindingState::Running));
+        }
+
+        /// While threads wait in the queue for room, a job's files still
+        /// reach its thread's sandbox: sent from it, brought back to it, or
+        /// to one made in its place, each has an idle one put to sleep, where
+        /// a turn that asks only now waits behind them. Never past the limit,
+        /// a provider's or the one across them all: with none idle they wait.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_jobs_files_go_ahead_of_the_threads_waiting_for_room_within_the_limits() {
+            for across_all in [false, true] {
+                let mut w = World::start(if across_all { "files-ahead-all" } else { "files-ahead" }).await;
+                let id = w.provider.id.clone();
+                let (thread, link) = w.placed("Build").await;
+                assert_eq!(w.reaped().await, 1);
+                let (busy, _) = w.placed("Busy").await;
+                let (idle, idle_link) = w.placed("Idle").await;
+                let (_, _busy_pin) = w.links().ensure_connected_for_thread(&busy, None).await.unwrap().unwrap();
+                match across_all {
+                    false => w.said("sandbox_provider.update", json!({ "provider": id, "max_sandboxes": 2 })).await,
+                    true => w.said("sandbox_provider.reorder", json!({ "sandboxes_at_once": 2 })).await,
+                };
+                let links = w.links().clone();
+                // As a look at the queue leaves it with a thread waiting, and
+                // no look after it.
+                let _no_look = links.letting_in.lock().await;
+                let on = (!across_all).then(|| id.clone());
+                links.now_waiting(HashSet::from([on.clone()]), vec![ThreadWait { providers: vec![id.clone()], turn: Turn::Fair }]);
+                let rest = || w.clock.advance(EVICT_IDLE_LEAST.as_millis() as i64 + 1_000);
+                let up = || {
+                    let up: Vec<ThreadId> = links.store.all().into_iter().filter(|b| awake(b.state)).map(|b| b.thread).collect();
+                    assert!(up.len() <= 2 && up.contains(&busy), "past the limit, or one in use cut: {up:?}");
+                    up
+                };
+
+                // One at work, one idle, a thread waiting: a turn that asks
+                // only now waits behind it.
+                rest();
+                let why = links.ensure_ready(&thread, std::slice::from_ref(&w.provider), EnsureOpts::default()).await.unwrap_err();
+                assert!(why.contains("threads wait for"), "{why}");
+                assert!(up().contains(&idle), "none put to sleep for it");
+
+                // The job's folder is sent.
+                let (got, pin) = links.ensure_connected_for_thread(&thread, Some(&link)).await.unwrap().unwrap();
+                assert_eq!((&got, w.state(&idle)), (&link, BindingState::Sleeping), "in the idle one's room");
+                assert!(up().contains(&thread));
+                // Both in use: the other's files wait, nothing cut for them.
+                rest();
+                let why = links.ensure_connected_for_thread(&idle, Some(&idle_link)).await.unwrap_err();
+                assert!(transfer_wake_passes(&why) && !transfer_wake_is_final(&why), "{why}");
+                let why = links.ensure_connected_or_replaced_for_pull(&idle).await.unwrap_err();
+                assert!(transfer_wake_passes(&why) && !transfer_wake_is_final(&why), "{why}");
+                assert!(up().contains(&thread));
+                drop(pin);
+
+                // What it made is brought back, to one asleep since.
+                rest();
+                drop(links.ensure_connected_for_thread(&idle, Some(&idle_link)).await.unwrap().unwrap());
+                assert_eq!(w.state(&thread), BindingState::Sleeping);
+                rest();
+                let (got, pin) = links.ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+                assert_eq!((&got, w.state(&idle), w.made_so_far()), (&link, BindingState::Sleeping, 3), "woken in the idle one's room");
+                assert!(up().contains(&thread));
+                drop(pin);
+
+                // Or to one made in the place of one let go.
+                assert!(links.teardown(&thread, None).await);
+                drop(links.ensure_connected_for_thread(&idle, Some(&idle_link)).await.unwrap().unwrap());
+                rest();
+                let (got, _pin) = links.ensure_connected_or_replaced_for_pull(&thread).await.unwrap();
+                assert_ne!(got, link);
+                assert_eq!((w.state(&idle), w.made_so_far()), (BindingState::Sleeping, 4), "made in the idle one's room");
+                assert!(up().contains(&thread));
+                assert!(links.line.lock().unwrap().waits(&on), "the thread in the queue waits on, its place kept");
+            }
         }
 
         /// A sandbox its member stopped is neither woken nor replaced for a

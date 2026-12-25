@@ -198,6 +198,7 @@ test("a queued thread keeps its wait through a moment its entry is missing, neve
     // A memo that runs again on every read, handed the value it gave last time, as Solid's is.
     "solid-js": "const createMemo = (f) => { let v; return () => (v = f(v)); };",
     "../sync": "const useRows = (kind, spec) => () => (spec() ? (globalThis.__slotRows[kind] ?? []) : []);",
+    "../queue/sandboxNow": "const useSandboxNow = () => () => null;",
     "../ui": "const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));",
   });
   globalThis.__slotRows = rowsOf;

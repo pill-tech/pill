@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, outward drafts, a machine's disk cleanup, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations and Routines' new parts are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, outward drafts, a machine's disk cleanup, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations and Routines' new parts are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -40,6 +40,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "capsules", stage: "Stable" },
     { id: "sent_folder_machines", stage: "Stable" },
     { id: "macos_native_permissions", stage: "Stable" },
+    { id: "sandbox_capacity_limits", stage: "Redpill" },
     { id: "folder_access_policy", stage: "Stable" },
     { id: "deliverables_full_list", stage: "Stable" },
     { id: "pill_link_cards", stage: "Redpill" },

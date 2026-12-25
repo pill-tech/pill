@@ -1250,6 +1250,8 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubSandboxDescribed(_)
         | Command::HubSandboxStatus(_)
         | Command::HubLeaseWait(_)
+        | Command::HubTurnSandboxWait(_)
+        | Command::HubSandboxAdmit(_)
         | Command::HubLegacyAsksFirst(_)
         | Command::HubLegacyJoinedAt(_)
         | Command::HubAntigravityBroker(_)
@@ -2392,7 +2394,7 @@ impl Viewer {
             Capacity::Place { place } => self.target_seen(ctx, &ReachTarget::Place { place: place.clone() }),
             Capacity::Account { account } => self.target_seen(ctx, &ReachTarget::Account { account: account.clone() }),
             Capacity::Resource { resource } => self.resource_seen(ctx, resource),
-            Capacity::Model { .. } | Capacity::Reach { .. } => Ok(()),
+            Capacity::Model { .. } | Capacity::Reach { .. } | Capacity::Sandbox { .. } => Ok(()),
         }
     }
 

@@ -6502,10 +6502,15 @@ pub struct SandboxProviderUpdate {
     pub key: Option<crate::dictation::PastedKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_for_heavy_jobs: Option<bool>,
-    /// 1-10000 or `"unlimited"`; 0: default (8).
+    /// Jobs' and threads' sandboxes at once (default: no limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sandboxes: Option<crate::places::JobCap>,
+    /// Threads' sandboxes at once (default: `max_sandboxes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_threads: Option<crate::places::JobCap>,
+    /// Jobs at once (default: `max_sandboxes`, else 8).
     ///
-    /// Its jobs at once. With no limit of Pill's, the provider says when it
-    /// is out of capacity.
+    /// Unlimited, the provider says when it is out of capacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_jobs: Option<crate::places::JobCap>,
     // Said by its type (`OverflowPolicy`), once.
@@ -6565,13 +6570,22 @@ impl SandboxProviderUpdate {
 /// Puts the workspace's sandbox providers in a new order: every provider,
 /// once each. A heavy job with no provider named goes to the first that
 /// takes heavy jobs, and fails over to the next, in this order, when one
-/// cannot take it. With `jobs_at_once` alone, the order stays.
+/// cannot take it. With limits alone (any of the three), the order stays.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SandboxProviderReorder {
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<SandboxProviderId>,
-    /// Sandbox jobs at once across all providers: 1-10000, or `"unlimited"`;
-    /// 0: the hub's default (unlimited while a heavy-job provider is).
+    /// Sandboxes at once across all providers, jobs' and threads' together (default: no limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandboxes_at_once: Option<crate::places::JobCap>,
+    /// Threads' sandboxes awake at once across all providers (default: `sandboxes_at_once`).
+    ///
+    /// With neither set, unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_at_once: Option<crate::places::JobCap>,
+    /// Sandbox jobs at once across all providers (default: `sandboxes_at_once`, else the hub's).
+    ///
+    /// The hub's is unlimited while a heavy-job provider is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jobs_at_once: Option<crate::places::JobCap>,
 }
@@ -6647,6 +6661,18 @@ pub struct SandboxStatusSet {
     pub turn: TurnId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<SandboxReadying>,
+}
+
+/// A running turn that nothing took yet waits in the queue instead, for
+/// cloud sandboxes to have room: no more of them may be awake now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnSandboxWait {
+    pub thread: ThreadId,
+    pub turn: TurnId,
+    /// The provider whose limit it waits on. None: the limit across them
+    /// all, or several of its providers' at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<SandboxProviderId>,
 }
 
 /// That a thread's running turn waits for its harness's account lease, and
@@ -7290,6 +7316,7 @@ impl Command {
                 | Command::HubTurnBegun(_)
                 | Command::HubTurnStarted(_)
                 | Command::HubTurnStranded(_)
+                | Command::HubSandboxAdmit(_)
                 | Command::HubHelperWanted(_)
                 | Command::HubLocalNode(_)
                 | Command::HubMoved(_)
@@ -8478,8 +8505,8 @@ commands! {
     "sandbox_provider.add" => SandboxProviderAdd(SandboxProviderAdd), Member, None, "Add a sandbox provider: an integrated one by its id with the name of its kept secret, or a CLI plugin on the Pill Sandbox Plugin API by its path, which must answer `describe` first. Only the fields it reports are shown.";
     // Its tool says the first paragraph alone, to stay within its 2 KB; a
     // call's label is read from the second (`hub::tools::label_in`).
-    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider: its name, kept secret, whether every heavy job goes to it (`use_for_heavy_jobs`), its job limits (`max_jobs`, `overflow`, minute budgets) and its Linux max job size (`max_size`, `max_vcpu`, `max_ram_gb`: the owner alone approves it, in Inbox).\n\nChange a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), its job limits (`max_jobs`, `overflow`, minute budgets), and the most one Linux heavy job may ask for (`max_size`, `max_vcpu`, `max_ram_gb`: always the owner's to approve, in Inbox). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
-    "sandbox_provider.reorder" => SandboxProviderReorder(SandboxProviderReorder), Member, None, "Put the sandbox providers in a new order: `providers` names every provider once, first to last, and `jobs_at_once` caps sandbox jobs across them. A heavy job with no provider named goes to the first one that takes heavy jobs, and when it cannot take the job (out of capacity, paused, unreachable) fails over to the next, in this order; never to the thread's own machine.";
+    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider: its name, kept secret, whether heavy jobs go to it, its limits (`max_sandboxes`, `max_threads`, `max_jobs`, `overflow`, minute budgets) and its Linux max job size (`max_size`, `max_vcpu`, `max_ram_gb`: owner approves in Inbox).\n\nChange a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), its limits (`max_sandboxes`, `max_threads`, `max_jobs`, `overflow`, minute budgets), and the most one Linux heavy job may ask for (`max_size`, `max_vcpu`, `max_ram_gb`: always the owner's to approve, in Inbox). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
+    "sandbox_provider.reorder" => SandboxProviderReorder(SandboxProviderReorder), Member, None, "Put the sandbox providers in a new order: `providers` names every provider once, first to last, and the `_at_once` limits hold across them. A heavy job with no provider named goes to the first one that takes heavy jobs, and when it cannot take the job (out of capacity, paused, unreachable) fails over to the next, in this order; never to the thread's own machine.";
     "sandbox_provider.remove" => SandboxProviderRemove(OnSandboxProvider), Member, None, "Remove a sandbox provider. Its sandboxes are left as they are, and the key the hub kept for it alone is dropped from the key store.";
     "sandbox.stop" => SandboxStop(SandboxStop), Member, None, "Stop a sandbox of a provider that offers it: its work is synced back first, or with `kill` it stops now and unsynced work is lost.";
     "sandbox.wake" => SandboxWake(SandboxWake), Member, None, "Wake a sleeping sandbox of a provider that can wake a stopped one: a thread's sandbox is reached again and ready for its next turn.";
@@ -8502,6 +8529,8 @@ commands! {
     "hub.sandbox_counted" => HubSandboxCounted(SandboxCounted), Hub, None, "How many sandboxes a provider has active, as the hub last read it.";
     "hub.sandbox_described" => HubSandboxDescribed(SandboxDescribed), Hub, None, "What a provider's plugin says of itself now (`describe`), as the hub last read it: the fields it reports and what its sandboxes can do. Skipped when they are those already; its setup page and plan are left as they are.";
     "hub.sandbox_status" => HubSandboxStatus(SandboxStatusSet), Hub, None, "A running turn's cloud sandbox is being made (`starting`) or woken (`waking`) before the turn reaches it, or no longer is (`status` left out). Skipped for a turn that is not the thread's running one.";
+    "hub.turn_sandbox_wait" => HubTurnSandboxWait(TurnSandboxWait), Hub, None, "A running turn that reached no cloud sandbox yet, as no more may be awake now: it waits in the queue for room, its place in it kept, and frees its role's room.";
+    "hub.sandbox_admit" => HubSandboxAdmit(OnThread), Hub, None, "Room was kept for the cloud sandbox a waiting thread needs: its turn starts now, unless something else holds it.";
     "hub.lease_wait" => HubLeaseWait(LeaseWaitSet), Hub, None, "A running turn waits for its harness's account to be leased (every account at its quota, the broker unreachable, or none free now), with when the hub asks again, or no longer does (`wait` left out). Skipped for a turn that is not the thread's running one, or when it says that already.";
     "hub.legacy_asks_first" => HubLegacyAsksFirst(NoArgs), Hub, None, "Said at each start: every role's own `asks_first` of `escalated` written before a role's setting was optional (always written then, and never a member's choice) is cleared, so the role follows System > Approvals. Done once per record; a role set to `escalated` after that keeps it.";
     "hub.legacy_joined_at" => HubLegacyJoinedAt(NoArgs), Hub, None, "Said at each start: every discussion an agent or the hub opened whose last turn a member's message took (`turn_by` a member) and that has no `joined_at`, a row from before `joined_at` was kept, is given it, as of when its last turn ended (else its last activity, else now), so a list that reads the row cut to what it draws (no `turn_by` at rest) lists it among the member's Discussions as the hub does. Done once per record (`Workspace::threads_joined_at_settled`, set on a new workspace); skipped after, or with no workspace yet.";

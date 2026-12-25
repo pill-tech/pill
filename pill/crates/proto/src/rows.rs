@@ -2689,6 +2689,20 @@ pub enum Capacity {
     Resource {
         resource: ResourceId,
     },
+    /// Cloud sandboxes awake at once: a provider's limit (`provider`), or
+    /// the limit across them all (none). The hub's alone to wait on, so no
+    /// tool is offered it.
+    ///
+    /// Rollback: `Capacity` has no `#[serde(other)]` fallback, so a build
+    /// from before this variant cannot read a queue entry that waits on it
+    /// (its row fails to parse, and the queue's list with it). Rolling a hub
+    /// back past it needs those waits drained first: clear the limits, and
+    /// each is let in, or take them out of the queue.
+    #[schemars(skip)]
+    Sandbox {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<SandboxProviderId>,
+    },
     /// An account that serves only a member's own turns is the only one
     /// for the model, and this turn is not one of them.
     Account {
@@ -2730,6 +2744,8 @@ impl Capacity {
             Capacity::Role { role } => format!("role:{role}"),
             Capacity::Model { model } => format!("model:{model}"),
             Capacity::Resource { resource } => format!("resource:{resource}"),
+            Capacity::Sandbox { provider: Some(provider) } => format!("sandbox:{provider}"),
+            Capacity::Sandbox { provider: None } => "sandbox".to_owned(),
             Capacity::Account { account } => format!("account:{account}"),
             Capacity::Reach {
                 needs,
@@ -9272,6 +9288,11 @@ pub struct Job {
     /// The provider a sandbox job runs on and why it went there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<crate::sandbox_jobs::JobPlacement>,
+    /// When a sandbox job not started yet was last said to run next
+    /// (`queue.run_next`), as [`QueueEntry::run_next`] says it of a queue
+    /// entry: the hub's scheduler, which has its line, serves it first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_next: Option<Millis>,
     /// The kept secrets the hub gives it as environment variables: each
     /// variable's name to the secret's name, never a value.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

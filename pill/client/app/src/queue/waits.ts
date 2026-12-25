@@ -32,13 +32,47 @@ export interface WaitFacts {
   ownAssistant: string | null;
   /** A project's name ("Home" for none). */
   projectName: (id: unknown) => string;
+  /** The workspace's cloud sandbox providers, for their names. */
+  sandboxes?: Row[];
+  /** Their live counts and limits (`places.list`'s `sandbox_jobs`); null or left out until read. */
+  sandboxNow?: Row | null;
 }
+
+/**
+ * How full cloud sandboxes are, at one provider (`id`) or in all (none): the limit that is reached, threads' own or
+ * jobs' and threads' together, else the one nearer to it. Null while neither is a number, or nothing was read.
+ */
+export function sandboxRoom(now: Row | null | undefined, id?: string): { used: number; limit: number } | null {
+  const at = id ? ((now?.providers as Row[] | undefined) ?? []).find((p) => p.id === id) : now;
+  if (!at) return null;
+  const room = (used: unknown, limit: unknown) => (typeof limit === "number" && limit > 0 ? [{ used: Math.max(0, Number(used ?? 0) || 0), limit }] : []);
+  const caps = [...room(at.thread_vms, id ? at.max_threads : at.threads_max), ...room(at.live_sandboxes, id ? at.max_sandboxes : at.sandboxes_max)];
+  return caps.sort((a, b) => a.limit - a.used - (b.limit - b.used))[0] ?? null;
+}
+
+/**
+ * How full what a sandbox job waits for is, in words: the limit on jobs ("8 of 10 jobs"), or the one on jobs' and
+ * threads' sandboxes together ("50 of 50") where that is the nearer to full, as it then is what holds the job back.
+ * "Jobs" until the counts are read.
+ */
+export function jobRoom(now: Row | null | undefined, id?: string): string {
+  const at = id ? ((now?.providers as Row[] | undefined) ?? []).find((p) => p.id === id) : now;
+  if (!at) return "Jobs";
+  const count = (v: unknown) => Math.max(0, Number(v ?? 0) || 0);
+  const left = (used: number, most: unknown) => (typeof most === "number" ? Math.max(0, most - used) : Infinity);
+  const [jobs, live, both] = [count(at.running), count(at.live_sandboxes), id ? at.max_sandboxes : at.sandboxes_max];
+  if (left(live, both) < left(jobs, at.max)) return `${live} of ${both as number}`;
+  return typeof at.max === "number" ? `${jobs} of ${at.max} jobs` : `${jobs} jobs`;
+}
+
+/** What a wait for a cloud sandbox is for: its provider's name, or "Cloud sandboxes" for the limit across them all. */
+const sandboxName = (f: Pick<WaitFacts, "sandboxes">, id: unknown): string => (id ? str((f.sandboxes ?? []).find((p) => p.id === id)?.name) : "") || "Cloud sandboxes";
 
 /** Entries waiting for the same thing share this key (a place, a role, a model, a resource, a reach). */
 export const waitsKey = (e: Row): string => {
   const w = (e.waits_for ?? {}) as Row;
   if (w.kind === "reach") return `reach:${str(w.needs)}:${str(w.compartment ?? w.project)}`;
-  return `${str(w.kind)}:${str(w.place ?? w.role ?? w.model ?? w.resource ?? w.account)}`;
+  return `${str(w.kind)}:${str(w.place ?? w.role ?? w.model ?? w.resource ?? w.account ?? w.provider)}`;
 };
 
 /**
@@ -137,7 +171,7 @@ export interface RunGroup {
    * A sandbox's, and the no-place group's, by where each runs (`runningSandboxOf`).
    */
   used: number;
-  /** How many the place may run at once; 0 for a sandbox, which has no shared slots. */
+  /** How many the place may run at once, or a provider's sandboxes where they are limited; 0 for a sandbox with no limit. */
   slots: number;
 }
 
@@ -150,6 +184,8 @@ export interface RunContext {
   roles?: ReadonlyMap<string, Row>;
   workspace: Row | undefined;
   sandboxOf: typeof runningSandboxOf;
+  /** A provider's threads' sandboxes awake and how many may be (`sandboxRoom`); null or left out where nothing limits them. */
+  roomOf?: (provider: string) => { used: number; limit: number } | null;
 }
 
 /**
@@ -187,8 +223,42 @@ export function groupRunning(visible: Row[], allRunning: Row[], ctx: RunContext,
       byKey.set(key, (byKey.get(key) ?? 0) + 1);
     }
   }
-  return [...groups.values()].map((g) => ({ ...g, threads: interleave ? byTurns(g.threads) : g.threads, used: !g.sandbox && g.place ? runningOnPlace(allRunning, g.place, str(ctx.workspace?.assistant_thread) || null) : (byKey.get(g.key) ?? 0) }));
+  return [...groups.values()].map((g) => {
+    const threads = interleave ? byTurns(g.threads) : g.threads;
+    if (!g.sandbox && g.place) return { ...g, threads, used: runningOnPlace(allRunning, g.place, str(ctx.workspace?.assistant_thread) || null) };
+    // A provider whose sandboxes are limited: how full it is as the hub counts it, a sandbox awake between turns too.
+    const room = g.sandbox && g.key !== "sandbox" ? ctx.roomOf?.(g.key.slice("sandbox:".length)) : null;
+    return room ? { ...g, threads, used: room.used, slots: room.limit } : { ...g, threads, used: byKey.get(g.key) ?? 0 };
+  });
 }
+
+/**
+ * Sandbox jobs waiting for a slot, drawn as the queue's entries are: the hub's scheduler has their line, and no
+ * `queue_entry` is kept of one. Under the provider each named, else all together; those said to run next first, the
+ * latest said first, then the longest waiting. `projectOf`: a thread's project (null: Home's), undefined while its row
+ * is not here yet, and the entry then says `placed: false`: whose it is is not known, never Home's.
+ */
+export function jobEntries(jobs: Row[], projectOf: (thread: string) => unknown): Row[] {
+  const said = (e: Row) => Number(e.run_next ?? 0);
+  return jobs
+    .filter((j) => j.state === "queued" && j.sandbox)
+    .map((j) => {
+      const project = projectOf(str(j.thread));
+      return {
+        who: { kind: "job", job: j.id },
+        waits_for: { kind: "sandbox_job", provider: (j.sandbox as Row).provider ?? null },
+        project: project ?? null,
+        ...(project === undefined ? { placed: false } : {}),
+        entered_at: j.at,
+        ...(j.run_next ? { run_next: j.run_next } : {}),
+        title: str(j.command).trim().split("\n")[0],
+      } as unknown as Row;
+    })
+    .sort((a, b) => said(b) - said(a) || Number(a.entered_at ?? 0) - Number(b.entered_at ?? 0));
+}
+
+/** Whether an entry is `project`'s own (null: Home's): never one whose thread is not known yet. */
+export const entryIn = (e: Row, project: string | null): boolean => e.placed !== false && (str(e.project) || null) === project;
 
 /** Where an entry stands among those waiting for the same thing: 1 runs first. 0 when it is not there. */
 export function placeInQueue(entries: Row[], entry: Row): number {
@@ -244,6 +314,11 @@ export function waitsFor(e: Row, f: WaitFacts): [string, string, boolean] {
   if (w.kind === "model") return [str(w.model), modelSaid(f, str(w.model)), true];
   if (w.kind === "reach") return [reachSaid(f, w), "", true];
   if (w.kind === "account") return [accountName(f, w) || "An account", "", false];
+  if (w.kind === "sandbox") {
+    const room = sandboxRoom(f.sandboxNow, str(w.provider));
+    return [sandboxName(f, w.provider), room ? `${room.used} of ${room.limit}` : "", false];
+  }
+  if (w.kind === "sandbox_job") return [sandboxName(f, w.provider), jobRoom(f.sandboxNow, str(w.provider)), false];
   return [str(f.resources.find((r) => r.id === w.resource)?.name), "", false];
 }
 
@@ -302,6 +377,11 @@ export function slotWords(e: Row, f: WaitFacts): SlotWords {
     return said ? { reason: said, what: str(w.model), runNext: true } : { reason: WAITING, what: "", runNext: false };
   }
   if (w.kind === "reach") return { reason: reachSaid(f, w), what: "", runNext: false };
+  if (w.kind === "sandbox") {
+    const room = sandboxRoom(f.sandboxNow, str(w.provider));
+    const name = sandboxName(f, w.provider);
+    return { reason: "Waiting for a sandbox slot", what: room ? `${name} (${room.used} of ${room.limit})` : name, runNext: true };
+  }
   if (w.kind === "account") return { reason: "Waiting for an account", what: accountName(f, w), runNext: true };
   return { reason: "Waiting for a resource", what: str(f.resources.find((r) => r.id === w.resource)?.name), runNext: true };
 }

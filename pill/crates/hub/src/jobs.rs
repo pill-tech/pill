@@ -3017,6 +3017,11 @@ impl Jobs {
     /// the jobs, so set late and held weakly.
     pub fn use_sandbox_links(&self, links: &Arc<crate::sandbox_links::SandboxLinks>) {
         let _ = self.sandbox_links.set(Arc::downgrade(links));
+        // Threads' sandboxes are counted with the jobs, held to the limits
+        // on both.
+        if let Some(setup) = self.sandboxes.get() {
+            links.use_scheduler(setup.scheduler.clone());
+        }
     }
 
     /// Where `thread` works in the cloud sandbox of its own over `node`, as

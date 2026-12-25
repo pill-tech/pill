@@ -185,6 +185,7 @@ pub(crate) fn capacity_exists(ctx: &Ctx, of: &Capacity) -> R<()> {
         Capacity::Reach { .. } => invalid(
             "only the record waits on a reach; wait on a place or an account by its name",
         ),
+        Capacity::Sandbox { .. } => invalid("only the record waits for a cloud sandbox to have room"),
     }
 }
 

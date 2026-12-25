@@ -91,7 +91,7 @@ pub use registry::{cursor_of as index_cursor, Preamble, RegistrationSummary};
 pub use retention::{Pruned, Retention, HISTORY_KEPT, HISTORY_KEPT_FOR, HISTORY_PER_ROW};
 pub use said::{NoTranscripts, Said, Transcripts};
 pub use schema::{verify as verify_schema, SchemaError};
-pub use hub::{is_assistant_main_thread, machine_out_of_reach, HubTickTiming, OutOfReach, PlacementGate, PreparedCheckIn, SettleTiming, NO_PLACE_CONFINED, NO_PLACE_UNPLACED, NO_PLACE_SEALED, POOL_SEALED, SANDBOX_STRADDLES};
+pub use hub::{is_assistant_main_thread, machine_out_of_reach, HubTickTiming, OutOfReach, PlacementGate, PreparedCheckIn, SandboxWaiter, SettleTiming, NO_PLACE_CONFINED, NO_PLACE_UNPLACED, NO_PLACE_SEALED, POOL_SEALED, SANDBOX_STRADDLES};
 pub use store::{attachments_named_in, channel_delivered_command, channel_send_failed_command, ApplyTiming, AttachmentsNamed, Checkpoint, Checkpointed, CrossProjectPulse, OpenThread, ProjectPulseDelta, ProjectPulseDeltaRead, QueuedHelper, RecordStore, RegisteredWork, RowKey, SidebarPagePublishTarget, SqliteStore, StoreError, TickTiming, DEFAULT_AUTO_SETTLE_SWEEP_MS, DEFAULT_BOARD_SWEEP_MS, DEFAULT_CHECK_IN_SWEEP_MS, READER_CACHE_KIB, READER_MMAP_BYTES, WAL_SIZE_LIMIT, WRITER_CACHE_KIB};
 pub use writer::{GroupCommit, Groups, LogKeeper, LogKeeping, LogKept, LogPass, Pending, Writer};
 

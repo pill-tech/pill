@@ -1644,6 +1644,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         sandbox,
         node,
         folder,
+        run_next: None,
         folder_out,
         placement: None,
         secrets: a.secrets.clone(),

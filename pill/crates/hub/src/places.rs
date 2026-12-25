@@ -1173,7 +1173,7 @@ mod tests {
     /// is; one that failed otherwise stays invalid.
     #[test]
     fn a_thread_sandbox_wake_out_of_room_or_busy_is_a_conflict() {
-        let unwoken = |why: &str, transient: bool| crate::sandbox_links::Unwoken { why: why.into(), transient };
+        let unwoken = |why: &str, transient: bool| crate::sandbox_links::Unwoken { why: why.into(), transient, cap: None };
         assert_eq!(wake_rejected(unwoken("Mock has no room to wake this thread's sandbox now", true)), Rejected::conflict("Mock has no room to wake this thread's sandbox now"));
         assert_eq!(wake_rejected(unwoken("Mock is busy and cannot wake this thread's sandbox now", true)), Rejected::conflict("Mock is busy and cannot wake this thread's sandbox now"));
         assert_eq!(wake_rejected(unwoken("the sandbox is being destroyed", false)), Rejected::invalid("the sandbox is being destroyed"));

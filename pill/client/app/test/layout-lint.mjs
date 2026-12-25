@@ -2820,7 +2820,7 @@ async function placesSandboxJobs(app, vp, findings, shot) {
     let settingsSeen = false;
     for (let k = 0; k < count; k++) {
       if (k) await openSettings(app, "places/sandboxes", "Cloud sandboxes");
-      const name = await app.run(`(() => { const li = ${providers}[${k}]; const b = li?.querySelector('button.us-row, button'); b?.click(); return li?.querySelector('.us-row-n')?.textContent.trim() ?? null; })()`);
+      const name = await app.run(`(() => { const li = ${providers}[${k}]; const b = li?.querySelector('button.us-row'); b?.click(); return li?.querySelector('.us-row-n')?.textContent.trim() ?? null; })()`);
       if (!name || !(await app.until(`${usTitle} === ${JSON.stringify(name)} && /^\\d+ (?:of \\d+|running, unlimited)/.test(${SBX_NOTE})`, 10_000).then(() => true, () => false))) {
         findings.push({ view: `${view} > a provider [${vp} ${MODE}]`, rule: "missing-view", detail: `a provider's page did not open with its jobs line (${name})` });
         lines.push("");

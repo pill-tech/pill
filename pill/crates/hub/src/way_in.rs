@@ -12066,6 +12066,8 @@ mod tests {
                 credential: None,
                 key: None,
                 use_for_heavy_jobs: heavy,
+                max_sandboxes: None,
+                max_threads: None,
                 max_jobs: None,
                 overflow: None,
                 overflow_wait_s: None,

@@ -4574,6 +4574,25 @@ impl SqliteStore {
         self.reading(now, |ctx| crate::hub::placement_gate(ctx, thread))
     }
 
+    /// The threads waiting in the queue for a cloud sandbox to have room
+    /// that would start if it had, in the order the queue serves them
+    /// ([`crate::SandboxWaiter`]).
+    pub fn sandbox_waiters(&self, now: Millis) -> Result<Vec<crate::SandboxWaiter>, StoreError> {
+        self.reading(now, crate::hub::sandbox_waiters)
+    }
+
+    /// How a thread's running turn would wait there: whether it was said to
+    /// run next, and whether a person waits on it.
+    pub fn sandbox_wait_standing(&self, thread: &ThreadId, now: Millis) -> Result<(bool, bool), StoreError> {
+        self.reading(now, |ctx| crate::reduce::run::sandbox_wait_standing(ctx, thread))
+    }
+
+    /// Whether any thread waits in the queue for a cloud sandbox to have
+    /// room, whatever else is in its way.
+    pub fn sandbox_wait_any(&self) -> Result<bool, StoreError> {
+        Ok(self.all::<pill_proto::QueueEntry>()?.iter().any(|e| matches!(e.waits_for, pill_proto::Capacity::Sandbox { .. })))
+    }
+
     /// Why `helper`, which a harness on `node` starts itself, may not run
     /// there now, when `node` is a provider's pool sandbox: its work is
     /// sealed, or that provider is gone or no longer covers it. The hub

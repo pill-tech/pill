@@ -209,6 +209,6 @@ test("Queue, waits and execLocation never say Node, nor Remote node", () => {
   }
   const tsx = readFileSync(resolve(SRC, "queue/Queue.tsx"), "utf8");
   assert.match(tsx, /keyed=\{\(g\) => g\.key\}/, "Running groups keyed by place or sandbox");
-  assert.match(tsx, /g\(\)\.sandbox \? `\$\{g\(\)\.threads\.length\.toLocaleString\("en-US"\)\} running` : `\$\{g\(\)\.used\} of \$\{g\(\)\.slots\} slots`/, "a sandbox says how many run; a place, how full");
+  assert.match(tsx, /g\(\)\.sandbox && !g\(\)\.slots \? `\$\{g\(\)\.threads\.length\.toLocaleString\("en-US"\)\} running` : `\$\{g\(\)\.used\} of \$\{g\(\)\.slots\} slots`/, "a sandbox with no limit says how many run; a place, or one with a limit, how full");
   assert.match(tsx, /useRows\("node", \(\) => \(\{ kind: "node" \}\)\)/, "the nodes, to find a pool sandbox");
 });

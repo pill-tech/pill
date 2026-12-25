@@ -18,7 +18,8 @@ import { useRows } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { Ic, Pg, cap, iso, now, ran, str } from "../ui";
 import { everywhere, setEverywhere } from "./scope";
-import { groupRunning, queueOrder, waitsFor as waitsForOf, waitsKey } from "./waits";
+import { entryIn, groupRunning, jobEntries, queueOrder, sandboxRoom, waitsFor as waitsForOf, waitsKey } from "./waits";
+import { useSandboxNow } from "./sandboxNow";
 import { runningSandboxOf } from "../thread/execLocation";
 import { CopyIdButton } from "../CopyId";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
@@ -42,11 +43,14 @@ function Fold(props: { id: string; open: boolean; head: JSX.Element; children: J
   );
 }
 
-function More<T>(props: { items: T[]; children: (t: T) => JSX.Element }): JSX.Element {
+/** `by`: what each is, so a row written anew (its turn moved, said to run next) stays the one it is, open and focused. */
+function More<T>(props: { items: T[]; by: (t: T) => string; children: (t: () => T) => JSX.Element }): JSX.Element {
   const [all, setAll] = createSignal(false);
   return (
     <>
-      <For each={all() ? props.items : props.items.slice(0, SHOWN)}>{(t) => props.children(t)}</For>
+      <For each={all() ? props.items : props.items.slice(0, SHOWN)} keyed={(t) => props.by(t)}>
+        {(t) => props.children(t)}
+      </For>
       <Show when={!all() && props.items.length > SHOWN}>
         <li class="qe mo">
           <button type="button" class="qm" onClick={() => setAll(true)}>
@@ -58,6 +62,12 @@ function More<T>(props: { items: T[]; children: (t: T) => JSX.Element }): JSX.El
   );
 }
 
+/** Who an entry is for: the thread or the job that waits. */
+const whoOf = (e: Row): string => {
+  const w = (e.who ?? {}) as Row;
+  return `${str(w.kind)}:${str(w.thread ?? w.job)}`;
+};
+
 function Entry(props: { e: Row; thread: Row | undefined; outcome: string; project?: string; id: string }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const who = () => props.e.who as Row;
@@ -68,7 +78,7 @@ function Entry(props: { e: Row; thread: Row | undefined; outcome: string; projec
       <button type="button" class="qeb" aria-expanded={open() ? "true" : "false"} aria-controls={props.id} onClick={() => setOpen(!open())}>
         <span class="qn">
           <Ic i="i-chev" class="ic s cv" />
-          <span class="one">{iso(str(props.thread?.title) || "A job")}</span>
+          <span class="one">{iso(str(props.thread?.title) || str(props.e.title) || "A job")}</span>
         </span>
         <span class="qw one">
           <Show
@@ -107,8 +117,9 @@ function Entry(props: { e: Row; thread: Row | undefined; outcome: string; projec
             </dl>
           </Show>
           <p class="qda">
-            <button type="button" class="btn ton qb" onClick={() => sendSaid("queue.run_next", { who: who() }, "Couldn't run it next")}>
-              Run next
+            {/* One button, as a thread's own wait has it (thread/SlotWait.tsx): the focus stays on it once it is said. */}
+            <button type="button" class="btn ton qb" aria-disabled={props.e.run_next ? "true" : undefined} onClick={() => !props.e.run_next && sendSaid("queue.run_next", { who: who() }, "Couldn't run it next")}>
+              {props.e.run_next ? "Up next" : "Run next"}
             </button>
             <button type="button" class="btn ton qx" onClick={() => sendSaid("queue.cancel", { who: who() }, "Couldn't take it out of the queue")}>
               Take out of the queue
@@ -144,6 +155,9 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
   // Home's own, or with All projects every project's.
   const all = () => !project() && everywhere();
   const here = (t: Row | undefined) => all() || (str(t?.project) || null) === project();
+  const jobs = useRows("job", () => ({ kind: "job", where: { state: "queued" } }));
+  // How full the providers are: only while a thread runs or work waits in one.
+  const sandboxNow = useSandboxNow(() => ((workspace()[0]?.sandbox_providers as Row[] | undefined) ?? []).length > 0 && (jobs().some((j) => j.sandbox) || entries().some((e) => (e.waits_for as Row | undefined)?.kind === "sandbox") || threads().some((t) => t.state === "running" && !t.place)));
   const compartments = useRows("compartment", () => ({ kind: "compartment" }));
   const projectName = (id: unknown) => str(projects().find((p) => p.id === id)?.name) || "Home";
   const running = createMemo(() => threads().filter((t) => t.state === "running"));
@@ -151,12 +165,13 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
   // provider, where the badge says it runs. With All projects a group's threads take turns by project, so its first
   // few rows show each project at work there, not the busiest one's alone.
   const runs = createMemo(() =>
-    groupRunning(running().filter(here), running(), { places: placeOf(), nodes: nodeOf(), projects: projectOf(), roles: roleOf(), workspace: workspace()[0], sandboxOf: runningSandboxOf }, all()),
+    groupRunning(running().filter(here), running(), { places: placeOf(), nodes: nodeOf(), projects: projectOf(), roles: roleOf(), workspace: workspace()[0], sandboxOf: runningSandboxOf, roomOf: (id) => sandboxRoom(sandboxNow(), id) }, all()),
   );
+  // Sandbox jobs waiting for a slot stand after what waits in the queue itself: their line is the hub's scheduler's.
   const queued = createMemo(() => {
-    const mine = entries().filter((e) => all() || (str(e.project) || null) === project());
+    const mine = (e: Row) => all() || entryIn(e, project());
     const by = new Map<string, Row[]>();
-    for (const e of queueOrder(mine)) by.set(waitsKey(e), [...(by.get(waitsKey(e)) ?? []), e]);
+    for (const e of [...queueOrder(entries().filter(mine)), ...jobEntries(jobs(), (id) => (thread().has(id) ? (thread().get(id)!.project ?? null) : undefined)).filter(mine)]) by.set(waitsKey(e), [...(by.get(waitsKey(e)) ?? []), e]);
     return [...by.values()];
   });
   const count = createMemo(() => queued().reduce((n, g) => n + g.length, 0));
@@ -178,6 +193,8 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
     running: running(),
     ownAssistant: str(workspace()[0]?.assistant_thread) || null,
     projectName,
+    sandboxes: (workspace()[0]?.sandbox_providers as Row[] | undefined) ?? [],
+    sandboxNow: sandboxNow(),
   });
   const waitsFor = (e: Row) => waitsForOf(e, facts());
   const where = () => (project() ? str(projects().find((p) => p.id === project())?.name) : "Home");
@@ -253,7 +270,7 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                         <span class="qf q one">{g().kind}</span>
                       </Show>
                       <span class="ct num">
-                        <bdi>{g().sandbox ? `${g().threads.length.toLocaleString("en-US")} running` : `${g().used} of ${g().slots} slots`}</bdi>
+                        <bdi>{g().sandbox && !g().slots ? `${g().threads.length.toLocaleString("en-US")} running` : `${g().used} of ${g().slots} slots`}</bdi>
                       </span>
                     </>
                   }
@@ -263,12 +280,12 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                     <span>{middle()}</span>
                     <span>Running</span>
                   </li>
-                  <More items={g().threads}>
+                  <More items={g().threads} by={(t) => str(t.id)}>
                     {(t) => (
                       <li class="qe rn cpw">
                         <span class="qn">
-                          <button type="button" class="qo one" onClick={() => openThread(str(t.id), str(t.project) || null)}>
-                            {iso(str(t.title))}
+                          <button type="button" class="qo one" onClick={() => openThread(str(t().id), str(t().project) || null)}>
+                            {iso(str(t().title))}
                           </button>
                         </span>
                         <Show
@@ -276,22 +293,22 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                           fallback={
                             <span class="qr q one">
                               <span class="sr">, in </span>
-                              {iso(projectName(t.project))}
+                              {iso(projectName(t().project))}
                             </span>
                           }
                         >
                           <span class="qr one">
-                            <Pg harness={str(t.harness)} />
-                            {iso((project() && cap(str(roleOf().get(str(t.role))?.name))) || str(t.model) || "Agent")}
+                            <Pg harness={str(t().harness)} />
+                            {iso((project() && cap(str(roleOf().get(str(t().role))?.name))) || str(t().model) || "Agent")}
                           </span>
                         </Show>
                         <span class="qa num">
-                          <Show when={t.running_since}>
+                          <Show when={t().running_since}>
                             <span class="sr">, for </span>
-                            <bdi>{ran(now() - Number(t.running_since))}</bdi>
+                            <bdi>{ran(now() - Number(t().running_since))}</bdi>
                           </Show>
                         </span>
-                        <CopyIdButton id={str(t.id)} kind="thread" class="ib cpr" small label={str(t.title) ? `Copy ID for ${str(t.title)}` : undefined} />
+                        <CopyIdButton id={str(t().id)} kind="thread" class="ib cpr" small label={str(t().title) ? `Copy ID for ${str(t().title)}` : undefined} />
                       </li>
                     )}
                   </More>
@@ -329,14 +346,14 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                     }
                   >
                     <li class="qhd" aria-hidden="true">
-                      <span>Thread</span>
+                      <span>{(g()[0]!.who as Row).kind === "job" ? "Job" : "Thread"}</span>
                       <span>{all() ? "Project" : "Outcome"}</span>
                       <span>Waiting</span>
                     </li>
-                    <More items={g()}>
+                    <More items={g()} by={whoOf}>
                       {(e) => {
                         // Read in the props, so a thread that comes after its entry is still named.
-                        return <Entry e={e} thread={threadOf(e)} outcome={outcomeTitle(threadOf(e))} project={all() ? projectName(e.project ?? threadOf(e)?.project) : undefined} id={`q-e-${str((e.who as Row).thread ?? (e.who as Row).job)}`} />;
+                        return <Entry e={e()} thread={threadOf(e())} outcome={outcomeTitle(threadOf(e()))} project={all() ? (e().placed === false ? "" : projectName(e().project ?? threadOf(e())?.project)) : undefined} id={`q-e-${str((e().who as Row).thread ?? (e().who as Row).job)}`} />;
                       }}
                     </More>
                   </Fold>

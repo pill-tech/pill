@@ -38,6 +38,13 @@ import { AttachPlugin, Said, hubWords } from "./AttachPlugin";
 import { LReachSection } from "./LReach";
 import { useReachRows, usedByWords } from "./Reach";
 import { ThreadName } from "./ThreadLink";
+import { hasFeature } from "../features";
+import { setEverywhere } from "../queue/scope";
+import { go as goTo } from "../route";
+import { CapacitySection } from "./SandboxCapacity";
+import { holdOrder, useHeldOrder, useRowOrder } from "./SandboxOrder";
+import { capOf, capacityParts } from "./sandboxCaps";
+import type { Caps } from "./sandboxCaps";
 import { ManagedPage, ManagedRows, hasManaged, managedIndex, managedTitle } from "./AgentManagedSandboxes";
 import "../design/r5b-ops.css";
 import { saveFileData } from "../files/download";
@@ -87,14 +94,25 @@ export const KIND_WORDS: Record<string, string> = { thread: "Thread", job: "Job"
 const runningOf = (running: unknown): number => Math.max(0, Number(running ?? 0) || 0);
 
 /**
- * The head of a provider's Active list: how many of its sandboxes run, as the provider lists them, then those that are
- * neither a thread's nor a job's (made at the provider some other way), which its row, counting threads and jobs, leaves
- * out. So "5 running" over a row's "3 threads and 1 job running" says where the fifth is.
+ * The head of a provider's Active list: how many of its sandboxes run, as the provider lists them; those being made or
+ * woken here that it does not list yet (`starting`), which Capacity counts already; then those that are neither a
+ * thread's nor a job's (made at the provider some other way), which its row, counting threads and jobs, leaves out. So
+ * "5 running" over a row's "3 threads and 1 job running" says where the fifth is. Only what there is.
  */
-export function activeNote(running: number, other: number): string[] {
+export function activeNote(running: number, other: number, starting = 0): string[] {
   const n = runningOf(running);
   const o = Math.min(runningOf(other), n);
-  return [`${n} running`, ...(o > 0 ? [`${o} outside Pill`] : [])];
+  const s = runningOf(starting);
+  return [...(n > 0 ? [`${n} running`] : []), ...(s > 0 ? [`${s} starting`] : []), ...(o > 0 ? [`${o} outside Pill`] : [])];
+}
+
+/**
+ * How many of a provider's sandboxes Pill counts as live (`live`: awake or being made) that its list (`running`, of
+ * them `other` not Pill's) does not have yet. None before the list is read (`running` null), nor where it was cut.
+ */
+export function startingOf(live: unknown, running: number | null, other: number, capped = false): number {
+  if (running === null || capped) return 0;
+  return Math.max(0, runningOf(live) - Math.max(0, runningOf(running) - runningOf(other)));
 }
 
 /** How long ago, in words: "Just now" under a minute (never "now ago"), else "5 min ago"; nothing for no time. */
@@ -153,7 +171,15 @@ export function stableRows() {
 }
 
 /** One list of a provider's (its active sandboxes, or its warm bases): searched, filtered and paged on the hub. */
-function SandboxList(props: { provider: Row; list: "live" | "warm"; onOpen?: (s: Row, label: string) => void; onRunning?: (n: number, other: number) => void }): JSX.Element {
+function SandboxList(props: {
+  provider: Row;
+  list: "live" | "warm";
+  /** How many are being made here and not listed yet: with none listed, neither a search nor "none" is drawn. */
+  starting?: number;
+  onOpen?: (s: Row, label: string) => void;
+  /** How many of the whole list run, how many of those are not Pill's, and whether the list was cut (`capped`). */
+  onRunning?: (n: number, other: number, capped: boolean) => void;
+}): JSX.Element {
   const m = useModel();
   const p = () => props.provider;
   const F = () => fieldsOf(p());
@@ -183,7 +209,7 @@ function SandboxList(props: { provider: Row; list: "live" | "warm"; onOpen?: (s:
       for (const s of (a.items as Row[] | undefined) ?? []) if (str(s.id)) seenSandbox(str(p().id), s, sandboxDisplayName(s, ""));
       // How many of the whole list run (the hub's count, not this page's), and of those how many are neither a thread's
       // nor a job's (`running_other`; none from an older hub): what the section's head says.
-      if (props.list === "live" && typeof a.running === "number" && !q() && !project()) props.onRunning?.(a.running, runningOf(a.running_other));
+      if (props.list === "live" && typeof a.running === "number" && !q() && !project()) props.onRunning?.(a.running, runningOf(a.running_other), a.capped === true);
       // The hub keeps the page within the list: a list that shrank moves the pager back with it.
       const at = Number(a.page ?? page());
       if (at !== page()) setPage(at);
@@ -279,20 +305,24 @@ function SandboxList(props: { provider: Row; list: "live" | "warm"; onOpen?: (s:
       })),
     ),
   );
+  // Its sandboxes are being made, and none is listed: the section's head says so, and there is nothing to search.
+  const onlyStarting = () => (props.starting ?? 0) > 0 && !!got() && !items().length && !typed() && !q() && !project();
   return (
     <div class="sbxl">
-      <div class="sbxf">
-        <label class="fld srch">
-          <Ic i="i-search" class="ic s" />
-          <span class="sr">{props.list === "live" ? "Search sandboxes" : "Search warm bases"}</span>
-          <input type="search" placeholder={props.list === "live" ? "Search sandboxes" : "Search warm bases"} value={typed()} autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => search(e.currentTarget.value)} />
-        </label>
-        <Show when={filters()}>
-          <Select aria-label="Project" value={project()} none="Every project" options={projects().map((x) => ({ value: x, name: projectName(x) }))} onChange={(v) => (setProject(v), setPage(1))} />
-        </Show>
-      </div>
+      <Show when={!onlyStarting()}>
+        <div class="sbxf">
+          <label class="fld srch">
+            <Ic i="i-search" class="ic s" />
+            <span class="sr">{props.list === "live" ? "Search sandboxes" : "Search warm bases"}</span>
+            <input type="search" placeholder={props.list === "live" ? "Search sandboxes" : "Search warm bases"} value={typed()} autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => search(e.currentTarget.value)} />
+          </label>
+          <Show when={filters()}>
+            <Select aria-label="Project" value={project()} none="Every project" options={projects().map((x) => ({ value: x, name: projectName(x) }))} onChange={(v) => (setProject(v), setPage(1))} />
+          </Show>
+        </div>
+      </Show>
       <Show
-        when={items().length}
+        when={items().length || onlyStarting()}
         fallback={
           <Show when={got()} fallback={<Show when={!readWhy()}><LEmpty text={props.list === "live" ? "Loading sandboxes" : "Loading warm bases"} /></Show>}>
             <LEmpty text={q() || project() ? "Nothing matches" : props.list === "live" ? "No sandboxes running" : "No warm bases"} />
@@ -303,7 +333,9 @@ function SandboxList(props: { provider: Row; list: "live" | "warm"; onOpen?: (s:
           when={props.list === "live"}
           fallback={<LTable label={`${str(p().name)} warm bases`} cols={[{ name: "Base" }, ...(sized() ? [{ name: "Size", num: true }] : []), ...(dated() ? [{ name: "Saved", num: true }] : [])]} rows={warmRows()} />}
         >
-          <LTable label={`${str(p().name)} sandboxes`} class="sbxa" cols={liveCols()} rows={liveRows()} />
+          <Show when={items().length}>
+            <LTable label={`${str(p().name)} sandboxes`} class="sbxa" cols={liveCols()} rows={liveRows()} />
+          </Show>
         </Show>
       </Show>
       <Pager label={`${str(p().name)} pages`} total={total()} page={page()} per={PER} onPage={setPage} />
@@ -339,7 +371,7 @@ export const rankWords = (at: number) => (at === 0 ? "#1 Primary" : `#${at + 1} 
  * `cap_blocked`: waiting jobs a provider has room for, held back only by Max at once; `providers_max`: the heavy-job
  * providers' own caps together. Both are left out by an older hub.
  */
-export type JobsNow = { running: number; max: JobCap; max_set: boolean; hub_max: JobCap; queued: number; cap_blocked?: number; providers_max?: JobCap; providers: Row[] };
+export type JobsNow = { running: number; max: JobCap; max_set: boolean; hub_max: JobCap; queued: number; cap_blocked?: number; providers_max?: JobCap; live_sandboxes?: number; thread_vms?: number; providers: Row[] };
 
 /** A job limit as the hub says it: a number, or `"unlimited"` (no limit of Pill's; the provider says when it is full). */
 export type JobCap = number | "unlimited";
@@ -347,6 +379,17 @@ export const UNLIMITED = "unlimited";
 export const isUnlimited = (cap: unknown): boolean => cap === UNLIMITED;
 /** The most a job limit may be set to as a number (`SANDBOX_JOBS_MOST`); past it, Unlimited. */
 export const JOBS_MOST = 10000;
+/** A provider's jobs at once with nothing set (`PROVIDER_JOBS_DEFAULT`). */
+const JOBS_DEFAULT = 8;
+/** The limits in `to` as a command's fields, by the names it gives them; a kind not in it is not sent. */
+const capArgs = (to: Caps, names: Record<keyof Caps, string>): Row => {
+  const out: Row = {};
+  for (const k of ["sandboxes", "jobs", "threads"] as const) {
+    const cap = to[k];
+    if (cap !== undefined) out[names[k]] = cap;
+  }
+  return out;
+};
 /** The workspace's finite default floor (`WORKSPACE_JOBS_DEFAULT`): what Unlimited off sets when the default itself is unlimited. */
 export const WORKSPACE_JOBS_FLOOR = 16;
 /** What Unlimited off sends for the workspace: the default again (0), or, when the default is unlimited too, its floor. */
@@ -1290,6 +1333,15 @@ export function providerStatusLine(threads: number, jobs: number): string {
 }
 
 /**
+ * The same as counts to scan, those waiting there after them; none for nothing at all (its line says so). Its threads
+ * are those whose sandbox is awake or being made (`thread_vms`), as "Capacity" counts them.
+ */
+export function statusParts(threads: number, jobs: number, queued: number): string[] {
+  const n = (count: number, one: string, many: string) => (count > 0 ? [`${count.toLocaleString("en-US")} ${count === 1 ? one : many}`] : []);
+  return [...n(threads, "thread", "threads"), ...n(jobs, "job", "jobs"), ...n(queued, "queued", "queued")];
+}
+
+/**
  * A provider's threads and jobs running now: its jobs as the hub counts them (`running`), its threads as the hub counts
  * them (`threads_running`), else, from an older hub, the rest of its active sandboxes (`count`) once its jobs are taken.
  */
@@ -1304,11 +1356,11 @@ export function providerRunningCounts(p: Row, j: Row | undefined): { threads: nu
  * A provider's row on the list (spec 7.12): what runs there now ([`providerStatusLine`]), and at its end its rank among
  * several; or, while new jobs skip it, why, and that at its end.
  */
-export function providerRow(p: Row, j: Row | undefined, rank: { at: number; of: number } | null): { line: string; parts: string[]; end: string; fault: boolean } {
+export function providerRow(p: Row, j: Row | undefined, rank: { at: number; of: number } | null, queued?: number): { line: string; parts: string[]; end: string; fault: boolean } {
   const trouble = providerTrouble(j);
   if (trouble) return { line: trouble.line, parts: [], end: trouble.word, fault: !!trouble.fault };
   const { threads, jobs } = providerRunningCounts(p, j);
-  return { line: providerStatusLine(threads, jobs), parts: [], end: rank && rank.of > 1 ? rankWords(rank.at) : "", fault: false };
+  return { line: providerStatusLine(threads, jobs), parts: queued === undefined ? [] : statusParts(Math.max(threads, runningOf(j?.thread_vms)), jobs, queued), end: rank && rank.of > 1 ? rankWords(rank.at) : "", fault: false };
 }
 
 /**
@@ -1388,7 +1440,7 @@ export function seenSandbox(provider: string, s: Row, label?: string): void {
 /** The providers in the order new jobs try them, with the stand-in's beside them where a test set it. */
 function useProviders() {
   const m = useModel();
-  const list = createMemo(() => [...providersOf(m.workspace()), ...(standIn() ? standIn()! : [])]);
+  const list = useHeldOrder(createMemo(() => [...providersOf(m.workspace()), ...(standIn() ? standIn()! : [])]));
   createEffect(
     () => [!!m.workspace(), list().map((p) => `${str(p.id)}\u0001${str(p.name)}`).join("\u0002")] as const,
     ([loaded]) => noteProviders(list(), loaded),
@@ -1433,6 +1485,37 @@ const usesOf = (m: ReturnType<typeof useModel>, p: Row) => providerUses(p, m.wor
 /** Who uses a provider as its page's "Used by" says it, `sandbox:auto` and heavy jobs too ([`providerDisplayUsers`]). */
 const displayUsersOf = (m: ReturnType<typeof useModel>, p: Row) => providerDisplayUsers(p, m.workspace()?.default_target, m.projects(), roleRows()());
 
+/** Sends the providers' order, shown at once on every page of the area (`sandbox_provider.reorder`). */
+const putOrder = (ids: string[]): Promise<Wrote> =>
+  holdOrder(ids, () => {
+    return wrote("sandbox_provider.reorder", { providers: ids }, "Not moved");
+  });
+
+/** Whether the hub holds sandboxes to limits on them all, on threads' and on jobs' (else jobs' alone, as before). */
+const capacity = () => hasFeature("sandbox_capacity_limits");
+
+/**
+ * Threads waiting in the queue for a cloud sandbox to have room, in all and for each provider alone
+ * (`Capacity::Sandbox`): said beside the jobs waiting (`queued`). Read only where the hub makes such waits.
+ */
+function useWaiting(now: () => JobsNow | null) {
+  const entries = useRows("queue_entry", () => (capacity() ? { kind: "queue_entry" } : null));
+  const threads = createMemo(() => entries().filter((e) => (e.waits_for as Row | undefined)?.kind === "sandbox"));
+  return {
+    all: () => threads().length + runningOf(now()?.queued),
+    at: (id: string) => threads().filter((e) => str((e.waits_for as Row).provider) === id).length + runningOf(now()?.providers.find((j) => str(j.id) === id)?.queued),
+  };
+}
+
+/** What the area's own page holds, as Places leads to it: jobs' limits alone on a hub with no others. */
+const areaWords = () => (capacity() ? "Providers and capacity" : "Providers and jobs");
+
+/** The queue, every project's: what waits here waits whatever its project. */
+const openQueue = () => {
+  setEverywhere(true);
+  goTo({ project: null, screen: { kind: "queue" } });
+};
+
 /** Whether a path under `places/sandboxes` is an integration's Agent-Managed servers (`managed/<integration>`). */
 export const isManagedPath = (path: string[]): boolean => path[0] === "managed" && path.length === 2 && !!path[1];
 
@@ -1464,7 +1547,7 @@ export function sandboxesWide(path: string[]): boolean {
 export function sandboxesIndex(): Array<{ words: string; name: string; path: string[] }> {
   providerRows();
   return [
-    { words: "cloud sandboxes providers jobs max at once overflow budget", name: "Cloud sandboxes", path: ["sandboxes"] },
+    { words: "cloud sandboxes providers capacity jobs threads max at once overflow budget", name: "Cloud sandboxes", path: ["sandboxes"] },
     { words: "add cloud sandboxes provider plugin attach create spec", name: "Add cloud sandboxes", path: ["sandboxes", "add"] },
     ...integratedNames().map((e) => ({ words: `${str(e.name)} ${str(e.id)} api key set up connect`, name: str(e.name) || str(e.id), path: ["sandboxes", "add", integratedSlug(str(e.id))] })),
     { words: "attach a plugin folder", name: "Attach a plugin", path: ["sandboxes", "add", "attach"] },
@@ -1479,8 +1562,8 @@ const toSandboxes = (go: GoTo, ...path: string[]) => go("places", ["sandboxes", 
 // ---------------------------------------------------------------------------------------------- Places' section
 
 /**
- * Places' section "Cloud sandboxes" (spec 7.12, Places): each provider, leading to its page, and "Providers and jobs",
- * leading to the area. Places' row counts none of it.
+ * Places' section "Cloud sandboxes" (spec 7.12, Places): each provider, leading to its page, and after them, in a list
+ * of its own, "Providers and capacity", leading to the area. Places' row counts none of it.
  */
 export function SandboxesSection(props: { go: GoTo }): JSX.Element {
   const list = useProviders();
@@ -1490,19 +1573,39 @@ export function SandboxesSection(props: { go: GoTo }): JSX.Element {
   const jobsOf = (id: string) => now()?.providers.find((j) => str(j.id) === id);
   // Nothing under a provider's name until the first read is back: never a count from the provider's own guess first.
   const ready = () => Boolean(standIn()) || live.loaded();
+  const waiting = useWaiting(now);
+  const order = useRowOrder(() => list().map((p) => str(p.id)), putOrder, rankWords);
   return (
-    <LSection name="Cloud sandboxes" class="sbxs">
-      <LRows label="Cloud sandboxes">
-        <For each={list()} keyed={(p) => str(p.id)}>
-          {(p, i) => {
-            const row = () => providerRow(p(), jobsOf(str(p().id)), { at: i(), of: list().length });
-            // What runs there, then its Access chip (Thread Mobility S3).
-            return <LRow name={str(p().name)} line={<ProviderLine parts={[]} text={ready() ? row().line : ""} chips={accessChips(p(), name)} />} value={row().end || undefined} fault={row().fault} onOpen={() => toSandboxes(props.go, str(p().id))} />;
-          }}
-        </For>
-        {/* Each integration with Agent-Managed servers attached now; none at all while there are none. */}
-        <ManagedRows go={props.go} />
-        <LRow name="Providers and jobs" line={list().length ? undefined : "None yet"} onOpen={() => toSandboxes(props.go)} />
+    <LSection name="Cloud sandboxes" class="sbxs" action={capacity() && waiting.all() > 0 ? { label: "View queue", onPress: openQueue } : undefined}>
+      <Show when={list().length || hasManaged()}>
+        <LRows label="Cloud sandboxes" class={order.list()}>
+          <For each={list()} keyed={(p) => str(p.id)}>
+            {(p, i) => {
+              const id = str(untrack(p).id);
+              const grip = order.grip(id, () => str(p().name));
+              const row = () => providerRow(p(), jobsOf(str(p().id)), { at: order.at(id, i()), of: list().length }, capacity() ? waiting.at(id) : undefined);
+              // What runs there, then its Access chip (Thread Mobility S3). Held, every row says where it would stand.
+              return (
+                <LRow
+                  name={str(p().name)}
+                  line={<ProviderLine parts={ready() ? row().parts : []} text={ready() ? row().line : ""} chips={accessChips(p(), name)} />}
+                  value={(order.lifted() ? rankWords(order.at(id, i())) : row().end) || undefined}
+                  fault={!order.lifted() && row().fault}
+                  class={order.cls(id)}
+                  data={{ "data-provider": id }}
+                  grip={grip}
+                  onOpen={() => toSandboxes(props.go, str(p().id))}
+                />
+              );
+            }}
+          </For>
+          {/* Each integration with Agent-Managed servers attached now; none at all while there are none. */}
+          <ManagedRows go={props.go} />
+        </LRows>
+      </Show>
+      {/* A way into a page, no provider: a list of its own, on the section's edge. */}
+      <LRows label="All cloud sandboxes">
+        <LRow name={areaWords()} line={list().length ? undefined : "None yet"} onOpen={() => toSandboxes(props.go)} />
       </LRows>
     </LSection>
   );
@@ -1552,25 +1655,64 @@ function SandboxesPage(props: { go: GoTo }): JSX.Element {
   const ready = () => Boolean(standIn()) || live.loaded();
   const integrated = useIntegrated();
   const { name } = useReachRows();
+  const m = useModel();
+  const waiting = useWaiting(now);
+  const order = useRowOrder(() => list().map((p) => str(p.id)), putOrder, rankWords);
+  // The limits across every provider, as the workspace keeps them.
+  const own = (): Caps => {
+    const set = (m.workspace()?.sandbox_jobs as Row | undefined) ?? {};
+    return { sandboxes: capOf(set.sandboxes_at_once), jobs: capOf(set.at_once), threads: capOf(set.threads_at_once) };
+  };
+  const setCaps = async (to: Caps): Promise<Wrote> => {
+    const w = await wrote("sandbox_provider.reorder", capArgs(to, { sandboxes: "sandboxes_at_once", jobs: "jobs_at_once", threads: "threads_at_once" }), "Not saved");
+    if (w === true) await live.load();
+    return w;
+  };
   return (
     <LPage label="Cloud sandboxes">
         <LSection name="Providers" action={{ label: "Add cloud sandboxes", onPress: () => toSandboxes(props.go, "add") }}>
           <Show when={list().length || hasManaged()} fallback={<LEmpty text="None yet" />}>
-            <LRows label="Providers">
+            <LRows label="Providers" class={order.list()}>
               <For each={list()} keyed={(p) => str(p.id)}>
                 {(p, i) => {
-                  const row = () => providerRow(p(), jobsOf(str(p().id)), { at: i(), of: list().length });
+                  const id = str(untrack(p).id);
+                  const grip = order.grip(id, () => str(p().name));
+                  const row = () => providerRow(p(), jobsOf(str(p().id)), { at: order.at(id, i()), of: list().length }, capacity() ? waiting.at(id) : undefined);
                   // Its max job size and GPUs as chips after its status: the job ceilings at a glance (never a thread's).
                   const chips = () => [...sizeChips(p(), integrated()), ...accessChips(p(), name)];
-                  return <LRow name={str(p().name)} line={<ProviderLine parts={[]} text={ready() ? row().line : ""} chips={chips()} />} value={row().end || undefined} fault={row().fault} onOpen={() => toSandboxes(props.go, str(p().id))} />;
+                  return (
+                    <LRow
+                      name={str(p().name)}
+                      line={<ProviderLine parts={ready() ? row().parts : []} text={ready() ? row().line : ""} chips={chips()} />}
+                      value={(order.lifted() ? rankWords(order.at(id, i())) : row().end) || undefined}
+                      fault={!order.lifted() && row().fault}
+                      class={order.cls(id)}
+                      data={{ "data-provider": id }}
+                      grip={grip}
+                      onOpen={() => toSandboxes(props.go, str(p().id))}
+                    />
+                  );
                 }}
               </For>
               <ManagedRows go={props.go} />
             </LRows>
           </Show>
         </LSection>
-        {/* With none, no "Jobs" (spec 7.12). */}
-        <Show when={list().length ? now() : null}>
+        <Show when={capacity() && list().length ? now() : null}>
+          {(j) => (
+            <CapacitySection
+              own={own()}
+              jobsDefault={j().hub_max}
+              live={{ sandboxes: runningOf(j().live_sandboxes), jobs: runningOf(j().running), threads: runningOf(j().thread_vms) }}
+              scope={list().length > 1 ? "All providers" : undefined}
+              note={<Parts parts={capacityParts(runningOf(j().live_sandboxes), own().sandboxes ?? UNLIMITED, waiting.all())} />}
+              onQueue={waiting.all() > 0 ? openQueue : undefined}
+              write={setCaps}
+            />
+          )}
+        </Show>
+        {/* With none, no "Jobs" (spec 7.12). On a hub that limits sandboxes, "Capacity" above holds jobs' limit too. */}
+        <Show when={list().length && !capacity() ? now() : null}>
           {(j) => (
             <LSection name="Jobs" note={jobsNote(j())} class="sbxj">
               <LRows label="Jobs">
@@ -1899,14 +2041,27 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
     if (from < 0 || to === from) return Promise.resolve(true);
     ids.splice(from, 1);
     ids.splice(to, 0, id());
-    return wrote("sandbox_provider.reorder", { providers: ids }, "Not moved");
+    return putOrder(ids);
   };
+  // How many of its sandboxes run at once, and of those jobs' and threads' (`sandbox_capacity_limits`).
+  const waiting = useWaiting(() => (standIn() ? standInNow(list().map((x) => str(x.id))) : live.now()));
+  const own = (): Caps => ({ sandboxes: capOf(limits().max_sandboxes), jobs: capOf(limits().max_jobs), threads: capOf(limits().max_threads) });
+  const setCaps = async (to: Caps): Promise<Wrote> => {
+    const w = await update(capArgs(to, { sandboxes: "max_sandboxes", jobs: "max_jobs", threads: "max_threads" }), "Not saved");
+    if (w === true) await live.load();
+    return w;
+  };
+  // What "Jobs" holds beside its limit: with none of it, no such section under "Capacity".
+  const jobRows = () => behind() || (res().sizes ?? []).length > 0 || !!res().max_vcpu || !!res().max_ram_gb || gpus() || !!mac();
   const count = () => (p().count !== undefined && p().count !== null ? Number(p().count) : 0);
   // What runs, as the live list last counted it (every viewport the same, whenever the provider's own count comes),
   // else the provider's count.
   const [listRunning, setListRunning] = createSignal<number | null>(null, { ownedWrite: true });
   const [listOther, setListOther] = createSignal(0, { ownedWrite: true });
+  const [listCapped, setListCapped] = createSignal(false, { ownedWrite: true });
   const runningNow = () => listRunning() ?? count();
+  // Being made or woken here and not listed yet: "Active" says them, as "Capacity" counts them.
+  const starting = () => (capacity() ? startingOf(jobs()?.live_sandboxes, listRunning(), listOther(), listCapped()) : 0);
   // How many are active, for "Used by" with no one using it ([`activeCount`]): what the live list runs, or its running jobs, the larger.
   const activeNow = () => activeCount(runningNow(), jobs()?.running);
   // What stops with it (spec 7.12): its threads and its jobs, the projects whose runs or new discussions start there,
@@ -1975,11 +2130,12 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
           data={{ "data-provider-reach": id() }}
         />
         <Show when={listed()}>
-          <LSection name="Active" note={runningNow() ? <Parts parts={activeNote(runningNow(), listOther())} /> : undefined}>
+          <LSection name="Active" note={runningNow() || starting() ? <Parts parts={activeNote(runningNow(), listOther(), starting())} /> : undefined}>
             <SandboxList
               provider={p()}
               list="live"
-              onRunning={(n, other) => void (setListRunning(n), setListOther(other))}
+              starting={starting()}
+              onRunning={(n, other, capped) => void (setListRunning(n), setListOther(other), setListCapped(capped))}
               onOpen={(s, label) => {
                 seenSandbox(id(), s, label);
                 toSandboxes(props.go, id(), str(s.id));
@@ -1992,20 +2148,33 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
             </LSection>
           </Show>
         </Show>
+        <Show when={capacity()}>
+          <CapacitySection
+            own={own()}
+            jobsDefault={JOBS_DEFAULT}
+            live={{ sandboxes: runningOf(jobs()?.live_sandboxes), jobs: runningOf(jobs()?.running), threads: runningOf(jobs()?.thread_vms) }}
+            note={jobs() ? <Parts parts={capacityParts(runningOf(jobs()?.live_sandboxes), own().sandboxes ?? UNLIMITED, waiting.at(id()))} /> : undefined}
+            onQueue={waiting.at(id()) > 0 ? openQueue : undefined}
+            write={setCaps}
+          />
+        </Show>
         {/* Main's fields (board #5651), each written from its row: refused, the row says what is saved again. */}
+        <Show when={!capacity() || jobRows()}>
         <LSection name="Jobs" note={jobs() ? jobsLine(jobs()!, behind() && p().use_for_heavy_jobs === true) : undefined}>
           <LRows label="Jobs">
             {/* Read from the workspace row alone: a provider's default is never unlimited (8), so the polled count, a read
-                behind, never holds the switch on once it is turned off. */}
-            <LSwitch
-              name="Unlimited"
-              line="No Pill limit. Jobs skip it when the provider reports out of capacity."
-              checked={isUnlimited(limits().max_jobs)}
-              refused="Not saved"
-              onChange={(on) => setJobs(on ? UNLIMITED : 0)}
-            />
-            <Show when={!isUnlimited(limits().max_jobs)}>
-              <HeldCount name="Max jobs at once" saved={Number(limits().max_jobs ?? jobs()?.max ?? 8) || 8} min={1} max={JOBS_MOST} refused="Not saved" write={(n) => setJobs(n)} />
+                behind, never holds the switch on once it is turned off. On a hub that limits sandboxes, "Capacity" has it. */}
+            <Show when={!capacity()}>
+              <LSwitch
+                name="Unlimited"
+                line="No Pill limit. Jobs skip it when the provider reports out of capacity."
+                checked={isUnlimited(limits().max_jobs)}
+                refused="Not saved"
+                onChange={(on) => setJobs(on ? UNLIMITED : 0)}
+              />
+              <Show when={!isUnlimited(limits().max_jobs)}>
+                <HeldCount name="Max jobs at once" saved={Number(limits().max_jobs ?? jobs()?.max ?? 8) || 8} min={1} max={JOBS_MOST} refused="Not saved" write={(n) => setJobs(n)} />
+              </Show>
             </Show>
             <Show when={behind()}>
               <LChoice
@@ -2064,6 +2233,7 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
             </Show>
           </LRows>
         </LSection>
+        </Show>
         <LSection name="Budget">
           <LRows label="Budget">
             <LText

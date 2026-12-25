@@ -55,9 +55,9 @@
 .s10h .qes{position:relative;padding-inline-start:28px;--qc:calc(min(45cqi,340px) - 28px) minmax(0,1fr) 88px}
 .s10h .qrn .qhd>span:first-child{padding-inline-start:0}
 @container q (max-width:519px){
-  .s10h .qgs .qes{padding-inline-start:24px;--qc:minmax(0,1fr) auto}
+  .s10h .qgs .qes{padding-inline-start:18px;--qc:minmax(0,1fr) auto}
 }
-.phn .s10h .qgs .qes,.s10h.phn .qgs .qes{padding-inline-start:24px;--qc:minmax(0,1fr) auto}
+.phn .s10h .qgs .qes,.s10h.phn .qgs .qes{padding-inline-start:18px;--qc:minmax(0,1fr) auto}
 
 /* Queue as a flat Unified UX ledger (Wave G): Running and Queued are open sections on the ground, never filled
    rounded cards. Each has one h2 (desktop and phone alike) in the second colour over the one hairline, its count
@@ -83,6 +83,12 @@
 /* A narrow pane's second line starts under its name: past the fold's mark (16px here) and its 2px gap. */
 @container q (max-width:519px){.scr.app .main.s10h>.q-sec .qgs .qh>.qf,.scr.app .main.s10h>.q-sec .qgs .qeb>.qw{padding-inline-start:18px}}
 .scr.app.phn .main.s10h>.q-sec .qgs .qh>.qf,.scr.app.phn .main.s10h>.q-sec .qgs .qeb>.qw{padding-inline-start:18px}
+/* An open entry's buttons start under its name, past the fold's mark, and stand nearer what they act on than the next
+   entry: 4 under the row's own slack (12 under the outcome's line), 12 before the next. */
+.s10h .q-sec .qda{padding-block:4px 12px;padding-inline-start:18px}
+.s10h .q-sec .qdo+.qda{padding-top:12px}
+/* Said to run next already: words, as a thread's own wait has them (slot-wait.css). */
+.s10h .q-sec .qda .qb[aria-disabled="true"]{background:none;color:var(--text-2);cursor:default}
 
 /* Long and many-lined outcomes and tasks (B70): a title written over two lines keeps them (Long.tsx's `lines`), any
    word too long for its line breaks inside it, and no title, statement or brief ever widens the page. */
