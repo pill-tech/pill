@@ -83,7 +83,7 @@ fn the_tools_show_a_handoff_small_and_job_output_its_ceiling() {
     for key in ["after", "max_bytes", "from", "grep"] {
         assert!(output.input["properties"].get(key).is_some(), "{key}: {}", output.input);
     }
-    assert!(output.description.contains("newest 8 KB"), "{}", output.description);
+    assert!(output.description.contains("newest 6 KB"), "{}", output.description);
 }
 
 /// A thread made with a handoff keeps it and is told it, fenced as data;
@@ -191,10 +191,10 @@ fn text_of(read: &Value) -> String {
 }
 
 /// N10 (f): over the socket, a thread's default `job.output` is the newest
-/// 8 KiB with `start` and `more_earlier`, `after` a bounded cursor; the
+/// 6 KiB with `start` and `more_earlier`, `after` a bounded cursor; the
 /// member's read is the whole output from 0, as it always was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_threads_job_output_is_its_newest_8_kib_and_the_members_is_whole() {
+async fn a_threads_job_output_is_its_newest_6_kib_and_the_members_is_whole() {
     use pill_proto::wire::{HubFrame, JobOut, JobOutKind, JobStream, NodeFrame, StartTurn};
     let scratch = Scratch::new("handoff-job-output");
     let data = scratch.dir.join("hub");
@@ -249,11 +249,11 @@ async fn a_threads_job_output_is_its_newest_8_kib_and_the_members_is_whole() {
     }
     assert_eq!(job_read(&mut member, json!({ "job": job })), theirs, "`after` left out is 0 for the member");
 
-    // The thread: its newest 8 KiB by default, the failure in it.
+    // The thread: its newest 6 KiB by default, the failure in it.
     let mut worker = as_thread(&hub, &me, t0);
     let tail = job_read(&mut worker, json!({ "job": job }));
     let said = text_of(&tail);
-    assert!(said.len() <= 8 * 1024 && said.ends_with(failure) && whole.ends_with(&said), "{} B", said.len());
+    assert!(said.len() <= 6 * 1024 && said.ends_with(failure) && whole.ends_with(&said), "{} B", said.len());
     let start = tail["start"].as_u64().unwrap();
     assert_eq!((start, tail["next"].as_u64(), tail["truncated"].as_bool(), tail["more_earlier"].as_bool()), (end - said.len() as u64, Some(end), Some(true), Some(true)));
     assert!(tail["note"].as_str().is_some_and(|note| note.contains("after=")), "{tail}");
@@ -274,7 +274,7 @@ fn with_job(asked: &Value, job: &JobId) -> Value {
     args
 }
 
-/// A thread's `job.output` reads its newest 8 KiB by default (64 KiB at
+/// A thread's `job.output` reads its newest 6 KiB by default (64 KiB at
 /// most, whatever `max_bytes` it names) with a cursor on where it stands,
 /// or forward from `after` / `from: "head"`; a `grep` keeps to the same
 /// ceiling. The member reads up to 256 KiB from the head, as ever.
@@ -329,34 +329,34 @@ async fn a_threads_job_output_keeps_to_its_ceiling_with_and_without_grep() {
     assert!(whole.get("start").is_none() && whole.get("more").is_none(), "{}", whole["next"]);
 
     let mut agent = as_thread(&hub, &me, t0);
-    // Named nothing: the newest 8 KiB, saying where it starts.
+    // Named nothing: the newest 6 KiB, saying where it starts.
     let tail = job_read(&mut agent, json!({ "job": job }));
-    assert_eq!(text_of(&tail), (92..100).map(line).collect::<String>());
-    assert_eq!((tail["start"].as_u64(), tail["next"].as_u64(), tail["end"].as_u64()), (Some(end - 8192), Some(end), Some(end)));
+    assert_eq!(text_of(&tail), (94..100).map(line).collect::<String>());
+    assert_eq!((tail["start"].as_u64(), tail["next"].as_u64(), tail["end"].as_u64()), (Some(end - 6144), Some(end), Some(end)));
     assert_eq!((tail["truncated"].as_bool(), tail["more_earlier"].as_bool(), tail["dropped"].as_bool()), (Some(true), Some(true), Some(false)));
-    assert!(tail["note"].as_str().unwrap().contains(&format!("after={}", end - 16384)), "{}", tail["note"]);
+    assert!(tail["note"].as_str().unwrap().contains(&format!("after={}", end - 12288)), "{}", tail["note"]);
     // Any `max_bytes` past 64 KiB is read as 64 KiB.
     let big = job_read(&mut agent, json!({ "job": job, "max_bytes": 1_000_000 }));
     assert_eq!((text_of(&big).len(), big["start"].as_u64()), (65_536, Some(end - 65_536)));
     // From the head: `after: 0`, or `from: "head"`, with a cursor.
     for asked in [json!({ "after": 0 }), json!({ "from": "head" })] {
         let page = job_read(&mut agent, with_job(&asked, &job));
-        assert_eq!(text_of(&page), (0..8).map(line).collect::<String>(), "{asked}");
-        assert_eq!((page["next"].as_u64(), page["more"].as_bool(), page["remaining_bytes"].as_u64(), page["truncated"].as_bool()), (Some(8192), Some(true), Some(end - 8192), Some(true)), "{asked}");
+        assert_eq!(text_of(&page), (0..6).map(line).collect::<String>(), "{asked}");
+        assert_eq!((page["next"].as_u64(), page["more"].as_bool(), page["remaining_bytes"].as_u64(), page["truncated"].as_bool()), (Some(6144), Some(true), Some(end - 6144), Some(true)), "{asked}");
     }
     let last = job_read(&mut agent, json!({ "job": job, "after": end - 100, "max_bytes": 4096 }));
     assert_eq!((text_of(&last).len(), last["more"].as_bool(), last["remaining_bytes"].as_u64()), (100, Some(false), Some(0)));
 
-    // A grep: the newest matching lines within 8 KiB (each 1 KiB), no
+    // A grep: the newest matching lines within 6 KiB (each 1 KiB), no
     // cursor; a narrower cap is kept, a wider one held to 64 KiB.
     let grep = job_read(&mut agent, json!({ "job": job, "grep": "error" }));
-    assert_eq!(text_of(&grep), (2..10).map(|n| line(n * 10)).collect::<String>(), "the newest 8 of 10");
+    assert_eq!(text_of(&grep), (4..10).map(|n| line(n * 10)).collect::<String>(), "the newest 6 of 10");
     assert_eq!(grep["truncated"], json!(true));
     assert!(grep.get("more_earlier").is_none() && grep.get("more").is_none(), "{}", grep["truncated"]);
     let narrow = job_read(&mut agent, json!({ "job": job, "grep": "error", "max_bytes": 3 * 1024 }));
     assert_eq!((text_of(&narrow), narrow["truncated"].as_bool()), ((7..10).map(|n| line(n * 10)).collect::<String>(), Some(true)));
     let head = job_read(&mut agent, json!({ "job": job, "grep": "x", "after": 0 }));
-    assert_eq!((text_of(&head), head["next"].as_u64(), head["truncated"].as_bool()), ((0..8).map(line).collect::<String>(), Some(8192), Some(true)));
+    assert_eq!((text_of(&head), head["next"].as_u64(), head["truncated"].as_bool()), ((0..6).map(line).collect::<String>(), Some(6144), Some(true)));
     let wide = job_read(&mut agent, json!({ "job": job, "grep": "x", "max_bytes": u32::MAX }));
     assert_eq!((text_of(&wide), wide["truncated"].as_bool()), ((36..100).map(line).collect::<String>(), Some(true)), "64 KiB of the newest lines");
     node.close().await;

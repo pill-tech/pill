@@ -815,7 +815,7 @@ mod tests {
         ("item_release", 152, 152, 112),
         ("item_renew", 357, 357, 116),
         ("item_stuck", 379, 379, 149),
-        ("job_output", 920, 920, 374),
+        ("job_output", 912, 912, 374),
         ("job_start", 3_794, 1_436, 398),
         ("node_pair", 121, 121, 85),
         ("outcome_propose", 174, 174, 275),

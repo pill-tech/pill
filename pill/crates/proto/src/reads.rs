@@ -780,6 +780,16 @@ pub struct IntegrationSecretsStatusArgs {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ReadAll {}
 
+/// What `reply.formats` is asked for (`attach::reply_formats_asked`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyFormatsArgs {
+    /// One section the index names.
+    pub section: Option<String>,
+    // Said in the tool's own description, once.
+    pub kind: Option<String>,
+}
+
 /// Which list of a sandbox provider.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -2941,13 +2951,13 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "job.output",
-            description: "Read what a job printed (`job_start`, a Play or the terminal), stdout and stderr in order, from byte `after` or the `tail`, up to `max_bytes`, or only lines matching `grep`; with state, exit code and `next`. A thread gets the newest 8 KB without `after`. Non-blocking: never sleep-poll; its end wakes its thread. Awaiting the member: `awaiting_approval`. Newest 512 KB kept.\n\nRead what a job printed (`job.start`, a Play or the terminal), its stdout and stderr in order, from byte `after` on: up to `max_bytes` (1 to 256 KB; more is read as 256 KB) at a time, cut on character boundaries, with how it stands, its exit code, and `next` to read on from. `from: \"tail\"` reads the newest `max_bytes` instead (`dropped` says part of them is no longer kept), and is refused with an `after` past 0. `grep` keeps only the lines (contiguous same-stream chunks joined) that hold its text, or match it with `regex`; case is matched as `case_sensitive` says, or else only when `grep` holds an uppercase letter. From the head, `truncated` says the lines did not all fit and `next` is where to read on from; from the tail, the newest matching lines that fit are given and `truncated` says older ones were left out. A thread reads at most 8 KB at a time unless it names `max_bytes` (1 to 64 KB; more is read as 64 KB): naming neither `after` nor `from`, its newest bytes, saying `start`, `truncated`, `more_earlier` and a `note` on reading earlier ones; from the head, `more`, `remaining_bytes` and `truncated` besides `next`. A thread reads its own jobs, those of a thread under it, and those of its project's threads; one still asked of the member reads as `awaiting_approval` with its `ask`. What a job printed is kept by the hub while it runs and for a while after, the newest 512 KB of each. A sandbox job whose folder was packed from a Git working tree also says `git_head` and `git_tree` (its `HEAD` commit and that commit's root tree, each left out on an unborn `HEAD`) and `git_dirty` (the folder held changes Git does not keep yet; `git_dirty_paths` lists why, up to 8 `git status --porcelain` lines such as `?? verify-src/`, then `…`; left out where it read dirty only because `HEAD` moved while it was packed), from its receipt once its output is let go; its command is given them as `PILL_JOB_GIT_HEAD`, `PILL_JOB_GIT_TREE` and `PILL_JOB_GIT_DIRTY` (`1` or `0`), never over a variable the sandbox has already.",
+            description: "Read what a job printed (`job_start`, a Play or the terminal), stdout and stderr in order, from byte `after` or the `tail`, up to `max_bytes`, or only lines matching `grep`; with state, exit code and `next`. A thread gets the newest 6 KB without `after`. Non-blocking: never sleep-poll; its end wakes its thread. Awaiting the member: `awaiting_approval`. Newest 512 KB kept.\n\nRead what a job printed (`job.start`, a Play or the terminal), its stdout and stderr in order, from byte `after` on: up to `max_bytes` (1 to 256 KB; more is read as 256 KB) at a time, cut on character boundaries, with how it stands, its exit code, and `next` to read on from. `from: \"tail\"` reads the newest `max_bytes` instead (`dropped` says part of them is no longer kept), and is refused with an `after` past 0. `grep` keeps only the lines (contiguous same-stream chunks joined) that hold its text, or match it with `regex`; case is matched as `case_sensitive` says, or else only when `grep` holds an uppercase letter. From the head, `truncated` says the lines did not all fit and `next` is where to read on from; from the tail, the newest matching lines that fit are given and `truncated` says older ones were left out. A thread reads at most 6 KB at a time (less where escapes would swell it as JSON, cut between lines where one ends in reach) unless it names `max_bytes` (1 to 64 KB; more is read as 64 KB): naming neither `after` nor `from`, its newest bytes, saying `start`, `truncated`, `more_earlier` and a `note` on reading earlier ones; from the head, `more`, `remaining_bytes` and `truncated` besides `next`. A thread reads its own jobs, those of a thread under it, and those of its project's threads; one still asked of the member reads as `awaiting_approval` with its `ask`. What a job printed is kept by the hub while it runs and for a while after, the newest 512 KB of each. A sandbox job whose folder was packed from a Git working tree also says `git_head` and `git_tree` (its `HEAD` commit and that commit's root tree, each left out on an unborn `HEAD`) and `git_dirty` (the folder held changes Git does not keep yet; `git_dirty_paths` lists why, up to 8 `git status --porcelain` lines such as `?? verify-src/`, then `…`; left out where it read dirty only because `HEAD` moved while it was packed), from its receipt once its output is let go; its command is given them as `PILL_JOB_GIT_HEAD`, `PILL_JOB_GIT_TREE` and `PILL_JOB_GIT_DIRTY` (`1` or `0`), never over a variable the sandbox has already.",
             args: schema_of::<JobOutputArgs>(),
         },
         ReadSpec {
             name: "reply.formats",
-            description: "Read the blocks a reply may carry to be drawn by the app: `chart` (bar, line, area, donut, stat) and `table` drawn natively, `html-view` for an interactive view in a sandbox that keeps its state and sends events to the thread, and shell blocks a person can run with Play. Each with its schema.",
-            args: schema_of::<ReadAll>(),
+            description: "Formats for reply blocks and asks. No `section` gives an index; `kind` narrows `ask_parts` or `ask_blocks`.",
+            args: schema_of::<ReplyFormatsArgs>(),
         },
         ReadSpec {
             name: "lifecycle.preflight",
@@ -3053,7 +3063,7 @@ pub struct JobOutputArgs {
     /// The byte to read from (`next`, 0 for the start). Not with `from: "tail"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u64>,
-    /// Most output bytes: 1 to 262144 (default); a thread's default 8192, most 65536.
+    /// Max bytes: 1 to 262144 (default); a thread's default 6144, most 65536.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u32>,
     /// `head` (from `after`) or `tail` (newest `max_bytes`); a thread without `after` gets `tail`.
