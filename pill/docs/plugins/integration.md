@@ -1873,6 +1873,21 @@ its tools are held to these rules, whatever the server says:
   if called. `_meta` is taken out of every tool agents see and out
   of every call's result and content, so a token meant for an app's view
   never reaches a model. A tool that is unknown or listed twice is refused.
+- **Fixed headers.** `runtime.remote_mcp_headers` names up to 16 headers
+  the hub sends with every MCP request to the server (each of a
+  bundle's), for a switch the vendor reads from one:
+  `{"x-vendor-mode": "split"}`. A name is lower case (a letter, then
+  letters, digits and `-`, at most 64, not ending in `-`) and never one a
+  sign-in, the connection or the MCP transport sets (`authorization`,
+  `cookie`, `host`, `content-type`, `mcp-*`, `proxy-*`, `sec-*`; the
+  schema lists every one). A value is 1 to 256 printable ASCII
+  characters, no space at either end, written out: no `{` or `}`, and
+  never a secret, since a manifest is public. They go to the MCP server
+  alone: finding the sign-in, registering a client and the token requests
+  carry none. Where they change, an open session is ended and opened
+  again. Only packages pill ships may name one: a plugin of the owner's
+  own is refused it, since its approval does not list its fixed headers
+  yet.
 - **Several servers, one sign-in.** `runtime.remote_mcp_servers` names a
   bundle instead of `remote_mcp_url`: one to 16 servers, each
   `{ "id", "name"?, "url" }`, behind the profile's one sign-in (Google

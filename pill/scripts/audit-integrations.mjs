@@ -801,16 +801,14 @@ const POLICIES = {
     for (const t of m.triggers ?? []) if (!t.dedupe_key) err(`Uber trigger ${t.id} has no dedupe_key: it would emit every poll`);
   },
   'dev.pill.datadog': (m, err) => hostedReadOnly(m, err, 'Datadog', 'https://{site.mcp}/v1/mcp', 'tool_annotations', ['mcp_all'], []),
-  // PostHog's server gives Pill one tool, `exec`, for reads and changes alike, marked readOnlyHint false: a Read-only
-  // level would list no tool at all (posthog/AUDIT.md, Levels). With no scopes named the hub asks for every one the
-  // server advertises, `write` in each product area, which is what Standard needs.
+  // PostHog's server gives one tool, `exec`, for reads and changes alike, unless a client sends the split header: then
+  // `exec-read` (readOnlyHint true, refuses changes) and `exec-write` (posthog/AUDIT.md, Levels). Read-only stands on
+  // that header and those marks together, so neither goes without the other. With no scopes named the hub asks for every
+  // one the server advertises, `write` in each product area, which is what Standard needs.
   'dev.pill.posthog': (m, err) => {
-    if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp') err('PostHog is its own hosted MCP: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp');
-    if (m.runtime?.remote_mcp_url !== 'https://mcp.posthog.com/mcp') err('PostHog runs at https://mcp.posthog.com/mcp, the address its documentation names and its metadata\'s resource');
-    if (m.auth?.flow !== 'remote_mcp_oauth' || m.auth?.secrets?.length) err('PostHog signs in with OAuth and keeps no key: auth.flow remote_mcp_oauth, no secrets');
-    if (!deepEqual(m.runtime?.capability_tiers, ['standard'])) err('PostHog offers Standard alone: its one tool also writes, so Read-only would offer no tools (capability_tiers ["standard"])');
+    hostedReadOnly(m, err, 'PostHog', 'https://mcp.posthog.com/mcp', 'tool_annotations', null, []);
+    if (!deepEqual(m.runtime?.remote_mcp_headers, { 'x-posthog-split-writes': 'true' })) err('PostHog splits reads from changes only for a client that asks: runtime.remote_mcp_headers {"x-posthog-split-writes": "true"} alone, or Read-only would offer no tools');
     if (m.auth?.remote_mcp_oauth?.scopes !== undefined) err('PostHog names no scopes: the hub asks for those its server advertises');
-    if (m.triggers?.length) err('PostHog has no triggers: nothing listens or polls');
   },
   'dev.pill.neon': (m, err) => hostedReadOnly(m, err, 'Neon', 'https://mcp.neon.tech/mcp', 'both', ['read'], ['write']),
   'dev.pill.todoist': (m, err) => hostedReadOnly(m, err, 'Todoist', 'https://ai.todoist.net/mcp', 'both', ['data:read'], ['data:read_write']),
@@ -2331,6 +2329,7 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
   for (const t of manifest.triggers ?? []) if (!['poll', 'stream'].includes(t.kind)) err(`trigger ${t.id} is ${t.kind}: only poll or stream (never a webhook)`);
   if (manifest.permissions?.public_webhook === true) err('permissions.public_webhook is true');
   for (const why of remoteKeyProblems(manifest, audit)) err(why);
+  for (const why of remoteHeaderProblems(manifest, audit)) err(why);
   checkAdapters(manifest, err);
   POLICIES[manifest.id]?.(manifest, err);
   for (const why of notAffectedProblems(manifest, audit)) err(why);
@@ -2363,6 +2362,47 @@ function remoteKeyProblems(manifest, audit) {
       if (!said) out.push(`AUDIT.md does not say how the key is sent (${header === 'authorization' ? 'Authorization: Bearer' : header})`);
       for (const tool of key.read_only_tools ?? []) if (!audit.includes(tool)) out.push(`AUDIT.md does not name ${tool}, which a Read-only grant may call`);
     }
+  }
+  return out;
+}
+
+// A hosted MCP server's fixed headers (`runtime.remote_mcp_headers`), held as
+// `pill_plugin::integration::check_remote_mcp_headers` holds them: for
+// `remote_mcp` alone, at most 16, each name in lower case and never one a
+// sign-in, the connection or the MCP transport sets, each value written out.
+// The lists are the validator's, name for name (`pill-plugin`'s
+// `the_audit_script_and_schema_refuse_the_headers_the_validator_does`). A
+// value is never said back.
+const REMOTE_HEADERS_MOST = 16;
+const REMOTE_HEADERS_FORBIDDEN = [
+  'proxy-authorization', 'www-authenticate', 'proxy-authenticate', 'cookie', 'cookie2', 'set-cookie', 'apikey', 'x-goog-api-key',
+  'x-amz-security-token', 'dpop', 'x-auth-token', 'x-access-token', 'x-csrf-token', 'x-xsrf-token', 'private-token', 'host', 'origin',
+  'referer', 'forwarded', 'via', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-user',
+  'x-remote-user', 'x-real-ip', 'x-remote-ip', 'x-client-ip', 'x-cluster-client-ip', 'x-originating-ip', 'client-ip', 'x-original-url',
+  'x-rewrite-url', 'x-original-host', 'x-original-method', 'x-http-method', 'x-http-method-override', 'x-method-override',
+  'x-override-method', 'true-client-ip', 'cf-connecting-ip', 'fastly-client-ip', 'connection', 'keep-alive', 'proxy-connection', 'te',
+  'trailer', 'transfer-encoding', 'upgrade', 'http2-settings', 'content-length', 'content-type', 'content-encoding', 'content-range',
+  'expect', 'accept', 'accept-encoding', 'accept-ranges', 'range', 'if-match', 'if-none-match', 'if-modified-since', 'if-unmodified-since',
+  'if-range', 'cache-control', 'pragma', 'max-forwards', 'date', 'user-agent', 'last-event-id',
+];
+const REMOTE_HEADER_PREFIXES = ['mcp-', 'proxy-', 'sec-'];
+function remoteHeaderProblems(manifest, audit) {
+  const headers = manifest?.runtime?.remote_mcp_headers;
+  if (headers === undefined) return [];
+  const at = 'runtime.remote_mcp_headers';
+  if (manifest.runtime.mode !== 'remote_mcp') return [`${at} is only for runtime.mode remote_mcp`];
+  if (typeOf(headers) !== 'object') return [`${at} is an object of each header's name to its value`];
+  const out = [];
+  const entries = Object.entries(headers);
+  if (entries.length > REMOTE_HEADERS_MOST) out.push(`${at} names ${entries.length} headers: at most ${REMOTE_HEADERS_MOST}`);
+  for (const [name, value] of entries) {
+    const said = JSON.stringify(name.slice(0, 64));
+    const lower = name.toLowerCase();
+    if (REMOTE_KEY_HEADERS.includes(lower) || REMOTE_HEADERS_FORBIDDEN.includes(lower) || REMOTE_HEADER_PREFIXES.some((prefix) => lower.startsWith(prefix))) out.push(`${at} may not name ${said}: a sign-in, the connection or the MCP transport sets it`);
+    else if (name.length > 64 || !/^[a-z]([a-z0-9-]*[a-z0-9])?$/.test(name)) out.push(`${at}: ${said} is not a lowercase letter, then lowercase letters, digits and -, at most 64, not ending in -`);
+    if (typeof value !== 'string' || value.length > 256 || !/^[!-~]([ -~]*[!-~])?$/.test(value)) out.push(`${at}: ${said} is 1 to 256 printable ASCII characters, with no space at either end`);
+    else if (/[{}]/.test(value)) out.push(`${at}: ${said} holds a brace: its value is fixed, never a placeholder`);
+    if (typeof audit === 'string' && !audit.includes(name)) out.push(`AUDIT.md does not name ${said}, a header sent with every MCP request`);
   }
   return out;
 }
@@ -3808,6 +3848,48 @@ async function selfTest() {
     ['optional', (m) => { m.auth.fields[0].required = false; }],
     ['with a default that is no label', (m) => { m.auth.fields[0].default = 'a.b'; }],
   ]) ok(subErrors(mutate).length > 0, `a typed subdomain is refused: ${what}`);
+  // PostHog's split, and the fixed headers any hosted server may name.
+  const posthog = JSON.parse(readFileSync(join(ROOT, 'posthog', 'pill-plugin.json'), 'utf8'));
+  const posthogAudit = readFileSync(join(ROOT, 'posthog', 'AUDIT.md'), 'utf8');
+  ok(policyErrors('dev.pill.posthog', posthog, () => {}).length === 0, `PostHog's shipped manifest passes its policy (${policyErrors('dev.pill.posthog', posthog, () => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['Read-only without the split', (m) => { delete m.runtime.remote_mcp_headers; }],
+    ['the split turned off', (m) => { m.runtime.remote_mcp_headers['x-posthog-split-writes'] = 'false'; }],
+    ['another header beside it', (m) => { m.runtime.remote_mcp_headers['x-posthog-mcp-mode'] = 'tools'; }],
+    ['Standard alone', (m) => { m.runtime.capability_tiers = ['standard']; }],
+    ['Admin', (m) => { m.runtime.capability_tiers.push('admin'); }],
+    ['no enforcement named', (m) => { delete m.auth.remote_mcp_oauth; }],
+    ['scopes as the hold', (m) => { m.auth.remote_mcp_oauth.read_only_enforcement = 'oauth_scopes'; }],
+    ['scopes named', (m) => { m.auth.remote_mcp_oauth.scopes = ['openid']; }],
+    ['another server', (m) => { m.runtime.remote_mcp_url = 'https://mcp-eu.posthog.com/mcp'; }],
+  ]) ok(policyErrors('dev.pill.posthog', posthog, mutate).length > 0, `PostHog's policy refuses: ${what}`);
+  ok(remoteHeaderProblems(posthog, posthogAudit).length === 0, `PostHog passes the fixed-header checks (${remoteHeaderProblems(posthog, posthogAudit).join('; ')})`);
+  ok(remoteHeaderProblems(posthog, posthogAudit.replaceAll('x-posthog-split-writes', 'a header')).length > 0, 'an audit that leaves out a fixed header is refused');
+  const schema = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
+  // Each case is refused by the script and by the schema alike, or taken by both.
+  const headerCase = (headers, mode = 'remote_mcp') => {
+    const m = structuredClone(posthog);
+    m.runtime.remote_mcp_headers = headers;
+    const bySchema = validate(schema, schema.$defs.runtime, m.runtime).length > 0;
+    m.runtime.mode = mode;
+    return [remoteHeaderProblems(m, null).length > 0, bySchema];
+  };
+  const headersOf = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`x-vendor-${i}`, 'on']));
+  for (const [what, headers] of [
+    ['one', { 'x-vendor-mode': 'split' }], ['a value with spaces and marks', { 'x-vendor-mode': 'a b; c="d|e~"' }], ['a one-letter name and value', { x: '1' }],
+    ['the longest name and value', { ['x'.repeat(64)]: 'v'.repeat(256) }], ['sixteen', headersOf(16)],
+  ]) ok(headerCase(headers).every((refused) => !refused), `fixed headers taken: ${what} (${headerCase(headers)})`);
+  for (const [what, headers] of [
+    ['seventeen', headersOf(17)], ['a capital', { 'X-Vendor-Mode': 'split' }], ['no name', { '': 'on' }], ['a name too long', { ['x'.repeat(65)]: 'on' }],
+    ['a name starting with a digit', { '1x': 'on' }], ['a name ending in -', { 'x-': 'on' }], ['a space in a name', { 'x vendor': 'on' }], ['a colon in a name', { 'x-a:b': 'on' }],
+    ['a line break in a name', { 'x-a\r\nx-b': 'on' }], ['an underscore', { x_a: 'on' }], ['no value', { 'x-a': '' }], ['a value too long', { 'x-a': 'v'.repeat(257) }],
+    ['a line break in a value', { 'x-a': 'on\r\nx-b: 1' }], ['a line break at its end', { 'x-a': 'on\n' }], ['a tab', { 'x-a': 'a\tb' }], ['a NUL', { 'x-a': 'a\0b' }], ['DEL', { 'x-a': 'a\x7f' }],
+    ['beyond ASCII', { 'x-a': 'é' }], ['a space before', { 'x-a': ' on' }], ['a space after', { 'x-a': 'on ' }], ['a placeholder', { 'x-a': '{token}' }], ['a brace', { 'x-a': 'a}' }], ['a number', { 'x-a': 1 }],
+    ...[...REMOTE_KEY_HEADERS, ...REMOTE_HEADERS_FORBIDDEN, 'mcp-session-id', 'mcp-protocol-version', 'mcp-x', 'proxy-x', 'sec-fetch-mode'].map((name) => [name, { [name]: 'on' }]),
+    ['Authorization, by its capital', { Authorization: 'on' }],
+  ]) ok(headerCase(headers).every(Boolean), `fixed headers refused: ${what} (${headerCase(headers)})`);
+  for (const mode of ['cli', 'stdio_mcp']) ok(headerCase({ 'x-vendor-mode': 'split' }, mode)[0], `fixed headers on ${mode} are refused`);
+  ok(!remoteHeaderProblems({ runtime: { mode: 'remote_mcp', remote_mcp_headers: { 'x-a': 'hunter2\n' } } }, null).join().includes('hunter2'), 'a refused value is never said back');
   // Splunk and the custom-host contract (allow_custom_host).
   const splunk = JSON.parse(readFileSync(join(ROOT, 'splunk', 'pill-plugin.json'), 'utf8'));
   const splunkAudit = readFileSync(join(ROOT, 'splunk', 'AUDIT.md'), 'utf8');

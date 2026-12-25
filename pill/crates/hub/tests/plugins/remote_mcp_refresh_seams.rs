@@ -487,6 +487,7 @@ fn plan(n: u32, tier: CapabilityTier, enforcement: ReadOnlyEnforcement) -> Remot
         integration,
         server_name: None,
         url: mcp_url(n),
+        headers: Default::default(),
         tier,
         auth: RemoteMcpAuth { signs_in: true, enforcement, read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None },
         // The hub's own calls: no harness lists the server's tools.
@@ -751,7 +752,7 @@ async fn redirects_are_never_followed() {
         } else {
             refused(remote_mcp::discover(&*transport, &plan.url, None).await.map(|_| ()), "discover");
             let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
-            refused(remote_mcp::mcp_post(&*transport, &plan.url, Some(McpAuth::bearer(&first.access_token)), None, None, &message, 1 << 20).await.map(|_| ()), "mcp_post");
+            refused(remote_mcp::mcp_post(&*transport, &plan.url, Some(McpAuth::bearer(&first.access_token)), &plan.headers, None, None, &message, 1 << 20).await.map(|_| ()), "mcp_post");
         }
         let through_hub = call(&rig.hub, 0, &plan).await;
         assert!(through_hub.is_err(), "{what}: {through_hub:?}");
@@ -890,7 +891,7 @@ fn the_provider_tells_trials_and_servers_apart() {
     let request = |url: &str, bearer: &str| HttpRequest {
         method: "POST",
         url: url.to_owned(),
-        headers: vec![("authorization", format!("Bearer {bearer}"))],
+        headers: vec![("authorization".into(), format!("Bearer {bearer}"))],
         body: json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }).to_string().into_bytes(),
     };
     assert_eq!(vendor.mcp(1, &host_of(&mcp_url(1)), &request(&mcp_url(1), &a.access_token)).status, 200);

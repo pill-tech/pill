@@ -675,7 +675,7 @@ pub fn token_request(token_url: &str, client_id: &str, client_secret: Option<&st
         fields.push(("client_secret", secret.to_owned()));
     }
     let body = fields.iter().map(|(key, value)| format!("{key}={}", form(value))).collect::<Vec<_>>().join("&");
-    Ok(HttpRequest { method: "POST", url: token_url.to_owned(), headers: vec![("content-type", "application/x-www-form-urlencoded".to_owned()), ("accept", "application/json".to_owned())], body: body.into_bytes() })
+    Ok(HttpRequest { method: "POST", url: token_url.to_owned(), headers: vec![("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned()), ("accept".to_owned(), "application/json".to_owned())], body: body.into_bytes() })
 }
 
 /// A token endpoint's answer read: an `error` (Zoho's comes with `200`)

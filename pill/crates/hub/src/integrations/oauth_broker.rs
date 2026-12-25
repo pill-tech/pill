@@ -182,11 +182,11 @@ async fn send_patiently(way: &WayIn, request: HttpRequest) -> Result<HttpRespons
 }
 
 fn get(url: String) -> HttpRequest {
-    HttpRequest { method: "GET", url, headers: vec![("accept", "application/json".into())], body: Vec::new() }
+    HttpRequest { method: "GET", url, headers: vec![("accept".into(), "application/json".into())], body: Vec::new() }
 }
 
 fn post_json(url: String, body: &Value) -> HttpRequest {
-    HttpRequest { method: "POST", url, headers: vec![("content-type", "application/json".into()), ("accept", "application/json".into())], body: body.to_string().into_bytes() }
+    HttpRequest { method: "POST", url, headers: vec![("content-type".into(), "application/json".into()), ("accept".into(), "application/json".into())], body: body.to_string().into_bytes() }
 }
 
 fn read_json(response: &HttpResponse, what: &str) -> Result<Value, String> {
@@ -441,7 +441,7 @@ async fn revoke_once(way: &WayIn, tokens: &RemoteMcpTokens, kept: &Confidential)
         (Some(broker), _) => post_json(format!("{broker}/revoke"), &json!({ "token": token, "env": kept.env })),
         (None, Some(url)) => {
             let mut request = post_json(url.clone(), &json!({ "token": token }));
-            request.headers.push(("authorization", format!("Basic {}", base64_standard(format!("{}:{}", tokens.client_id, tokens.client_secret.as_deref().unwrap_or_default()).as_bytes()))));
+            request.headers.push(("authorization".into(), format!("Basic {}", base64_standard(format!("{}:{}", tokens.client_id, tokens.client_secret.as_deref().unwrap_or_default()).as_bytes()))));
             request
         }
         (None, None) => return Revoked::Refused("the sign-in server names nowhere to revoke it".into()),

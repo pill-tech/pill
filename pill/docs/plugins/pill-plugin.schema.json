@@ -1825,6 +1825,7 @@
           "args",
           "remote_mcp_url",
           "remote_mcp_servers",
+          "remote_mcp_headers",
           "env_overrides",
           "blocked_subcommands",
           "blocked_flags",
@@ -1902,6 +1903,111 @@
                 "description": "Its address, held as `remote_mcp_url` is, and never one that names a `text` field."
               }
             }
+          }
+        },
+        "remote_mcp_headers": {
+          "type": "object",
+          "maxProperties": 16,
+          "description": "Fixed headers the hub sends with every MCP request to the hosted server (each of a bundle's), for `remote_mcp` only: a vendor's own switch, e.g. `{\"x-vendor-mode\": \"split\"}`. A name is lower case: a letter, then letters, digits and `-`, at most 64, not ending in `-`. A value is written out: 1 to 256 printable ASCII characters, no space at either end, no `{` or `}` (never a placeholder, never a secret). A header a sign-in, the connection or the MCP transport sets is refused (`authorization`, `cookie`, `host`, `content-type`, `mcp-*`, `proxy-*`, `sec-*` and the rest listed). Never sent to the sign-in's own addresses: its discovery, registration and token requests carry none. Only packages pill ships may name one: a plugin of the owner's own is refused it until its approval lists them.",
+          "propertyNames": {
+            "allOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$"
+              },
+              {
+                "not": {
+                  "pattern": "^(mcp|proxy|sec)-"
+                }
+              },
+              {
+                "not": {
+                  "enum": [
+                    "authorization",
+                    "x-api-key",
+                    "api-key",
+                    "x-browser-use-api-key",
+                    "proxy-authorization",
+                    "www-authenticate",
+                    "proxy-authenticate",
+                    "cookie",
+                    "cookie2",
+                    "set-cookie",
+                    "apikey",
+                    "x-goog-api-key",
+                    "x-amz-security-token",
+                    "dpop",
+                    "x-auth-token",
+                    "x-access-token",
+                    "x-csrf-token",
+                    "x-xsrf-token",
+                    "private-token",
+                    "host",
+                    "origin",
+                    "referer",
+                    "forwarded",
+                    "via",
+                    "x-forwarded-for",
+                    "x-forwarded-host",
+                    "x-forwarded-proto",
+                    "x-forwarded-port",
+                    "x-forwarded-user",
+                    "x-remote-user",
+                    "x-real-ip",
+                    "x-remote-ip",
+                    "x-client-ip",
+                    "x-cluster-client-ip",
+                    "x-originating-ip",
+                    "client-ip",
+                    "x-original-url",
+                    "x-rewrite-url",
+                    "x-original-host",
+                    "x-original-method",
+                    "x-http-method",
+                    "x-http-method-override",
+                    "x-method-override",
+                    "x-override-method",
+                    "true-client-ip",
+                    "cf-connecting-ip",
+                    "fastly-client-ip",
+                    "connection",
+                    "keep-alive",
+                    "proxy-connection",
+                    "te",
+                    "trailer",
+                    "transfer-encoding",
+                    "upgrade",
+                    "http2-settings",
+                    "content-length",
+                    "content-type",
+                    "content-encoding",
+                    "content-range",
+                    "expect",
+                    "accept",
+                    "accept-encoding",
+                    "accept-ranges",
+                    "range",
+                    "if-match",
+                    "if-none-match",
+                    "if-modified-since",
+                    "if-unmodified-since",
+                    "if-range",
+                    "cache-control",
+                    "pragma",
+                    "max-forwards",
+                    "date",
+                    "user-agent",
+                    "last-event-id"
+                  ]
+                }
+              }
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[!-z|~]([ -z|~]*[!-z|~])?$"
           }
         },
         "env_overrides": {
@@ -2495,7 +2601,8 @@
                 "type": "object",
                 "properties": {
                   "remote_mcp_url": false,
-                  "remote_mcp_servers": false
+                  "remote_mcp_servers": false,
+                  "remote_mcp_headers": false
                 }
               },
               {

@@ -1351,6 +1351,19 @@ fn a_custom_plugin_never_names_a_bundle_of_remote_mcp_servers() {
     assert!(one.as_ref().err().is_none_or(|wrong| !wrong.iter().any(|why| why == integ::REMOTE_MCP_SERVERS_REFUSED)), "{one:?}");
 }
 
+/// Nor fixed headers (`runtime.remote_mcp_headers`): its approval does not
+/// list them yet. A package pill ships may.
+#[test]
+fn a_custom_plugin_never_names_fixed_headers() {
+    let mut custom = remote_manifest();
+    set(&mut custom, &["tier"], json!("custom"));
+    let refuses = |manifest: &Value| parse(manifest.clone()).check(None, false).err().is_some_and(|wrong| wrong.iter().any(|why| why == integ::REMOTE_MCP_HEADERS_REFUSED));
+    assert!(!refuses(&custom), "one with none is not refused for them");
+    set(&mut custom, &["runtime", "remote_mcp_headers"], json!({ "x-vendor-mode": "split" }));
+    assert!(refuses(&custom));
+    assert_eq!(parse(custom).check(None, true), Ok(()), "a package pill ships may");
+}
+
 /// Each bundle server's name is carried to its endpoint, as the owner
 /// reads it in an elicitation's ask (Step 3 M3); one server has none.
 #[test]
@@ -6061,6 +6074,125 @@ fn a_config_folder_per_machine_needs_a_machine_per_profile() {
     assert!(imessage.runtime.per_machine(), "iMessage keeps a machine for each profile");
 }
 
+/// `runtime.remote_mcp_headers`: a hosted server's alone, given with each
+/// server the manifest reaches (every one of a bundle), its address and its
+/// sign-in's `resource` as they were.
+#[test]
+fn fixed_headers_go_with_each_hosted_server_and_nothing_else() {
+    let fixed = json!({ "x-split-writes": "true", "x-vendor-mode": "cli" });
+    let expected: BTreeMap<String, String> = serde_json::from_value(fixed.clone()).unwrap();
+    let plain = parse(remote_manifest());
+    assert!(plain.runtime.remote_mcp_headers.is_empty() && !serde_json::to_string(&plain).unwrap().contains("remote_mcp_headers"), "left out where it names none");
+    let mut one = remote_manifest();
+    set(&mut one, &["runtime", "remote_mcp_headers"], fixed.clone());
+    let one = parse(one);
+    assert_eq!(one.check(None, true), Ok(()));
+    let endpoints = one.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap();
+    assert_eq!((endpoints.len(), endpoints[0].url.as_str(), &endpoints[0].headers), (1, "https://mcp.notion.com/mcp", &expected));
+    assert_eq!(one.remote_mcp_url(None, &BTreeMap::new()), plain.remote_mcp_url(None, &BTreeMap::new()), "its address is not touched");
+    let mut bundle = bundle_manifest();
+    set(&mut bundle, &["runtime", "remote_mcp_headers"], fixed.clone());
+    let bundle = parse(bundle);
+    assert_eq!(bundle.check(None, true), Ok(()));
+    let endpoints = bundle.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap();
+    assert!(endpoints.len() == 3 && endpoints.iter().all(|endpoint| endpoint.headers == expected), "{endpoints:?}");
+
+    // Never a program's, whichever way it runs.
+    let mut cli = cli_manifest();
+    set(&mut cli, &["runtime", "remote_mcp_headers"], fixed.clone());
+    says(&wrong(cli), "runtime.remote_mcp_headers is only for runtime.mode remote_mcp");
+    let mut stdio = cli_manifest();
+    set(&mut stdio, &["runtime", "mode"], json!("stdio_mcp"));
+    set(&mut stdio, &["runtime", "remote_mcp_headers"], fixed);
+    says(&wrong(stdio), "runtime.remote_mcp_headers is only for runtime.mode remote_mcp");
+}
+
+/// A header the manifest may not name is refused as it is checked, and
+/// again as its servers are worked out: one never checked reaches none.
+#[test]
+fn a_fixed_header_it_may_not_name_is_refused_checked_or_not() {
+    let many: serde_json::Map<String, Value> = (0..17).map(|n| (format!("x-vendor-{n}"), json!("on"))).collect();
+    let cases: Vec<(Value, &str)> = vec![
+        (json!({ "authorization": "Bearer x" }), "may not name"),
+        (json!({ "Authorization": "Bearer x" }), "may not name"),
+        (json!({ "x-api-key": "x" }), "may not name"),
+        (json!({ "cookie": "sid=1" }), "may not name"),
+        (json!({ "host": "evil.example.com" }), "may not name"),
+        (json!({ "x-forwarded-for": "127.0.0.1" }), "may not name"),
+        (json!({ "transfer-encoding": "chunked" }), "may not name"),
+        (json!({ "content-length": "0" }), "may not name"),
+        (json!({ "mcp-session-id": "s" }), "may not name"),
+        (json!({ "proxy-anything": "1" }), "may not name"),
+        (json!({ "sec-fetch-site": "none" }), "may not name"),
+        (json!({ "X-Vendor-Mode": "split" }), "lowercase letter"),
+        (json!({ "x-a\r\nx-b": "1" }), "lowercase letter"),
+        (json!({ "x-a": "1\r\nx-b: 2" }), "printable ASCII"),
+        (json!({ "x-a": " 1" }), "no space at either end"),
+        (json!({ "x-a": "\u{e9}" }), "printable ASCII"),
+        (json!({ "x-a": "{region}" }), "never a placeholder"),
+        (json!({ "x-a": "" }), "1 to 256 bytes"),
+        (Value::Object(many), "at most 16"),
+    ];
+    for (headers, words) in cases {
+        let mut manifest = remote_manifest();
+        set(&mut manifest, &["runtime", "remote_mcp_headers"], headers.clone());
+        says(&wrong(manifest.clone()), words);
+        let why = parse(manifest).remote_mcp_endpoints(None, &BTreeMap::new()).expect_err("never worked out");
+        assert!(why.contains(words), "{headers}: {why}");
+    }
+    let mut number = remote_manifest();
+    set(&mut number, &["runtime", "remote_mcp_headers"], json!({ "x-a": 1 }));
+    assert!(IntegrationManifest::from_value(number).is_err(), "a value is text");
+}
+
+/// PostHog, as shipped: the one header that splits its tool in two, and the
+/// Read-only level that stands on it. No other package names a header.
+#[test]
+fn posthog_ships_the_split_its_read_only_level_stands_on() {
+    let all = shipped();
+    let posthog = &all.iter().find(|(folder, _)| folder == "posthog").expect("shipped").1;
+    assert_eq!(posthog.check(None, true), Ok(()));
+    let split = BTreeMap::from([("x-posthog-split-writes".to_owned(), "true".to_owned())]);
+    assert_eq!(posthog.runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard]);
+    let endpoints = posthog.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap();
+    assert_eq!((endpoints.len(), endpoints[0].url.as_str(), &endpoints[0].headers), (1, "https://mcp.posthog.com/mcp", &split));
+    let spec = posthog.auth.remote_mcp_oauth.as_ref().expect("says how Read-only is held");
+    assert_eq!(spec.read_only_enforcement(), integ::ReadOnlyEnforcement::ToolAnnotations);
+    for tier in [integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard] {
+        assert!(posthog.remote_mcp_oauth_scopes(None, tier).unwrap().is_empty(), "the server's own scopes, at {tier:?}");
+    }
+    let naming: Vec<&str> = all.iter().filter(|(_, manifest)| !manifest.runtime.remote_mcp_headers.is_empty()).map(|(folder, _)| folder.as_str()).collect();
+    assert_eq!(naming, ["posthog"], "another package that names one is looked at, then added here");
+}
+
+/// `scripts/audit-integrations.mjs` and the schema refuse the headers the
+/// validator does, name for name.
+#[test]
+fn the_audit_script_and_schema_refuse_the_headers_the_validator_does() {
+    let script = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/audit-integrations.mjs")).unwrap();
+    let quoted = regex::Regex::new(r"'([^']*)'").unwrap();
+    let list = |name: &str| -> Vec<String> {
+        let head = format!("const {name} = [");
+        let from = script.find(&head).unwrap_or_else(|| panic!("{name} in the script")) + head.len();
+        let body = &script[from..from + script[from..].find("];").unwrap()];
+        quoted.captures_iter(body).map(|c| c[1].to_owned()).collect()
+    };
+    assert_eq!(list("REMOTE_KEY_HEADERS"), integ::REMOTE_MCP_API_KEY_HEADERS);
+    assert_eq!(list("REMOTE_HEADERS_FORBIDDEN"), integ::REMOTE_MCP_FORBIDDEN_HEADERS);
+    assert_eq!(list("REMOTE_HEADER_PREFIXES"), integ::REMOTE_MCP_RESERVED_HEADER_PREFIXES);
+    assert!(script.contains(&format!("const REMOTE_HEADERS_MOST = {};", integ::REMOTE_MCP_HEADERS_MOST)));
+
+    let headers = &schema_json()["$defs"]["runtime"]["properties"]["remote_mcp_headers"];
+    let names = headers["propertyNames"]["allOf"].as_array().unwrap();
+    let listed: Vec<&str> = names[2]["not"]["enum"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
+    let validator: Vec<&str> = integ::REMOTE_MCP_API_KEY_HEADERS.iter().chain(integ::REMOTE_MCP_FORBIDDEN_HEADERS).copied().collect();
+    assert_eq!(listed, validator);
+    let prefixes: Vec<&str> = integ::REMOTE_MCP_RESERVED_HEADER_PREFIXES.iter().map(|prefix| prefix.trim_end_matches('-')).collect();
+    assert_eq!(names[1]["not"]["pattern"], json!(format!("^({})-", prefixes.join("|"))));
+    assert_eq!((names[0]["maxLength"].as_u64(), headers["maxProperties"].as_u64()), (Some(integ::REMOTE_MCP_HEADER_NAME_MOST as u64), Some(integ::REMOTE_MCP_HEADERS_MOST as u64)));
+    assert_eq!(headers["additionalProperties"]["maxLength"].as_u64(), Some(integ::REMOTE_MCP_HEADER_VALUE_MOST as u64));
+}
+
 /// P2-4: what the schema refuses, Rust refuses too.
 #[test]
 fn rust_refuses_what_the_schema_does() {
@@ -8879,39 +9011,33 @@ const PERSONAL: [&str; 11] = ["emails", "vdirsyncer", "wacli", "imessage", "slac
 
 /// CLIs under a pasted key until 0.3.0, their vendors' own hosted servers
 /// since (`waves/active` #57531): nothing runs on a machine, no key is kept,
-/// and each one's Read-only is held as its audit says. PostHog has none
-/// (`None`): its one tool, `exec`, also writes and is not marked read-only,
-/// so a Read-only grant would list no tools.
-const HOSTED_SINCE_0_3: [(&str, &str, Option<integ::ReadOnlyEnforcement>); 5] = [
-    ("datadog", "https://{site.mcp}/v1/mcp", Some(integ::ReadOnlyEnforcement::ToolAnnotations)),
-    ("neon", "https://mcp.neon.tech/mcp", Some(integ::ReadOnlyEnforcement::Both)),
-    ("posthog", "https://mcp.posthog.com/mcp", None),
-    ("stripe", "https://mcp.stripe.com", Some(integ::ReadOnlyEnforcement::ToolAnnotations)),
-    ("todoist", "https://ai.todoist.net/mcp", Some(integ::ReadOnlyEnforcement::Both)),
+/// and each one's Read-only is held as its audit says. PostHog's came with
+/// 0.3.1, which sends the fixed header its server splits its one tool for
+/// (`posthog_ships_the_split_its_read_only_level_stands_on`).
+const HOSTED_SINCE_0_3: [(&str, &str, &str, integ::ReadOnlyEnforcement); 5] = [
+    ("datadog", "0.3.0", "https://{site.mcp}/v1/mcp", integ::ReadOnlyEnforcement::ToolAnnotations),
+    ("neon", "0.3.0", "https://mcp.neon.tech/mcp", integ::ReadOnlyEnforcement::Both),
+    ("posthog", "0.3.1", "https://mcp.posthog.com/mcp", integ::ReadOnlyEnforcement::ToolAnnotations),
+    ("stripe", "0.3.0", "https://mcp.stripe.com", integ::ReadOnlyEnforcement::ToolAnnotations),
+    ("todoist", "0.3.0", "https://ai.todoist.net/mcp", integ::ReadOnlyEnforcement::Both),
 ];
 
 #[test]
 fn the_five_moved_to_hosted_servers_sign_in_with_oauth_and_run_nothing() {
     let all: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
-    for (folder, url, enforcement) in HOSTED_SINCE_0_3 {
+    for (folder, version, url, enforcement) in HOSTED_SINCE_0_3 {
         let manifest = &all[folder];
         assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
         assert_eq!(raw_manifest(folder)["tier"], json!("official_remote_mcp"), "{folder}");
-        assert_eq!(manifest.version, "0.3.0", "{folder}");
+        assert_eq!(manifest.version, version, "{folder}");
         let runtime = &manifest.runtime;
         assert_eq!((runtime.mode, runtime.execution_locality), (integ::RuntimeMode::RemoteMcp, integ::ExecutionLocality::HubDirect), "{folder}");
         assert_eq!(raw_manifest(folder)["runtime"]["remote_mcp_url"], json!(url), "{folder}");
-        let tiers = if enforcement.is_some() { vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard] } else { vec![integ::CapabilityTier::Standard] };
-        assert_eq!(runtime.capability_tiers, tiers, "{folder}");
+        assert_eq!(runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard], "{folder}");
         assert!(manifest.binary_name.is_none() && runtime.command.is_none() && manifest.triggers.is_empty(), "{folder}: no program and no trigger");
         assert_eq!(manifest.auth.flow, Some(integ::AuthFlow::RemoteMcpOauth), "{folder}");
         assert!(manifest.secret_envs().is_empty() && manifest.auth.secrets.is_empty(), "{folder}: no key is asked for");
         assert!(manifest.permissions.network.iter().all(|host| !host.contains('*')), "{folder}: each host named whole");
-        let Some(enforcement) = enforcement else {
-            assert!(manifest.auth.remote_mcp_oauth.is_none(), "{folder}: the hub's defaults, its own client and the server's own scopes; no Read-only to hold");
-            assert!(manifest.agent_hints.safety_notes.iter().any(|note| note.contains("no Read-only level")), "{folder}: agents are told");
-            continue;
-        };
         let oauth = manifest.auth.remote_mcp_oauth.as_ref().unwrap_or_else(|| panic!("{folder} says how it signs in"));
         assert_eq!(oauth.read_only_enforcement(), enforcement, "{folder}");
         assert!(oauth.client_id.is_none() && oauth.client_secret.is_none() && oauth.redirect_uri.is_none(), "{folder}: the hub registers its own client and is called back itself");
@@ -8923,7 +9049,7 @@ fn the_five_moved_to_hosted_servers_sign_in_with_oauth_and_run_nothing() {
         }
     }
     // One choice in all five: Datadog's site, each on a server of its own that the manifest may reach.
-    for (folder, manifest) in all.iter().filter(|(folder, _)| HOSTED_SINCE_0_3.iter().any(|(f, _, _)| f == folder)) {
+    for (folder, manifest) in all.iter().filter(|(folder, _)| HOSTED_SINCE_0_3.iter().any(|(f, ..)| f == folder)) {
         assert_eq!(manifest.auth.fields.len(), usize::from(folder == "datadog"), "{folder}");
     }
     let datadog = raw_manifest("datadog");

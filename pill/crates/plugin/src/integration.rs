@@ -1059,6 +1059,152 @@ pub struct RemoteMcpEndpoint {
     /// `Gmail`); none where the manifest gives none, or for one server.
     pub name: Option<String>,
     pub url: String,
+    /// The fixed headers every MCP request to it carries
+    /// (`runtime.remote_mcp_headers`, checked): the same for each server of
+    /// a bundle.
+    pub headers: BTreeMap<String, String>,
+}
+
+/// Why a plugin of the owner's own may not name `runtime.remote_mcp_headers`
+/// ([`IntegrationManifest::check`] without `allow_built_in`).
+pub const REMOTE_MCP_HEADERS_REFUSED: &str = "runtime.remote_mcp_headers is only for packages pill ships: a plugin's approval does not list its fixed headers yet";
+
+/// The most headers one `runtime.remote_mcp_headers` names.
+pub const REMOTE_MCP_HEADERS_MOST: usize = 16;
+/// The longest name of one, in bytes.
+pub const REMOTE_MCP_HEADER_NAME_MOST: usize = 64;
+/// The longest value of one, in bytes.
+pub const REMOTE_MCP_HEADER_VALUE_MOST: usize = 256;
+
+/// The headers `runtime.remote_mcp_headers` may never name, in lower case,
+/// beside [`REMOTE_MCP_API_KEY_HEADERS`] and every name under
+/// [`REMOTE_MCP_RESERVED_HEADER_PREFIXES`]. `scripts/audit-integrations.mjs`
+/// and the JSON Schema keep the same list.
+pub const REMOTE_MCP_FORBIDDEN_HEADERS: &[&str] = &[
+    // Sign-ins, credentials and cookies.
+    "proxy-authorization",
+    "www-authenticate",
+    "proxy-authenticate",
+    "cookie",
+    "cookie2",
+    "set-cookie",
+    "apikey",
+    "x-goog-api-key",
+    "x-amz-security-token",
+    "dpop",
+    "x-auth-token",
+    "x-access-token",
+    "x-csrf-token",
+    "x-xsrf-token",
+    "private-token",
+    // Which host is meant, by which route, and who is asking.
+    "host",
+    "origin",
+    "referer",
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-forwarded-user",
+    "x-remote-user",
+    "x-real-ip",
+    "x-remote-ip",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "x-originating-ip",
+    "client-ip",
+    "x-original-url",
+    "x-rewrite-url",
+    "x-original-host",
+    "x-original-method",
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+    "x-override-method",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    // One connection's own, how a message is framed, and what the
+    // transport says itself.
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "http2-settings",
+    "content-length",
+    "content-type",
+    "content-encoding",
+    "content-range",
+    "expect",
+    "accept",
+    "accept-encoding",
+    "accept-ranges",
+    "range",
+    "if-match",
+    "if-none-match",
+    "if-modified-since",
+    "if-unmodified-since",
+    "if-range",
+    "cache-control",
+    "pragma",
+    "max-forwards",
+    "date",
+    "user-agent",
+    "last-event-id",
+];
+
+/// The names `runtime.remote_mcp_headers` may never start with: the MCP
+/// transport's own (`Mcp-Session-Id`), a proxy's and a browser's.
+pub const REMOTE_MCP_RESERVED_HEADER_PREFIXES: &[&str] = &["mcp-", "proxy-", "sec-"];
+
+/// One fixed header of `runtime.remote_mcp_headers`: its name in lower case
+/// (so no two differ by case alone), a letter, then letters, digits and `-`,
+/// not ending in `-`, never one Pill, HTTP or a sign-in sets
+/// ([`REMOTE_MCP_FORBIDDEN_HEADERS`]); its value one line of printable
+/// ASCII, no space at either end and no `{` or `}`: written out, never a
+/// placeholder. The error never repeats the value.
+pub fn check_remote_mcp_header(name: &str, value: &str) -> Result<(), String> {
+    const FIELD: &str = "runtime.remote_mcp_headers";
+    if name.is_empty() || name.len() > REMOTE_MCP_HEADER_NAME_MOST {
+        return Err(format!("{FIELD}: a name is 1 to {REMOTE_MCP_HEADER_NAME_MOST} bytes"));
+    }
+    // Before its shape, in any case: `Authorization` is refused for what it
+    // is, not for its capital.
+    let lower = name.to_ascii_lowercase();
+    if REMOTE_MCP_API_KEY_HEADERS.contains(&lower.as_str()) || REMOTE_MCP_FORBIDDEN_HEADERS.contains(&lower.as_str()) || REMOTE_MCP_RESERVED_HEADER_PREFIXES.iter().any(|prefix| lower.starts_with(prefix)) {
+        return Err(format!("{FIELD} may not name {name:?}: a sign-in, the connection or the MCP transport sets it"));
+    }
+    let plain = name.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !name.ends_with('-');
+    if !plain {
+        return Err(format!("{FIELD}: {name:?} is not a lowercase letter, then lowercase letters, digits and -, not ending in -"));
+    }
+    if value.is_empty() || value.len() > REMOTE_MCP_HEADER_VALUE_MOST {
+        return Err(format!("{FIELD}.{name} is 1 to {REMOTE_MCP_HEADER_VALUE_MOST} bytes"));
+    }
+    if !value.bytes().all(|b| (0x20..=0x7e).contains(&b)) || value.trim() != value {
+        return Err(format!("{FIELD}.{name} is one line of printable ASCII, with no space at either end"));
+    }
+    if value.contains(['{', '}']) {
+        return Err(format!("{FIELD}.{name} holds a brace: its value is fixed, never a placeholder"));
+    }
+    Ok(())
+}
+
+/// Every header of `runtime.remote_mcp_headers`: at most
+/// [`REMOTE_MCP_HEADERS_MOST`], each held to [`check_remote_mcp_header`].
+/// Checked as the manifest is, as its servers are resolved
+/// ([`IntegrationManifest::remote_mcp_endpoints`]) and again by the hub on
+/// each request.
+pub fn check_remote_mcp_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
+    if headers.len() > REMOTE_MCP_HEADERS_MOST {
+        return Err(format!("runtime.remote_mcp_headers names {} headers: at most {REMOTE_MCP_HEADERS_MOST}", headers.len()));
+    }
+    headers.iter().try_for_each(|(name, value)| check_remote_mcp_header(name, value))
 }
 
 /// Whether `id` is a `runtime.remote_mcp_servers` id: a lowercase letter,
@@ -1105,6 +1251,15 @@ pub struct IntegrationRuntime {
     /// ([`RemoteMcpServer`], [`IntegrationManifest::remote_mcp_endpoints`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_mcp_servers: Vec<RemoteMcpServer>,
+    /// Fixed headers the hub sends with every MCP request to the hosted
+    /// server (each of a bundle's), for `remote_mcp` only: a vendor's own
+    /// switch, written out (`{"x-vendor-mode": "split"}`). Never a secret, a
+    /// placeholder or a header Pill, HTTP or a sign-in sets
+    /// ([`check_remote_mcp_header`]), and never sent to the sign-in's own
+    /// addresses (its discovery, registration and token requests). Only
+    /// packages pill ships may name one ([`REMOTE_MCP_HEADERS_REFUSED`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remote_mcp_headers: BTreeMap<String, String>,
     /// Opt-out switches forced on every run ([`check_env_override`]).
     /// Profile isolation, secrets and the runner's zero-telemetry baseline
     /// all win over them.
@@ -5024,6 +5179,11 @@ impl IntegrationManifest {
         if !allow_built_in && !self.runtime.remote_mcp_servers.is_empty() {
             wrong.push(REMOTE_MCP_SERVERS_REFUSED.to_owned());
         }
+        // Nor does it list the headers sent with every call, which can
+        // change what a server does.
+        if !allow_built_in && !self.runtime.remote_mcp_headers.is_empty() {
+            wrong.push(REMOTE_MCP_HEADERS_REFUSED.to_owned());
+        }
         self.check_profiles(&mut wrong);
         self.check_auth(&mut wrong);
         self.check_triggers(&mut wrong);
@@ -5245,6 +5405,9 @@ impl IntegrationManifest {
                     (None, false) => self.check_remote_mcp_servers(wrong),
                     (None, true) => wrong.push("runtime.mode remote_mcp needs runtime.remote_mcp_url (https://) or runtime.remote_mcp_servers".into()),
                 }
+                if let Err(why) = check_remote_mcp_headers(&runtime.remote_mcp_headers) {
+                    wrong.push(why);
+                }
                 if !hub_direct {
                     wrong.push("runtime.mode remote_mcp runs hub_direct: set execution_locality hub_direct".into());
                 }
@@ -5326,6 +5489,9 @@ impl IntegrationManifest {
                 }
                 if !runtime.remote_mcp_servers.is_empty() {
                     wrong.push("runtime.remote_mcp_servers is only for runtime.mode remote_mcp".into());
+                }
+                if !runtime.remote_mcp_headers.is_empty() {
+                    wrong.push("runtime.remote_mcp_headers is only for runtime.mode remote_mcp".into());
                 }
                 if hub_direct {
                     wrong.push("execution_locality hub_direct is only for runtime.mode remote_mcp".into());
@@ -6410,13 +6576,16 @@ impl IntegrationManifest {
     /// each address filled as [`Self::remote_mcp_url`] fills it: the one of
     /// `runtime.remote_mcp_url` (no id), or each of
     /// `runtime.remote_mcp_servers` (by its id), all behind the profile's
-    /// one sign-in.
+    /// one sign-in, each with the manifest's fixed headers, checked here too
+    /// ([`check_remote_mcp_headers`]).
     pub fn remote_mcp_endpoints(&self, provider: Option<&str>, fields: &BTreeMap<String, String>) -> Result<Vec<RemoteMcpEndpoint>, String> {
         if self.runtime.mode != RuntimeMode::RemoteMcp {
             return Err("this integration is not a hosted MCP server (runtime.mode remote_mcp)".into());
         }
+        let headers = &self.runtime.remote_mcp_headers;
+        check_remote_mcp_headers(headers)?;
         if let Some(url) = self.runtime.remote_mcp_url.as_deref() {
-            return Ok(vec![RemoteMcpEndpoint { id: None, name: None, url: self.fill_remote_mcp_url("runtime.remote_mcp_url", url, provider, fields)? }]);
+            return Ok(vec![RemoteMcpEndpoint { id: None, name: None, headers: headers.clone(), url: self.fill_remote_mcp_url("runtime.remote_mcp_url", url, provider, fields)? }]);
         }
         if self.runtime.remote_mcp_servers.is_empty() {
             return Err("runtime.remote_mcp_url is missing".into());
@@ -6427,7 +6596,7 @@ impl IntegrationManifest {
             .enumerate()
             .map(|(at, server)| {
                 let name = server.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
-                Ok(RemoteMcpEndpoint { id: Some(server.id.clone()), name, url: self.fill_remote_mcp_url(&format!("runtime.remote_mcp_servers[{at}].url"), &server.url, provider, fields)? })
+                Ok(RemoteMcpEndpoint { id: Some(server.id.clone()), name, headers: headers.clone(), url: self.fill_remote_mcp_url(&format!("runtime.remote_mcp_servers[{at}].url"), &server.url, provider, fields)? })
             })
             .collect()
     }
@@ -9699,5 +9868,63 @@ mod adapter_tests {
         let mapped = |n: usize| move |m: &mut Value| m["adapters"]["work.items@1"]["ops"]["set_state"]["argv"][4]["map"]["done"] = json!("é".repeat(n));
         assert_eq!(with("tracker", mapped(128)), Ok(()));
         assert!(with("tracker", mapped(129)).is_err_and(|wrong| wrong.iter().any(|w| w.contains("is 1 to 128 characters"))));
+    }
+}
+
+#[cfg(test)]
+mod remote_mcp_header_tests {
+    use super::*;
+
+    fn one(name: &str, value: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([(name.to_owned(), value.to_owned())])
+    }
+
+    #[test]
+    fn a_vendors_own_switch_is_taken() {
+        let (name, value) = ("x".repeat(REMOTE_MCP_HEADER_NAME_MOST), "v".repeat(REMOTE_MCP_HEADER_VALUE_MOST));
+        for (name, value) in [("x-split-writes", "true"), ("x-vendor-mode", "a b; c=\"d|e~\""), ("x", "1"), ("x2-y3", "!"), (name.as_str(), value.as_str())] {
+            assert_eq!(check_remote_mcp_header(name, value), Ok(()), "{name}: {value}");
+        }
+        assert_eq!(check_remote_mcp_headers(&BTreeMap::new()), Ok(()));
+        let many = |n: usize| (0..n).map(|i| (format!("x-vendor-{i}"), "on".to_owned())).collect::<BTreeMap<_, _>>();
+        assert_eq!(check_remote_mcp_headers(&many(REMOTE_MCP_HEADERS_MOST)), Ok(()));
+        assert!(check_remote_mcp_headers(&many(REMOTE_MCP_HEADERS_MOST + 1)).unwrap_err().contains("at most 16"));
+    }
+
+    #[test]
+    fn a_name_is_a_plain_lowercase_one() {
+        let long = "x".repeat(REMOTE_MCP_HEADER_NAME_MOST + 1);
+        for name in ["", "X-Vendor-Mode", "x-Vendor", "1x", "-x", "x-", "x vendor", " x", "x ", "x:y", "x_y", "x.y", "x\r\ny", "x\n", "x\0", "x\t", "x\u{7f}", "\u{e9}", "x{y}", long.as_str()] {
+            assert!(check_remote_mcp_headers(&one(name, "on")).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_one_written_out_printable_line_and_never_said_back() {
+        let long = "v".repeat(REMOTE_MCP_HEADER_VALUE_MOST + 1);
+        for value in ["", " ", " hunter2", "hunter2 ", "hunter2\r\nx-evil: 1", "hunter2\n", "hunter2\r", "\thunter2", "hunter\t2", "hunter2\0", "hunter2\u{1b}", "hunter2\u{7f}", "hunter2\u{85}", "hunter2\u{a0}", "hunter2\u{e9}", "{hunter2}", "hunter2{", "}hunter2", long.as_str()] {
+            let why = check_remote_mcp_headers(&one("x-vendor-mode", value)).expect_err(value);
+            assert!(why.contains("runtime.remote_mcp_headers.x-vendor-mode") && !why.contains("hunter2") && !why.contains("vvv"), "{why}");
+        }
+    }
+
+    /// Refused in any case, each for what it is, and by a reserved prefix.
+    #[test]
+    fn a_header_a_sign_in_the_connection_or_the_transport_sets_is_refused() {
+        let reserved = ["mcp-session-id", "mcp-protocol-version", "mcp-x", "proxy-x", "sec-fetch-mode", "sec-websocket-key"];
+        for name in REMOTE_MCP_API_KEY_HEADERS.iter().chain(REMOTE_MCP_FORBIDDEN_HEADERS).copied().chain(reserved) {
+            for name in [name.to_owned(), name.to_ascii_uppercase()] {
+                let why = check_remote_mcp_header(&name, "on").expect_err(&name);
+                assert!(why.contains("may not name"), "{name}: {why}");
+            }
+        }
+        // Each is written as it is compared: lower case, once.
+        let listed: std::collections::BTreeSet<&str> = REMOTE_MCP_FORBIDDEN_HEADERS.iter().copied().collect();
+        assert_eq!(listed.len(), REMOTE_MCP_FORBIDDEN_HEADERS.len());
+        assert!(listed.iter().all(|name| *name == name.to_ascii_lowercase()));
+        // A name that only holds a refused word is another header.
+        for name in ["x-host", "x-mcp-mode", "x-sec-mode", "hosted", "x-accept"] {
+            assert_eq!(check_remote_mcp_header(name, "on"), Ok(()), "{name}");
+        }
     }
 }

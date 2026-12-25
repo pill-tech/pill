@@ -109,7 +109,7 @@
 //!     abort is registered first, stopped by a cancel, a close, the turn's
 //!     end, the caller's link going or the server being taken away.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -1231,11 +1231,11 @@ impl McpHub {
         let refused = crate::remote_mcp_key::judge;
         let tools = |bearer: Option<String>| {
             let transport = transport.clone();
-            let url = plan.url.clone();
+            let (url, headers) = (plan.url.clone(), plan.headers.clone());
             let auth = plan.auth.clone();
             let check = check.clone();
             async move {
-                let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, auth.credential(bearer.as_deref()), check.as_ref().map(|(tool, policy)| (tool, policy)));
+                let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, auth.credential(bearer.as_deref()), &headers, check.as_ref().map(|(tool, policy)| (tool, policy)));
                 tokio::time::timeout_at(deadline, probe).await.map(|listed| listed.map(|tools| tools.len() as u64))
             }
         };
@@ -3018,8 +3018,12 @@ impl McpHub {
             // The profile's server moved to another origin since the session
             // opened (its own address or region changed): the session is
             // gone, ended under its own plan (its own server, a key kept for
-            // that server alone), never carried on to the new address.
-            if state.remote.get(&key).is_some_and(|bound| !crate::remote_mcp::same_origin(&bound.plan.url, &plan.url)) {
+            // that server alone), never carried on to the new address. So it
+            // is where the manifest's fixed headers changed (a plugin
+            // approved again): a server may answer them with other tools, or
+            // mark them otherwise, than the ones this session holds its
+            // calls to.
+            if state.remote.get(&key).is_some_and(|bound| !crate::remote_mcp::same_origin(&bound.plan.url, &plan.url) || bound.plan.headers != plan.headers) {
                 let moved = state.remote.remove(&key);
                 drop(state);
                 if let Some(moved) = moved {
@@ -3265,9 +3269,9 @@ impl McpHub {
             // server: the one held ends there.
             Some((Some(old), _, _)) if opening => {
                 let bearer = tokens.as_ref().map(|tokens| tokens.access_token.clone());
-                let (url, transport) = (plan.url.clone(), transport.clone());
+                let (url, headers, transport) = (plan.url.clone(), plan.headers.clone(), transport.clone());
                 let auth = plan.auth.clone();
-                tokio::spawn(async move { crate::remote_mcp::mcp_delete(&transport, &url, auth.credential(bearer.as_deref()), &old).await });
+                tokio::spawn(async move { crate::remote_mcp::mcp_delete(&transport, &url, auth.credential(bearer.as_deref()), &headers, &old).await });
                 (None, None, None)
             }
             Some(held) => held,
@@ -3383,7 +3387,7 @@ impl McpHub {
             let (transport, url, session, protocol) = (transport.clone(), plan.url.clone(), session.clone(), protocol.clone());
             let elicitor = Elicitor { hub: self, key: key.clone(), plan: plan.clone(), secrets: Mutex::new(secrets), deadline, transport: transport.clone(), elicited: &elicited };
             async move {
-                let posted = crate::remote_mcp::mcp_post_answering(&transport, &url, plan.auth.credential(bearer.as_deref()), session.as_deref(), protocol.as_deref(), message, MCP_PROXY_REPLY_MOST, &elicitor).await;
+                let posted = crate::remote_mcp::mcp_post_answering(&transport, &url, plan.auth.credential(bearer.as_deref()), &plan.headers, session.as_deref(), protocol.as_deref(), message, MCP_PROXY_REPLY_MOST, &elicitor).await;
                 // A sign-in renewed to answer an elicitation is scrubbed
                 // from what the server says too.
                 (posted, elicitor.secrets.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner))
@@ -3637,18 +3641,22 @@ impl McpHub {
         // The thread's own session with the server, only under the very
         // sign-in the session was started with: another profile's (another
         // organization's) or a Read-only binding would stop nothing (a read
-        // goes at any level).
+        // goes at any level). Nor one opened under other fixed headers than
+        // `plan`'s, where one is given: its server may list other tools
+        // under those.
         let token_key = crate::remote_mcp::token_key(integration, profile.map(|p| p.as_str()));
+        let plan = plan.filter(|plan| plan.token_key == token_key);
+        let same_headers = |bound: &RemotePlan| plan.as_ref().is_none_or(|plan| plan.headers == bound.headers);
         let held = self
             .state()
             .remote
             .iter()
-            .find(|(key, bound)| key.0 == *thread && bound.plan.integration == integration && bound.plan.token_key == token_key && (any_tier || bound.plan.tier != CapabilityTier::ReadOnly))
+            .find(|(key, bound)| key.0 == *thread && bound.plan.integration == integration && bound.plan.token_key == token_key && (any_tier || bound.plan.tier != CapabilityTier::ReadOnly) && same_headers(&bound.plan))
             .map(|(key, bound)| (key.clone(), bound.plan.clone(), bound.caller.clone()));
         let (key, plan, caller, _own) = match held {
             Some((key, plan, caller)) => (key, plan, caller, None),
             None => {
-                let plan = match plan.filter(|plan| plan.token_key == token_key) {
+                let plan = match plan {
                     Some(plan) => plan,
                     None => self.plan_for(integration, profile).await?,
                 };
@@ -3700,7 +3708,7 @@ impl McpHub {
         let endpoint = entry.remote_mcp_endpoints(provider, &fields)?.into_iter().next().ok_or_else(|| format!("{integration} names no server"))?;
         let auth = crate::integrations::remote_mcp_auth(&entry, provider)?;
         let token_key = crate::remote_mcp::token_key(integration, row.as_ref().map(|p| p.id.as_str()));
-        Ok(RemotePlan { integration: integration.to_owned(), server_name: endpoint.name, url: endpoint.url, token_key, tier: CapabilityTier::Standard, auth, tool_most: usize::MAX })
+        Ok(RemotePlan { integration: integration.to_owned(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: CapabilityTier::Standard, auth, tool_most: usize::MAX })
     }
 
     /// One op of a View's MCP adapter (Foundations F3 follow-up), run in a
@@ -3746,7 +3754,7 @@ impl McpHub {
         let endpoint = crate::view_contracts::adapter::remote_endpoint(&endpoints, &call.server)?.clone();
         let auth = crate::integrations::remote_mcp_auth(&entry, provider).ok()?;
         let token_key = crate::remote_mcp::token_key(&call.integration, row.as_ref().map(|p| p.id.as_str()));
-        Some(RemotePlan { integration: call.integration.clone(), server_name: endpoint.name, url: endpoint.url, token_key, tier: call.tier, auth, tool_most: usize::MAX })
+        Some(RemotePlan { integration: call.integration.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: call.tier, auth, tool_most: usize::MAX })
     }
 
     /// [`McpHub::view_adapter_call`] of a hosted server, under `plan`: the
@@ -4114,7 +4122,7 @@ impl McpHub {
         let send = || {
             let id = format!("pill-hub-list-{page}-{}", self.hub_list_attempts.fetch_add(1, Ordering::Relaxed).saturating_add(1));
             let message = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params });
-            async move { (crate::remote_mcp::mcp_post(transport, &plan.url, plan.auth.credential(bearer), session, protocol, &message, MCP_PROXY_REPLY_MOST).await, id) }
+            async move { (crate::remote_mcp::mcp_post(transport, &plan.url, plan.auth.credential(bearer), &plan.headers, session, protocol, &message, MCP_PROXY_REPLY_MOST).await, id) }
         };
         // Only its method is logged ([`logged_method`]), never its id.
         let logged = serde_json::json!({ "method": "tools/list" });
@@ -4245,7 +4253,7 @@ impl McpHub {
             } else {
                 None
             };
-            crate::remote_mcp::mcp_delete(&transport, &plan.url, plan.auth.credential(bearer.as_deref()), &session).await;
+            crate::remote_mcp::mcp_delete(&transport, &plan.url, plan.auth.credential(bearer.as_deref()), &plan.headers, &session).await;
         });
     }
 
@@ -4670,7 +4678,7 @@ impl ViewRemote<'_> {
         let mut renewed = false;
         loop {
             let bearer = self.tokens.as_ref().map(|tokens| tokens.access_token.clone());
-            let sent = tokio::time::timeout_at(deadline, crate::remote_mcp::mcp_post_answering(&self.transport, &self.plan.url, self.plan.auth.credential(bearer.as_deref()), self.session.as_deref(), self.protocol.as_deref(), message, most, &self.refuser)).await;
+            let sent = tokio::time::timeout_at(deadline, crate::remote_mcp::mcp_post_answering(&self.transport, &self.plan.url, self.plan.auth.credential(bearer.as_deref()), &self.plan.headers, self.session.as_deref(), self.protocol.as_deref(), message, most, &self.refuser)).await;
             let posted = match sent {
                 Err(_) => return Err(ViewPost::Lost),
                 Ok(Err(why)) => return Err(view_post_failure(crate::remote_mcp::PostFailure::of(&why), writes)),
@@ -4704,10 +4712,10 @@ impl Drop for ViewRemote<'_> {
     fn drop(&mut self) {
         let Some(session) = self.session.take() else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
-        let (transport, url, auth) = (self.transport.clone(), self.plan.url.clone(), self.plan.auth.clone());
+        let (transport, url, headers, auth) = (self.transport.clone(), self.plan.url.clone(), self.plan.headers.clone(), self.plan.auth.clone());
         let bearer = self.tokens.take().map(|tokens| tokens.access_token.clone());
         runtime.spawn(async move {
-            crate::remote_mcp::mcp_delete(&transport, &url, auth.credential(bearer.as_deref()), &session).await;
+            crate::remote_mcp::mcp_delete(&transport, &url, auth.credential(bearer.as_deref()), &headers, &session).await;
         });
     }
 }
@@ -5138,6 +5146,10 @@ pub struct RemotePlan {
     /// (`runtime.remote_mcp_servers[].name`), where the manifest gives one.
     pub server_name: Option<String>,
     pub url: String,
+    /// The manifest's fixed headers (`runtime.remote_mcp_headers`), sent
+    /// with every MCP request to `url`. A session opened under others is
+    /// ended and opened again ([`McpHub::forward_remote`]).
+    pub headers: BTreeMap<String, String>,
     pub token_key: String,
     pub tier: CapabilityTier,
     pub auth: crate::integrations::RemoteMcpAuth,
@@ -6040,7 +6052,7 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
                     servers
                         .into_iter()
                         .map(|(endpoint, signed_in)| {
-                            let plan = RemotePlan { integration: connection.integration_id.clone(), server_name: endpoint.name, url: endpoint.url, token_key: token_key.clone(), tier, auth: auth.clone(), tool_most: usize::MAX };
+                            let plan = RemotePlan { integration: connection.integration_id.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key: token_key.clone(), tier, auth: auth.clone(), tool_most: usize::MAX };
                             (Reach::Remote(plan), signed_in, endpoint.id)
                         })
                         .collect()
@@ -6168,7 +6180,6 @@ fn fingerprint(servers: &[McpHostSpec]) -> String {
 mod tests {
     use super::*;
     use pill_proto::McpTransport;
-    use std::collections::BTreeMap;
 
     fn id<T: std::str::FromStr>(prefix: &str, n: u8) -> T
     where
@@ -7398,7 +7409,7 @@ mod tests {
         let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: split(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None });
 
@@ -7461,6 +7472,7 @@ mod tests {
         })
         .await;
         assert!(withdrawn.is_ok(), "the unanswered ask is withdrawn");
+        assert!(script.seen().len() >= 5 && script.seen().iter().all(|request| request.header("x-split-writes") == Some("true")), "the fixed header on every message, the owner's answers among them");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7480,7 +7492,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let me = pill_proto::Actor::Member { member: owner.clone() };
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: Some("Gmail".into()), url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: Some("Gmail".into()), url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         (dir, record, owner, hub, me, plan, script, node)
     }
 
@@ -7516,7 +7528,7 @@ mod tests {
         let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
         let tools = vec![serde_json::json!({ "name": "createEnvelope" }), serde_json::json!({ "name": "getEnvelope" })];
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None });
@@ -7621,7 +7633,7 @@ mod tests {
         let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
         let tools = ["createEnvelope", "updateEnvelope", "getEnvelope"].map(|t| serde_json::json!({ "name": t })).to_vec();
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None });
@@ -8053,7 +8065,7 @@ mod tests {
     #[test]
     fn a_bundle_server_added_after_sign_in_shows_signed_out() {
         use pill_plugin::integration::RemoteMcpEndpoint;
-        let member = |id: &str, url: &str| RemoteMcpEndpoint { id: Some(id.into()), name: None, url: url.into() };
+        let member = |id: &str, url: &str| RemoteMcpEndpoint { id: Some(id.into()), name: None, url: url.into(), headers: BTreeMap::new() };
         let kept = RemoteMcpTokens { bundle_resources: vec!["https://drive.example.com/mcp".into()], ..signed_in("at-1") };
         assert!(remote_signed_in(true, true, Some(&kept), &member("mail", REMOTE)), "the first, where it signed in");
         assert!(remote_signed_in(true, true, Some(&kept), &member("drive", "https://drive.example.com/mcp")));
@@ -8070,7 +8082,7 @@ mod tests {
     #[test]
     fn one_server_is_signed_in_for_its_own_origin_alone() {
         use pill_plugin::integration::RemoteMcpEndpoint;
-        let one = |url: &str| RemoteMcpEndpoint { id: None, name: None, url: url.into() };
+        let one = |url: &str| RemoteMcpEndpoint { id: None, name: None, url: url.into(), headers: BTreeMap::new() };
         let key = crate::remote_mcp_key::kept_key("splunk-token", "https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp").unwrap();
         assert!(remote_signed_in(true, true, Some(&key), &one("https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp")));
         assert!(remote_signed_in(true, true, Some(&key), &one("https://acme.splunkcloud.com:443/en-US/splunkd/__raw/services/mcp")), ":443 is the same origin");
@@ -8235,7 +8247,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
         let server = "google-workspace_work_sheets";
-        let plan = RemotePlan { integration: "google-workspace".into(), server_name: Some("Sheets".into()), url: REMOTE.into(), token_key: crate::remote_mcp::token_key("google-workspace", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server) };
+        let plan = RemotePlan { integration: "google-workspace".into(), server_name: Some("Sheets".into()), url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("google-workspace", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server) };
         let key: SessionKey = (id("thr_", 1), integration_server_id("google-workspace", &bundle_member_key("prf_1", "sheets")), Some("s-1".into()));
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None });
         let long = "copy_sheet_to_another_spreadsheet";
@@ -8559,7 +8571,7 @@ mod tests {
         let server = "run-cloud_a-profile-whose-name-is-long-x";
         assert_eq!(server.len(), INTEGRATION_SERVER_NAME_MOST);
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server) };
+        let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server) };
         let alias = harness_tool_name("shutdown_simulator", plan.tool_most).into_owned();
         assert!(alias != "shutdown_simulator" && composed(server, &alias) <= HARNESS_TOOL_NAME_MOST, "{alias}");
         let rows = || {
@@ -8641,7 +8653,7 @@ mod tests {
         let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("run-cloud", "con_1"), Some("s-1".into()));
         let tools = Arc::new(vec![serde_json::json!({ "name": "start_simulator" }), serde_json::json!({ "name": "get_simulator" })]);
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), initialized: None });
@@ -8693,7 +8705,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
         let server = integration_server_id("better-stack", "con_1");
         let key: SessionKey = (id("thr_", 1), server.clone(), Some("s-1".into()));
@@ -8786,7 +8798,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "token_type": "Bearer", "expires_in": 3600 }).to_string());
         let transport = hub.transport().unwrap();
@@ -9027,7 +9039,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let within = Duration::from_secs(5);
         // Not signed in at all.
         assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::SignedOut(_)));
@@ -9066,7 +9078,7 @@ mod tests {
         let entry = crate::integrations::catalog().get("browser-use-cloud").expect("shipped").clone();
         let auth = crate::integrations::remote_mcp_auth(&entry, None).unwrap();
         assert!(auth.api_key.as_ref().is_some_and(|key| key.test_tool.is_some()), "an API key proved by its check");
-        let plan = RemotePlan { integration: "browser-use-cloud".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("browser-use-cloud", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "browser-use-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("browser-use-cloud", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &crate::remote_mcp_key::kept_key("bu_0123456789abcdef", REMOTE).unwrap(), now_ms()).unwrap();
         let within = Duration::from_secs(5);
         // It opens a session and lists its tools for anyone; `call` is how
@@ -9118,7 +9130,7 @@ mod tests {
         store.save(&token_key, &signed_in("at-1"), now_ms()).unwrap();
         for signs_in in [true, false] {
             let auth = crate::integrations::RemoteMcpAuth { signs_in, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-            let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: token_key.clone(), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+            let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: token_key.clone(), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
             let init = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-init", "result": { "protocolVersion": "2025-06-18", "capabilities": {} } });
             let tools = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-list-0", "result": { "tools": [{ "name": "search", "description": "x".repeat(300 * 1024) }, { "name": "query" }] } }).to_string();
             assert!(tools.len() > crate::remote_mcp::RESPONSE_MOST);
@@ -9156,7 +9168,7 @@ mod tests {
         hub.set_remote_transport(Arc::new(SlowTokens { script: script.clone(), delay: Duration::from_millis(600) }));
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-rotated", "token_type": "Bearer", "expires_in": 3600 }).to_string());
         let said = hub.probe_remote(&plan, Duration::from_millis(150)).await;
@@ -9211,11 +9223,129 @@ mod tests {
 
     fn remote_plan(tier: CapabilityTier, enforcement: ReadOnlyEnforcement, token_key: String) -> RemotePlan {
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement, read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None };
-        RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key, tier, auth, tool_most: usize::MAX }
+        RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key, tier, auth, tool_most: usize::MAX }
     }
 
     fn open_remote(hub: &McpHub, key: &SessionKey, caller: &NodeId, plan: &RemotePlan) {
         hub.state().remote.insert(key.clone(), RemoteBound { caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None });
+    }
+
+    /// A manifest's fixed headers, as a plan carries them.
+    fn split() -> BTreeMap<String, String> {
+        BTreeMap::from([("x-split-writes".to_owned(), "true".to_owned())])
+    }
+
+    /// A server whose one tool (`run`, not marked read-only) a request may
+    /// ask to have split in two (`run-read`, marked read-only, and
+    /// `run-write`), as a vendor's fixed header does: at Read-only the first
+    /// is listed and called and the second never leaves the hub; without the
+    /// header there is nothing to list. The header goes on every message, a
+    /// call sent again under a renewed sign-in, the health check and the
+    /// session's end among them, and never to the token endpoint.
+    #[tokio::test]
+    async fn a_fixed_header_that_splits_a_tool_gives_read_only_its_reads_alone() {
+        let (hub, node, _sent, dir) = a_hub("remote-split").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let store = RemoteMcpTokenStore::new(hub.keys.clone());
+        let plan = RemotePlan { headers: split(), ..remote_plan(CapabilityTier::ReadOnly, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("better-stack", None)) };
+        store.save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
+        let json_type = [("content-type", "application/json")];
+        let in_two = serde_json::json!({ "tools": [{ "name": "run-read", "annotations": { "readOnlyHint": true, "destructiveHint": false } }, { "name": "run-write", "annotations": { "readOnlyHint": false, "destructiveHint": true } }] });
+        let whole = serde_json::json!({ "tools": [{ "name": "run", "annotations": { "readOnlyHint": false } }] });
+        let answer = |id: serde_json::Value, result: &serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
+        let names = |listed: &serde_json::Value| listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let opened = serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {} });
+
+        let key: SessionKey = (id("thr_", 1), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
+        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None });
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], answer(1.into(), &opened));
+        let open = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+        assert!(matches!(hub.remote_exchange(&key, &plan, &open, &node).await, Exchanged::Answer(_)));
+        script.on("POST", REMOTE, 202, &[], String::new());
+        let told = serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert!(matches!(hub.remote_exchange(&key, &plan, &told, &node).await, Exchanged::Nothing));
+        script.on("POST", REMOTE, 200, &json_type, answer(2.into(), &in_two));
+        let list = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} });
+        let Exchanged::Answer(listed) = hub.remote_exchange(&key, &plan, &list, &node).await else { panic!("not listed") };
+        assert_eq!(names(&listed), ["run-read"], "Read-only has its reads");
+
+        let before = script.seen().len();
+        assert!(matches!(hub.remote_exchange(&key, &plan, &call(3, "run-write"), &node).await, Exchanged::Refused((MCP_ACCESS_DENIED, TOOL_REFUSED))));
+        assert_eq!(script.seen().len(), before, "a write never leaves the hub");
+        script.on("POST", REMOTE, 401, &[], String::new());
+        script.on("POST", TOKENS_AT, 200, &json_type, serde_json::json!({ "access_token": "at-2", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "rt-2" }).to_string());
+        script.on("POST", REMOTE, 200, &json_type, answer(4.into(), &serde_json::json!({ "content": [] })));
+        assert!(matches!(hub.remote_exchange(&key, &plan, &call(4, "run-read"), &node).await, Exchanged::Answer(_)));
+
+        // The health check of the same profile.
+        script.on("POST", REMOTE, 200, &json_type, answer("pill-hub-probe-init".into(), &opened));
+        script.on("POST", REMOTE, 202, &[], String::new());
+        script.on("POST", REMOTE, 200, &json_type, answer("pill-hub-probe-list-0".into(), &in_two));
+        assert_eq!(hub.probe_remote(&plan, Duration::from_secs(5)).await, RemoteHealth::Ok(2));
+
+        hub.take_close(&node, McpProxyClose { thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone() });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !script.seen().iter().any(|request| request.method == "DELETE") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("its end said to the server");
+        let (to_server, to_sign_in): (Vec<_>, Vec<_>) = script.seen().into_iter().partition(|request| request.url == REMOTE);
+        assert_eq!(to_server.len(), 9, "opened, told, listed, called twice, checked in three, ended");
+        assert!(to_server.iter().all(|request| request.header("x-split-writes") == Some("true")));
+        assert_eq!(to_sign_in.len(), 1);
+        assert_eq!(to_sign_in[0].header("x-split-writes"), None, "never to the token endpoint");
+
+        // Without it: the one tool, which Read-only may not even see.
+        let plain = RemotePlan { headers: BTreeMap::new(), ..plan };
+        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plain.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None });
+        script.on("POST", REMOTE, 200, &json_type, answer(2.into(), &whole));
+        let Exchanged::Answer(listed) = hub.remote_exchange(&key, &plain, &list, &node).await else { panic!("not listed") };
+        assert!(names(&listed).is_empty(), "{listed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session opened under other fixed headers is gone: the tools it
+    /// holds its calls to were listed under those. Ended on its server under
+    /// its own, nothing carried on; the same headers carry on.
+    #[tokio::test]
+    async fn a_session_whose_fixed_headers_changed_is_opened_again() {
+        let (hub, node, _sent, dir) = a_hub("remote-headers-changed").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let old = RemotePlan { headers: split(), ..remote_plan(CapabilityTier::ReadOnly, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("better-stack", None)) };
+        RemoteMcpTokenStore::new(hub.keys.clone()).save(&old.token_key, &signed_in("at-1"), now_ms()).unwrap();
+        let key: SessionKey = (id("thr_", 1), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
+        let list = |call: &str| McpProxyReq { call_id: call.into(), thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone(), message: serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }), expects_reply: true };
+        let until = |count: usize| {
+            let script = script.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while script.seen().len() < count {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("sent");
+            }
+        };
+        open_remote(&hub, &key, &node, &old);
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [] } }).to_string());
+        hub.forward_remote(&node, list("c-1"), old.clone(), NO_TURN, None).unwrap();
+        until(1).await;
+        assert_eq!((script.seen()[0].method, hub.remote_sessions()), ("POST", 1), "the same headers: carried on");
+
+        let new = RemotePlan { headers: BTreeMap::from([("x-split-writes".to_owned(), "false".to_owned())]), ..old };
+        hub.forward_remote(&node, list("c-2"), new, NO_TURN, None).unwrap();
+        until(2).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(hub.remote_sessions(), 0, "gone");
+        let seen = script.seen();
+        assert_eq!(seen.len(), 2, "the message is not carried on");
+        assert_eq!((seen[1].method, seen[1].header("mcp-session-id"), seen[1].header("x-split-writes")), ("DELETE", Some("srv-1"), Some("true")), "ended under its own headers");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Custom host (Review 1 P1-1): a live session whose profile's server
@@ -9303,7 +9433,7 @@ mod tests {
             threads.push(row.id.parse::<ThreadId>().unwrap());
         }
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = |integration: &str| RemotePlan { integration: integration.into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key(integration, None), tier: CapabilityTier::Standard, auth: auth.clone(), tool_most: usize::MAX };
+        let plan = |integration: &str| RemotePlan { integration: integration.into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key(integration, None), tier: CapabilityTier::Standard, auth: auth.clone(), tool_most: usize::MAX };
         let tools = Arc::new(["start_simulator", "stop_simulator", "create_app_upload", "take_screenshot"].iter().map(|name| serde_json::json!({ "name": name })).collect::<Vec<_>>());
         let bind = |thread: &ThreadId, server: &str, plan: &RemotePlan| {
             let key: SessionKey = (thread.clone(), integration_server_id(&plan.integration, server), Some(format!("s-{server}")));
@@ -9726,9 +9856,15 @@ mod tests {
         ended: Mutex<Vec<(String, Instant)>>,
         /// Each message's JSON-RPC id, by method, as it was sent.
         ids: Mutex<Vec<(String, serde_json::Value)>>,
+        /// Each message's `x-split-writes` header ([`split`]), by method.
+        split: Mutex<Vec<(String, Option<String>)>>,
     }
 
     impl Flaky {
+        fn headers(&self, method: &str) -> Vec<Option<String>> {
+            self.split.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, sent)| sent.clone()).collect()
+        }
+
         fn then(&self, method: &str, step: Step) {
             self.steps.lock().unwrap().entry(method.to_owned()).or_default().push_back(step);
         }
@@ -9752,6 +9888,7 @@ mod tests {
             let method = said.get("method").and_then(serde_json::Value::as_str).map(str::to_owned).unwrap_or_default();
             self.started.lock().unwrap().push((method.clone(), Instant::now()));
             self.ids.lock().unwrap().push((method.clone(), said["id"].clone()));
+            self.split.lock().unwrap().push((method.clone(), request.header("x-split-writes").map(str::to_owned)));
             let step = self.steps.lock().unwrap().get_mut(&method).and_then(VecDeque::pop_front);
             let out = match step {
                 Some(Step::Answer(after, status, body)) => {
@@ -9808,7 +9945,7 @@ mod tests {
         let me = pill_proto::Actor::Member { member: owner.clone() };
         let thread: ThreadId = made(&record, "t-1", me, pill_proto::Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": "logs" })).unwrap())).await.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread, integration_server_id("better-stack", "con_1"), Some("s-1".into()));
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-11-25".into()), tools: None, initialized: None });
         (dir, hub, server, plan, key, node, sent, owner)
@@ -10172,6 +10309,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The hub's own call goes in the thread's open session only where that
+    /// was opened under the fixed headers of the plan it is given: under
+    /// others it opens one of its own, sent the plan's, and the thread's is
+    /// left as it was. With no plan given, the thread's own is used.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_hubs_own_call_never_goes_in_a_session_opened_under_other_fixed_headers() {
+        let (dir, hub, server, plan, key, _node, _sent) = flaky("mcp-proxy-session-call-headers").await;
+        let ok = || Step::Echo(serde_json::json!({ "content": [{ "type": "text", "text": "ok" }] }));
+        let tools = || Step::Echo(serde_json::json!({ "tools": [{ "name": "query", "annotations": { "readOnlyHint": true } }] }));
+        // The very headers it was opened under, or no plan: in its session.
+        server.then("tools/list", tools());
+        for given in [Some(plan.clone()), None] {
+            server.then("tools/call", ok());
+            hub.session_tool_call(&key.0, "better-stack", None, given, "query", serde_json::json!({})).await.expect("called");
+        }
+        assert_eq!(server.started("initialize").len(), 0, "the thread's own session");
+        assert!(server.headers("tools/call").iter().all(|split| split.is_none()));
+
+        server.then("initialize", Step::Echo(serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "logs" } })));
+        server.then("notifications/initialized", Step::Answer(Duration::ZERO, 202, String::new()));
+        server.then("tools/list", tools());
+        server.then("tools/call", ok());
+        let other = RemotePlan { headers: split(), ..plan.clone() };
+        hub.session_tool_call(&key.0, "better-stack", None, Some(other), "query", serde_json::json!({})).await.expect("called");
+        assert_eq!(server.started("initialize").len(), 1, "one of its own");
+        for method in ["initialize", "notifications/initialized"] {
+            assert_eq!(server.headers(method), [Some("true".to_owned())], "{method}");
+        }
+        for method in ["tools/list", "tools/call"] {
+            assert_eq!(server.headers(method).last().unwrap().as_deref(), Some("true"), "{method}");
+        }
+        let held = hub.state().remote.get(&key).map(|bound| (bound.plan.clone(), bound.mcp_session.clone()));
+        assert_eq!(held, Some((plan, Some("srv-1".to_owned()))), "the thread's session as it was");
+        assert_eq!(hub.remote_sessions(), 1, "its own let go");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// M2: a tool call is never sent twice, whatever befalls it: one that
     /// stalls is waited on to its call's own time (never cut at a list
     /// attempt's), one answered `503` refused at once.
@@ -10424,7 +10598,7 @@ mod tests {
 
     fn open_plan(tier: CapabilityTier) -> RemotePlan {
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        RemotePlan { integration: "coingecko".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("coingecko", None), tier, auth, tool_most: usize::MAX }
+        RemotePlan { integration: "coingecko".into(), server_name: None, url: REMOTE.into(), headers: split(), token_key: crate::remote_mcp::token_key("coingecko", None), tier, auth, tool_most: usize::MAX }
     }
 
     fn bodies(script: &Script) -> Vec<serde_json::Value> {
@@ -10471,6 +10645,7 @@ mod tests {
         .await
         .expect("its session ended on the server");
         assert_eq!(hub.remote_sessions(), 0, "never a thread's session");
+        assert!(script.seen().iter().all(|r| r.header("x-split-writes") == Some("true")), "its fixed header on every request, its end among them");
 
         // The schema drifted since it was approved: never called.
         let calls = calls_sent(&script);
@@ -10562,7 +10737,7 @@ mod tests {
         let script = Arc::new(Script::default());
         hub.set_remote_transport(script.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::OauthScopes, read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "coingecko".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("coingecko", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "coingecko".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("coingecko", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
         RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
         opened(&script);
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": "pill-view-list-0", "result": view_tools(list_schema()) }).to_string());
@@ -10609,7 +10784,7 @@ mod tests {
         hub.set_view_budget(Duration::from_millis(400), Duration::from_millis(150));
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-rotated", "token_type": "Bearer", "expires_in": 3600 }).to_string());
         let started = Instant::now();
