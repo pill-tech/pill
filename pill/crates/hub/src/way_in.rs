@@ -366,12 +366,17 @@ type ToFinish = Option<(Envelope, Box<AfterYes>)>;
 fn overtaken(held: Option<&Handed>, current: Vec<pill_proto::Current>) -> Rejected {
     let ours = held.and_then(|(account, _, _, under_way)| {
         let now = current.iter().find(|now| now.row.kind == RowKind::SignIn && now.row.id == *account && now.rev != under_way.rev)?;
-        Some(moved_on(&under_way.started, match &now.now {
-            Some(pill_proto::AnyRow::SignIn(row)) => Some(row),
-            _ => None,
-        }))
+        Some(moved_on(&under_way.started, sign_in_now(now)))
     });
     ours.unwrap_or(Rejected::Expect { current })
+}
+
+/// The sign-in's row the record handed back as it is `now`, if it is one.
+fn sign_in_now(now: &pill_proto::Current) -> Option<&SignIn> {
+    match &now.now {
+        Some(pill_proto::AnyRow::SignIn(row)) => Some(row),
+        _ => None,
+    }
 }
 
 /// Why the finish of the sign-in started at `started` changed nothing, by its
@@ -3975,6 +3980,12 @@ impl WayIn {
         let name = account.name.clone();
         let sign_in = self.record.read(move |store| store.find::<SignIn>(&name)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         let sign_in = sign_in.ok_or_else(|| Rejected::conflict("no sign-in was started for this account"))?;
+        // One that has ended takes nothing, so its provider is asked nothing.
+        // One handed in, or done, is the record's to answer: this may be the
+        // same command told again.
+        if !matches!(sign_in.state, SignInState::Checking | SignInState::Done) {
+            self.still_waits(&sign_in)?;
+        }
         let under_way = UnderWay { _trading: None, rev: sign_in.rev, started: sign_in.started };
         // A Cloud Code subscription's pasted token is made ready as a
         // hub-run one is: renewed if it must be, its person and its
@@ -4328,7 +4339,10 @@ impl WayIn {
                     }
                     let _ = self.keys.drop_secret(&crate::oauth::kept_under(&account));
                     let result = pill_proto::command::SignInResult { account: account.clone(), credential: None, plan: None, failed: Some(why) };
-                    if let Err(err) = self.record.hub(format!("sign-in-device:{}:{}", account, flow.state), Command::HubSignInResult(result)).await {
+                    // Nor is one whose own code is still asked for: this flow is
+                    // kept until that one's is.
+                    let failed = of_flow(format!("sign-in-device:{}:{}", account, flow.state), Command::HubSignInResult(result), &account, &flow);
+                    if let Err(err) = self.record.apply(failed).await {
                         eprintln!("pill-hub: how the sign-in of `{account}` ended was not recorded: {err}");
                     }
                     return;
@@ -4638,7 +4652,7 @@ impl WayIn {
         // One at a time: the person's other account is looked for again
         // and this one kept with nothing in between, so of two sign-ins of
         // one person finished at once the second sees the first.
-        let holding = self.holding.lock().await;
+        let _holding = self.holding.lock().await;
         let other = match held.account_key.as_deref() {
             Some(key) => self.signed_in_as(account, key).await,
             None => None,
@@ -4661,27 +4675,52 @@ impl WayIn {
         if !with_us(now.as_ref()) {
             return not_kept(now.as_ref());
         }
+        // The version it is kept as, and what was kept there before it.
+        let mut ours = None;
         // Looked at again: the record may have changed since it was taken.
         let (credential, failed) = match (foreign, other, may) {
             (Some(foreign), _, _) => (Self::held_under(&row), Some(foreign)),
             (None, Some(other), _) => (Self::held_under(&row), Some(format!("this account's person is already signed in as `{other}`"))),
-            (None, None, Ok(credential)) => match self.keys.put_secret(&credential, &held.to_secret(), self.clock.now()) {
-                Ok(_) => (credential, None),
-                Err(error) => (credential, Some(format!("the hub could not keep it: {error}"))),
-            },
+            (None, None, Ok(credential)) => {
+                let before = self.keys.secret(&credential).map(|(value, _)| value);
+                match self.keys.put_secret(&credential, &held.to_secret(), self.clock.now()) {
+                    Ok(version) => {
+                        ours = Some((version, before));
+                        (credential, None)
+                    }
+                    Err(error) => (credential, Some(format!("the hub could not keep it: {error}"))),
+                }
+            }
             (None, None, Err(why)) => (Self::held_under(&row), Some(why)),
         };
         // A hub-run sign-in is over: its flow goes, and so do its catchers.
         let _ = self.keys.drop_secret(&crate::oauth::kept_under(account));
         crate::oauth_capture::end(self, &crate::oauth_capture::Target::Account(account.to_owned()));
-        drop(holding);
         let result = pill_proto::command::SignInResult {
             account: account.to_owned(),
             credential: failed.is_none().then(|| credential.clone()),
             plan: if failed.is_none() { plan } else { None },
             failed,
         };
-        self.record.hub(format!("sign-in-held:{id}"), Command::HubSignInResult(result)).await.map(|_| ())
+        // Never how one started again since ended.
+        let result = Envelope::new(format!("sign-in-held:{id}"), Actor::Hub, Command::HubSignInResult(result)).expecting(RowRef::new(RowKind::SignIn, account.to_owned()), taken.revision);
+        match self.record.apply(result).await {
+            Err(Rejected::Expect { current }) => {
+                // Started again as it was kept: it goes, and what was there
+                // before it is back.
+                if let Some((_, before)) = ours.filter(|(version, _)| self.keys.secret(&credential).is_some_and(|(_, now)| now == *version)) {
+                    let undone = match before {
+                        Some(before) => self.keys.put_secret(&credential, &before, self.clock.now()).map(|_| ()),
+                        None => self.keys.drop_secret(&credential).map(|_| ()),
+                    };
+                    if let Err(err) = undone {
+                        eprintln!("pill-hub: what was kept of a sign-in of `{account}` started again since could not be let go: {err}");
+                    }
+                }
+                not_kept(current.iter().find_map(sign_in_now))
+            }
+            said => said.map(|_| ()),
+        }
     }
 
     /// A picture sent with `picture.upload` is kept by the hub, and the
@@ -12624,6 +12663,106 @@ mod senders {
             assert_eq!(why(Err(moved_on(&with_us.started, now))), says);
         }
         assert_eq!(why(Err(moved_on(&began, Some(&lapsed)))), SUPERSEDED, "another's lapse is not this one's");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sign-in started again as a finish is being written, after its row was
+    /// last looked at: the finish is told so, whether it worked or not, the
+    /// one started since still waits, and what was kept before is as it was.
+    /// A token pasted again under the same id is answered as it was first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_finish_overtaken_as_it_is_written_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("pill-way-in-overtaken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let member = Actor::Member { member: owner };
+        let command = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}")) };
+        let account = "Claude Max";
+        let add = json!({ "name": account, "kind": "sign_in", "provider": "claude", "format": "", "address": "", "credential": "", "models": { "claude-x": "" } });
+        hub.way.apply(Envelope::new("over-add".to_owned(), member.clone(), command("account.add", add))).await.expect("a sign-in account");
+        let row = || {
+            let record = hub.record.clone();
+            async move { record.read(move |store| store.find::<SignIn>(account)).await.unwrap().unwrap() }
+        };
+        let start = |id: String| {
+            clock.advance(1_000);
+            hub.record.apply(Envelope::new(id, member.clone(), command("account.sign_in", json!({ "account": account, "shape": "device_code" }))))
+        };
+        let finish = |pasted: &str| Command::AccountFinishSignIn(pill_proto::command::AccountFinishSignIn { account: account.to_owned(), pasted: Some(pasted.to_owned()), ..Default::default() });
+        let held = |token: &str, provider: &str| {
+            let mut held = crate::signed_in::Held::token(format!("{token}-token-0123456789"));
+            held.provider = Some(provider.to_owned());
+            held
+        };
+        let (credential, flow) = ("account:Claude Max", crate::oauth::kept_under(account));
+        let kept = || hub.keys.secret(credential).map(|(value, _)| value);
+
+        let old = held("the-old", "anthropic").to_secret();
+        for (n, (provider, before)) in [("anthropic", None), ("codex", None), ("anthropic", Some(old.clone()))].into_iter().enumerate() {
+            if let Some(before) = &before {
+                hub.keys.put_secret(credential, before, 1_900_000_000_000).unwrap();
+            }
+            start(format!("over-start-{n}")).await.expect("started");
+            let taken = hub.record.apply(Envelope::new(format!("over-finish-{n}"), member.clone(), finish(HANDED_IN))).await.expect("handed in");
+            let began = row().await.started;
+            hub.keys.put_secret(&flow, "{}", 1_900_000_000_000).unwrap();
+            // The record's writer is held: started again waits in its queue,
+            // and the finish, which still reads its own row, behind it.
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let (is_held, holding) = tokio::sync::oneshot::channel();
+            let record = hub.record.clone();
+            tokio::spawn(async move {
+                let hold = move |_: &pill_record::SqliteStore| {
+                    let _ = is_held.send(());
+                    let _ = wait.recv();
+                    Ok(())
+                };
+                record.maintain(hold).await
+            });
+            holding.await.expect("the writer is held");
+            let mut again = Box::pin(start(format!("over-again-{n}")));
+            tokio::select! {
+                biased;
+                done = &mut again => panic!("the writer is held: {done:?}"),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            let id = format!("over-{n}");
+            let mut finishing = Box::pin(hub.way.hold_sign_in(&id, account, held("the-new", provider), None, &began, &taken));
+            let by = std::time::Instant::now() + Duration::from_secs(20);
+            while hub.keys.secret(&flow).is_some() {
+                assert!(std::time::Instant::now() < by, "it is kept in time");
+                tokio::select! {
+                    biased;
+                    done = &mut finishing => panic!("the writer is held: {done:?}"),
+                    () = tokio::time::sleep(Duration::from_millis(5)) => {}
+                }
+            }
+            assert_eq!(kept().is_some_and(|kept| kept.contains("the-new-token")), provider == "anthropic", "the premise");
+            drop(go);
+            let said = finishing.await;
+            let again = again.await.expect("started again");
+            assert!(matches!(&said, Err(Rejected::Conflict { reason }) if reason == SUPERSEDED), "{n}: {said:?}");
+            let now = row().await;
+            assert_eq!((now.state, now.rev), (SignInState::Waiting, again.revision), "{n}: the one started since goes on: {now:?}");
+            assert_eq!(kept(), before, "{n}");
+        }
+
+        // Handed in, and its keeping lost: told again it is kept, and told
+        // again once more it is done, and kept no second time.
+        let paste = || hub.way.apply(Envelope::new("over-told".to_owned(), member.clone(), finish("the-told-token-0123456789")));
+        hub.record.apply(Envelope::new("over-told".to_owned(), member.clone(), finish(HANDED_IN))).await.expect("handed in");
+        assert_eq!(row().await.state, SignInState::Checking, "the premise");
+        assert!(paste().await.expect("its first answer").replayed);
+        assert_eq!(row().await.state, SignInState::Done);
+        let (value, version) = hub.keys.secret(credential).expect("kept");
+        assert!(value.contains("the-told-token"));
+        assert!(paste().await.expect("its first answer").replayed);
+        assert_eq!(hub.keys.secret(credential), Some((value, version)));
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
