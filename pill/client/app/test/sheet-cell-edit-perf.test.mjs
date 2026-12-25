@@ -149,37 +149,45 @@ test("N1b: the grid's focus never scrolls, and nothing scrolls or reads geometry
   const block = revealBlock();
   // Every focus in the reveal is quiet and its reveal watched, but for the old call kept where asBefore says so (no
   // observer, a frozen pane's cell): the grid's cells (focusGridCell) and the inline editor's input (focusEditor).
-  for (const name of ["focusGridCell", "focusEditor"]) {
+  for (const [name, how] of [["focusGridCell", "focus"], ["focusEditor", "field"]]) {
     const f = helper(name);
     const quiet = f.search(FOCUS_QUIET);
-    const watched = f.search(/watchReveal\(\s*el,\s*"focus"\s*\)/);
+    const watched = f.search(new RegExp(`watchReveal\\(\\s*el,\\s*"${how}"\\s*\\)`));
     assert.ok(quiet >= 0 && watched > quiet, `${name}: focused without a scroll, then its reveal watched`);
     assert.ok(/asBefore\(\s*r,\s*c\s*\)/.test(f), `${name}: the old call where asBefore says so`);
   }
-  for (const l of linesWith(block, ".focus(")) assert.ok(FOCUS_QUIET.test(l) || (/\.focus\(\)/.test(l) && l.includes("asBefore(")), `a scrolling focus() only behind asBefore: ${l.trim()}`);
-  assert.equal((block.match(new RegExp(FOCUS_QUIET.source, "g")) ?? []).length, (block.match(/watchReveal\(\s*el,\s*"focus"\s*\)/g) ?? []).length, "each quiet focus has its reveal watched");
+  const old = /if \(fingers \|\| asBefore\(\s*r,\s*c\s*\)\) \{\s*scrollIfNeeded\(el\);\s*el\.focus\(\);\s*\} else/;
+  assert.match(helper("focusEditor"), old);
+  for (const l of linesWith(block.replace(old, ""), ".focus(")) assert.ok(FOCUS_QUIET.test(l) || (/\.focus\(\)/.test(l) && l.includes("asBefore(")), `a scrolling focus() only behind asBefore: ${l.trim()}`);
+  assert.equal(block.replace(old, "").split("scrollIfNeeded(").length - 1, 2, "its scroll there, and in revealNow (and where it is defined)");
+  assert.equal((block.match(new RegExp(FOCUS_QUIET.source, "g")) ?? []).length, (block.match(/watchReveal\(\s*el,\s*"(?:focus|field)"\s*\)/g) ?? []).length, "each quiet focus has its reveal watched");
   assert.ok(/watchReveal\(\s*el,\s*"nearest"\s*\)/.test(helper("scrollToCell")), "a scroll to a cell is watched, never run at once");
   const before = helper("asBefore");
   assert.ok(/!canWatchReveal\(\)/.test(before) && /r < f\.rows/.test(before) && /c < f\.cols/.test(before), "no observer, or a frozen pane's cell: as before");
   assert.ok(!/\.focus\(|scrollIntoView/.test(before), "asBefore only decides");
-  // Where the scrollers stand is read by `standOf` and `scrolledSince` alone (itm_01MAPWC0J5QK2HVFD3XDRTXSAG): in the
+  // Where the scrollers stand is read by `standOf` and `scrolledSince` alone (and a field moved since, by `showsIn`) (itm_01MAPWC0J5QK2HVFD3XDRTXSAG): in the
   // resize observer, just after the frame's own layout; after a scroll of the grid's own; and as a cell is about to be
   // scrolled to, which lays the page out itself. Never in the key's task, nor for a cell in view.
-  const quiet = block.replace(helper("standOf"), "").replace(helper("scrolledSince"), "");
+  const quiet = block.replace(helper("standOf"), "").replace(helper("scrolledSince"), "").replace(helper("showsIn"), "");
   for (const read of ["getBoundingClientRect", "offsetTop", "offsetHeight", "clientHeight", "scrollTop", "scrollLeft", "getClientRects"]) assert.ok(!quiet.includes(read), `no ${read} read in the reveal`);
   assert.match(helper("watchReveal"), /new ResizeObserver\(\(\) => \{[^}]*batch\.at = standOf\(wrap\);\s*\}\)/, "the frame's own stand, read in its resize observer");
   assert.equal(quiet.split("standOf(").length - 1, 2, "read there, and after a scroll of the grid's own");
   assert.match(helper("markOwnScroll"), /standOf\(/);
-  assert.equal(quiet.split("scrolledSince(b)").length - 1, 1);
-  assert.match(helper("settleReveal"), /cellInView\([^;]*continue;\s*(?:\/\/[^\n]*\s*)?if \(!asked && scrolledSince\(b\)\) return;[\s\S]*revealNow\(/, "asked only once a cell is out of view, before it is scrolled to");
+  // Any call of it, whatever it is passed: one, in settleReveal (#72595 M4).
+  assert.equal(quiet.split(/\bscrolledSince\s*\(/).length - 1, 1, "scrolledSince is called once");
+  assert.equal(block.split(/\bscrolledSince\b/).length - 1 - (block.match(/`scrolledSince`/g) ?? []).length, 2, "and never handed on by its name");
+  const settle = helper("settleReveal");
+  assert.match(settle, /if \(first < 0\) \{\s*waiting\.delete\(b\);\s*return;\s*\}\s*requestAnimationFrame\(\(\) => \{[\s\S]*if \(b\.scrolled \|\| scrolledSince\(b\)\) \{[\s\S]*\}\s*for [^\n]*revealNow\(/, "asked only once a cell is out of view, before it is scrolled to");
+  assert.equal(quiet.split(/\bshowsIn\b/).length - 1, 1);
+  assert.match(settle, /if \(b\.scrolled \|\| scrolledSince\(b\)\) \{(?:(?!\n      \})[\s\S])*showsIn\(/, "a field's box is read only once the grid has moved");
   // scrollIntoView runs only behind asBefore and in revealNow (a cell known out of view, or a stale read).
   const now = helper("revealNow");
   for (const l of linesWith(block.replace(now, ""), "scrollIntoView(")) assert.ok(l.includes("asBefore("), `scrollIntoView outside revealNow only behind asBefore: ${l.trim()}`);
-  assert.match(helper("settleReveal"), /cellInView\([^;]*scrollMargins\([^;]*\)\s*continue;/, "a cell in view is left as it is");
+  assert.match(settle, /cellInView\([^;]*scrollMargins\([^;]*;/, "a cell in view is left as it is");
 });
 
 test("N1b: the inline editor's input is focused through focusEditor, its caret at the end", () => {
-  assert.ok(/if \(fingers \|\| asBefore\(\s*r,\s*c\s*\)\)\s*el\.focus\(\)/.test(helper("focusEditor")), "a touch screen keeps the focus that scrolls (iOS lifts the field above its keyboard)");
+  assert.ok(/if \(fingers \|\| asBefore\(\s*r,\s*c\s*\)\) \{[^}]*el\.focus\(\)/.test(helper("focusEditor")), "a touch screen keeps the focus that scrolls (iOS lifts the field above its keyboard)");
   assert.match(src, /const fingers = typeof matchMedia === "function" && matchMedia\("\(pointer: coarse\)"\)\.matches;/, "fingers: a coarse pointer");
   const input = span('class="dlv-cell-input"', "onFocus=");
   const ref = /ref=\{([\s\S]*?)\}\s*\n\s*role=/.exec(input)?.[1] ?? "";
@@ -237,10 +245,16 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false }
       this.kids = kids;
       for (const k of kids) k.parentElement = this;
       this.top = 0;
+      this.left = 0;
     }
     parentElement = null;
-    scrollLeft = 0;
-    get scrollTop() { rig.reads++; return this.top; }
+    /** Taken out of the page: it stands at 0, wherever it was scrolled. */
+    gone = false;
+    get isConnected() { return !this.gone; }
+    get scrollLeft() { rig.reads++; return this.gone ? 0 : this.left; }
+    get scrollTop() { rig.reads++; return this.gone ? 0 : this.top; }
+    scrollTo(left, top) { this.left = left; this.top = top; }
+    getBoundingClientRect() { return port; }
     contains(n) { return n === this || this.kids.some((k) => k.contains(n)); }
   }
   const wrap = new FakeNode();
@@ -265,11 +279,11 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false }
         scrollIntoView(o) {
           calls.push(["scrollIntoView", k, o]);
           rig.last = this;
-          if (rig.lands !== null) wrap.top = rig.lands;
+          if (rig.lands !== null) grid.parentElement.top = rig.lands;
         },
         scrollIntoViewIfNeeded: (c) => {
           calls.push(["scrollIntoViewIfNeeded", k, c]);
-          if (rig.lands !== null) wrap.top = rig.lands;
+          if (rig.lands !== null) grid.parentElement.top = rig.lands;
         },
       });
     }
@@ -284,6 +298,12 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false }
       dataset: {},
       isConnected: true,
       focus: (o) => calls.push(["focus", k, o ?? null]),
+      // Where it was drawn as read, moved by what the grid's scroller moved since.
+      getBoundingClientRect() {
+        const { box } = where.get(k);
+        const dy = grid.parentElement.top - rig.readAt.top, dx = grid.parentElement.left - rig.readAt.left;
+        return { top: box.top - dy, bottom: box.bottom - dy, left: box.left - dx, right: box.right - dx };
+      },
       setSelectionRange: (a, b) => calls.push(["caret", k, a, b]),
       scrollIntoView: (o) => calls.push(["scrollIntoView", k, o]),
       scrollIntoViewIfNeeded: (c) => calls.push(["scrollIntoViewIfNeeded", k, c]),
@@ -306,6 +326,13 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false }
     disconnect() { this.live = false; }
   }
   const cleanups = [];
+  let rafs = [];
+  /** A frame's callbacks, those asked for before it. */
+  const frame = () => {
+    const due = rafs;
+    rafs = [];
+    for (const f of due) f();
+  };
   const env = {
     grid,
     zoom: () => 100,
@@ -319,17 +346,19 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false }
     window: win,
     document: doc,
     Node: FakeNode,
-    requestAnimationFrame: (f) => setTimeout(f, 0),
+    requestAnimationFrame: (f) => rafs.push(f),
   };
   const body = `${strip(`${span("type RevealHow = ", "/** A cell read from the engine:")}\n${revealBlock()}`)}\nreturn { focusGridCell, scrollToCell, focusEditor, revealIos };`;
   const api = new Function(...Object.keys(env), body)(...Object.values(env));
   /**
    * The frame drawn: the resize observers told just after its layout, then every live observer where its cells are, as
-   * read then. `late` runs between that read and its telling (a task of its own): what a busy page does meanwhile.
+   * read then. `late` runs between that read and its telling (a task of its own): what a busy page does meanwhile. Then
+   * the next frame begins: its scroll events (`events`), then its callbacks.
    */
-  const draw = (late) => {
+  const draw = (late, events) => {
     for (const o of sizes.filter((x) => x.live)) o.cb([], o);
     const read = [];
+    rig.readAt = { top: grid.parentElement.top, left: grid.parentElement.left };
     for (const o of observers.filter((x) => x.live && x.targets.length)) {
       const entries = o.targets.map((t) => {
         const w = where.get(t.dataset.cell ?? t.key) ?? { box: { top: 100, left: 100, bottom: 122, right: 200 }, shown: 1 };
@@ -339,6 +368,16 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false }
     }
     late?.();
     for (const [o, entries] of read) if (o.live) o.cb(entries, o);
+    events?.();
+    frame();
+  };
+  /** The grid's scroller drawn anew: the old one out of the page, the grid in another, at its start. */
+  const replaceWrap = () => {
+    rig.wrap.gone = true;
+    rig.wrap = grid.parentElement = new FakeNode();
+    rig.wrap.parentElement = panel;
+    panel.kids = [rig.wrap];
+    return rig.wrap;
   };
   const tick = () => new Promise((r) => setTimeout(r, 0));
   /** The cell drawn again (its row redrawn): the old one gone from the page, a new one in its place. */
@@ -348,7 +387,7 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false }
     at.delete(k);
     return cell(r, c);
   };
-  const rig = { api, calls, cell, input, redraw, where, draw, tick, observers, sizes, cleanups, last: null, lands: null, reads: 0, scroll, wrap, panel, elsewhere, doc, listeners };
+  const rig = { api, calls, cell, input, redraw, replaceWrap, where, draw, frame, tick, observers, sizes, cleanups, last: null, lands: null, readAt: null, reads: 0, scroll, wrap, panel, elsewhere, doc, listeners };
   return rig;
 }
 
@@ -410,8 +449,10 @@ test("N1b: a batch read before another batch's scroll is stale, and reveals as b
   await g.tick();
   assert.equal(g.observers.length, 4, "a second batch");
   assert.ok(!port.targets.some((t) => t.dataset.cell === "5:2"), "never added to a batch already read");
-  // The first batch settles (30:2 is out of view: scrolled), then the second, read before that scroll: stale.
+  // The first batch settles (30:2 is out of view: scrolled as the next frame begins), then the second, asked for before
+  // that scroll: stale.
   view.cb(view.targets.map((t) => entry(view, t)), view);
+  g.frame();
   g.draw();
   assert.deepEqual(g.calls, [
     ["scrollIntoView", "30:2", { block: "nearest", inline: "nearest" }],
@@ -564,18 +605,183 @@ test("N1b: a scroll made after the grid's own, both after the ask, stands; the g
     await g.tick();
     const [port, view] = g.observers;
     const tell = (o) => o.cb(o.targets.map((t) => ({ target: t, boundingClientRect: PAST.box, rootBounds: null, intersectionRatio: PAST.shown })), o);
-    // The first batch closed by its first answer, a second is asked for; its frame read, the first scrolls, to 40.
+    // The first batch closed by its first answer, a second is asked for; the first scrolls, to 40, as its frame begins.
     tell(port);
     g.api.scrollToCell(31, 2);
     await Promise.resolve();
     g.lands = 40;
+    tell(view);
+    g.frame();
+    assert.equal(g.wrap.top, 40);
     g.draw(() => {
-      tell(view);
-      assert.equal(g.wrap.top, 40);
       if (scrolled) g.wrap.top = 0;
     });
     assert.deepEqual(g.calls.map((c) => c[1]), scrolled ? ["30:2"] : ["30:2", "31:2"]);
   }
+});
+
+// #72595 M1-M5 (itm_01MAQ4JQYHXBWYJG4Q64RH2ZYW).
+test("N1b: a script's scroll in the very frame read stands: its event comes as the next one begins", async () => {
+  for (const at of ["wrap", "panel", "doc"]) {
+    const g = revealRig();
+    g.where.set("39:20", PAST);
+    g.api.scrollToCell(39, 20);
+    g.api.focusGridCell(39, 20);
+    await g.tick();
+    // In its requestAnimationFrame, before the layout read: where the scrollers stand then already has it.
+    if (at !== "doc") g[at].top = 700;
+    g.draw(undefined, () => g.scroll(g[at]));
+    assert.deepEqual(g.calls, [["focus", "39:20", { preventScroll: true }]], `${at}: never scrolled back to the cell`);
+    g.where.set("40:20", PAST);
+    g.api.scrollToCell(40, 20);
+    await g.tick();
+    g.draw();
+    assert.equal(g.calls.at(-1)[1], "40:20", `${at}: the next cell asked for is revealed`);
+  }
+});
+
+test("N1b: WebKit's own scroll to a field's caret drops no editor's reveal, whenever it comes; a scroll away does", async () => {
+  // The field is wholly past the top and the left in the frame read, or already cut off at the edge by that scroll.
+  const FAR = { box: { top: -1416, left: -1210, bottom: -1380, right: -1089 }, shown: 0 };
+  const CUT = { box: { top: -7, left: -35, bottom: 29, right: 86 }, shown: 0.57 };
+  const open = async (where, top, left) => {
+    const g = revealRig();
+    const el = g.input(4, 3, "451");
+    g.where.set(el.key, where);
+    g.wrap.top = top;
+    g.wrap.left = left;
+    g.api.focusEditor(el, 4, 3);
+    await g.tick();
+    return g;
+  };
+  // After the read (as it comes in Safari): the grid put back where it was read, then the whole field's own scroll.
+  for (const told of [true, false]) {
+    const g = await open(FAR, 1596, 1588);
+    g.draw(undefined, () => {
+      g.wrap.scrollTo(413, 187);
+      if (told) g.scroll(g.wrap);
+    });
+    assert.deepEqual(g.calls.at(-1), ["scrollIntoViewIfNeeded", "in:4:3", true], `its event ${told ? "sent" : "still due"}`);
+    assert.deepEqual([g.wrap.top, g.wrap.left], [1596, 1588], "from where it was read, never from the caret's edge");
+  }
+  // Before it: read cut off at the edge, its event a frame later.
+  const h = await open(CUT, 187, 413);
+  h.draw(undefined, () => h.scroll(h.wrap));
+  assert.deepEqual(h.calls.at(-1), ["scrollIntoViewIfNeeded", "in:4:3", true]);
+  // Someone else's, to where the field shows nowhere: it stands, made in the frame read or after it.
+  const k = await open(FAR, 1596, 1588);
+  k.draw(undefined, () => k.scroll(k.wrap));
+  assert.deepEqual(k.calls.map((c) => c[0]), ["focus", "caret"]);
+  const n = await open(CUT, 187, 413);
+  n.draw(() => (n.wrap.top = 900), () => n.scroll(n.wrap));
+  assert.deepEqual(n.calls.map((c) => c[0]), ["focus", "caret"]);
+  assert.equal(n.wrap.top, 900);
+  // A cell in part in view is no field: a script's scroll in the frame read stands.
+  const c = revealRig();
+  c.where.set("4:3", CUT);
+  c.api.focusGridCell(4, 3);
+  await c.tick();
+  c.wrap.top = 187;
+  c.draw(undefined, () => c.scroll(c.wrap));
+  assert.deepEqual(c.calls.map((x) => x[0]), ["focus"]);
+});
+
+test("N1b: a cell out of view is scrolled to as the next frame begins, never before; one in view asks for no frame", async () => {
+  const g = revealRig();
+  g.where.set("39:20", PAST);
+  g.api.scrollToCell(39, 20);
+  await g.tick();
+  g.draw(undefined, () => assert.equal(g.calls.length, 0, "read and told, not scrolled to yet"));
+  assert.equal(g.calls.length, 1);
+  // The grid gone meanwhile: nothing scrolls.
+  const h = revealRig();
+  h.where.set("39:20", PAST);
+  h.api.scrollToCell(39, 20);
+  await h.tick();
+  h.draw(undefined, () => h.cleanups.forEach((f) => f()));
+  assert.equal(h.calls.length, 0);
+});
+
+test("N1b: a sideways scroll stands as one up or down does, on each way it is told", async () => {
+  for (const at of ["wrap", "panel"]) {
+    // Made after the frame read, no event sent yet.
+    const g = revealRig();
+    g.wrap.left = 90;
+    g.where.set("39:20", PAST);
+    g.api.focusGridCell(39, 20);
+    await g.tick();
+    g.draw(() => (g[at].left = 300));
+    assert.deepEqual(g.calls, [["focus", "39:20", { preventScroll: true }]], `${at}: after the frame read`);
+    // Told by the event that tells of the reveal's own.
+    const h = revealRig();
+    h.where.set("30:2", PAST);
+    h.where.set("31:2", PAST);
+    h.api.scrollToCell(30, 2);
+    await h.tick();
+    h.draw();
+    h.api.scrollToCell(31, 2);
+    await h.tick();
+    h[at].left = 300;
+    h.scroll(h[at]);
+    h.draw();
+    assert.deepEqual(h.calls.map((c) => c[1]), ["30:2"], `${at}: with the reveal's own event`);
+  }
+});
+
+test("N1b: the grid's scroller drawn anew after a reveal: the old one, out of the page at 0, drops nothing", async () => {
+  // The next cell, asked for in the new scroller while the last reveal's event is due (a panel's, told of the same frame).
+  const g = revealRig();
+  g.where.set("30:2", PAST);
+  g.where.set("31:2", PAST);
+  g.lands = 385;
+  g.api.scrollToCell(30, 2);
+  await g.tick();
+  g.draw();
+  assert.equal(g.wrap.top, 385);
+  g.replaceWrap();
+  g.api.scrollToCell(31, 2);
+  await g.tick();
+  g.scroll(g.panel);
+  g.draw();
+  assert.deepEqual(g.calls.map((c) => c[1]), ["30:2", "31:2"]);
+  // Drawn anew between the frame read and the reveal: the cell drawn now is revealed.
+  const h = revealRig();
+  h.wrap.top = 385;
+  h.where.set("30:2", PAST);
+  h.api.scrollToCell(30, 2);
+  await h.tick();
+  h.draw(() => {
+    h.replaceWrap();
+    h.redraw(30, 2);
+  });
+  assert.deepEqual(h.calls.map((c) => c[1]), ["30:2"]);
+  // The new one scrolled after the frame read, no event sent yet: it stands, whatever the last reveal left the old at.
+  const n = revealRig();
+  n.where.set("30:2", PAST);
+  n.where.set("31:2", PAST);
+  n.api.scrollToCell(30, 2);
+  await n.tick();
+  n.draw();
+  n.replaceWrap();
+  n.api.scrollToCell(31, 2);
+  await n.tick();
+  n.scroll(n.panel);
+  n.draw(() => (n.wrap.top = 200));
+  assert.deepEqual(n.calls.map((c) => c[1]), ["30:2"]);
+  // A scroll of the new one is never the last reveal's: it stands.
+  const k = revealRig();
+  k.where.set("30:2", PAST);
+  k.where.set("31:2", PAST);
+  k.api.scrollToCell(30, 2);
+  await k.tick();
+  k.draw();
+  k.replaceWrap();
+  k.api.scrollToCell(31, 2);
+  await k.tick();
+  k.wrap.top = 200;
+  k.scroll(k.wrap);
+  k.draw();
+  assert.deepEqual(k.calls.map((c) => c[1]), ["30:2"]);
 });
 
 test("N1b: where the grid stands is read in the frame's resize observer, never in the key's task nor for a cell in view", async () => {
@@ -587,7 +793,7 @@ test("N1b: where the grid stands is read in the frame's resize observer, never i
   assert.equal(g.sizes.length, 1);
   let read = 0;
   g.draw(() => (read = g.reads));
-  assert.equal(read, 2, "once each, the grid's scroller and what is around it, in the resize observer");
+  assert.equal(read, 4, "once each way, the grid's scroller and what is around it, in the resize observer");
   assert.equal(g.reads, read, "in view: read no more");
   assert.ok(g.sizes.every((o) => !o.live) && g.api.revealIos.size === 0, "and let go");
 });
@@ -645,11 +851,11 @@ test("N1b: an editor in a frozen pane's cell, or with no observer, keeps the old
   g.api.focusEditor(g.input(1, 5, "x"), 1, 5);
   g.api.focusEditor(g.input(6, 0), 6, 0);
   await g.tick();
-  assert.deepEqual(g.calls, [["focus", "in:1:5", null], ["caret", "in:1:5", 1, 1], ["focus", "in:6:0", null], ["caret", "in:6:0", 0, 0]]);
+  assert.deepEqual(g.calls, ["in:1:5", "in:6:0"].flatMap((k, i) => [["scrollIntoViewIfNeeded", k, true], ["focus", k, null], ["caret", k, 1 - i, 1 - i]]));
   assert.equal(g.observers.length, 0, "never watched");
   const h = revealRig({ io: false });
   h.api.focusEditor(h.input(3, 2), 3, 2);
-  assert.deepEqual(h.calls, [["focus", "in:3:2", null], ["caret", "in:3:2", 0, 0]]);
+  assert.deepEqual(h.calls, [["scrollIntoViewIfNeeded", "in:3:2", true], ["focus", "in:3:2", null], ["caret", "in:3:2", 0, 0]]);
 });
 
 test("N1b: an editor closed before the frame is read reveals nothing", async () => {
@@ -680,10 +886,17 @@ test("N1b: on a touch screen (a coarse pointer) the editor keeps the focus that 
   g.api.focusEditor(el, 9, 2);
   await g.tick();
   g.draw();
-  assert.deepEqual(g.calls, [["focus", "in:9:2", null], ["caret", "in:9:2", 2, 2]], "the old call, at once; nothing watched");
+  // Scrolled to first: WebKit's own focus brings its caret alone to the edge, a frame later, and cuts the cell off.
+  assert.deepEqual(g.calls, [["scrollIntoViewIfNeeded", "in:9:2", true], ["focus", "in:9:2", null], ["caret", "in:9:2", 2, 2]], "at once; nothing watched");
   assert.equal(g.observers.length, 0);
   // The grid's own cells are focused quietly still: no keyboard comes up for a cell.
   g.api.focusGridCell(3, 2);
   await g.tick();
   assert.deepEqual(g.calls.at(-1), ["focus", "3:2", { preventScroll: true }]);
+  // Where the call is missing (Gecko), its focus alone, which scrolls to the whole field.
+  const h = revealRig({ fingers: true });
+  const gecko = h.input(9, 2);
+  delete gecko.scrollIntoViewIfNeeded;
+  h.api.focusEditor(gecko, 9, 2);
+  assert.deepEqual(h.calls, [["focus", "in:9:2", null], ["caret", "in:9:2", 0, 0]]);
 });
