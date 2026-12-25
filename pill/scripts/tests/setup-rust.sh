@@ -7,8 +7,11 @@
 # '$CARGO_HOME'"; the fallback to $HOME/.rustup and $HOME/.cargo when the
 # given homes cannot be written; what it hands later steps (GITHUB_ENV,
 # GITHUB_PATH); a second run; and its refusals (no RUSTUP_TOOLCHAIN, bad
-# arguments, no rustup and no curl). Offline; runs under macOS's /bin/bash
-# 3.2 too.
+# arguments, no rustup and no curl). Then, with no rustup, the pinned
+# rustup-init it fetches (a stand-in): the one for the machine, run only if
+# its SHA-256 is the pinned one; and --own-rustup, which fetches it whatever
+# rustup is on PATH. Offline; runs under macOS's /bin/bash 3.2
+# too.
 #
 #   bash pill/scripts/tests/setup-rust.sh
 set -uo pipefail
@@ -174,6 +177,115 @@ RUSTUP_TOOLCHAIN=1.100.1 HOME="$tmp/$c/home" RUSTUP_HOME="$tmp/$c/rh" CARGO_HOME
   GITHUB_ENV='' GITHUB_PATH='' PATH="$nb" "$bash_bin" "$script" >"$tmp/$c/out" 2>"$tmp/$c/err" || got=$?
 if [ "$got" = 1 ]; then ok "no rustup and no curl exits 1"; else bad "no rustup and no curl: exit $got: $(cat "$tmp/$c/err")"; fi
 has "says curl is not here" "$tmp/$c/err" "curl is not here"
+
+# 6. No rustup, but curl: the pinned rustup-init, on a PATH of stand-ins (curl
+# gives $INIT whatever it is asked for, uname says $MACHINE) and the tools the
+# script needs besides.
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+ib="$tmp/init-bin"
+mkdir -p "$ib"
+for t in sh dirname mkdir mktemp rm chmod cp cat; do ln -s "$(command -v "$t")" "$ib/$t"; done
+for t in sha256sum shasum; do if command -v "$t" >/dev/null 2>&1; then ln -s "$(command -v "$t")" "$ib/$t"; fi; done
+cat >"$ib/uname" <<'EOF'
+#!/bin/sh
+case "$1" in -s) echo "${MACHINE% *}" ;; -m) echo "${MACHINE#* }" ;; *) echo "$MACHINE" ;; esac
+EOF
+cat >"$ib/curl" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$BOX/curl.log"
+while [ "$#" -gt 0 ]; do [ "$1" != -o ] || { cp "$INIT" "$2"; exit; }; shift; done
+exit 2
+EOF
+# As rustup's own, it goes by its name; it leaves a rustup in CARGO_HOME.
+cat >"$tmp/init" <<'EOF'
+#!/bin/sh
+[ "${0##*/}" = rustup-init ] || { echo "run as ${0##*/}" >&2; exit 1; }
+echo "$*" >>"$BOX/init.log"
+cp "$MOCK/rustup" "$MOCK/rustc" "$MOCK/cargo" "$CARGO_HOME/bin/"
+EOF
+{ cat "$tmp/init"; echo "# a byte more"; } >"$tmp/init-tampered"
+chmod +x "$ib/uname" "$ib/curl"
+# The script with the stand-in's sum for the real ones; all else is its own.
+pinned="$tmp/setup-rust-pinned.sh"
+sed "s/sum=[0-9a-f]\{64\}/sum=$(sha256 "$tmp/init")/" "$script" >"$pinned"
+init_run() { # <case> <machine> <script> <rustup-init> [args]...: its exit code in $got
+  local c="$1" machine="$2" run="$3" served="$4"; shift 4
+  mkdir -p "$tmp/$c/home" "$tmp/$c/tmp"
+  got=0
+  env -u RUSTUP_HOME -u CARGO_HOME PATH="${init_path:-$ib}" HOME="$tmp/$c/home" TMPDIR="$tmp/$c/tmp" BOX="$tmp/$c" MOCK="$mock" RUSTUP_LOG="$tmp/$c/rustup.log" \
+    MACHINE="$machine" INIT="$served" RUSTUP_TOOLCHAIN=1.100.1 "$bash_bin" "$run" "$@" >"$tmp/$c/out" 2>"$tmp/$c/err" || got=$?
+}
+nothing_installed() { # <name> <case>
+  if [ -e "$tmp/$2/init.log" ] || [ -e "$tmp/$2/rustup.log" ] || [ -n "$(ls -A "$tmp/$2/home/.cargo/bin")" ]; then bad "$1: something ran or was installed"; else ok "$1: nothing runs, nothing is installed"; fi
+  if [ -z "$(ls -A "$tmp/$2/tmp")" ]; then ok "$1: leaves no download behind"; else bad "$1: left $(ls -A "$tmp/$2/tmp")"; fi
+}
+version="$(sed -n 's/^ *rustup_version=\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' "$script")"
+if [ -n "$version" ]; then ok "rustup-init is pinned by version ($version)"; else bad "no rustup version pinned"; fi
+for m in "Linux x86_64=x86_64-unknown-linux-gnu" "Linux aarch64=aarch64-unknown-linux-gnu" "Linux arm64=aarch64-unknown-linux-gnu" \
+  "Darwin x86_64=x86_64-apple-darwin" "Darwin arm64=aarch64-apple-darwin"; do
+  machine="${m%%=*}" triple="${m#*=}"
+  c="init-$triple-${machine#* }"
+  init_run "$c" "$machine" "$pinned" "$tmp/init"
+  if [ "$got" = 0 ]; then ok "$machine: installs rustup"; else bad "$machine: exit $got: $(cat "$tmp/$c/err")"; fi
+  has "$machine: fetches its own pinned rustup-init" "$tmp/$c/curl.log" " https://static.rust-lang.org/rustup/archive/$version/$triple/rustup-init"
+  has "$machine: rustup-init's arguments" "$tmp/$c/init.log" "-y --profile minimal --default-toolchain none --no-modify-path"
+  has "$machine: then the toolchain" "$tmp/$c/rustup.log" "toolchain install 1.100.1 "
+  if [ -z "$(ls -A "$tmp/$c/tmp")" ]; then ok "$machine: leaves no download behind"; else bad "$machine: left $(ls -A "$tmp/$c/tmp")"; fi
+  # Another file than the pinned one: the script as it is refuses the
+  # stand-in, and with the stand-in's sum, the stand-in changed.
+  c="$c-real-sum"
+  init_run "$c" "$machine" "$script" "$tmp/init"
+  if [ "$got" = 1 ]; then ok "$machine: refuses what is not rustup's own"; else bad "$machine: exit $got, not 1, for what is not rustup's own"; fi
+  has "$machine: says the SHA-256 does not match" "$tmp/$c/err" "SHA-256 mismatch for rustup-init $version ($triple)"
+  nothing_installed "$machine" "$c"
+done
+c=init-changed
+init_run "$c" "Linux x86_64" "$pinned" "$tmp/init-tampered"
+if [ "$got" = 1 ]; then ok "a changed rustup-init exits 1"; else bad "a changed rustup-init: exit $got: $(cat "$tmp/$c/err")"; fi
+has "a changed rustup-init: says so" "$tmp/$c/err" "SHA-256 mismatch"
+nothing_installed "a changed rustup-init" "$c"
+for machine in "Linux riscv64" "Linux armv7l" "FreeBSD x86_64"; do
+  c="init-${machine% *}-${machine#* }"
+  init_run "$c" "$machine" "$pinned" "$tmp/init"
+  if [ "$got" = 1 ]; then ok "$machine: exits 1"; else bad "$machine: exit $got, not 1"; fi
+  has "$machine: says there is no pin for it" "$tmp/$c/err" "no pinned rustup-init for $machine"
+  if [ -e "$tmp/$c/curl.log" ]; then bad "$machine: fetched something"; else ok "$machine: fetches nothing"; fi
+done
+# --own-rustup, with another rustup first on PATH: one of its own all the
+# same, used for the install, and fetched once.
+other="$tmp/other-bin"
+mkdir -p "$other"
+printf '#!/bin/sh\necho "$*" >>"$BOX/other.log"\n' >"$other/rustup"
+cp "$mock/rustc" "$mock/cargo" "$other/"
+chmod +x "$other/rustup"
+init_path="$other:$ib"
+c=own
+init_run "$c" "Linux x86_64" "$pinned" "$tmp/init"
+if [ "$got" = 0 ] && [ -e "$tmp/$c/other.log" ] && [ ! -e "$tmp/$c/curl.log" ]; then ok "a rustup on PATH is used, and nothing fetched"; else bad "a rustup on PATH: exit $got: $(cat "$tmp/$c/err")"; fi
+rm "$tmp/$c/other.log"
+for n in 1 2; do
+  init_run "$c" "Linux x86_64" "$pinned" "$tmp/init" --own-rustup --target x86_64-unknown-linux-musl
+  if [ "$got" = 0 ]; then ok "--own-rustup, run $n"; else bad "--own-rustup, run $n: exit $got: $(cat "$tmp/$c/err")"; fi
+done
+if [ -x "$tmp/$c/home/.cargo/bin/rustup" ] && [ ! -e "$tmp/$c/other.log" ]; then ok "--own-rustup: the rustup in CARGO_HOME, never PATH's"; else bad "--own-rustup used PATH's rustup"; fi
+has "--own-rustup: installs the toolchain" "$tmp/$c/rustup.log" "toolchain install 1.100.1 --profile minimal --no-self-update --target x86_64-unknown-linux-musl"
+if [ "$(grep -c . "$tmp/$c/curl.log")" = 1 ]; then ok "--own-rustup: fetched once over two runs"; else bad "--own-rustup: $(cat "$tmp/$c/curl.log")"; fi
+c=own-changed
+init_run "$c" "Linux x86_64" "$pinned" "$tmp/init-tampered" --own-rustup
+if [ "$got" = 1 ] && [ ! -e "$tmp/$c/other.log" ]; then ok "--own-rustup: a changed rustup-init exits 1, and PATH's rustup is not used instead"; else bad "--own-rustup: a changed rustup-init: exit $got: $(cat "$tmp/$c/err")"; fi
+nothing_installed "--own-rustup, a changed rustup-init" "$c"
+if [ "$(id -u)" = 0 ]; then
+  echo "skip --own-rustup with homes it cannot write (running as root)"
+else
+  c=own-unwritable
+  mkdir -p "$tmp/$c/home/.rustup"; chmod 555 "$tmp/$c/home/.rustup"
+  init_run "$c" "Linux x86_64" "$pinned" "$tmp/init" --own-rustup
+  if [ "$got" = 1 ] && [ ! -e "$tmp/$c/curl.log" ]; then ok "--own-rustup: a home it cannot write exits 1, never another"; else bad "--own-rustup: a home it cannot write: exit $got"; fi
+fi
+init_path=
+# Each platform's sum is its own.
+n="$(sed -n 's/.*sum=\([0-9a-f]\{64\}\) ;;$/\1/p' "$script" | sort -u | grep -c .)"
+if [ "$n" = 4 ]; then ok "four platforms, four sums"; else bad "$n different sums, not 4"; fi
 
 # The script's syntax, under this bash.
 if "$bash_bin" -n "$script"; then ok "setup-rust.sh parses"; else bad "setup-rust.sh does not parse"; fi

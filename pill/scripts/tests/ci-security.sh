@@ -1,0 +1,781 @@
+#!/usr/bin/env bash
+# The security rules every workflow in .github/workflows keeps, offline:
+#   1. none is started by pull_request_target or workflow_run, which give a
+#      pull request's code this repository's secrets and token;
+#   2. each says `permissions:` at its top, and it is `contents: read` alone
+#      (a job that needs more asks for it itself);
+#   3. every action is pinned to a full commit SHA and is one whose caches are
+#      known (ACTIONS below), or is this repository's;
+#   4. every checkout says `persist-credentials: false`;
+#   5. every job has a timeout-minutes;
+#   6. no `run:` has a `${{ }}` in it: a value reaches a script through env;
+#   7. the workflows that build, sign or publish (NO_CACHE below), any that
+#      has a secret, an environment or a write permission, and those they
+#      call, use no GitHub Actions cache at all;
+#   8. elsewhere only a push to main may write one, so a pull request can
+#      neither poison a cache nor push main's out;
+#   9. a fork's pull request is told by head.repo.full_name and the author's
+#      type, never by head.repo.fork, which is null (so "not a fork") once the
+#      fork is deleted, and lets a bot through.
+# The rules are then broken one at a time in a small repository of its own,
+# and each break must be refused.
+#
+# The workflows are read by a small YAML reader below, which stops at any
+# YAML it does not know (anchors, tags, a key twice, any whitespace but plain
+# spaces and line feeds), and every key of a workflow, a job and a step must
+# be one GitHub documents, in its own case, so nothing it misreads or does not
+# know passes. Needs python3, its standard library alone.
+#
+#   bash pill/scripts/tests/ci-security.sh
+set -uo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-ci-security-test.XXXXXX")" || exit 1
+[ -n "$tmp" ] || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+cat >"$tmp/rules.py" <<'PY'
+import json, os, re, sys
+
+# Built, signed or published: a cache is another run's files, so none here,
+# nor in a workflow that holds a secret (Checks.holds).
+NO_CACHE = ("release.yml", "mirror.yml", "deploy-app-pages.yml", "harness-smoke.yml", "vm-image.yml", "sccache-warm.yml")
+
+# Every action a workflow may use, and what turns off the cache it keeps unless
+# told not to. Before adding one, read its action.yml, and its code, at the
+# commit pinned: many cache by default.
+ACTIONS = {
+    "actions/checkout": {},
+    "actions/upload-artifact": {},
+    "actions/download-artifact": {},
+    "actions/attest-build-provenance": {},
+    "actions/setup-node": {"package-manager-cache": "false"},
+    "oven-sh/setup-bun": {"no-cache": "true"},
+    # Nothing but a cache: its save-if is checked on its own.
+    "swatinem/rust-cache": {},
+    # In no workflow today.
+    "actions/setup-go": {"cache": "false"},
+    "astral-sh/setup-uv": {"enable-cache": "false"},
+    "docker/setup-buildx-action": {"cache-binary": "false"},
+    "docker/setup-qemu-action": {"cache-image": "false"},
+}
+# rust-cache's save-if, to the letter: false but for a push to main. Never a
+# form that can be empty, which rust-cache takes for true.
+MAIN_PUSH = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
+
+# The keys GitHub documents. One it does not (`Run:`, which it may read all
+# the same) is refused, or what is under it would go unchecked.
+KEYS = {
+    "workflow": "name run-name on permissions env defaults concurrency jobs",
+    "job": "name permissions needs if runs-on environment concurrency outputs env defaults steps timeout-minutes strategy continue-on-error container services uses with secrets",
+    "strategy": "matrix fail-fast max-parallel",
+    "step": "id if name uses run working-directory shell with env continue-on-error timeout-minutes",
+    "action": "name author description inputs outputs runs branding",
+    "runs": "using steps main pre pre-if post post-if image entrypoint pre-entrypoint post-entrypoint args env",
+}
+# One part of an action's path: never empty, `.` or `..`, which would spell an
+# action another way than the rules look for.
+PART = r"(?!\.\.?(?:/|@|$))[A-Za-z0-9_.-]+"
+
+
+class Unread(Exception):
+    pass
+
+
+class Reader:
+    """The YAML the workflows are written in: block maps and lists, one-line
+    flow ones, quoted and plain scalars, | and > blocks. Every scalar is read
+    as a string. Anything else is an error, never a guess."""
+
+    KEY = re.compile(r"""("[^"\\]*"|'[^']*'|[A-Za-z0-9_./-]+):(?: +(.*))?$""")
+
+    def __init__(self, text):
+        self.lines, self.at = text.split("\n"), 0
+        # Every other character YAML may end a line at, wherever it is (in a
+        # comment too, which would end there), and every space but the plain
+        # one: Python would trim it, or take it for the space before a `#`,
+        # where YAML has it as a letter of the value.
+        for self.at, line in enumerate(self.lines):
+            if re.search("[^\\S ]|[\x00-\x1f\x7f-\x9f\ufeff]", line):
+                self.fail("a tab, a carriage return, a space that is not a plain one or a control character")
+        self.at = 0
+
+    def fail(self, why):
+        raise Unread(f"line {self.at + 1}: {why}")
+
+    def peek(self):
+        """(indent, text) of the next line that says something."""
+        while self.at < len(self.lines):
+            line = self.lines[self.at]
+            said = line.lstrip(" ")
+            if said and not said.startswith("#"):
+                return len(line) - len(said), said.rstrip()
+            self.at += 1
+        return None
+
+    def document(self):
+        got = self.peek()
+        if not got or got[0] != 0:
+            self.fail("not a map at its top")
+        doc = self.map(0)
+        if self.peek():
+            self.fail("not read to its end")
+        return doc
+
+    def block(self, indent):
+        said = self.peek()[1]
+        return self.list(indent) if said == "-" or said.startswith("- ") else self.map(indent)
+
+    def list(self, indent):
+        out = []
+        while (got := self.peek()) and got[0] == indent and (got[1] == "-" or got[1].startswith("- ")):
+            rest = got[1][1:].lstrip(" ")
+            if not rest or rest.startswith("#"):
+                self.at += 1
+                out.append(self.below(indent))
+            elif rest.startswith("- "):
+                self.fail("a list on a list's own line")
+            elif self.KEY.match(rest):
+                # The item's first key: read it as a line of its own.
+                deeper = indent + len(got[1]) - len(rest)
+                self.lines[self.at] = " " * deeper + rest
+                out.append(self.map(deeper))
+            else:
+                out.append(self.value(rest, indent))
+        if got and got[0] > indent:
+            self.fail("indented further than its list")
+        return out
+
+    def map(self, indent):
+        out = {}
+        while (got := self.peek()) and got[0] == indent:
+            m = self.KEY.match(got[1])
+            if not m:
+                self.fail(f"not a key: {got[1]}")
+            key, rest = m.group(1), m.group(2) or ""
+            if key[0] in "\"'":
+                key = key[1:-1]  # the outer pair alone: any inside is the name's
+            if key in out:
+                self.fail(f"{key} twice")
+            if not rest or rest.startswith("#"):
+                self.at += 1
+                after = self.peek()
+                if after and after[0] == indent and (after[1] == "-" or after[1].startswith("- ")):
+                    out[key] = self.list(indent)
+                else:
+                    out[key] = self.below(indent)
+            else:
+                out[key] = self.value(rest, indent)
+        if got and got[0] > indent:
+            self.fail("indented further than its map")
+        return out
+
+    def below(self, indent):
+        got = self.peek()
+        return self.block(got[0]) if got and got[0] > indent else None
+
+    def value(self, said, indent):
+        """What a key or a dash is followed by on its line."""
+        if said[0] in "|>":
+            if not re.match(r"[|>][+-]?(\s+#.*)?$", said):
+                self.fail(f"a block header it does not know: {said}")
+            self.at += 1
+            body = []
+            while self.at < len(self.lines):
+                line = self.lines[self.at]
+                if line.strip() and len(line) - len(line.lstrip(" ")) <= indent:
+                    break
+                body.append(line)
+                self.at += 1
+            depths = [len(l) - len(l.lstrip(" ")) for l in body if l.strip()]
+            depth = min(depths, default=0)
+            if depths and depths[0] != depth:
+                self.fail("a block whose first line is not its least indented")
+            return "\n".join(l[depth:] for l in body).strip("\n")
+        if said[0] in "\"'[{":
+            value, rest = self.flow(said)
+            if rest.strip() and not re.match(r"\s+#", rest):
+                self.fail(f"more after a value: {rest}")
+        else:
+            value = re.split(r"\s+#", said, maxsplit=1)[0]
+            if said[0] in "&*!%@`?" or re.search(r":(\s|$)", value):
+                self.fail(f"YAML it does not know: {said}")
+        self.at += 1
+        return value
+
+    def flow(self, said):
+        """A quoted scalar, or a [list] or {map} on one line, and what is after it."""
+        if said[0] == '"':
+            m = re.match(r'"(?:[^"\\]|\\.)*"', said)
+            try:
+                return json.loads(m.group(0)), said[m.end():]
+            except (AttributeError, ValueError):
+                self.fail(f"a string it does not know: {said}")
+        if said[0] == "'":
+            m = re.match(r"'((?:[^']|'')*)'(?!')", said)
+            if not m:
+                self.fail(f"a string it does not know: {said}")
+            return m.group(1).replace("''", "'"), said[m.end():]
+        if said[0] not in "[{":
+            m = re.match(r"[^][{},:#&*!%@`?\"']+", said)
+            if not m:
+                self.fail(f"YAML it does not know: {said}")
+            return m.group(0).strip(), said[m.end():]
+        close, out = ("]", []) if said[0] == "[" else ("}", {})
+        said = said[1:].lstrip(" ")
+        while not said.startswith(close):
+            if not said:
+                self.fail("a flow value over more than one line")
+            item, said = self.flow(said)
+            said = said.lstrip(" ")
+            if close == "]":
+                out.append(item)
+            else:
+                if not isinstance(item, str) or item in out or not said.startswith(": "):
+                    self.fail("a flow map it does not know")
+                out[item], said = self.flow(said[2:].lstrip(" "))
+                said = said.lstrip(" ")
+            if said.startswith(","):
+                said = said[1:].lstrip(" ")
+            elif not said.startswith(close):
+                self.fail("a flow value it does not know")
+        return out, said[1:]
+
+
+def read(path):
+    with open(path, encoding="utf-8", newline="") as f:
+        text = f.read()
+    try:
+        return Reader(text).document()
+    except Unread as e:
+        raise Unread(f"{os.path.basename(path)}: cannot be read: {e}") from None
+
+
+def scalars(node):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield k
+            yield from scalars(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from scalars(v)
+    elif node is not None:
+        yield node
+
+
+def main_push_or_empty(value):
+    """setup-node's `cache:`, which has no save-if and takes empty for none: a
+    chain of && with both conditions in it, then `&& 'npm' || ''`."""
+    m = re.fullmatch(r"\$\{\{ (.*) && '[a-z]+' \|\| '' \}\}", value)
+    if not m:
+        return False
+    terms = m.group(1).split(" && ")
+    # Each a plain comparison: no parentheses, so no `!( ... )` around them.
+    plain = all(re.fullmatch(r"!?[a-z_.]+|[a-z_.]+ [!=]= '[^' ]*'", t) for t in terms)
+    return plain and {"github.event_name == 'push'", "github.ref == 'refs/heads/main'"} <= set(terms)
+
+
+def turned_off(key, value):
+    """An input about a cache that leaves none."""
+    return value.lower() == "true" if key == "no-cache" else value.lower() in ("", "false")
+
+
+class Checks:
+    def __init__(self, root):
+        self.root, self.folder = root, os.path.join(root, ".github/workflows")
+        self.found, self.steps_seen = [], 0
+        self.flows = {}
+        for n in sorted(os.listdir(self.folder)):
+            if n.endswith((".yml", ".yaml")):
+                try:
+                    self.flows[n] = read(os.path.join(self.folder, n))
+                except Unread as e:
+                    self.found.append(str(e))
+
+    def run(self):
+        strict = self.no_cache()
+        for name, flow in self.flows.items():
+            self.workflow(name, flow, strict.get(name))
+        return self.found
+
+    def known(self, at, what, node):
+        """Whether `node` is a map of the keys a `what` may have, saying why not."""
+        if not isinstance(node, dict):
+            self.found.append(f"{at}: a {what} that is not a map")
+            return False
+        for key in sorted(set(node) - set(KEYS[what].split())):
+            self.found.append(f"{at}: {key}: is no key of a {what}")
+        return True
+
+    def holds(self, flow):
+        """What a workflow has that a cache must not reach, if anything."""
+        for text in scalars(flow):
+            # From the first expression on: a '}}' in a string ends none.
+            for m in re.finditer(r"\bsecrets\b(?:\s*\.\s*([\w-]+)|\s*\[\s*'([^']*)'\s*\])?", text[text.find("${{"):] if "${{" in text else "", re.I):
+                if (m.group(1) or m.group(2) or "").upper() != "GITHUB_TOKEN":
+                    return f"it names a secret: {m.group(0)}"
+        on = flow.get("on")
+        if isinstance(on, dict) and isinstance(on.get("workflow_call"), dict) and "secrets" in on["workflow_call"]:
+            return "it is called with secrets"
+        jobs = flow.get("jobs")
+        for name, job in jobs.items() if isinstance(jobs, dict) else []:
+            if not isinstance(job, dict):
+                continue
+            for key in ("secrets", "environment"):
+                if key in job:
+                    return f"{name} has {key}:"
+            asked = job.get("permissions")
+            if asked is not None and not (isinstance(asked, dict) and set(map(str, asked.values())) <= {"read", "none"}):
+                return f"{name} may write"
+        return None
+
+    def no_cache(self):
+        """The workflows that may use no cache, and why: NO_CACHE, those that
+        hold something, and every workflow they call, however far."""
+        todo = [(name, "it is in NO_CACHE") for name in NO_CACHE]
+        todo += [(name, why) for name, flow in self.flows.items() if (why := self.holds(flow))]
+        seen = {}
+        while todo:
+            name, why = todo.pop(0)
+            if name in seen:
+                continue
+            seen[name] = why
+            if name not in self.flows:
+                self.found.append(f"{name}: is not there to check (renamed? then rename it in ci-security.sh)")
+                continue
+            jobs = self.flows[name].get("jobs")
+            for job in jobs.values() if isinstance(jobs, dict) else []:
+                called = str(job.get("uses") or "") if isinstance(job, dict) else ""
+                if called.startswith("./"):
+                    todo.append((called.rsplit("/", 1)[1], f"{name} calls it"))
+        return seen
+
+    def workflow(self, name, flow, strict):
+        bad = lambda why: self.found.append(f"{name}: {why}")
+        self.known(name, "workflow", flow)
+        on = flow.get("on")
+        for event in [on] if isinstance(on, str) else on or []:
+            if not isinstance(event, str) or not re.fullmatch(r"[a-z_]+", event):
+                bad(f"is started by {event!r}, which is no event's name")
+            elif event in ("pull_request_target", "workflow_run"):
+                bad(f"is started by {event}")
+        if not on:
+            bad("has no `on:`")
+        if flow.get("permissions") != {"contents": "read"}:
+            bad(f"its top `permissions:` must be `contents: read` alone, not {flow.get('permissions')}")
+        jobs = flow.get("jobs")
+        if not jobs or not isinstance(jobs, dict):
+            bad("has no jobs")
+            jobs = {}
+        for job_name, job in jobs.items():
+            at = f"{name}: {job_name}"
+            bad = lambda why, at=at: self.found.append(f"{at}: {why}")
+            if not self.known(at, "job", job):
+                continue
+            if "strategy" in job and self.known(at, "strategy", job["strategy"]):
+                matrix = job["strategy"].get("matrix")
+                for key in matrix if isinstance(matrix, dict) else []:
+                    if key.lower() in ("include", "exclude") and key != key.lower():
+                        bad(f"matrix: {key}: write it {key.lower()}")
+            if isinstance(job.get("permissions"), str):
+                bad(f"permissions: {job['permissions']}: name each one")
+            if "uses" in job:
+                self.pinned(at, job["uses"])
+                if str(job["uses"]).startswith("./") and not re.fullmatch(rf"\./\.github/workflows/{PART}", job["uses"]):
+                    bad(f"{job['uses']} is no workflow of .github/workflows")
+                continue
+            if not re.fullmatch(r"[1-9][0-9]*", str(job.get("timeout-minutes"))):
+                bad("has no timeout-minutes")
+            self.steps(at, job.get("steps"), strict)
+        for text in scalars(flow):
+            # GitHub reads an expression in any case, and a.b as a['b'].
+            if re.search(r"\brepo\b['\"\]\s]*[.\[][\s'\"]*fork\b", text, re.I):
+                self.found.append(f"{name}: tells a fork by head.repo.fork: {text}")
+            elif "head.repo.full_name" in text.lower() and "pull_request.user.type" not in text.lower():
+                self.found.append(f"{name}: tells a fork by head.repo.full_name with no check of user.type: {text}")
+            # A layer cache or sccache's own, kept in GitHub's: no save-if there.
+            if "type=gha" in text.lower() or "SCCACHE_GHA_ENABLED" in text.upper():
+                self.found.append(f"{name}: keeps a cache in GitHub Actions': {text}")
+
+    def pinned(self, at, uses):
+        if re.fullmatch(rf"\.(/{PART})+", str(uses)):
+            return
+        if not re.fullmatch(rf"{PART}(/{PART})+@[0-9a-f]{{40}}", str(uses)):
+            self.found.append(f"{at}: {uses} is not pinned to a full commit SHA")
+
+    def steps(self, job, steps, strict):
+        if not steps or not isinstance(steps, list):
+            self.found.append(f"{job}: has no steps")
+            return
+        for n, step in enumerate(steps, 1):
+            self.steps_seen += 1
+            at = f"{job}, step {n}"
+            if not self.known(at, "step", step):
+                continue
+            at = f"{at} ({step.get('name') or step.get('uses') or 'unnamed'})"
+            bad = lambda why: self.found.append(f"{at}: {why}")
+            if "${{" in str(step.get("run") or ""):
+                bad("a ${{ }} inside `run:` (hand it over in env)")
+            uses = step.get("uses")
+            if uses is None:
+                continue
+            self.pinned(at, uses)
+            if uses.startswith("./"):
+                self.local(at, uses, strict)
+                continue
+            # GitHub reads an owner, a repository and an input in any case.
+            action = uses.split("@")[0].lower()
+            inputs = step.get("with") or {}
+            given = {k.lower(): str(v or "") for k, v in inputs.items()} if isinstance(inputs, dict) else {}
+            if len(given) != len(inputs):
+                bad("with: is not a map, or says an input twice")
+            for key in inputs if isinstance(inputs, dict) else []:
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+                    bad(f"with: {key!r} is no input's name")
+            says = lambda key, want: given.get(key, "").lower() == want
+            if action == "actions/checkout" and not says("persist-credentials", "false"):
+                bad("a checkout without persist-credentials: false")
+
+            # Caches: those on unless turned off, wherever the workflow is.
+            if action not in ACTIONS:
+                bad(f"{action} is not in ci-security.sh's ACTIONS: see there")
+                continue
+            for key, want in ACTIONS[action].items():
+                if not says(key, want):
+                    bad(f"caches by itself: set {key}: {want}")
+            # And those asked for: never in a workflow that may use none
+            # (`strict` says why), else written by a push to main alone.
+            if action == "swatinem/rust-cache":
+                if strict:
+                    bad(f"a cache in a workflow that may use none ({strict})")
+                elif given.get("save-if") != MAIN_PUSH:
+                    bad(f"save-if must be {MAIN_PUSH}")
+                continue
+            # Any input about a cache, known here or not, so that one an action
+            # adds is off too.
+            for key, value in given.items():
+                if "cache" not in key or turned_off(key, value):
+                    continue
+                if strict:
+                    bad(f"{key}: in a workflow that may use none ({strict})")
+                elif action != "actions/setup-node" or key != "cache-dependency-path" and not (key == "cache" and main_push_or_empty(value)):
+                    bad(f"{key}: must be off, or setup-node's cache: for a push to refs/heads/main alone")
+
+    def local(self, at, uses, strict):
+        """An action of this repository's: its steps keep the rules too."""
+        for n in ("action.yml", "action.yaml"):
+            path = os.path.join(self.root, uses, n)
+            if os.path.exists(path):
+                try:
+                    action = read(path)
+                except Unread as e:
+                    self.found.append(f"{uses}: {e}")
+                    return
+                if self.known(uses, "action", action) and self.known(uses, "runs", action.get("runs")):
+                    if action["runs"].get("using") == "composite" or "steps" in action["runs"]:
+                        self.steps(f"{at}: {uses}", action["runs"].get("steps"), strict)
+                return
+        self.found.append(f"{at}: no action in {uses}")
+
+
+if __name__ == "__main__":
+    checks = Checks(sys.argv[1])
+    found = checks.run()
+    for f in found:
+        print(f"FAIL {f}", file=sys.stderr)
+    if not found:
+        print(f"ok   {len(checks.flows)} workflows, {checks.steps_seen} steps keep every rule")
+    sys.exit(1 if found else 0)
+PY
+
+cat >"$tmp/broken.py" <<'PY'
+# Each rule, broken alone in a small repository, is refused, and by its own
+# words; the repository unbroken passes.
+import os, sys, tempfile
+import rules
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+MAIN = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+HEAD = """name: x
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+"""
+CI = HEAD + f"""jobs:
+  one:
+    if: ${{{{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot') }}}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        include:
+          - {{ arch: x86_64, runner: "a: b" }}
+    steps:
+      - uses: actions/checkout@{SHA} # v7
+        with:
+          persist-credentials: false
+      # A comment may say ${{{{ this }}}}, pull_request_target and head.repo.fork.
+      - uses: Swatinem/rust-cache@{SHA}
+        with:
+          workspaces: |
+            pill -> target
+          save-if: ${{{{ {MAIN} }}}}
+      - uses: actions/setup-node@{SHA}
+        with:
+          package-manager-cache: false
+          cache-dependency-path: package-lock.json
+          cache: ${{{{ !github.event.repository.private && {MAIN} && 'npm' || '' }}}}
+      - uses: oven-sh/setup-bun@{SHA}
+        with:
+          no-cache: true
+      - uses: ./.github/actions/own
+      - name: Say it
+        env:
+          WHO: ${{{{ github.actor }}}}
+        run: |
+          set -euo pipefail
+
+          echo "$WHO" # said
+"""
+PLAIN = HEAD + f"""jobs:
+  one:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@{SHA}
+        with:
+          package-manager-cache: false
+      - run: echo plain
+"""
+RELEASE = PLAIN + """  called:
+    uses: ./.github/workflows/called.yml
+"""
+OWN = """name: own
+runs:
+  using: composite
+  steps:
+    - run: echo own
+      shell: bash
+"""
+FILES = {".github/workflows/ci.yml": CI, ".github/workflows/called.yml": PLAIN, ".github/actions/own/action.yml": OWN}
+FILES |= {f".github/workflows/{n}": PLAIN for n in rules.NO_CACHE}
+FILES[".github/workflows/release.yml"] = RELEASE
+
+
+def found(files):
+    with tempfile.TemporaryDirectory(dir=sys.argv[1]) as root:
+        for path, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+            with open(os.path.join(root, path), "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        return rules.Checks(root).run()
+
+
+failed = passed = 0
+
+
+def refused(name, said, old, new, path="ci.yml"):
+    global failed, passed
+    path = path if "/" in path else f".github/workflows/{path}"
+    text = FILES.get(path, "")
+    assert text.count(old) >= 1 or not old, f"{name}: '{old}' is not in {path}"
+    got = found({**FILES, path: text.replace(old, new, 1) if old else text + new})
+    if any(said in g for g in got):
+        passed += 1
+        print(f"ok   refused: {name}")
+    else:
+        failed += 1
+        print(f"FAIL not refused: {name} (wanted '{said}', got {got})", file=sys.stderr)
+
+
+got = found(FILES)
+assert not got, f"the unbroken repository is refused: {got}"
+step = lambda uses, *given: f"      - uses: {uses}\n" + ("        with:\n" + "".join(f"          {g}\n" for g in given) if given else "")
+
+# 1. Triggers, in each of the three ways to write them.
+on = "on:\n  pull_request:\n  push:\n    branches: [main]\n"
+refused("pull_request_target", "is started by pull_request_target", "  pull_request:\n", "  pull_request_target:\n")
+refused("workflow_run", "is started by workflow_run", "  pull_request:\n", "  workflow_run:\n    workflows: [ci]\n")
+refused("a list of triggers", "is started by pull_request_target", on, "on: [push, pull_request_target]\n")
+refused("a single trigger", "is started by workflow_run", on, "on: workflow_run\n")
+for block in ("|", "|-", ">-", ">+"):
+    refused(f"a trigger in a {block} block, blank lines after", "is started by pull_request_target", on, f"on: {block}\n  pull_request_target\n\n\n")
+    refused(f"permissions in a {block} block, blank lines after", "its top `permissions:`", "permissions:\n  contents: read\n", f"permissions: {block}\n  write-all\n\n\n")
+refused("a trigger in capitals", "no event's name", "  pull_request:\n", "  Pull_Request_Target:\n")
+refused("a trigger with a space", "no event's name", on, 'on: ["pull_request_target "]\n')
+refused("a quoted trigger", "is started by pull_request_target", "  pull_request:\n", '  "pull_request_target":\n')
+# 2. The top permissions.
+top = "permissions:\n  contents: read\n"
+refused("no top permissions", "its top `permissions:`", top, "")
+for given in ("permissions: write-all\n", "permissions: read-all\n", "permissions: {}\n", "permissions:\n  contents: write\n", top + "  id-token: write\n"):
+    refused(" ".join(given.split()), "its top `permissions:`", top, given)
+refused("a job's write-all", "name each one", "    timeout-minutes: 5\n", "    timeout-minutes: 5\n    permissions: write-all\n")
+# Keys in another case, or unknown: nothing under them would be checked.
+for name, old, new in (
+    ("On", "on:\n  pull_request:", "On:\n  pull_request_target:"),
+    ("Permissions beside permissions", top, top + "Permissions: write-all\n"),
+    ("Jobs", "jobs:\n", "Jobs:\n"),
+    ("Strategy", "    strategy:\n", "    Strategy:\n"),
+    ("Matrix", "      matrix:\n", "      Matrix:\n"),
+    ("Steps", "    steps:\n", "    Steps:\n"),
+    ("Uses", "      - uses: oven-sh", "      - Uses: oven-sh"),
+    ("Run", "        run: |\n", "        Run: |\n"),
+    ("With", "        with:\n", "        With:\n"),
+):
+    refused(f"a key's case: {name}", "is no key of a", old, new)
+refused("a key's case: Include", "write it include", "        include:\n", "        Include:\n")
+refused("a key's case: Steps, in an action of this repository's", "is no key of a", "  steps:\n", "  Steps:\n", ".github/actions/own/action.yml")
+refused("an input twice, in two cases", "says an input twice", "          no-cache: true\n", "          no-cache: true\n          No-Cache: false\n")
+# 3. Pins.
+for ref in ("@v4", "@main", "", f"@{SHA[:39]}", f"@{SHA.upper()}", f"@{SHA}0"):
+    refused(f"an action at '{ref}'", "is not pinned", f"setup-node@{SHA}", f"setup-node{ref}")
+refused("a container's tag", "is not pinned", "", step("docker://alpine:3"))
+for name in ("actions/setup-node/.", "actions/setup-node/..", "actions/./setup-node", "actions//setup-node", "actions/setup-node/", "../setup-node", "setup-node"):
+    refused(f"an action spelled {name}", "is not pinned", "actions/setup-node", name)
+for name in ("./.github/actions/../actions/own", "./.github//actions/own", "./"):
+    refused(f"an action of this repository's spelled {name}", "is not pinned", "./.github/actions/own", name)
+refused("a workflow of this repository's spelled with ..", "is not pinned", "./.github/workflows/called.yml", "./.github/workflows/../workflows/called.yml", "release.yml")
+refused("another repository's workflow at a tag", "is not pinned", "./.github/workflows/called.yml", "o/r/.github/workflows/x.yml@v1", "release.yml")
+# 4. Checkouts.
+keep = "        with:\n          persist-credentials: false\n"
+refused("a checkout that says nothing", "persist-credentials: false", keep, "")
+refused("a checkout that keeps them", "persist-credentials: false", "persist-credentials: false", "persist-credentials: true")
+refused("a checkout spelled another way", "is not pinned", f"actions/checkout@{SHA} # v7\n{keep}", f"actions/checkout/.@{SHA}\n")
+refused("a checkout in capitals", "persist-credentials: false", f"actions/checkout@{SHA} # v7\n{keep}", f"Actions/Checkout@{SHA}\n")
+# 5. Timeouts.
+refused("no timeout", "has no timeout-minutes", "    timeout-minutes: 5\n", "")
+refused("a timeout on a step alone", "has no timeout-minutes", "    timeout-minutes: 5\n    steps:\n", "    steps:\n", "mirror.yml")
+# 6. Expressions in scripts.
+for new in ('echo "${{ github.actor }}"', "# ${{ github.actor }}", "echo ${{\n            github.actor }}"):
+    refused(f"in a script: {' '.join(new.split())}", "inside `run:`", 'echo "$WHO" # said', new)
+refused("in a one-line script", "inside `run:`", "run: echo plain", 'run: "echo ${{ github.actor }}"', "called.yml")
+refused("in a folded script", "inside `run:`", "run: echo plain", "run: >-\n          echo\n          ${{ github.actor }}", "called.yml")
+refused("hidden by an escape", "inside `run:`", "run: echo plain", 'run: "echo \\u0024{{ github.actor }}"', "called.yml")
+refused("in an action of this repository's", "inside `run:`", "echo own", "echo ${{ inputs.x }}", ".github/actions/own/action.yml")
+# 7. No cache at all, nor in what they call.
+for path in (*rules.NO_CACHE, "called.yml"):
+    given = f"save-if: ${{{{ {MAIN} }}}}"
+    new = step(f"Swatinem/rust-cache@{SHA}", given)
+    refused(f"{path}: rust-cache", "may use none", "      - run: echo plain\n", new, path)
+for name, said, new in (
+    *((name, "is not in ci-security.sh's ACTIONS", step(f"{name}@{SHA}")) for name in (
+        "actions/cache", "actions/cache/save", "actions/cache/restore", "jdx/mise-action", "actions-rust-lang/setup-rust-toolchain",
+        "golangci/golangci-lint-action", "buildjet/cache", "actions/checkout/sub")),
+    ("setup-node's own", "set package-manager-cache", step(f"actions/setup-node@{SHA}")),
+    ("an input it does not know", "may use none", step(f"actions/upload-artifact@{SHA}", "bundler-cache: true")),
+    ("another", "may use none", step(f"actions/upload-artifact@{SHA}", "cache-to: registry")),
+    ("no-cache said false", "may use none", step(f"actions/upload-artifact@{SHA}", "no-cache: false")),
+    ("setup-node's cache", "may use none", step(f"actions/setup-node@{SHA}", "cache: npm")),
+    ("setup-node's cache on main", "may use none", step(f"actions/setup-node@{SHA}", f"cache: ${{{{ {MAIN} && 'npm' || '' }}}}")),
+    ("setup-bun", "set no-cache", step(f"oven-sh/setup-bun@{SHA}")),
+    ("setup-qemu-action", "set cache-image", step(f"docker/setup-qemu-action@{SHA}")),
+    ("setup-buildx-action", "set cache-binary", step(f"docker/setup-buildx-action@{SHA}")),
+    ("setup-buildx-action with its cache", "set cache-binary", step(f"docker/setup-buildx-action@{SHA}", "cache-binary: true")),
+    ("setup-uv", "set enable-cache", step(f"astral-sh/setup-uv@{SHA}")),
+    ("setup-go", "set cache", step(f"actions/setup-go@{SHA}")),
+    ("setup-go with an empty cache:", "set cache", step(f"actions/setup-go@{SHA}", 'cache: ""')),
+    ("a layer cache", "keeps a cache", step(f"docker/build-push-action@{SHA}", "cache-to: type=gha,mode=max")),
+    ("sccache's", "keeps a cache", '      - run: sccache\n        env:\n          SCCACHE_GHA_ENABLED: "true"\n'),
+):
+    refused(f"release.yml: {name}", said, "      - run: echo plain\n", new, "release.yml")
+gone = {k: v for k, v in FILES.items() if not k.endswith("/mirror.yml")}
+assert any("mirror.yml: is not there" in g for g in found(gone)), "a missing workflow of the list passes"
+# A workflow that holds something, whatever its name, may not cache (ci.yml's
+# rust-cache is refused once it does); GITHUB_TOKEN by its own name is none.
+who = "          WHO: ${{ github.actor }}\n"
+runs = "    runs-on: ubuntu-24.04\n"
+for name, old, new in (
+    ("a secret", who, "          WHO: ${{ secrets.DEPLOY_KEY }}\n"),
+    ("a secret in capitals", who, "          WHO: ${{ SECRETS.DEPLOY_KEY }}\n"),
+    ("a secret by index", who, "          WHO: ${{ secrets['DEPLOY_KEY'] }}\n"),
+    ("a secret by an expression", who, "          WHO: ${{ secrets[matrix.key] }}\n"),
+    ("every secret", who, "          WHO: ${{ toJSON(secrets) }}\n"),
+    ("a secret after GITHUB_TOKEN", who, "          WHO: ${{ secrets.GITHUB_TOKEN || secrets.PAT }}\n"),
+    ("a secret after a '}}'", who, "          WHO: ${{ github.actor != '}}' && secrets.PAT }}\n"),
+    ("a secret named like GITHUB_TOKEN", who, "          WHO: ${{ secrets.GITHUB_TOKEN_2 }}\n"),
+    ("an environment", runs, runs + "    environment: releases\n"),
+    ("a write permission", runs, runs + "    permissions:\n      contents: read\n      id-token: write\n"),
+    ("secrets passed on", "jobs:\n", "jobs:\n  other:\n    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"),
+    ("secrets taken from its caller", "  pull_request:\n", "  pull_request:\n  workflow_call:\n    secrets:\n      KEY:\n        required: true\n"),
+):
+    refused(f"a cache beside {name}", "a cache in a workflow that may use none", old, new)
+for name, old, new in (
+    ("secrets.GITHUB_TOKEN", who, "          WHO: ${{ secrets.GITHUB_TOKEN }}\n"),
+    ("a job that may only read", runs, runs + "    permissions:\n      contents: read\n      packages: none\n"),
+):
+    got = found({**FILES, ".github/workflows/ci.yml": CI.replace(old, new, 1)})
+    assert old in CI and not got, f"a cache beside {name} is refused: {got}"
+# 8. Elsewhere, a push to main alone.
+save = f"          save-if: ${{{{ {MAIN} }}}}\n"
+refused("rust-cache with no save-if", "save-if must be", save, "")
+for new in ("true", "${{ github.ref == 'refs/heads/main' }}", "${{ github.event_name == 'push' }}", f"${{{{ {MAIN} || true }}}}", f"${{{{ {MAIN.replace('&&', '||')} }}}}", f"${{{{ {MAIN} }}}}x", f"${{{{ !({MAIN}) }}}}", f"${{{{ !(github.actor == 'x' && {MAIN} && github.actor == 'x') }}}}",
+            f"${{{{ {MAIN} && 'true' || '' }}}}", f"${{{{ inputs.save && {MAIN} }}}}", f"${{{{ {MAIN} && inputs.save }}}}", '""', f'" ${{{{ {MAIN} }}}}"'):
+    refused(f"save-if: {new}", "save-if must be", save, f"          save-if: {new}\n")
+cache = f"cache: ${{{{ !github.event.repository.private && {MAIN} && 'npm' || '' }}}}"
+for new in ("npm", "${{ !github.event.repository.private && 'npm' || '' }}", f"${{{{ {MAIN} && '' || 'npm' }}}}", f"${{{{ {MAIN} }}}}", f"${{{{ !(github.actor == 'x' && {MAIN} && github.actor == 'x') && 'npm' || '' }}}}"):
+    refused(f"setup-node cache: {new}", "cache: must be off", cache, f"cache: {new}")
+refused("setup-bun with its cache", "set no-cache", "no-cache: true", "no-cache: false")
+refused("setup-node's form of cache: on another action", "cache: must be off", "", step(f"actions/upload-artifact@{SHA}", cache))
+refused("actions/cache in ci.yml", "is not in ci-security.sh's ACTIONS", "", step(f"actions/cache@{SHA}"))
+refused("an action ci.yml does not know", "is not in ci-security.sh's ACTIONS", "", step(f"jdx/mise-action@{SHA}"))
+refused("setup-node with its own cache", "set package-manager-cache", "package-manager-cache: false", "package-manager-cache: true")
+refused("an input ci.yml does not know", "bundler-cache: must be off", "", step(f"actions/upload-artifact@{SHA}", "bundler-cache: true"))
+# An input's name, quoted so that YAML has another than it looks: in a block
+# map, and in a flow one.
+for key in ("persist-credentials", "save-if", "package-manager-cache", "no-cache"):
+    line = next(l for l in CI.split("\n") if l.strip().startswith(key + ":"))
+    said = line.split(": ", 1)[1]
+    for odd in (f"\"'{key}'\"", f"'\"{key}\"'", f'"{key} "'):
+        refused(f"with: {odd}", "is no input's name", line + "\n", f"          {odd}: {said}\n")
+given = "        with:\n          persist-credentials: false\n"
+for odd in ("\"'persist-credentials'\"", "'\"persist-credentials\"'"):
+    refused(f"with: {{ {odd} }}", "is no input's name", given, f"        with: {{ {odd}: false }}\n")
+# U+212A, the Kelvin sign, is a k once lowered.
+kelvin = '"pac\u212aage-manager-cache"'
+refused("with: a Kelvin sign for a k", "is no input's name", "          package-manager-cache: false\n", f"          {kelvin}: false\n")
+refused("with: a Kelvin sign in a flow map", "is no input's name", "        with:\n          package-manager-cache: false\n", f"        with: {{ {kelvin}: false }}\n", "called.yml")
+refused("with: a Kelvin sign, escaped", "is no input's name", "        with:\n          package-manager-cache: false\n", '        with: { "pac\\u212aage-manager-cache": false }\n', "called.yml")
+refused("permissions: a quoted name in quotes", "its top `permissions:`", top, "permissions:\n  \"'contents'\": read\n")
+# 9. Forks.
+refused("head.repo.fork", "tells a fork by head.repo.fork", "github.event.pull_request.head.repo.full_name == github.repository", "!github.event.pull_request.head.repo.fork")
+refused("head.repo['fork']", "tells a fork by head.repo.fork", "github.event.pull_request.head.repo.full_name == github.repository", "!github.event.pull_request.head.repo['fork']")
+refused("head.repo.fork in capitals", "tells a fork by head.repo.fork", "github.event.pull_request.head.repo.full_name == github.repository", "!github.event.pull_request.head['Repo'].Fork")
+refused("a bot let through", "no check of user.type", " && github.event.pull_request.user.type != 'Bot'", "")
+# What the reader does not know, it does not pass.
+for name, old, new in (
+    ("an anchor", "    steps:\n", "    steps: &s\n"),
+    ("a merge key", "    timeout-minutes: 5\n", "    <<: *job\n    timeout-minutes: 5\n"),
+    ("a key twice", "    timeout-minutes: 5\n", "    timeout-minutes: 5\n    timeout-minutes: 6\n"),
+    ("a tag", "timeout-minutes: 5", "timeout-minutes: !!str 5"),
+    ("a tab", "    timeout-minutes: 5\n", "    timeout-minutes: 5\n\t\n    \tx: 1\n"),
+    ("a scalar over two lines", "name: Say it\n", "name: Say it\n          again\n"),
+    ("a flow map over two lines", '{ arch: x86_64, runner: "a: b" }', '{ arch: x86_64,\n              runner: "a: b" }'),
+    ("a second document", "jobs:\n", "---\njobs:\n"),
+    ("carriage returns", "name: x\n", "name: x\r\n"),
+    ("a carriage return in a comment", "jobs:\n", "# x\ron: pull_request_target\njobs:\n"),
+    ("a carriage return in a script", "          set -euo pipefail\n", "          set -euo pipefail\r        uses: x/y@v1\n"),
+    ("a line separator in a comment", "jobs:\n", "# x\u2028on: pull_request_target\njobs:\n"),
+    *((f"{kind} U+{ord(c):04X}", "          persist-credentials: false\n", line.replace("~", c)) for c in "\t\u00a0\u2003\u3000" for kind, line in (
+        ("indented by", "~~~~~~~~~~persist-credentials: false\n"),
+        ("after a value,", "          persist-credentials: false~\n"),
+        ("before a comment,", "          persist-credentials: false~# x\n"),
+        ("after a key,", "          persist-credentials:~false\n"),
+    )),
+    ("a script's line further out than its first", "          set -euo pipefail\n", "            set -euo pipefail\n"),
+):
+    refused(name, "cannot be read", old, new)
+
+print(f"ci-security: {passed} breaks refused, {failed} not")
+sys.exit(1 if failed else 0)
+PY
+
+failed=0
+export PYTHONDONTWRITEBYTECODE=1
+python3 "$tmp/rules.py" "$repo" || failed=1
+python3 "$tmp/broken.py" "$tmp" || failed=1
+[ "$failed" = 0 ]

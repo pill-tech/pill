@@ -490,6 +490,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
       - name: Build
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
@@ -719,6 +720,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
       - name: The web app, rebuilt
         working-directory: rebuild/source
         env:
@@ -736,15 +738,12 @@ jobs:
           # Another checkout path, Cargo home and rustup home than the first
           # build: the bytes must depend on none of them.
           export CARGO_HOME="$RUNNER_TEMP/cargo-rebuild" RUSTUP_HOME="$RUNNER_TEMP/rustup-rebuild"
-          { echo "CARGO_HOME=$CARGO_HOME"; echo "RUSTUP_HOME=$RUSTUP_HOME"; } >>"$GITHUB_ENV"
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
-          echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
+          # It hands both homes, and the PATH, on to the steps after this one.
+          bash rebuild/source/pill/scripts/ci/setup-rust.sh --own-rustup --target "$(uname -m)-unknown-linux-musl"
           # build's static musl target and pinned Zig (setup-musl.sh), the
           # Zig in a folder of its own too: its /musl map is proven.
           export PILL_MUSL_CACHE_DIR="$RUNNER_TEMP/musl-rebuild"
           echo "PILL_MUSL_CACHE_DIR=$PILL_MUSL_CACHE_DIR" >>"$GITHUB_ENV"
-          "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$(uname -m)-unknown-linux-musl"
           bash rebuild/source/pill/scripts/ci/setup-musl.sh
           # pill-vm-net's Go, where the runner has none (the container).
           bash rebuild/source/pill/scripts/ci/setup-go.sh
@@ -795,11 +794,8 @@ jobs:
           # As rebuild's: another checkout path, Cargo home and rustup home
           # than build-macos's.
           export CARGO_HOME="$RUNNER_TEMP/cargo-rebuild" RUSTUP_HOME="$RUNNER_TEMP/rustup-rebuild"
-          { echo "CARGO_HOME=$CARGO_HOME"; echo "RUSTUP_HOME=$RUSTUP_HOME"; } >>"$GITHUB_ENV"
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-          sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
-          echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
-          "$CARGO_HOME/bin/rustup" toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          # It hands both homes, and the PATH, on to the steps after this one.
+          bash rebuild/source/pill/scripts/ci/setup-rust.sh --own-rustup
           brew install gnu-tar
           # pill-vm-net's Go, which the runner has none of.
           bash rebuild/source/pill/scripts/ci/setup-go.sh
@@ -1548,6 +1544,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
       - name: What changed since the live release
         id: scope
         env:
