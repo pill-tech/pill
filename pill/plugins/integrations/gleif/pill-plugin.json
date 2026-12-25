@@ -94,6 +94,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "GLEIF (read-only): look up a Legal Entity Identifier or search registered legal entities worldwide.",
     "recommend_when": "Use to confirm a company's identity worldwide: look up an LEI, or search legal entities by name and country, for KYC, counterparty and due-diligence checks. Identity and registration status only. Not laws or court records (US cases: CourtListener).",

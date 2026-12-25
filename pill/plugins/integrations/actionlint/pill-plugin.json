@@ -61,6 +61,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "actionlint: lint GitHub Actions workflow files for syntax, expression, input and script mistakes.",
     "recommend_when": "Use to check GitHub Actions workflow YAML before pushing: syntax, ${{ }} expressions, action inputs, runner labels, and untrusted inputs reaching run scripts. Not for running CI or reading its results (GitHub).",

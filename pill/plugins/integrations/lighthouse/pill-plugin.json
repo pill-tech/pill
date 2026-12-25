@@ -126,6 +126,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Lighthouse: local headless Chrome audits of performance, Core Web Vitals, accessibility, SEO and best practices.",
     "recommend_when": "Use to measure a web page's performance, Core Web Vitals, accessibility, SEO or best practices in a local headless Chrome and list the failing audits with fixes. Not for search rankings (Google Search Console) or traffic (Google Analytics).",

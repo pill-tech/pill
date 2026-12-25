@@ -296,6 +296,8 @@
       "--help"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "FreeCAD (MCP): build and edit parametric parts in the open FreeCAD, run Python and FEM, export STEP/STL, take views.",
     "recommend_when": "Use for precise engineering CAD in the member's open FreeCAD: build parametric parts and assemblies, run Python macros and FEM stress checks, export STEP or STL, and capture views. Not for artistic scenes (Blender) or printable .scad code (OpenSCAD).",

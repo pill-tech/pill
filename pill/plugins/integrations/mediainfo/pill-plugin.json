@@ -118,6 +118,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "MediaInfo: container, codec, bitrate, frame rate, resolution, color, HDR and audio-channel details as text, JSON or XML.",
     "recommend_when": "Use to check a deliverable before handoff or upload: codec, profile, frame rate (constant or variable), resolution, color primaries and transfer, HDR, audio channels and loudness tags, duration, as text or JSON. Not for converting or fixing files (FFmpeg).",

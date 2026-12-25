@@ -275,6 +275,8 @@
       "oauth2.googleapis.com"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "no_upstream_read_api",
   "agent_hints": {
     "summary_line": "vdirsyncer: two-way sync of CalDAV calendars and CardDAV contacts to local .ics/.vcf folders.",
     "recommend_when": "Use to read or change the member's calendars and contacts (iCloud, Google, Fastmail, Nextcloud): syncs both ways into local .ics and .vcf files to check schedules, add events or update contacts. Not for email.",

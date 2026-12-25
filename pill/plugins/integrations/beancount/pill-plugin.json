@@ -94,6 +94,8 @@
       "--version"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Beancount (bean-query, read-only): balance checks, trial balance, statements and registers over plain-text books.",
     "recommend_when": "Use for double-entry books kept as plain-text Beancount files (main.beancount, journals/, prices/): check they balance, then pull a trial balance, balance sheet, profit and loss or an account register. Not for QuickBooks, Xero, Zoho Books or Bigcapital.",

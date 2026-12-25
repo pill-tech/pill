@@ -92,6 +92,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Japan e-Gov Laws (read-only): read Japanese national laws by law id, whole or by article, or search them by title.",
     "recommend_when": "Use for Japanese national legislation: the Constitution, Acts, cabinet orders and ministerial ordinances by law id (321CONSTITUTION) or title, whole or by article, in Japanese. Not court decisions or US courts (CourtListener).",

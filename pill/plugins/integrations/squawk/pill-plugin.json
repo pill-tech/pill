@@ -60,6 +60,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Squawk: lint Postgres migration files for locks, table rewrites and unsafe schema changes.",
     "recommend_when": "Use before running a Postgres schema migration: Squawk flags statements that take long locks, rewrite tables or break running code, and says the safe form. Not for running migrations (Supabase, Neon) or querying data (DuckDB).",

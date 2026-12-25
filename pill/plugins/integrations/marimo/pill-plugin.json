@@ -48,6 +48,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "marimo: lint, convert and export reactive Python notebooks to HTML, scripts or ipynb.",
     "recommend_when": "Use for reactive Python notebooks: lint, convert Jupyter .ipynb to marimo and back, and export notebooks to HTML pages or Python scripts for sharing. Not for reports rendered from Markdown (Quarto).",

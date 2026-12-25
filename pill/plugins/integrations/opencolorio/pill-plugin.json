@@ -77,6 +77,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "OpenColorIO ociocheck: validate an .ocio config, its color spaces, displays, views, looks and every LUT it loads.",
     "recommend_when": "Use when a grade, VFX plate or delivery depends on an OpenColorIO config: check it loads, every color space, display, view, look and LUT resolves, before render or handoff; also tidies a hand-edited config. Not for grading or transcoding (FFmpeg).",

@@ -85,6 +85,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Protein structures (read-only MCP): search PDB, fetch PDB/AlphaFold entries, ligands, annotations, similar folds.",
     "recommend_when": "Use for protein structure research: search the PDB, fetch experimental or AlphaFold predicted structures, UniProt annotations and ligands, and find similar folds (Foldseek). Read-only. Not for gene or genome data (NCBI Datasets).",

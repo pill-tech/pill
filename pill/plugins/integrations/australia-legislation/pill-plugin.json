@@ -94,6 +94,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Australian Legislation (read-only): look up Commonwealth Acts and instruments by register id or search them by title.",
     "recommend_when": "Use for Australian federal law: Commonwealth Acts and legislative instruments by register id (C2004A03712) or title, with in-force status. Commonwealth only. Never state or territory law; not US courts (CourtListener).",

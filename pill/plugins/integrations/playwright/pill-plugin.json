@@ -57,6 +57,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Playwright: run browser end-to-end tests, screenshots and PDFs in Chromium, Firefox or WebKit.",
     "recommend_when": "Use to test or capture a website in real browser engines: run end-to-end test suites (sign-up or login flows) in Chromium, Firefox or WebKit, take full-page screenshots or print pages to PDF. Not for casual browsing (Agent Browser) or the member's own browser (Your Browser).",

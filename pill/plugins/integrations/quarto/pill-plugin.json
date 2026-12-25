@@ -61,6 +61,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Quarto: render .qmd, .ipynb and Markdown to HTML, PDF, Word, Typst and reveal.js slides.",
     "recommend_when": "Use to publish reports, papers, books or slide decks from Markdown, .qmd or Jupyter notebooks with executed code: render to HTML, PDF, Word, Typst or reveal.js slides. Not for EPUB or ODT conversions (Pandoc).",

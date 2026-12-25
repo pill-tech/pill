@@ -498,6 +498,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "hledger: balances, balance sheets, income statements, registers and checks from plain-text journals and bank CSVs.",
     "recommend_when": "Use when the member keeps books as plain-text journals (hledger, Ledger or timeclock files) or wants reports from bank CSV exports: balances, balance sheet, income statement, cash flow, registers, budgets and journal checks. Not for hosted books (Xero, QuickBooks).",

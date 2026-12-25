@@ -109,6 +109,8 @@
       }
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Agent Browser: open pages, snapshot the accessibility tree, click, type, screenshot and read text.",
     "recommend_when": "Use when you need a fresh browser with no sign-ins: read or scrape public pages, click through a site, fill public forms, take screenshots or snapshot the accessibility tree. Not for the member's logged-in sessions (Your Browser) or test suites (Playwright).",

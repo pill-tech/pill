@@ -170,6 +170,8 @@
       "--help"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "E-Invoice Validator (Mustang): validate ZUGFeRD, Factur-X, XRechnung and UBL invoices offline; convert on Standard.",
     "recommend_when": "Use to validate an EU e-invoice (ZUGFeRD or Factur-X PDF, XRechnung CII or UBL XML) against EN 16931 and XRechnung rules before it is sent or booked; on Standard, extract, render or convert it. Not for bookkeeping (Xero, QuickBooks) or general PDF preflight (PDF Print Check).",

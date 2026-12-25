@@ -56,6 +56,8 @@
     "test_args": ["--session", "pill-setup", "session.ping"],
     "test_cleanup_args": ["--session", "pill-setup", "session.shutdown"]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Baku (ba) drives a warm Blender per session: Psychoscript scenes, renders and snapshots.",
     "recommend_when": "Use only for 3D work in Blender: model objects, assemble scenes, set materials, lighting and cameras, and render 3D stills or snapshots headlessly in Baku sessions. Not for video, movie, clip, animation, film or MP4 (FFmpeg), nor CAD (FreeCAD, OpenSCAD).",

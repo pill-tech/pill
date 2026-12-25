@@ -91,6 +91,8 @@
       "read_only_enforcement": "oauth_scopes"
     }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "FRED (hosted): search economic series, read metadata and observations, FRED graphs and CSV/JSON download links",
     "recommend_when": "Use for US and international economic data from FRED: inflation, unemployment, GDP, interest rates, housing and other time series, with transformations, graphs and downloads. Not for stock quotes (Alpha Vantage) or company filings (EdgarTools).",

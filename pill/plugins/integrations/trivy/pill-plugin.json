@@ -86,6 +86,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Trivy: find CVEs, leaked secrets and misconfigurations in images, folders, repos and IaC.",
     "recommend_when": "Use to check software for known security problems: scan container images, folders, repos and IaC for CVEs, leaked secrets and misconfigurations, or produce an SBOM. Not for license compliance (License Audit).",

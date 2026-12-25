@@ -91,6 +91,8 @@
       "read_only_enforcement": "oauth_scopes"
     }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Alpha Vantage (hosted): stock, forex, crypto and commodity prices, fundamentals, options, indicators; no trading",
     "recommend_when": "Use for market data: stock quotes and history, fundamentals, earnings, options chains, forex, crypto and commodity prices, news sentiment and technical indicators. Research only: it places no orders. Not for macro series in depth (FRED) or SEC filings (EdgarTools).",

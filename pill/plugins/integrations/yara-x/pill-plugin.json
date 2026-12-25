@@ -71,6 +71,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "YARA-X (yr): scan files and folders with YARA rules for malware, secrets or any byte pattern, fully offline.",
     "recommend_when": "Use to hunt malware or suspicious files: scan a file, folder or memory dump with YARA rules, test or lint rules, or inspect what a file's modules (PE, ELF, Mach-O, dotnet) expose to rules. Not for known CVEs in dependencies (OSV-Scanner, Trivy).",

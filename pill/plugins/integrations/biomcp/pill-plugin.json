@@ -100,6 +100,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "BioMCP: search PubMed articles, clinical trials, genes, variants, drugs, diseases and cBioPortal studies.",
     "recommend_when": "Use for biomedical research: search PubMed papers, find clinical trials (recruiting or by condition), look up genes, variants, drugs, diseases and pathways, or cBioPortal cancer studies. Not for genome assemblies (NCBI Datasets) or protein structures (RCSB PDB).",

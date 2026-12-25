@@ -130,6 +130,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "recommend_when": "Use when the member wants to inspect, filter, deduplicate, convert, or compute stats on FASTA or FASTQ biological sequence files. Strictly for bioinformatics sequence data; not for general CSV, JSON, or text processing.",
     "summary_line": "SeqKit: stats, filter, search, subsequence, convert, sort, sample and dedupe FASTA/FASTQ files.",

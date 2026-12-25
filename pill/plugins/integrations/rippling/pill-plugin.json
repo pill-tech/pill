@@ -95,6 +95,8 @@
       }
     }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "no_upstream_read_api",
   "agent_hints": {
     "summary_line": "Rippling (hosted): people, org chart, time off, custom objects and company answers; drafts hires for review.",
     "recommend_when": "Use for people and company data in Rippling: who someone reports to, department headcount, time off, custom objects, drafting a hire, or a question across Rippling's HR, IT and payroll data. Not for people kept in Gusto, Deel, HiBob or Personio.",

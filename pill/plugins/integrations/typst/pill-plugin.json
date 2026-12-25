@@ -54,6 +54,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Typst: compile .typ documents to PDF, PNG, SVG or HTML; query and list fonts.",
     "recommend_when": "Use to typeset polished PDFs fast: papers, reports, letters, invoices and CVs from .typ markup, with fonts, math and page layouts; also PNG, SVG or HTML; a modern LaTeX alternative. Not for Word or EPUB conversion (Pandoc).",

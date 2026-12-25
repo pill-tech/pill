@@ -65,6 +65,8 @@
     "os_permissions": ["automation"],
     "test_mcp_tool": { "name": "dia_profiles", "arguments": {} }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Dia Browser (MCP): the member's logged-in Dia profiles and tabs, driven in background agent windows on their Mac.",
     "recommend_when": "Use when you need the member's logged-in Dia: sites behind their sign-ins in a chosen Dia profile, read or filled in a background agent window. Not for anonymous browsing (Agent Browser) or Chrome and Edge (Your Browser).",

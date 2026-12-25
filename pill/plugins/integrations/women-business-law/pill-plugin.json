@@ -92,6 +92,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Women, Business and the Law (read-only): World Bank legal equality scores by economy and topic, in 190 economies.",
     "recommend_when": "Use to compare how laws treat women across 190 economies: World Bank scores by topic (work, pay, marriage, parenthood, assets, pension and more). Comparative indicators only. Never statutory text or court records (US courts: CourtListener).",

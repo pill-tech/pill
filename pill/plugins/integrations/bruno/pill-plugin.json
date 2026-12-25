@@ -45,6 +45,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Bruno: run API request collections and their tests, with JSON or JUnit reports.",
     "recommend_when": "Use to run saved API request collections and their assertions from the shell, e.g. smoke-test REST or GraphQL endpoints locally or in CI, with JSON or JUnit reports; an open Postman alternative. Not for browser UI tests (Playwright).",

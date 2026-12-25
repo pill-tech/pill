@@ -91,6 +91,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Canada Federal Laws (read-only): read federal acts and regulations by chapter id, English or French, by section.",
     "recommend_when": "Use for Canadian federal law: consolidated acts and regulations by id (C-46, the Criminal Code), in English or French, whole or by section, pinned to a revision. Federal only. Not provincial law or US courts (CourtListener).",
