@@ -3164,6 +3164,7 @@ impl WayIn {
         if matches!(envelope.command, Command::RoutineCreate(_) | Command::RoutinePropose(_) | Command::RoutineUpdate(_) | Command::SettingsPropose(_)) {
             built_on_heap(|| crate::integrations::check_routine_command(self, &envelope.command)).await?;
         }
+        default_short_desc(&mut envelope.command);
         // A member's thread at Home that names nothing to run on, with
         // nothing set up (no harness added, no account, no default model):
         // refused in words, so no thread is made that can never run.
@@ -11569,6 +11570,25 @@ fn fork_copy_unnamed(applied: &Result<Applied, Rejected>, dest: &ThreadId) -> bo
     }
 }
 
+/// A `thread.create` that names `focus_paths` with no `short_desc` (left
+/// out, `null` or blank) is given one from its title, cut to
+/// [`MAX_REG_DESC_CHARS`](pill_proto::registry::MAX_REG_DESC_CHARS)
+/// characters: a thread registers with both. Filled in here, before the
+/// record takes the command, and never by the record itself, so what its
+/// history says is read back as it always was. The record still checks it;
+/// with no title to take one from, the command is left as sent and refused
+/// as it always was. The same words always make the same command, so one
+/// told again is answered as it was.
+fn default_short_desc(command: &mut Command) {
+    let Command::ThreadCreate(create) = command else { return };
+    let blank = create.short_desc.as_deref().is_none_or(|desc| desc.trim().is_empty());
+    let title = create.title.trim();
+    if create.focus_paths.is_empty() || !blank || title.is_empty() {
+        return;
+    }
+    create.short_desc = Some(title.chars().take(pill_proto::registry::MAX_REG_DESC_CHARS).collect());
+}
+
 #[cfg(test)]
 mod pill_router_key_tests {
     use super::*;
@@ -13922,6 +13942,120 @@ mod ask_media {
         let echo = said.split(" is a path").next().unwrap();
         assert!(echo.chars().count() == ECHOED_MOST + 1 && echo.ends_with('\u{2026}') && echo.starts_with("/workspace/aaa"), "{echo:?}");
         assert_eq!(echoed("short\tone"), "short one");
+    }
+}
+
+#[cfg(test)]
+mod short_descs {
+    use super::*;
+    use pill_proto::command::ThreadCreate;
+    use pill_proto::registry::MAX_REG_DESC_CHARS;
+
+    fn create(args: serde_json::Value) -> Command {
+        Command::ThreadCreate(serde_json::from_value::<ThreadCreate>(args).unwrap())
+    }
+
+    /// What [`default_short_desc`] leaves a `thread.create` of `args` with.
+    fn filled(args: serde_json::Value) -> Option<String> {
+        let mut command = create(args);
+        default_short_desc(&mut command);
+        let Command::ThreadCreate(create) = command else { unreachable!() };
+        create.short_desc
+    }
+
+    /// Only `focus_paths` with no words of its own is given its title's:
+    /// trimmed, and cut by characters, never bytes.
+    #[test]
+    fn focus_paths_without_a_short_desc_take_the_titles_words() {
+        let paths = json!(["docs/a.md"]);
+        assert_eq!(filled(json!({ "title": "  Fix the pick ", "focus_paths": paths })).as_deref(), Some("Fix the pick"));
+        for blank in [json!(null), json!(""), json!(" \n\t")] {
+            assert_eq!(filled(json!({ "title": "Fix the pick", "short_desc": blank, "focus_paths": paths })).as_deref(), Some("Fix the pick"), "{blank}");
+        }
+        assert_eq!(filled(json!({ "title": "é".repeat(MAX_REG_DESC_CHARS + 20), "focus_paths": paths })), Some("é".repeat(MAX_REG_DESC_CHARS)));
+        // Its own words, no paths, or no title to take them from: as sent.
+        assert_eq!(filled(json!({ "title": "Fix the pick", "short_desc": "Its own.", "focus_paths": paths })).as_deref(), Some("Its own."));
+        assert_eq!(filled(json!({ "title": "Fix the pick" })), None);
+        assert_eq!(filled(json!({ "title": "Fix the pick", "focus_paths": [] })), None);
+        assert_eq!(filled(json!({ "title": "Fix the pick", "short_desc": " ", "focus_paths": [] })).as_deref(), Some(" "));
+        assert_eq!(filled(json!({ "title": " ", "focus_paths": paths })), None);
+    }
+
+    /// Through the hub: the thread is made and registered with its title's
+    /// words, one told again is answered as it was, and what the record
+    /// refuses is refused still; sent to the record itself, `focus_paths`
+    /// with no `short_desc` is refused as it always was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_made_with_focus_paths_alone_is_registered_under_its_title() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-short-desc-{}-{}", std::process::id(), crate::now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let member = Actor::Member { member: crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap() };
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let made = |applied: Applied| match applied.output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = Command::ProjectCreate(serde_json::from_value(json!({ "name": "Launch" })).unwrap());
+        let project = made(hub.way.apply_now(Envelope::new("project", member.clone(), project)).await.unwrap());
+        let registration = |id: String| {
+            let record = hub.record.clone();
+            async move { record.read(move |store| store.registration(&id.parse::<ThreadId>().unwrap())).await.unwrap() }
+        };
+        let paths = json!(["docs/a.md"]);
+        let long = "Fix the pick ".repeat(20);
+        let cases = [("left-out", json!({ "title": " Fix the pick " }), "Fix the pick".to_owned()), ("null", json!({ "title": "Fix the pick", "short_desc": null }), "Fix the pick".to_owned()), ("blank", json!({ "title": "Fix the pick", "short_desc": "  " }), "Fix the pick".to_owned()), ("long", json!({ "title": long }), long.chars().take(MAX_REG_DESC_CHARS).collect::<String>().trim().to_owned())];
+        for (id, mut args, desc) in cases {
+            args["project"] = json!(project);
+            args["focus_paths"] = paths.clone();
+            let first = made(hub.way.apply_now(Envelope::new(id, member.clone(), create(args.clone()))).await.unwrap_or_else(|why| panic!("{id}: {why:?}")));
+            let registered = registration(first.clone()).await.unwrap_or_else(|| panic!("{id}: registered"));
+            assert_eq!((registered.current_desc, registered.focus_paths), (desc, vec!["docs/a.md".to_owned()]), "{id}");
+            let again = hub.way.apply_now(Envelope::new(id, member.clone(), create(args))).await.unwrap();
+            assert!(again.replayed, "{id}");
+            assert_eq!(made(again), first, "{id}");
+        }
+        // No paths: nothing is registered for it.
+        let bare = made(hub.way.apply_now(Envelope::new("bare", member.clone(), create(json!({ "project": project, "title": "Fix the pick", "focus_paths": [] })))).await.unwrap());
+        assert!(registration(bare).await.is_none());
+        // Still checked: no title, a path too broad.
+        for (id, args) in [("untitled", json!({ "project": project, "title": " ", "focus_paths": paths })), ("broad", json!({ "project": project, "title": "Fix", "focus_paths": ["."] }))] {
+            let refused = hub.way.apply_now(Envelope::new(id, member.clone(), create(args))).await.unwrap_err();
+            assert!(matches!(refused, Rejected::Invalid { .. }), "{id}: {refused:?}");
+        }
+        let refused = hub.record.apply(Envelope::new("direct", member.clone(), create(json!({ "project": project, "title": "Fix the pick", "focus_paths": paths })))).await.unwrap_err();
+        assert!(refused.to_string().contains("`focus_paths` go with `short_desc`"), "{refused}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent's own `thread.create`, as it starts a worker: registered
+    /// under its title's words just as a member's is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_an_agent_makes_with_focus_paths_alone_is_registered_under_its_title() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-short-desc-agent-{}-{}", std::process::id(), crate::now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let member = Actor::Member { member: crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap() };
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let made = |applied: Applied| match applied.output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = Command::ProjectCreate(serde_json::from_value(json!({ "name": "Launch" })).unwrap());
+        let project = made(hub.way.apply_now(Envelope::new("project", member.clone(), project)).await.unwrap());
+        let parent = made(hub.way.apply_now(Envelope::new("parent", member, create(json!({ "project": project, "title": "Lead" })))).await.unwrap());
+        let agent = Actor::Thread { thread: parent.parse().unwrap() };
+        let worker = create(json!({ "project": project, "title": " Fix the pick ", "focus_paths": ["docs/a.md"] }));
+        let worker: ThreadId = made(hub.way.apply_now(Envelope::new("worker", agent, worker)).await.unwrap()).parse().unwrap();
+        let registered = hub.record.read(move |store| store.registration(&worker)).await.unwrap().expect("registered");
+        assert_eq!((registered.current_desc.as_str(), registered.focus_paths), ("Fix the pick", vec!["docs/a.md".to_owned()]));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

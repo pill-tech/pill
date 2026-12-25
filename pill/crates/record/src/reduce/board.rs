@@ -387,7 +387,33 @@ fn check_labels(labels: &BTreeMap<String, String>, hub: bool) -> R<()> {
 /// neither a transient `wake` (taken off once it woke) nor the hub's
 /// reserved keys, which `write_post` checks apart from the caller's.
 fn own_labels(labels: &BTreeMap<String, String>) -> usize {
-    labels.keys().filter(|key| key.as_str() != "wake" && !is_reserved_label(key)).count()
+    own_label_keys(labels).count()
+}
+
+/// The keys [`own_labels`] counts, in order.
+fn own_label_keys(labels: &BTreeMap<String, String>) -> impl Iterator<Item = &str> {
+    labels.keys().map(String::as_str).filter(|key| *key != "wake" && !is_reserved_label(key))
+}
+
+/// The most bytes of keys [`own_label_list`] names.
+const LABEL_LIST_BYTES: usize = 1_024;
+
+/// The keys of a message's own labels ([`own_label_keys`]), for a refusal
+/// that asks for some to be unset: never their values, and held to
+/// [`LABEL_LIST_BYTES`], with how many more there are.
+fn own_label_list(labels: &BTreeMap<String, String>) -> String {
+    let mut said = String::new();
+    let mut keys = own_label_keys(labels);
+    while let Some(key) = keys.next() {
+        let comma = if said.is_empty() { "" } else { ", " };
+        if said.len() + comma.len() + key.len() > LABEL_LIST_BYTES {
+            said.push_str(&format!(", +{} more", 1 + keys.count()));
+            break;
+        }
+        said.push_str(comma);
+        said.push_str(key);
+    }
+    said
 }
 
 fn reserved<T>(key: &str) -> R<T> {
@@ -1713,8 +1739,9 @@ pub(crate) fn label(ctx: &mut Ctx, a: &BoardLabelArgs) -> R<Output> {
         return bno(
             BoardReason::Invalid,
             format!(
-                "#{} would have {would} labels (has {had}); a message carries at most {BOARD_LABELS_MOST}: `unset` keys in the same call to free room",
-                post.seq
+                "#{} would have {would} labels (has {had}); a message carries at most {BOARD_LABELS_MOST}: `unset` keys in the same call to free room. It has: {}",
+                post.seq,
+                own_label_list(&before)
             ),
             vec![format!("pill board read {}", post.seq)],
         );

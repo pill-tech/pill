@@ -3990,7 +3990,119 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let filter = filter_of(args)?;
     let (project, now) = (who.project.to_string(), now_of(way));
     let found = blocking(move || store.list(&project, &filter, now)).await?;
-    Ok(json!({ "handoffs": found.iter().map(Handoff::json).collect::<Vec<_>>() }))
+    Ok(list_page(found.iter().map(Handoff::json).collect()))
+}
+
+/// What a cut [`LIST`] answer says beside its list: fixed, naming only
+/// arguments the tools take.
+const LIST_CUT_NOTE: &str = "cut to stay under 4096 B: entries are trimmed, and `more_handoffs` names the next ones in short (branch_fetch any by its `handoff`); `remaining` counts those within `limit` not named: narrow with `branch`, `item`, `commit`, `thread` or `repo`";
+
+/// The bytes each entry of a cut list is trimmed to ([`bound_entry`]), or
+/// its even share of the page where that is more: an ordinary one is whole
+/// within it, and one of a hundred files leaves room for the rest.
+const LIST_ENTRY_BYTES: usize = 1_024;
+
+/// The characters of its commit a handoff named in short keeps: enough for
+/// `commit` to find it.
+const LIST_COMMIT_CHARS: usize = 12;
+
+/// [`LIST`]'s answer: the handoffs a thread may see (`entries`, newest
+/// first, narrowed already), held under
+/// [`crate::projection::AGENT_READ_BYTE_CAP`] bytes. One that fits is the
+/// list alone. One that does not says so (`truncated`, `note`), trims every
+/// entry, and names those past the first few in short (`more_handoffs`:
+/// `handoff`, `branch` and the start of `commit`), so each can still be
+/// fetched: as many entries as leave room to name all the rest, or the first
+/// alone and as many names as fit. `remaining` counts those neither listed
+/// nor named.
+fn list_page(entries: Vec<Value>) -> Value {
+    use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+    let total = entries.len();
+    let whole = json!({ "handoffs": entries });
+    if json_bytes(&whole) <= AGENT_READ_BYTE_CAP {
+        return whole;
+    }
+    let mut out = json!({ "handoffs": [], "more_handoffs": [], "truncated": true, "remaining": total, "note": LIST_CUT_NOTE });
+    let room = AGENT_READ_BYTE_CAP.saturating_sub(json_bytes(&out));
+    let Value::Object(mut whole) = whole else { return out };
+    let Some(Value::Array(mut entries)) = whole.remove("handoffs") else { return out };
+    let rows: Vec<Value> = entries.iter().map(short_row).collect();
+    let most = LIST_ENTRY_BYTES.max((room / total).saturating_sub(1));
+    for entry in &mut entries {
+        bound_entry(entry, most);
+    }
+    // A comma beside each is room enough for the first's too.
+    let size = |value: &Value| json_bytes(value) + 1;
+    // The first entry in full and the rest in short, then each next one in
+    // full while all still fit.
+    let mut full = 1;
+    let mut used = size(&entries[0]) + rows[1..].iter().map(size).sum::<usize>();
+    while full < total {
+        used += size(&entries[full]) - size(&rows[full]);
+        if used > room {
+            break;
+        }
+        full += 1;
+    }
+    entries.truncate(full);
+    let mut left = room.saturating_sub(entries.iter().map(size).sum());
+    let more: Vec<Value> = rows
+        .into_iter()
+        .skip(full)
+        .map_while(|row| {
+            left = left.checked_sub(size(&row))?;
+            Some(row)
+        })
+        .collect();
+    out["remaining"] = json!(total - full - more.len());
+    out["handoffs"] = json!(entries);
+    out["more_handoffs"] = json!(more);
+    out
+}
+
+/// A listed handoff in short: what fetches it, and what it is of.
+fn short_row(entry: &Value) -> Value {
+    let commit: String = entry["commit"].as_str().unwrap_or_default().chars().take(LIST_COMMIT_CHARS).collect();
+    json!({ "handoff": entry["handoff"], "branch": entry["branch"], "commit": commit })
+}
+
+/// The characters [`bound_entry`] keeps of a text it cuts.
+const LIST_TEXT_CHARS: usize = 200;
+
+/// Holds one entry of a cut list to `most` bytes: first its files, then
+/// its commits' subjects, keep only what fits (`files_omitted` and
+/// `subjects_omitted` say how many were left), then its longest texts are
+/// cut. One that fits is left as it is.
+fn bound_entry(entry: &mut Value, most: usize) {
+    use crate::projection::{json_bytes, truncate_utf8_chars};
+    for (key, omitted) in [("files_changed", "files_omitted"), ("subjects", "subjects_omitted")] {
+        if json_bytes(entry) <= most {
+            return;
+        }
+        let Some(items) = entry[key].as_array().filter(|items| !items.is_empty()).cloned() else { continue };
+        let total = items.len();
+        entry[key] = json!([]);
+        entry[omitted] = json!(total);
+        let mut room = most.saturating_sub(json_bytes(entry));
+        let kept: Vec<Value> = items
+            .into_iter()
+            .map_while(|item| {
+                // A comma beside each is room enough for the first's too.
+                room = room.checked_sub(json_bytes(&item) + 1)?;
+                Some(item)
+            })
+            .collect();
+        entry[omitted] = json!(total - kept.len());
+        entry[key] = json!(kept);
+    }
+    for key in ["note", "repo"] {
+        if json_bytes(entry) <= most {
+            return;
+        }
+        if let Some(text) = entry[key].as_str() {
+            entry[key] = json!(truncate_utf8_chars(text, LIST_TEXT_CHARS).0);
+        }
+    }
 }
 
 fn filter_of(args: &Value) -> Result<Filter, String> {

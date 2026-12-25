@@ -9285,7 +9285,7 @@ fn running(row: &Thread) -> R<TurnId> {
     live(row)?;
     match (&row.state, &row.turn) {
         (ThreadState::Running, Some(turn)) => Ok(turn.clone()),
-        _ => conflict("no turn is running in this thread; send the message instead"),
+        _ => conflict("no turn is running in this thread; send the message instead (`thread_send`)"),
     }
 }
 

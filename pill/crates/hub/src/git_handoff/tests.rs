@@ -175,6 +175,166 @@ fn handoffs_are_listed_by_their_thread_item_and_commit_and_auto_ones_only_when_a
     assert!(by_item.iter().any(|step| step.contains("git_handoffs_item")), "{by_item:?}");
 }
 
+/// A `branch_list` that fits is the list alone: nothing says it was cut.
+#[test]
+fn a_list_that_fits_says_nothing_of_being_cut() {
+    assert_eq!(list_page(Vec::new()), json!({ "handoffs": [] }));
+    let entries: Vec<Value> = (0..3).map(|n| handoff(&format!("gho_{n}"), "prj_a", "feat/x", &"a".repeat(40), 1_000 + n).json()).collect();
+    let page = list_page(entries.clone());
+    assert_eq!(page, json!({ "handoffs": entries }), "whole, in order, and no other key");
+    assert!(crate::projection::json_bytes(&page) <= crate::projection::AGENT_READ_BYTE_CAP);
+}
+
+/// The ids a cut page lists in full, then those it names in short.
+fn listed_and_named(page: &Value) -> (Vec<String>, Vec<String>) {
+    let ids = |key: &str| page[key].as_array().unwrap().iter().map(|entry| entry["handoff"].as_str().unwrap().to_owned()).collect();
+    (ids("handoffs"), ids("more_handoffs"))
+}
+
+/// A `branch_list` past the cap keeps its newest entries, names the next in
+/// short, and says how many of those the caller may see were neither (never
+/// another project's), and how to narrow it.
+#[test]
+fn a_list_past_the_cap_keeps_its_first_entries_and_names_the_rest() {
+    use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    for n in 0..LIST_MOST as i64 {
+        keep(&store, &tmp, &Handoff { files: (0..3).map(|f| format!("crates/hub/src/part_{f}.rs")).collect(), ..handoff(&format!("gho_{n:026}"), "prj_a", "feat/x", &"a".repeat(40), 1_000 + n) });
+        keep(&store, &tmp, &handoff(&format!("gho_b{n:025}"), "prj_b", "feat/x", &"a".repeat(40), 1_000 + n));
+    }
+    // The default limit: every one is listed or named. The most: as many as
+    // fit are, and the rest counted.
+    for (args, total) in [(json!({}), LIST_DEFAULT), (json!({ "limit": LIST_MOST }), LIST_MOST)] {
+        let found = store.list("prj_a", &filter_of(&args).unwrap(), 5_000).unwrap();
+        let entries: Vec<Value> = found.iter().map(Handoff::json).collect();
+        assert_eq!(entries.len(), total, "the premise");
+        let page = list_page(entries.clone());
+        assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
+        assert_eq!(page.to_string().len(), json_bytes(&page), "as the tool answers it");
+        let kept = page["handoffs"].as_array().unwrap();
+        assert_eq!(kept[..], entries[..kept.len()], "ordinary ones are whole, the newest first");
+        let (listed, named) = listed_and_named(&page);
+        let shown = listed.len() + named.len();
+        assert_eq!([listed.clone(), named.clone()].concat(), found[..shown].iter().map(|h| h.id.clone()).collect::<Vec<_>>(), "in order, none twice");
+        assert_eq!((&page["truncated"], &page["remaining"]), (&json!(true), &json!(total - shown)));
+        assert_eq!(page["more_handoffs"][0], json!({ "handoff": named[0], "branch": "feat/x", "commit": "a".repeat(12) }));
+        // One more would not have fit: in full where all are named, in
+        // short where not.
+        let mut over = page.clone();
+        if total == LIST_DEFAULT {
+            assert_eq!(shown, total);
+            assert!(listed.len() > 1, "{listed:?}");
+            over["more_handoffs"].as_array_mut().unwrap().remove(0);
+            over["handoffs"].as_array_mut().unwrap().push(entries[listed.len()].clone());
+        } else {
+            assert!(listed.len() == 1 && shown > LIST_DEFAULT && shown < total, "{shown}");
+            over["more_handoffs"].as_array_mut().unwrap().push(short_row(&entries[shown]));
+        }
+        assert!(json_bytes(&over) > AGENT_READ_BYTE_CAP, "{} B", json_bytes(&over));
+    }
+    assert!(LIST_CUT_NOTE.contains(&AGENT_READ_BYTE_CAP.to_string()), "{LIST_CUT_NOTE}");
+    let list = specs().into_iter().find(|spec| spec.name == LIST).unwrap();
+    for named in ["branch", "item", "commit", "thread", "repo", "limit"] {
+        assert!(LIST_CUT_NOTE.contains(&format!("`{named}`")) && list.input["properties"][named].is_object(), "{named}: {LIST_CUT_NOTE}");
+    }
+    let fetch = specs().into_iter().find(|spec| spec.name == FETCH).unwrap();
+    assert!(LIST_CUT_NOTE.contains(FETCH) && LIST_CUT_NOTE.contains("`handoff`") && fetch.input["properties"]["handoff"].is_object());
+}
+
+/// A sandbox's backup of every branch it may carry, as its thread is told
+/// to list them (`sandbox_links`, "+N more via branch_list"): each one's id
+/// is in the answer, as a backup is fetched by nothing else.
+#[test]
+fn every_backup_of_a_replaced_sandbox_is_listed_or_named() {
+    use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+    let tmp = Tmp::new();
+    let store = Store::open(&tmp.0).unwrap();
+    let thread = "thr_01JD00000000000000000000W1";
+    let count = 16;
+    for n in 0..count {
+        let backup = Handoff {
+            source_thread: thread.into(),
+            files: (0..7).map(|f| format!("pill/crates/hub/src/some_module/part_{f}.rs")).collect(),
+            subjects: vec!["fix(hub): hold a list to what an agent reads at once".into()],
+            auto: true,
+            ..handoff(&format!("gho_{n:026}"), "prj_a", &format!("wip/some-longer-branch-name-{n:02}"), &format!("{n:040x}"), 1_000 + n)
+        };
+        keep(&store, &tmp, &backup);
+    }
+    let found = store.list("prj_a", &filter_of(&json!({ "include_auto": true, "thread": thread })).unwrap(), 5_000).unwrap();
+    assert_eq!(found.len(), count as usize, "the premise");
+    let page = list_page(found.iter().map(Handoff::json).collect());
+    assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
+    assert_eq!((&page["truncated"], &page["remaining"]), (&json!(true), &json!(0)));
+    let (listed, named) = listed_and_named(&page);
+    assert_eq!([listed, named].concat(), found.iter().map(|h| h.id.clone()).collect::<Vec<_>>());
+}
+
+/// A newest entry of a hundred files is trimmed to its share: those after
+/// it are listed as they would be behind an ordinary one.
+#[test]
+fn an_oversized_newest_entry_leaves_room_for_those_after_it() {
+    use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+    let commit = "a".repeat(40);
+    let wide = Handoff { files: (0..100).map(|f| format!("crates/hub/src/a_rather_long_folder/part_{f}.rs")).collect(), ..handoff("gho_wide", "prj_a", "feat/x", &commit, 9_000) };
+    let after: Vec<Value> = (0..7).map(|n| handoff(&format!("gho_{n:026}"), "prj_a", "feat/x", &commit, 1_000 + n).json()).collect();
+    let page = list_page([vec![wide.json()], after.clone()].concat());
+    assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
+    let kept = page["handoffs"].as_array().unwrap();
+    assert!(kept.len() >= 4, "{}", kept.len());
+    assert!(json_bytes(&kept[0]) <= LIST_ENTRY_BYTES, "{} B", json_bytes(&kept[0]));
+    let files = kept[0]["files_changed"].as_array().unwrap().len();
+    assert!(files > 0 && kept[0]["files_omitted"] == json!(100 - files), "{}", kept[0]);
+    assert_eq!(kept[1..], after[..kept.len() - 1], "the others whole");
+    assert_eq!((&page["remaining"], kept.len() + page["more_handoffs"].as_array().unwrap().len()), (&json!(0), 8));
+    // Every one oversized: each is trimmed, not the first alone.
+    let page = list_page(vec![wide.json(); 3]);
+    assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
+    let kept = page["handoffs"].as_array().unwrap();
+    assert_eq!((kept.len(), &page["more_handoffs"], &page["remaining"]), (3, &json!([]), &json!(0)));
+    assert!(kept.iter().all(|entry| entry["files_omitted"].as_u64().unwrap() > 0 && !entry["files_changed"].as_array().unwrap().is_empty()), "{page}");
+}
+
+/// The one entry a cut list always keeps never passes the cap by itself:
+/// its files give way first, then its subjects, each saying how many were
+/// left, then its longest texts; what names the handoff stays whole.
+#[test]
+fn the_one_entry_a_cut_list_keeps_is_held_under_the_cap_too() {
+    use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+    let commit = "a".repeat(40);
+    // Many files: they alone are cut.
+    let wide = Handoff { files: (0..FILES_MOST).map(|f| format!("crates/hub/src/a_rather_long_folder/part_{f}.rs")).collect(), note: Some("ready".into()), ..handoff("gho_wide", "prj_a", "feat/x", &commit, 2_000) };
+    let page = list_page(vec![wide.json()]);
+    assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
+    assert_eq!((&page["truncated"], &page["more_handoffs"], &page["remaining"]), (&json!(true), &json!([]), &json!(0)));
+    let [entry] = &page["handoffs"].as_array().unwrap()[..] else { panic!("{page}") };
+    let files = entry["files_changed"].as_array().unwrap();
+    assert!(!files.is_empty() && files[..] == wide.json()["files_changed"].as_array().unwrap()[..files.len()], "{entry}");
+    assert!(json_bytes(entry) > LIST_ENTRY_BYTES, "alone, it has the page");
+    assert_eq!(entry["files_omitted"], json!(FILES_MOST - files.len()));
+    assert_eq!((&entry["subjects"], &entry["note"], entry.get("subjects_omitted")), (&json!(["C2", "C1"]), &json!("ready"), None));
+    // Everything a node or a caller may say at its longest, four bytes a
+    // character.
+    let long = |chars: usize| "\u{1F41D}".repeat(chars);
+    let worst = Handoff {
+        repo: long(2_048),
+        branch: "b".repeat(255),
+        base_ref: long(BASE_REF_CHARS),
+        note: Some(long(500)),
+        subjects: vec![long(SUBJECT_CHARS); SUBJECTS_MOST],
+        files: vec![long(FILE_CHARS); FILES_MOST],
+        ..handoff("gho_worst", "prj_a", "feat/x", &commit, 2_000)
+    };
+    let page = list_page(vec![worst.json(), worst.json()]);
+    assert!(json_bytes(&page) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&page));
+    let entry = &page["handoffs"][0];
+    assert_eq!((&entry["handoff"], &entry["commit"], &entry["branch"]), (&json!("gho_worst"), &json!(commit), &json!(worst.branch)));
+    assert_eq!((&entry["files_omitted"], &entry["subjects_omitted"]), (&json!(FILES_MOST), &json!(SUBJECTS_MOST)));
+    let (listed, named) = listed_and_named(&page);
+    assert_eq!((listed.len(), &page["remaining"]), (1, &json!(1 - named.len())));
+}
+
 #[test]
 fn handoffs_past_their_fourteen_days_are_swept_with_their_bundles() {
     let tmp = Tmp::new();
