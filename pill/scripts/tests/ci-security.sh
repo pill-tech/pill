@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The security rules every workflow in .github/workflows keeps, and every
 # action in .github/actions as far as they apply to one, offline:
-#   1. none is started by pull_request_target, workflow_run or issue_comment,
-#      which give a run an outsider starts this repository's secrets and token;
+#   1. each is started by the events in TRIGGERS alone: pull_request_target,
+#      workflow_run, issue_comment and others like them give a run an outsider
+#      starts this repository's secrets and token;
 #   2. each says `permissions:` at its top, and it is `contents: read` alone
 #      (a job that needs more asks for it itself);
 #   3. every action is pinned to a full commit SHA and is one whose caches are
@@ -19,7 +20,8 @@
 #   9. a fork's pull request is told by head.repo.full_name and the author's
 #      type, never by head.repo.fork, which is null (so "not a fork") once the
 #      fork is deleted, and lets a bot through;
-#  10. another repository's workflow is never given `secrets: inherit`.
+#  10. another repository's workflow is given secrets by name, never all of
+#      them (`secrets: inherit`, or the whole `secrets` context).
 # The rules are then broken one at a time in a small repository of its own,
 # and each break must be refused.
 #
@@ -43,6 +45,11 @@ import json, os, re, sys
 # Built, signed or published: a cache is another run's files, so none here,
 # nor in a workflow that holds a secret (Checks.holds).
 NO_CACHE = ("release.yml", "mirror.yml", "deploy-app-pages.yml", "harness-smoke.yml", "vm-image.yml", "sccache-warm.yml")
+
+# What may start a workflow. Before adding one, see who can set it off and
+# whether its run then has this repository's secrets: an issue, a comment, a
+# discussion, a fork or a star is anyone's.
+TRIGGERS = ("pull_request", "push", "workflow_dispatch", "workflow_call", "schedule", "release")
 
 # Every action a workflow may use, and what turns off the cache it keeps unless
 # told not to. Before adding one, read its action.yml, and its code, at the
@@ -273,6 +280,16 @@ def scalars(node):
         yield node
 
 
+def secrets_named(text):
+    """Each time an expression in `text` reads the secrets context: the words
+    that do, and the one secret's name in capitals ('' for more than one, or
+    one only the run knows)."""
+    # From the first expression on: a '}}' in a string ends none.
+    said = text[text.find("${{"):] if "${{" in text else ""
+    for m in re.finditer(r"\bsecrets\b(?:\s*\.\s*([\w-]+)|\s*\[\s*'([^']*)'\s*\])?", said, re.I):
+        yield m.group(0), (m.group(1) or m.group(2) or "").upper()
+
+
 def main_push_or_empty(value):
     """setup-node's `cache:`, which has no save-if and takes empty for none: a
     chain of && with both conditions in it, then `&& 'npm' || ''`."""
@@ -325,10 +342,9 @@ class Checks:
     def holds(self, flow):
         """What a workflow has that a cache must not reach, if anything."""
         for text in scalars(flow):
-            # From the first expression on: a '}}' in a string ends none.
-            for m in re.finditer(r"\bsecrets\b(?:\s*\.\s*([\w-]+)|\s*\[\s*'([^']*)'\s*\])?", text[text.find("${{"):] if "${{" in text else "", re.I):
-                if (m.group(1) or m.group(2) or "").upper() != "GITHUB_TOKEN":
-                    return f"it names a secret: {m.group(0)}"
+            for said, name in secrets_named(text):
+                if name != "GITHUB_TOKEN":
+                    return f"it names a secret: {said}"
         on = flow.get("on")
         if isinstance(on, dict) and isinstance(on.get("workflow_call"), dict) and "secrets" in on["workflow_call"]:
             return "it is called with secrets"
@@ -372,8 +388,8 @@ class Checks:
         for event in [on] if isinstance(on, str) else on or []:
             if not isinstance(event, str) or not re.fullmatch(r"[a-z_]+", event):
                 bad(f"is started by {event!r}, which is no event's name")
-            elif event in ("pull_request_target", "workflow_run", "issue_comment"):
-                bad(f"is started by {event}")
+            elif event not in TRIGGERS:
+                bad(f"is started by {event}, which is not in ci-security.sh's TRIGGERS: see there")
         if not on:
             bad("has no `on:`")
         if flow.get("permissions") != {"contents": "read"}:
@@ -400,8 +416,12 @@ class Checks:
                 self.pinned(at, job["uses"])
                 if str(job["uses"]).startswith("./") and not re.fullmatch(rf"\./\.github/workflows/{PART}", job["uses"]):
                     bad(f"{job['uses']} is no workflow of .github/workflows")
-                if not str(job["uses"]).startswith("./") and "secrets" in job and not isinstance(job["secrets"], dict):
-                    bad(f"secrets: {job['secrets']}: name each one another repository's workflow is given")
+                if not str(job["uses"]).startswith("./"):
+                    if "secrets" in job and not isinstance(job["secrets"], dict):
+                        bad(f"secrets: {job['secrets']}: name each one another repository's workflow is given")
+                    for text in scalars(job):
+                        if any(not one for _, one in secrets_named(text)):
+                            bad(f"{text}: name each one another repository's workflow is given")
                 continue
             if not re.fullmatch(r"[1-9][0-9]*", str(job.get("timeout-minutes"))):
                 bad("has no timeout-minutes")
@@ -453,9 +473,6 @@ class Checks:
             if uses is None:
                 continue
             self.pinned(at, uses)
-            if uses.startswith("./"):
-                self.local(at, uses, strict)
-                continue
             # GitHub reads an owner, a repository and an input in any case.
             action = uses.split("@")[0].lower()
             inputs = step.get("with") or {}
@@ -468,6 +485,9 @@ class Checks:
             for key, value in given.items():
                 if re.fullmatch(SCRIPT, key) and "${{" in value:
                     bad(f"a ${{{{ }}}} inside `with: {key}:` (hand it over in env)")
+            if uses.startswith("./"):
+                self.local(at, uses, strict)
+                continue
             says = lambda key, want: given.get(key, "").lower() == want
             if action == "actions/checkout" and not says("persist-credentials", "false"):
                 bad("a checkout without persist-credentials: false")
@@ -651,6 +671,11 @@ on = "on:\n  pull_request:\n  push:\n    branches: [main]\n"
 refused("pull_request_target", "is started by pull_request_target", "  pull_request:\n", "  pull_request_target:\n")
 refused("workflow_run", "is started by workflow_run", "  pull_request:\n", "  workflow_run:\n    workflows: [ci]\n")
 refused("issue_comment", "is started by issue_comment", "  pull_request:\n", "  issue_comment:\n    types: [created]\n")
+for event in ("issues", "discussion", "discussion_comment", "fork", "watch", "gollum", "pull_request_review", "pull_request_review_comment", "repository_dispatch", "status"):
+    refused(event, f"is started by {event}, which is not in", "  pull_request:\n", f"  {event}:\n")
+refused("one trigger more in a list", "is started by watch, which is not in", on, "on: [push, pull_request, watch]\n")
+got = found({**FILES, ".github/workflows/ci.yml": CI.replace(on, "on: [" + ", ".join(rules.TRIGGERS) + "]\n")})
+assert not got, f"every event of TRIGGERS at once is refused: {got}"
 refused("a list of triggers with issue_comment", "is started by issue_comment", on, "on: [push, issue_comment]\n")
 refused("a list of triggers", "is started by pull_request_target", on, "on: [push, pull_request_target]\n")
 refused("a single trigger", "is started by workflow_run", on, "on: workflow_run\n")
@@ -718,6 +743,12 @@ for key, value in (
     ("args", "${{ github.actor }}"),
 ):
     refused(f"in an action's {key}: {' '.join(value.split())}", f"inside `with: {key.lower()}:`", "", script(key, value))
+own = "      - uses: ./.github/actions/own\n"
+for key in ("script", "Run", "pre-command"):
+    refused(f"in the {key} an action of this repository's is given", f"inside `with: {key.lower()}:`", own, own + f"        with:\n          {key}: echo ${{{{ github.head_ref }}}}\n")
+refused("an input of an action of this repository's, twice in two cases", "says an input twice", own, own + "        with:\n          x: 1\n          X: 2\n")
+got = found({**FILES, ".github/workflows/ci.yml": CI.replace(own, own + "        with:\n          script: echo plain\n          ref: ${{ github.sha }}\n")})
+assert not got, f"an action of this repository's given a plain script, and an expression elsewhere, is refused: {got}"
 refused("in a script an action of this repository's hands on", "inside `with: script:`", "", script("script", "${{ inputs.x }}").replace("      ", "    ", 1).replace("\n  ", "\n"), ".github/actions/own/action.yml")
 shell = "defaults:\n  run:\n    shell: ${{ github.event.inputs.shell }}\n"
 refused("in a workflow's default shell", "inside `shell:`", "jobs:\n", shell + "jobs:\n")
@@ -828,7 +859,15 @@ theirs = f"o/r/.github/workflows/x.yml@{SHA}"
 for said in ("inherit", '"inherit"', "Inherit", ""):
     refused(f"secrets: {said} to another repository's workflow", "name each one another repository's workflow is given",
         "    uses: ./.github/workflows/called.yml\n", f"    uses: {theirs}\n    secrets: {said}\n", "release.yml")
+for said in ("toJSON(secrets)", "toJson( Secrets )", "TOJSON(SECRETS)", "format('{0}', toJSON(secrets))", "join(secrets.*, ',')", "secrets[matrix.key]", "secrets", "secrets.KEY || toJSON(secrets)"):
+    refused(f"${{{{ {said} }}}} to another repository's workflow", "name each one another repository's workflow is given",
+        "    uses: ./.github/workflows/called.yml\n", f"    uses: {theirs}\n    secrets:\n      ALL: ${{{{ {said} }}}}\n", "release.yml")
+refused("toJSON(secrets) in a map on one line", "name each one another repository's workflow is given",
+    "    uses: ./.github/workflows/called.yml\n", f"    uses: {theirs}\n    secrets: {{ ALL: \"${{{{toJSON(secrets)}}}}\" }}\n", "release.yml")
+refused("toJSON(secrets) over two lines", "name each one another repository's workflow is given",
+    "    uses: ./.github/workflows/called.yml\n", f"    uses: {theirs}\n    secrets:\n      ALL: >-\n        ${{{{ toJSON(\n        secrets) }}}}\n", "release.yml")
 for name, new in (
+    ("a secret by index to another repository's", f"    uses: {theirs}\n    secrets:\n      KEY: ${{{{ secrets['KEY'] }}}}\n      TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}\n"),
     ("secrets: inherit to a workflow of this repository's", "    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"),
     ("a named secret to another repository's", f"    uses: {theirs}\n    secrets:\n      KEY: ${{{{ secrets.KEY }}}}\n"),
 ):

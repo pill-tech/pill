@@ -94,7 +94,11 @@ if ! command -v "$have" >/dev/null 2>&1; then
   command -v curl >/dev/null 2>&1 || { echo "setup-rust.sh: rustup is not installed and curl is not here to fetch it" >&2; exit 1; }
   # https://static.rust-lang.org/rustup/archive/<version>/<triple>/rustup-init.sha256
   rustup_version=1.29.4
-  case "$(uname -s)-$(uname -m)" in
+  machine="$(uname -s)-$(uname -m)"
+  # An Apple Silicon Mac says x86_64 to a shell under Rosetta; it gets its own
+  # rustup all the same, as from rustup's installer. An Intel Mac has no such name.
+  if [ "$machine" = Darwin-x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then machine=Darwin-arm64; fi
+  case "$machine" in
     Linux-x86_64) triple=x86_64-unknown-linux-gnu; sum=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
     Linux-aarch64 | Linux-arm64) triple=aarch64-unknown-linux-gnu; sum=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
     Darwin-x86_64) triple=x86_64-apple-darwin; sum=f97e49b1b02ec47930267463c8f1167971e1cef8b664ef98eabb891cdd420d40 ;;

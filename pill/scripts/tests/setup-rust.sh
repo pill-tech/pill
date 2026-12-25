@@ -283,6 +283,41 @@ else
   if [ "$got" = 1 ] && [ ! -e "$tmp/$c/curl.log" ]; then ok "--own-rustup: a home it cannot write exits 1, never another"; else bad "--own-rustup: a home it cannot write: exit $got"; fi
 fi
 init_path=
+# A Mac that says x86_64: an Apple Silicon one under Rosetta, or an Intel one,
+# whose sysctl says 0, knows no such name, or is not on PATH.
+rosetta="$tmp/rosetta-bin"
+mkdir -p "$rosetta"
+cat >"$rosetta/sysctl" <<EOF
+#!/bin/sh
+echo "\$*" >>"\$BOX/sysctl.log"
+says="\$(cat "$tmp/arm64")"
+[ "\$says" != unknown ] || { echo "sysctl: unknown oid 'hw.optional.arm64'" >&2; exit 1; }
+echo "\$says"
+EOF
+chmod +x "$rosetta/sysctl"
+for given in "1=aarch64-apple-darwin" "0=x86_64-apple-darwin" "unknown=x86_64-apple-darwin" "missing=x86_64-apple-darwin"; do
+  says="${given%%=*}" triple="${given#*=}"
+  printf '%s\n' "$says" >"$tmp/arm64"
+  if [ "$says" = missing ]; then init_path=; else init_path="$rosetta:$ib"; fi
+  c="rosetta-$says"
+  init_run "$c" "Darwin x86_64" "$pinned" "$tmp/init"
+  if [ "$got" = 0 ]; then ok "Darwin x86_64, hw.optional.arm64 $says: installs rustup"; else bad "Darwin x86_64, hw.optional.arm64 $says: exit $got: $(cat "$tmp/$c/err")"; fi
+  has "Darwin x86_64, hw.optional.arm64 $says: $triple" "$tmp/$c/curl.log" "/$triple/rustup-init"
+  if [ ! -s "$tmp/$c/err" ]; then ok "Darwin x86_64, hw.optional.arm64 $says: says nothing of it"; else bad "Darwin x86_64, hw.optional.arm64 $says: $(cat "$tmp/$c/err")"; fi
+done
+printf '1\n' >"$tmp/arm64"; init_path="$rosetta:$ib"
+has "sysctl is asked for that alone" "$tmp/rosetta-1/sysctl.log" "-n hw.optional.arm64"
+# The rustup-init for the Mac it is, held to that one's own sum.
+c=under-rosetta
+init_run "$c" "Darwin x86_64" "$script" "$tmp/init"
+if [ "$got" = 1 ]; then ok "under Rosetta: refuses what is not rustup's own"; else bad "under Rosetta: exit $got, not 1"; fi
+has "under Rosetta: names Apple Silicon's" "$tmp/$c/err" "SHA-256 mismatch for rustup-init $version (aarch64-apple-darwin)"
+for machine in "Linux x86_64" "Darwin arm64"; do
+  c="no-sysctl-${machine% *}"
+  init_run "$c" "$machine" "$pinned" "$tmp/init"
+  if [ "$got" = 0 ] && [ ! -e "$tmp/$c/sysctl.log" ]; then ok "$machine: sysctl is not asked"; else bad "$machine: exit $got, or sysctl was asked"; fi
+done
+init_path=
 # Each platform's sum is its own.
 n="$(sed -n 's/.*sum=\([0-9a-f]\{64\}\) ;;$/\1/p' "$script" | sort -u | grep -c .)"
 if [ "$n" = 4 ]; then ok "four platforms, four sums"; else bad "$n different sums, not 4"; fi

@@ -6,7 +6,8 @@
 # Each is run whole in a tree of its own, with stand-ins for all it calls: it
 # installs Rust and goes on to its own work with it; a rustup-init that is not
 # the pinned one stops it before cargo or anything after; and a box that has
-# Rust fetches nothing. And no script anywhere runs rustup's own unpinned
+# Rust fetches nothing. offbox-verify.sh's later steps find the Rust its build
+# step installed, each in a shell of its own. And no script anywhere runs rustup's own unpinned
 # installer. Offline.
 #
 #   bash pill/scripts/tests/rustup-bootstrap.sh
@@ -155,6 +156,14 @@ offbox_box() {
   for f in target/release/pill-hub target/release/pill-sendblue target/release/examples/stand_in_node client/app/dist/index.html client/sync/dist/bench/scale.js; do
     mkdir -p "$tree/pill/$(dirname "$f")"; : >"$tree/pill/$f"
   done
+  # The tests' node, which says what cargo it would build the real pill with.
+  exe "$tmp/$c/bin/node" <<'EOF'
+#!/bin/sh
+echo "node $*" >>"$BOX/log"
+case " $* " in *" --test "*) echo "tests with cargo at: $(command -v cargo || echo none)" >>"$BOX/log" ;; esac
+EOF
+  exe "$tree/pill/target/release/pill-release" </dev/null
+  exe "$tree/pill/scripts/check-install-keys.sh" </dev/null
 }
 n="offbox-verify.sh build"
 offbox_box offbox
@@ -165,6 +174,21 @@ has "$n: builds" "$tmp/$c/log" "cargo build --release -p pill-hub -p pill-gatewa
 run "$kit/init" -- build
 exits "$n, a second run: passes" 0
 again "$n"
+# Each later step is a shell of its own, with no ~/.cargo/bin on its PATH.
+for step in unit install; do
+  run "$kit/init" PILL_CHROME_BIN=/none -- "$step"
+  exits "offbox-verify.sh $step, after build: passes" 0
+  has "offbox-verify.sh $step: its tests find the cargo build installed" "$tmp/$c/log" "tests with cargo at: $tmp/$c/home/.cargo/bin/cargo"
+  again "offbox-verify.sh $step"
+done
+# With no Rust, neither puts it there: the tests run, and say what they skip.
+offbox_box offbox-none
+for step in unit install; do
+  run "$kit/init" PILL_CHROME_BIN=/none -- "$step"
+  exits "offbox-verify.sh $step, no Rust: passes" 0
+  has "offbox-verify.sh $step, no Rust: its tests run without cargo" "$tmp/$c/log" "tests with cargo at: none"
+  hasnt "offbox-verify.sh $step, no Rust: fetches nothing" "$tmp/$c/log" "curl"
+done
 offbox_box offbox-changed
 run "$kit/init-changed" -- build
 exits "$n, a changed rustup-init: fails" 1
