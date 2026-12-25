@@ -42,16 +42,37 @@ On macOS the hosting machine starts the CLI as `node --import <guard> <uber-cli>
 
 Other programs, other Keychain services and other `security` verbs are untouched. A CLI that is not a Node script (a future native build) does not start, rather than running unguarded: re-audit this section when the pinned version changes.
 
-## No trigger yet
+## Trigger: `rides.status_changed`
 
-The first version polled `rides status --json` every 30 s. Pill's
-`TriggerSpec` has no "emit when this field changes" rule, so without a
-`dedupe_key` or `{cursor}` it would have emitted every poll, including
-`result.trip: null`, and polling Uber's private API around the clock also
-risks the member's account. The trigger is removed. Ride-state tracking
-(`ride.status_changed`) is deferred until triggers can diff a field
-and poll only while a ride is active. `uber rides status --json` stays
-available to agents and scheduled routines.
+A `poll` of `uber rides status --json` every 15 s that passes on a change of
+state (`diff_fields`), never a page of events. The first version (removed
+2026-12-13) had no such rule and would have emitted every poll, `trip: null`
+included.
+
+- **What it prints.** `dist/main.js` 0.1.0: `{"ok": true, "result": {"state",
+  "trip", "lastRequest"}}`, `trip` null with no ride in progress, else `uuid`,
+  `status`, `headline`, `detail`, `fare`, `pickupEta`, `arrivalEta`,
+  `cancelable`, `pin`, `driver`, `vehicle`, `stops` and `route`.
+  `items_path` is `result`.
+- **What sets it off.** `state`, `trip.uuid`, `trip.status`,
+  `trip.driver.name` and `trip.vehicle.plate`. Arrival times, the car's
+  position and the route change at every read and are left out on purpose.
+- **What is kept.** The five watched fields of the last read, in the hosting
+  machine's own trigger store (`0600`). The first read only takes note.
+- **What whoever waits on it is given.** The whole of `rides status`, as an agent that
+  runs it is: the pickup PIN and the driver's name and plate are in it.
+- **Read-only.** `rides status` is Uber's own `read` risk and on the
+  Read-only list. It passes no blocked subcommand or flag.
+
+**Not proved live.** Its shape is read from the pinned package; no signed-in
+account has been polled. The CLI needs the member's Mac, Keychain and session.
+
+**Account risk: `subscription_only`.** This is Uber's private API with the
+member's own session. A routine left on would read it around the clock (5,760
+times a day), which risks the account; the first audit asked for polling only
+while a ride is active. So the trigger is `subscription_only`: the hub refuses
+it to every routine and View, and only a live subscription, which ends by
+itself, may use it. Nothing offers one yet, so nothing polls Uber today.
 
 ## `agent-browser` binding
 

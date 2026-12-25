@@ -7612,20 +7612,218 @@ impl TriggerEmptyExit {
 /// created_after={cursor}`). So a first poll never passes a flag an empty
 /// or broken value, nor lets a flag swallow the word after it.
 pub fn substitute_cursor(args: &[String], cursor: &str) -> Result<Vec<String>, String> {
+    substitute_trigger_args(args, cursor, &BTreeMap::new(), &BTreeMap::new())
+}
+
+/// What a parameter's place in a trigger's `command_args` starts with:
+/// `{param:repo}` is filled with the parameter `repo`.
+pub const PARAM_PLACEHOLDER_START: &str = "{param:";
+/// The most parameters one trigger declares, and the longest name of one.
+pub const TRIGGER_PARAMS_MAX: usize = 16;
+pub const TRIGGER_PARAM_NAME_MAX: usize = 64;
+/// The longest a parameter's value may be, in bytes: when its manifest
+/// says nothing (`max_len`), and whatever it says.
+pub const TRIGGER_PARAM_LEN_DEFAULT: usize = 256;
+pub const TRIGGER_PARAM_LEN_MAX: usize = 1_024;
+/// The longest a parameter's `pattern` may be, in bytes.
+pub const TRIGGER_PARAM_PATTERN_MAX: usize = 512;
+
+/// What a trigger's parameter holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerParamKind {
+    String,
+    /// A whole number, as `i64` writes it (`42`, never `042` or `+42`).
+    Integer,
+    /// `true` or `false`.
+    Boolean,
+}
+
+/// One parameter a trigger declares (`params`): what a routine may fill
+/// `{param:<name>}` in its `command_args` with. Read leniently on the wire
+/// (a key a later hub adds is passed over); the manifest's own reading is
+/// strict (`pill_plugin`'s `TriggerSpec`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerParamSpec {
+    #[serde(rename = "type")]
+    pub kind: TriggerParamKind,
+    /// What it is, for whoever fills it. Left out on the wire.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// A string's: a regular expression the whole value matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// A string's: its longest, in bytes ([`TRIGGER_PARAM_LEN_DEFAULT`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_len: Option<usize>,
+    /// The flag its word is the value of (`--repo` in `["--repo",
+    /// "{param:repo}"]`): left out with it when it is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
+}
+
+/// Whether a parameter's name is one: a lower-case letter, then lower-case
+/// letters, digits and `_`, at most [`TRIGGER_PARAM_NAME_MAX`].
+pub fn trigger_param_name_ok(name: &str) -> bool {
+    name.len() <= TRIGGER_PARAM_NAME_MAX && name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// A parameter's `pattern` as it is matched: against the whole value,
+/// whatever it says of its own ends. Compile the pattern by itself first,
+/// so one that closes this group (`a)|(b`) is refused.
+pub fn whole_value_pattern(pattern: &str) -> String {
+    format!(r"\A(?:{pattern})\z")
+}
+
+/// What a parameter's value must be whoever declares it: not empty (one
+/// not set is left out), at most [`TRIGGER_PARAM_LEN_MAX`] bytes, on one
+/// line with no control character (a tab or a NUL included), and never
+/// starting with `-`, where it would read as a flag, but for a whole
+/// number.
+pub fn trigger_param_text_ok(name: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("the parameter `{name}` is empty: leave it out instead"));
+    }
+    if value.len() > TRIGGER_PARAM_LEN_MAX {
+        return Err(format!("the parameter `{name}` is at most {TRIGGER_PARAM_LEN_MAX} bytes"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("the parameter `{name}` holds no line break, tab, NUL or other control character"));
+    }
+    if value.starts_with('-') && !whole_number(value) {
+        return Err(format!("the parameter `{name}` starts with `-`, which would read as a flag"));
+    }
+    Ok(())
+}
+
+/// Whether text is a whole number written as `i64` writes it.
+fn whole_number(text: &str) -> bool {
+    text.parse::<i64>().is_ok_and(|n| n.to_string() == text)
+}
+
+impl TriggerParamSpec {
+    /// Whether a value may fill it: as [`trigger_param_text_ok`] says, of
+    /// its type, within its length, matching its pattern, and naming no
+    /// path out of the run's own folder ([`escapes_with`]). A negative
+    /// number fills only one that is a `flag`'s value, so no word a caller
+    /// wrote is ever read as a flag. `matches` runs a pattern this side
+    /// compiles (`pattern`, `value`): this crate holds no engine for one.
+    pub fn check(&self, name: &str, value: &str, opts: EscapeOptions, matches: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<(), String> {
+        trigger_param_text_ok(name, value)?;
+        match self.kind {
+            TriggerParamKind::Integer if !whole_number(value) => return Err(format!("the parameter `{name}` is a whole number")),
+            TriggerParamKind::Boolean if value != "true" && value != "false" => return Err(format!("the parameter `{name}` is `true` or `false`")),
+            _ => {}
+        }
+        if value.starts_with('-') && (self.kind != TriggerParamKind::Integer || self.flag.is_none()) {
+            return Err(format!("the parameter `{name}` starts with `-`, which would read as a flag"));
+        }
+        if self.kind == TriggerParamKind::String {
+            let most = self.max_len.unwrap_or(TRIGGER_PARAM_LEN_DEFAULT).min(TRIGGER_PARAM_LEN_MAX);
+            if value.len() > most {
+                return Err(format!("the parameter `{name}` is at most {most} bytes"));
+            }
+            if let Some(pattern) = &self.pattern {
+                if !matches(pattern, value).map_err(|why| format!("the parameter `{name}`'s pattern cannot be read: {why}"))? {
+                    return Err(format!("the parameter `{name}` does not match {pattern:?}"));
+                }
+            }
+        }
+        if escapes_with(value, opts) {
+            return Err(format!("the parameter `{name}` names a path outside the integration's own folder"));
+        }
+        Ok(())
+    }
+}
+
+/// A trigger's parameters as a routine fills them, held to what its
+/// manifest declares: each one of its own ([`TriggerParamSpec::check`]),
+/// and every required one there. The hub checks them as a routine is made
+/// and each time it is sent; the node checks them again before every run.
+pub fn check_trigger_params(
+    specs: &BTreeMap<String, TriggerParamSpec>,
+    params: &BTreeMap<String, String>,
+    opts: EscapeOptions,
+    matches: &dyn Fn(&str, &str) -> Result<bool, String>,
+) -> Result<(), String> {
+    for (name, value) in params {
+        let spec = specs.get(name).ok_or_else(|| match specs.len() {
+            0 => format!("this trigger takes no parameters, and `{name}` is given"),
+            _ => format!("this trigger takes no parameter `{name}` (it takes {})", specs.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")),
+        })?;
+        spec.check(name, value, opts, matches)?;
+    }
+    match specs.iter().find(|(name, spec)| spec.required && !params.contains_key(*name)) {
+        Some((name, _)) => Err(format!("this trigger needs the parameter `{name}`")),
+        None => Ok(()),
+    }
+}
+
+/// The parameters a word of `command_args` names (`{param:<name>}`), in
+/// order; one that never closes is an error.
+pub fn word_params(word: &str) -> Result<Vec<&str>, String> {
+    let mut names = Vec::new();
+    let mut rest = word;
+    while let Some(at) = rest.find(PARAM_PLACEHOLDER_START) {
+        let after = &rest[at + PARAM_PLACEHOLDER_START.len()..];
+        let end = after.find('}').ok_or_else(|| format!("{word:?} opens {PARAM_PLACEHOLDER_START} and never closes it"))?;
+        names.push(&after[..end]);
+        rest = &after[end + 1..];
+    }
+    Ok(names)
+}
+
+/// A trigger's `command_args` with `{cursor}` ([`substitute_cursor`]) and
+/// each `{param:<name>}` filled. Each word is read once, left to right, so
+/// a value that itself says `{cursor}` or `{param:x}` stays the text it is.
+/// A word whose parameter is not set goes, with the `flag` it declares
+/// when that is the word just before it; one that is required, or that no
+/// one declared, is an error. The values are the caller's to have checked
+/// ([`check_trigger_params`]).
+pub fn substitute_trigger_args(args: &[String], cursor: &str, params: &BTreeMap<String, String>, specs: &BTreeMap<String, TriggerParamSpec>) -> Result<Vec<String>, String> {
     if cursor.starts_with('-') || cursor.contains(['\n', '\r', '\0']) {
         return Err(format!("cursor {cursor:?} starts with - or holds a line break or NUL"));
     }
-    if !cursor.is_empty() {
-        return Ok(args.iter().map(|arg| arg.replace(CURSOR_PLACEHOLDER, cursor)).collect());
-    }
     let mut out: Vec<String> = Vec::with_capacity(args.len());
     for arg in args {
-        if !arg.contains(CURSOR_PLACEHOLDER) {
-            out.push(arg.clone());
-            continue;
+        let mut filled = String::with_capacity(arg.len());
+        let mut no_cursor = false;
+        let mut unset: Option<&TriggerParamSpec> = None;
+        let mut rest = arg.as_str();
+        while let Some(at) = rest.find('{') {
+            filled.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if let Some(after) = rest.strip_prefix(CURSOR_PLACEHOLDER) {
+                no_cursor |= cursor.is_empty();
+                filled.push_str(cursor);
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix(PARAM_PLACEHOLDER_START) {
+                let (name, after) = after.split_once('}').ok_or_else(|| format!("{arg:?} opens {PARAM_PLACEHOLDER_START} and never closes it"))?;
+                let spec = specs.get(name).ok_or_else(|| format!("{arg:?} names a parameter the trigger does not declare"))?;
+                match params.get(name) {
+                    Some(value) => filled.push_str(value),
+                    None if spec.required => return Err(format!("this trigger needs the parameter `{name}`")),
+                    None => unset = Some(spec),
+                }
+                rest = after;
+            } else {
+                filled.push('{');
+                rest = &rest[1..];
+            }
         }
-        if !arg.starts_with('-') && out.last().is_some_and(|flag| flag.starts_with('-') && flag.len() > 1 && !flag.contains('=') && flag != "--") {
-            out.pop();
+        filled.push_str(rest);
+        if let Some(spec) = unset {
+            if spec.flag.is_some() && out.last() == spec.flag.as_ref() {
+                out.pop();
+            }
+        } else if no_cursor {
+            if !arg.starts_with('-') && out.last().is_some_and(|flag| flag.starts_with('-') && flag.len() > 1 && !flag.contains('=') && flag != "--") {
+                out.pop();
+            }
+        } else {
+            out.push(filled);
         }
     }
     Ok(out)
@@ -9185,6 +9383,85 @@ mod tests {
         // Merged into the last one kept, not the one next in the list: one
         // nested in the middle (`#23538` Review 1 M-1).
         assert_eq!(merged_match_intervals(b"abcdefghijklm", &["abcdefghij", "cd", "fghijklm"]), vec![(0, 13)]);
+    }
+
+    fn a_param(kind: TriggerParamKind) -> TriggerParamSpec {
+        TriggerParamSpec { kind, description: "One.".into(), required: false, pattern: None, max_len: None, flag: None }
+    }
+
+    /// A stand-in for the engine the hub and the node each bring: "ends in".
+    fn ends_in(pattern: &str, value: &str) -> Result<bool, String> {
+        Ok(value.ends_with(pattern))
+    }
+
+    #[test]
+    fn a_triggers_parameter_is_held_to_its_type_and_never_reads_as_a_flag_a_path_or_a_second_line() {
+        use TriggerParamKind::*;
+        let check = |spec: &TriggerParamSpec, value: &str| spec.check("p", value, EscapeOptions::default(), &ends_in);
+        for good in ["octo/app", "a b; rm -rf", "$(id)", "x=1", "naïve", "{cursor}", "a-b"] {
+            assert!(check(&a_param(String), good).is_ok(), "one argument, never a shell's: {good:?}");
+        }
+        for bad in ["", "-x", "--hostname=evil", "-1", "a\nb", "a\rb", "a\tb", "a\0b", "\u{85}", "/etc/passwd", "~/.ssh", "../x", "a/../../b", "file:/etc/hosts", "x=/etc/passwd"] {
+            assert!(check(&a_param(String), bad).is_err(), "{bad:?}");
+        }
+        // Its length, in bytes: the default, its own, and never past the most.
+        assert!(check(&a_param(String), &"x".repeat(TRIGGER_PARAM_LEN_DEFAULT)).is_ok() && check(&a_param(String), &"x".repeat(TRIGGER_PARAM_LEN_DEFAULT + 1)).is_err());
+        let short = TriggerParamSpec { max_len: Some(3), ..a_param(String) };
+        assert!(check(&short, "abc").is_ok() && check(&short, "éé").is_err());
+        let wide = TriggerParamSpec { max_len: Some(usize::MAX), ..a_param(String) };
+        assert!(check(&wide, &"x".repeat(TRIGGER_PARAM_LEN_MAX + 1)).is_err());
+        let patterned = TriggerParamSpec { pattern: Some("app".into()), ..a_param(String) };
+        assert!(check(&patterned, "octo/app").is_ok() && check(&patterned, "octo/api").unwrap_err().contains("does not match"));
+        // A whole number as it is written; negative only as its flag's value.
+        let flagged = TriggerParamSpec { flag: Some("--offset".into()), ..a_param(Integer) };
+        assert!(check(&flagged, "-5").is_ok() && check(&flagged, "42").is_ok());
+        assert!(check(&a_param(Integer), "-5").is_err(), "a word of its own would read as a flag");
+        for bad in ["042", "+42", "4.2", "1e3", "x", " 4", "99999999999999999999"] {
+            assert!(check(&flagged, bad).is_err(), "{bad:?}");
+        }
+        assert!(check(&a_param(Boolean), "true").is_ok() && check(&a_param(Boolean), "false").is_ok());
+        for bad in ["True", "1", "yes"] {
+            assert!(check(&a_param(Boolean), bad).is_err(), "{bad:?}");
+        }
+        // Held to the run's own switches, and to a Windows host's paths.
+        let on = |opts: EscapeOptions, value: &str| a_param(String).check("p", value, opts, &ends_in);
+        assert!(on(EscapeOptions { block_bare_env_vars: true, ..Default::default() }, "$HOME").is_err());
+        assert!(on(EscapeOptions { block_drive_relative: true, ..Default::default() }, "C:x").is_err());
+
+        let specs = BTreeMap::from([("repo".to_owned(), TriggerParamSpec { required: true, ..a_param(String) }), ("n".to_owned(), a_param(Integer))]);
+        let all = |params: &[(&str, &str)]| check_trigger_params(&specs, &params.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), EscapeOptions::default(), &ends_in);
+        assert!(all(&[("repo", "a/b")]).is_ok() && all(&[("repo", "a/b"), ("n", "3")]).is_ok());
+        assert!(all(&[("n", "3")]).unwrap_err().contains("needs the parameter `repo`"));
+        assert!(all(&[("repo", "a/b"), ("host", "x")]).unwrap_err().contains("takes no parameter `host`"));
+        assert!(all(&[("repo", "a/b"), ("n", "x")]).is_err());
+    }
+
+    #[test]
+    fn a_triggers_words_are_filled_once_and_one_not_set_goes_with_its_flag() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let specs = BTreeMap::from([
+            ("repo".to_owned(), TriggerParamSpec { flag: Some("--repo".into()), ..a_param(TriggerParamKind::String) }),
+            ("state".to_owned(), a_param(TriggerParamKind::String)),
+            ("id".to_owned(), TriggerParamSpec { required: true, ..a_param(TriggerParamKind::Integer) }),
+        ]);
+        let set = |params: &[(&str, &str)]| params.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>();
+        let args = words(&["list", "{param:id}", "--json", "--repo", "{param:repo}", "--state={param:state}", "--since", ">{cursor}"]);
+        let fill = |cursor: &str, params: &[(&str, &str)]| substitute_trigger_args(&args, cursor, &set(params), &specs);
+        assert_eq!(fill("c1", &[("id", "7"), ("repo", "o/r"), ("state", "open")]).unwrap(), words(&["list", "7", "--json", "--repo", "o/r", "--state=open", "--since", ">c1"]));
+        assert_eq!(fill("", &[("id", "7")]).unwrap(), words(&["list", "7", "--json"]), "each unset word with its own flag, and no other: `--json` stays");
+        assert!(fill("c1", &[]).unwrap_err().contains("needs the parameter `id`"));
+        // Read once: a value that says a placeholder stays that text.
+        assert_eq!(fill("c1", &[("id", "7"), ("repo", "{cursor}"), ("state", "{param:id}")]).unwrap()[4..6], words(&["{cursor}", "--state={param:id}"]));
+        assert_eq!(fill("{param:id}", &[("id", "7")]).unwrap().last().unwrap(), ">{param:id}", "nor does a cursor");
+        // The hub keeps the cursor for the node to fill.
+        assert_eq!(fill(CURSOR_PLACEHOLDER, &[("id", "7")]).unwrap(), words(&["list", "7", "--json", "--since", ">{cursor}"]));
+        // A cursor alone is filled as ever, other braces left as they are.
+        assert_eq!(substitute_cursor(&words(&["--jq", ".[] | {id}", "{cursor}{cursor}"]), "c").unwrap(), words(&["--jq", ".[] | {id}", "cc"]));
+        for bad in ["{param:nope}", "{param:id"] {
+            assert!(substitute_trigger_args(&words(&[bad]), "c", &set(&[("id", "7")]), &specs).is_err(), "{bad}");
+        }
+        assert_eq!(word_params("a{param:x}b{param:y}").unwrap(), ["x", "y"]);
+        assert!(word_params("{param:x").is_err());
     }
 
     #[test]

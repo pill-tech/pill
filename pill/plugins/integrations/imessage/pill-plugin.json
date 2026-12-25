@@ -3,7 +3,7 @@
   "id": "dev.pill.imessage",
   "name": "iMessage",
   "aliases": ["SMS", "Apple Messages"],
-  "version": "0.2.1",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -119,6 +119,7 @@
     "os_permissions": ["full_disk_access", "automation"],
     "test_args": ["chats", "--limit", "1", "--json"]
   },
+  "triggers_policy": "enabled",
   "triggers": [
     {
       "kind": "stream",
@@ -127,6 +128,7 @@
       "description": "A message arrives in, or is sent from, any chat. imsg watches the local Messages database; nothing listens on the network. An edit or unsend reuses the message's guid, so with dedupe on guid only the first version of a message is passed on.",
       "command_args": ["watch", "--json"],
       "dedupe_key": "guid",
+      "filter_fields": ["chat_id", "chat_guid", "sender", "is_from_me"],
       "event_schema": {
         "type": "object",
         "required": ["id", "guid", "chat_id", "created_at"],

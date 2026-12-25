@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use std::collections::BTreeMap;
+
 use pill_plugin::integration::{IntegrationManifest, TriggerKind, TriggerOrder};
 use pill_plugin::runner::{substitute_cursor, RunnerError};
 use serde_json::{json, Value};
@@ -200,9 +202,259 @@ fn githubs_polls_each_read_their_own_cursor_scoped_to_the_account() {
         let required: Vec<&str> = schema["required"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
         assert!(required.contains(&cursor) && required.contains(&"url"), "{id}: {required:?}");
         // No cursor yet: the filter that takes it goes, the scope stays.
-        let first = substitute_cursor(args, "").unwrap();
+        let first = substitute_cursor(&github.trigger_args(poll, &params(&[]), None).unwrap(), "").unwrap();
         assert!(!first.iter().any(|a| a == filter) && first.windows(2).any(|w| w == scope), "{id}: {first:?}");
     }
     let merged = github.routine_trigger("prs.merged", None, false).unwrap();
     assert!(merged.command_args.iter().any(|a| a == "--merged"), "merged ones only, before its first cursor too");
+}
+
+// ------------------------------------------------- Trigger Engine v2
+
+fn params(of: &[(&str, &str)]) -> BTreeMap<String, String> {
+    of.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+}
+
+fn filter(field: &str) -> pill_proto::TriggerMatchFilter {
+    serde_json::from_value(json!({ "clauses": [{ "field": field, "op": "eq", "value": "x" }] })).unwrap()
+}
+
+/// Every one of GitHub's polls may be narrowed to one repository; with none
+/// named, it runs the words it ran before it could be.
+#[test]
+fn githubs_polls_narrow_to_one_repository_and_run_as_before_without_one() {
+    let github = checked(bundled("github")).expect("checks clean");
+    for trigger in &github.triggers {
+        let id = &trigger.id;
+        let before: Vec<String> = trigger.command_args.iter().filter(|a| *a != "--repo" && *a != "{param:repo}").cloned().collect();
+        assert_eq!(github.trigger_args(trigger, &params(&[]), None).unwrap(), before, "{id}");
+        let one = github.trigger_args(trigger, &params(&[("repo", "octo-org/app.js")]), None).unwrap();
+        assert!(one.windows(2).any(|w| w == ["--repo", "octo-org/app.js"]) && one.iter().any(|a| a.contains("{cursor}")), "{id}: the cursor is the node's to fill: {one:?}");
+        // gh splits `--repo` on commas, and `..` is no repository.
+        for bad in ["octo", "octo/app,evil/x", "a/b/c", "octo/..", "-R/x", "octo/app\n", " octo/app", "octo/app --hostname x", ""] {
+            assert!(github.trigger_args(trigger, &params(&[("repo", bad)]), None).is_err(), "{id}: {bad:?}");
+        }
+        assert!(github.trigger_args(trigger, &params(&[("host", "x")]), None).unwrap_err().contains("takes no parameter `host`"), "{id}");
+        assert!(github.trigger_args(trigger, &params(&[]), Some(&filter("author.login"))).is_ok(), "{id}");
+        let asked = &trigger.command_args[trigger.command_args.iter().position(|a| a == "--json").unwrap() + 1];
+        for field in &trigger.filter_fields {
+            assert!(asked.split(',').any(|f| Some(f) == field.split('.').next()), "{id}: gh is never asked for `{field}`: {asked}");
+        }
+        let refused = github.trigger_args(trigger, &params(&[]), Some(&filter("url"))).unwrap_err();
+        assert!(refused.contains("cannot be filtered on `url`") && refused.contains("`author.login`"), "{id}: {refused}");
+    }
+    // One whose manifest names no field to filter on takes no filter.
+    let mut unfiltered = bundled("github");
+    unfiltered["triggers"][0].as_object_mut().unwrap().remove("filter_fields");
+    let unfiltered = checked(unfiltered).unwrap();
+    assert!(unfiltered.trigger_args(&unfiltered.triggers[0], &params(&[]), Some(&filter("author.login"))).unwrap_err().contains("takes no filter"));
+}
+
+/// A filter on a field an event never carries passes nothing on, in
+/// silence: each shipped trigger's `filter_fields` are in its own schema.
+#[test]
+fn every_shipped_filter_field_is_one_its_events_carry() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
+    let mut read = 0;
+    for folder in std::fs::read_dir(root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()) {
+        let raw = bundled(&folder);
+        for trigger in raw["triggers"].as_array().into_iter().flatten() {
+            for field in trigger["filter_fields"].as_array().into_iter().flatten().chain(trigger["diff_fields"].as_array().into_iter().flatten()) {
+                let field = field.as_str().unwrap();
+                let watched = trigger["diff_fields"].as_array().is_some_and(|all| all.iter().any(|f| f == field));
+                let path = if watched { format!("snapshot.{field}") } else { field.to_owned() };
+                // `current` and `previous` are keyed by the watched fields.
+                if path.starts_with("current.") || path.starts_with("previous.") {
+                    continue;
+                }
+                let mut at = &trigger["event_schema"];
+                for part in path.split('.') {
+                    at = &at["properties"][part];
+                }
+                assert!(at.is_object(), "{folder} {}: `{field}` is not in its event_schema", trigger["id"]);
+                read += 1;
+            }
+        }
+    }
+    assert!(read > 20, "{read}");
+}
+
+#[test]
+fn ubers_ride_is_polled_for_a_change_of_state_with_a_read_only_command() {
+    let uber = checked(bundled("uber")).expect("checks clean");
+    // Its audit: polled around the clock, the account is at risk.
+    let refused = uber.routine_trigger("rides.status_changed", None, false).unwrap_err();
+    assert!(refused.contains("only for a live subscription"), "never a routine's: {refused}");
+    let ride = uber.triggers.iter().find(|t| t.id == "rides.status_changed").unwrap();
+    assert!(ride.is_diff() && ride.cursor_field.is_none());
+    assert_eq!(uber.trigger_args(ride, &params(&[]), Some(&filter("snapshot.trip.status"))).unwrap(), words(&["rides", "status", "--json"]));
+    let moving = ["trip.pickupEta", "trip.arrivalEta", "trip.vehicle.location", "trip.route"];
+    assert!(ride.diff_fields.iter().all(|f| !moving.contains(&f.as_str())), "what changes at every read sets nothing off");
+}
+
+/// One trigger over GitHub's, `change`d, as the validator reads it.
+fn narrowed(change: impl FnOnce(&mut Value)) -> Result<IntegrationManifest, String> {
+    let mut raw = bundled("github");
+    raw.as_object_mut().unwrap().remove("provides");
+    raw.as_object_mut().unwrap().remove("adapters");
+    let mut trigger = json!({
+        "kind": "poll", "id": "x.changed", "name": "X", "command_args": ["run", "list", "--repo", "{param:repo}", "--since", "{cursor}"],
+        "poll_interval_secs": 60, "cursor_field": "at", "dedupe_key": "id",
+        "params": { "repo": { "type": "string", "description": "The repository.", "flag": "--repo" } }
+    });
+    change(&mut trigger);
+    raw["triggers"] = json!([trigger]);
+    checked(raw)
+}
+
+fn says(change: impl FnOnce(&mut Value), words: &str) {
+    let refused = narrowed(change).expect_err(words);
+    assert!(refused.contains(words), "{words}: {refused}");
+}
+
+#[test]
+fn a_manifests_params_are_well_formed_used_and_never_a_subcommand_or_a_flags_name() {
+    narrowed(|_| {}).expect("a flag's value, left out with its flag");
+    narrowed(|t| {
+        t["command_args"] = json!(["run", "view", "{param:id}", "--state={param:state}", "--n", "{param:n}", "--since", "{cursor}"]);
+        t["params"] = json!({
+            "id": { "type": "string", "description": "The run.", "required": true, "pattern": "[A-Z]{2}[0-9]+" },
+            "state": { "type": "boolean", "description": "Open only." },
+            "n": { "type": "integer", "description": "How many.", "flag": "--n" }
+        });
+    })
+    .expect("a patterned word of its own, a joined flag and a typed one");
+
+    let args = |words: Value| move |t: &mut Value| t["command_args"] = words;
+    let repo = |spec: Value| move |t: &mut Value| t["params"]["repo"] = spec;
+    says(args(json!(["run", "list", "--since", "{cursor}"])), "fills nothing in command_args");
+    says(args(json!(["run", "list", "--repo", "{param:repo}", "--org", "{param:org}"])), "which params does not declare");
+    says(args(json!(["run", "list", "--repo", "{param:repo"])), "never closes it");
+    says(args(json!(["run", "list", "--other", "{param:repo}"])), "does not follow its flag --repo");
+    let bare = json!({ "type": "string", "description": "The repository." });
+    let with = |words: Value, spec: Value| {
+        move |t: &mut Value| {
+            t["command_args"] = words;
+            t["params"]["repo"] = spec;
+        }
+    };
+    says(with(json!(["run", "list", "--repo", "{param:repo}"]), bare.clone()), "name it as its flag");
+    says(with(json!(["run", "{param:repo}"]), bare.clone()), "a string needs a pattern");
+    says(with(json!(["{param:repo}", "list"]), json!({ "type": "string", "description": "x", "pattern": "[a-z]+" })), "never the first");
+    says(with(json!(["run", "list", "--{param:repo}"]), bare.clone()), "part of a flag's name");
+    says(with(json!(["run", "list", "--{param:repo}=x"]), bare), "part of a flag's name");
+    // The cursor's word goes whole on a first poll: never with a parameter in it.
+    says(with(json!(["run", "list", "--jql", "project={param:repo} AND updated>{cursor}"]), json!({ "type": "string", "description": "x", "flag": "--jql" })), "give each a word of its own");
+    says(with(json!(["run", "list", "--{cursor}={param:repo}"]), json!({ "type": "string", "description": "x" })), "give each a word of its own");
+    says(repo(json!({ "type": "string", "description": " ", "flag": "--repo" })), "needs a description");
+    says(repo(json!({ "type": "integer", "description": "x", "pattern": "x", "flag": "--repo" })), "only a string takes pattern");
+    says(repo(json!({ "type": "string", "description": "x", "max_len": 0, "flag": "--repo" })), "max_len is 1 to 1024");
+    says(repo(json!({ "type": "string", "description": "x", "pattern": "(", "flag": "--repo" })), "pattern cannot be read");
+    // Two halves that would close the group a whole value is matched in.
+    says(repo(json!({ "type": "string", "description": "x", "pattern": "a)|(?:b", "flag": "--repo" })), "pattern cannot be read");
+    says(repo(json!({ "type": "string", "description": "x", "flag": "repo" })), "flag is not one flag");
+    says(repo(json!({ "type": "string", "description": "x", "flag": "--repo", "shell": true })), "unknown field");
+    says(repo(json!({ "type": "path", "description": "x", "flag": "--repo" })), "unknown variant");
+    says(|t| t["params"]["Repo"] = json!({ "type": "string", "description": "x" }), "is not lower-case letters");
+}
+
+#[test]
+fn a_value_is_matched_whole_and_the_filled_words_are_still_held_to_the_blocked_lists() {
+    let one = narrowed(|t| t["params"]["repo"]["pattern"] = json!("a|b")).unwrap();
+    let at = |value: &str| one.trigger_args(&one.triggers[0], &params(&[("repo", value)]), None);
+    assert!(at("a").is_ok() && at("b").is_ok());
+    for bad in ["ab", "ax", "xb", "a\n"] {
+        assert!(at(bad).is_err(), "{bad:?} matches in part only");
+    }
+}
+
+#[test]
+fn a_manifests_filter_and_diff_fields_are_paths_it_can_read() {
+    let diff = |t: &mut Value| {
+        t["command_args"] = json!(["run", "view", "--repo", "{param:repo}"]);
+        t.as_object_mut().unwrap().remove("cursor_field");
+        t["diff_fields"] = json!(["status", "job.name"]);
+    };
+    let read = narrowed(diff).expect("a poll of a state needs no cursor");
+    let written = serde_json::to_value(&read.triggers[0]).unwrap();
+    assert_eq!(written["diff_fields"], json!(["status", "job.name"]));
+    narrowed(|t| {
+        diff(t);
+        t["filter_fields"] = json!(["change", "changed_fields", "current.status", "previous.status", "snapshot.job.name"]);
+    })
+    .expect("each of these is in its event");
+    for field in ["status", "current.job.name", "current.other", "snapshot", "job.name"] {
+        says(
+            |t| {
+                diff(t);
+                t["filter_fields"] = json!([field]);
+            },
+            "is no field of a change of state",
+        );
+    }
+    let and = |more: fn(&mut Value)| {
+        move |t: &mut Value| {
+            diff(t);
+            more(t);
+        }
+    };
+    says(and(|t| t["cursor_field"] = json!("at")), "takes no cursor_field");
+    says(and(|t| t["command_args"] = json!(["run", "view", "--repo", "{param:repo}", "--since", "{cursor}"])), "no {cursor}");
+    says(and(|t| t["order"] = json!("newest_first")), "no order");
+    says(
+        and(|t| {
+            t["kind"] = json!("stream");
+            t.as_object_mut().unwrap().remove("poll_interval_secs");
+        }),
+        "a stream trigger takes no diff_fields",
+    );
+    says(|t| t["filter_fields"] = json!(["a..b"]), "is not a dotted path");
+    says(|t| t["filter_fields"] = json!(["a", "a"]), "twice");
+    says(|t| t["filter_fields"] = json!((0..33).map(|n| format!("f{n}")).collect::<Vec<_>>()), "more than 32 filter_fields");
+    says(|t| drop(t.as_object_mut().unwrap().remove("cursor_field")), "needs cursor_field");
+    narrowed(|t| t["dedupe_key"] = json!("id+fields.updated")).expect("known by both together");
+    for key in ["id+", "+id", "id+id", "a+b+c+d+e", "id+a..b", "id + at"] {
+        says(|t| t["dedupe_key"] = json!(key), "joins 2 to 4 dotted paths");
+    }
+}
+
+#[test]
+fn triggers_policy_says_what_triggers_does() {
+    let with = |policy: Value, reason: Value, triggers: bool| {
+        let mut raw = bundled("github");
+        let map = raw.as_object_mut().unwrap();
+        map.remove("provides");
+        map.remove("adapters");
+        if !triggers {
+            map.remove("triggers");
+        }
+        for (key, value) in [("triggers_policy", policy), ("triggers_none_reason", reason)] {
+            map.remove(key);
+            if !value.is_null() {
+                map.insert(key.into(), value);
+            }
+        }
+        checked(raw)
+    };
+    assert!(with(json!(null), json!(null), true).is_ok() && with(json!(null), json!(null), false).is_ok(), "not said: still read, for now");
+    assert!(with(json!("enabled"), json!(null), true).is_ok());
+    for reason in ["stateless_local_tool", "reference_lookup", "write_only_action", "no_upstream_read_api", "sensitive_or_owner_opt_out"] {
+        let read = with(json!("none"), json!(reason), false).unwrap_or_else(|why| panic!("{reason}: {why}"));
+        assert_eq!(serde_json::to_value(&read).unwrap()["triggers_policy"], "none");
+    }
+    for (policy, reason, triggers, words) in [
+        (json!("enabled"), json!(null), false, "declares no triggers"),
+        (json!("none"), json!("reference_lookup"), true, "declares triggers"),
+        (json!("none"), json!(null), false, "needs triggers_none_reason"),
+        (json!(null), json!("reference_lookup"), false, "goes with triggers_policy"),
+        (json!("enabled"), json!("reference_lookup"), true, "goes with triggers_policy"),
+        (json!("none"), json!("later"), false, "unknown variant"),
+        (json!("some"), json!(null), true, "unknown variant"),
+    ] {
+        let refused = with(policy.clone(), reason.clone(), triggers).expect_err(words);
+        assert!(refused.contains(words), "{policy} {reason}: {refused}");
+    }
+    for id in ["wacli", "imessage", "zoho-cliq", "github", "uber"] {
+        assert_eq!(bundled(id)["triggers_policy"], "enabled", "{id}");
+    }
 }

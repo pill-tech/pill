@@ -249,7 +249,7 @@ function trim(m, folder) {
   out.runtime = pick(rt, ["mode", "command", "remote_mcp_url", "os_support", "execution_locality", "capability_tiers", "per_machine", "proxy_allowed", "proxy_opt_in", "proxy_max_tier"]);
   // How the program gets onto a machine, by its strategy alone: what "Version" says of it (`versionSays`).
   if (m.install?.strategy) out.install = { strategy: m.install.strategy };
-  if (Array.isArray(m.triggers)) out.triggers = m.triggers.map((t) => pick(t, ["id", "name", "kind", "poll_interval_secs", "description"]));
+  if (Array.isArray(m.triggers)) out.triggers = m.triggers.map((t) => pick(t, ["id", "name", "kind", "poll_interval_secs", "description", "subscription_only"]));
   const a = m.auth ?? {};
   out.auth = way(a);
   if (Array.isArray(a.providers)) {

@@ -3,7 +3,7 @@
   "id": "dev.pill.github",
   "name": "GitHub",
   "aliases": ["Git", "GitHub Actions"],
-  "version": "0.3.0",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -253,16 +253,27 @@
     "login_args": ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https", "--insecure-storage", "--scopes", "repo,read:org,gist,workflow,admin:org,project,notifications,user,delete_repo,write:packages,delete:packages,write:discussion,admin:public_key,admin:gpg_key,admin:repo_hook,admin:org_hook,codespace"],
     "test_args": ["api", "user"]
   },
+  "triggers_policy": "enabled",
   "triggers": [
     {
       "kind": "poll",
       "id": "prs.opened",
       "name": "Pull request opened",
       "description": "A pull request that involves you (author, assignee, mention, commenter or review request) was created.",
-      "command_args": ["search", "prs", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,isDraft,repository,author"],
+      "command_args": ["search", "prs", "--repo", "{param:repo}", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,isDraft,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "createdAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state", "isDraft"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "createdAt", "repository"],
@@ -295,10 +306,20 @@
       "id": "issues.created",
       "name": "Issue created",
       "description": "An issue that involves you (author, assignee, mention or commenter) was created.",
-      "command_args": ["search", "issues", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,labels,repository,author"],
+      "command_args": ["search", "issues", "--repo", "{param:repo}", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,labels,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "createdAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "createdAt", "repository"],
@@ -331,10 +352,20 @@
       "id": "prs.review_requested",
       "name": "Review requested",
       "description": "An open pull request newly asks for your review (once per PR).",
-      "command_args": ["search", "prs", "--review-requested", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,isDraft,repository,author"],
+      "command_args": ["search", "prs", "--repo", "{param:repo}", "--review-requested", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,isDraft,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "updatedAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state", "isDraft"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "updatedAt", "repository"],
@@ -367,10 +398,20 @@
       "id": "prs.merged",
       "name": "Pull request merged",
       "description": "A pull request that involves you (author, assignee, mention, commenter or review request) was merged.",
-      "command_args": ["search", "prs", "--involves", "@me", "--merged", "--merged-at", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,closedAt,state,repository,author"],
+      "command_args": ["search", "prs", "--repo", "{param:repo}", "--involves", "@me", "--merged", "--merged-at", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,closedAt,state,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "closedAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "closedAt", "repository"],
@@ -402,10 +443,20 @@
       "id": "issues.assigned",
       "name": "Issue assigned to you",
       "description": "An open issue is newly assigned to you (once per issue).",
-      "command_args": ["search", "issues", "--assignee", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,labels,repository,author"],
+      "command_args": ["search", "issues", "--repo", "{param:repo}", "--assignee", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,labels,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "updatedAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "updatedAt", "repository"],

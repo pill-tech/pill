@@ -816,11 +816,12 @@ fn program_slots(ctx: &Ctx, sight: &Sight, when: &RoutineWhen, does: &RoutineDoe
             Slot { name: "Watcher", raw_words: raw(&words, &watch.runs_on)?, runs_on: Some(at), words, script: Some(watch.script.clone()), wakes: None }
         }
         RoutineWhen::IntegrationTrigger(trigger) => {
-            let words = format!(
-                "Integration trigger (each event sets the routine off; outbound only, never a webhook): `{}` of `{}`, profile `{}`, run on the machine that keeps that profile; {}debounce {} ms; {}.",
+            let mut words = format!(
+                "Integration trigger (each event sets the routine off; outbound only, never a webhook): `{}` of `{}`, profile `{}`, run on the machine that keeps that profile; {}{}debounce {} ms; {}.",
                 trigger.trigger_id,
                 trigger.integration_id,
                 trigger.profile_id,
+                trigger.scope_words(),
                 match trigger.poll_interval_secs {
                     Some(secs) => format!("a poll slowed to every {secs} s at least; "),
                     None => String::new(),
@@ -828,6 +829,10 @@ fn program_slots(ctx: &Ctx, sight: &Sight, when: &RoutineWhen, does: &RoutineDoe
                 debounce_or_default(trigger.debounce_ms),
                 if trigger.coalesce { "events in the wait fold into one run" } else { "events in the wait are dropped" },
             );
+            if let Some(scope) = trigger.scope_verbatim() {
+                words.push('\n');
+                words.push_str(&scope);
+            }
             let raw_words = format!("{words}\n{}", serde_json::to_string(trigger)?);
             Slot { name: "Watcher", raw_words, runs_on: None, words, script: None, wakes: None }
         }
@@ -966,10 +971,11 @@ fn routine_fields(ctx: &Ctx, sight: &Sight, shape: &Shape) -> R<Vec<Field>> {
             RoutineWhen::Manual => "by hand".to_owned(),
             RoutineWhen::Watch(_) => "when its watcher prints a line".to_owned(),
             RoutineWhen::IntegrationTrigger(trigger) => format!(
-                "on `{}` of `{}`, profile `{}`; debounce {} ms; {}",
+                "on `{}` of `{}`, profile `{}`; {}debounce {} ms; {}",
                 trigger.trigger_id,
                 trigger.integration_id,
                 trigger.profile_id,
+                trigger.scope_words(),
                 debounce_or_default(trigger.debounce_ms),
                 if trigger.coalesce { "events in the wait fold into one run" } else { "events in the wait are dropped" },
             ),
@@ -8060,6 +8066,8 @@ mod tests {
                 poll_interval_secs: None,
                 debounce_ms: None,
                 coalesce: true,
+                params: Default::default(),
+                match_filter: None,
             });
             let trigger = rotation_handoff(ctx, &row, 50_000, 50_000)?;
             Ok((plain, trigger))

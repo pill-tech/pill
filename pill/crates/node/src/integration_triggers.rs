@@ -29,6 +29,15 @@
 //!   object it prints (`data`); a page listed newest first (`order:
 //!   newest_first`) is turned around ([`poll_items`]), so events always pass
 //!   on oldest first and the cursor reaches the newest in one poll.
+//! - **Narrowed as its routine says.** A trigger's parameters
+//!   (`{param:<name>}`) are held to what its manifest declares again here,
+//!   before every run, and a filter (`match_filter`) is read from each
+//!   event in code: one that does not match is noted as seen and never
+//!   leaves the node. Changing a parameter starts the state afresh.
+//! - **A change of state, too.** A poll with `diff_fields` prints what is
+//!   so now, not what is new ([`take_state`]): the watched fields it read
+//!   last are kept (`state_snapshots`), the first poll only takes note, and
+//!   an event is passed on when one of them changes.
 //! - **Supervised.** A stream that ends is started again after a backoff
 //!   (2 s, doubling, at most 5 min); five failures within five minutes and
 //!   it is parked until its routine changes, as a watcher is. A poll that
@@ -36,17 +45,17 @@
 //!   limited (`429`, `Retry-After`) waits as it was told and says it waits,
 //!   no failure of its own. Stopped, its whole process group ends.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pill_proto::integrations_exec::{substitute_cursor, trigger_items_path_ok, EscapeOptions, IntegrationOp, IntegrationResult, IntegrationRunOutput, IntegrationRunSpec, TriggerOrder, EXEC_OUTPUT_MOST};
+use pill_proto::integrations_exec::{check_trigger_params, substitute_trigger_args, trigger_items_path_ok, whole_value_pattern, EscapeOptions, IntegrationOp, IntegrationResult, IntegrationRunOutput, IntegrationRunSpec, TriggerOrder, EXEC_OUTPUT_MOST};
 use pill_proto::wire::{IntegrationTriggerRun, RoutineWatchSpec};
 use pill_proto::{
-    normalize_trigger_event, parse_poll_items, retry_after_secs, says_rate_limited, Millis, NormalizedTriggerEvent, RoutineWatchReport, TriggerRunKind, DEBOUNCE_MAX_MS, ROUTINE_ERROR_MAX,
-    TRIGGER_ITEMS_PER_POLL_MAX, TRIGGER_KEY_MAX, TRIGGER_POLL_TIMEOUT_MS, TRIGGER_RETRY_AFTER_MOST_SECS, TRIGGER_SEEN_MAX, WATCH_BACKOFF_MAX_MS,
+    dedupe_id, json_path, normalize_trigger_event, parse_poll_items, retry_after_secs, says_rate_limited, Millis, NormalizedTriggerEvent, RoutineWatchReport, TriggerRunKind, DEBOUNCE_MAX_MS, ROUTINE_ERROR_MAX,
+    TRIGGER_ITEMS_PER_POLL_MAX, TRIGGER_FIELDS_MAX, TRIGGER_KEY_MAX, TRIGGER_POLL_TIMEOUT_MS, TRIGGER_RETRY_AFTER_MOST_SECS, TRIGGER_SEEN_MAX, WATCH_BACKOFF_MAX_MS, ROUTINE_PAYLOAD_MAX,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -90,7 +99,21 @@ CREATE TABLE IF NOT EXISTS seen (
     PRIMARY KEY (routine, integration, profile, trigger, item)
 );
 CREATE INDEX IF NOT EXISTS seen_order ON seen (routine, integration, profile, trigger, seq);
+CREATE TABLE IF NOT EXISTS state_snapshots (
+    routine TEXT NOT NULL,
+    integration TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    item TEXT NOT NULL,
+    fields TEXT NOT NULL,
+    PRIMARY KEY (routine, integration, profile, trigger, item)
+);
 ";
+/// The tables that hold what a trigger keeps beside its own row.
+const KEPT_TABLES: [&str; 2] = ["seen", "state_snapshots"];
+/// The most things one poll for a change of state tells apart, so the most a
+/// trigger keeps the last state of.
+pub const TRIGGER_SNAPSHOTS_MAX: usize = 1_000;
 
 // ------------------------------------------------------------------ state
 
@@ -196,7 +219,7 @@ impl TriggerStore {
     pub fn start(&self, key: &TriggerKey, epoch: &str, now: Millis) -> Result<TriggerState, String> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(sql)?;
-        for table in ["triggers", "seen"] {
+        for table in ["triggers"].into_iter().chain(KEPT_TABLES) {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE routine = ?1 AND NOT (integration = ?2 AND profile = ?3 AND trigger = ?4)"),
                 params![key.routine, key.integration, key.profile, key.trigger],
@@ -221,11 +244,13 @@ impl TriggerStore {
                 TriggerState { cursor, primed }
             }
             _ => {
-                tx.execute(
-                    "DELETE FROM seen WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-                    params![key.routine, key.integration, key.profile, key.trigger],
-                )
-                .map_err(sql)?;
+                for table in KEPT_TABLES {
+                    tx.execute(
+                        &format!("DELETE FROM {table} WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4"),
+                        params![key.routine, key.integration, key.profile, key.trigger],
+                    )
+                    .map_err(sql)?;
+                }
                 tx.execute(
                     "INSERT OR REPLACE INTO triggers (routine, integration, profile, trigger, epoch, cursor, primed, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, ?6)",
                     params![key.routine, key.integration, key.profile, key.trigger, epoch, now],
@@ -308,13 +333,68 @@ impl TriggerStore {
             .map_err(sql)
     }
 
+    /// The watched fields of each thing a poll for a change of state read
+    /// last, by its key.
+    pub fn snapshots(&self, key: &TriggerKey) -> Result<BTreeMap<String, WatchedFields>, String> {
+        let conn = self.conn();
+        let mut read = conn.prepare("SELECT item, fields FROM state_snapshots WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4").map_err(sql)?;
+        let rows = read
+            .query_map(params![key.routine, key.integration, key.profile, key.trigger], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(sql)?;
+        rows.map(|row| {
+            let (item, fields) = row.map_err(sql)?;
+            let fields = serde_json::from_str(&fields).map_err(|err| format!("the state read last could not be read back: {err}"))?;
+            Ok((item, fields))
+        })
+        .collect()
+    }
+
+    /// What a poll for a change of state read, kept in one transaction
+    /// before any of it is passed on: the fields of each thing that is new
+    /// or changed, those no longer there forgotten, and that the first poll
+    /// is behind it.
+    pub fn record_snapshots(&self, key: &TriggerKey, changed: &[(String, &WatchedFields)], gone: &[String], now: Millis) -> Result<(), String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(sql)?;
+        let changed_row = tx.execute(
+            "UPDATE triggers SET primed = 1, updated_at = ?5 WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
+            params![key.routine, key.integration, key.profile, key.trigger, now],
+        )
+        .map_err(sql)?;
+        if changed_row == 0 {
+            tx.execute(
+                "INSERT INTO triggers (routine, integration, profile, trigger, epoch, cursor, primed, updated_at) VALUES (?1, ?2, ?3, ?4, '', NULL, 1, ?5)",
+                params![key.routine, key.integration, key.profile, key.trigger, now],
+            )
+            .map_err(sql)?;
+        }
+        for item in gone {
+            tx.execute(
+                "DELETE FROM state_snapshots WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4 AND item = ?5",
+                params![key.routine, key.integration, key.profile, key.trigger, item],
+            )
+            .map_err(sql)?;
+        }
+        for (item, fields) in changed {
+            let fields = serde_json::to_string(fields).map_err(|err| format!("the state could not be written: {err}"))?;
+            tx.execute(
+                "INSERT OR REPLACE INTO state_snapshots (routine, integration, profile, trigger, item, fields) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![key.routine, key.integration, key.profile, key.trigger, item, fields],
+            )
+            .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)
+    }
+
     /// Everything kept for a routine, gone (it was removed): how many of
     /// its triggers' states there were.
     pub fn clear_routine(&self, routine: &str) -> Result<u32, String> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(sql)?;
         let removed = tx.execute("DELETE FROM triggers WHERE routine = ?1", params![routine]).map_err(sql)?;
-        tx.execute("DELETE FROM seen WHERE routine = ?1", params![routine]).map_err(sql)?;
+        for table in KEPT_TABLES {
+            tx.execute(&format!("DELETE FROM {table} WHERE routine = ?1"), params![routine]).map_err(sql)?;
+        }
         tx.commit().map_err(sql)?;
         Ok(u32::try_from(removed).unwrap_or(u32::MAX))
     }
@@ -324,11 +404,13 @@ impl TriggerStore {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(sql)?;
         let removed = tx.execute("DELETE FROM triggers WHERE updated_at < ?1", params![now - STATE_UNUSED_MS]).map_err(sql)?;
-        tx.execute(
-            "DELETE FROM seen WHERE NOT EXISTS (SELECT 1 FROM triggers t WHERE t.routine = seen.routine AND t.integration = seen.integration AND t.profile = seen.profile AND t.trigger = seen.trigger)",
-            [],
-        )
-        .map_err(sql)?;
+        for table in KEPT_TABLES {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE NOT EXISTS (SELECT 1 FROM triggers t WHERE t.routine = {table}.routine AND t.integration = {table}.integration AND t.profile = {table}.profile AND t.trigger = {table}.trigger)"),
+                [],
+            )
+            .map_err(sql)?;
+        }
         tx.commit().map_err(sql)?;
         Ok(u32::try_from(removed).unwrap_or(u32::MAX))
     }
@@ -344,12 +426,15 @@ fn sha256_hex(text: &str) -> String {
 /// hash.
 pub fn seen_key(event: &NormalizedTriggerEvent) -> String {
     match &event.item_id {
-        Some(id) => {
-            let key = format!("id:{id}");
-            if key.len() <= TRIGGER_KEY_MAX { key } else { format!("idsha256:{}", sha256_hex(id)) }
-        }
+        Some(id) => id_key(id),
         None => format!("sha256:{}", sha256_hex(&serde_json::to_string(&event.payload).unwrap_or_default())),
     }
+}
+
+/// How a thing with an id is known, within [`TRIGGER_KEY_MAX`].
+fn id_key(id: &str) -> String {
+    let key = format!("id:{id}");
+    if key.len() <= TRIGGER_KEY_MAX { key } else { format!("idsha256:{}", sha256_hex(id)) }
 }
 
 /// A cursor a later run may be given: never one read as a flag, nor one
@@ -370,6 +455,60 @@ fn cursor_ok(cursor: &str, opts: EscapeOptions) -> bool {
 /// this machine's OS.
 fn cursor_options(run: &IntegrationTriggerRun) -> EscapeOptions {
     EscapeOptions::of_run_on(&run.run, cfg!(windows))
+}
+
+/// Whether a parameter's value is, whole, what its `pattern` says: the
+/// engine the hub's check runs too (linear in time, its size bounded).
+fn param_matches(pattern: &str, value: &str) -> Result<bool, String> {
+    let compiled = |text: &str| regex::RegexBuilder::new(text).size_limit(1 << 20).build().map_err(|err| err.to_string());
+    compiled(pattern)?;
+    Ok(compiled(&whole_value_pattern(pattern))?.is_match(value))
+}
+
+/// What a trigger asks beyond its command, held here to the rules the hub
+/// held it to: its parameters, its filter, and the fields whose change it
+/// watches.
+fn check_run(run: &IntegrationTriggerRun) -> Result<(), String> {
+    check_trigger_params(&run.param_specs, &run.params, cursor_options(run), &param_matches)?;
+    if let Some(filter) = &run.match_filter {
+        filter.validate()?;
+    }
+    if run.diff_fields.is_empty() {
+        return Ok(());
+    }
+    if run.kind != TriggerRunKind::Poll || pages_by_cursor(run) {
+        return Err("only a poll with no {cursor} watches for a change of state".into());
+    }
+    if run.diff_fields.len() > TRIGGER_FIELDS_MAX || !run.diff_fields.iter().all(|field| trigger_items_path_ok(field)) {
+        return Err(format!("the fields a poll watches are at most {TRIGGER_FIELDS_MAX} dotted paths of letters, digits, `_` and `-`"));
+    }
+    Ok(())
+}
+
+/// The arguments of one run: the trigger's own, its parameters and where it
+/// stopped reading filled in. Checked again each time, before anything runs.
+fn args_of(run: &IntegrationTriggerRun, cursor: &str) -> Result<Vec<String>, String> {
+    check_trigger_params(&run.param_specs, &run.params, cursor_options(run), &param_matches)?;
+    substitute_trigger_args(&run.run.argv, cursor, &run.params, &run.param_specs)
+}
+
+/// The mark a trigger's state is kept under: the routine's last reset, and,
+/// where it sets parameters, watches a state or knows an event by several
+/// fields, what it reads. Another
+/// repository's cursor, or another flight's state, is never read as this
+/// one's: the state starts afresh. One with none of them keeps the mark it always
+/// had, so nothing kept before is lost.
+fn state_epoch(run: &IntegrationTriggerRun) -> String {
+    if run.params.is_empty() && run.diff_fields.is_empty() && !run.dedupe_key.as_deref().is_some_and(pill_proto::is_composite_key) {
+        return run.cursor_epoch.clone();
+    }
+    let reads = serde_json::json!([run.cursor_epoch, run.params, run.diff_fields, run.items_path, run.dedupe_key]);
+    format!("{}#{}", run.cursor_epoch, sha256_hex(&reads.to_string()))
+}
+
+/// Whether the routine asked for an event like this one.
+fn wanted(run: &IntegrationTriggerRun, event: &NormalizedTriggerEvent) -> bool {
+    run.match_filter.as_ref().is_none_or(|filter| filter.matches(event))
 }
 
 /// The most polls a `{cursor}` trigger runs to catch up before it passes
@@ -400,8 +539,9 @@ pub fn pages_by_cursor(run: &IntegrationTriggerRun) -> bool {
 /// before (each one JSON line, [`NormalizedTriggerEvent::line`]), with the
 /// cursor moved to the last that says one. While it catches up
 /// ([`Taking::Priming`]) nothing is passed on, and it is caught up once a
-/// run finds nothing it had not seen (or `settle`). Whether it is caught
-/// up now comes back with the lines.
+/// run finds nothing it had not seen (or `settle`). An event the routine's
+/// filter does not match is noted as seen all the same, and not passed on.
+/// Whether it is caught up now comes back with the lines.
 pub fn take_items(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, items: Vec<serde_json::Value>, taking: Taking, now: Millis) -> Result<(Vec<String>, bool), String> {
     let mut lines = Vec::new();
     let mut fresh: Vec<String> = Vec::new();
@@ -417,7 +557,9 @@ pub fn take_items(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
             continue;
         }
         fresh.push(known);
-        lines.push(event.line());
+        if wanted(run, &event) {
+            lines.push(event.line());
+        }
     }
     let caught_up = match taking {
         Taking::Live => true,
@@ -425,6 +567,165 @@ pub fn take_items(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTrigg
     };
     store.record(key, cursor.as_deref(), &fresh, caught_up, now)?;
     Ok((if taking == Taking::Live { lines } else { Vec::new() }, caught_up))
+}
+
+// -------------------------------------------------------- a change of state
+
+/// The watched fields of one thing, by their dotted paths: null for one that
+/// is not there.
+pub type WatchedFields = BTreeMap<String, serde_json::Value>;
+
+/// What a poll for a change of state printed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StateRead {
+    /// Nothing at all: it says nothing of the state.
+    Nothing,
+    /// The one thing it watches: an object, or null for nothing now (no
+    /// ride in progress; a list that is empty).
+    One(serde_json::Value),
+    /// Several, told apart by the trigger's `dedupe_key`.
+    Many(Vec<serde_json::Value>),
+}
+
+/// The key the one thing a [`StateRead::One`] watches is kept under. Never
+/// one an id gives ([`id_key`]).
+const ONE: &str = "";
+
+/// Reads what a poll for a change of state printed: one JSON value, or the
+/// one at `items_path` in the object it printed. A path that is not there,
+/// or a value that is no object, null or array of objects, is an error: a
+/// failed read is never taken for a state. The quiet ending its manifest
+/// names (`empty_exit`) says it found nothing, as null does.
+pub fn read_state(out: &IntegrationRunOutput, run: &IntegrationTriggerRun) -> Result<StateRead, PollMiss> {
+    let text = match poll_stdout(out, run)? {
+        Some(text) if text.trim().is_empty() => return Ok(StateRead::Nothing),
+        Some(text) => text.trim(),
+        None => return Ok(StateRead::One(serde_json::Value::Null)),
+    };
+    let printed: serde_json::Value = serde_json::from_str(text).map_err(|err| PollMiss::Failed(format!("the poll printed something that is not one JSON value: {err}")))?;
+    let state = match run.items_path.as_deref() {
+        None => printed,
+        Some(path) => at_items_path(printed, path).map_err(PollMiss::Failed)?,
+    };
+    match state {
+        serde_json::Value::Object(_) | serde_json::Value::Null => Ok(StateRead::One(state)),
+        serde_json::Value::Array(items) => match items.iter().position(|item| !item.is_object()) {
+            Some(at) => Err(PollMiss::Failed(format!("item {at} of what the poll printed is not a JSON object"))),
+            None => Ok(StateRead::Many(items)),
+        },
+        _ => Err(PollMiss::Failed("what the poll printed is neither a JSON object, null nor an array of objects".into())),
+    }
+}
+
+/// What changed since the poll before, kept before it is passed on: one
+/// event for each thing, `{change, previous, current, changed_fields,
+/// snapshot}`. The first poll (`primed` false) only takes note. Of the one
+/// thing a state is, a watched field that is not what it was is a change
+/// (`changed`). Of a list, each item is told apart by its `dedupe_key`: one
+/// with a watched field that changed, one not there before (`added`,
+/// `previous` null) and one no longer there (`removed`, `current` null).
+/// Nothing printed says nothing of the state: no item is removed by it, and
+/// a first poll that prints nothing has taken note of nothing, so the next
+/// is still the first.
+/// More changes than one poll passes on ([`TRIGGER_ITEMS_PER_POLL_MAX`])
+/// are found again by the next. A change the routine's filter does not
+/// match is kept all the same, and not passed on.
+pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, read: StateRead, primed: bool, now: Millis) -> Result<Vec<String>, String> {
+    let before = store.snapshots(key)?;
+    // Null where a list was: a program that writes an empty one so.
+    let read = match read {
+        StateRead::One(serde_json::Value::Null) if before.keys().any(|known| known != ONE) => StateRead::Many(Vec::new()),
+        read => read,
+    };
+    let mut things: Vec<(String, Option<String>, serde_json::Value)> = Vec::new();
+    let mut present = BTreeSet::new();
+    let listed = matches!(read, StateRead::Many(_));
+    match read {
+        StateRead::Nothing => return Ok(Vec::new()),
+        StateRead::One(state) => {
+            present.insert(ONE.to_owned());
+            things.push((ONE.to_owned(), run.dedupe_key.as_deref().and_then(|path| dedupe_id(&state, path)), state));
+        }
+        StateRead::Many(items) => {
+            if items.len() > TRIGGER_SNAPSHOTS_MAX {
+                return Err(format!("the poll printed {} things to watch, and a trigger watches at most {TRIGGER_SNAPSHOTS_MAX}", items.len()));
+            }
+            let path = run.dedupe_key.as_deref().ok_or("the poll printed an array, and its trigger names no dedupe_key to tell its items apart")?;
+            for (at, item) in items.into_iter().enumerate() {
+                let id = dedupe_id(&item, path).ok_or_else(|| format!("item {at} of what the poll printed has no `{path}` to tell it apart"))?;
+                let known = id_key(&id);
+                // Listed twice: the first is it.
+                if present.insert(known.clone()) {
+                    things.push((known, Some(id), item));
+                }
+            }
+        }
+    }
+    let watched: Vec<WatchedFields> = things.iter().map(|(_, _, state)| run.diff_fields.iter().map(|field| (field.clone(), json_path(state, field).cloned().unwrap_or_default())).collect()).collect();
+    let mut lines = Vec::new();
+    let mut say = |id: Option<String>, change: &str, previous: Option<&WatchedFields>, current: Option<&WatchedFields>, changed_fields: Vec<&String>, snapshot: &serde_json::Value| {
+        let payload = serde_json::json!({ "change": change, "previous": previous, "current": current, "changed_fields": changed_fields, "snapshot": snapshot });
+        let mut event = normalize_trigger_event(&run.integration_id, &run.profile_id, &run.trigger_id, None, None, payload, now);
+        event.item_id = id;
+        if wanted(run, &event) {
+            lines.push(state_line(event));
+        }
+        lines.len() < TRIGGER_ITEMS_PER_POLL_MAX
+    };
+    let mut room = true;
+    let mut gone = Vec::new();
+    for (known, previous) in before.iter().filter(|(known, _)| !present.contains(*known)) {
+        // What it was before it was a list (or one thing) is no item.
+        if primed && listed && known != ONE {
+            if !room {
+                break;
+            }
+            let had = previous.iter().filter(|(_, value)| !value.is_null()).map(|(field, _)| field).collect();
+            // An id kept by its hash is not known again.
+            room = say(known.strip_prefix("id:").map(str::to_owned), "removed", Some(previous), None, had, &serde_json::Value::Null);
+        }
+        gone.push(known.clone());
+    }
+    let mut changed = Vec::new();
+    for ((known, id, state), current) in things.iter().zip(&watched) {
+        let previous = before.get(known);
+        let kept = as_kept(current)?;
+        if previous == Some(&kept) {
+            continue;
+        }
+        let changed_fields: Vec<&String> = kept.iter().filter(|(field, value)| previous.and_then(|p| p.get(*field)).unwrap_or(&serde_json::Value::Null) != *value).filter_map(|(field, _)| current.get_key_value(field)).map(|(field, _)| field).collect();
+        let change = if listed && previous.is_none() { "added" } else { "changed" };
+        if primed && (change == "added" || !changed_fields.is_empty()) {
+            if !room {
+                break;
+            }
+            room = say(id.clone(), change, previous, Some(current), changed_fields, state);
+        }
+        changed.push((known.clone(), current));
+    }
+    if !primed || !changed.is_empty() || !gone.is_empty() {
+        store.record_snapshots(key, &changed, &gone, now)?;
+    }
+    Ok(lines)
+}
+
+/// Watched fields as they read back once kept: written as JSON and read
+/// again. What is kept is compared with this, never with the fields as they
+/// were printed: unless serde_json is built with `float_roundtrip`, some
+/// numbers read back a hair off, and would be a change at every poll.
+fn as_kept(fields: &WatchedFields) -> Result<WatchedFields, String> {
+    serde_json::to_string(fields).and_then(|text| serde_json::from_str(&text)).map_err(|err| format!("the state could not be written: {err}"))
+}
+
+/// A change's line: one too long to pass on whole goes without its
+/// `snapshot` (`snapshot_dropped`), so what changed still reaches the
+/// routine.
+fn state_line(mut event: NormalizedTriggerEvent) -> String {
+    if serde_json::to_string(&event).is_ok_and(|text| text.len() > ROUTINE_PAYLOAD_MAX) {
+        event.payload["snapshot"] = serde_json::Value::Null;
+        event.payload["snapshot_dropped"] = true.into();
+    }
+    event.line()
 }
 
 // ------------------------------------------------------------ supervision
@@ -485,6 +786,7 @@ impl Failures {
 pub(super) fn spawn(inner: Arc<Inner>, spec: RoutineWatchSpec, says: Says, stop: watch::Receiver<Option<StopHow>>, pid: Arc<AtomicU32>) -> Result<tokio::task::JoinHandle<()>, String> {
     let run = spec.integration.clone().ok_or("no integration trigger to run")?;
     pill_proto::integrations_exec::program_check(&run.run.program)?;
+    check_run(&run)?;
     let store = inner.trigger_store()?;
     let runner = runner_for(&inner.data);
     let key = TriggerKey::of(spec.routine.as_str(), &run);
@@ -572,9 +874,9 @@ async fn stream_loop(
 
 /// A stream started from where it stopped reading.
 async fn start_stream(runner: &Runner, store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun) -> Result<TriggerStream, String> {
-    let state = store.start(key, &run.cursor_epoch, now_ms())?;
+    let state = store.start(key, &state_epoch(run), now_ms())?;
     let mut spec = run.run.clone();
-    spec.argv = substitute_cursor(&run.run.argv, state.cursor.as_deref().unwrap_or_default())?;
+    spec.argv = args_of(run, state.cursor.as_deref().unwrap_or_default())?;
     // Prepared off Tokio: a program on a disk macOS holds never holds a worker.
     runner.spawn_stream_async(&spec).await.map_err(|why| runner.redact(&why))
 }
@@ -729,12 +1031,21 @@ fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
 /// What a poll's run said, read as its trigger reads its page
 /// ([`poll_items`]): its events oldest first, or why not.
 pub fn read_poll(out: &IntegrationRunOutput, run: &IntegrationTriggerRun) -> Result<Vec<serde_json::Value>, PollMiss> {
+    match poll_stdout(out, run)? {
+        Some(stdout) => poll_items(stdout, run.items_path.as_deref(), run.order).map_err(PollMiss::Failed),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// What a poll that worked printed, whole; none for the quiet ending its
+/// manifest names (`empty_exit`); or why it did not work.
+fn poll_stdout<'a>(out: &'a IntegrationRunOutput, run: &IntegrationTriggerRun) -> Result<Option<&'a str>, PollMiss> {
     if out.exit_code != Some(0) {
         // Its quiet ending, as its manifest names it: found nothing, no
         // failure (jira-cli's `issue list`). A cut stderr is still read: the
         // words it holds are its program's own.
         if run.empty_exit.as_ref().is_some_and(|quiet| quiet.matches(out.exit_code, &out.stdout, &out.stderr)) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let said = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
         let said = super::last_bytes(said, ROUTINE_ERROR_MAX / 2).to_owned();
@@ -754,7 +1065,7 @@ pub fn read_poll(out: &IntegrationRunOutput, run: &IntegrationTriggerRun) -> Res
             format!("the poll's output was truncated or incomplete (limit {EXEC_OUTPUT_MOST} bytes): its items were not read")
         }));
     }
-    poll_items(&out.stdout, run.items_path.as_deref(), run.order).map_err(PollMiss::Failed)
+    Ok(Some(&out.stdout))
 }
 
 /// A poll's page as its items, oldest first. With no `items_path`, a JSON
@@ -776,25 +1087,28 @@ pub fn poll_items(stdout: &str, items_path: Option<&str>, order: TriggerOrder) -
     Ok(items)
 }
 
-/// The items at `path` of the one JSON object a poll printed.
-fn envelope_items(stdout: &str, path: &str) -> Result<Vec<serde_json::Value>, String> {
+/// What is at `path` (a trigger's `items_path`) of the JSON object a poll
+/// printed.
+fn at_items_path(mut page: serde_json::Value, path: &str) -> Result<serde_json::Value, String> {
     // The hub held the manifest to it; the node holds it again.
     if !trigger_items_path_ok(path) {
         return Err("the trigger's items_path is not a dotted path of letters, digits, `_` and `-`".into());
     }
-    let text = stdout.trim();
-    if text.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut page: serde_json::Value = serde_json::from_str(text).map_err(|err| format!("the poll printed something that is not one JSON object: {err}"))?;
     if !page.is_object() {
         return Err(format!("the poll printed something other than a JSON object holding its items at `{path}`"));
     }
     let pointer: String = path.split('.').map(|part| format!("/{part}")).collect();
-    let Some(found) = page.pointer_mut(&pointer) else {
-        return Err(format!("what the poll printed has no `{path}`"));
-    };
-    let serde_json::Value::Array(items) = found.take() else {
+    page.pointer_mut(&pointer).map(serde_json::Value::take).ok_or_else(|| format!("what the poll printed has no `{path}`"))
+}
+
+/// The items at `path` of the one JSON object a poll printed.
+fn envelope_items(stdout: &str, path: &str) -> Result<Vec<serde_json::Value>, String> {
+    let text = stdout.trim();
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let page: serde_json::Value = serde_json::from_str(text).map_err(|err| format!("the poll printed something that is not one JSON object: {err}"))?;
+    let serde_json::Value::Array(items) = at_items_path(page, path)? else {
         return Err(format!("`{path}` of what the poll printed is not a JSON array"));
     };
     if let Some(at) = items.iter().position(|item| !item.is_object()) {
@@ -813,15 +1127,15 @@ async fn poll_once(runner: &Runner, store: &TriggerStore, key: &TriggerKey, run:
     if wacli::tails_store(run) {
         return wacli_tail_once(runner, store, key, run).await;
     }
-    let state = store.start(key, &run.cursor_epoch, now_ms()).map_err(PollMiss::Failed)?;
+    let state = store.start(key, &state_epoch(run), now_ms()).map_err(PollMiss::Failed)?;
     let taking = if state.primed { Taking::Live } else { Taking::Priming { settle: !pages_by_cursor(run) || primed_polls + 1 >= TRIGGER_PRIME_POLLS_MAX } };
     let mut spec = run.run.clone();
-    spec.argv = substitute_cursor(&run.run.argv, state.cursor.as_deref().unwrap_or_default()).map_err(PollMiss::Failed)?;
-    let out = match runner.answer(IntegrationOp::Exec { run: spec, timeout_ms: TRIGGER_POLL_TIMEOUT_MS, max_output_bytes: EXEC_OUTPUT_MOST, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() }).await {
-        IntegrationResult::Ran(out) => out,
-        IntegrationResult::Refused { reason } => return Err(PollMiss::Failed(runner.redact(&reason))),
-        _ => return Err(PollMiss::Failed("the poll answered something else".into())),
-    };
+    spec.argv = args_of(run, state.cursor.as_deref().unwrap_or_default()).map_err(PollMiss::Failed)?;
+    let out = run_for_trigger(runner, spec).await?;
+    if !run.diff_fields.is_empty() {
+        let lines = take_state(store, key, run, read_state(&out, run)?, state.primed, now_ms()).map_err(PollMiss::Failed)?;
+        return Ok((lines, false));
+    }
     let items = read_poll(&out, run)?;
     let (lines, caught_up) = take_items(store, key, run, items, taking, now_ms()).map_err(PollMiss::Failed)?;
     Ok((lines, !caught_up))
@@ -854,9 +1168,13 @@ async fn run_for_trigger(runner: &Runner, spec: IntegrationRunSpec) -> Result<In
 ///   [`wacli::TAIL_REWIND_SECS`] ahead of now, so every later read starts at
 ///   or after the moment the trigger began, whatever was in the store.
 /// - The cursor (the newest message read) never moves back.
+/// - **Never lost to a filter.** Every LID is asked for, however many; where
+///   asking fails and the routine's filter reads a JID
+///   ([`wacli::JID_FIELDS`]), the read fails with nothing noted, and the
+///   next reads the same messages again.
 async fn wacli_tail_once(runner: &Runner, store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun) -> Result<(Vec<String>, bool), PollMiss> {
     wacli::arm(runner, &run.run);
-    let state = store.start(key, &run.cursor_epoch, now_ms()).map_err(PollMiss::Failed)?;
+    let state = store.start(key, &state_epoch(run), now_ms()).map_err(PollMiss::Failed)?;
     let Some(cursor) = state.cursor.as_deref().filter(|cursor| state.primed && wacli::unix_of(cursor).is_some()).map(str::to_owned) else {
         store.record(key, Some(&wacli::primed_cursor()), &[], true, now_ms()).map_err(PollMiss::Failed)?;
         return Ok((Vec::new(), false));
@@ -870,7 +1188,7 @@ async fn wacli_tail_once(runner: &Runner, store: &TriggerStore, key: &TriggerKey
     let mut tried_cursor = false;
     for read_no in 1..=wacli::TAIL_PAGES_MOST {
         let mut spec = run.run.clone();
-        spec.argv = substitute_cursor(&run.run.argv, &wacli::utc_text(after)).map_err(PollMiss::Failed)?;
+        spec.argv = args_of(run, &wacli::utc_text(after)).map_err(PollMiss::Failed)?;
         let by_cursor = continuation.take();
         spec.argv.extend(by_cursor.as_ref().map(|page| format!("--cursor={page}")));
         let read = match run_for_trigger(runner, spec).await {
@@ -921,16 +1239,37 @@ async fn wacli_tail_once(runner: &Runner, store: &TriggerStore, key: &TriggerKey
         }
     }
     let mut events = wacli::message_events(pages).map_err(PollMiss::Failed)?;
-    let lids = wacli::lids(&events);
-    if !lids.is_empty() {
+    // Each read starts minutes back: only a message not passed on yet has
+    // its LID asked for, so a quiet read runs one program.
+    let mut unseen = Vec::new();
+    for event in &events {
+        let id = event.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if !store.is_seen(key, &id_key(id)).map_err(PollMiss::Failed)? {
+            unseen.push(event.clone());
+        }
+    }
+    let by_jid = run.match_filter.as_ref().is_some_and(|filter| filter.fields().any(|field| wacli::JID_FIELDS.contains(&field)));
+    for lids in wacli::lids(&unseen).chunks(wacli::RESOLVE_MOST) {
         let mut spec = run.run.clone();
-        spec.argv = ["--json", "contacts", "resolve"].iter().map(|word| (*word).to_owned()).chain(lids).collect();
-        // A LID the session cannot resolve, or a resolve that fails, is
-        // passed on as it is.
-        if let Ok(said) = run_for_trigger(runner, spec).await
-            && said.exit_code == Some(0)
-        {
-            wacli::apply_resolutions(&mut events, &wacli::resolutions(&said.stdout));
+        spec.argv = ["--json", "contacts", "resolve"].iter().map(|word| (*word).to_owned()).chain(lids.iter().cloned()).collect();
+        let answered = match run_for_trigger(runner, spec).await {
+            Ok(said) if said.exit_code == Some(0) => wacli::resolutions(&said.stdout).ok_or_else(|| PollMiss::Failed("WhatsApp's `contacts resolve` printed no answer".into())),
+            Ok(said) => Err(PollMiss::Failed(format!("WhatsApp's `contacts resolve` exited with {}: {}", said.exit_code.map_or_else(|| "a signal".to_owned(), |code| format!("code {code}")), super::last_bytes(said.stderr.trim(), ROUTINE_ERROR_MAX / 2)))),
+            Err(miss) => Err(miss),
+        };
+        match answered {
+            // A LID the session cannot match is passed on as it is.
+            Ok(found) => wacli::apply_resolutions(&mut events, &found),
+            // A filter on who it is from would leave the message out and
+            // have it noted as seen: nothing is noted, and the next read
+            // asks again.
+            Err(miss) if by_jid => return Err(miss),
+            // Nothing reads who it is from: the rest go on as they are, and
+            // no more is asked of what just failed.
+            Err(miss) => {
+                tracing::info!(profile = %run.profile_id, "WhatsApp's new messages: some LIDs could not be asked for, and are passed on as they are: {miss:?}");
+                break;
+            }
         }
     }
     let newest = events.iter().rev().find_map(|event| event.get("created_at").and_then(serde_json::Value::as_str).and_then(wacli::unix_of));
@@ -965,6 +1304,8 @@ async fn poll_loop(
     let node = inner.node.clone();
     // The hub says it already held to its least; the node holds it again.
     let interval = Duration::from_secs(run.poll_interval_secs).max(inner.config.poll_least);
+    // WhatsApp's store is read more often: a read of it is local.
+    let pace = if wacli::tails_store(&run) { interval.min(wacli::TAIL_EVERY) } else { interval };
     let debounce = debounce_of(&inner, &spec);
     let mut batch = Batch::new(debounce, spec.coalesce);
     let mut seq = 0u64;
@@ -1003,7 +1344,7 @@ async fn poll_loop(
                                 send(&says, &mut seq, out);
                             }
                         }
-                        next = Instant::now() + interval;
+                        next = Instant::now() + pace;
                     }
                     // Told to wait: no failure of its own, and it says so.
                     Err(PollMiss::RateLimited(said)) => {
@@ -1062,7 +1403,6 @@ mod tests {
     use pill_proto::integrations_exec::{SecretMap, REDACTED};
     use pill_proto::wire::NodeFrame;
     use pill_proto::{IdGen, NodeId, RoutineId};
-    use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
 
     const SOON: Duration = Duration::from_secs(20);
@@ -1099,6 +1439,10 @@ mod tests {
             items_path: None,
             order: TriggerOrder::OldestFirst,
             empty_exit: None,
+            params: BTreeMap::new(),
+            param_specs: BTreeMap::new(),
+            diff_fields: Vec::new(),
+            match_filter: None,
         }
     }
 
@@ -1755,5 +2099,458 @@ printf '\n  ]\n}\n'
         assert_eq!(args.lines().last(), Some("events list --ending-before e0153 --limit 100"), "the cursor reached the newest in one poll: {args}");
         sup.stop_all().await;
         let _ = std::fs::remove_dir_all(data);
+    }
+
+    // ------------------------------------------------- Trigger Engine v2
+
+    fn filter(clauses: serde_json::Value) -> Option<pill_proto::TriggerMatchFilter> {
+        Some(serde_json::from_value(serde_json::json!({ "clauses": clauses })).unwrap())
+    }
+
+    fn param(pattern: Option<&str>, flag: Option<&str>) -> pill_proto::integrations_exec::TriggerParamSpec {
+        pill_proto::integrations_exec::TriggerParamSpec {
+            kind: pill_proto::integrations_exec::TriggerParamKind::String,
+            description: String::new(),
+            required: false,
+            pattern: pattern.map(str::to_owned),
+            max_len: None,
+            flag: flag.map(str::to_owned),
+        }
+    }
+
+    /// A poll of `result` for a change of `status` or `driver.name`.
+    fn ride_run() -> IntegrationTriggerRun {
+        IntegrationTriggerRun {
+            cursor_field: None,
+            dedupe_key: Some("uuid".into()),
+            items_path: Some("result".into()),
+            diff_fields: vec!["status".into(), "driver.name".into()],
+            ..trigger_run("ex", &["rides", "status"], TriggerRunKind::Poll)
+        }
+    }
+
+    fn payloads(lines: &[String]) -> Vec<serde_json::Value> {
+        lines.iter().map(|l| serde_json::from_str::<NormalizedTriggerEvent>(l).unwrap().payload).collect()
+    }
+
+    /// One poll that printed `stdout`, taken as `poll_once` takes it.
+    fn polled(store: &TriggerStore, k: &TriggerKey, run: &IntegrationTriggerRun, stdout: &str) -> Vec<String> {
+        let out = IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None };
+        let state = store.start(k, &state_epoch(run), 1).unwrap();
+        take_state(store, k, run, read_state(&out, run).unwrap(), state.primed, 1).unwrap()
+    }
+
+    #[test]
+    fn a_state_is_noted_first_and_passed_on_only_when_a_watched_field_changes() {
+        let data = scratch("diff");
+        let store = TriggerStore::open(&data).unwrap();
+        let (k, run) = (key("rtn_ride"), ride_run());
+        check_run(&run).unwrap();
+        let ride = |status: &str, driver: Option<&str>, eta: u32| serde_json::json!({ "ok": true, "result": { "uuid": "r1", "status": status, "driver": driver.map(|name| serde_json::json!({ "name": name })), "eta": eta } }).to_string();
+        assert!(polled(&store, &k, &run, r#"{"result": null}"#).is_empty(), "the first poll takes note");
+        assert!(polled(&store, &k, &run, r#"{"result": null}"#).is_empty(), "nothing now, as before");
+        // From nothing to a ride.
+        let lines = polled(&store, &k, &run, &ride("Dispatching", None, 9));
+        let event: NormalizedTriggerEvent = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!((lines.len(), event.item_id.as_deref(), event.event_type.as_str(), event.cursor), (1, Some("r1"), "items.new", None));
+        assert_eq!((&event.payload["change"], &event.payload["previous"]), (&"changed".into(), &serde_json::json!({ "status": null, "driver.name": null })));
+        assert_eq!(event.payload["current"], serde_json::json!({ "status": "Dispatching", "driver.name": null }));
+        assert_eq!(event.payload["changed_fields"], serde_json::json!(["status"]));
+        assert_eq!(event.payload["snapshot"]["eta"], 9, "all of it, as it is now");
+        // A field nobody watches changes at every poll, and is no event.
+        assert!(polled(&store, &k, &run, &ride("Dispatching", None, 8)).is_empty());
+        // Two at once; then back again, which is a change too.
+        let both = payloads(&polled(&store, &k, &run, &ride("EnRoute", Some("Ada"), 7)));
+        assert_eq!(both[0]["changed_fields"], serde_json::json!(["driver.name", "status"]));
+        assert_eq!(payloads(&polled(&store, &k, &run, &ride("Dispatching", Some("Ada"), 6)))[0]["previous"]["status"], "EnRoute");
+        // Kept across a restart of the node; the end of the ride is a change.
+        drop(store);
+        let store = TriggerStore::open(&data).unwrap();
+        assert!(polled(&store, &k, &run, &ride("Dispatching", Some("Ada"), 5)).is_empty(), "never said twice");
+        let ended = payloads(&polled(&store, &k, &run, r#"{"result": null}"#));
+        assert_eq!((&ended[0]["current"]["status"], &ended[0]["snapshot"]), (&serde_json::Value::Null, &serde_json::Value::Null));
+        // Nothing printed says nothing of the state.
+        assert!(polled(&store, &k, &run, " \n").is_empty());
+        assert!(polled(&store, &k, &run, r#"{"result": null}"#).is_empty(), "and changed nothing");
+        // A reset takes note afresh; a removed routine leaves nothing.
+        let reset = IntegrationTriggerRun { cursor_epoch: "reset@9".into(), ..run.clone() };
+        assert!(polled(&store, &k, &reset, &ride("OnTrip", None, 1)).is_empty());
+        assert_eq!(store.snapshots(&k).unwrap().len(), 1);
+        store.clear_routine("rtn_ride").unwrap();
+        assert!(store.snapshots(&k).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_list_of_states_is_told_apart_by_its_key() {
+        let data = scratch("diff-list");
+        let store = TriggerStore::open(&data).unwrap();
+        let k = key("rtn_builds");
+        let run = IntegrationTriggerRun { items_path: None, dedupe_key: Some("id".into()), diff_fields: vec!["state".into()], ..ride_run() };
+        let list = |of: &[(u32, &str)]| serde_json::Value::from(of.iter().map(|(id, state)| serde_json::json!({ "id": id, "state": state })).collect::<Vec<_>>()).to_string();
+        assert!(polled(&store, &k, &run, &list(&[(1, "ok"), (2, "running")])).is_empty());
+        let changed = polled(&store, &k, &run, &list(&[(2, "failed"), (1, "ok"), (3, "queued"), (3, "ok")]));
+        let said = payloads(&changed);
+        assert_eq!(said.len(), 2, "one that changed, one that is new, the same one listed twice once: {changed:?}");
+        assert_eq!((&said[0]["snapshot"]["id"], &said[0]["previous"]["state"], &said[0]["current"]["state"]), (&2.into(), &"running".into(), &"failed".into()));
+        assert_eq!((&said[1]["snapshot"]["id"], &said[1]["previous"], &said[1]["current"]["state"]), (&3.into(), &serde_json::Value::Null, &"queued".into()));
+        assert_eq!((&said[0]["change"], &said[1]["change"]), (&"changed".into(), &"added".into()));
+        // No longer listed: said once, by its id, with what it was.
+        let removed = polled(&store, &k, &run, &list(&[(1, "ok"), (3, "queued")]));
+        let event: NormalizedTriggerEvent = serde_json::from_str(&removed[0]).unwrap();
+        assert_eq!((removed.len(), event.item_id.as_deref()), (1, Some("2")));
+        assert_eq!(event.payload, serde_json::json!({ "change": "removed", "previous": { "state": "failed" }, "current": null, "changed_fields": ["state"], "snapshot": null }));
+        // Nothing printed says nothing: a list read empty does.
+        assert!(polled(&store, &k, &run, "").is_empty());
+        assert_eq!(payloads(&polled(&store, &k, &run, "null")).iter().map(|p| p["change"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), ["removed", "removed"], "an empty list written as null");
+        assert!(polled(&store, &k, &run, "[]").is_empty());
+        assert_eq!(payloads(&polled(&store, &k, &run, &list(&[(2, "failed")])))[0]["change"], "added", "back again");
+        // An item is new whatever its watched fields hold.
+        let bare = payloads(&polled(&store, &k, &run, r#"[{"id": 2, "state": "failed"}, {"id": 9}]"#));
+        assert_eq!((bare.len(), &bare[0]["change"], &bare[0]["changed_fields"]), (1, &"added".into(), &serde_json::json!([])));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn more_changes_than_one_poll_passes_on_come_with_the_next_ones_each_once() {
+        let data = scratch("diff-many");
+        let store = TriggerStore::open(&data).unwrap();
+        let k = key("rtn_many");
+        let run = IntegrationTriggerRun { items_path: None, dedupe_key: Some("id".into()), diff_fields: vec!["state".into()], ..ride_run() };
+        assert!(polled(&store, &k, &run, "[]").is_empty());
+        let page = serde_json::Value::from((0..TRIGGER_ITEMS_PER_POLL_MAX as u32 + 5).map(|id| serde_json::json!({ "id": id, "state": "new" })).collect::<Vec<_>>()).to_string();
+        for page in [page.as_str(), "[]"] {
+            let first = polled(&store, &k, &run, page);
+            let rest = polled(&store, &k, &run, page);
+            assert_eq!((first.len(), rest.len(), polled(&store, &k, &run, page).len()), (TRIGGER_ITEMS_PER_POLL_MAX, 5, 0));
+            let ids: BTreeSet<_> = first.iter().chain(&rest).map(|l| serde_json::from_str::<NormalizedTriggerEvent>(l).unwrap().item_id.unwrap()).collect();
+            assert_eq!(ids.len(), TRIGGER_ITEMS_PER_POLL_MAX + 5);
+        }
+        assert!(store.snapshots(&k).unwrap().is_empty(), "nothing kept of what is gone");
+        // A filter that leaves the removals out still has them noted.
+        let quiet = IntegrationTriggerRun { match_filter: filter(serde_json::json!([{ "field": "change", "op": "not_eq", "value": "removed" }])), ..run };
+        assert_eq!(polled(&store, &k, &quiet, r#"[{"id": 1, "state": "a"}]"#).len(), 1);
+        assert!(polled(&store, &k, &quiet, "[]").is_empty() && store.snapshots(&k).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn an_item_known_by_several_fields_is_an_event_again_when_one_of_them_changes() {
+        let data = scratch("composite");
+        let store = TriggerStore::open(&data).unwrap();
+        let k = key("rtn_composite");
+        let run = IntegrationTriggerRun { dedupe_key: Some("id+at".into()), ..trigger_run("ex", &[], TriggerRunKind::Poll) };
+        let take = |id: u32, at: &str| take_items(&store, &k, &run, vec![serde_json::json!({ "id": id, "at": at })], Taking::Live, 1).unwrap().0;
+        store.start(&k, &state_epoch(&run), 1).unwrap();
+        assert_eq!((take(1, "t1").len(), take(1, "t1").len(), take(1, "t2").len(), take(2, "t2").len()), (1, 0, 1, 1));
+        // Its key changed from `id` alone: what was read is noted afresh,
+        // never all said again.
+        assert_ne!(state_epoch(&run), state_epoch(&IntegrationTriggerRun { dedupe_key: Some("id".into()), ..run.clone() }));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn what_is_no_state_fails_the_poll_and_changes_nothing() {
+        let run = ride_run();
+        let read = |stdout: &str, run: &IntegrationTriggerRun| read_state(&IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None }, run);
+        for (stdout, why) in [
+            (r#"{"ok": false, "error": {"code": "auth"}}"#, "has no `result`"),
+            (r#"{"result": "gone"}"#, "neither a JSON object, null nor an array"),
+            (r#"{"result": [1]}"#, "item 0"),
+            (r#"[{"result": null}]"#, "other than a JSON object"),
+            ("{\"result\": null}\n{\"result\": null}", "not one JSON value"),
+        ] {
+            let Err(PollMiss::Failed(said)) = read(stdout, &run) else { panic!("{stdout}") };
+            assert!(said.contains(why), "{stdout}: {said}");
+        }
+        assert_eq!(read("", &run).unwrap(), StateRead::Nothing);
+        let data = scratch("diff-bad");
+        let store = TriggerStore::open(&data).unwrap();
+        let k = key("rtn_bad");
+        store.start(&k, "", 1).unwrap();
+        let take = |run: &IntegrationTriggerRun, items: Vec<serde_json::Value>| take_state(&store, &k, run, StateRead::Many(items), true, 1);
+        assert!(take(&run, vec![serde_json::json!({ "uuid": "a" }), serde_json::json!({ "status": "x" })]).unwrap_err().contains("item 1") );
+        assert!(take(&IntegrationTriggerRun { dedupe_key: None, ..run.clone() }, vec![serde_json::json!({})]).unwrap_err().contains("no dedupe_key"));
+        assert!(take(&run, vec![serde_json::json!({ "uuid": "a" }); TRIGGER_SNAPSHOTS_MAX + 1]).unwrap_err().contains("at most 1000"));
+        assert!(store.snapshots(&k).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_change_too_long_to_pass_on_goes_without_its_snapshot() {
+        let data = scratch("diff-long");
+        let store = TriggerStore::open(&data).unwrap();
+        let (k, run) = (key("rtn_long"), ride_run());
+        polled(&store, &k, &run, r#"{"result": null}"#);
+        let long = serde_json::json!({ "result": { "status": "EnRoute", "route": "x".repeat(ROUTINE_PAYLOAD_MAX) } }).to_string();
+        let lines = polled(&store, &k, &run, &long);
+        assert!(lines[0].len() < ROUTINE_PAYLOAD_MAX);
+        let said = &payloads(&lines)[0];
+        assert_eq!((&said["current"]["status"], &said["snapshot"], &said["snapshot_dropped"]), (&"EnRoute".into(), &serde_json::Value::Null, &true.into()));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn an_event_its_filter_does_not_match_is_noted_and_never_passed_on() {
+        let data = scratch("filter");
+        let store = TriggerStore::open(&data).unwrap();
+        let k = key("rtn_filter");
+        let run = IntegrationTriggerRun { match_filter: filter(serde_json::json!([{ "field": "chat", "op": "eq", "value": "ada" }])), ..trigger_run("ex", &[], TriggerRunKind::Poll) };
+        let items = |of: &[(i64, &str)]| of.iter().map(|(id, chat)| serde_json::json!({ "id": id, "at": format!("c{id}"), "chat": chat })).collect::<Vec<_>>();
+        let (lines, _) = take_items(&store, &k, &run, items(&[(1, "eve"), (2, "ada"), (3, "eve")]), Taking::Live, 1).unwrap();
+        assert_eq!(payloads(&lines).iter().map(|p| p["id"].as_i64().unwrap()).collect::<Vec<_>>(), [2]);
+        assert_eq!(store.start(&k, "", 2).unwrap().cursor.as_deref(), Some("c3"), "the cursor passes what was left out");
+        // The filter changed: what it left out is not brought back.
+        let all = IntegrationTriggerRun { match_filter: None, ..run };
+        assert!(take_items(&store, &k, &all, items(&[(1, "eve"), (3, "eve")]), Taking::Live, 3).unwrap().0.is_empty());
+
+        // A change of state is read by its filter as it is passed on, and
+        // one left out is still the state the next is compared with.
+        let k = key("rtn_filter_ride");
+        let run = IntegrationTriggerRun { match_filter: filter(serde_json::json!([{ "field": "current.status", "op": "eq", "value": "Arrived" }, { "field": "changed_fields", "op": "contains", "value": "status" }])), ..ride_run() };
+        let ride = |status: &str| serde_json::json!({ "result": { "status": status } }).to_string();
+        assert!(polled(&store, &k, &run, &ride("Dispatching")).is_empty());
+        assert!(polled(&store, &k, &run, &ride("EnRoute")).is_empty());
+        let said = payloads(&polled(&store, &k, &run, &ride("Arrived")));
+        assert_eq!((said.len(), &said[0]["previous"]["status"]), (1, &"EnRoute".into()));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_runs_parameters_are_held_to_their_rules_here_too_and_another_scope_starts_afresh() {
+        let mut run = trigger_run("ex", &["list", "--repo", "{param:repo}", "--since", "{cursor}"], TriggerRunKind::Poll);
+        assert_eq!(state_epoch(&IntegrationTriggerRun { cursor_epoch: "reset@5".into(), ..trigger_run("ex", &[], TriggerRunKind::Poll) }), "reset@5", "one with no scope keeps the state it had");
+        run.param_specs = BTreeMap::from([("repo".to_owned(), param(Some("[a-z]+/[a-z]+"), Some("--repo")))]);
+        let with = |value: &str| IntegrationTriggerRun { params: BTreeMap::from([("repo".to_owned(), value.to_owned())]), ..run.clone() };
+        assert_eq!(args_of(&with("octo/app"), "c1").unwrap(), ["list", "--repo", "octo/app", "--since", "c1"]);
+        assert_eq!(args_of(&run, "").unwrap(), ["list"]);
+        // A hub that sent one anyway: refused before anything runs.
+        for bad in ["octo/app/x", "xocto/app\n", "--exec=x", "../x", "/etc/x", "octo/app --web", "a\0b", ""] {
+            assert!(args_of(&with(bad), "c1").is_err() && check_run(&with(bad)).is_err(), "{bad:?}");
+        }
+        assert!(check_run(&IntegrationTriggerRun { params: BTreeMap::from([("host".to_owned(), "x".to_owned())]), ..run.clone() }).is_err(), "one no one declared");
+        assert!(check_run(&IntegrationTriggerRun { diff_fields: vec!["a".into()], ..run.clone() }).is_err(), "a state has no cursor");
+        assert!(check_run(&IntegrationTriggerRun { diff_fields: vec!["a..b".into()], ..ride_run() }).is_err());
+        assert!(check_run(&IntegrationTriggerRun { kind: TriggerRunKind::Stream, ..ride_run() }).is_err());
+
+        let data = scratch("scope");
+        let store = TriggerStore::open(&data).unwrap();
+        let k = key("rtn_scope");
+        let (one, other) = (with("octo/app"), with("octo/api"));
+        store.start(&k, &state_epoch(&one), 1).unwrap();
+        store.record(&k, Some("c9"), &["id:9".into()], true, 1).unwrap();
+        assert_eq!(store.start(&k, &state_epoch(&one), 2).unwrap(), TriggerState { cursor: Some("c9".into()), primed: true });
+        assert_eq!(store.start(&k, &state_epoch(&other), 3).unwrap(), TriggerState::default(), "never one repository's cursor for another's");
+        assert!(!store.is_seen(&k, "id:9").unwrap());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// `P2-2`: a first poll that printed nothing took note of nothing, so
+    /// what the next one finds was there already; one that says it found
+    /// nothing (`empty_exit`, null, `[]`) is an empty baseline.
+    #[test]
+    fn a_first_poll_that_prints_nothing_is_no_baseline_and_a_quiet_ending_is_an_empty_one() {
+        let data = scratch("diff-first");
+        let store = TriggerStore::open(&data).unwrap();
+        let list = IntegrationTriggerRun {
+            items_path: None,
+            dedupe_key: Some("id".into()),
+            diff_fields: vec!["state".into()],
+            empty_exit: Some(pill_proto::integrations_exec::TriggerEmptyExit { code: 1, stderr_contains: "No result found".into() }),
+            ..ride_run()
+        };
+        let quiet = |store: &TriggerStore, k: &TriggerKey, run: &IntegrationTriggerRun| {
+            let out = IntegrationRunOutput { exit_code: Some(1), stdout: "\n".into(), stdout_base64: None, stderr: "No result found".into(), truncated: false, duration_ms: 1, live_view_url: None };
+            let state = store.start(k, &state_epoch(run), 1).unwrap();
+            take_state(store, k, run, read_state(&out, run).unwrap(), state.primed, 1).unwrap()
+        };
+        let changes = |lines: Vec<String>| payloads(&lines).iter().map(|p| p["change"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let two = r#"[{"id": 1, "state": "a"}, {"id": 2, "state": "a"}]"#;
+
+        // Blank, twice, then a list: noted, none of it announced as new.
+        let k = key("rtn_blank");
+        assert!(polled(&store, &k, &list, "").is_empty() && polled(&store, &k, &list, " \n").is_empty());
+        assert!(!store.start(&k, &state_epoch(&list), 1).unwrap().primed, "still to take note");
+        assert!(polled(&store, &k, &list, two).is_empty(), "what was there already is never passed on");
+        // The one thing of a trigger that lists nothing, the same way.
+        let k = key("rtn_blank_one");
+        assert!(polled(&store, &k, &ride_run(), "").is_empty());
+        assert!(polled(&store, &k, &ride_run(), r#"{"result": {"status": "EnRoute"}}"#).is_empty(), "a ride already under way");
+
+        // Said to be empty: a baseline, so what comes next is new.
+        let k = key("rtn_quiet");
+        assert!(quiet(&store, &k, &list).is_empty() && quiet(&store, &k, &list).is_empty());
+        assert_eq!(changes(polled(&store, &k, &list, two)), ["added", "added"]);
+        // Drained the same way: each one gone, once; back again, new again.
+        assert_eq!(changes(quiet(&store, &k, &list)), ["removed", "removed"]);
+        assert!(quiet(&store, &k, &list).is_empty() && polled(&store, &k, &list, "[]").is_empty());
+        assert_eq!(changes(polled(&store, &k, &list, two)), ["added", "added"]);
+        assert!(polled(&store, &k, &list, "").is_empty() && polled(&store, &k, &list, two).is_empty(), "blank removes nothing");
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// Numbers that read back a hair off what was printed are no change,
+    /// poll after poll; one that did change is. Whether any does is up to
+    /// serde_json's `float_roundtrip`, which a dependency of the node's may
+    /// turn on for all of it: with it on (as here when this was written) none
+    /// does, and this holds either way; without it, some of these do.
+    #[test]
+    fn a_number_that_reads_back_a_hair_off_is_no_change() {
+        let data = scratch("diff-floats");
+        let store = TriggerStore::open(&data).unwrap();
+        let run = IntegrationTriggerRun { items_path: None, dedupe_key: None, diff_fields: vec!["n".into(), "deep".into()], ..ride_run() };
+        let k = key("rtn_floats");
+        let page = |n: f64| serde_json::json!({ "n": n, "deep": { "z": [n], "a": 1 } });
+        for at in 0..200u32 {
+            for n in [1e-9 + f64::from(at) * 4.99e-9, 1e12 + f64::from(at) * 4.99e12 + 0.123] {
+                take_state(&store, &k, &run, StateRead::One(page(n)), false, 1).unwrap();
+                assert!(take_state(&store, &k, &run, StateRead::One(page(n)), true, 1).unwrap().is_empty(), "{n:e} is what it was");
+            }
+        }
+        assert_eq!(take_state(&store, &k, &run, StateRead::One(page(2.5)), true, 1).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_state_kept_for_a_trigger_with_no_row_yet_makes_its_row() {
+        let data = scratch("diff-row");
+        let store = TriggerStore::open(&data).unwrap();
+        let k = key("rtn_row");
+        store.record_snapshots(&k, &[("id:1".into(), &WatchedFields::from([("a".into(), 1.into())]))], &[], 1).unwrap();
+        assert_eq!((store.start(&k, "", 2).unwrap().primed, store.snapshots(&k).unwrap().len()), (true, 1), "caught up, and never pruned for having no row");
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// WhatsApp's store with 70 new messages once `$EX_STATE/on` holds their
+    /// time, each from someone known by LID: `N@lid` is the number `1555N`.
+    /// `contacts resolve` fails while `$EX_STATE/down` is there.
+    const WACLI_MANY: &str = r#"#!/bin/sh
+echo "$*" >> "$EX_STATE/args"
+case "$*" in
+  *"contacts resolve"*)
+    [ -f "$EX_STATE/down" ] && { echo "store is locked" >&2; exit 1; }
+    shift 3; sep=""; printf '{"success":true,"data":['
+    for lid in "$@"; do printf '%s{"input":"%s","jid":"1555%s@s.whatsapp.net","lid":"%s","resolved":true}' "$sep" "$lid" "${lid%@lid}" "$lid"; sep=","; done
+    echo ']}'; exit 0 ;;
+esac
+[ -f "$EX_STATE/on" ] || { echo '{"success":true,"data":{"messages":[],"page":{"has_more":false}}}'; exit 0; }
+at=$(cat "$EX_STATE/on"); i=1; sep=""
+printf '{"success":true,"data":{"messages":['
+while [ $i -le 70 ]; do printf '%s{"ChatJID":"%s@lid","MsgID":"M%s","SenderJID":"%s@lid","Timestamp":"%s","FromMe":false,"Text":"hi"}' "$sep" $i $i $i "$at"; sep=","; i=$((i+1)); done
+echo '],"page":{"has_more":false}}}'
+"#;
+
+    /// `P2-1`: a filter on whom a message is from finds it however many LIDs
+    /// a read holds, and a resolve that fails loses nothing: the read is
+    /// made again. With no such filter the messages go on as they are.
+    #[tokio::test]
+    async fn a_filter_on_a_jid_never_loses_a_message_whose_lid_was_not_asked_for() {
+        let (data, sup) = node_with("wacli-many", "wacli", WACLI_MANY).await;
+        let run_in = |state: &Path, clauses: serde_json::Value| {
+            std::fs::create_dir_all(state).unwrap();
+            let mut run = trigger_run("wacli", &["--json", "messages", "list", "--after", "{cursor}"], TriggerRunKind::Stream);
+            run.run.integration_id = "wacli".into();
+            run.run.secret_envs = Vec::new();
+            run.integration_id = "wacli".into();
+            run.trigger_id = wacli::MESSAGES_TRIGGER.into();
+            run.cursor_field = Some("created_at".into());
+            run.run.profile_env = BTreeMap::from([("EX_STATE".to_owned(), state.to_string_lossy().into_owned())]);
+            run.match_filter = filter(clauses);
+            run
+        };
+        let store = TriggerStore::open(&data).unwrap();
+        let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
+        let resolves = |state: &Path| std::fs::read_to_string(state.join("args")).unwrap().lines().filter(|l| l.contains("contacts resolve")).map(|l| l.matches("@lid").count()).collect::<Vec<_>>();
+        let now = wacli::utc_text(now_ms().div_euclid(1000));
+
+        let state = data.join("filtered");
+        let run = run_in(&state, serde_json::json!([{ "field": "chat_jid", "op": "eq", "value": "155570@s.whatsapp.net" }]));
+        let k = key("rtn_from");
+        assert!(poll_once(&runner, &store, &k, &run, 0).await.unwrap().0.is_empty(), "it began");
+        std::fs::write(state.join("down"), "").unwrap();
+        std::fs::write(state.join("on"), &now).unwrap();
+        let Err(PollMiss::Failed(why)) = poll_once(&runner, &store, &k, &run, 0).await else { panic!("the read fails") };
+        assert!(why.contains("contacts resolve") && why.contains("store is locked"), "{why}");
+        assert_eq!(store.seen_count(&k).unwrap(), 0, "nothing noted: nothing lost");
+        std::fs::remove_file(state.join("down")).unwrap();
+        let (lines, _) = poll_once(&runner, &store, &k, &run, 0).await.unwrap();
+        assert_eq!(payloads(&lines).iter().map(|p| p["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), ["M70"], "the 70th LID was asked for too");
+        assert_eq!(resolves(&state), [64, 64, 6], "the one that failed, then every LID, 64 at a time");
+        assert!(poll_once(&runner, &store, &k, &run, 0).await.unwrap().0.is_empty(), "once");
+        assert_eq!(resolves(&state).len(), 3, "and none asked for again");
+
+        // Nothing reads a JID: a resolve that fails holds nothing back.
+        let state = data.join("plain");
+        let run = run_in(&state, serde_json::json!([{ "field": "is_from_me", "op": "eq", "value": false }]));
+        let k = key("rtn_all");
+        poll_once(&runner, &store, &k, &run, 0).await.unwrap();
+        std::fs::write(state.join("down"), "").unwrap();
+        std::fs::write(state.join("on"), &now).unwrap();
+        let (lines, _) = poll_once(&runner, &store, &k, &run, 0).await.unwrap();
+        assert_eq!((lines.len(), payloads(&lines)[0]["chat_jid"].as_str()), (70, Some("1@lid")));
+        assert_eq!(resolves(&state), [64], "and no more is asked of what just failed");
+        sup.stop_all().await;
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// Prints the state in `$EX_STATE/now`, the profile's secret in it.
+    const STATUS: &str = "#!/bin/sh\necho \"$*\" >> \"$EX_STATE/args\"\nprintf '{\"ok\": true, \"result\": {\"uuid\": \"r1\", \"status\": \"%s\", \"n\": %d, \"token\": \"%s\"}}' \"$(cat \"$EX_STATE/now\")\" \"$(wc -l < \"$EX_STATE/args\")\" \"$EX_TOKEN\"\n";
+
+    #[tokio::test]
+    async fn a_state_polled_through_the_runner_passes_on_its_changes_alone_scrubbed_with_its_parameter_filled() {
+        let (data, sup) = node_with("status", "ex-status", STATUS).await;
+        let state = data.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("now"), "Dispatching").unwrap();
+        let mut run = IntegrationTriggerRun { run: trigger_run("ex-status", &["rides", "status", "--for", "{param:who}", "--json"], TriggerRunKind::Poll).run, ..ride_run() };
+        run.param_specs = BTreeMap::from([("who".to_owned(), param(None, Some("--for")))]);
+        run.params = BTreeMap::from([("who".to_owned(), "ada b; $(id)".to_owned())]);
+        run.run.profile_env = BTreeMap::from([("EX_STATE".to_owned(), state.to_string_lossy().into_owned())]);
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        sup.sync(vec![spec_of(&routine, run)], frames.emit()).await;
+        let calls = |state: &Path| std::fs::read_to_string(state.join("args")).unwrap_or_default().lines().count();
+        frames.wait("a few polls", |_| (calls(&state) >= 4).then_some(())).await;
+        assert!(frames.lines().is_empty(), "nothing changed: {:?}", frames.lines());
+        // Whole, as a rename is: never read half written.
+        std::fs::write(state.join("next"), "EnRoute").unwrap();
+        std::fs::rename(state.join("next"), state.join("now")).unwrap();
+        let lines = frames.wait("the change", |f| Some(f.lines()).filter(|l| !l.is_empty())).await;
+        let seen = calls(&state);
+        frames.wait("a few more polls", |_| (calls(&state) >= seen + 3).then_some(())).await;
+        assert_eq!(frames.lines().len(), 1, "once: {:?}", frames.lines());
+        assert!(!lines[0].contains(SECRET) && lines[0].contains(REDACTED), "{lines:?}");
+        assert_eq!(payloads(&lines)[0]["previous"]["status"], "Dispatching");
+        let args = std::fs::read_to_string(state.join("args")).unwrap();
+        assert!(args.lines().all(|l| l == "rides status --for ada b; $(id) --json"), "one argument, read by no shell: {args}");
+        sup.stop_all().await;
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[tokio::test]
+    async fn a_run_sent_with_a_parameter_it_may_not_have_never_starts() {
+        let (data, sup) = node_with("bad-param", "ex-status", STATUS).await;
+        let mut run = trigger_run("ex-status", &["list", "--repo", "{param:repo}"], TriggerRunKind::Poll);
+        run.param_specs = BTreeMap::from([("repo".to_owned(), param(Some("[a-z]+"), Some("--repo")))]);
+        run.params = BTreeMap::from([("repo".to_owned(), "--exec=x".to_owned())]);
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        sup.sync(vec![spec_of(&routine, run)], frames.emit()).await;
+        let error = frames
+            .wait("a failure", |f| f.reports().into_iter().find_map(|r| match r {
+                RoutineWatchReport::Failed { error, .. } => Some(error),
+                _ => None,
+            }))
+            .await;
+        assert!(error.contains("read as a flag"), "{error}");
+        sup.stop_all().await;
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// Read every two seconds, so a message is passed on within a few: the
+    /// hub's own floor for a poll would alone take five.
+    #[test]
+    fn whatsapps_store_is_read_more_often_than_any_poll() {
+        assert!(wacli::TAIL_EVERY <= Duration::from_secs(2) && wacli::TAIL_EVERY < Duration::from_secs(pill_proto::TRIGGER_POLL_LEAST_SECS));
     }
 }

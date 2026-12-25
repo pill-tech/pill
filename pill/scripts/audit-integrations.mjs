@@ -798,7 +798,10 @@ const POLICIES = {
   },
   'dev.pill.uber': (m, err) => {
     if (!has(m.runtime?.blocked_subcommands, ['status'])) err('Uber must block bare `status` (it probes Eats and opens a headed browser): ["status"]');
-    for (const t of m.triggers ?? []) if (!t.dedupe_key) err(`Uber trigger ${t.id} has no dedupe_key: it would emit every poll`);
+    // `rides status` prints the ride as it is now, with no list and no cursor: only a change of it is an event.
+    for (const t of m.triggers ?? []) if (!t.diff_fields?.length) err(`Uber trigger ${t.id} has no diff_fields: it would emit every poll`);
+    // Uber's private API: polled around the clock, it risks the member's account (uber/AUDIT.md).
+    for (const t of m.triggers ?? []) if (t.subscription_only !== true) err(`Uber trigger ${t.id} is not subscription_only: a routine would poll Uber around the clock`);
   },
   'dev.pill.datadog': (m, err) => hostedReadOnly(m, err, 'Datadog', 'https://{site.mcp}/v1/mcp', 'tool_annotations', ['mcp_all'], []),
   // PostHog's server gives one tool, `exec`, for reads and changes alike, unless a client sends the split header: then
@@ -2207,6 +2210,7 @@ function checkAdapters(m, err) {
         if (id === undefined || id === null) continue;
         const t = (m.triggers ?? []).find((x) => x.id === id);
         if (!t) err(`${field}.refresh.${want} \`${id}\` is no trigger of this integration`);
+        else if (t.subscription_only) err(`${field}.refresh.${want} \`${id}\` is only for a live subscription`);
         else if (t.kind !== want) err(`${field}.refresh.${want} \`${id}\` is a ${t.kind} trigger`);
       }
     }
@@ -2271,6 +2275,40 @@ function checkAdapters(m, err) {
   }
 }
 
+// ------------------------------------------------------ triggers, or why none
+
+const TRIGGERS_NONE_REASONS = ['stateless_local_tool', 'reference_lookup', 'write_only_action', 'no_upstream_read_api', 'sensitive_or_owner_opt_out'];
+
+/** Where a manifest stands on triggers: it declares some, says it has none on purpose, or has not said. */
+function triggerStand(m) {
+  if (m?.triggers?.length) return 'declared';
+  return m?.triggers_policy === 'none' ? 'none' : 'unsaid';
+}
+
+// `triggers_policy` says what `triggers` does (the Rust validator's `check_triggers_policy`). One that says nothing is
+// reported, never refused, until every built-in has said (`triggerCoverage`).
+function triggersPolicyProblems(m) {
+  const out = [];
+  const { triggers_policy: policy, triggers_none_reason: reason } = m;
+  const some = Boolean(m.triggers?.length);
+  if (policy === 'enabled' && !some) out.push('triggers_policy is "enabled", and it declares no triggers');
+  if (policy === 'none' && some) out.push('triggers_policy is "none", and it declares triggers');
+  if (policy === 'none' && !TRIGGERS_NONE_REASONS.includes(reason)) out.push(`triggers_policy "none" needs triggers_none_reason: one of ${TRIGGERS_NONE_REASONS.join(', ')}`);
+  if (policy !== 'none' && reason !== undefined) out.push('triggers_none_reason goes with triggers_policy "none" alone');
+  return out;
+}
+
+/** How many of the manifests offer triggers, have none on purpose, or have not said, and which those are. */
+function triggerCoverage(list) {
+  const by = { declared: [], none: [], unsaid: [] };
+  for (const { folder, manifest } of list) by[triggerStand(manifest)].push(folder);
+  return by;
+}
+
+function triggerCoverageLine(by) {
+  return `triggers: ${by.declared.length} declare some, ${by.none.length} have none on purpose, ${by.unsaid.length} have not said (triggers, or triggers_policy "none" with a reason)`;
+}
+
 function checkPackage(dir, folder, manifest, schema, requireIcons) {
   const errors = [];
   const warnings = [];
@@ -2327,6 +2365,7 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
     if (programNames(program).some((n) => SHELLS.has(n) || LAUNCHERS.has(n))) err(`${where} ${program} is a shell or launcher`);
   }
   for (const t of manifest.triggers ?? []) if (!['poll', 'stream'].includes(t.kind)) err(`trigger ${t.id} is ${t.kind}: only poll or stream (never a webhook)`);
+  for (const why of triggersPolicyProblems(manifest)) err(why);
   if (manifest.permissions?.public_webhook === true) err('permissions.public_webhook is true');
   for (const why of remoteKeyProblems(manifest, audit)) err(why);
   for (const why of remoteHeaderProblems(manifest, audit)) err(why);
@@ -3131,6 +3170,7 @@ function markdown(entries, offline) {
     if (opts.overrides.size) lines.push('', `Test run: advisories checked against overridden versions (${[...opts.overrides].map(([f, v]) => `${f}=${v}`).join(', ')}).`);
     lines.push('', 'Nothing here changes a manifest: re-pin a version and its SHA-256 sums in a reviewed pull request.');
   }
+  lines.push('', `${triggerCoverageLine(triggerCoverage(entries)).replace('triggers:', 'Triggers:')}.`);
   lines.push('', '| Integration | Pinned | Upstream | Advisories | Manifest |', '|---|---|---|---|---|');
   for (const e of entries) {
     const override = opts.overrides.get(e.folder);
@@ -4627,6 +4667,29 @@ async function selfTest() {
     weakened('a telemetry host', (m) => { m.permissions.network.push('*.shopifysvc.com'); });
     weakened('a trigger', (m) => { m.triggers = [{ kind: 'poll', id: 'orders.created' }]; });
   }
+  // `triggers_policy`: consistent with `triggers`, a reason only with none, and one that says nothing only counted.
+  {
+    const poll = { kind: 'poll', id: 'a.b' };
+    ok(triggersPolicyProblems({}).length === 0 && triggersPolicyProblems({ triggers: [poll] }).length === 0, 'a manifest that says no triggers_policy passes');
+    ok(triggersPolicyProblems({ triggers_policy: 'enabled', triggers: [poll] }).length === 0, 'triggers_policy enabled with a trigger passes');
+    for (const reason of TRIGGERS_NONE_REASONS) ok(triggersPolicyProblems({ triggers_policy: 'none', triggers_none_reason: reason }).length === 0, `triggers_policy none passes for ${reason}`);
+    for (const [what, m, words] of [
+      ['enabled with none', { triggers_policy: 'enabled', triggers: [] }, 'declares no triggers'],
+      ['none with one', { triggers_policy: 'none', triggers_none_reason: 'reference_lookup', triggers: [poll] }, 'declares triggers'],
+      ['none with no reason', { triggers_policy: 'none' }, 'needs triggers_none_reason'],
+      ['none for another reason', { triggers_policy: 'none', triggers_none_reason: 'later' }, 'needs triggers_none_reason'],
+      ['a reason alone', { triggers_none_reason: 'reference_lookup' }, 'goes with triggers_policy "none" alone'],
+      ['a reason with enabled', { triggers_policy: 'enabled', triggers: [poll], triggers_none_reason: 'reference_lookup' }, 'goes with triggers_policy "none" alone'],
+    ]) ok(triggersPolicyProblems(m).some((why) => why.includes(words)), `triggers_policy: ${what} is caught`);
+    const by = triggerCoverage([{ folder: 'a', manifest: { triggers: [poll] } }, { folder: 'b', manifest: { triggers_policy: 'none' } }, { folder: 'c', manifest: { triggers: [] } }]);
+    ok(deepEqual(by, { declared: ['a'], none: ['b'], unsaid: ['c'] }), 'trigger coverage counts each manifest once');
+    const uber = JSON.parse(readFileSync(join(ROOT, 'uber', 'pill-plugin.json'), 'utf8'));
+    const uberErrors = (m) => { const out = []; POLICIES['dev.pill.uber'](m, (why) => out.push(why)); return out; };
+    ok(uberErrors(uber).length === 0, `the shipped Uber manifest keeps its rule: ${uberErrors(uber).join('; ')}`);
+    ok(uberErrors({ ...uber, triggers: [{ ...uber.triggers[0], subscription_only: false }] }).some((why) => why.includes('around the clock')), 'Uber\'s rule catches a trigger a routine could run');
+    delete uber.triggers[0].diff_fields;
+    ok(uberErrors(uber).some((why) => why.includes('it would emit every poll')), 'Uber\'s rule catches a trigger that would emit every poll');
+  }
   // Figma Code Connect's rule (itm_01M9YD7SCBP19VYQC0SFS64076): the shipped
   // manifest passes; each parser-running subcommand left open, or a block
   // written without its `connect`, is caught.
@@ -5166,7 +5229,10 @@ for (const e of entries) {
   for (const x of a?.errors ?? []) console.log(`        ! advisory lookup failed: ${x}`);
 }
 const s = summarize(entries);
-console.log(`\n${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups`}`);
+const coverage = triggerCoverage(entries);
+console.log(`\n${triggerCoverageLine(coverage)}`);
+if (coverage.unsaid.length) console.log(`        ~ warning: not said yet: ${coverage.unsaid.join(', ')}`);
+console.log(`${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups`}`);
 
 if (opts.json) writeFileSync(opts.json, JSON.stringify(entries.map(({ manifest, ...rest }) => ({ id: manifest.id, version: manifest.install?.version ?? null, ...rest })), null, 2) + '\n');
 if (opts.markdown) writeFileSync(opts.markdown, report);

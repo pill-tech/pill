@@ -6,7 +6,7 @@
     "Zoho",
     "Cliq"
   ],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -248,6 +248,7 @@
       "check"
     ]
   },
+  "triggers_policy": "enabled",
   "triggers": [
     {
       "kind": "poll",
@@ -263,6 +264,13 @@
       "poll_interval_secs": 30,
       "cursor_field": "time",
       "dedupe_key": "id",
+      "filter_fields": [
+        "chat_id",
+        "chat_name",
+        "sender_id",
+        "sender_name",
+        "type"
+      ],
       "event_schema": {
         "type": "object",
         "required": [

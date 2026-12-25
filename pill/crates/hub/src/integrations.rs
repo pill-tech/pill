@@ -7131,20 +7131,36 @@ pub fn routine_use(store: &SqliteStore, scope: &pill_proto::Scope, integration: 
 /// (blocked subcommands and flags, the cursor's, secrets in its
 /// environment alone, scrubbing) kept.
 pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, filtered: bool, cursor_epoch: &str) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+    if let Some(why) = trigger.lost_scope() {
+        return Err(why);
+    }
     let spec = entry.manifest.routine_trigger(&trigger.trigger_id, trigger.poll_interval_secs, filtered)?;
     let slug = used.profile.as_ref().map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
+    // As the routine narrows it, its parameters filled: every check below
+    // reads the words that run.
+    let args = entry.manifest.trigger_args(spec, &trigger.params, trigger.match_filter.as_ref())?;
     // At the level its place is given: a level's own blocked flags hold.
     let tier = effective_tier(entry, used.access.capability_tier).unwrap_or(used.access.capability_tier);
-    let mut run = plan_profile(entry, used.profile.as_ref(), plan_run_for_tier(entry, &slug, tier, &spec.command_args)?)?;
+    let mut run = plan_profile(entry, used.profile.as_ref(), plan_run_for_tier(entry, &slug, tier, &args)?)?;
     let own_tier = used.profile.as_ref().map_or(CapabilityTier::Admin, |p| p.capability_tier);
-    // The manifest's own words, never a caller's (as its probe and sign-in
+    // The manifest's own words, but for a parameter's value (which its
+    // manifest holds to a flag's value or a pattern, so it names no
+    // subcommand), never a caller's (as its probe and sign-in
     // check are): held to the levels it offers and the read-only rule, but
     // not to a level's list (`tier_subcommands`), which names what a
     // caller may run. GitLab's read-only list leaves out `api`, which its
     // pinned read-only polls run (`#20329` Review 1 P2-1).
-    tier_allows_offered(&IntegrationTierRules::default(), &entry.offered_tiers(), used.access.capability_tier, own_tier, &spec.command_args)?;
-    bound_args(&run, &spec.command_args)?;
+    tier_allows_offered(&IntegrationTierRules::default(), &entry.offered_tiers(), used.access.capability_tier, own_tier, &args)?;
+    bound_args(&run, &args)?;
     run.proxied = trigger_confined(entry);
+    // One that sets a parameter goes as its manifest wrote it, for the node
+    // to check and fill again; one that sets none goes with those words
+    // already left out, as a trigger always has.
+    let mut param_specs = std::collections::BTreeMap::new();
+    if !trigger.params.is_empty() {
+        run.argv = spec.command_args.clone();
+        param_specs = spec.params.iter().map(|(name, spec)| (name.clone(), pill_proto::integrations_exec::TriggerParamSpec { description: String::new(), ..spec.clone() })).collect();
+    }
     let host = used.access.node_id.clone().ok_or_else(|| format!("no machine keeps {}: the owner picks one in Settings, Integrations", entry.name()))?;
     let kind = match spec.kind {
         pill_plugin::integration::TriggerKind::Stream => pill_proto::TriggerRunKind::Stream,
@@ -7167,6 +7183,10 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
             items_path: spec.items_path.clone(),
             order: spec.order,
             empty_exit: spec.empty_exit.clone(),
+            params: trigger.params.clone(),
+            param_specs,
+            diff_fields: spec.diff_fields.clone(),
+            match_filter: trigger.match_filter.clone(),
         },
     ))
 }
@@ -7246,9 +7266,10 @@ pub fn check_routine_in(catalog: &Catalog, when: &pill_proto::RoutineWhen, gate:
         trigger.validate()?;
         let entry = catalog.get(&trigger.integration_id).ok_or_else(|| format!("no integration `{}` in the catalog", trigger.integration_id))?;
         let spec = entry.manifest.routine_trigger(&trigger.trigger_id, trigger.poll_interval_secs, gate.is_some())?;
+        let args = entry.manifest.trigger_args(spec, &trigger.params, trigger.match_filter.as_ref())?;
         // Its place's level is the record's to say: held here to what holds
         // at every level, and to its level's own flags once it is planned.
-        plan_run_for_tier(entry, DEFAULT_PROFILE, CapabilityTier::Admin, &spec.command_args)?;
+        plan_run_for_tier(entry, DEFAULT_PROFILE, CapabilityTier::Admin, &args)?;
     }
     if let Some(poll) = gate.and_then(|gate| gate.integration_poll.as_ref()) {
         poll.validate()?;

@@ -138,11 +138,11 @@ exported as `{name, nameWithOwner}` and `author` as the user object with `login`
 
 | Trigger | Command | Cursor | Dedupe |
 |---|---|---|---|
-| `prs.opened` | `gh search prs --involves @me --created >{cursor} --sort created --order asc --limit 100 --json number,title,url,createdAt,state,isDraft,repository,author` | `createdAt` | `url` |
-| `issues.created` | `gh search issues --involves @me --created >{cursor} --sort created --order asc --limit 100 --json number,title,url,createdAt,state,labels,repository,author` | `createdAt` | `url` |
-| `prs.review_requested` | `gh search prs --review-requested @me --state open --updated >{cursor} --sort updated --order asc --limit 100 --json number,title,url,updatedAt,state,isDraft,repository,author` | `updatedAt` | `url` |
-| `prs.merged` | `gh search prs --involves @me --merged --merged-at >{cursor} --sort updated --order asc --limit 100 --json number,title,url,closedAt,state,repository,author` | `closedAt` | `url` |
-| `issues.assigned` | `gh search issues --assignee @me --state open --updated >{cursor} --sort updated --order asc --limit 100 --json number,title,url,updatedAt,state,labels,repository,author` | `updatedAt` | `url` |
+| `prs.opened` | `gh search prs --repo {param:repo} --involves @me --created >{cursor} --sort created --order asc --limit 100 --json number,title,url,createdAt,state,isDraft,repository,author` | `createdAt` | `url` |
+| `issues.created` | `gh search issues --repo {param:repo} --involves @me --created >{cursor} --sort created --order asc --limit 100 --json number,title,url,createdAt,state,labels,repository,author` | `createdAt` | `url` |
+| `prs.review_requested` | `gh search prs --repo {param:repo} --review-requested @me --state open --updated >{cursor} --sort updated --order asc --limit 100 --json number,title,url,updatedAt,state,isDraft,repository,author` | `updatedAt` | `url` |
+| `prs.merged` | `gh search prs --repo {param:repo} --involves @me --merged --merged-at >{cursor} --sort updated --order asc --limit 100 --json number,title,url,closedAt,state,repository,author` | `closedAt` | `url` |
+| `issues.assigned` | `gh search issues --repo {param:repo} --assignee @me --state open --updated >{cursor} --sort updated --order asc --limit 100 --json number,title,url,updatedAt,state,labels,repository,author` | `updatedAt` | `url` |
 
 The three added in 0.3.0: search exports no `mergedAt`, and a merged pull request's `closedAt` is when it merged, so
 `prs.merged` reads its cursor from `closedAt` and filters with `--merged-at` (`--merged` keeps it to merged ones). Search
@@ -160,6 +160,9 @@ is asked again, or an issue assigned again, after it was seen once is not raised
   unless `--include-prs` is given (issues.go#L181).
 - `--created ">{cursor}"` becomes the search qualifier `created:>2026-…Z`. gh quotes a value only when it holds whitespace or `"`
   (https://github.com/cli/cli/blob/v2.107.0/pkg/search/query.go#L286-L291). GitHub search takes ISO-8601 date-times with `>`.
+- `--repo {param:repo}` (0.4.0) narrows any of the five to one repository: `-R, --repo` on both commands takes `OWNER/REPO`
+  (prs.go#L187, issues.go#L205). It is optional, and the pair is left out when a routine sets none, so a routine from before
+  runs the same words. gh splits its value on commas, and the parameter's pattern (one owner, `/`, one name) allows none.
 - `url` is the dedupe key because `number` is only unique within a repository.
 - Scope: `--involves @me` (author, assignee, mention, commenter, review request). Searching without a scope would return
   every public pull request on GitHub.

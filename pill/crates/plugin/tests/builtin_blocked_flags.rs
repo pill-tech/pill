@@ -473,9 +473,11 @@ fn the_manifests_own_calls_pass() {
         let mut calls: Vec<(String, Vec<String>)> = Vec::new();
         collect_args(value.get("auth").unwrap_or(&Value::Null), "auth", &mut calls);
         for trigger in &manifest.triggers {
+            // Its parameters' words as they are written, then with none set.
             calls.push((format!("trigger {}", trigger.id), trigger.command_args.clone()));
-            if trigger.command_args.iter().any(|a| a.contains("{cursor}")) {
-                let filled = substitute_cursor(&trigger.command_args, "2026-12-14T00:00:00Z").unwrap();
+            let args = manifest.trigger_args(trigger, &Default::default(), None).unwrap();
+            if args.iter().any(|a| a.contains("{cursor}")) {
+                let filled = substitute_cursor(&args, "2026-12-14T00:00:00Z").unwrap();
                 calls.push((format!("trigger {} with a cursor", trigger.id), filled));
             }
         }

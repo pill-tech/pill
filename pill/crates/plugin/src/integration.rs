@@ -39,7 +39,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::installer::{InstallSpec, InstallStrategy};
-pub use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, RedactionPreset, TriggerOrder, BUILT_IN_ID_PREFIX};
+pub use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, RedactionPreset, TriggerOrder, TriggerParamKind, TriggerParamSpec, BUILT_IN_ID_PREFIX};
 use crate::manifest::{check_setup_url, PluginTip, SetupStep, SUMMARY_MOST};
 
 /// The integration and place manifest contract's version.
@@ -979,7 +979,9 @@ pub struct TriggerSpec {
     /// The field in each event that advances the cursor (a poll's, always).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor_field: Option<String>,
-    /// The field that makes an event unique, for dedupe.
+    /// The field that makes an event unique, for dedupe; or several joined
+    /// with `+` (`id+updated_at`), so one that is updated is an event again
+    /// ([`pill_proto::dedupe_id`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedupe_key: Option<String>,
     /// A JSON Schema of one event, for authoring filters. Upstream data:
@@ -1009,6 +1011,101 @@ pub struct TriggerSpec {
     /// ([`strict_empty_exit`]), though the wire passes one over.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "strict_empty_exit")]
     pub empty_exit: Option<pill_proto::integrations_exec::TriggerEmptyExit>,
+    /// What a routine may narrow it by: each fills `{param:<name>}` in
+    /// `command_args`, as one argument, never through a shell
+    /// ([`TriggerParamSpec`]). Read strictly ([`strict_params`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "strict_params")]
+    pub params: BTreeMap<String, TriggerParamSpec>,
+    /// The dotted paths of an event a routine's `match_filter` may read; no
+    /// other field is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filter_fields: Vec<String>,
+    /// A poll's that prints a state rather than a list of events: the
+    /// dotted paths whose change is the event. It prints one JSON object
+    /// (or null, for nothing now) or an array told apart by `dedupe_key`,
+    /// at `items_path` when that is given, and has no cursor. Each event is
+    /// `{change, previous, current, changed_fields, snapshot}`, one for each
+    /// item of an array that is `added`, `changed` or `removed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_fields: Vec<String>,
+    /// Only for a live subscription, which ends by itself; never a routine's
+    /// or a View's, which would run it around the clock (a private API that
+    /// may close the account of whoever polls it all day).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub subscription_only: bool,
+}
+
+impl TriggerSpec {
+    /// Whether it polls a state for a change (`diff_fields`), rather than a
+    /// list of events by cursor.
+    pub fn is_diff(&self) -> bool {
+        !self.diff_fields.is_empty()
+    }
+
+    /// Whether a routine's filter may read `field`.
+    fn filters_on(&self, field: &str) -> bool {
+        self.filter_fields.iter().any(|known| known == field)
+    }
+}
+
+/// A manifest's `params`, each read with no key but its own, as
+/// [`strict_empty_exit`] reads.
+fn strict_params<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, TriggerParamSpec>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Strict {
+        #[serde(rename = "type")]
+        kind: TriggerParamKind,
+        description: String,
+        #[serde(default)]
+        required: bool,
+        #[serde(default)]
+        pattern: Option<String>,
+        #[serde(default)]
+        max_len: Option<usize>,
+        #[serde(default)]
+        flag: Option<String>,
+    }
+    let read = BTreeMap::<String, Strict>::deserialize(deserializer)?;
+    Ok(read.into_iter().map(|(name, Strict { kind, description, required, pattern, max_len, flag })| (name, TriggerParamSpec { kind, description, required, pattern, max_len, flag })).collect())
+}
+
+/// Whether `value` is, whole, what a parameter's `pattern` says: the
+/// engine [`pill_proto::integrations_exec::check_trigger_params`] is given
+/// (linear in time, its compiled size bounded). The node runs the same.
+fn param_matches(pattern: &str, value: &str) -> Result<bool, String> {
+    let compiled = |text: &str| regex::RegexBuilder::new(text).size_limit(1 << 20).build().map_err(|err| err.to_string());
+    compiled(pattern)?;
+    Ok(compiled(&pill_proto::integrations_exec::whole_value_pattern(pattern))?.is_match(value))
+}
+
+/// Whether an integration offers triggers at all (`triggers_policy`): said
+/// outright, so one that has none is known to have none on purpose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TriggersPolicy {
+    /// It declares at least one.
+    #[serde(rename = "enabled")]
+    Enabled,
+    /// It has none, for its `triggers_none_reason`.
+    #[serde(rename = "none")]
+    NoTriggers,
+}
+
+/// Why an integration has no triggers (`triggers_none_reason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggersNoneReason {
+    /// A local tool that keeps nothing between runs (a converter).
+    StatelessLocalTool,
+    /// Reference reading: nothing in it happens to the member.
+    ReferenceLookup,
+    /// It only acts; it has nothing to read back.
+    WriteOnlyAction,
+    /// Its upstream offers no way to read what is new.
+    NoUpstreamReadApi,
+    /// It must not be watched: what it holds is too sensitive (a password
+    /// vault), or the owner ruled it out.
+    SensitiveOrOwnerOptOut,
 }
 
 /// A manifest's `empty_exit`, read with no key but its own: the wire type
@@ -3946,6 +4043,12 @@ pub struct IntegrationManifest {
     pub auth: IntegrationAuth,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<TriggerSpec>,
+    /// Whether it offers triggers, said outright. Left out: not said yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggers_policy: Option<TriggersPolicy>,
+    /// Why it has none: with `triggers_policy: "none"`, and only then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggers_none_reason: Option<TriggersNoneReason>,
     pub agent_hints: AgentHints,
     #[serde(default, skip_serializing_if = "IntegrationPermissions::is_empty")]
     pub permissions: IntegrationPermissions,
@@ -4968,7 +5071,7 @@ impl IntegrationManifest {
     /// only one of `triggers[]`, only a `stream` or a `poll`, a stream
     /// never slowed by an interval of the routine's, and, where its
     /// manifest says `filter_script_supported: false`, never under a
-    /// filter script (`filtered`). Checked when a routine is made or
+    /// filter script (`filtered`); never one that is `subscription_only`. Checked when a routine is made or
     /// changed, and again every time the hub sends it to its node.
     pub fn routine_trigger(&self, trigger_id: &str, routine_interval: Option<u64>, filtered: bool) -> Result<&TriggerSpec, String> {
         if self.runtime.mode == RuntimeMode::RemoteMcp {
@@ -4977,6 +5080,9 @@ impl IntegrationManifest {
         let Some(trigger) = self.triggers.iter().find(|t| t.id == trigger_id) else {
             return Err(format!("{} has no trigger `{trigger_id}`", self.display()));
         };
+        if trigger.subscription_only {
+            return Err(format!("`{trigger_id}` is only for a live subscription that ends by itself: a routine would run it around the clock"));
+        }
         match (trigger.kind, routine_interval, trigger.poll_interval_secs) {
             (TriggerKind::Stream, Some(_), _) => return Err(format!("`{trigger_id}` is a stream: it has no poll interval")),
             // Slowed, never sped up: what runs is what the member approved.
@@ -4992,6 +5098,28 @@ impl IntegrationManifest {
             return Err(format!("`{trigger_id}` hands its events to the agent whole: it takes no filter script"));
         }
         Ok(trigger)
+    }
+
+    /// A trigger's `command_args` as a routine narrows it: its parameters
+    /// held to what the manifest declares and filled, a word whose
+    /// parameter is not set left out, `{cursor}` kept for the node to fill.
+    /// A filter reads only the trigger's `filter_fields`. What comes back
+    /// holds a caller's words, so it is held to every check a call is. The
+    /// node checks the same again, on its own system.
+    pub fn trigger_args(&self, trigger: &TriggerSpec, params: &BTreeMap<String, String>, filter: Option<&pill_proto::TriggerMatchFilter>) -> Result<Vec<String>, String> {
+        use pill_proto::integrations_exec::{check_trigger_params, substitute_trigger_args, EscapeOptions, CURSOR_PLACEHOLDER};
+        let opts = EscapeOptions { block_bare_env_vars: self.runtime.block_bare_env_vars(), block_coder_paths: self.runtime.block_coder_paths(), ..EscapeOptions::default() };
+        check_trigger_params(&trigger.params, params, opts, &param_matches).map_err(|why| format!("`{}`: {why}", trigger.id))?;
+        if let Some(filter) = filter {
+            filter.validate()?;
+            if let Some(field) = filter.fields().find(|field| !trigger.filters_on(field)) {
+                return Err(match trigger.filter_fields.as_slice() {
+                    [] => format!("`{}` takes no filter", trigger.id),
+                    known => format!("`{}` cannot be filtered on `{field}` (it can on {})", trigger.id, known.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")),
+                });
+            }
+        }
+        substitute_trigger_args(&trigger.command_args, CURSOR_PLACEHOLDER, params, &trigger.params)
     }
 
     /// The variables secrets reach the program in, over every way in: each
@@ -8234,7 +8362,22 @@ impl IntegrationManifest {
         }
     }
 
+    /// `triggers_policy` says what `triggers` does.
+    fn check_triggers_policy(&self, wrong: &mut Vec<String>) {
+        match (self.triggers_policy, self.triggers_none_reason) {
+            (Some(TriggersPolicy::Enabled), _) if self.triggers.is_empty() => wrong.push("triggers_policy is \"enabled\", and it declares no triggers".into()),
+            (Some(TriggersPolicy::NoTriggers), _) if !self.triggers.is_empty() => wrong.push("triggers_policy is \"none\", and it declares triggers".into()),
+            _ => {}
+        }
+        match (self.triggers_policy, self.triggers_none_reason) {
+            (Some(TriggersPolicy::NoTriggers), None) => wrong.push("triggers_policy \"none\" needs triggers_none_reason: why it has none".into()),
+            (Some(TriggersPolicy::Enabled) | None, Some(_)) => wrong.push("triggers_none_reason goes with triggers_policy \"none\" alone".into()),
+            _ => {}
+        }
+    }
+
     fn check_triggers(&self, wrong: &mut Vec<String>) {
+        self.check_triggers_policy(wrong);
         let mut ids = BTreeSet::new();
         for trigger in &self.triggers {
             let at = if trigger.id.is_empty() { "a trigger".to_string() } else { format!("trigger {}", trigger.id) };
@@ -8258,11 +8401,20 @@ impl IntegrationManifest {
                 (TriggerKind::Stream, Some(_)) => wrong.push(format!("{at}: a stream trigger takes no poll_interval_secs")),
                 _ => {}
             }
-            if trigger.kind == TriggerKind::Poll && trigger.cursor_field.is_none() {
+            if trigger.kind == TriggerKind::Poll && trigger.cursor_field.is_none() && !trigger.is_diff() {
                 wrong.push(format!("{at}: a poll trigger needs cursor_field"));
             }
+            check_trigger_params_declared(&at, trigger, wrong);
+            check_trigger_fields(&at, trigger, wrong);
             check_nonblank(&format!("{at} cursor_field"), trigger.cursor_field.as_deref(), wrong);
             check_nonblank(&format!("{at} dedupe_key"), trigger.dedupe_key.as_deref(), wrong);
+            if let Some(key) = trigger.dedupe_key.as_deref().filter(|key| pill_proto::is_composite_key(key)) {
+                let parts: Vec<&str> = key.split(pill_proto::TRIGGER_KEY_PARTS).collect();
+                let apart = parts.iter().collect::<BTreeSet<_>>().len() == parts.len();
+                if parts.len() > pill_proto::TRIGGER_KEY_PARTS_MAX || !apart || !parts.iter().all(|path| pill_proto::integrations_exec::trigger_items_path_ok(path)) {
+                    wrong.push(format!("{at}: dedupe_key {key:?} joins 2 to {} dotted paths with +, each once (id+updated_at)", pill_proto::TRIGGER_KEY_PARTS_MAX));
+                }
+            }
             if trigger.event_schema.as_ref().is_some_and(|schema| !schema.is_object()) {
                 wrong.push(format!("{at}: event_schema is not a JSON Schema object"));
             }
@@ -8298,6 +8450,128 @@ impl IntegrationManifest {
             if crate::runner::check_blocked_dotted_flags(self, &trigger.command_args).is_err() {
                 wrong.push(format!("{at}: command_args pass a dotted flag, and runtime.block_dotted_flags refuses one"));
             }
+        }
+    }
+}
+
+/// A trigger's `params`: each well formed, each used, and each only ever
+/// the value of a flag, or a word of its own that its type or `pattern`
+/// keeps from naming a subcommand.
+fn check_trigger_params_declared(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
+    use pill_proto::integrations_exec as exec;
+    if trigger.params.len() > exec::TRIGGER_PARAMS_MAX {
+        wrong.push(format!("{at}: more than {} params", exec::TRIGGER_PARAMS_MAX));
+    }
+    for (name, spec) in &trigger.params {
+        let at = format!("{at}: param {name:?}");
+        if !exec::trigger_param_name_ok(name) {
+            wrong.push(format!("{at} is not lower-case letters, digits and `_`, starting with a letter"));
+        }
+        if spec.description.trim().is_empty() || spec.description.chars().any(char::is_control) {
+            wrong.push(format!("{at} needs a description of one line"));
+        }
+        if spec.kind != TriggerParamKind::String && (spec.pattern.is_some() || spec.max_len.is_some()) {
+            wrong.push(format!("{at}: only a string takes pattern and max_len"));
+        }
+        if spec.max_len.is_some_and(|most| most == 0 || most > exec::TRIGGER_PARAM_LEN_MAX) {
+            wrong.push(format!("{at}: max_len is 1 to {}", exec::TRIGGER_PARAM_LEN_MAX));
+        }
+        if let Some(pattern) = &spec.pattern {
+            if pattern.is_empty() || pattern.len() > exec::TRIGGER_PARAM_PATTERN_MAX {
+                wrong.push(format!("{at}: pattern is 1 to {} bytes", exec::TRIGGER_PARAM_PATTERN_MAX));
+            } else if let Err(why) = param_matches(pattern, "") {
+                wrong.push(format!("{at}: pattern cannot be read: {why}"));
+            }
+        }
+        if spec.flag.as_deref().is_some_and(|flag| !is_flag_word(flag)) {
+            wrong.push(format!("{at}: flag is not one flag (--repo)"));
+        }
+    }
+    let mut used = BTreeSet::new();
+    for (n, word) in trigger.command_args.iter().enumerate() {
+        let names = match exec::word_params(word) {
+            Ok(names) => names,
+            Err(why) => {
+                wrong.push(format!("{at}: command_args: {why}"));
+                continue;
+            }
+        };
+        // With no cursor yet its word is left out whole, and what narrows
+        // the call would go with it.
+        if !names.is_empty() && word.contains(exec::CURSOR_PLACEHOLDER) {
+            wrong.push(format!("{at}: {word:?} fills both {} and a parameter: give each a word of its own, or a first poll, which has no cursor, runs without the parameter", exec::CURSOR_PLACEHOLDER));
+        }
+        let before = n.checked_sub(1).and_then(|n| trigger.command_args.get(n)).map(String::as_str);
+        for name in names {
+            let Some(spec) = trigger.params.get(name) else {
+                wrong.push(format!("{at}: command_args fill {{param:{name}}}, which params does not declare"));
+                continue;
+            };
+            used.insert(name);
+            if let Some(flag) = &spec.flag {
+                if before != Some(flag.as_str()) {
+                    wrong.push(format!("{at}: {{param:{name}}} does not follow its flag {flag} in command_args"));
+                }
+            } else if word.starts_with('-') {
+                // `--repo={param:repo}`: one word, left out whole. A name the
+                // value could finish (`--{param:x}`) is no value of a flag.
+                if word.split_once('=').is_none_or(|(flag, _)| flag.contains(exec::PARAM_PLACEHOLDER_START)) {
+                    wrong.push(format!("{at}: {{param:{name}}} is part of a flag's name in {word:?}: it only ever fills a value"));
+                }
+            } else if before.is_some_and(is_flag_word) {
+                wrong.push(format!("{at}: {{param:{name}}} follows {}: name it as its flag, so both go when it is not set", before.unwrap_or_default()));
+            } else if n == 0 || (spec.kind == TriggerParamKind::String && spec.pattern.is_none()) {
+                wrong.push(format!("{at}: {{param:{name}}} is a word of its own: never the first, and a string needs a pattern, so no value names a subcommand"));
+            }
+        }
+    }
+    for name in trigger.params.keys().filter(|name| !used.contains(name.as_str())) {
+        wrong.push(format!("{at}: param {name:?} fills nothing in command_args"));
+    }
+}
+
+/// Whether a word is a flag by itself, its value the next word: `-R`,
+/// `--repo`, never `--repo=x`, `-` or `--`.
+fn is_flag_word(word: &str) -> bool {
+    word.strip_prefix("--").or_else(|| word.strip_prefix('-')).is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+}
+
+/// A trigger's `filter_fields` and `diff_fields`: dotted paths, each once,
+/// and what a poll for a change of state may not also say.
+fn check_trigger_fields(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
+    for (what, fields) in [("filter_fields", &trigger.filter_fields), ("diff_fields", &trigger.diff_fields)] {
+        if fields.len() > pill_proto::TRIGGER_FIELDS_MAX {
+            wrong.push(format!("{at}: more than {} {what}", pill_proto::TRIGGER_FIELDS_MAX));
+        }
+        let mut seen = BTreeSet::new();
+        for field in fields {
+            if !pill_proto::integrations_exec::trigger_items_path_ok(field) {
+                wrong.push(format!("{at}: {what} {field:?} is not a dotted path of letters, digits, `_` and `-`, at most {} parts", pill_proto::TRIGGER_PATH_DEPTH_MAX));
+            } else if !seen.insert(field.as_str()) {
+                wrong.push(format!("{at}: {what} names {field:?} twice"));
+            }
+        }
+    }
+    if !trigger.is_diff() {
+        return;
+    }
+    if trigger.kind == TriggerKind::Stream {
+        wrong.push(format!("{at}: a stream trigger takes no diff_fields (a poll's, for a change of state)"));
+    }
+    if trigger.cursor_field.is_some() || !trigger.order.is_oldest_first() || trigger.command_args.iter().any(|arg| arg.contains(pill_proto::integrations_exec::CURSOR_PLACEHOLDER)) {
+        wrong.push(format!("{at}: a poll with diff_fields reads a state, not a list: it takes no cursor_field, no {{cursor}} and no order"));
+    }
+    // Its event is `{change, previous, current, changed_fields, snapshot}`,
+    // `previous` and `current` keyed by the whole path: a dotted one is read
+    // in the snapshot.
+    for field in &trigger.filter_fields {
+        let reads = match field.split_once('.') {
+            Some(("snapshot", _)) => true,
+            Some(("previous" | "current", watched)) => !watched.contains('.') && trigger.diff_fields.iter().any(|f| f == watched),
+            _ => field == "change" || field == "changed_fields",
+        };
+        if !reads {
+            wrong.push(format!("{at}: filter_fields {field:?} is no field of a change of state: change, changed_fields, current.<diff field>, previous.<diff field> (one with no dot) or snapshot.<path>"));
         }
     }
 }
@@ -9161,6 +9435,7 @@ impl IntegrationManifest {
                     let Some(id) = id else { continue };
                     match self.triggers.iter().find(|t| &t.id == id) {
                         None => wrong.push(format!("{field}.refresh.{} `{id}` is no trigger of this integration", want.as_str())),
+                        Some(t) if t.subscription_only => wrong.push(format!("{field}.refresh.{} `{id}` is only for a live subscription", want.as_str())),
                         Some(t) if t.kind != want => wrong.push(format!("{field}.refresh.{} `{id}` is a {} trigger", want.as_str(), t.kind.as_str())),
                         Some(_) => {}
                     }

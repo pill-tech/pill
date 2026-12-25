@@ -152,6 +152,8 @@ export interface RawTrigger {
   kind?: "stream" | "poll" | string;
   poll_interval_secs?: number;
   description?: string;
+  /** Only for a live subscription, never a routine: Settings, which lists what a routine can wait on, leaves it out. */
+  subscription_only?: boolean;
 }
 
 export interface RawManifest {

@@ -5603,6 +5603,79 @@
         }
       ]
     },
+    "trigger_fields": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 256,
+        "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$"
+      }
+    },
+    "trigger_param": {
+      "description": "One parameter of a trigger. A value is one line of text, never empty, with no control character, and never starts with `-` (but a negative `integer` after its own `flag`).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "boolean"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*\\S[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "What it is, for whoever fills it: one line."
+        },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "A routine must set it. Left out, a word whose parameter is not set is left out of the call."
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "A `string`'s: a regular expression the whole value matches (Rust's `regex`: no look-around, no back-references). Needed where the value is a word of its own rather than a flag's."
+        },
+        "max_len": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024,
+          "default": 256,
+          "description": "A `string`'s longest, in UTF-8 bytes."
+        },
+        "flag": {
+          "type": "string",
+          "pattern": "^--?[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "description": "The flag its word is the value of (`--repo` in `[\"--repo\", \"{param:repo}\"]`), just before it in `command_args`: left out with it when it is not set."
+        }
+      },
+      "required": [
+        "type",
+        "description"
+      ],
+      "if": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "string"
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "pattern": false,
+          "max_len": false
+        }
+      }
+    },
     "integration_trigger": {
       "description": "An event source routines can watch. Outbound only: a stream it keeps open, or a cursor it polls. There is no webhook or inbound-listener field, and none is accepted.",
       "type": "object",
@@ -5620,7 +5693,11 @@
           "filter_script_supported",
           "items_path",
           "order",
-          "empty_exit"
+          "empty_exit",
+          "params",
+          "filter_fields",
+          "diff_fields",
+          "subscription_only"
         ]
       },
       "properties": {
@@ -5662,7 +5739,7 @@
         "dedupe_key": {
           "type": "string",
           "minLength": 1,
-          "description": "The field that names an event, so one seen is not passed on again."
+          "description": "The field that names an event, so one seen is not passed on again; or 2 to 4 joined with `+` (`id+updated_at`), so one that is updated is an event again."
         },
         "event_schema": {
           "type": "object",
@@ -5709,6 +5786,31 @@
             "code",
             "stderr_contains"
           ]
+        },
+        "params": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/trigger_param"
+          },
+          "description": "What a routine may narrow it by, by name: each fills `{param:<name>}` in `command_args`, as part of one argument, never through a shell. Each is used there."
+        },
+        "filter_fields": {
+          "$ref": "#/$defs/trigger_fields",
+          "description": "The dotted paths of an event's payload a routine's `match_filter` may read; no other field is. With `diff_fields`: `change`, `changed_fields`, `current.<field>`, `previous.<field>` or `snapshot.<path>`."
+        },
+        "diff_fields": {
+          "$ref": "#/$defs/trigger_fields",
+          "description": "A poll's that prints what is so now, not what is new: the dotted paths whose change is the event (`trip.status`). It prints one JSON object (or null), or an array told apart by `dedupe_key`, at `items_path` when that is given. The first poll only takes note. Takes no `cursor_field`, `{cursor}` or `order`; never on a stream."
+        },
+        "subscription_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Only for a live subscription, which ends by itself: refused to a routine or a View, which would run it around the clock."
         }
       },
       "required": [
@@ -5733,13 +5835,38 @@
           "then": {
             "type": "object",
             "properties": {
-              "poll_interval_secs": true,
-              "cursor_field": true
+              "poll_interval_secs": true
             },
             "required": [
-              "poll_interval_secs",
-              "cursor_field"
-            ]
+              "poll_interval_secs"
+            ],
+            "if": {
+              "type": "object",
+              "properties": {
+                "diff_fields": true
+              },
+              "required": [
+                "diff_fields"
+              ]
+            },
+            "then": {
+              "type": "object",
+              "properties": {
+                "cursor_field": false,
+                "order": {
+                  "const": "oldest_first"
+                }
+              }
+            },
+            "else": {
+              "type": "object",
+              "properties": {
+                "cursor_field": true
+              },
+              "required": [
+                "cursor_field"
+              ]
+            }
           },
           "else": {
             "type": "object",
@@ -5747,6 +5874,7 @@
               "poll_interval_secs": false,
               "items_path": false,
               "empty_exit": false,
+              "diff_fields": false,
               "order": {
                 "const": "oldest_first"
               }
@@ -5952,6 +6080,8 @@
           "profiles",
           "auth",
           "triggers",
+          "triggers_policy",
+          "triggers_none_reason",
           "agent_hints",
           "permissions",
           "retention",
@@ -6095,6 +6225,23 @@
             "$ref": "#/$defs/integration_trigger"
           }
         },
+        "triggers_policy": {
+          "enum": [
+            "enabled",
+            "none"
+          ],
+          "description": "Whether it offers triggers, said outright: `enabled` with at least one in `triggers`, `none` with none and a `triggers_none_reason`."
+        },
+        "triggers_none_reason": {
+          "enum": [
+            "stateless_local_tool",
+            "reference_lookup",
+            "write_only_action",
+            "no_upstream_read_api",
+            "sensitive_or_owner_opt_out"
+          ],
+          "description": "Why it has no triggers, with `triggers_policy` `none` alone: a local tool that keeps nothing between runs; reference reading; it only acts and has nothing to read back; its upstream offers no way to read what is new; it must not be watched (a password vault, or the owner ruled it out)."
+        },
         "agent_hints": {
           "$ref": "#/$defs/agent_hints"
         },
@@ -6191,6 +6338,63 @@
         "agent_hints"
       ],
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "triggers_policy": {
+                "const": "enabled"
+              }
+            },
+            "required": [
+              "triggers_policy"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "required": [
+              "triggers"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "triggers_policy": {
+                "const": "none"
+              }
+            },
+            "required": [
+              "triggers_policy"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "triggers_none_reason": true
+            },
+            "required": [
+              "triggers_none_reason"
+            ]
+          },
+          "else": {
+            "type": "object",
+            "properties": {
+              "triggers_none_reason": false
+            }
+          }
+        },
         {
           "if": {
             "type": "object",

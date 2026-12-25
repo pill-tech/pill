@@ -287,6 +287,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     HARNESS_UPDATES_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_FEATURE,
     INTEGRATION_TRIGGERS_FEATURE,
+    INTEGRATION_TRIGGER_V2_FEATURE,
     JOB_ENV_FEATURE,
     HARNESS_WARM_FEATURE,
     CREATE_BASE_FEATURE,
@@ -675,6 +676,16 @@ pub const CAP_ROUTINE_SCRIPTS: &str = "routine_scripts";
 /// run as its integration's `stream` or `poll` ([`IntegrationTriggerRun`]),
 /// never as its placeholder script. A node without it is never sent one.
 pub const INTEGRATION_TRIGGERS_FEATURE: &str = "integration_triggers";
+
+/// The feature that says a node fills a trigger's parameters
+/// ([`IntegrationTriggerRun::params`]), passes on only the events its
+/// filter matches ([`IntegrationTriggerRun::match_filter`]), polls for a
+/// change of state ([`IntegrationTriggerRun::diff_fields`]) and knows an
+/// event by several fields together ([`crate::dedupe_id`]). A node without
+/// it would pass each of them over without a word, so it is never sent a trigger
+/// that uses one ([`IntegrationTriggerRun::needs_trigger_v2_feature`]): the
+/// routine waits, saying to update that machine.
+pub const INTEGRATION_TRIGGER_V2_FEATURE: &str = "integration_trigger_v2";
 
 /// The capability that says a node runs Sidebar Pages' actions
 /// ([`HubFrame::PageActionRun`], answered by [`NodeFrame::PageActionResult`]).
@@ -7607,6 +7618,29 @@ pub struct IntegrationTriggerRun {
     /// Left out when none, so an older node reads the frame as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub empty_exit: Option<crate::integrations_exec::TriggerEmptyExit>,
+    /// What fills the `{param:<name>}`s in `run.argv`, and what each is
+    /// held to: both sent only where the routine sets one (with none set
+    /// the hub leaves their words out itself, so an older node reads the
+    /// frame as it always has). The node checks them again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub param_specs: BTreeMap<String, crate::integrations_exec::TriggerParamSpec>,
+    /// A poll's that reads a state rather than a list of events: the fields
+    /// whose change is the event. Empty: a poll by cursor, as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_fields: Vec<String>,
+    /// Only the events that match are passed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_filter: Option<crate::routine_script::TriggerMatchFilter>,
+}
+
+impl IntegrationTriggerRun {
+    /// Whether only a node with [`INTEGRATION_TRIGGER_V2_FEATURE`] may be
+    /// sent it.
+    pub fn needs_trigger_v2_feature(&self) -> bool {
+        !self.params.is_empty() || !self.param_specs.is_empty() || !self.diff_fields.is_empty() || self.match_filter.is_some() || self.dedupe_key.as_deref().is_some_and(crate::is_composite_key)
+    }
 }
 
 fn routine_debounce_default() -> u64 {
@@ -11847,6 +11881,10 @@ mod tests {
                 items_path: None,
                 order: crate::integrations_exec::TriggerOrder::OldestFirst,
                 empty_exit: None,
+                params: BTreeMap::new(),
+                param_specs: BTreeMap::new(),
+                diff_fields: Vec::new(),
+                match_filter: None,
             }),
         };
         let json = round_trip_hub(HubFrame::RoutineWatchSync(RoutineWatchSync { watches: vec![spec.clone()] }));
@@ -11878,6 +11916,10 @@ mod tests {
             items_path: Some("data".into()),
             order: TriggerOrder::NewestFirst,
             empty_exit: Some(crate::integrations_exec::TriggerEmptyExit { code: 1, stderr_contains: "No result found".into() }),
+            params: BTreeMap::new(),
+            param_specs: BTreeMap::new(),
+            diff_fields: Vec::new(),
+            match_filter: None,
         };
         let json = serde_json::to_value(&run).unwrap();
         assert_eq!(json["empty_exit"], serde_json::json!({ "code": 1, "stderr_contains": "No result found" }), "{json}");
@@ -11897,6 +11939,37 @@ mod tests {
         later["empty_exit"]["stdout_contains"] = serde_json::json!("later");
         let read: IntegrationTriggerRun = serde_json::from_value(later).unwrap();
         assert_eq!(read.empty_exit, run.empty_exit);
+    }
+
+    /// Trigger Engine v2: what a trigger with none of it sends is what it
+    /// always sent, and one that uses any of it goes only to a node that
+    /// says so.
+    #[test]
+    fn a_triggers_params_filter_and_diff_ride_only_when_used_and_need_their_own_feature() {
+        use crate::integrations_exec::{TriggerParamKind, TriggerParamSpec};
+        use crate::routine_script::{TriggerMatchClause, TriggerMatchFilter, TriggerMatchOp};
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_TRIGGER_V2_FEATURE));
+        let older = serde_json::json!({
+            "run": { "integration_id": "github", "profile": "work", "program": "gh" },
+            "integration_id": "github", "profile_id": "work", "trigger_id": "prs.opened", "kind": "poll", "poll_interval_secs": 60
+        });
+        let plain: IntegrationTriggerRun = serde_json::from_value(older).unwrap();
+        assert!(!plain.needs_trigger_v2_feature() && !IntegrationTriggerRun { dedupe_key: Some("fields.id".into()), ..plain.clone() }.needs_trigger_v2_feature());
+        let said = serde_json::to_value(&plain).unwrap();
+        for field in ["params", "param_specs", "diff_fields", "match_filter"] {
+            assert!(said.get(field).is_none(), "{field}: {said}");
+        }
+        let spec = TriggerParamSpec { kind: TriggerParamKind::String, description: String::new(), required: false, pattern: None, max_len: None, flag: Some("--repo".into()) };
+        let filter = TriggerMatchFilter { clauses: vec![TriggerMatchClause { field: "author.login".into(), op: TriggerMatchOp::Eq, value: "octo".into(), case_insensitive: false }] };
+        for scoped in [
+            IntegrationTriggerRun { params: BTreeMap::from([("repo".to_owned(), "octo/app".to_owned())]), param_specs: BTreeMap::from([("repo".to_owned(), spec)]), ..plain.clone() },
+            IntegrationTriggerRun { diff_fields: vec!["status".into()], ..plain.clone() },
+            IntegrationTriggerRun { match_filter: Some(filter), ..plain.clone() },
+            IntegrationTriggerRun { dedupe_key: Some("id+updated_at".into()), ..plain.clone() },
+        ] {
+            assert!(scoped.needs_trigger_v2_feature(), "{scoped:?}");
+            assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(serde_json::to_value(&scoped).unwrap()).unwrap(), scoped);
+        }
     }
 
     #[test]
