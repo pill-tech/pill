@@ -36,6 +36,24 @@ Apple Calendar needed an open-source command-line tool that speaks EventKit dire
 - **Files.** Every event listing (JSON included) rewrites a row-number cache so `ical show 2` can refer to the last listing (`internal/ui/rowcache.go`). The cache is keyed by the first session variable set (`ICAL_SESSION`, then terminal and multiplexer ids). Runs get an environment Pill builds, where none of those would be set, and every run would share the legacy `~/.ical-last-list` with the member's own terminal. `runtime.env_overrides` pins `ICAL_SESSION` to `1`, so Pill's runs keep their own cache under `~/.cache/ical/rows/`. That cache is still one for every Pill run on the Mac, so a row number can point at another thread's listing. The agent notes therefore require the full event id (`--id`, from `-o json`) and never a row number. `export --output-file` writes a file; read-only callers can't pass it (see below).
 - **Programs it starts.** Only `join`, which runs macOS `open` on a meeting link. It is blocked.
 
+## Triggers
+
+Two polls every 60 s of the Mac's own calendars, both on the read-only list. No webhook and no network.
+
+| Trigger | Command | Known by |
+|---|---|---|
+| `events.changed` | `ical upcoming --days 7 --calendar {param:calendar} -o json` | `id+start_date`; watches `title`, `end_date`, `all_day`, `calendar`, `location`, `status`, `self_status` |
+| `invites.new` | `ical inbox -o json` | `title+start+organizer` |
+
+- **Fields** are `eventJSON` (`internal/ui/output.go`) and go-eventkit v0.18.0's `Invitation` (`calendar/calendar.go`).
+- **`id` alone is not enough.** It is `EKEvent.eventIdentifier`, which every occurrence of a repeating event shares. `occurrence_date` is left out where an event has none, and an item with no key fails the poll, so `start_date`, always there, tells them apart. An event moved is therefore `removed` and `added`.
+- **The days move on.** `upcoming` runs from the start of today, so at midnight yesterday's events are `removed` and the new last day's `added`.
+- **A removal has only `previous`**: `current` and `snapshot` are null, so a filter on either never passes one on. `previous.title` and `previous.calendar` may be filtered on for that.
+- **Changing the Mac's time zone sets it off again** (from source, not run). Dates print in UTC, so an all-day event's `start_date` moves with the zone: it is `removed` and `added`.
+- **Row numbers go stale every minute.** Each poll rewrites the row-number cache every Pill run on the Mac shares (Files, above). The agent notes already forbid acting by row number.
+- **An invitation has no id** (`cmd/ical/commands/inbox.go` says so). One without an organizer is known by the whole of it.
+- Notes and attendees reach whoever waits on it in `snapshot`, as they reach an agent that runs `ical upcoming`. Only the watched fields are kept on the Mac.
+
 ## Access levels
 
 `capability_tiers: ["read_only", "standard"]`, enforced by `runtime.tier_subcommands`:

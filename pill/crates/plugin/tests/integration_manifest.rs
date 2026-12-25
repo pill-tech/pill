@@ -8099,7 +8099,10 @@ fn zoho_cliq_reaches_nine_data_centers_read_only_by_scopes_and_polls_every_thirt
         assert!(cliq.runtime.tier_allows(integ::CapabilityTier::Standard, &strings(call)), "{call:?} at Standard");
     }
     assert!(blocked(&cliq, &["watch"]), "no long-running watch");
-    let [trigger] = cliq.triggers.as_slice() else { panic!("one trigger") };
+    let [trigger, chat] = cliq.triggers.as_slice() else { panic!("two triggers") };
+    // One chat's own, every 15 s: its words are held in `routine_triggers.rs`.
+    assert_eq!((chat.id.as_str(), chat.kind, chat.poll_interval_secs), ("chat.message", integ::TriggerKind::Poll, Some(15)));
+    assert!(cliq.runtime.tier_allows(read_only, &chat.command_args), "and at Read-only too");
     assert_eq!((trigger.id.as_str(), trigger.kind, trigger.poll_interval_secs), ("messages.new", integ::TriggerKind::Poll, Some(30)));
     assert_eq!((trigger.cursor_field.as_deref(), trigger.dedupe_key.as_deref(), trigger.filter_script_supported), (Some("time"), Some("id"), true));
     assert_eq!(trigger.command_args, strings(&["new", "--since", "{cursor}", "--json"]));

@@ -1097,7 +1097,7 @@ test("the states a page draws only sometimes, on the desktop (1440x900), a table
       ["What's new, a release on offer", "updates/whats-new", `(__pill.fleet.fixture({ state: "available", nodes: 24 }), true)`, ".pfn-g", 2],
       ["Update in progress", "updates", `(__pill.fleet.fixture({ state: "rolling", nodes: 24, progress: true }), true)`, ".upu .upg", 1],
       ["Agent-managed servers", `places/sandboxes/managed/${managed}`, null, ".amn-srv-h", 2],
-      // Its five triggers, on the connected page alone (Access is drawn only there; the page before connecting lists them too).
+      // Its five listed triggers, on the connected page alone (Access is drawn only there; the page before connecting lists them too).
       ["GitHub's triggers", "integrations/github", null, ".us-col:has(#int-access) .us-sec[aria-labelledby=int-triggers] .us-rows > li", 5],
       ["Stripe Link", "integrations/stripe-link", null, ".slink-bar, .slink-acct, .slink-pm-r", 1 + 2 + 4],
       ["Places > Connection", "places/connection", null, ".pcn > li", 4],

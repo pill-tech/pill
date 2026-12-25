@@ -195,8 +195,16 @@ export function customHostOf(m: RawManifest): boolean {
 }
 
 function triggersOf(m: RawManifest): Trigger[] {
-  return (m.triggers ?? []).filter((t) => !t.subscription_only).map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30) }));
+  return (m.triggers ?? [])
+    .filter((t) => !t.subscription_only)
+    .map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30), ...(Object.values(t.params ?? {}).some((p) => p.required) ? { asks: true } : {}) }));
 }
+
+/**
+ * The triggers its page lists. The routine sheet asks for no parameter, so one that needs any could only be refused
+ * there: an agent sets those up. They stay in `triggers`, by which a routine already on one is named.
+ */
+export const listedTriggers = (e: Pick<Entry, "triggers">): Trigger[] => e.triggers.filter((t) => !t.asks);
 
 /** A manifest as the catalog's entry (6.7 rule 1). */
 export function toEntry(m: RawManifest): Entry | null {

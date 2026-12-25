@@ -598,6 +598,28 @@ test("a custom plugin's Remove lists the routines its triggers wake, by its whol
   assert.match(plugin, /<StopsRows groups=\{stopsWith\(placesUsing\([^\n]*, wokenNames\(wakes\(\)\)\)\} \/>/);
 });
 
+test("a trigger that needs a repository, a chat or the like is not listed, and a routine on one is still named", () => {
+  const ids = (id) => C.listedTriggers(byId(id)).map((t) => t.id);
+  assert.deepEqual(ids("github"), ["prs.opened", "issues.created", "prs.review_requested", "prs.merged", "issues.assigned"]);
+  assert.deepEqual(ids("forgejo"), ["notifications.new"]);
+  assert.deepEqual(ids("cloudflare"), ["tunnels.status_changed"]);
+  assert.deepEqual(ids("zoho-cliq"), ["messages.new"]);
+  // One it may be narrowed by, and need not be, is listed.
+  assert.deepEqual(ids("emails"), ["messages.new"]);
+  assert.deepEqual(ids("apple-reminders"), ["reminders.changed", "reminders.overdue"]);
+  // The hub hands a manifest on whole, the roster its required names alone: both read the same.
+  const t = { id: "a.b", name: "A", kind: "poll", poll_interval_secs: 60 };
+  const listed = (params) => C.listedTriggers(C.toEntry({ ...BUNDLED_MANIFESTS.find((m) => m.folder === "github"), triggers: [{ ...t, params }] })).length;
+  assert.deepEqual([listed(undefined), listed({ repo: { type: "string", description: "One", required: false, flag: "--repo" } }), listed({ repo: { type: "string", description: "One", required: true, flag: "--repo" } })], [1, 1, 0]);
+  // Both lists on its page, before connecting and after.
+  assert.equal((detail.match(/<For each=\{listedTriggers\(e\(\)\)\}/g) ?? []).length, 2);
+  assert.equal((detail.match(/<Show when=\{listedTriggers\(e\(\)\)\.length\}>/g) ?? []).length, 2);
+  // An agent's routine on one keeps its name under "What they wake" and in the Connected table.
+  const [w] = D.wakesOf([{ id: "r1", name: "Watch the PR", state: "on", when: { kind: "integration_trigger", integration_id: "github", profile_id: "work", trigger_id: "pr.changed" }, scope: { kind: "workspace" } }], byId("github"), LIVE_IN);
+  assert.equal(w.trigger.name, "One pull request changed");
+  assert.equal(C.triggersSay(byId("github"), ["pr.changed"]), "One pull request changed");
+});
+
 // ------------------------------------------------------------------ a profile's page
 
 test("a profile's sign-in: its words, and never a secret", () => {

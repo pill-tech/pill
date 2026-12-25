@@ -118,7 +118,18 @@ Why not cf's `--profile` / `CLOUDFLARE_AUTH_PROFILE`: those select OAuth profile
 
 ## Triggers
 
-None (none assigned).
+Three polls every 60 s, each a `GET` on the read-only list. None is a webhook. cf prints a list's `result` as JSON with no flag, and `result_info` on stderr (`dist/output-*.mjs`).
+
+| Trigger | Command | Known by | Watches |
+|---|---|---|---|
+| `tunnels.status_changed` | `cf tunnels list --is-deleted=false --per-page 100` | `id` | `name`, `status` |
+| `workers.deployed` | `cf workers deployments list --worker {param:script}` | `id` | new ones, in `deployments`, newest first |
+| `workflows.instance_changed` | `cf workflows instances list --workflow-name {param:workflow} --direction desc` | `id` | `status` |
+
+- Fields are those of Cloudflare's published types (`cloudflare-typescript`: `CloudflareTunnel`, `Deployment`, `InstanceListResponse`). `conns_active_at`, `connections` and `modified_on` move without a change of status and are not watched.
+- **No account parameter.** cf 1.4.0 has no account flag: it takes `CLOUDFLARE_ACCOUNT_ID`, a project's settings or the sign-in's own account. A sign-in that reaches several accounts and has chosen none cannot run these.
+- **One page.** `workers.deployed` and `workflows.instance_changed` read cf's default page (10 and 50). An item is new when it was not among those already read, so on a list of the newest few, one taken away brings the next older one up as new. Deleting a recent deployment can do that.
+- `workflows instances get` (`params`, `output`) stays off the read-only list and is not read here.
 
 ## Agent safety
 

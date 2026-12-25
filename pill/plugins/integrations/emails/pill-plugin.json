@@ -12,7 +12,7 @@
     "Microsoft 365",
     "Google Workspace"
   ],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -615,6 +615,160 @@
       }
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "messages.new",
+      "name": "New email",
+      "description": "A new message in the inbox, or in the mailbox named. It looks at messages dated yesterday or later, at most the newest 200: one whose own date is older is not passed on, so archiving mail does not bring an old message up as new.",
+      "command_args": ["envelope", "search", "--json", "--mailbox", "{param:mailbox}", "--sort", "newest-first", "--page-size", "200", "date:yesterday.."],
+      "poll_interval_secs": 60,
+      "cursor_field": "id",
+      "dedupe_key": "id",
+      "items_path": "envelopes",
+      "order": "newest_first",
+      "params": {
+        "mailbox": {
+          "type": "string",
+          "description": "The mailbox to read, by its name or role (Archive, sent). Left out: the inbox.",
+          "pattern": "[\\p{L}\\p{N}\\[](?:[\\p{L}\\p{N} \\[\\]/&._+-]*[\\p{L}\\p{N}\\]])?",
+          "max_len": 200,
+          "flag": "--mailbox"
+        }
+      },
+      "filter_fields": ["subject", "from.0.email", "from.0.name", "to.0.email"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "subject", "from", "date"],
+        "properties": {
+          "id": { "type": "string", "description": "The message's IMAP UID: unique within its mailbox alone." },
+          "messageId": { "type": ["string", "null"], "description": "Its Message-ID header." },
+          "inReplyTo": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "flags": {
+            "type": "array",
+            "description": "Its flags when it was read, each {raw, iana}.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "raw": { "type": "string" },
+                "iana": { "type": ["string", "null"] }
+              }
+            }
+          },
+          "subject": { "type": ["string", "null"] },
+          "from": {
+            "type": "array",
+            "description": "Who sent it.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": ["string", "null"] },
+                "email": { "type": "string" }
+              }
+            }
+          },
+          "to": {
+            "type": "array",
+            "description": "Who it was sent to.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": ["string", "null"] },
+                "email": { "type": "string" }
+              }
+            }
+          },
+          "date": { "type": ["string", "null"], "description": "When its sender says it was sent, from its Date header." },
+          "size": { "type": ["integer", "null"] },
+          "hasAttachment": { "type": ["boolean", "null"], "description": "Not asked for, so null." }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "messages.search",
+      "name": "New email matching a search",
+      "description": "A new message that matches a search, in the inbox or in the mailbox named. It looks at messages dated yesterday or later, at most the newest 200: one whose own date is older is not passed on, so archiving mail does not bring an old message up as new.",
+      "command_args": ["envelope", "search", "--json", "--mailbox", "{param:mailbox}", "--sort", "newest-first", "--page-size", "200", "(", "{param:query}", ")", "date:yesterday.."],
+      "poll_interval_secs": 60,
+      "cursor_field": "id",
+      "dedupe_key": "id",
+      "items_path": "envelopes",
+      "order": "newest_first",
+      "params": {
+        "query": {
+          "type": "string",
+          "description": "What to look for, in Himalaya's search words: from:alice@example.com, subject:invoice, is:unread, \"weekly sync\", joined by a space (and), or, not.",
+          "required": true,
+          "pattern": "(?:[\\p{L}\\p{N}@._:+*,' -]|\"[\\p{L}\\p{N}@._:+*,' -]+\")+",
+          "max_len": 300
+        },
+        "mailbox": {
+          "type": "string",
+          "description": "The mailbox to read, by its name or role (Archive, sent). Left out: the inbox.",
+          "pattern": "[\\p{L}\\p{N}\\[](?:[\\p{L}\\p{N} \\[\\]/&._+-]*[\\p{L}\\p{N}\\]])?",
+          "max_len": 200,
+          "flag": "--mailbox"
+        }
+      },
+      "filter_fields": ["subject", "from.0.email", "from.0.name", "to.0.email"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "subject", "from", "date"],
+        "properties": {
+          "id": { "type": "string", "description": "The message's IMAP UID: unique within its mailbox alone." },
+          "messageId": { "type": ["string", "null"], "description": "Its Message-ID header." },
+          "inReplyTo": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "flags": {
+            "type": "array",
+            "description": "Its flags when it was read, each {raw, iana}.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "raw": { "type": "string" },
+                "iana": { "type": ["string", "null"] }
+              }
+            }
+          },
+          "subject": { "type": ["string", "null"] },
+          "from": {
+            "type": "array",
+            "description": "Who sent it.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": ["string", "null"] },
+                "email": { "type": "string" }
+              }
+            }
+          },
+          "to": {
+            "type": "array",
+            "description": "Who it was sent to.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": ["string", "null"] },
+                "email": { "type": "string" }
+              }
+            }
+          },
+          "date": { "type": ["string", "null"], "description": "When its sender says it was sent, from its Date header." },
+          "size": { "type": ["integer", "null"] },
+          "hasAttachment": { "type": ["boolean", "null"], "description": "Not asked for, so null." }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Email: list, search and read the member's mail, download attachments, and send or reply as them.",
     "recommend_when": "Use for the member's own mailbox over IMAP and SMTP (Gmail, Google Workspace, Outlook, Microsoft 365, iCloud, Fastmail and others): list, search and read mail, download attachments, and send or reply as them once confirmed. Not for bulk sending (Resend) or Zoho Mail.",

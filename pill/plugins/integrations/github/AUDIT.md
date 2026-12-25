@@ -131,7 +131,8 @@ configuration, falling back to `$XDG_CONFIG_HOME/gh`
 
 ## Triggers
 
-All five are polls every 60 s, through GitHub search (REST `search/issues`); none is a webhook. The JSON field names come from gh's export lists
+Eight polls, none a webhook. Five read GitHub search (REST `search/issues`) every 60 s; three watch one repository or pull request
+([below](#one-repository-or-pull-request)). For the five, the JSON field names come from gh's export lists
 `IssueFields` / `PullRequestFields` (https://github.com/cli/cli/blob/v2.107.0/pkg/search/result.go#L69-L91). `repository` is
 exported as `{name, nameWithOwner}` and `author` as the user object with `login` (result.go#L405-L447, #L214-L221).
 `createdAt` is a Go `time.Time`, so it prints as RFC 3339 (`2026-12-10T22:12:56Z`) and never starts with `-`.
@@ -153,6 +154,25 @@ whose `closedAt` is at or before it (sorted later by `updated`) is skipped for g
 merges involving the owner in a minute. `prs.opened` and `issues.created` sort on their own cursor field and can't hit
 it. `prs.review_requested` and `issues.assigned` move on `updatedAt`: a pull request whose review
 is asked again, or an issue assigned again, after it was seen once is not raised again (`url` dedupes it).
+
+### One repository or pull request
+
+Added in 0.5.0, each needing `repo`. Every field is in the list gh prints for `--json` with no value, and an empty list prints `[]`.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `pr.changed` | `gh pr view {param:pr} --repo {param:repo} --json number,title,url,state,isDraft,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup,updatedAt` | 20 s | one pull request; watches all but `number`, `title`, `url`, `updatedAt` |
+| `runs.status_changed` | `gh run list --repo {param:repo} --branch {param:branch} --workflow {param:workflow} --limit 50 --json databaseId,number,attempt,status,conclusion,workflowName,displayTitle,headBranch,headSha,event,createdAt,url` | 30 s | `databaseId`; watches `status`, `conclusion`, `attempt` |
+| `releases.new` | `gh release list --repo {param:repo} --exclude-drafts --limit 100 --json tagName,name,publishedAt,isPrerelease,isLatest` | 300 s | `tagName` |
+
+- `pr` is a whole number, so never a branch or an address. `updatedAt` is not watched: a comment moves it. `mergeStateStatus` passes through `UNKNOWN` while GitHub works it out, and that is a change.
+- `statusCheckRollup` holds check runs (`name`, `status`, `conclusion`) and commit statuses (`context`, `state`) (`api/export_pr.go`).
+  `previous` and `current` each hold all of it. On a pull request with very many checks, an event past 64 KiB goes without its
+  `snapshot`, and one still past it arrives with no payload at all (`payload_dropped`): it wakes whoever waits, and says nothing more.
+- `runs.status_changed` watches the newest 50: an old run is `removed` as a new one comes. `--workflow` finds active workflows alone.
+- Releases come by the date of their commit, not of publishing (`pkg/cmd/release/list/http.go`, `CREATED_AT`), so one is known by its tag wherever it lands on the page. An item is new when it was not among those already read, so on a list of the newest few, one taken away brings the next older one up as new. That takes a release deleted from a repository with over 100.
+
+### The five searches
 
 - Flags: `--created`, `--involves`, `--sort created`, `--order`, `--limit` and `--json` exist on both commands
   (https://github.com/cli/cli/blob/v2.107.0/pkg/cmd/search/prs/prs.go#L142-L174 ;

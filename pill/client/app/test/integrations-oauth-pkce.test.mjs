@@ -83,7 +83,8 @@ test("the roster marks Email's Google and Outlook ways, Google Analytics, Search
   assert.equal(cliq.runtime.mode, "cli");
   assert.deepEqual(cliq.runtime.capability_tiers, ["read_only", "standard"]);
   assert.deepEqual(cliq.auth.fields[0].options.map((o) => o.value), ["us", "eu", "in", "au", "ca", "sa", "jp", "ae", "uk"]);
-  assert.deepEqual(cliq.triggers, [{ id: "messages.new", name: "New message", kind: "poll", poll_interval_secs: 30, description: "A new message in a chat or channel you are in." }]);
+  assert.deepEqual(cliq.triggers.map((t) => t.id), ["messages.new", "chat.message"]);
+  assert.deepEqual(cliq.triggers.slice(0, 1), [{ id: "messages.new", name: "New message", kind: "poll", poll_interval_secs: 30, description: "A new message in a chat or channel you are in." }]);
   const zendesk = rosterOf("dev.pill.zendesk");
   assert.equal(zendesk.auth.hub_signin, true);
   assert.deepEqual(zendesk.auth.fields.map((f) => f.name), ["subdomain", "client_id"], "a public client: no secret to type");

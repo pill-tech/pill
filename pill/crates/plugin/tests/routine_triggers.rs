@@ -178,7 +178,7 @@ fn githubs_polls_each_read_their_own_cursor_scoped_to_the_account() {
     let value = bundled("github");
     let github = checked(value.clone()).expect("the bundled GitHub manifest checks clean");
     let ids: Vec<&str> = value["triggers"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["prs.opened", "issues.created", "prs.review_requested", "prs.merged", "issues.assigned"]);
+    assert_eq!(ids, ["prs.opened", "issues.created", "prs.review_requested", "prs.merged", "issues.assigned", "pr.changed", "runs.status_changed", "releases.new"]);
     for (id, scope, cursor, filter) in [
         ("prs.opened", ["--involves", "@me"], "createdAt", "--created"),
         ("issues.created", ["--involves", "@me"], "createdAt", "--created"),
@@ -219,12 +219,14 @@ fn filter(field: &str) -> pill_proto::TriggerMatchFilter {
     serde_json::from_value(json!({ "clauses": [{ "field": field, "op": "eq", "value": "x" }] })).unwrap()
 }
 
-/// Every one of GitHub's polls may be narrowed to one repository; with none
+/// Every one of GitHub's searches may be narrowed to one repository; with none
 /// named, it runs the words it ran before it could be.
 #[test]
 fn githubs_polls_narrow_to_one_repository_and_run_as_before_without_one() {
     let github = checked(bundled("github")).expect("checks clean");
-    for trigger in &github.triggers {
+    let searches: Vec<_> = github.triggers.iter().filter(|t| t.command_args[0] == "search").collect();
+    assert_eq!(searches.len(), 5);
+    for trigger in searches {
         let id = &trigger.id;
         let before: Vec<String> = trigger.command_args.iter().filter(|a| *a != "--repo" && *a != "{param:repo}").cloned().collect();
         assert_eq!(github.trigger_args(trigger, &params(&[]), None).unwrap(), before, "{id}");
@@ -263,13 +265,15 @@ fn every_shipped_filter_field_is_one_its_events_carry() {
                 let field = field.as_str().unwrap();
                 let watched = trigger["diff_fields"].as_array().is_some_and(|all| all.iter().any(|f| f == field));
                 let path = if watched { format!("snapshot.{field}") } else { field.to_owned() };
-                // `current` and `previous` are keyed by the watched fields.
-                if path.starts_with("current.") || path.starts_with("previous.") {
+                // `current` and `previous` are keyed by the watched fields, and hold no other.
+                if let Some(of) = path.strip_prefix("current.").or_else(|| path.strip_prefix("previous.")) {
+                    assert!(trigger["diff_fields"].as_array().is_some_and(|all| all.iter().any(|f| f == of)), "{folder} {}: `{field}` is not watched", trigger["id"]);
                     continue;
                 }
                 let mut at = &trigger["event_schema"];
                 for part in path.split('.') {
-                    at = &at["properties"][part];
+                    // `from.0.email`: an item of a list.
+                    at = if at["type"] == "array" && part.parse::<usize>().is_ok() { &at["items"] } else { &at["properties"][part] };
                 }
                 assert!(at.is_object(), "{folder} {}: `{field}` is not in its event_schema", trigger["id"]);
                 read += 1;
@@ -454,7 +458,107 @@ fn triggers_policy_says_what_triggers_does() {
         let refused = with(policy.clone(), reason.clone(), triggers).expect_err(words);
         assert!(refused.contains(words), "{policy} {reason}: {refused}");
     }
-    for id in ["wacli", "imessage", "zoho-cliq", "github", "uber"] {
+    for id in ["wacli", "imessage", "zoho-cliq", "github", "uber", "emails", "forgejo", "apple-calendar", "apple-reminders", "cloudflare"] {
         assert_eq!(bundled(id)["triggers_policy"], "enabled", "{id}");
     }
+}
+
+// -------------------------------------------- messaging and connected CLIs
+
+/// A trigger's call: its folder, its id, the seconds between polls, the
+/// parameters set and the words it runs.
+type Call = (&'static str, &'static str, u64, &'static [(&'static str, &'static str)], &'static [&'static str]);
+
+/// The whole call each trigger of the connected CLIs makes, with what it
+/// needs and may take set: the words its AUDIT.md proves on the pinned
+/// program.
+const CALLS: &[Call] = &[
+    ("emails", "messages.new", 60, &[("mailbox", "[Gmail]/All Mail")], &["envelope", "search", "--json", "--mailbox", "[Gmail]/All Mail", "--sort", "newest-first", "--page-size", "200", "date:yesterday.."]),
+    ("emails", "messages.search", 60, &[("query", "from:ann@example.com or \"weekly sync\"")], &["envelope", "search", "--json", "--sort", "newest-first", "--page-size", "200", "(", "from:ann@example.com or \"weekly sync\"", ")", "date:yesterday.."]),
+    ("forgejo", "notifications.new", 60, &[], &["notifications", "list", "--mine", "--states", "unread", "--fields", "id,status,updated,index,type,state,title,repository", "--limit", "50", "--output", "json"]),
+    ("forgejo", "pulls.changed", 60, &[("repo", "octo/app.js")], &["pulls", "list", "--repo", "octo/app.js", "--state", "open", "--fields", "index,title,state,author-id,base,head,labels,updated,url", "--limit", "50", "--output", "json"]),
+    ("forgejo", "issues.new", 60, &[("repo", "octo/app.js")], &["issues", "list", "--repo", "octo/app.js", "--state", "all", "--kind", "issues", "--fields", "index,title,state,author-id,labels,created,url", "--limit", "50", "--output", "json"]),
+    ("forgejo", "runs.status_changed", 30, &[("repo", "octo/app.js")], &["actions", "runs", "list", "--repo", "octo/app.js", "--limit", "50", "--output", "json"]),
+    ("apple-calendar", "events.changed", 60, &[("calendar", "Family & Friends")], &["upcoming", "--days", "7", "--calendar", "Family & Friends", "-o", "json"]),
+    ("apple-calendar", "invites.new", 60, &[], &["inbox", "-o", "json"]),
+    ("apple-reminders", "reminders.changed", 60, &[("list", "Groceries 🥕")], &["show", "open", "--list", "Groceries 🥕", "--json"]),
+    ("apple-reminders", "reminders.overdue", 60, &[], &["show", "overdue", "--json"]),
+    ("cloudflare", "tunnels.status_changed", 60, &[], &["tunnels", "list", "--is-deleted=false", "--per-page", "100"]),
+    ("cloudflare", "workers.deployed", 60, &[("script", "api-prod")], &["workers", "deployments", "list", "--worker", "api-prod"]),
+    ("cloudflare", "workflows.instance_changed", 60, &[("workflow", "nightly")], &["workflows", "instances", "list", "--workflow-name", "nightly", "--direction", "desc"]),
+    ("zoho-cliq", "chat.message", 15, &[("chat", "CT_1234_56-T")], &["read", "CT_1234_56-T", "--limit", "50", "--json"]),
+    ("github", "pr.changed", 20, &[("repo", "octo-org/app.js"), ("pr", "42")], &["pr", "view", "42", "--repo", "octo-org/app.js", "--json", "number,title,url,state,isDraft,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup,updatedAt"]),
+    ("github", "runs.status_changed", 30, &[("repo", "octo-org/app.js"), ("workflow", "ci.yml")], &["run", "list", "--repo", "octo-org/app.js", "--workflow", "ci.yml", "--limit", "50", "--json", "databaseId,number,attempt,status,conclusion,workflowName,displayTitle,headBranch,headSha,event,createdAt,url"]),
+    ("github", "releases.new", 300, &[("repo", "octo-org/app.js")], &["release", "list", "--repo", "octo-org/app.js", "--exclude-drafts", "--limit", "100", "--json", "tagName,name,publishedAt,isPrerelease,isLatest"]),
+];
+
+#[test]
+fn the_connected_clis_triggers_run_read_only_words_of_their_own() {
+    use pill_proto::integrations_exec::{escapes_with, EscapeOptions};
+    for (folder, id, every, given, argv) in CALLS {
+        let raw = bundled(folder);
+        let of = checked(raw.clone()).unwrap_or_else(|why| panic!("{folder}: {why}"));
+        let trigger = of.triggers.iter().find(|t| t.id == *id).unwrap_or_else(|| panic!("{folder} {id}"));
+        assert_eq!((trigger.kind, trigger.poll_interval_secs, trigger.subscription_only), (TriggerKind::Poll, Some(*every), false), "{folder} {id}");
+        assert!(trigger.dedupe_key.is_some(), "{folder} {id}: its items are told apart");
+        assert_eq!(of.trigger_args(trigger, &params(given), None).unwrap_or_else(|why| panic!("{folder}: {why}")), words(argv), "{folder} {id}");
+        let allowed = raw["runtime"]["tier_subcommands"]["read_only"].as_array().unwrap_or_else(|| panic!("{folder} says what Read-only may run"));
+        assert!(allowed.iter().any(|sub| sub.as_array().unwrap().iter().zip(argv.iter()).all(|(want, have)| want == have) && sub.as_array().unwrap().len() <= argv.len()), "{folder} {id}: Read-only may run it");
+        for word in *argv {
+            assert!(!escapes_with(word, EscapeOptions::default()), "{folder} {id}: {word:?} names no path");
+        }
+        for (name, spec) in trigger.params.iter().filter(|(_, spec)| spec.required) {
+            let without: BTreeMap<_, _> = params(given).into_iter().filter(|(set, _)| set != name).collect();
+            let refused = of.trigger_args(trigger, &without, None).unwrap_err();
+            assert!(refused.contains(&format!("needs the parameter `{name}`")) && spec.required, "{folder} {id}: {refused}");
+        }
+        // Everything it may be filtered on is taken, and nothing else.
+        for field in &trigger.filter_fields {
+            assert!(of.trigger_args(trigger, &params(given), Some(&filter(field))).is_ok(), "{folder} {id}: {field}");
+        }
+        assert!(of.trigger_args(trigger, &params(given), Some(&filter("nothing.like.it"))).is_err(), "{folder} {id}");
+    }
+}
+
+#[test]
+fn a_connected_clis_parameter_is_never_a_flag_a_path_or_another_query() {
+    for (folder, id, name, bad) in [
+        ("emails", "messages.search", "query", &["-x", "a) or (b", "\"open", "$HOME", "~x", "a\nb", ""][..]),
+        ("emails", "messages.new", "mailbox", &["../x", "/etc", "-m", "$X", " Archive", "a\"b", ""]),
+        ("forgejo", "issues.new", "repo", &["app", "octo/app/x", "../app", "octo/..", "-r/x", "https://x/y", ""]),
+        ("cloudflare", "workers.deployed", "script", &["a/b", "a:file", "-w", "a b", "../x", ""]),
+        ("cloudflare", "workflows.instance_changed", "workflow", &["a/b", "a:file", "a.b", ""]),
+        ("zoho-cliq", "chat.message", "chat", &["..", "a/b", "a?x=1", "-T", "a b", ""]),
+        ("github", "pr.changed", "pr", &["main", "042", "-1", "1 2", "https://github.com/o/r/pull/1", ""]),
+        ("github", "runs.status_changed", "branch", &["-x", "../x", "a b", "$X", ""]),
+        ("github", "runs.status_changed", "workflow", &["-x", "../x", " ci", "a\nb", ""]),
+        ("apple-calendar", "events.changed", "calendar", &["-x", "~/x", "../x", " Work", "a\nb", ""]),
+        ("apple-reminders", "reminders.changed", "list", &["-d", "/x", "Work ", "a\tb", ""]),
+    ] {
+        let of = checked(bundled(folder)).unwrap();
+        let trigger = of.triggers.iter().find(|t| t.id == id).unwrap();
+        let given = CALLS.iter().find(|call| (call.0, call.1) == (folder, id)).unwrap().3;
+        for value in bad {
+            let mut set = params(given);
+            set.insert(name.to_owned(), (*value).to_owned());
+            assert!(of.trigger_args(trigger, &set, None).is_err(), "{folder} {id}: {name} {value:?}");
+        }
+    }
+}
+
+/// A list that prints what is so now passes an item on as new when it is not
+/// among those seen: mail is read by its date, so archiving one message never
+/// brings the next older one up as new.
+#[test]
+fn new_mail_is_bounded_by_its_date_and_never_by_a_page_alone() {
+    let emails = checked(bundled("emails")).unwrap();
+    assert_eq!(emails.triggers.len(), 2);
+    for trigger in &emails.triggers {
+        assert_eq!(trigger.command_args.last().map(String::as_str), Some("date:yesterday.."), "{}", trigger.id);
+        assert_eq!((trigger.items_path.as_deref(), trigger.order), (Some("envelopes"), TriggerOrder::NewestFirst), "{}", trigger.id);
+    }
+    // The caller's `or` stays inside its own parentheses, never past the date.
+    let search = &emails.triggers[1].command_args;
+    let at = search.iter().position(|word| word == "{param:query}").unwrap();
+    assert_eq!((search[at - 1].as_str(), search[at + 1].as_str()), ("(", ")"));
 }

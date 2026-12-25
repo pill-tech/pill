@@ -7,7 +7,7 @@
     "macOS Calendar",
     "EventKit"
   ],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -218,6 +218,217 @@
       "json"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "events.changed",
+      "name": "Calendar event changed",
+      "description": "An event from today to six days ahead is added, changed or removed, in every calendar or the one named. An event moved to another start is removed and added again. At midnight the days watched move on by one: yesterday's events are removed and the new last day's are added. A removed event has only previous: filter those on previous.title or previous.calendar.",
+      "command_args": [
+        "upcoming",
+        "--days",
+        "7",
+        "--calendar",
+        "{param:calendar}",
+        "-o",
+        "json"
+      ],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id+start_date",
+      "diff_fields": [
+        "title",
+        "end_date",
+        "all_day",
+        "calendar",
+        "location",
+        "status",
+        "self_status"
+      ],
+      "params": {
+        "calendar": {
+          "type": "string",
+          "description": "Only this calendar, by its name. Left out: every calendar.",
+          "pattern": "\\S(?:.*\\S)?",
+          "max_len": 200,
+          "flag": "--calendar"
+        }
+      },
+      "filter_fields": [
+        "change",
+        "changed_fields",
+        "snapshot.title",
+        "snapshot.calendar",
+        "snapshot.all_day",
+        "snapshot.location",
+        "snapshot.status",
+        "snapshot.self_status",
+        "snapshot.organizer",
+        "snapshot.recurring",
+        "previous.title",
+        "previous.calendar"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "previous",
+          "current",
+          "changed_fields",
+          "snapshot"
+        ],
+        "properties": {
+          "change": {
+            "enum": [
+              "added",
+              "changed",
+              "removed"
+            ],
+            "description": "What happened to it."
+          },
+          "previous": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields before; null for one that was not listed."
+          },
+          "current": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields now; null for one no longer listed."
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "snapshot": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "The event's EventKit id; every occurrence of a repeating event has the same."
+              },
+              "title": {
+                "type": "string"
+              },
+              "start_date": {
+                "type": "string"
+              },
+              "end_date": {
+                "type": "string"
+              },
+              "all_day": {
+                "type": "boolean"
+              },
+              "calendar": {
+                "type": "string"
+              },
+              "calendar_id": {
+                "type": "string"
+              },
+              "location": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "conference_url": {
+                "type": "string"
+              },
+              "self_status": {
+                "type": "string",
+                "description": "Your own answer to it."
+              },
+              "status": {
+                "type": "string"
+              },
+              "availability": {
+                "type": "string"
+              },
+              "organizer": {
+                "type": "string"
+              },
+              "attendees": {
+                "type": "array"
+              },
+              "recurring": {
+                "type": "boolean"
+              },
+              "timezone": {
+                "type": "string"
+              },
+              "modified_at": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "invites.new",
+      "name": "New invitation",
+      "description": "An invitation arrives that waits for your answer, in any calendar. One whose title, time or organizer changes is passed on again, since macOS gives an invitation no id.",
+      "command_args": [
+        "inbox",
+        "-o",
+        "json"
+      ],
+      "poll_interval_secs": 60,
+      "cursor_field": "start",
+      "dedupe_key": "title+start+organizer",
+      "filter_fields": [
+        "title",
+        "organizer",
+        "location",
+        "allDay"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "title",
+          "start",
+          "end",
+          "allDay"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "organizer": {
+            "type": "string"
+          },
+          "status": {},
+          "allDay": {
+            "type": "boolean"
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Apple Calendar (ical, macOS EventKit): list, search, add, change and delete events in every calendar the Mac syncs.",
     "recommend_when": "Use on a Mac to read or change the member's calendar: today's and upcoming events, search, free time, invitations, and adding, moving or deleting events across iCloud, Google and Exchange. Not for a calendar server from another machine.",

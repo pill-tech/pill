@@ -154,6 +154,8 @@ export interface RawTrigger {
   description?: string;
   /** Only for a live subscription, never a routine: Settings, which lists what a routine can wait on, leaves it out. */
   subscription_only?: boolean;
+  /** What it may be narrowed by, by name (the roster keeps the required ones alone). */
+  params?: Record<string, { required?: boolean }>;
 }
 
 export interface RawManifest {
@@ -223,6 +225,8 @@ export interface Trigger {
   how: "stream" | "poll";
   /** Seconds between checks, for `poll`. */
   every?: number;
+  /** It runs only for one repository, chat or the like, which a routine must name. */
+  asks?: boolean;
 }
 
 /** One step of an entry's setup, as its manifest wrote it: `copy`, a value to copy there; `url`, its page, checked where it is drawn. */

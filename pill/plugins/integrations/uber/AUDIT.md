@@ -74,6 +74,8 @@ while a ride is active. So the trigger is `subscription_only`: the hub refuses
 it to every routine and View, and only a live subscription, which ends by
 itself, may use it. Nothing offers one yet, so nothing polls Uber today.
 
+**No trigger for Uber Eats.** `eats orders --json` prints `{active, past, nextCursor}`. `past` is shaped by the CLI (`uuid`, `store`, `total`, `currency`, `completedAt`, `cancelled`), but `active` is Uber's own answer handed on as it came (`dist/main.js` 0.1.0: `active: r.orders ?? []`), so neither an order's id nor its status has a name this audit can prove. It needs one signed-in read of an order under way.
+
 ## `agent-browser` binding
 
 uber-cli finds `agent-browser` through `UBER_AGENT_BROWSER`, falling back

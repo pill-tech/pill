@@ -135,7 +135,24 @@ What is left: a bare `$VAR` in the middle of a word still expands in `MessageArg
 
 ## Webhooks and listeners
 
-None. The manifest declares no triggers. v3 opens no listener of its own: `TcpListener` appears in `H/src` only inside `#[cfg(test)]` fake servers.
+None: the triggers below are polls. v3 opens no listener of its own: `TcpListener` appears in `H/src` only inside `#[cfg(test)]` fake servers.
+
+## Triggers
+
+Two polls every 60 s, both `envelope search`, which Read-only may run and which changes no flag. No webhook, no `IDLE`.
+
+| Trigger | Command |
+|---|---|
+| `messages.new` | `himalaya envelope search --json --mailbox {param:mailbox} --sort newest-first --page-size 200 date:yesterday..` |
+| `messages.search` | the same, with `( {param:query} )` before the date |
+
+- **Shape.** `{envelopes, nextPage, total, errors}` (`H/src/unified/envelope/list.rs` `EnvelopeListOutput`), so `items_path` is `envelopes`. An envelope is `id`, `messageId`, `inReplyTo`, `flags`, `subject`, `from`, `to`, `date`, `size`, `hasAttachment` (`H/src/unified/email/envelope.rs`).
+- **Why a search and not `envelope list`.** An item is new when it was not among those already read, so on a list of the newest few, one taken away brings the next older one up as new. `envelope list` is such a list, and archiving mail is everyday use. `date:yesterday..` bounds the page by the message's `Date` instead (IMAP `SENTSINCE`, a day in the machine's own zone, `query.rs`). `list` takes no filter.
+- **What that misses.** A message whose own `Date` is older than yesterday (sent late, or moved in) is not passed on. With more than 200 messages since yesterday, only the newest 200 are read.
+- **`id`** is the IMAP UID, unique within its mailbox. The output does not name the mailbox, so it cannot join the key; it need not, since a trigger's state is kept apart for each value of its parameters.
+- **`from` and `to`** are lists, so a filter reads `from.0.email`. A flag is an object (`{raw, iana}`), which no filter can match, so `flags` is not offered.
+- **The query** is one argument. Himalaya joins its words with spaces, so the parentheses keep a caller's `or` from reaching past the date. The parameter's pattern allows no parenthesis, no `$` and no open quote.
+- **A failed read.** Himalaya exits 3 when it lists a page but cannot read one of its messages; the poll then fails, and says so.
 
 ## Profiles
 
