@@ -1737,7 +1737,8 @@ pub enum Output {
     /// server's sign-in started by the hub: the address the member opens,
     /// where the browser comes back (`callback_mode` `hub`: the hub's own
     /// `/oauth/remote-mcp/callback`; `paste`: an address the manifest pins,
-    /// pasted back), and how long the flow is kept. Never recorded.
+    /// pasted back; `bounce`: the static page of the app the member uses,
+    /// which hands the return to its waiting tab), and how long the flow is kept. Never recorded.
     IntegrationRemoteMcpOauthStarted { flow_id: String, authorize_url: String, redirect_uri: String, callback_mode: String, expires_in_secs: u64 },
     /// `integration.remote_mcp_oauth_poll` / `_finish`: how the flow stands
     /// (`pending`, `expired`, `done`); once `done`, how many tools the

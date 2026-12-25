@@ -328,6 +328,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_TELEGRAM_AUTH_FEATURE,
     crate::storage::NODE_STORAGE_GC_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE,
+    OAUTH_CALLBACK_DELIVER_FEATURE,
 ];
 
 /// `tool_result_images`: the node reads [`ToolResult::images`] and gives
@@ -614,6 +615,13 @@ pub const FILES_REVEAL_FEATURE: &str = "files_reveal";
 /// comes back to any other ([`HOST_FEATURES`]). A node without it is never
 /// sent one, and the member pastes the address instead.
 pub const OAUTH_CAPTURE_FEATURE: &str = "oauth_capture";
+
+/// `oauth_callback_deliver`: the node hands the one return caught for a
+/// live sign-in it runs ([`HubFrame::OauthCaptureDeliver`]) to the port that
+/// sign-in's own program listens on. Every node does, a server or a cloud
+/// sandbox with no browser of its own above all. A node without it is never
+/// sent one, and nothing is caught for its sign-ins.
+pub const OAUTH_CALLBACK_DELIVER_FEATURE: &str = "oauth_callback_deliver";
 
 /// Features a node says only when its machine can ([`FILES_REVEAL_FEATURE`],
 /// [`OAUTH_CAPTURE_FEATURE`],
@@ -2346,6 +2354,12 @@ pub enum HubFrame {
     /// That return is no longer waited for: its listener closes now, and
     /// what it caught is let go.
     OauthCaptureCancel(OauthCaptureCancel),
+    /// The return caught on a machine the member browses on, for a live
+    /// sign-in this node runs: one `GET`, to the loopback address that
+    /// sign-in's own program printed, once. The node holds it to what it
+    /// read itself and to nothing the hub says. Only to a node that says
+    /// [`OAUTH_CALLBACK_DELIVER_FEATURE`].
+    OauthCaptureDeliver(OauthCaptureDeliver),
     /// Show a path in the desktop's file manager on the node's machine,
     /// answered by [`NodeFrame::FileRevealed`] under its id. Only to a node
     /// that says [`FILES_REVEAL_FEATURE`].
@@ -6942,21 +6956,68 @@ impl std::fmt::Debug for OauthCaptureCaughtFrame {
     }
 }
 
+/// One sign-in's return handed to the node that runs it
+/// ([`HubFrame::OauthCaptureDeliver`]). It carries the provider's one-time
+/// code, so its `Debug` leaves the query out.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OauthCaptureDeliver {
+    /// The live sign-in's session id (`integration.owner_step_start`'s).
+    pub id: String,
+    /// The address its program printed: the node refuses any other.
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    /// At most [`OAUTH_CAPTURE_QUERY_MOST`] bytes, without its `?`.
+    pub query: String,
+}
+
+impl std::fmt::Debug for OauthCaptureDeliver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OauthCaptureDeliver").field("id", &self.id).field("host", &self.host).field("port", &self.port).field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+/// A plain-HTTP loopback address's host, port and path; none for any other
+/// address, or one with a user, a query or a fragment.
+pub fn oauth_loopback_of(redirect_uri: &str) -> Option<(String, u16, String)> {
+    let rest = redirect_uri.strip_prefix("http://")?;
+    if rest.contains(['?', '#', '@', '\\']) || rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (authority, path) = match rest.find('/') {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, "/"),
+    };
+    let authority = authority.to_ascii_lowercase();
+    let host = ["127.0.0.1", "localhost", "[::1]"].into_iter().find(|host| authority.strip_prefix(host).is_some_and(|after| after.is_empty() || after.starts_with(':')))?;
+    let port = match authority[host.len()..].strip_prefix(':') {
+        Some(port) => port.parse::<u16>().ok().filter(|port| *port > 0)?,
+        None => 80,
+    };
+    Some((host.to_owned(), port, path.to_owned()))
+}
+
 /// The `state` a sign-in's return (a query) names, percent-decoded; none
 /// where it names none, or names it twice. The hub and its catchers read it
 /// alike.
 pub fn oauth_state_of(query: &str) -> Option<String> {
+    oauth_param_of(query, "state")
+}
+
+/// The parameter `name` of a query, percent-decoded; none where it is
+/// missing, empty or named twice.
+pub fn oauth_param_of(query: &str, name: &str) -> Option<String> {
     let mut found = None;
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if oauth_percent_decode(key) == "state" {
+        if oauth_percent_decode(key) == name {
             if found.is_some() {
                 return None;
             }
             found = Some(oauth_percent_decode(value));
         }
     }
-    found.filter(|state| !state.is_empty())
+    found.filter(|value| !value.is_empty())
 }
 
 /// One part of a query, decoded: `+` a space, `%XX` its byte, any other
@@ -10444,6 +10505,7 @@ mod tests {
             HubFrame::HarnessUpdates(HarnessUpdatesOrder { id: "hu".into(), harness: "codex".into(), action: HarnessUpdatesAction::Apply }),
             HubFrame::OauthCapture(OauthCaptureOrder { id: "oc".into(), host: "localhost".into(), port: 1455, path: "/auth/callback".into(), state: "s".into(), ttl_ms: 600_000 }),
             HubFrame::OauthCaptureCancel(OauthCaptureCancel { id: "oc".into() }),
+            HubFrame::OauthCaptureDeliver(OauthCaptureDeliver { id: "ostep_a".into(), host: "localhost".into(), port: 8085, path: "/callback".into(), query: "code=c&state=s".into() }),
             HubFrame::Settings(Settings {
                 id: "s".into(),
                 harnesses: vec![HarnessSettings {
@@ -10534,9 +10596,33 @@ mod tests {
         }
         let order = HubFrame::OauthCapture(OauthCaptureOrder { id: "oc1".into(), host: "127.0.0.1".into(), port: 0, path: "/".into(), state: "state-not-shown".into(), ttl_ms: 1 });
         let caught = NodeFrame::OauthCaptureCaught(OauthCaptureCaughtFrame { id: "oc1".into(), query: "code=code-not-shown&state=state-not-shown".into() });
-        for (text, debug) in [(serde_json::to_string(&order).unwrap(), format!("{order:?}")), (serde_json::to_string(&caught).unwrap(), format!("{caught:?}"))] {
+        let deliver = HubFrame::OauthCaptureDeliver(OauthCaptureDeliver { id: "oc1".into(), host: "127.0.0.1".into(), port: 8085, path: "/".into(), query: "code=code-not-shown&state=state-not-shown".into() });
+        for (text, debug) in [(serde_json::to_string(&order).unwrap(), format!("{order:?}")), (serde_json::to_string(&caught).unwrap(), format!("{caught:?}")), (serde_json::to_string(&deliver).unwrap(), format!("{deliver:?}"))] {
             assert!(matches!(serde_json::from_str::<Before>(&text).unwrap(), Before::Unknown), "{text}");
             assert!(debug.contains("oc1") && !debug.contains("not-shown"), "{debug}");
+        }
+        // Handed on by every node, a sandbox's too.
+        assert_eq!(OAUTH_CALLBACK_DELIVER_FEATURE, "oauth_callback_deliver");
+        assert!(WIRE_FEATURES.contains(&OAUTH_CALLBACK_DELIVER_FEATURE) && !HOST_FEATURES.contains(&OAUTH_CALLBACK_DELIVER_FEATURE));
+    }
+
+    #[test]
+    fn only_a_plain_loopback_address_is_caught_for() {
+        let of = |uri: &str| oauth_loopback_of(uri).map(|(host, port, path)| format!("{host} {port} {path}"));
+        for (uri, wanted) in [
+            ("http://127.0.0.1:51180/", "127.0.0.1 51180 /"),
+            ("http://127.0.0.1:51121", "127.0.0.1 51121 /"),
+            ("http://localhost:1455/auth/callback", "localhost 1455 /auth/callback"),
+            ("http://LocalHost/callback", "localhost 80 /callback"),
+            ("http://[::1]:9000/cb", "[::1] 9000 /cb"),
+        ] {
+            assert_eq!(of(uri).as_deref(), Some(wanted), "{uri}");
+        }
+        for not in [
+            "https://console.anthropic.com/oauth/code/callback", "https://localhost:1/", "http://192.168.1.4:51180/", "http://0.0.0.0:51180/", "http://localhost.example.com/", "http://127.0.0.1.example.com/",
+            "http://me@localhost/", "http://localhost@evil.example/", "http://localhost:0/", "http://localhost:99999/", "http://localhost:x/", "http://localhost/cb?x=1", "http://localhost/#a", "http://local host/", "",
+        ] {
+            assert_eq!(of(not), None, "{not}");
         }
     }
 

@@ -3379,6 +3379,61 @@ pub struct OwnerStepParsed {
     /// other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<OwnerStepPrompt>,
+    /// Where its program listens for the browser's return. For the hub
+    /// alone, which has it caught on the machine the member browses on
+    /// ([`crate::wire::HubFrame::OauthCaptureDeliver`]) and never passes it
+    /// on to a screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub callback: Option<OwnerStepCallback>,
+}
+
+/// The longest path or `state` of an [`OwnerStepCallback`].
+const CALLBACK_WORD_MOST: usize = 1024;
+
+/// The loopback address a sign-in's program listens on for the browser's
+/// return, and the `state` that return must name, both read from the
+/// authorization address it printed. Its `Debug` leaves the `state` out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerStepCallback {
+    /// `127.0.0.1` or `localhost`.
+    pub host: String,
+    /// From [`crate::wire::OAUTH_REDIRECT_PORT_LEAST`].
+    pub port: u16,
+    pub path: String,
+    pub state: String,
+}
+
+impl std::fmt::Debug for OwnerStepCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnerStepCallback").field("host", &self.host).field("port", &self.port).field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+impl OwnerStepCallback {
+    /// The one an authorization address names: an `https` page
+    /// ([`verification_uri_check`]) whose `redirect_uri` is a plain loopback
+    /// address and which gives a `state`, each once.
+    pub fn of(authorize_url: &str) -> Option<OwnerStepCallback> {
+        let url = verification_uri_check(authorize_url)?;
+        let (_, query) = url.split('#').next()?.split_once('?')?;
+        let (host, port, path) = crate::wire::oauth_loopback_of(&crate::wire::oauth_param_of(query, "redirect_uri")?)?;
+        OwnerStepCallback { host, port, path, state: crate::wire::oauth_state_of(query)? }.checked()
+    }
+
+    /// It, where it is one a return may be handed to: checked where it is
+    /// read, and again by the hub. Its path is written into a request.
+    fn checked(self) -> Option<OwnerStepCallback> {
+        let plain = |text: &str| text.len() <= CALLBACK_WORD_MOST && text.bytes().all(|b| b.is_ascii_graphic());
+        let fits = matches!(self.host.as_str(), "127.0.0.1" | "localhost")
+            && self.port >= crate::wire::OAUTH_REDIRECT_PORT_LEAST
+            && self.path.starts_with('/')
+            && !self.path.contains(['?', '#', '@', '\\'])
+            && plain(&self.path)
+            && !self.state.is_empty()
+            && plain(&self.state);
+        fits.then_some(self)
+    }
 }
 
 /// What a live sign-in may ask its owner for.
@@ -3510,6 +3565,7 @@ impl OwnerStepParsed {
         });
         self.expires_in_secs = self.expires_in_secs.filter(|secs| (1..=OWNER_STEP_SESSION_MAX_MS / 1000 * 4).contains(secs));
         self.session_hint = self.session_hint.filter(|hint| hint_ok(hint));
+        self.callback = self.callback.and_then(OwnerStepCallback::checked);
         self
     }
 }
@@ -3821,6 +3877,27 @@ fn said_url(line: &str) -> Option<String> {
     first
 }
 
+/// Where a sign-in's program listens, from the first authorization address
+/// of a line that names it ([`OwnerStepCallback::of`]). One at the end of a
+/// line not `whole` yet is passed over: more of its `state` may come.
+fn said_callback(line: &str, whole: bool) -> Option<OwnerStepCallback> {
+    let lower = line.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("https://") {
+        let start = from + at;
+        let ended = line[start..].find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'));
+        if ended.is_none() && !whole {
+            return None;
+        }
+        let end = ended.map_or(line.len(), |end| start + end);
+        if let Some(callback) = OwnerStepCallback::of(&line[start..end]) {
+            return Some(callback);
+        }
+        from = end;
+    }
+    None
+}
+
 /// What a line says after `session ID:`, any case: a session's short name
 /// on the same line, or an empty one where the line ends there (the name is
 /// then the next line's). None for a line that says no such thing.
@@ -4109,6 +4186,9 @@ impl OwnerStepParser {
         }
         if whole {
             self.lanes[i].growing = None;
+        }
+        if let Some(callback) = said_callback(line, whole) {
+            self.parsed.callback = Some(callback);
         }
         if let Some(secs) = json_number(line, "expires_in").or_else(|| said_expiry(line)).filter(|secs| *secs > 0) {
             self.parsed.expires_in_secs = Some(secs);
@@ -8987,6 +9067,57 @@ mod tests {
         for page in ["https://cloud.google.com/sdk/docs/authorizing", "https://docs.example.com/login", "https://example.com/docs/oauth", "https://example.com/logins", "https://example.com/?next=/login", "https://example.com/#/login"] {
             assert!(!sign_in_url(page), "{page}");
         }
+    }
+
+    /// A program that listens on this machine's loopback for the browser:
+    /// where, and the `state` it waits for, are read from its address whole,
+    /// and its page is still the page to open.
+    #[test]
+    fn where_a_sign_ins_program_listens_is_read_from_its_address_whole() {
+        const PAGE: &str = "https://auth.example.com/oauth2/authorize?client_id=cli&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2Fcallback&code_challenge=abc&state=st%2D0123456789";
+        let want = OwnerStepCallback { host: "localhost".into(), port: 8085, path: "/callback".into(), state: "st-0123456789".into() };
+        let parsed = fed(&["Listening on http://localhost:8085\n", &format!("Open {PAGE}\n")]).parsed().clone();
+        assert_eq!((parsed.callback.as_ref(), parsed.verification_uri.as_deref()), (Some(&want), Some(PAGE)));
+        assert_eq!(parsed.clone().checked(), parsed, "the hub's own pass keeps it");
+        assert!(!format!("{parsed:?}").contains("st-0123456789"), "{parsed:?}");
+        // A letter at a time: never a part of its `state`.
+        let mut slow = OwnerStepParser::new();
+        for c in format!("{PAGE} and wait").chars() {
+            slow.feed(&c.to_string());
+            assert!(slow.parsed().callback.as_ref().is_none_or(|callback| *callback == want), "{:?}", slow.parsed().callback);
+        }
+        assert_eq!(slow.parsed().callback.as_ref(), Some(&want), "its line has not ended, the address has");
+        assert_eq!(fed(&[&format!("{PAGE}\n"), "Help: https://docs.example.com/login\n"]).parsed().callback.as_ref(), Some(&want), "kept past an address that names none");
+        let at = |redirect: &str, more: &str| OwnerStepCallback::of(&format!("https://auth.example.com/authorize?redirect_uri={redirect}{more}"));
+        assert_eq!(at("http://127.0.0.1:1024", "&state=s").map(|at| (at.host, at.port, at.path)), Some(("127.0.0.1".into(), 1024, "/".into())));
+        for (redirect, more) in [
+            ("https%3A%2F%2Fapp.example.com%2Fcb", "&state=s"),
+            ("https%3A%2F%2Flocalhost%3A8085%2F", "&state=s"),
+            ("http%3A%2F%2F192.168.1.4%3A8085%2F", "&state=s"),
+            ("http%3A%2F%2Flocalhost.example.com%3A8085%2F", "&state=s"),
+            ("http%3A%2F%2F%5B%3A%3A1%5D%3A8085%2F", "&state=s"),
+            ("http%3A%2F%2Flocalhost%2Fcb", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A1023%2Fcb", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb%3Fx%3D1", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb%0D%0AX%3A1", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2F%C3%A9", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", ""),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "&state="),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "&state=a&state=b"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "&state=a%0Ab"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "#state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "&state=s&redirect_uri=http%3A%2F%2Flocalhost%3A9%2F"),
+        ] {
+            assert_eq!(at(redirect, more), None, "{redirect}{more}");
+        }
+        assert_eq!(at("http%3A%2F%2Flocalhost%3A8085%2Fcb", &format!("&state={}", "s".repeat(CALLBACK_WORD_MOST + 1))), None);
+        assert_eq!(OwnerStepCallback::of("http://auth.example.com/?redirect_uri=http://localhost:8085/&state=s"), None, "an https page alone");
+        // A machine's own word is checked by the hub as what it read is.
+        for bad in [OwnerStepCallback { host: "10.0.0.1".into(), ..want.clone() }, OwnerStepCallback { port: 80, ..want.clone() }, OwnerStepCallback { path: "/a b".into(), ..want.clone() }, OwnerStepCallback { path: "/a@b".into(), ..want.clone() }, OwnerStepCallback { path: "/a\\b".into(), ..want.clone() }, OwnerStepCallback { state: String::new(), ..want.clone() }] {
+            assert_eq!(OwnerStepParsed { callback: Some(bad), ..OwnerStepParsed::default() }.checked().callback, None);
+        }
+        let before: OwnerStepParsed = serde_json::from_str("{}").unwrap();
+        assert_eq!(before.callback, None, "a machine from before says none");
     }
 
     /// `firebase login --no-localhost` with no terminal (15.39.0,

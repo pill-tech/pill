@@ -35,6 +35,15 @@
 //!    end whatever becomes of the line that sent it
 //!    (the feed's `answer_once`).
 //!
+//! A program's own sign-in that runs on another machine, or in a cloud
+//! sandbox (`integration.owner_step_start`), listens on that machine's
+//! loopback, which the member's browser is not on. Once its machine says
+//! where ([`for_step`]), its return is caught as any other, on the member's
+//! machines but that one, and handed to that one alone
+//! ([`HubFrame::OauthCaptureDeliver`]), which holds it to what it read
+//! itself. One request, once: never a tunnel. No device is told of it: the
+//! sign-in's own poll says how it ends.
+//!
 //! Kept in memory alone, bounded, never in the record or a log.
 //!
 //! [`RemoteMcpOauthRegistry::stage_callback`]: crate::remote_mcp_oauth::RemoteMcpOauthRegistry::stage_callback
@@ -44,9 +53,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use pill_proto::client::{FeedFrame, OauthCaptureSaid, OAUTH_CAPTURE_CAUGHT, OAUTH_CAPTURE_NONE, OAUTH_CAPTURE_STARTING, OAUTH_CAPTURE_UNAVAILABLE};
-use pill_proto::wire::{oauth_state_of, HubFrame, NodeFrame, OauthCaptureCancel, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_LISTENING, OAUTH_CAPTURE_PORT_IN_USE, OAUTH_CAPTURE_QUERY_MOST, OAUTH_CAPTURE_TTL_MOST_MS, OAUTH_REDIRECT_PORT_LEAST};
+use pill_proto::integrations_exec::OwnerStepCallback;
+use pill_proto::wire::{oauth_loopback_of, oauth_state_of, HubFrame, NodeFrame, OauthCaptureCancel, OauthCaptureDeliver, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_LISTENING, OAUTH_CAPTURE_PORT_IN_USE, OAUTH_CAPTURE_QUERY_MOST, OAUTH_CAPTURE_TTL_MOST_MS, OAUTH_REDIRECT_PORT_LEAST};
 use pill_proto::{Applied, MemberId, NodeId, Output, Rejected};
 
+use crate::integrations::OwnerStepRegistry;
 use crate::remote_mcp_oauth::same;
 use crate::way_in::WayIn;
 
@@ -65,6 +76,17 @@ pub(crate) enum Target {
     Account(String),
     /// An integration's, by its flow id (`rmo_`, `opk_`).
     Flow(String),
+    /// A program's own, by its live session (`ostep_`), and the machine it
+    /// runs on.
+    Step { session: String, node: NodeId },
+}
+
+impl Target {
+    /// Whether `node` never catches it: the machine whose own program
+    /// listens on that very port.
+    fn listens_itself(&self, node: &NodeId) -> bool {
+        matches!(self, Target::Step { node: runs, .. } if runs == node)
+    }
 }
 
 /// An order given to a machine.
@@ -121,6 +143,7 @@ impl Capture {
         let (account, flow_id) = match &self.target {
             Target::Account(name) => (Some(name.clone()), None),
             Target::Flow(id) => (None, Some(id.clone())),
+            Target::Step { .. } => (None, None),
         };
         OauthCaptureSaid { account, flow_id, state: self.stands().to_owned(), port: Some(self.order.port) }
     }
@@ -151,6 +174,13 @@ struct Told {
 struct CalledOff {
     id: String,
     nodes: Vec<NodeId>,
+}
+
+/// A return waited for, its machines yet to be given the order.
+struct Opened {
+    order: OauthCaptureOrder,
+    /// What the same target waited for before.
+    before: Option<CalledOff>,
 }
 
 /// A return taken.
@@ -284,6 +314,12 @@ impl Captures {
         waiting.remove(&id).map(|capture| capture.called_off())
     }
 
+    /// Waits no longer for the return of the order `id` alone: one the same
+    /// target waits for since goes on.
+    fn close_order(&self, id: &str) -> Option<CalledOff> {
+        self.lock().remove(id).map(|capture| capture.called_off())
+    }
+
     /// The orders `node`, a machine of `owners`' that connected (again), is
     /// to listen for: every one of theirs not caught yet, for the time it
     /// has left. One it listens for already it is only asked how it stands,
@@ -296,7 +332,7 @@ impl Captures {
         let now = Instant::now();
         waiting
             .values_mut()
-            .filter(|capture| !capture.caught && !capture.spent && capture.is_of(owners) && capture.lapses_at.saturating_duration_since(now) >= WORTH)
+            .filter(|capture| !capture.caught && !capture.spent && capture.is_of(owners) && !capture.target.listens_itself(node) && capture.lapses_at.saturating_duration_since(now) >= WORTH)
             .map(|capture| {
                 capture.nodes.insert(node.clone(), Given { at, said: None });
                 OauthCaptureOrder { ttl_ms: capture.lapses_at.saturating_duration_since(now).as_millis() as u64, ..capture.order.clone() }
@@ -408,10 +444,10 @@ impl Captures {
     }
 
     /// How the order `id` stands, for its members' devices, where that is
-    /// not what they were told last.
+    /// not what they were told last. Never of a program's own.
     fn news(&self, id: &str) -> Option<Told> {
         let mut waiting = self.lock();
-        let capture = waiting.get_mut(id)?;
+        let capture = waiting.get_mut(id).filter(|capture| !matches!(capture.target, Target::Step { .. }))?;
         let now = capture.stands();
         if capture.told == Some(now) {
             return None;
@@ -431,26 +467,6 @@ impl Captures {
             push(&FeedFrame::OauthCapture(said));
         }
     }
-}
-
-/// A plain-HTTP loopback address's host, port and path; none for any other
-/// address, or one with a user, a query or a fragment.
-fn loopback_of(redirect_uri: &str) -> Option<(String, u16, String)> {
-    let rest = redirect_uri.strip_prefix("http://")?;
-    if rest.contains(['?', '#', '@', '\\']) || rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return None;
-    }
-    let (authority, path) = match rest.find('/') {
-        Some(at) => (&rest[..at], &rest[at..]),
-        None => (rest, "/"),
-    };
-    let authority = authority.to_ascii_lowercase();
-    let host = ["127.0.0.1", "localhost", "[::1]"].into_iter().find(|host| authority.strip_prefix(host).is_some_and(|after| after.is_empty() || after.starts_with(':')))?;
-    let port = match authority[host.len()..].strip_prefix(':') {
-        Some(port) => port.parse::<u16>().ok().filter(|port| *port > 0)?,
-        None => 80,
-    };
-    Some((host.to_owned(), port, path.to_owned()))
 }
 
 /// The loopback port a caller says it listens on itself (`redirect_port`).
@@ -480,7 +496,7 @@ pub(crate) fn client_redirect(port: u16) -> String {
 /// provider's own address names (Codex's 1455), which a machine's catcher
 /// would only take from it.
 pub(crate) fn caller_listens(redirect_uri: &str, port: Option<u16>) -> bool {
-    port.is_some_and(|port| loopback_of(redirect_uri).is_some_and(|(_, at, _)| at == port))
+    port.is_some_and(|port| oauth_loopback_of(redirect_uri).is_some_and(|(_, at, _)| at == port))
 }
 
 fn send(way: &WayIn, node: &NodeId, frame: &HubFrame) {
@@ -512,24 +528,36 @@ fn tell(way: &WayIn, id: &str) {
 /// earlier sign-in of the same target waited for is called off. Nothing
 /// where the feature is unsaid, or the address is no loopback one.
 pub(crate) async fn begin(way: &WayIn, target: Target, members: Vec<MemberId>, redirect_uri: &str, state: &str, ttl: Duration) {
-    if !way.offers_feature(FEATURE) || state.is_empty() {
-        return end(way, &target);
+    let opened = if way.offers_feature(FEATURE) { opened(&way.oauth_capture, &target, &members, redirect_uri, state, ttl) } else { None };
+    match opened {
+        Some(opened) => give_out(way, &target, members, opened).await,
+        None => end(way, &target),
     }
-    let Some((host, port, path)) = loopback_of(redirect_uri) else { return end(way, &target) };
+}
+
+/// Waits for the return `redirect_uri` names, of no machine yet
+/// ([`give_out`]): one welcomed meanwhile is given it by its welcome
+/// ([`node_back`]). None, and nothing changed, for an address that is no
+/// loopback one, or where [`MOST`] are waited for already.
+fn opened(captures: &Captures, target: &Target, members: &[MemberId], redirect_uri: &str, state: &str, ttl: Duration) -> Option<Opened> {
+    let (host, port, path) = oauth_loopback_of(redirect_uri).filter(|_| !state.is_empty())?;
     let mut id = [0u8; 18];
-    if getrandom::fill(&mut id).is_err() {
-        return end(way, &target);
-    }
-    let id = format!("oac_{}", crate::oauth::base64url(&id));
+    getrandom::fill(&mut id).ok()?;
     let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).min(OAUTH_CAPTURE_TTL_MOST_MS);
-    let order = OauthCaptureOrder { id: id.clone(), host, port, path, state: state.to_owned(), ttl_ms };
-    // Waited for before its machines are looked for: one welcomed meanwhile
-    // is given it by its welcome ([`node_back`]).
-    let Ok(before) = way.oauth_capture.open(target, members.clone(), order.clone()) else { return };
+    let order = OauthCaptureOrder { id: format!("oac_{}", crate::oauth::base64url(&id)), host, port, path, state: state.to_owned(), ttl_ms };
+    let before = captures.open(target.clone(), members.to_vec(), order.clone()).ok()?;
+    Some(Opened { order, before })
+}
+
+/// Gives the member's machines an order just opened, those of the one before
+/// it called off.
+async fn give_out(way: &WayIn, target: &Target, members: Vec<MemberId>, Opened { order, before }: Opened) {
+    let id = order.id.clone();
     if let Some(before) = before {
         call_off(way, before);
     }
-    let nodes = own_machines(way, members).await;
+    let mut nodes = own_machines(way, members).await;
+    nodes.retain(|node| !target.listens_itself(node));
     let Some(nodes) = way.oauth_capture.ask(&id, &nodes) else { return };
     let frame = HubFrame::OauthCapture(order);
     for node in &nodes {
@@ -626,6 +654,58 @@ pub(crate) fn node_gone(way: &WayIn, node: &NodeId) {
     // Called before a newer line of its is put: nothing it has was given
     // since.
     let_go(way, node, u64::MAX);
+    // Nor is there a program on it to hand a return to.
+    for order in way.owner_steps.uncaught_on(node) {
+        end_order(way, &order);
+    }
+}
+
+/// The return of the order `id` alone is waited for no longer.
+pub(crate) fn end_order(way: &WayIn, id: &str) {
+    if let Some(off) = way.oauth_capture.close_order(id) {
+        call_off(way, off);
+    }
+}
+
+/// A live sign-in's program listens at `callback` on its own machine, as its
+/// poll's answer `seq` says: its return is caught on the member's others.
+/// Called with every poll that says so; one caught for already, or handed
+/// over once, is let be. Nothing where the feature is unsaid, or its machine
+/// takes no return.
+pub(crate) async fn for_step(way: &WayIn, session: &str, callback: &OwnerStepCallback, seq: u64) {
+    if !way.offers_feature(FEATURE) {
+        return;
+    }
+    let takes = |node: &NodeId| way.files().is_some_and(|files| files.takes_oauth_return(node));
+    let Some((target, member, opened)) = step_opened(&way.owner_steps, &way.oauth_capture, session, callback, seq, takes) else { return };
+    // One whose session ends meanwhile is closed by its order, and given out
+    // to nobody or called off again as its listeners say they listen.
+    give_out(way, &target, vec![member], opened).await;
+}
+
+/// [`for_step`]'s own step, in one with what the session keeps of it: of two
+/// polls at once the later answer's stands, in both places, and one that
+/// could not be opened is tried again by the next poll.
+fn step_opened(steps: &OwnerStepRegistry, captures: &Captures, session: &str, callback: &OwnerStepCallback, seq: u64, takes: impl Fn(&NodeId) -> bool) -> Option<(Target, MemberId, Opened)> {
+    let redirect = format!("http://{}:{}{}", callback.host, callback.port, callback.path);
+    steps.catch_at(session, callback, seq, takes, |member, node, left| {
+        let target = Target::Step { session: session.to_owned(), node: node.clone() };
+        let opened = opened(captures, &target, std::slice::from_ref(member), &redirect, &callback.state, left)?;
+        Some((opened.order.id.clone(), (target, member.clone(), opened)))
+    })
+}
+
+/// Hands the return the order `id` caught for a program's own sign-in to the
+/// machine that runs it, and to no other: only while its session is live and
+/// waits for that very order's, whose address and `state` are its program's
+/// last. One caught as the program asked anew is let go, and the new one
+/// goes on.
+fn hand_over(way: &WayIn, id: &str, target: &Target, query: String) {
+    way.oauth_capture.close_order(id);
+    let Target::Step { session, node } = target else { return };
+    let Some(files) = way.files() else { return };
+    let Some(callback) = way.owner_steps.hand_over(session, id, files.takes_oauth_return(node)) else { return };
+    files.send_oauth_capture(node, &HubFrame::OauthCaptureDeliver(OauthCaptureDeliver { id: session.clone(), host: callback.host, port: callback.port, path: callback.path, query }));
 }
 
 /// What `node` says of a return: how its listener stands, or the return.
@@ -642,6 +722,9 @@ pub(crate) fn heard(way: &WayIn, node: &NodeId, frame: NodeFrame) {
         NodeFrame::OauthCaptureCaught(frame) => {
             let Some(caught) = way.oauth_capture.catch(node, &frame.id, &frame.query) else { return };
             call_off(way, caught.others);
+            if matches!(caught.target, Target::Step { .. }) {
+                return hand_over(way, &frame.id, &caught.target, caught.query);
+            }
             if let Target::Flow(_) = &caught.target {
                 // Beside its flow, as the hub's own callback puts one: its
                 // `state`, its time and that it came once checked again.
@@ -711,26 +794,6 @@ mod tests {
 
     fn query(state: &str) -> String {
         format!("code=c&state={state}")
-    }
-
-    #[test]
-    fn only_a_plain_loopback_address_is_caught_for() {
-        let of = |uri: &str| loopback_of(uri).map(|(host, port, path)| format!("{host} {port} {path}"));
-        for (uri, wanted) in [
-            ("http://127.0.0.1:51180/", "127.0.0.1 51180 /"),
-            ("http://127.0.0.1:51121", "127.0.0.1 51121 /"),
-            ("http://localhost:1455/auth/callback", "localhost 1455 /auth/callback"),
-            ("http://LocalHost/callback", "localhost 80 /callback"),
-            ("http://[::1]:9000/cb", "[::1] 9000 /cb"),
-        ] {
-            assert_eq!(of(uri).as_deref(), Some(wanted), "{uri}");
-        }
-        for not in [
-            "https://console.anthropic.com/oauth/code/callback", "https://localhost:1/", "http://192.168.1.4:51180/", "http://0.0.0.0:51180/", "http://localhost.example.com/", "http://127.0.0.1.example.com/",
-            "http://me@localhost/", "http://localhost@evil.example/", "http://localhost:0/", "http://localhost:99999/", "http://localhost:x/", "http://localhost/cb?x=1", "http://localhost/#a", "http://local host/", "",
-        ] {
-            assert_eq!(of(not), None, "{not}");
-        }
     }
 
     #[test]
@@ -965,6 +1028,97 @@ mod tests {
         opened(&captures, account("late"), &who, OauthCaptureOrder { ttl_ms: 900, ..order("3") }, &nodes[..1]);
         assert!(captures.again(&nodes[1], &who).iter().all(|order| order.id != "3"));
         assert_eq!(captures.lock()["3"].nodes.len(), 1);
+    }
+
+    /// A program's own sign-in is never listened for on the machine it runs
+    /// on, that machine connected again included, nor told to a device.
+    #[test]
+    fn a_programs_own_return_is_caught_on_every_machine_but_its_own() {
+        let captures = Captures::default();
+        let (nodes, who) = (nodes(3), members(1));
+        let step = Target::Step { session: "ostep_a".into(), node: nodes[0].clone() };
+        opened(&captures, step.clone(), &who, order("1"), &nodes[1..2]);
+        assert!(captures.again(&nodes[0], &who).is_empty(), "its own machine");
+        assert_eq!(captures.again(&nodes[2], &who).len(), 1, "another of the member's");
+        captures.hear(&nodes[1], &said("1", OAUTH_CAPTURE_LISTENING));
+        assert_eq!(told(&captures, "1"), None);
+        assert!(greeted(&captures, &who[0]).is_empty());
+        assert!(captures.catch(&nodes[0], "1", &query(STATE)).is_none());
+        assert!(captures.catch(&nodes[1], "1", &query("another")).is_none());
+        let caught = captures.catch(&nodes[1], "1", &query(STATE)).unwrap();
+        assert_eq!((caught.target, caught.others.nodes), (step, nodes[1..].to_vec()));
+        assert!(captures.catch(&nodes[2], "1", &query(STATE)).is_none(), "once");
+        assert!(captures.lock()["1"].staged.is_none(), "not kept here");
+    }
+
+    fn at(state: &str) -> OwnerStepCallback {
+        OwnerStepCallback { host: "localhost".into(), port: 8085, path: "/cb".into(), state: state.into() }
+    }
+
+    /// Too many returns waited for as a program says where it listens: the
+    /// next poll that says so tries again, never taken for caught.
+    #[test]
+    fn a_programs_return_that_could_not_be_waited_for_is_tried_again() {
+        let (steps, captures) = (OwnerStepRegistry::default(), Captures::default());
+        let (node, member) = (nodes(1).remove(0), members(1).remove(0));
+        steps.add_for_tests("ostep_a", &member, &node);
+        for n in 0..MOST {
+            opened(&captures, account(&format!("n{n}")), &[], order(&format!("n{n}")), &[]);
+        }
+        for seq in [3, 3, 4] {
+            assert!(step_opened(&steps, &captures, "ostep_a", &at("s"), seq, |_| true).is_none(), "no room");
+        }
+        assert!(captures.close(&account("n0")).is_some());
+        let (_, _, now) = step_opened(&steps, &captures, "ostep_a", &at("s"), 4, |_| true).expect("room again");
+        assert_eq!(now.order.state, "s");
+        assert!(step_opened(&steps, &captures, "ostep_a", &at("s"), 5, |_| true).is_none(), "caught for already");
+        assert_eq!(steps.hand_over("ostep_a", &now.order.id, true), Some(at("s")));
+    }
+
+    /// The program asks anew as its first return is caught: that one is
+    /// handed to nobody and uses nothing up, and the new one's is. An older
+    /// poll's answer, read late, never takes a newer one's place.
+    #[test]
+    fn a_programs_newer_sign_in_is_never_lost_to_the_one_before_it() {
+        let (steps, captures) = (OwnerStepRegistry::default(), Captures::default());
+        let (nodes, member) = (nodes(2), members(1).remove(0));
+        steps.add_for_tests("ostep_a", &member, &nodes[0]);
+        let open = |state: &str, seq| step_opened(&steps, &captures, "ostep_a", &at(state), seq, |_| true).map(|(_, _, opened)| opened);
+        let first = open("first", 2).unwrap();
+        captures.ask(&first.order.id, &nodes[1..]).unwrap();
+        assert!(captures.catch(&nodes[1], &first.order.id, &query("first")).is_some());
+        let second = open("second", 5).unwrap();
+        assert_eq!(second.before.map(|before| before.id), Some(first.order.id.clone()), "the one before is called off");
+        captures.ask(&second.order.id, &nodes[1..]).unwrap();
+        // The first's hand-over goes on only now.
+        assert!(captures.close_order(&first.order.id).is_none());
+        assert_eq!(steps.hand_over("ostep_a", &first.order.id, true), None);
+        assert!(open("first", 2).is_none() && open("first", 4).is_none(), "an older answer");
+        assert!(captures.catch(&nodes[1], &second.order.id, &query("second")).is_some(), "still waited for");
+        assert_eq!(steps.hand_over("ostep_a", &second.order.id, true), Some(at("second")));
+        assert_eq!(steps.hand_over("ostep_a", &second.order.id, true), None, "once");
+        assert!(open("third", 9).is_none(), "and none after it");
+    }
+
+    /// Polls read at once on many threads: what the session waits for and
+    /// what is caught are one order, the latest answer's.
+    #[test]
+    fn polls_at_once_leave_one_order_the_latest_answers() {
+        for _ in 0..200 {
+            let (steps, captures) = (OwnerStepRegistry::default(), Captures::default());
+            let (node, member) = (nodes(1).remove(0), members(1).remove(0));
+            steps.add_for_tests("ostep_a", &member, &node);
+            std::thread::scope(|scope| {
+                for seq in 1..=4u64 {
+                    let (steps, captures) = (&steps, &captures);
+                    scope.spawn(move || step_opened(steps, captures, "ostep_a", &at(&format!("s{seq}")), seq, |_| true));
+                }
+            });
+            let left: Vec<(String, String)> = captures.lock().values().map(|capture| (capture.order.id.clone(), capture.order.state.clone())).collect();
+            let [(id, state)] = &left[..] else { panic!("one order: {left:?}") };
+            assert_eq!(state, "s4");
+            assert_eq!(steps.hand_over("ostep_a", id, true), Some(at("s4")));
+        }
     }
 
     #[test]

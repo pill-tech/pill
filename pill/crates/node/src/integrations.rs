@@ -98,6 +98,7 @@ mod local_permission;
 mod local_import;
 mod mcp_probe;
 mod owner_step;
+pub(crate) use owner_step::callback_for;
 mod prereqs;
 mod telegram_auth;
 mod uber_guard;

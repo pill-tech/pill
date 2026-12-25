@@ -277,6 +277,10 @@ pub struct Files {
     /// ([`pill_proto::wire::OAUTH_CAPTURE_FEATURE`]), as each last said;
     /// never a cloud sandbox's link.
     oauth_capture: Mutex<HashMap<NodeId, bool>>,
+    /// Whether each node hands a sign-in's return to the program that waits
+    /// for it there ([`pill_proto::wire::OAUTH_CALLBACK_DELIVER_FEATURE`]),
+    /// a cloud sandbox's included.
+    oauth_deliver: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they run integrations they keep for threads
     /// elsewhere ([`pill_proto::integrations_exec::INTEGRATION_EXEC_FEATURE`]),
     /// as each last said.
@@ -498,6 +502,7 @@ impl Files {
             carries: Mutex::new(HashMap::new()),
             files_reveal: Mutex::new(HashMap::new()),
             oauth_capture: Mutex::new(HashMap::new()),
+            oauth_deliver: Mutex::new(HashMap::new()),
             integration_exec: Mutex::new(HashMap::new()),
             integration_calls_held: Mutex::new(HashMap::new()),
             integration_exec_helpers: Mutex::new(HashMap::new()),
@@ -926,6 +931,8 @@ impl Files {
         self.files_reveal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), reveal);
         let catches = !sandbox && features.iter().any(|feature| feature == pill_proto::wire::OAUTH_CAPTURE_FEATURE);
         self.oauth_capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), catches);
+        let delivers = features.iter().any(|feature| feature == pill_proto::wire::OAUTH_CALLBACK_DELIVER_FEATURE);
+        self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), delivers);
         // A sandbox's link saves nothing on the owner's machines, as it
         // reveals nothing there.
         self.write.note_features(node, if sandbox { &[] } else { features });
@@ -1057,6 +1064,7 @@ impl Files {
         drop_from(&self.harness_updates, node);
         drop_from(&self.files_reveal, node);
         drop_from(&self.oauth_capture, node);
+        drop_from(&self.oauth_deliver, node);
         drop_from(&self.integration_exec, node);
         drop_from(&self.integration_calls_held, node);
         drop_from(&self.integration_exec_helpers, node);
@@ -1124,6 +1132,7 @@ impl Files {
             || has(&self.carries, node)
             || has(&self.files_reveal, node)
             || has(&self.oauth_capture, node)
+            || has(&self.oauth_deliver, node)
             || has(&self.integration_exec, node)
             || has(&self.integration_calls_held, node)
             || has(&self.integration_exec_helpers, node)
@@ -1281,8 +1290,14 @@ impl Files {
         self.outbox.nodes().into_iter().filter(|node| self.catches_oauth(node)).collect()
     }
 
-    /// An order of [`crate::oauth_capture`]'s, to `node`: lost where it is
-    /// away, and given again as it connects.
+    /// Whether `node`, connected now, hands a sign-in's return to its own
+    /// program that waits for it.
+    pub(crate) fn takes_oauth_return(&self, node: &NodeId) -> bool {
+        self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false) && self.outbox.connected(node)
+    }
+
+    /// A frame of [`crate::oauth_capture`]'s, to `node`: lost where it is
+    /// away. An order is given again as it connects.
     pub(crate) fn send_oauth_capture(&self, node: &NodeId, frame: &HubFrame) {
         self.outbox.send(node, frame);
     }

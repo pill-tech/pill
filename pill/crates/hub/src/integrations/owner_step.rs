@@ -23,6 +23,10 @@
 //! - `integration.owner_step_cancel`: the owner who started it alone; the
 //!   session forgotten here, and its group ended there, best-effort.
 //!
+//! Where the program listens on its machine's loopback for the browser, its
+//! return is caught on the member's own machine and handed to it once
+//! ([`crate::oauth_capture::for_step`]), until the session is over.
+//!
 //! The hub keeps only which member started which session on which machine,
 //! in memory ([`OwnerStepRegistry`], at most [`OWNER_STEP_REGISTRY_MOST`]):
 //! never the record, never an event, never a log line, never what the step
@@ -33,7 +37,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use pill_proto::integrations_exec::{
-    owner_step_code_check, owner_step_error_text, owner_step_input_check, owner_step_session_id_check, redact_output, strip_ansi, IntegrationOp, IntegrationResult, IntegrationRunSpec, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, RedactionPreset, SecretString,
+    owner_step_code_check, owner_step_error_text, owner_step_input_check, owner_step_session_id_check, redact_output, strip_ansi, IntegrationOp, IntegrationResult, IntegrationRunSpec, OwnerStepCallback, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, RedactionPreset, SecretString,
     TelegramAuthMode, DEFAULT_PROFILE, OWNER_STEP_CANCEL_COMMAND, OWNER_STEP_INPUT_COMMAND, OWNER_STEP_POLL_COMMAND, OWNER_STEP_POLL_WAIT_MOST_MS, OWNER_STEP_RETAINED_MOST, OWNER_STEP_SESSION_MAX_MS, OWNER_STEP_START_COMMAND, PAIR_STEP_MS,
 };
 use pill_proto::{Actor, Applied, MemberId, NodeId, Output, Rejected, ThreadId};
@@ -85,6 +89,13 @@ struct Kept {
     presets: Vec<RedactionPreset>,
     /// Its program waits for the owner's code (`auth.login_stdin_code`).
     accepts_stdin: bool,
+    /// Where its program listens for the browser's return, and the order one
+    /// is caught for it under ([`crate::oauth_capture::for_step`]).
+    catching: Option<(OwnerStepCallback, String)>,
+    /// The latest of its machine's answers (its `seq`) that said where.
+    said_at: u64,
+    /// Its return went to its machine: no other is caught.
+    handed: bool,
     created: Instant,
     seen: Instant,
 }
@@ -136,8 +147,55 @@ impl OwnerStepRegistry {
         }
     }
 
-    fn remove(&self, id: &str) {
-        self.lock().remove(id);
+    fn remove(&self, id: &str) -> Option<Kept> {
+        self.lock().remove(id)
+    }
+
+    /// The session `id`'s program listens at `callback`, as its machine's
+    /// answer `seq` says: `open` has its return caught for, given whose it
+    /// is, its machine and how long it has left, and says under which order.
+    /// Done in one with noting it, so no other answer comes between. None,
+    /// `open` never asked, where that is caught for already, one was handed
+    /// over, a later answer was read first, or its machine takes none
+    /// (`takes`). Where `open` has none, a later poll asks again.
+    pub(crate) fn catch_at<T>(&self, id: &str, callback: &OwnerStepCallback, seq: u64, takes: impl Fn(&NodeId) -> bool, open: impl FnOnce(&MemberId, &NodeId, Duration) -> Option<(String, T)>) -> Option<T> {
+        let mut sessions = self.lock();
+        let kept = sessions.get_mut(id).filter(|kept| !kept.handed && seq >= kept.said_at)?;
+        kept.said_at = seq;
+        if kept.catching.as_ref().is_some_and(|(caught, _)| caught == callback) || !takes(&kept.node) {
+            return None;
+        }
+        let left = Duration::from_millis(OWNER_STEP_SESSION_MAX_MS).checked_sub(kept.created.elapsed())?;
+        let (order, opened) = open(&kept.member, &kept.node, left)?;
+        kept.catching = Some((callback.clone(), order));
+        Some(opened)
+    }
+
+    /// Where the session `id`'s program listens, once, as the return `order`
+    /// caught for it is handed over: none, and nothing used up, for an order
+    /// that is not the one it waits for now. Where its machine takes none
+    /// any more (`takes`), it is caught for again by its next poll.
+    pub(crate) fn hand_over(&self, id: &str, order: &str, takes: bool) -> Option<OwnerStepCallback> {
+        let mut sessions = self.lock();
+        let kept = sessions.get_mut(id).filter(|kept| !kept.handed && kept.catching.as_ref().is_some_and(|(_, waits)| waits == order))?;
+        let (callback, _) = kept.catching.take()?;
+        kept.handed = takes;
+        takes.then_some(callback)
+    }
+
+    /// `node` went away: the orders its sessions' returns were caught for
+    /// under, no longer. A session it still runs as it is back is caught for
+    /// again by its next poll.
+    pub(crate) fn uncaught_on(&self, node: &NodeId) -> Vec<String> {
+        self.lock().values_mut().filter(|kept| &kept.node == node).filter_map(|kept| kept.catching.take().map(|(_, order)| order)).collect()
+    }
+
+    /// A session `member` started on `node`, for tests.
+    #[cfg(test)]
+    pub(crate) fn add_for_tests(&self, id: &str, member: &MemberId, node: &NodeId) {
+        let now = Instant::now();
+        let kept = Kept { member: member.clone(), by: None, node: node.clone(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: false, created: now, seen: now };
+        self.add(id, kept).unwrap();
     }
 
     /// Whether a live sign-in runs now for profile `id` (its sheet waits on
@@ -151,6 +209,13 @@ impl OwnerStepRegistry {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.lock().len()
+    }
+}
+
+/// The session `id` is over: forgotten, and its return caught for no longer.
+fn let_go(way: &WayIn, id: &str) {
+    if let Some((_, order)) = way.owner_steps.remove(id).and_then(|kept| kept.catching) {
+        crate::oauth_capture::end_order(way, &order);
     }
 }
 
@@ -317,20 +382,20 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let presets = run.output_redaction.as_ref().map(|rule| rule.presets.clone()).unwrap_or_default();
             let session_id = format!("ostep_{}", way.fresh_ulid()).to_lowercase();
             let now = Instant::now();
-            way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), integration: target.entry.id.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), presets, accepts_stdin, created: now, seen: now })?;
+            way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), integration: target.entry.id.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), presets, accepts_stdin, catching: None, said_at: 0, handed: false, created: now, seen: now })?;
             let op = IntegrationOp::OwnerStepStart { session_id: session_id.clone(), run, step: OwnerStep::Login, timeout_ms: OWNER_STEP_SESSION_MAX_MS, stdin_pipe: accepts_stdin };
             match files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await {
                 Ok(IntegrationResult::OwnerStepStarted { session_id: started }) if started == session_id => Output::IntegrationOwnerStepStarted { session_id },
                 Ok(IntegrationResult::Refused { reason }) => {
-                    way.owner_steps.remove(&session_id);
+                    let_go(way, &session_id);
                     return Err(failed(reason));
                 }
                 Ok(other) => {
-                    way.owner_steps.remove(&session_id);
+                    let_go(way, &session_id);
                     return Err(failed(format!("the machine answered something else: {}", kind(&other))));
                 }
                 Err(why) => {
-                    way.owner_steps.remove(&session_id);
+                    let_go(way, &session_id);
                     return Err(failed(why));
                 }
             }
@@ -345,7 +410,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             match files.integration(&kept.node, op, Duration::from_millis(wait_ms) + ANSWER_GRACE).await {
                 Ok(IntegrationResult::OwnerStepEvents { session_id: polled, state, seq, chunks, parsed, exit_code, error }) if polled == session_id => {
                     if state.is_terminal() {
-                        way.owner_steps.remove(&session_id);
+                        let_go(way, &session_id);
                     }
                     // Signed in, as another account perhaps: what its
                     // server's sessions hold is of before.
@@ -355,6 +420,10 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                         }
                     }
                     let (chunks, mut parsed, error) = rescrub(chunks, parsed, error, &kept.presets);
+                    // The hub's own: no screen or thread is told it.
+                    if let Some(callback) = parsed.callback.take().filter(|_| !state.is_terminal()) {
+                        crate::oauth_capture::for_step(way, &session_id, &callback, seq).await;
+                    }
                     if by.is_some() {
                         parsed.prompt = parsed.prompt.map(told_to_a_thread);
                     }
@@ -363,15 +432,15 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                 // Its machine does not run it any more (it restarted), or is
                 // away, or answered otherwise: it ended, as failed.
                 Ok(IntegrationResult::Refused { reason }) => {
-                    way.owner_steps.remove(&session_id);
+                    let_go(way, &session_id);
                     ended(reason)
                 }
                 Ok(other) => {
-                    way.owner_steps.remove(&session_id);
+                    let_go(way, &session_id);
                     ended(format!("the machine answered something else: {}", kind(&other)))
                 }
                 Err(why) => {
-                    way.owner_steps.remove(&session_id);
+                    let_go(way, &session_id);
                     ended(why)
                 }
             }
@@ -409,7 +478,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
         OWNER_STEP_CANCEL_COMMAND => {
             let session_id = session_arg(args)?;
             let kept = way.owner_steps.bound(&session_id, member, by)?;
-            way.owner_steps.remove(&session_id);
+            let_go(way, &session_id);
             let op = IntegrationOp::OwnerStepCancel { session_id: session_id.clone() };
             let cancelled = matches!(files.integration(&kept.node, op, CANCEL_WAIT + ANSWER_GRACE).await, Ok(IntegrationResult::OwnerStepCancelled { cancelled: true, .. }));
             Output::IntegrationOwnerStepCancelled { session_id, cancelled }
@@ -430,7 +499,7 @@ mod tests {
 
     fn kept(member: &str) -> Kept {
         let now = Instant::now();
-        Kept { member: member.parse().unwrap(), by: None, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, created: now, seen: now }
+        Kept { member: member.parse().unwrap(), by: None, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: false, created: now, seen: now }
     }
 
     #[test]
@@ -472,6 +541,42 @@ mod tests {
         assert_eq!(registry.len(), 0, "unpolled past it: let go");
         registry.add("ostep_more", kept(OWNER)).unwrap();
         assert!(registry.bound("ostep_0", &OWNER.parse::<MemberId>().unwrap(), None).is_err());
+    }
+
+    /// Where a session's program listens is caught for once and handed over
+    /// once, on its own machine, and let go with it.
+    #[test]
+    fn a_sessions_return_is_caught_for_once_and_handed_over_once() {
+        let registry = OwnerStepRegistry::default();
+        let node = kept(OWNER).node;
+        let elsewhere: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap();
+        let at = |state: &str| OwnerStepCallback { host: "localhost".into(), port: 8085, path: "/cb".into(), state: state.into() };
+        let catch = |id: &str, state: &str, seq: u64, order: &str| registry.catch_at(id, &at(state), seq, |_| true, |member, on, left| {
+            assert!(member.as_str() == OWNER && on == &node && left <= Duration::from_millis(OWNER_STEP_SESSION_MAX_MS));
+            Some((order.to_owned(), ()))
+        });
+        registry.add("ostep_a", kept(OWNER)).unwrap();
+        assert!(registry.catch_at("ostep_a", &at("s"), 1, |_| false, |_, _, _| Some((String::new(), ()))).is_none(), "its machine takes none");
+        assert!(catch("ostep_b", "s", 1, "1").is_none());
+        assert!(catch("ostep_a", "s", 1, "1").is_some());
+        assert!(catch("ostep_a", "s", 2, "2").is_none(), "each poll says it again");
+        assert!(catch("ostep_a", "s2", 3, "3").is_some(), "it asked anew");
+        // Its machine away: caught for again once it is back.
+        assert!(registry.uncaught_on(&elsewhere).is_empty());
+        assert_eq!(registry.uncaught_on(&node), ["3"]);
+        assert!(registry.hand_over("ostep_a", "3", true).is_none());
+        assert!(catch("ostep_a", "s2", 3, "4").is_some());
+        // Gone as its return came: nothing is used up.
+        assert!(registry.hand_over("ostep_a", "4", false).is_none());
+        assert!(catch("ostep_a", "s2", 3, "5").is_some());
+        assert!(registry.hand_over("ostep_a", "4", true).is_none() && registry.hand_over("ostep_b", "5", true).is_none());
+        assert_eq!(registry.hand_over("ostep_a", "5", true), Some(at("s2")));
+        assert!(registry.hand_over("ostep_a", "5", true).is_none(), "once");
+        assert!(catch("ostep_a", "s3", 9, "6").is_none(), "and none after it");
+        // One with no time left.
+        let Some(created) = Instant::now().checked_sub(Duration::from_millis(OWNER_STEP_SESSION_MAX_MS + 1)) else { return };
+        registry.add("ostep_c", Kept { created, ..kept(OWNER) }).unwrap();
+        assert!(catch("ostep_c", "s", 1, "7").is_none());
     }
 
     /// `itm_01MA7KBN3MNKNZXSTJW38FBPSA` (P2-2): a background check leaves a

@@ -89,6 +89,10 @@ pub const FLOW_TTL: Duration = Duration::from_secs(10 * 60);
 const EXPIRED_TOLD: Duration = Duration::from_secs(60);
 /// The hub's own callback, on the origin the screen is open on.
 pub const CALLBACK_PATH: &str = "/oauth/remote-mcp/callback";
+/// The static page a browser comes back to on the app's own origin, where
+/// that has no hub behind it (`https://app.pill.link`): it hands the return
+/// to the app's waiting tab, whose member finishes the sign-in with it.
+pub const BOUNCE_CALLBACK_PATH: &str = "/oauth/callback";
 /// The longest browser's return kept for a flow (its query).
 pub const CALLBACK_QUERY_MOST: usize = pill_proto::wire::OAUTH_CAPTURE_QUERY_MOST;
 /// The longest address pasted back.
@@ -119,6 +123,9 @@ pub enum CallbackMode {
     /// An address the manifest pins (or a loopback one nothing answers on):
     /// pasted back by the member.
     Paste,
+    /// The app's own static page ([`BOUNCE_CALLBACK_PATH`]): handed back by
+    /// the member's waiting tab, checked as a pasted address is.
+    Bounce,
 }
 
 impl CallbackMode {
@@ -126,6 +133,7 @@ impl CallbackMode {
         match self {
             CallbackMode::Hub => "hub",
             CallbackMode::Paste => "paste",
+            CallbackMode::Bounce => "bounce",
         }
     }
 }
@@ -583,6 +591,16 @@ fn flow_arg(args: &Value) -> Result<String, Rejected> {
 /// no user, path, query or fragment, and no whitespace or control
 /// character. Its host is put in lower case.
 pub fn callback_redirect(origin: &str) -> Result<String, String> {
+    redirect_on(origin, CALLBACK_PATH)
+}
+
+/// The static page's address ([`BOUNCE_CALLBACK_PATH`]) on `origin`, held to
+/// [`callback_redirect`]'s rules.
+pub fn bounce_redirect(origin: &str) -> Result<String, String> {
+    redirect_on(origin, BOUNCE_CALLBACK_PATH)
+}
+
+fn redirect_on(origin: &str, path: &str) -> Result<String, String> {
     const NOT: &str = "the screen's address cannot take a sign-in's return: open Pill on its https:// address or on this machine";
     if origin.len() > 255 || origin.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
         return Err(NOT.into());
@@ -626,8 +644,8 @@ pub fn callback_redirect(origin: &str) -> Result<String, String> {
         }
     }
     let redirect = match port {
-        Some(port) => format!("{scheme}://{host}:{port}{CALLBACK_PATH}"),
-        None => format!("{scheme}://{host}{CALLBACK_PATH}"),
+        Some(port) => format!("{scheme}://{host}:{port}{path}"),
+        None => format!("{scheme}://{host}{path}"),
     };
     check_remote_mcp_redirect_uri("callback_origin", &redirect).map_err(|_| NOT.to_owned())?;
     Ok(redirect)
@@ -903,6 +921,14 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
             }
         }
     };
+    // The app's own static page, where the hub's callback has no address to
+    // sit on: for a client registered now, or one whose document lists it. A
+    // client the member made was given the addresses the sheet showed, and a
+    // caller that listens itself needs none.
+    let bounce = match crate::integrations::opt_text(args, "bounce_origin")? {
+        Some(origin) if mode == CallbackMode::Paste && !pinned && args.get("redirect_port").is_none_or(Value::is_null) && way.offers_feature(crate::oauth_capture::FEATURE) => Some(bounce_redirect(&origin).map_err(Rejected::invalid)?),
+        _ => None,
+    };
     let mut redirect = client.redirect_uri.clone();
     let transport = way.remote_mcp_oauth.transport(&way.trusted).map_err(|why| Rejected::Failed { error: why })?;
     // One company's own subdomain: its sign-in stays on it.
@@ -940,7 +966,11 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
             // its `localhost` form where the server takes no other
             // (Calendly's); an address the manifest pins alone is held to
             // ([`dcr_client`]).
-            if mode == CallbackMode::Paste && !pinned {
+            //
+            // So is one that refuses the app's own static page.
+            if let Some(bounce) = &bounce {
+                (redirect, mode) = (bounce.clone(), CallbackMode::Bounce);
+            } else if mode == CallbackMode::Paste && !pinned {
                 redirect = paste.clone();
             }
             let key = crate::remote_mcp::token_key(&entry.id, row.as_ref().map(|p| p.id.as_str()));
@@ -961,6 +991,9 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
             // ([`crate::remote_mcp::fetch_cimd_redirects`]), and the
             // sign-in's redirect and callback mode settled against it
             // ([`cimd_redirect`]) before any browser is opened.
+            if let Some(bounce) = &bounce {
+                (redirect, mode) = (bounce.clone(), CallbackMode::Bounce);
+            }
             let (resolved, resolved_mode) = cimd_redirect(&transport, client_id, &redirect, mode, pinned).await.map_err(|why| failed(why, &hidden))?;
             redirect = resolved;
             mode = resolved_mode;
@@ -1034,8 +1067,8 @@ pub(crate) fn paste_localhost_redirect(paste: &str) -> String {
 ///
 /// 1. an address the manifest pins (`pinned`): kept as it is, the document
 ///    listing it, else refused;
-/// 2. the hub's own callback (`mode` [`CallbackMode::Hub`]): kept, the
-///    document listing it;
+/// 2. the hub's own callback (`mode` [`CallbackMode::Hub`]), or the app's
+///    static page ([`CallbackMode::Bounce`]): kept, the document listing it;
 /// 3. the loopback address pasted back ([`paste_redirect`],
 ///    [`CallbackMode::Paste`]), the document listing it: so a screen on an
 ///    address the document does not list (`https://hub.tail`, any
@@ -1052,8 +1085,8 @@ async fn cimd_redirect<T: Transport>(transport: &T, cimd_url: &str, redirect: &s
         }
         return Err(format!("{cimd_url} does not list this integration's pinned redirect address `{redirect}`"));
     }
-    if mode == CallbackMode::Hub && lists(redirect) {
-        return Ok((redirect.to_owned(), CallbackMode::Hub));
+    if mode != CallbackMode::Paste && lists(redirect) {
+        return Ok((redirect.to_owned(), mode));
     }
     let paste = paste_redirect();
     if lists(&paste) {
@@ -1097,7 +1130,8 @@ impl std::fmt::Debug for DcrClient {
 /// the server refuses to register moves on, in order, each a client
 /// registered before for it, else a new registration for it:
 ///
-/// 1. the hub's own callback (`mode` [`CallbackMode::Hub`]), where the
+/// 1. the hub's own callback (`mode` [`CallbackMode::Hub`]), or the app's
+///    static page ([`CallbackMode::Bounce`]), where the
 ///    sign-in has one: Zoho's refuses any address on a private, non-ICANN
 ///    name such as a tailnet's `https://hub.tail`;
 /// 2. the loopback address pasted back (`paste`: [`paste_redirect`], or the
@@ -1112,7 +1146,7 @@ impl std::fmt::Debug for DcrClient {
 async fn dcr_client<T: Transport>(transport: &T, server: &crate::remote_mcp::AuthorizationServer, paste: Option<&str>, redirect: &str, mode: CallbackMode, scopes: &[String], prior: impl Fn(&str) -> Option<RemoteMcpTokens>) -> Result<DcrClient, String> {
     let mut candidates = vec![(redirect.to_owned(), mode)];
     if let Some(paste) = paste {
-        if mode == CallbackMode::Hub {
+        if mode != CallbackMode::Paste {
             candidates.push((paste.to_owned(), CallbackMode::Paste));
         }
         let localhost = paste_localhost_redirect(paste);
@@ -2926,6 +2960,49 @@ pub(crate) mod tests {
             assert_eq!((chosen.mode, chosen.redirect.as_str()), (CallbackMode::Paste, localhost));
             assert_eq!(*registrar.asked.lock().unwrap(), asked);
         }
+    }
+
+    const BOUNCE: &str = "https://app.pill.link/oauth/callback";
+
+    /// The app's own static page is held to the hub's callback's rules, and
+    /// its return to the flow's own address and `state`.
+    #[test]
+    fn a_bounced_return_is_the_static_pages_own_and_checked_as_a_pasted_one() {
+        assert_eq!(bounce_redirect("https://app.pill.link").as_deref(), Ok(BOUNCE));
+        assert_eq!(bounce_redirect("http://127.0.0.1:8790").as_deref(), Ok("http://127.0.0.1:8790/oauth/callback"));
+        for origin in ["", "null", "http://app.pill.link", "https://app.pill.link/", "https://app.pill.link/x", "https://me@app.pill.link", "https://app.pill.link#", "https://10.0.0.1", "capacitor://localhost"] {
+            assert!(bounce_redirect(origin).is_err(), "{origin}");
+        }
+        let started = start_authorization(&server(), "client", BOUNCE, &["read".into()], "https://mcp.example.com/mcp").unwrap();
+        assert!(pasted_return(&format!("{BOUNCE}?code=c&state={}", started.state), &started).is_ok());
+        assert!(pasted_return(&format!("{BOUNCE}?error=access_denied&state={}", started.state), &started).is_ok(), "a no is told too");
+        for not in [format!("{BOUNCE}?code=c&state=another"), format!("{BOUNCE}?code=c"), format!("https://app.pill.link/other?code=c&state={}", started.state), format!("https://evil.example/oauth/callback?code=c&state={}", started.state)] {
+            let why = pasted_return(&not, &started).unwrap_err();
+            assert!(!why.contains(&started.state), "{why}");
+        }
+    }
+
+    /// A server that refuses the static page's address is registered for the
+    /// loopback one pasted back, and a document that does not list it moves
+    /// there too.
+    #[tokio::test]
+    async fn a_bounce_a_server_refuses_falls_back_to_pasting() {
+        let scopes = vec!["read".to_owned()];
+        let registrar = Registrar::default();
+        let chosen = dcr_client(&registrar, &server(), Some(&paste_redirect()), BOUNCE, CallbackMode::Bounce, &scopes, |_| None).await.unwrap();
+        assert_eq!((chosen.redirect.as_str(), chosen.mode), (BOUNCE, CallbackMode::Bounce));
+        let kept = registered_before(BOUNCE);
+        let again = dcr_client(&registrar, &server(), Some(&paste_redirect()), BOUNCE, CallbackMode::Bounce, &scopes, |redirect: &str| (redirect == BOUNCE).then(|| kept.clone())).await.unwrap();
+        assert!(again.reused && again.mode == CallbackMode::Bounce, "{again:?}");
+        assert_eq!(*registrar.asked.lock().unwrap(), [BOUNCE], "registered once");
+        let registrar = Registrar { refuse_all: true, ..Default::default() };
+        assert!(dcr_client(&registrar, &server(), Some(&paste_redirect()), BOUNCE, CallbackMode::Bounce, &scopes, |_| None).await.is_err());
+        assert_eq!(*registrar.asked.lock().unwrap(), vec![BOUNCE.to_owned(), paste_redirect(), paste_localhost_redirect(&paste_redirect())]);
+
+        let listed = CimdHost::listing(&[BOUNCE, &paste_redirect()]);
+        assert_eq!(cimd_redirect(&listed, CIMD, BOUNCE, CallbackMode::Bounce, false).await.unwrap(), (BOUNCE.to_owned(), CallbackMode::Bounce));
+        let unlisted = CimdHost::listing(&[&paste_redirect()]);
+        assert_eq!(cimd_redirect(&unlisted, CIMD, BOUNCE, CallbackMode::Bounce, false).await.unwrap(), (paste_redirect(), CallbackMode::Paste));
     }
 
     /// An address the manifest pins is the only one ever tried: the vendor's

@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign-in failed</title><style>:root{color-scheme:light dark;--ground:#f4f4f1;--text:#121311;--text-2:#5a5c54}@media(prefers-color-scheme:dark){:root{--ground:#121311;--text:#f4f4f1;--text-2:#9fa197}}body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;background:var(--ground);color:var(--text);font:400 15px/24px ui-sans-serif,system-ui,sans-serif;-webkit-text-size-adjust:100%}main{padding:24px 24px 12vh;text-align:center;text-wrap:balance}svg{display:block;width:88px;height:auto;margin:0 auto 32px}h1{margin:0;font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em}p{margin:6px 0 0;color:var(--text-2)}</style></head><body><main><svg viewBox="0 4 679.71 252" role="img" aria-label="pill.dev"><circle cx="56" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="14" y1="102" x2="14" y2="200" stroke="currentColor" stroke-width="28"/><circle cx="14" cy="102" r="14" fill="currentColor"/><line x1="14" y1="200" x2="14" y2="242" stroke="#FF4019" stroke-width="28"/><circle cx="14" cy="242" r="14" fill="#FF4019"/><line x1="140.01" y1="102" x2="140.01" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="140.01" cy="56.64" r="14" fill="currentColor"/><line x1="185.97" y1="18" x2="185.97" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="231.93" y1="18" x2="231.93" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><circle cx="279.33" cy="186" r="14" fill="currentColor"/><circle cx="371.78" cy="144" r="42" fill="none" stroke="currentColor" stroke-width="28"/><line x1="413.78" y1="18" x2="413.78" y2="186" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><path d="M541.58 144 A42 42 0 1 0 524.27 177.98" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round"/><line x1="457.58" y1="144" x2="541.58" y2="144" stroke="currentColor" stroke-width="28" stroke-linecap="butt"/><polyline points="583.95,102 624.83,186 665.71,102" fill="none" stroke="currentColor" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg><h1>Sign-in failed</h1><p>You can close this tab and try again in Pill.</p></main><script>
+(() => {
+  "use strict";
+  const query = location.search.slice(1);
+  history.replaceState(null, "", location.pathname);
+  const read = (part) => {
+    const text = part.replace(/\+/g, " ");
+    try {
+      return decodeURIComponent(text);
+    } catch {
+      return text;
+    }
+  };
+  let code = false;
+  let error = false;
+  let denied = false;
+  for (const pair of query.split("&")) {
+    const at = pair.indexOf("=");
+    const value = at < 0 ? "" : pair.slice(at + 1);
+    const key = read(at < 0 ? pair : pair.slice(0, at));
+    if (key === "code") code ||= value !== "";
+    if (key === "error") {
+      error ||= value !== "";
+      denied ||= read(value) === "access_denied";
+    }
+  }
+  const fits = query !== "" && query.length <= 8192;
+  const back = "You can close this tab and return to Pill.";
+  const said = !fits ? null : denied ? ["Sign-in cancelled", back] : code && !error ? ["Sign-in received", back] : null;
+  if (said) {
+    document.title = said[0];
+    document.querySelector("h1").textContent = said[0];
+    document.querySelector("p").textContent = said[1];
+  }
+  if (fits) {
+    const message = { type: "pill-oauth-callback", query };
+    try {
+      const channel = new BroadcastChannel("pill:oauth-callback");
+      channel.postMessage(message);
+      channel.close();
+    } catch {}
+    try {
+      window.opener?.postMessage(message, window.location.origin);
+    } catch {}
+  }
+  setTimeout(() => {
+    try {
+      window.close();
+    } catch {}
+  }, 600);
+})();
+</script></body></html>

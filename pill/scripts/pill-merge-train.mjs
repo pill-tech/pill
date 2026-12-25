@@ -1737,6 +1737,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/client/app/test/fixtures/telegram-before-in-app-login.json", ["pill/crates/hub"]],
   // pill-hub's sidebar_page_lint tests compile in this one fixture, not the folder (#40235).
   ["pill/client/app/test/fixtures/sidebar-pages-lint.json", ["pill/crates/hub"]],
+  // The page a sign-in comes back to: pill-proto's tests hold its look, pill-hub's the hashes its policy pins.
+  ["pill/client/app/public/oauth/callback.html", ["pill/crates/hub", "pill/crates/proto"]],
   ["pill/mobile/test-vectors/", ["pill/crates/hub"]],
   ["pill/changelog/", ["pill/crates/release"]],
   ["pill/scripts/install.sh", ["pill/crates/release"]],

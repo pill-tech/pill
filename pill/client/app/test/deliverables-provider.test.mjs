@@ -291,10 +291,10 @@ describe("provider sources keep the surface's rules", () => {
     for (const policy of policies) assert.ok(!policy.includes("docs.google.com"), policy);
     // A live view is framed on every surface: Browser Use's exact origin and Run Cloud's viewer hosts (one label under
     // run.cloud, never the bare domain) on the app's own pages, no other wildcard, and never in the sandbox host page
-    // (frame-src 'none').
+    // (frame-src 'none'), nor in the page a sign-in comes back to (default-src 'none', and no frame-src over it).
     const [app, ...sandboxed] = policies;
     assert.match(app, /frame-src 'self' blob: https:\/\/live\.browser-use\.com https:\/\/\*\.run\.cloud;/);
-    for (const policy of sandboxed) assert.match(policy, /frame-src 'none';/, policy);
+    for (const policy of sandboxed) assert.match(policy, /frame-src 'none';|^\s*Content-Security-Policy: default-src 'none';(?!.*frame-src)/, policy);
     for (const policy of policies) assert.doesNotMatch(policy, /\*\.browser-use\.com|https:\/\/\*(?!\.run\.cloud[ ;])|https:\/\/run\.cloud[ ;]/, policy);
     for (const policy of sandboxed) assert.doesNotMatch(policy, /run\.cloud/, policy);
   });
