@@ -24,6 +24,12 @@ use serde_json::Value;
 use crate::ids::{AskId, AttachmentId, CardId, DeliverableId, Millis, ProjectId, ThreadId};
 use crate::rows::Actor;
 
+/// The one part, a choice, of the ask the hub raises before a card gets a
+/// public link (`pill_hub::cards`). The hub reads its answer, and the record
+/// holds the ask to what it was raised as, by this name: one constant, so
+/// neither knows a share the other does not.
+pub const APPROVAL_PART: &str = "share";
+
 /// How long a public link lives when nobody says: seven days.
 pub const CARD_PUBLIC_EXPIRY_DEFAULT_MS: Millis = 7 * 86_400_000;
 /// The default expiry, in days, as `card_create` says it.

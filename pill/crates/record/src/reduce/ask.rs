@@ -1966,6 +1966,11 @@ pub(crate) fn update(ctx: &mut Ctx, a: &AskUpdate) -> R<Output> {
     if ask.has_gate() {
         return not_allowed("an ask for a gate stays as it was raised: withdraw it and raise a new one");
     }
+    // Nor a card's share: the gate raises it as the thread that shares, and
+    // the member's answer is read off it as the gate worded it.
+    if asks_card_share(&ask) {
+        return not_allowed("an ask to share a card stays as it was raised: withdraw it and share the card again");
+    }
     // An ask rewritten without end is no longer the question it was.
     if ask.updates.len() >= ASK_UPDATES_MOST {
         return conflict(format!("an ask is updated at most {ASK_UPDATES_MOST} times: withdraw it and raise a new one"));
@@ -2039,6 +2044,10 @@ pub(crate) fn update(ctx: &mut Ctx, a: &AskUpdate) -> R<Output> {
     // are what its report answers.
     if a.replace_parts.iter().any(|p| p.id.as_deref().and_then(|id| ask.part(id)).is_some_and(|old| matches!(old.spec, PartSpec::ComputerUse { .. }))) {
         return invalid("a computer-use part stays as it was raised: withdraw the ask and raise a new one");
+    }
+    // Nor is another ask made into a card's share.
+    if written.iter().any(|p| p.id.as_deref().is_some_and(|id| names_card_share(id.trim(), &p.spec))) {
+        return invalid(format!("a choice named `{}` is a card's share, raised in an ask of its own: name the part something else", pill_proto::cards::APPROVAL_PART));
     }
     // An approval written here never names a key Pill keeps for its own
     // asks as its action (`reserved_actions_refused`, as `raise` refuses).
@@ -3876,6 +3885,24 @@ fn host_file_part(part: &Part) -> bool {
     part.id == pill_proto::ask::HOST_FILE_PART && matches!(part.spec, PartSpec::Approve { .. })
 }
 
+/// Whether a part asks to share a pill.link card: read as the hub's gate
+/// reads its answer (`cards::share_answer`), by the part's name and kind
+/// alone. Never by its options: one more or one fewer than the gate offers
+/// is a share to the gate all the same.
+fn card_share_part(part: &Part) -> bool {
+    names_card_share(&part.id, &part.spec)
+}
+
+/// [`card_share_part`], of a part not on an ask yet.
+fn names_card_share(id: &str, spec: &PartSpec) -> bool {
+    id == pill_proto::cards::APPROVAL_PART && matches!(spec, PartSpec::Choice { .. })
+}
+
+/// Whether an ask holds a card's share, whatever else it asks.
+fn asks_card_share(ask: &Ask) -> bool {
+    ask.parts.iter().any(card_share_part)
+}
+
 /// Why the owner's assistant thread is refused a yes or no to a thread's use
 /// of files on a machine of his.
 const HOST_FILE_MEMBERS_OWN: &str = "a thread's use of files on one of the owner's machines is the member's own to approve: the owner answers this himself, in the app";
@@ -4762,7 +4789,7 @@ pub(crate) fn take_back(ctx: &mut Ctx, a: &AskTakeBack) -> R<Output> {
     // Whether the answer taken back is one that carried the member's word
     // to the asker (his own approving answer, `tell_ask_thread`): the turn
     // it stamped acts on it no more.
-    let carried = (given.by.is_some() && given.hive.is_none() && given.through != ASSISTANT_THROUGH && carries_word(slot, given)).then_some(given.at);
+    let carried = (given.by.is_some() && given.hive.is_none() && given.through != ASSISTANT_THROUGH && hands_word(&was, slot, given)).then_some(given.at);
     slot.answer = None;
     // A lease's no taken back waits again: nothing was lent on it.
     if denied_lease {
@@ -6159,7 +6186,7 @@ fn told_asker(ctx: &Ctx, ask: &Ask, only: Option<&[String]>, kept: &[AttachmentM
     let approving = |given: &PartAnswer| matches!(given.value, AnswerValue::Yes | AnswerValue::Always { .. });
     let (mut pages_approved, mut all_approved, mut asked_pages) = (true, true, false);
     // Whether every told answer approves what it was asked
-    // ([`carries_word`]): only then does the member's answer carry his
+    // ([`hands_word`]): only then does the member's answer carry his
     // direct word to the asker.
     let mut carries = true;
     // Whether a told answer came with a note of words: said by the answer
@@ -6194,7 +6221,7 @@ fn told_asker(ctx: &Ctx, ask: &Ask, only: Option<&[String]>, kept: &[AttachmentM
             }
         }
         all_approved &= approving(given);
-        carries &= carries_word(part, given);
+        carries &= hands_word(ask, part, given);
         if let PartSpec::Page { page: Some(page) } = &part.spec {
             asked_pages = true;
             pages_approved &= approving(given);
@@ -6283,7 +6310,7 @@ fn told_asker(ctx: &Ctx, ask: &Ask, only: Option<&[String]>, kept: &[AttachmentM
 
 /// What [`told_asker`] tells an asking thread: the words, the files the
 /// answers it tells uploaded, and whether every one of them approves what
-/// it was asked ([`carries_word`]).
+/// it was asked and hands his word on ([`hands_word`]).
 struct Told {
     thread: ThreadId,
     text: String,
@@ -6320,6 +6347,18 @@ pub(crate) fn carries_word(part: &Part, given: &PartAnswer) -> bool {
                     | PartSpec::VaultUnlock { .. }
             )
     )
+}
+
+/// Whether a member's answer hands his direct word to the asker's next turn:
+/// one that carries it ([`carries_word`]), but on an ask to share a card.
+/// Whichever of its choices he picks says what becomes of that one card, and
+/// the hub's gate reads it there: a *Decline* is a choice as any other, and
+/// on the word it carried the asker turned blanket sharing on
+/// (`card.set_public_links`), and any setting of his, unasked. Nor does any
+/// other part of that ask, answered with the share or after it: words beside
+/// a *Decline* are no way round it.
+fn hands_word(ask: &Ask, part: &Part, given: &PartAnswer) -> bool {
+    !asks_card_share(ask) && carries_word(part, given)
 }
 
 /// Whether a part asks for a command on another machine (`JobStart` with

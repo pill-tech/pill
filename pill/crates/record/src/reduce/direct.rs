@@ -11,6 +11,9 @@
 //! ([`by_local_key`]), a routine, a timer, a watch, a contact's conversation or an unsolicited
 //! peer never carries it, and a turn one of them starts has none.
 //!
+//! No answer on an ask to share a card carries it: it is about that card
+//! alone (`ask::hands_word`).
+//!
 //! It acts only while the thread's approvals ask nothing first
 //! ([`asks_first`]): where the member said to be asked, he is. From a thread
 //! in an Isolated VM, on an Agent-Managed server or in a cloud sandbox,
