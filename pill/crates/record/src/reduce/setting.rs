@@ -4120,6 +4120,9 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // (no project, an integration not connected or off, a profile not
         // there, a host or host key not one) is refused now, never asked.
         Command::AgentNodeAttach(a) => super::places::agent_node_checked(ctx, a, &row.id).map(|_| ()),
+        // A size its provider does not have, or a number past its own: only
+        // of a provider the thread reaches, never told of another.
+        Command::SandboxProviderUpdate(a) => super::places::linux_sizing_checked(ctx, mine, a),
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
         Command::NodeSetMcpServers(a) => super::upkeep::node_set_mcp_servers_checked(a),
         // A speed is the member's alone to pick (`run::may_choose_speed`):
@@ -7257,6 +7260,84 @@ mod tests {
         assert!(matches!(mark, Command::RuleMark(_)), "{mark:?}");
         assert!(always_asked(&mark));
         assert!(!pill_proto::hard_floor_always_asked(&mark));
+    }
+
+    /// A thread's proposal of a sandbox provider's Linux ceilings is checked
+    /// against what the provider has before the member is asked, and what is
+    /// asked says the ceiling as it is. Of a provider the thread's work does
+    /// not reach, or one not there, nothing is said and nothing refused: the
+    /// two are asked alike, so neither tells the thread a provider is there.
+    #[test]
+    fn a_proposed_job_ceiling_is_checked_only_for_a_provider_the_thread_reaches() {
+        use crate::RecordStore;
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let mut n = 0;
+        let mut send = |store: &mut crate::SqliteStore, actor: &Actor, name: &str, args: Value| {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{n}"), actor.clone(), command), 1).map(|applied| applied.output)
+        };
+        let member = Actor::Member { member: owner };
+        let made = |out: Result<Output, Rejected>| match out {
+            Ok(Output::Created { row }) => row.id,
+            other => panic!("{other:?}"),
+        };
+        let said = |out: Result<Output, Rejected>| match out {
+            Ok(Output::Raised { ask }) => match &ask.parts[0].spec {
+                PartSpec::Change { before, after, .. } => (before.clone(), after.clone()),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("not asked: {other:?}"),
+        };
+        let compartment = made(send(&mut store, &member, "compartment.create", json!({ "name": "Clients", "sealed": true })));
+        let client = made(send(&mut store, &member, "project.create", json!({ "name": "Client A" })));
+        send(&mut store, &member, "project.set_compartment", json!({ "project": client, "compartment": compartment })).unwrap();
+        let office = made(send(&mut store, &member, "project.create", json!({ "name": "Office" })));
+        let inside = Actor::Thread { thread: made(send(&mut store, &member, "thread.create", json!({ "project": client, "title": "Client notes" }))).parse().unwrap() };
+        let outside = Actor::Thread { thread: made(send(&mut store, &member, "thread.create", json!({ "project": office, "title": "Office notes" }))).parse().unwrap() };
+        send(&mut store, &member, "sandbox_provider.add", json!({ "kind": "integrated", "plugin": "modal.com", "name": "Secret Modal" })).unwrap();
+        let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+        send(&mut store, &member, "reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": provider }, "reach": { "projects": { "kind": "only", "projects": [client] }, "threads": { "kind": "none" } }, "force": true })).unwrap();
+        let absent = "sbx_01JD0000000000000000000000";
+        let with = |provider: &str, args: &Value| {
+            let mut args = args.clone();
+            args["provider"] = json!(provider);
+            args
+        };
+
+        let wrong = [
+            (json!({ "max_size": "huge" }), "has no size `huge`"),
+            (json!({ "max_vcpu": 64 }), "at most 16"),
+            (json!({ "max_ram_gb": 64, "use_for_heavy_jobs": true }), "at most 32"),
+        ];
+        for (args, why) in &wrong {
+            // Reached: refused now, as the member's yes would be.
+            match send(&mut store, &inside, "sandbox_provider.update", with(provider.as_str(), args)) {
+                Err(Rejected::Invalid { reason }) => assert!(reason.contains(why), "{args}: {reason}"),
+                other => panic!("{args}: {other:?}"),
+            }
+            // Not reached, and not there: asked, in the same words.
+            let walled = said(send(&mut store, &outside, "sandbox_provider.update", with(provider.as_str(), args)));
+            let missing = said(send(&mut store, &outside, "sandbox_provider.update", with(absent, args)));
+            assert_eq!(walled, missing, "{args}");
+            assert_eq!(walled.0, "", "{args}: a provider past the wall is described");
+            assert!(!walled.1.contains("after this"), "{args}: {}", walled.1);
+            for told in ["Secret Modal", "modal.com", "2c/4G", "16", "xlarge"] {
+                assert!(!walled.1.contains(told), "{args}: `{told}` told past the wall: {}", walled.1);
+            }
+        }
+
+        // One it has: asked, with the ceiling now beside it; a change of
+        // anything else says what it did.
+        let (before, after) = said(send(&mut store, &inside, "sandbox_provider.update", with(provider.as_str(), &json!({ "max_size": " xlarge ", "max_vcpu": 0 }))));
+        assert_eq!(before, "name Secret Modal, plugin modal.com, max job size default · 2c/4G");
+        assert!(after.contains("Max job size: xlarge") && after.contains("Max vCPU: default"), "{after}");
+        assert!(after.ends_with("; Max job size after this: xlarge · 8c/16G"), "{after}");
+        let (before, _) = said(send(&mut store, &inside, "sandbox_provider.update", with(provider.as_str(), &json!({ "use_for_heavy_jobs": true }))));
+        assert_eq!(before, "name Secret Modal, plugin modal.com");
+        let row = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].clone();
+        assert!(row.sizing.is_empty() && !row.use_for_heavy_jobs, "nothing changed before his yes: {row:?}");
     }
 
     /// `hive_may_start` lets only a Hive thread of the asker's own project

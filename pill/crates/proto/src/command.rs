@@ -6494,11 +6494,13 @@ pub struct SandboxProviderUpdate {
     pub key: Option<crate::dictation::PastedKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_for_heavy_jobs: Option<bool>,
-    /// Its jobs at once: 1-10000, or `"unlimited"` (no limit of Pill's; the
-    /// provider says when it is out of capacity); 0: the default (8).
+    /// 1-10000 or `"unlimited"`; 0: default (8).
+    ///
+    /// Its jobs at once. With no limit of Pill's, the provider says when it
+    /// is out of capacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_jobs: Option<crate::places::JobCap>,
-    /// When it takes jobs the providers ahead are too full for.
+    // Said by its type (`OverflowPolicy`), once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overflow: Option<crate::places::OverflowPolicy>,
     /// For `after_wait`, in seconds (default 90).
@@ -6510,20 +6512,27 @@ pub struct SandboxProviderUpdate {
     /// Sandbox minutes a month; 0 clears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_minutes: Option<u32>,
-    // The member's ceiling on one heavy job here (Settings, Places): its
-    // max size by name ("" clears), vCPUs and GiB of RAM (0 clears),
-    // whether GPUs are allowed, the most a GPU may be ("" clears), and
-    // whether macOS sandboxes are allowed. Not
-    // offered to a tool: a thread never raises the spend it is held to.
+    // The member's ceiling on one heavy job here (Settings, Places). A
+    // thread may propose the three Linux ones: always asked of the member,
+    // his alone to answer (`settings::hard_floor_always_asked`).
+    /// A size name; "": default.
+    ///
+    /// The largest heavy job it takes, by one of its size names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
     pub max_size: Option<String>,
+    /// 0: default.
+    ///
+    /// The most vCPUs a heavy job may ask for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
     pub max_vcpu: Option<u32>,
+    /// 0: default.
+    ///
+    /// The most GiB of RAM a heavy job may ask for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
     pub max_ram_gb: Option<u32>,
+    // Whether GPUs are allowed, the most a GPU may be ("" clears), and
+    // whether macOS sandboxes are allowed: not offered to a tool, and
+    // refused from a thread at the hub's door.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub allow_gpu: Option<bool>,
@@ -6535,6 +6544,14 @@ pub struct SandboxProviderUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub allow_macos: Option<bool>,
+}
+
+impl SandboxProviderUpdate {
+    /// Whether it sets, or clears, a Linux ceiling on one heavy job here:
+    /// its max size, vCPUs or RAM.
+    pub fn sets_linux_sizing(&self) -> bool {
+        self.max_size.is_some() || self.max_vcpu.is_some() || self.max_ram_gb.is_some()
+    }
 }
 
 /// Puts the workspace's sandbox providers in a new order: every provider,
@@ -8451,7 +8468,9 @@ commands! {
 
     "token.revoke" => TokenRevoke(OnEnrollment), Member, None, "Revoke a join or pairing token at once: nothing more joins with it.";
     "sandbox_provider.add" => SandboxProviderAdd(SandboxProviderAdd), Member, None, "Add a sandbox provider: an integrated one by its id with the name of its kept secret, or a CLI plugin on the Pill Sandbox Plugin API by its path, which must answer `describe` first. Only the fields it reports are shown.";
-    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), and its job limits (`max_jobs`, `overflow`, minute budgets). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
+    // Its tool says the first paragraph alone, to stay within its 2 KB; a
+    // call's label is read from the second (`hub::tools::label_in`).
+    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider: its name, kept secret, whether every heavy job goes to it (`use_for_heavy_jobs`), its job limits (`max_jobs`, `overflow`, minute budgets) and its Linux max job size (`max_size`, `max_vcpu`, `max_ram_gb`: the owner alone approves it, in Inbox).\n\nChange a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), its job limits (`max_jobs`, `overflow`, minute budgets), and the most one Linux heavy job may ask for (`max_size`, `max_vcpu`, `max_ram_gb`: always the owner's to approve, in Inbox). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
     "sandbox_provider.reorder" => SandboxProviderReorder(SandboxProviderReorder), Member, None, "Put the sandbox providers in a new order: `providers` names every provider once, first to last, and `jobs_at_once` caps sandbox jobs across them. A heavy job with no provider named goes to the first one that takes heavy jobs, and when it cannot take the job (out of capacity, paused, unreachable) fails over to the next, in this order; never to the thread's own machine.";
     "sandbox_provider.remove" => SandboxProviderRemove(OnSandboxProvider), Member, None, "Remove a sandbox provider. Its sandboxes are left as they are, and the key the hub kept for it alone is dropped from the key store.";
     "sandbox.stop" => SandboxStop(SandboxStop), Member, None, "Stop a sandbox of a provider that offers it: its work is synced back first, or with `kill` it stops now and unsynced work is lost.";
@@ -9504,6 +9523,31 @@ mod tests {
         assert!(sandbox.pointer("/properties/plugin").is_some() && sandbox.pointer("/properties/key").is_none(), "not offered to a tool: {sandbox}");
         for schema in [schema_of::<SandboxProviderUpdate>(), schema_of::<PluginAttach>()] {
             assert!(schema.pointer("/properties/key").is_none(), "not offered to a tool: {schema}");
+        }
+    }
+
+    /// A provider's Linux ceilings are offered to a tool, each saying what
+    /// clears it; its key, GPUs and macOS are the member's, from Settings.
+    #[test]
+    fn a_sandbox_providers_linux_ceilings_are_offered_and_its_gpus_macos_and_key_are_not() {
+        let schema = schema_of::<SandboxProviderUpdate>();
+        for (field, clears) in [("max_size", "\"\": default"), ("max_vcpu", "0: default"), ("max_ram_gb", "0: default")] {
+            let said = schema.pointer(&format!("/properties/{field}/description")).and_then(serde_json::Value::as_str).unwrap_or_else(|| panic!("{field} is not offered: {schema}"));
+            assert!(said.contains(clears), "{field}: {said}");
+        }
+        for field in ["key", "allow_gpu", "max_gpu", "allow_macos"] {
+            assert!(schema.pointer(&format!("/properties/{field}")).is_none(), "{field} is offered to a tool: {schema}");
+        }
+        let update = |args: serde_json::Value| -> SandboxProviderUpdate {
+            let mut args = args;
+            args["provider"] = serde_json::json!("sbx_01ARZ3NDEKTSV4RRFFQ69G5FAV");
+            serde_json::from_value(args).unwrap()
+        };
+        for sizing in [serde_json::json!({ "max_size": "" }), serde_json::json!({ "max_vcpu": 0 }), serde_json::json!({ "max_ram_gb": 32 })] {
+            assert!(update(sizing.clone()).sets_linux_sizing(), "{sizing}");
+        }
+        for other in [serde_json::json!({}), serde_json::json!({ "use_for_heavy_jobs": true, "max_jobs": 4 }), serde_json::json!({ "allow_gpu": true, "max_gpu": "L4", "allow_macos": true })] {
+            assert!(!update(other.clone()).sets_linux_sizing(), "{other}");
         }
     }
 

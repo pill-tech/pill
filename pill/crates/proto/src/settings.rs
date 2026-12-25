@@ -1448,7 +1448,10 @@ pub fn mints_once(command: &crate::Command) -> bool {
 /// added, a sandbox plugin attached, a provider's key named or pasted, or
 /// an update that binds, moves or clears it (`sandbox_plugin_or_credential`,
 /// checked before the hub runs any plugin or tries any key for a thread).
-/// An account's plan, billing or models, a sandbox provider's name, heavy
+/// So is the most one Linux heavy job may ask of a sandbox provider (its
+/// max size, vCPUs or RAM, set or cleared:
+/// `SandboxProviderUpdate::sets_linux_sizing`): a thread never raises the
+/// spend it is held to. An account's plan, billing or models, a sandbox provider's name, heavy
 /// jobs, limits, overflow or minutes, a Git account, a channel and a
 /// connection still follow his direct word. So is a standing approval
 /// added, or a rule made or changed as one ([`sets_standing_rule`]): it
@@ -1465,6 +1468,7 @@ pub fn hard_floor_always_asked(command: &crate::Command) -> bool {
     match command {
         C::DictationSetTranscription(set) => return dictation_sets_key_or_destination(set),
         C::AccountUpdate(update) => return account_update_moves_key_or_destination(update),
+        C::SandboxProviderUpdate(update) if update.sets_linux_sizing() => return true,
         C::SandboxProviderAdd(_) | C::SandboxProviderUpdate(_) | C::PluginAttach(_) => return sandbox_plugin_or_credential(command),
         C::RuleAdd(_) | C::RuleEdit(_) => return sets_standing_rule(command),
         C::WorkspaceSetConnection(_) => return opens_or_moves_hub(command),
@@ -1550,7 +1554,8 @@ pub fn changes_skills_or_mcp(command: &crate::Command) -> bool {
 /// he pastes with the change), an account added or its address, format or
 /// credential moved, a decisions provider added, dictation's transcription
 /// key, provider or address, a custom sandbox plugin added or a sandbox
-/// provider's key bound, moved or cleared (each as
+/// provider's key bound, moved or cleared, or its Linux max job size, vCPUs
+/// or RAM set or cleared (each as
 /// [`hard_floor_always_asked`] holds it), a View deleted for good, which
 /// folders threads read and write on the machines (the workspace's, a
 /// machine's, a project's), and what may interrupt him (his notification
@@ -1560,6 +1565,7 @@ pub fn members_own_change(command: &crate::Command) -> bool {
     match command {
         C::DictationSetTranscription(set) => return dictation_sets_key_or_destination(set),
         C::AccountUpdate(update) => return account_update_moves_key_or_destination(update),
+        C::SandboxProviderUpdate(update) if update.sets_linux_sizing() => return true,
         C::SandboxProviderAdd(_) | C::SandboxProviderUpdate(_) | C::PluginAttach(_) => return sandbox_plugin_or_credential(command),
         _ => {}
     }
@@ -3272,7 +3278,8 @@ mod tests {
     /// A custom sandbox plugin added or attached, and a sandbox provider's
     /// kept key bound, moved or cleared, are the member's alone to say, even
     /// on his direct word, and never his assistant's
-    /// (`ask_01MA8G858GHX8Q9TQ8BEVZSFJQ`). An update's blank credential is
+    /// (`ask_01MA8G858GHX8Q9TQ8BEVZSFJQ`). So are its Linux max job size,
+    /// vCPUs and RAM, cleared too. An update's blank credential is
     /// on the floor: it clears the provider's key, and the hub drops the
     /// secret only it named. An integrated provider added with no key, a
     /// channel plugin attached with none, and an update of a provider's
@@ -3312,6 +3319,13 @@ mod tests {
             update(json!({"credential": "   "})),
             update(json!({"credential": "another-key", "max_jobs": 4, "use_for_heavy_jobs": true})),
             crate::Command::SandboxProviderUpdate(update_pasted),
+            update(json!({"max_size": "xlarge"})),
+            update(json!({"max_size": ""})),
+            update(json!({"max_vcpu": 16})),
+            update(json!({"max_vcpu": 0})),
+            update(json!({"max_ram_gb": 32})),
+            update(json!({"max_ram_gb": 0})),
+            update(json!({"max_size": "large", "use_for_heavy_jobs": true, "max_jobs": 4})),
             cmd("plugin.attach", json!({"kind": "sandbox", "path": "/opt/lab"})),
             cmd("plugin.attach", json!({"kind": "sandbox", "path": "/opt/lab", "credential": "lab-key", "use_for_heavy_jobs": true})),
             cmd("plugin.attach", json!({"kind": "channel", "path": "/opt/line", "credential": "line-key"})),

@@ -6113,6 +6113,66 @@ pub(crate) fn command_note(tool: &str, applied: &pill_proto::Applied) -> Option<
     answer_note(tool, &applied.output).map(|note| (note.to_owned(), false))
 }
 
+/// The provider a thread's `sandbox_provider.update` gives the heavy jobs
+/// to with no word of how big one may be: what [`larger_jobs_note`] is
+/// said of. None for any other call.
+fn heavy_jobs_given(command: &str, arguments: &Value) -> Option<pill_proto::SandboxProviderId> {
+    if command != "sandbox_provider.update" {
+        return None;
+    }
+    match crate::tool_args::command(command, arguments.clone()) {
+        Ok(Command::SandboxProviderUpdate(a)) if a.use_for_heavy_jobs == Some(true) && !a.sets_linux_sizing() => Some(a.provider),
+        _ => None,
+    }
+}
+
+/// The most sizes [`larger_jobs_note`] names.
+const LARGER_SIZES_SAID: usize = 8;
+
+/// What a thread that gives a provider the heavy jobs is told of how big
+/// one may be there: its max job size as it is, and that the thread may
+/// propose a larger one (the owner's to approve). None where the member set
+/// a Linux ceiling already, or the provider offers nothing past its own.
+fn larger_jobs_note(provider: &pill_proto::SandboxProvider) -> Option<String> {
+    let sizing = &provider.sizing;
+    if sizing.max_size.is_some() || sizing.max_vcpu.is_some() || sizing.max_ram_gb.is_some() {
+        return None;
+    }
+    let res = provider.effective_resources();
+    let (vcpu, ram) = (provider.effective_max_vcpu(), provider.effective_max_ram_gb());
+    let mut larger: Vec<_> = res.sizes.iter().filter(|s| vcpu.is_some_and(|now| s.vcpu > now) || ram.is_some_and(|now| s.ram_gb > now)).collect();
+    larger.sort_by_key(|s| (s.vcpu, s.ram_gb));
+    let mut ways = Vec::new();
+    if let Some(largest) = larger.last() {
+        // The largest ones, where it names more than are said.
+        let names: Vec<String> = larger[larger.len().saturating_sub(LARGER_SIZES_SAID)..].iter().map(|s| format!("`{}`", s.name)).collect();
+        ways.push(format!("`max_size` ({}; the largest is {}c/{}G)", names.join(", "), largest.vcpu, largest.ram_gb));
+    }
+    // A number with no ceiling now is refused until one is set.
+    for (most, now, field, unit) in [(res.max_vcpu, vcpu, "max_vcpu", ""), (res.max_ram_gb, ram, "max_ram_gb", " GiB")] {
+        if let Some(most) = most.filter(|most| now.is_none_or(|now| *most > now)) {
+            ways.push(format!("`{field}` (up to {most}{unit})"));
+        }
+    }
+    if ways.is_empty() {
+        return None;
+    }
+    let name = provider.name.split_whitespace().collect::<Vec<_>>().join(" ").replace('`', "'");
+    Some(format!(
+        "One heavy job on `{name}` may be at most {} now. If jobs need more, propose {} with `sandbox_provider_update`: the owner approves it in Inbox.",
+        provider.max_job_words(),
+        ways.join(" or ")
+    ))
+}
+
+/// Adds `note` to an answer, after the one it has, if any.
+fn add_note(answer: &mut Value, note: &str) {
+    answer["note"] = match answer["note"].as_str() {
+        Some(said) => json!(format!("{said} {note}")),
+        None => json!(note),
+    };
+}
+
 /// `job_start(wait_ms)`'s answer, extended by how its wait ended (`said`,
 /// `Ops::wait_job`'s). A retry given back ([`retry_note`], `deduped`) keeps
 /// saying so: a still-running `note` follows the retry's, never replaces
@@ -8047,6 +8107,7 @@ impl Tools {
         let watch = (frame.tool == "thread_ask_peer" && arguments["blocking"] == json!(true)).then(|| self.peer_waits.watch(&frame.thread, &frame.call));
         // HM-7: a checked write's arguments, kept for its advisories.
         let checked = crate::collision::CHECKED.contains(&frame.tool.as_str()).then(|| arguments.clone());
+        let heavy_jobs_to = heavy_jobs_given(command, &arguments);
         // Boxed: a command's send (an answer the hub finishes, many asks at
         // once) is a deep future, kept off the worker thread's stack.
         let sent = Box::pin(self.way.send(actor, Some(id), command, arguments, Vec::new())).await;
@@ -8166,6 +8227,14 @@ impl Tools {
                     if let Some(asked) = checked.filter(|_| !(deduped && frame.tool == "ask_raise")) {
                         crate::collision::attach(&self.way.record, &self.way.remembered, &frame.thread, &frame.tool, asked, &mut answer).await;
                     }
+                    // Heavy jobs given to a provider, done or asked, with
+                    // no word of how big one may be: told what it is held
+                    // to, never raised for it.
+                    if let (Some(provider), pill_proto::Output::Done | pill_proto::Output::Raised { .. }) = (&heavy_jobs_to, output) {
+                        if let Some(note) = self.larger_jobs_note_for(&frame.thread, provider).await {
+                            add_note(&mut answer, &note);
+                        }
+                    }
                     if id_ignored {
                         answer["id_ignored"] = json!(true);
                     }
@@ -8267,6 +8336,19 @@ impl Tools {
     async fn thread_row(&self, thread: &ThreadId) -> Option<pill_proto::Thread> {
         let id = thread.clone();
         self.way.record.read_fast(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.ok().flatten()
+    }
+
+    /// [`larger_jobs_note`] of `provider` as `thread` may read it: nothing
+    /// of one its work does not reach, as of one not there.
+    async fn larger_jobs_note_for(&self, thread: &ThreadId, provider: &pill_proto::SandboxProviderId) -> Option<String> {
+        let (thread, provider) = (thread.clone(), provider.clone());
+        let read = self.way.record.read_fast(move |store| {
+            let Some(row) = store.find::<pill_proto::Thread>(thread.as_str())? else { return Ok(None) };
+            let Some(workspace) = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)? else { return Ok(None) };
+            let reaching = crate::reach::reaching(store, &row)?;
+            Ok(workspace.sandbox_providers.into_iter().find(|p| p.id == provider && pill_proto::targets::provider_covers(Some(&reaching), p)))
+        });
+        read.await.ok().flatten().as_ref().and_then(larger_jobs_note)
     }
 
     /// Holds a blocking `thread_ask_peer` call until its question is
@@ -9892,6 +9974,60 @@ mod tests {
         assert_eq!(command_note("item_close", &applied(Output::Done, Vec::new())), None);
     }
 
+    /// Heavy jobs given to a provider with no word of how big one may be:
+    /// the thread is told what one is held to now, and what it may propose.
+    /// Nothing where the member set a ceiling, or there is nothing larger.
+    #[test]
+    fn a_provider_given_heavy_jobs_says_what_larger_ones_it_offers() {
+        let provider = |plugin: &str, more: Value| -> pill_proto::SandboxProvider {
+            let mut row = json!({ "id": "sbx_01JD0000000000000000000000", "name": "The `big`\n box", "kind": "integrated", "plugin": plugin, "added_at": 1 });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(row).unwrap()
+        };
+        // Named sizes alone (boat.dev): no number it would refuse is offered.
+        let note = larger_jobs_note(&provider("boat.dev", json!({}))).expect("boat.dev has larger sizes");
+        assert_eq!(note, "One heavy job on `The 'big' box` may be at most default · 4c/8G now. If jobs need more, propose `max_size` (`large`, `xlarge`; the largest is 16c/32G) with `sandbox_provider_update`: the owner approves it in Inbox.");
+        // Numbers too (modal.com).
+        let note = larger_jobs_note(&provider("modal.com", json!({}))).expect("modal.com has larger sizes");
+        assert!(note.contains("`max_size` (`large`, `xlarge`, `max`; the largest is 16c/32G) or `max_vcpu` (up to 16) or `max_ram_gb` (up to 32 GiB)"), "{note}");
+        // Numbers alone, with no default said: they are set first.
+        let note = larger_jobs_note(&provider("/opt/lab", json!({ "kind": "custom", "resources": { "max_vcpu": 32 } }))).expect("a ceiling to set");
+        assert!(note.contains("at most default now") && note.contains("propose `max_vcpu` (up to 32) with") && !note.contains("max_size") && !note.contains("max_ram_gb"), "{note}");
+        // Any Linux ceiling the member set stands: GPUs and macOS are none.
+        for set in [json!({ "max_size": "small" }), json!({ "max_vcpu": 2 }), json!({ "max_ram_gb": 4 })] {
+            assert_eq!(larger_jobs_note(&provider("modal.com", json!({ "sizing": set }))), None, "{set}");
+        }
+        assert!(larger_jobs_note(&provider("modal.com", json!({ "sizing": { "allow_gpu": true } }))).is_some());
+        // Nothing larger, nothing said of sizes, or Macs alone: no note.
+        for resources in [json!({ "sizes": [{ "name": "default", "vcpu": 2, "ram_gb": 4 }], "max_vcpu": 2 }), json!({}), json!({ "macos": { "vcpu": 12, "ram_gb": 16 } })] {
+            assert_eq!(larger_jobs_note(&provider("/opt/lab", json!({ "kind": "custom", "resources": resources }))), None, "{resources}");
+        }
+        // A plugin with many sizes: the largest few are named.
+        let many: Vec<Value> = (1..=40).map(|n| json!({ "name": format!("s{n}"), "vcpu": n, "ram_gb": n })).collect();
+        let note = larger_jobs_note(&provider("/opt/lab", json!({ "kind": "custom", "resources": { "sizes": many } }))).unwrap();
+        assert!(note.contains("`s33`") && note.contains("`s40`; the largest is 40c/40G") && !note.contains("`s32`"), "{note}");
+
+        let id = "sbx_01JD0000000000000000000000";
+        let given = |args: Value| heavy_jobs_given("sandbox_provider.update", &args).is_some();
+        assert!(given(json!({ "provider": id, "use_for_heavy_jobs": true, "max_jobs": 4 })));
+        for other in [
+            json!({ "provider": id, "use_for_heavy_jobs": false }),
+            json!({ "provider": id, "name": "Builds" }),
+            json!({ "provider": id, "use_for_heavy_jobs": true, "max_size": "" }),
+            json!({ "provider": id, "use_for_heavy_jobs": true, "max_vcpu": 0 }),
+            json!({ "use_for_heavy_jobs": true }),
+        ] {
+            assert!(!given(other.clone()), "{other}");
+        }
+        assert_eq!(heavy_jobs_given("sandbox_provider.add", &json!({ "provider": id, "use_for_heavy_jobs": true })), None);
+
+        // After a note already there, never in its place.
+        let mut answer = json!({ "output": {} });
+        add_note(&mut answer, "One.");
+        add_note(&mut answer, "Two.");
+        assert_eq!(answer["note"], "One. Two.");
+    }
+
     /// `job_start(wait_ms)` of a job given back as a retry keeps its retry
     /// `note` when its wait runs out (`still_running`'s own `note` follows
     /// it); a job started now, or one whose wait says no note, is told
@@ -11467,7 +11603,7 @@ mod tests {
         let label = |name: &str| all.iter().find(|tool| tool.name == name).and_then(|tool| tool.label.clone()).unwrap_or_else(|| panic!("{name}"));
         // Curated where the original words read as a manual or use a
         // retired term; else the original words.
-        for (name, said) in [("board_read", "Read the agent board"), ("thread_send", "Send a message to a thread"), ("thread_create", "Create a thread, in a project or outside any"), ("item_file", "File a task"), ("thread_register", "Register what this thread is doing"), ("recall_ask", "Ask Memory a question")] {
+        for (name, said) in [("board_read", "Read the agent board"), ("thread_send", "Send a message to a thread"), ("thread_create", "Create a thread, in a project or outside any"), ("item_file", "File a task"), ("thread_register", "Register what this thread is doing"), ("recall_ask", "Ask Memory a question"), ("sandbox_provider_update", "Change a sandbox provider in place")] {
             assert_eq!(label(name), said, "{name}");
         }
         let longest = all.iter().filter_map(|tool| tool.label.as_ref().map(|label| (label.chars().count(), tool.name.as_str()))).max().unwrap();

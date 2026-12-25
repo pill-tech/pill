@@ -3105,8 +3105,8 @@ impl WayIn {
                 return Err(Rejected::invalid(format!("`{name}` is kept by the hub for itself: name another secret for the provider's key")));
             }
         }
-        // A provider's max job size and GPUs are the member's, from
-        // Settings: never a thread's to raise, asked or not.
+        // A provider's GPUs and macOS are the member's, from Settings:
+        // never a thread's to turn on, asked or not.
         sizing_by_member_only(&envelope.actor, &envelope.command)?;
         // A member's integration command is held to the levels its
         // manifest offers; anyone else's is the record's to refuse, with
@@ -10591,14 +10591,16 @@ pub(crate) fn vault_in_use(keys: &Keys) -> bool {
     keys.keeps_any_not_hubs(|name| hub_reserved_name(name) || staged_setup_secret(name))
 }
 
-/// A sandbox provider's max job size, GPU ceiling and macOS are set by a
-/// member alone: anyone else's `sandbox_provider.update` naming one is refused,
-/// before any ask is raised for it.
+/// A sandbox provider's GPUs and macOS are set by a member alone: anyone
+/// else's `sandbox_provider.update` naming one is refused, before any ask is
+/// raised for it. Its Linux ceilings (`max_size`, `max_vcpu`, `max_ram_gb`)
+/// pass: a thread's are always asked of the member
+/// (`pill_proto::hard_floor_always_asked`).
 fn sizing_by_member_only(actor: &Actor, command: &Command) -> Result<(), Rejected> {
     let Command::SandboxProviderUpdate(a) = command else { return Ok(()) };
-    let sizing = a.max_size.is_some() || a.max_vcpu.is_some() || a.max_ram_gb.is_some() || a.allow_gpu.is_some() || a.max_gpu.is_some() || a.allow_macos.is_some();
+    let sizing = a.allow_gpu.is_some() || a.max_gpu.is_some() || a.allow_macos.is_some();
     if sizing && !matches!(actor, Actor::Member { .. } | Actor::Hub) {
-        return Err(Rejected::invalid("a provider's max job size, GPUs and macOS are set by a member, in Settings → Places"));
+        return Err(Rejected::invalid("a provider's GPUs and macOS are set by a member, in Settings → Places"));
     }
     Ok(())
 }
@@ -11976,11 +11978,12 @@ mod tests {
         }
     }
 
-    /// A provider's max job size and GPUs are the member's alone: a thread's
-    /// update naming one is refused before any ask; its other changes, and
-    /// the member's, pass.
+    /// A provider's GPUs and macOS are the member's alone: a thread's update
+    /// naming one is refused before any ask, beside a Linux ceiling too. Its
+    /// Linux ceilings pass the door (the record asks the member), as do its
+    /// other changes, and the member's.
     #[test]
-    fn a_threads_update_never_sets_a_providers_max_job_size_or_gpus() {
+    fn a_threads_update_never_sets_a_providers_gpus_or_macos() {
         let provider = pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000003").unwrap();
         let update = |max_gpu: Option<&str>, heavy: Option<bool>| {
             pill_proto::Command::SandboxProviderUpdate(pill_proto::command::SandboxProviderUpdate {
@@ -12015,6 +12018,31 @@ mod tests {
             assert!(super::sizing_by_member_only(&thread, &mac).unwrap_err().to_string().contains("macOS"), "{allow}");
             assert!(super::sizing_by_member_only(&member, &mac).is_ok());
             assert!(super::sizing_by_member_only(&pill_proto::Actor::Hub, &mac).is_ok());
+        }
+        let of = |args: serde_json::Value| -> pill_proto::Command {
+            let mut args = args;
+            args["provider"] = serde_json::json!(provider);
+            serde_json::from_value(serde_json::json!({ "name": "sandbox_provider.update", "args": args })).unwrap()
+        };
+        for refused in [
+            serde_json::json!({ "allow_gpu": true }),
+            serde_json::json!({ "allow_gpu": false }),
+            serde_json::json!({ "max_gpu": "" }),
+            serde_json::json!({ "allow_macos": true, "max_size": "xlarge" }),
+            serde_json::json!({ "allow_gpu": true, "max_vcpu": 16, "max_ram_gb": 32 }),
+        ] {
+            let why = super::sizing_by_member_only(&thread, &of(refused.clone())).expect_err("a thread's GPUs or macOS").to_string();
+            assert!(why.contains("GPUs") && why.contains("macOS") && !why.contains("max job size"), "{refused}: {why}");
+            assert!(super::sizing_by_member_only(&member, &of(refused)).is_ok());
+        }
+        for asked in [
+            serde_json::json!({ "max_size": "xlarge" }),
+            serde_json::json!({ "max_size": "" }),
+            serde_json::json!({ "max_vcpu": 16 }),
+            serde_json::json!({ "max_ram_gb": 0 }),
+            serde_json::json!({ "max_size": "large", "use_for_heavy_jobs": true }),
+        ] {
+            assert!(super::sizing_by_member_only(&thread, &of(asked.clone())).is_ok(), "{asked}");
         }
     }
 

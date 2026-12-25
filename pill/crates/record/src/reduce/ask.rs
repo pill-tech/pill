@@ -1236,7 +1236,8 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
     // (`pill_proto::member_answers_alone`).
     let setup = setting(pill_proto::changes_integration_setup);
     let installs = setting(|command| matches!(command, Command::HarnessUpdate(_)));
-    // A key or where it is sent set up, a custom sandbox plugin, what may
+    // A key or where it is sent set up, a custom sandbox plugin, a sandbox
+    // provider's max job size, what may
     // notify the owner, or a View deleted for good
     // (`pill_proto::members_own_change`): refused to it with
     // `KEY_SETUP_MEMBERS_OWN`, so it is told so here too (TP-3 Review 2).
@@ -1261,7 +1262,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         } else if installs {
             "It installs or stops software on a machine"
         } else if members_own {
-            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes what may notify the owner, or deletes a View for good"
+            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner, or deletes a View for good"
         } else {
             "It is the owner's own to approve"
         };
@@ -3943,9 +3944,10 @@ fn revokes_last_device(ctx: &Ctx, ask: &Ask) -> R<bool> {
 /// it is sent set up (an account added or its address, format or
 /// credential moved, a provider's, pill-router's, or dictation's key,
 /// provider or address, a sandbox provider's kept key, or a custom sandbox
-/// plugin added), what may interrupt him, or a View deleted for good
-/// (`pill_proto::members_own_change`). Nor anything on a turn that goes back
-/// to the hub's local key alone (`direct::by_local_key`).
+/// plugin added), a sandbox provider's Linux max job size, what may interrupt
+/// him, or a View deleted for good (`pill_proto::members_own_change`). Nor
+/// anything on a turn that goes back to the hub's local key alone
+/// (`direct::by_local_key`).
 fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     if super::direct::by_local_key(ctx)? {
         return not_allowed(super::direct::LOCAL_KEY_REFUSED);
@@ -4033,10 +4035,11 @@ pub const SKILLS_MCP_MEMBERS_OWN: &str = "a change to the workspace's skills or 
 /// change that is the member's own (`pill_proto::members_own_change`): a
 /// key or where it is sent set up (an account's, a provider's,
 /// pill-router's, or dictation's key, provider or address, or a sandbox
-/// provider's kept key), a custom sandbox plugin added, what may
+/// provider's kept key), a custom sandbox plugin added, the most one Linux
+/// heavy job may ask of a sandbox provider, what may
 /// interrupt him (his notifications, a device's pushes, a project's), or a
 /// View deleted for good.
-pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing what may notify the owner, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
+pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing a sandbox provider's max job size, changing what may notify the owner, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
 
 /// `f` run as `member` (the owner's assistant thread answering for him),
 /// so what his answer does (a setting changed, a standing approval, a
