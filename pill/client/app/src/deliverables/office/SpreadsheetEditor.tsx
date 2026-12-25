@@ -1311,11 +1311,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       // Where it sits in the grid's own scroller (its scroll margins kept clear), and how much of it shows at all.
       batch.ios = [new IntersectionObserver(seen(batch.port), { root: wrap }), new IntersectionObserver(seen(batch.view))];
       for (const io of batch.ios) revealIos.add(io);
-      // Where the scrollers stand in that same frame: told just after its layout, so reading them forces none.
+      // Where the scrollers stand in that same frame: told just after its layout, so reading them forces none. The scrolls
+      // for a reveal are counted from there too: one made since the ask, as that frame began, is in what it reads.
       if (typeof ResizeObserver === "function") {
         const ro = new ResizeObserver(() => {
           ro.disconnect();
           revealIos.delete(ro);
+          batch.epoch = revealEpoch;
           batch.at = standOf(wrap);
         });
         revealIos.add(ro);

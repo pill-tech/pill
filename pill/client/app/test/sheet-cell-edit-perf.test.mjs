@@ -350,13 +350,17 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false }
   };
   const body = `${strip(`${span("type RevealHow = ", "/** A cell read from the engine:")}\n${revealBlock()}`)}\nreturn { focusGridCell, scrollToCell, focusEditor, revealIos };`;
   const api = new Function(...Object.keys(env), body)(...Object.values(env));
+  /** A frame laid out: the resize observers told, where the scrollers stand read. */
+  const layout = () => {
+    for (const o of sizes.filter((x) => x.live)) o.cb([], o);
+  };
   /**
    * The frame drawn: the resize observers told just after its layout, then every live observer where its cells are, as
    * read then. `late` runs between that read and its telling (a task of its own): what a busy page does meanwhile. Then
    * the next frame begins: its scroll events (`events`), then its callbacks.
    */
   const draw = (late, events) => {
-    for (const o of sizes.filter((x) => x.live)) o.cb([], o);
+    layout();
     const read = [];
     rig.readAt = { top: grid.parentElement.top, left: grid.parentElement.left };
     for (const o of observers.filter((x) => x.live && x.targets.length)) {
@@ -387,7 +391,7 @@ function revealRig({ io = true, frozen = { rows: 0, cols: 0 }, fingers = false }
     at.delete(k);
     return cell(r, c);
   };
-  const rig = { api, calls, cell, input, redraw, replaceWrap, where, draw, frame, tick, observers, sizes, cleanups, last: null, lands: null, readAt: null, reads: 0, scroll, wrap, panel, elsewhere, doc, listeners };
+  const rig = { api, calls, cell, input, redraw, replaceWrap, where, draw, layout, frame, tick, observers, sizes, cleanups, last: null, lands: null, readAt: null, reads: 0, scroll, wrap, panel, elsewhere, doc, listeners };
   return rig;
 }
 
@@ -449,8 +453,9 @@ test("N1b: a batch read before another batch's scroll is stale, and reveals as b
   await g.tick();
   assert.equal(g.observers.length, 4, "a second batch");
   assert.ok(!port.targets.some((t) => t.dataset.cell === "5:2"), "never added to a batch already read");
-  // The first batch settles (30:2 is out of view: scrolled as the next frame begins), then the second, asked for before
-  // that scroll: stale.
+  // The second's frame is read, then the first batch settles (30:2 is out of view: scrolled as the next frame begins).
+  // The second is told after that scroll of what was read before it: stale.
+  g.layout();
   view.cb(view.targets.map((t) => entry(view, t)), view);
   g.frame();
   g.draw();
@@ -458,6 +463,33 @@ test("N1b: a batch read before another batch's scroll is stale, and reveals as b
     ["scrollIntoView", "30:2", { block: "nearest", inline: "nearest" }],
     ["scrollIntoView", "5:2", { block: "nearest", inline: "nearest" }],
   ]);
+});
+
+test("N1b: keys to cells in view, asked for between a reveal's read and its scroll, scroll nothing", async () => {
+  const g = revealRig();
+  g.where.set("30:2", PAST);
+  g.api.scrollToCell(30, 2);
+  await g.tick();
+  // Each frame: its callbacks (the reveal due), its layout and read, the observers told, then the next key.
+  const tell = () => {
+    g.layout();
+    for (const o of g.observers.filter((x) => x.live && x.targets.length)) {
+      o.cb(o.targets.map((t) => {
+        const { box, shown } = g.where.get(t.dataset.cell) ?? { box: { top: 100, left: 100, bottom: 122, right: 200 }, shown: 1 };
+        return { target: t, boundingClientRect: box, rootBounds: { top: 0, left: 0, bottom: 500, right: 800 }, intersectionRatio: shown };
+      }), o);
+    }
+  };
+  const scrolls = [];
+  for (let i = 0; i < 5; i++) {
+    tell();
+    g.api.scrollToCell(29 - i, 2);
+    await g.tick();
+    g.frame();
+    scrolls.push(g.calls.length);
+  }
+  assert.deepEqual(scrolls, [1, 1, 1, 1, 1], "the reveal's own scroll alone");
+  assert.equal(g.calls[0][1], "30:2");
 });
 
 test("N1b: a cell drawn again before the frame is read: the one drawn now is revealed, as the old call would", async () => {
@@ -597,7 +629,8 @@ test("N1b: a scroll made between the frame read and the reveal stands, though it
 });
 
 test("N1b: a scroll made after the grid's own, both after the ask, stands; the grid's own alone does not", async () => {
-  for (const scrolled of [false, true]) {
+  // The second batch told of its frame before the first scrolls, or after.
+  for (const [scrolled, first] of [[false, false], [true, false], [false, true]]) {
     const g = revealRig();
     g.where.set("30:2", PAST);
     g.where.set("31:2", PAST);
@@ -605,17 +638,22 @@ test("N1b: a scroll made after the grid's own, both after the ask, stands; the g
     await g.tick();
     const [port, view] = g.observers;
     const tell = (o) => o.cb(o.targets.map((t) => ({ target: t, boundingClientRect: PAST.box, rootBounds: null, intersectionRatio: PAST.shown })), o);
-    // The first batch closed by its first answer, a second is asked for; the first scrolls, to 40, as its frame begins.
+    // The first batch closed by its first answer, a second is asked for and its frame read, the grid at 0; the first
+    // scrolls, to 40, as the next frame begins: where the second was read is no longer where the grid's own scroll left it.
     tell(port);
     g.api.scrollToCell(31, 2);
     await Promise.resolve();
+    g.layout();
     g.lands = 40;
     tell(view);
+    if (first) for (const o of g.observers.slice(2)) tell(o);
     g.frame();
     assert.equal(g.wrap.top, 40);
-    g.draw(() => {
-      if (scrolled) g.wrap.top = 0;
-    });
+    if (!first) {
+      g.draw(() => {
+        if (scrolled) g.wrap.top = 0;
+      });
+    }
     assert.deepEqual(g.calls.map((c) => c[1]), scrolled ? ["30:2"] : ["30:2", "31:2"]);
   }
 });
