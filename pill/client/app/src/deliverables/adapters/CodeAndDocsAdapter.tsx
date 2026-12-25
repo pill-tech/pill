@@ -57,6 +57,7 @@ import { pageViewId } from "../../asks/pageKind";
 import { viewIdOf } from "../../files/fileLinks";
 import { surfaceReparentRev } from "../surfaceMoves";
 import { uniqueImageLabels } from "../imageNoteLabel";
+import { pressOf, textNotesOn, useTextMarks } from "../textMarks";
 
 /** A text too large to read whole, as shown so far: none yet while its first window is read; a read that failed says why. */
 type Long = { view: TextView | null; busy: boolean; error: string | null };
@@ -843,7 +844,7 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
     const src = e.text();
     return src !== null && highlightable(src);
   };
-  const textNotes = createMemo(() => notesOfKind(props.notes, "text"));
+  const textNotes = createMemo(() => textNotesOn(props.notes, props.revision?.id));
   /**
    * Notes on its words: Preview, where they are anchored, even past `PREVIEW_MOST`. Memos, both: the notes are read
    * again every poll as new objects, and the document must not be drawn again (diagrams and all) for the same answer.
@@ -874,6 +875,9 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
   );
   let root: HTMLElement | undefined;
   const [mdRoot, setMdRoot] = createSignal<HTMLElement | undefined>(undefined, { ownedWrite: true });
+  /** Notes on its words, marked where the words are; never in a card's crop, nor over Compare's own mark. */
+  const marked = useTextMarks({ root: mdRoot, notes: textNotes, selected: () => props.selectedNoteId, on: () => props.placement !== "inline" && props.placement !== "compare" && mode() === "preview" && !editing() });
+  const lostNotes = createMemo(() => (props.placement === "inline" ? [] : textNotes().filter((m) => marked.lost().includes(m.note.id))));
   /**
    * A note on a picture in the document, picked in Notes: that picture is brought into view and marked, so the note
    * leads back to what it is on. The document is watched while it is shown: a picture read later, or drawn again,
@@ -910,10 +914,16 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
     },
   );
 
-  const onUp = () => {
+  const onUp = (at?: MouseEvent) => {
+    const sel = typeof getSelection === "function" ? getSelection() : null;
+    // A press that chose no words, on a marked passage: its note, as a press on its number is. A link keeps its own.
+    // The main button alone: a right or middle click there is the browser's.
+    if (at && at.button === 0 && (!sel || sel.isCollapsed) && !(at.target as Element | null)?.closest?.("a,button,input")) {
+      const id = marked.noteAt(at.clientX, at.clientY);
+      if (id) return void props.onNoteSelect(id);
+    }
     if (props.readOnly) return;
     const src = e.text();
-    const sel = typeof getSelection === "function" ? getSelection() : null;
     if (!src || !sel || sel.isCollapsed || sel.rangeCount === 0 || !root || !sel.anchorNode || !root.contains(sel.anchorNode)) return;
     const raw = sel.toString();
     const exact = raw.trim();
@@ -947,9 +957,10 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
           <TextEditPane e={e} label={props.deliverable.name} code={false} onEscape={() => pickEdit("view")} />
         </Show>
         <Show when={!editing() && mode() === "preview"} fallback={<Show when={!editing()}><PlainText text={e.text()!} label={props.deliverable.name} hint={!large()} /></Show>}>
-          <Show when={textNotes().length > 0}>
-            <div class="dla-quotes" role="list" aria-label="Notes on this document">
-              <For each={textNotes()}>
+          {/* Only the notes whose words are not drawn here: the rest are marked in the text itself. */}
+          <Show when={lostNotes().length > 0}>
+            <div class="dla-quotes" role="list" aria-label="Notes on words not shown">
+              <For each={lostNotes()}>
                 {(m) => (
                   <button
                     type="button"
@@ -966,11 +977,12 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
               </For>
             </div>
           </Show>
+          <div class="dla-md-sheet" data-marked={marked.marks().length ? "" : undefined}>
           <article class="dla-md-body" data-paper={props.dimPaper ? "dim" : "true"} ref={(el) => {
               root = el;
               setMdRoot(el);
             }}
-            onMouseUp={onUp} onKeyUp={(e) => e.shiftKey && onUp()}>
+            onMouseUp={(e: MouseEvent) => onUp(e)} onKeyUp={(e) => e.shiftKey && onUp()}>
             <For each={parts()}>
               {(p) => (
                 <div class="dla-md-part" data-at={String(p.start)}>
@@ -979,6 +991,26 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
               )}
             </For>
           </article>
+          <Show when={marked.marks().length > 0}>
+            <div class="dla-md-marks" role="group" aria-label="Notes on this document" data-find-skip="">
+              <For each={marked.marks()} keyed={(m) => m.n}>
+                {(m) => (
+                  <button
+                    type="button"
+                    class="dla-mk"
+                    style={{ top: `${m().top}px`, "--_above": `${pressOf(marked.marks(), m().n).above}px`, "--_below": `${pressOf(marked.marks(), m().n).below}px` }}
+                    data-selected={props.selectedNoteId && m().ids.includes(props.selectedNoteId) ? "" : undefined}
+                    data-resolved={m().resolved ? "" : undefined}
+                    aria-label={`Note ${m().n}`}
+                    onClick={() => props.onNoteSelect(m().ids[0]!)}
+                  >
+                    {m().n}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+          </div>
         </Show>
       </Show>
     </div>

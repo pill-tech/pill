@@ -99,7 +99,7 @@ export const overlay = (props: any) =>
     assert.deepEqual(s.ids, ["dnt_done", "dnt_open"]);
     assert.equal(s.waiting.length, 1);
     assert.equal(s.times, 1, "its words, once");
-    assert.match(s.html, /You · Reopening · Not sent/);
+    assert.match(s.html, /You, reopening, not sent/);
     assert.match(s.html, />\s*Edit\s*</);
     assert.match(s.html, />\s*Remove\s*</);
     assert.equal(s.empty, null);
@@ -307,7 +307,7 @@ describe("a Reply & reopen that waits, on the Deliverable Surface in Chrome", ()
           assert.equal((await tray.innerText()).trim(), "1 reply");
           await tray.click();
           await card.waitFor();
-          assert.match(await card.innerText(), /You · Reopening · Not sent[\s\S]*Totals moved, look again\./);
+          assert.match(await card.innerText(), /You, reopening, not sent[\s\S]*Totals moved, look again\./);
           await press("Edit");
           await field.waitFor();
           assert.equal(await field.inputValue(), WORDS);
@@ -353,7 +353,7 @@ describe("a Reply & reopen that waits, on the Deliverable Surface in Chrome", ()
       assert.equal(await field.inputValue(), "Totals! moved again");
       await press("Reply & reopen");
       await gone(field);
-      assert.match(await card.innerText(), /You · Reopening · Not sent[\s\S]*Totals! moved again/);
+      assert.match(await card.innerText(), /You, reopening, not sent[\s\S]*Totals! moved again/);
       assert.deepEqual(await queued(), { replies: [["dnt_done", "Totals! moved again"]], reopen: ["dnt_done"] });
     });
   });
@@ -458,16 +458,16 @@ describe("a Reply & reopen that waits, on the Deliverable Surface in Chrome", ()
       await row.waitFor();
       await row.evaluate((el) => (window.mine = el));
       const times = async () => ({ head: (await row.locator(".dlv-note-status .dlv-tok-at").innerText()).trim(), reply: (await row.locator(".dlv-reply .dlv-tok-at").innerText()).trim(), same: await row.evaluate((el) => el === window.mine) });
-      assert.deepEqual(await times(), { head: "· now", reply: "now", same: true });
+      assert.deepEqual(await times(), { head: "now", reply: "now", same: true });
       const drawn = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))));
       // No read between: the clock's own tick is enough.
       await page.clock.fastForward("05:30");
       await drawn();
-      assert.deepEqual(await times(), { head: "· 5 min", reply: "5 min", same: true }, "by the clock alone");
+      assert.deepEqual(await times(), { head: "5 min", reply: "5 min", same: true }, "by the clock alone");
       await page.clock.fastForward("03:00:00");
       await page.evaluate(() => window.t.reread());
       await drawn();
-      assert.deepEqual(await times(), { head: "· 3 h", reply: "3 h", same: true }, "in the row that stayed, read again");
+      assert.deepEqual(await times(), { head: "3 h", reply: "3 h", same: true }, "in the row that stayed, read again");
     });
   });
 

@@ -159,17 +159,21 @@ button.lnr-x:hover{background:var(--u-hover,var(--control));color:var(--u-text,v
 /* What changed takes only the room the name, the product and the revision leave (a basis of 0), so the product is never
    cut first; on a phone it is not drawn at all, never squeezed to a letter beside the revision and the action. */
 .phn .dlc-sum{display:none}
-/* So on a phone the name has that room: cut only where the revision and the action leave none. */
-.phn .dlc:not([data-compact])>.dlc-head>.dlc-name{flex:0 1 auto;max-width:none}
-/* A provider's file never pulled into Pill has nothing to crop: its card is its head alone, one row on the panel's
+/* So on a phone the name has that room: cut only where the revision, the action and a compact card's product leave none.
+   The product is said whole first: the name gives way beside it, never the two by halves. */
+.phn .dlc>.dlc-head>.dlc-name{flex:0 1 auto;max-width:none}
+.phn .dlc[data-compact]>.dlc-head>.dlc-prov{flex:none;max-width:45%}
+/* A file nothing here draws, or a provider's never pulled into Pill, has nothing to crop: its card is its head alone, one row on the panel's
    step that opens the file wherever it is pressed (Open is that same press). */
 .dlc[data-compact]{background-color:var(--u-panel);border-radius:var(--u-r-panel);cursor:pointer}
+/* On that panel its Open keeps a face, a step on, as every other card's has on the ground. */
+.dlc[data-compact]{--step:var(--u-control);--u-step:var(--u-control)}
 .dlc-ic{flex:none;color:var(--u-text-2)}
 @media (hover:hover){.dlc[data-compact]:hover{background-color:color-mix(in srgb,var(--u-text) 5%,var(--u-panel))}}
 .dlc-act{flex:none;margin-inline-start:auto}
 /* A finger's Open: 44px each way, wherever the pointer is a finger. */
 @media (any-hover:none),(pointer:coarse){.dlc-act{min-width:44px;min-height:44px}}
-.dlc-crop{height:152px;margin:0 4px 4px;border-radius:8px;overflow:hidden;cursor:pointer}
+.dlc-crop{height:152px;margin:0 4px 4px;border-radius:var(--u-r-panel);overflow:hidden;cursor:pointer}
 .dlc-crop-in{height:100%;overflow:hidden;pointer-events:none}
 .dlc-crop .dlv{height:100%;max-height:100%}
 /* The crop sets the height (152px, 132px on a phone): the inline surface's own 152px floor never pushes past it. */
@@ -178,10 +182,11 @@ button.lnr-x:hover{background:var(--u-hover,var(--control));color:var(--u-text,v
    body too, not only the surface's canvas and grid). */
 .dlc-crop *{scrollbar-width:none}
 .dlc-crop *::-webkit-scrollbar{display:none}
-.phn .dlc-crop{height:132px;border-radius:var(--u-r-panel)}
-/* A file nothing draws has no picture to crop: a strip as tall as its two lines, on every size, from its first paint. */
-.dlc[data-bare] .dlc-crop{height:72px}
-.dlc[data-bare] .dlv-state{padding-block:0}
+/* A picture's crop is a glimpse: whole, on a panel of its own (never floating on the thread's ground), its notes' pins
+   left to the file itself (the head says how many there are). */
+.dlc-crop .dla-image .dla-viewport{background:var(--u-panel)}
+.dlc-crop :is(.dla-marks,.dla-quotes){display:none}
+.phn .dlc-crop{height:132px}
 /* While a crop's file opens (or waits to come near the screen): its bars centred in the crop, which never changes size. */
 .dlc-crop-in>.dlv-state{box-sizing:border-box;height:100%;margin:0;padding:16px;align-content:center;background:var(--u-ground)}
 /* In its turn: the turn's own 12px gap stands between the card and what came before it. */

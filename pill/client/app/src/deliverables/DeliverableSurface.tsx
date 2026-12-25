@@ -8,7 +8,7 @@
 //
 // Notes is the one way a note is made on every kind of file (`#19158` 1): no adapter draws a Mark or Note button. The
 // adapter is told whether Notes is open (`notesOpen`): open, its canvas annotates directly; closed, a selection still
-// anchors passively and the Notes toggle shows a dot, so pressing it opens the field already on that place. The foot's
+// anchors passively and the Notes toggle stands a tone up, so pressing it opens the field already on that place. The foot's
 // one send ("Send updates to thread") carries the member's edits not yet returned (`edits`) with their drafts and
 // replies, in one batch the hub tells the thread of in one wake.
 
@@ -18,14 +18,17 @@ import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuR
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Toggle } from "@ui-sdk/solid/toggle";
 import { BACK_MS, sheetDrag } from "../kit/sheetDrag";
-import type { DeliverableAdapter, DeliverablePlacement, DeliverableTheme, OutlineItem, SaveState, SaveStateDetail } from "./adapterContract";
+import type { CompareLayout, DeliverableAdapter, DeliverablePlacement, DeliverableTheme, OutlineItem, SaveState, SaveStateDetail } from "./adapterContract";
 import { IconTool } from "./ChromeTools";
 import { useNativeFileDrag } from "../files/desktopNative";
 import type { DragOut } from "../files/desktopNative";
+import { hasFeature } from "../features";
+import { imagePlan } from "./adapters/safety";
 import { textUnsent } from "./holdCompat";
-import { CompareDecision, CompareSideHead, CompareStepper } from "./CompareView";
+import { CompareDecision, CompareLayoutPick, CompareSideHead, CompareStepper } from "./CompareView";
 import { clearFind, findCount, paintFind, stepMatch } from "./findInFile";
 import { isPlatformFindKey, ownsFindKey } from "../kit/findInDoc";
+import { localRangeOf } from "./localBytes";
 import type { DeliverableImageNotes } from "./noteSinkBridge";
 import { DeliverableHostContext, runCloseGuards, type ConfirmDiscard, type DeliverableFindHandler, type DeliverableHost, type DeliverableSaveSink } from "./hostContext";
 import { queueReply as queueReplyFor, queuedAttached, queuedReplies, renameQueuedReply, reopenReplies, spokenReplies, takeBatchReplies, type ReplyAttached, type ReservedReplies } from "./replyQueue";
@@ -111,6 +114,7 @@ import {
   revisionLabel,
   revisionMenuOffered,
   revisionRows,
+  revisionWhat,
   ownSaveMatches,
   saveFailed,
   shapeHeight,
@@ -121,8 +125,11 @@ import {
   defaultNotesOpen,
   PHONE_FIND_MAX,
   TOOLS_IN_BAR_MIN,
+  COMPARE_SIDE_BY_SIDE_MIN,
+  compareLayout,
   type DragLiftClock,
 } from "./surfaceModel";
+import { FileSteps, focusStep, hasAfter, hasBefore, placeAmong, type FileSiblings, type StepDir, type StepFrom } from "./FileSteps";
 import {
   DELIVERABLE_COMMANDS,
   describeSelector,
@@ -330,6 +337,8 @@ export interface DeliverableSurfaceProps {
   // ------------------------------------------------------------------------- the Views seam (S4)
   /** Whether the file is pinned to the sidebar, as a View: More offers Pin to sidebar or Unpin from sidebar. */
   sidebarPin?: { pinned: boolean; disabled?: boolean } | null;
+  /** The files this one was delivered among (its thread's), and a way to the one before or after it: Expanded alone. */
+  siblings?: FileSiblings | null;
   /**
    * Expanded only (`expandedFocus.ts`; never a phone, the Side Panel or a pinned View): the app's sidebar, held folded
    * for focus while the file is Expanded, and its one-press toggle at the bar's start (as Cmd/Ctrl+\ and the edge strip).
@@ -560,6 +569,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const replyAttached = () => queuedAttached(replyKey());
   const [outline, setOutline] = createSignal<readonly OutlineItem[]>([], { ownedWrite: true });
   const [compareShow, setCompareShow] = createSignal<"before" | "after">("after", { ownedWrite: true });
+  /** The layout picked for two pictures in Compare; null until one is: the slider where one side shows at a time. */
+  const [layoutPicked, setLayoutPicked] = createSignal<CompareLayout | null>(null, { ownedWrite: true });
   const [step, setStep] = createSignal(0, { ownedWrite: true });
   const [detent, setDetent] = createSignal<"half" | "full">("half", { ownedWrite: true });
   const [deciding, setDeciding] = createSignal(false, { ownedWrite: true });
@@ -690,6 +701,20 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
    * A placement that unmounts the file here runs the same steps first (`#13256` P2-7): every move but Expanded and
    * Compare turned into each other, which keep the same host and the same mount.
    */
+  /** The thread's file before or after this one, once this one's own close steps are done (its edits saved). */
+  const stepFile = async (dir: StepDir, from: StepFrom) => {
+    if (!(await closeSteps())) return;
+    props.siblings?.onStep(dir, from);
+  };
+  // Reached by a step the keyboard took: it is put back on the same button, once the bar is measured (its steps are in
+  // More where it has no room for them).
+  createEffect(
+    () => ({ bar: sectionEl(), ready: !!props.siblings && surfaceWidth() > 0, narrow: narrow() }),
+    ({ bar, ready }) => {
+      const dir = ready ? untrack(() => props.siblings?.heldStep(true)) : null;
+      if (dir) focusStep(bar, dir);
+    },
+  );
   const movePlacement = async (p: DeliverablePlacement) => {
     if (p === props.placement) return;
     if (placementCloses(props.placement, p) && !(await closeSteps())) return;
@@ -1727,6 +1752,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   };
   const onMenu = (value: string) => {
     if (value === "close") void requestClose();
+    else if (value === "file-before") void stepFile(-1, { held: true, end: 0 });
+    else if (value === "file-after") void stepFile(1, { held: true, end: 0 });
     else if (value === "compare") void movePlacement("compare");
     else if (value === "panel" || value === "fullpage") void movePlacement(value);
     else if (value === "find") openFind();
@@ -1839,13 +1866,13 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     props.onPickRevision?.(r, r.id === props.deliverable.head_revision ? { latest: true } : undefined);
   }
 
-  // One press from a proposal or an older revision to the editable head (Iter 1.6): `Edit Rev 3`, or `Latest · Rev 3`
+  // One press from a proposal or an older revision to the editable head (Iter 1.6): `Edit Rev 3`, or `Latest, Rev 3`
   // where the head is only read here. Offered while the head's record is listed and a host can switch revisions.
   const headEditable = () => !props.readOnly && !props.deliverable.archived;
   const headWords = () => {
     const h = headRecord();
     if (!h) return "";
-    return headEditable() ? `Edit Rev ${h.seq}` : `Latest · Rev ${h.seq}`;
+    return headEditable() ? `Edit Rev ${h.seq}` : `Latest, Rev ${h.seq}`;
   };
   const offersHead = () => offBehind() && !!props.onPickRevision && props.placement !== "compare" && props.placement !== "inline";
   const toHead = () => pickRevision(props.deliverable.head_revision);
@@ -1916,6 +1943,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
               }}
               onOutlineChange={(items: readonly OutlineItem[]) => setOutline(items)}
               compareWith={comparing()}
+              compareView={offersSlider() ? compareView() : undefined}
+              onCompareViewLost={() => setSliderLost(untrack(comparing)?.fileUrl ?? null)}
               onCompareChanges={(c: readonly CompareChange[] | null) => {
                 if (current()) setAdapterChanges(c);
               }}
@@ -1959,7 +1988,9 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 readOnly={true}
                 notes={[]}
                 selectedNoteId={null}
-                activeSelection={null}
+                // A sheet's changed cells stand at the same place on both sides: marked here too, so the old figure and
+                // the new are read across. Anything else may not be on this side at all.
+                activeSelection={compareMark()?.kind === "cells" ? compareMark() : null}
                 notesOpen={false}
                 onSelectAnchor={() => {}}
                 onNoteSelect={() => {}}
@@ -1973,6 +2004,19 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   );
 
   const comparing = () => (props.placement === "compare" ? (props.compare ?? null) : null);
+  /** The other side's address that could not be drawn over this one: side by side until it has another. */
+  const [sliderLost, setSliderLost] = createSignal<string | null>(null, { ownedWrite: true });
+  /**
+   * Two pictures the browser draws from their own addresses lie over each other in one frame. Never an SVG, which is
+   * drawn from its bytes, nor a picture held as a range read (`localRangeOf`), which has no address an `<img>` loads.
+   */
+  const offersSlider = () => {
+    const other = comparing();
+    if (!other || !hasFeature("deliverable_image_compare_slider") || adapter().id !== "builtin.image") return false;
+    if (imagePlan(deliverableExt(props.deliverable), props.deliverable.media_type).via !== "url") return false;
+    return other.fileUrl !== sliderLost() && !localRangeOf(other.fileUrl) && !localRangeOf(props.fileUrl);
+  };
+  const compareView = (): CompareLayout => (offersSlider() ? (layoutPicked() ?? (compareLayout(surfaceWidth() || COMPARE_SIDE_BY_SIDE_MIN) === "side" ? "side" : "slider")) : "side");
   /**
    * The main side's own diff against the other (Office's "What changed"), let go whenever either side changes, and the
    * stepper back at the first change.
@@ -2459,6 +2503,9 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                                     {ago(r().at)}
                                   </span>
                                 </span>
+                                <Show when={r().what}>
+                                  <span class="dlv-rev-what">{r().what}</span>
+                                </Show>
                               </MenuRadioItem>
                             )}
                           </For>
@@ -2494,25 +2541,15 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   when={pillAction()}
                   fallback={
                     <span class="dlv-proposal-pill is-static" role="status">
-                      <span class="dlv-pill-plate">
-                        <span class="dlv-pill-dot" aria-hidden="true" />
-                        <span class="dlv-pill-word">{pillCount() === 1 ? "Proposal" : `${pillCount()} proposals`}</span>
-                        <span class="dlv-pill-n" aria-hidden="true">
-                          {pillCount()}
-                        </span>
-                      </span>
+                      <span class="dlv-pill-plate">{pillCount() === 1 ? "Proposal" : `${pillCount()} proposals`}</span>
                     </span>
                   }
                 >
                   {(act) => (
-                    <button type="button" class="dlv-proposal-pill" aria-label={pillCount() === 1 ? "Proposal, review" : `${pillCount()} proposals, review`} title="Review" onClick={() => act()()}>
+                    <button type="button" class="dlv-proposal-pill" aria-label={pillCount() === 1 ? "Review proposal" : `Review ${pillCount()} proposals`} onClick={() => act()()}>
                       <span class="dlv-pill-plate">
-                        <span class="dlv-pill-dot" aria-hidden="true" />
-                        <span class="dlv-pill-word">{pillCount() === 1 ? "Proposal" : `${pillCount()} proposals`}</span>
-                        <span class="dlv-pill-n" aria-hidden="true">
-                          {pillCount()}
-                        </span>
-                        <span class="dlv-pill-review"> · Review</span>
+                        Review
+                        <span class="dlv-pill-word">{pillCount() === 1 ? " proposal" : ` ${pillCount()} proposals`}</span>
                       </span>
                     </button>
                   )}
@@ -2535,7 +2572,12 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 <Show when={finding() && !barFind()}>{findForm()}</Show>
                 <Show when={!finding() && adapterTools().length > 0}>{toolButtons()}</Show>
                 <Show when={props.placement === "compare" && !finding()}>
-                  <CompareStepper changes={changes()} at={step()} onStep={setStep} />
+                  <Show when={offersSlider()} fallback={<CompareStepper changes={changes()} at={step()} onStep={setStep} />}>
+                    {/* Where one side shows at a time, the row's own control has the slider beside the two revisions. */}
+                    <Show when={compareLayout(surfaceWidth()) === "side"}>
+                      <CompareLayoutPick value={compareView()} onPick={setLayoutPicked} />
+                    </Show>
+                  </Show>
                 </Show>
               </Show>
             </div>
@@ -2544,6 +2586,10 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
               {/* A phone's bar: the file's Undo and Redo stand here while there is a step to walk (`host.navMount`). */}
               <Show when={props.placement === "mobile"}>
                 <span class="dlv-nav-tools" ref={(el) => setNavEl(el)} />
+              </Show>
+              {/* The thread's files, one after another, without going back between them; under 880px, in More. */}
+              <Show when={props.placement === "fullpage" && props.siblings && !narrow()}>
+                <FileSteps siblings={props.siblings!} onStep={(dir, from) => void stepFile(dir, from)} />
               </Show>
               {/* Find and Download stand in the bar only where it has the room (Expanded, from 880px of surface); More keeps both everywhere. */}
               <Show when={chrome().right.includes("find") && findInBar() && !narrow()}>
@@ -2565,7 +2611,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
               </Show>
               <Show when={chrome().right.includes("notes") && offersNotes()}>
                 {/* The icon, and beside it how many notes there are once there are some: its tip and its label say Notes. */}
-                {/* A selection made while Notes is closed shows a dot: pressing Notes opens the field on that place. */}
+                {/* A selection made while Notes is closed lifts the button a tone: pressing it opens the field on that place. */}
                 <Toggle
                   class="dlv-btn dlv-notes-btn"
                   pressed={notesOpen()}
@@ -2575,12 +2621,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   aria-label={`Notes, ${notesCount()}${anchoredAway() ? `, note on ${anchorWords(selection())}` : ""}`}
                   onPressedChange={(on: boolean) => setNotesBy(on)}
                 >
-                  {/* The dot rides the icon's own corner, clear of the count beside it. */}
                   <span class="dlv-notes-i">
                     <Ic i="i-note" />
-                    <Show when={anchoredAway()}>
-                      <span class="dlv-notes-dot" aria-hidden="true" />
-                    </Show>
                   </span>
                   <Show when={notesCount() > 0}>
                     <span class="dlv-notes-n">{notesCount()}</span>
@@ -2611,6 +2653,18 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                       )}
                     </For>
                     <Show when={moreHasKind() && moreHasFile()}>
+                      <MenuSeparator />
+                    </Show>
+                    <Show when={props.siblings && (narrow() || props.placement === "mobile")}>
+                      <MenuItem class="mi" value="file-after" disabled={!hasAfter(props.siblings)}>
+                        <span>Next file</span>
+                        <Show when={placeAmong(props.siblings)}>
+                          <span class="mt num">{placeAmong(props.siblings)}</span>
+                        </Show>
+                      </MenuItem>
+                      <MenuItem class="mi" value="file-before" disabled={!hasBefore(props.siblings)}>
+                        Previous file
+                      </MenuItem>
                       <MenuSeparator />
                     </Show>
                     <Show when={offersDim()}>
@@ -2752,11 +2806,23 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
             <Show when={props.placement === "compare" && comparing()}>
               {(before) => (
                 <div class="dlv-cmp-row">
-                  <SegmentedControl class="seg dlv-seg dlv-compare-pick" aria-label="Revision" value={compareShow()} onValueChange={(v: string | null) => v && setCompareShow(v as "before" | "after")}>
+                  <SegmentedControl
+                    class="seg dlv-seg dlv-compare-pick"
+                    aria-label="Revision"
+                    value={compareView() === "slider" ? "slider" : compareShow()}
+                    onValueChange={(v: string | null) => {
+                      if (!v) return;
+                      if (offersSlider()) setLayoutPicked(v === "slider" ? "slider" : "side");
+                      if (v !== "slider") setCompareShow(v as "before" | "after");
+                    }}
+                  >
+                    <Show when={offersSlider()}>
+                      <SegmentedControlItem value="slider">Slider</SegmentedControlItem>
+                    </Show>
                     <SegmentedControlItem value="before">{`Rev ${before().revision.seq}`}</SegmentedControlItem>
                     <SegmentedControlItem value="after">{props.revision ? (props.revision.state === "proposed" ? `Proposed rev ${props.revision.seq}` : `Rev ${props.revision.seq}`) : "Current"}</SegmentedControlItem>
                   </SegmentedControl>
-                  <Show when={narrow()}>
+                  <Show when={narrow() && !offersSlider()}>
                     <CompareStepper changes={changes()} at={step()} onStep={setStep} />
                   </Show>
                 </div>
@@ -2841,7 +2907,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
 
         <div class="dlv-body">
           {/* The main canvas never moves in or out of a branch: Compare only adds the other side beside it. */}
-          <div class={["dlv-main", { "dlv-compare": !!comparing() }]} data-show={comparing() ? compareShow() : undefined}>
+          <div class={["dlv-main", { "dlv-compare": !!comparing() }]} data-show={comparing() ? compareShow() : undefined} data-layout={comparing() && compareView() === "slider" ? "slider" : undefined}>
             <Show when={comparing()}>
               {(before) => (
                 <div class="dlv-side" data-side="before">
@@ -2854,7 +2920,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
             </Show>
             <div class="dlv-side" data-side="main">
               <Show when={comparing()}>
-                <CompareSideHead revision={props.revision} who={props.revision ? author(props.revision.actor) : ""} latest={props.revision?.id === props.deliverable.head_revision} side="after" />
+                <CompareSideHead revision={props.revision} who={props.revision ? author(props.revision.actor) : ""} latest={props.revision?.id === props.deliverable.head_revision} side="after" what={revisionWhat(props.revision)} />
               </Show>
               <div
                 class="dlv-canvas"

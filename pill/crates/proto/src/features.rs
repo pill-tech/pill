@@ -197,6 +197,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("onboarding_permissions", "The setup guide's Permissions step, on the Mac Pill runs on"),
     // The app alone: a new thread's first message, written and not sent.
     redpill("settings_search_ask_agent", "A search of Settings handed to an agent, in a new thread not sent until Start"),
+    // The app's alone: nothing is asked of the hub for either.
+    redpill("deliverable_image_compare_slider", "Two revisions of a picture compared under one divider"),
+    redpill("deliverable_thread_stepper", "A thread's files stepped through, one after another, while one is Expanded"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -402,6 +405,19 @@ mod tests {
         for channel in [Stable, Redpill] {
             let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:oauth_loopback_capture");
             assert!(!says(None) && !says(Some("redpill")) && says(Some("oauth_loopback_capture")), "{channel:?}");
+        }
+    }
+
+    /// The two are lived with on Redpill first: a public build says neither
+    /// unless told to, and each is told apart from the other.
+    #[test]
+    fn a_deliverables_slider_and_stepper_are_offered_by_a_redpill_build_and_no_public_one() {
+        const BOTH: [&str; 2] = ["deliverable_image_compare_slider", "deliverable_thread_stepper"];
+        let offers = |version: &str, told: Option<&str>, id: &str| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+        for (id, other) in [(BOTH[0], BOTH[1]), (BOTH[1], BOTH[0])] {
+            assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill), "{id}");
+            assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&format!("-{id}")), id), "{id}");
+            assert!(!offers("1.0.0", None, id) && offers("1.0.0", Some(id), id) && !offers("1.0.0", Some(other), id), "{id}");
         }
     }
 

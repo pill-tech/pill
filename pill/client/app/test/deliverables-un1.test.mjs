@@ -297,7 +297,7 @@ describe("in the source (#19158)", () => {
     assert.match(s, /const anchoredAway = \(\) => [^;]*notesCanWrite\(\)[^;]*;/, "m4");
     // While comparing, the stepper's change is the main side's selection (DL-2C follow-up R8).
     assert.match(s, /activeSelection=\{compareMark\(\) \?\? selection\(\)\}\s*notesOpen=\{annotating\(\)\}/);
-    assert.match(s, /activeSelection=\{null\}\s*notesOpen=\{false\}/);
+    assert.match(s, /activeSelection=\{compareMark\(\)\?\.kind === "cells" \? compareMark\(\) : null\}\s*notesOpen=\{false\}/);
     for (const f of ["deliverables/adapters/ImageAdapter.tsx", "deliverables/adapters/MediaAdapter.tsx"]) {
       assert.match(code(read(f)), /const annotating = \(\) => !!props\.notesOpen && !props\.readOnly && props\.placement !== "inline";/, f);
     }

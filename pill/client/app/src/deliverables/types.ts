@@ -601,9 +601,17 @@ export function noteAnchorBadge(note: Pick<DeliverableNoteRecord, "status" | "re
 }
 
 /** Where a note points on the revision being viewed: its remapped anchor when the hub moved it, else its own. */
-export function noteSelectorFor(note: DeliverableNoteRecord, viewing: DeliverableRevisionId | undefined): DeliverableSelector {
+export function noteSelectorFor(note: Pick<DeliverableNoteRecord, "selector" | "remapped_revision" | "remapped_selector">, viewing: DeliverableRevisionId | undefined): DeliverableSelector {
   if (viewing && note.remapped_revision === viewing && note.remapped_selector) return note.remapped_selector;
   return note.selector;
+}
+
+/**
+ * Whether the hub says a note's place is not in the revision viewed: `ambiguous` or `orphaned`, on any revision but the
+ * one it was written on (there its place is its own). The rail strikes its place through (`noteRow`); no canvas marks it.
+ */
+export function notePlaceLost(note: { revision?: DeliverableRevisionId; remap_state?: AnchorRemapState }, viewing: DeliverableRevisionId | undefined): boolean {
+  return !!viewing && viewing !== note.revision && (note.remap_state === "ambiguous" || note.remap_state === "orphaned");
 }
 
 // ------------------------------------------------------------------------------------------------------ pins & asks

@@ -21,13 +21,12 @@ const lineOpens = () => setLink((n) => n + 1);
 // Each `deliverables.list` asked, as the hub would get it.
 const calls = (globalThis.__dlcTidCalls = []);
 const { useThreadDeliverables } = await load("thread/DeliverableCard", {
-  "solid-js": `import { For, Show, createEffect, createSignal, onCleanup, untrack } from ${J(SOLID)};`,
+  "solid-js": `import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from ${J(SOLID)};`,
   "../sync": "const link = () => globalThis.__dlcTidLink();",
   "../route": "const go = () => {}, phone = () => false, place = () => ({ project: null });",
   "../deliverables/hubBridge":
     "const listDeliverables = (args) => (globalThis.__dlcTidCalls.push(args), Promise.resolve({ deliverables: [{ id: `dlv-${args.thread}` }], more: false })), getDeliverable = () => Promise.reject(new Error(\"none\"));",
   "../deliverables/DeliverableView": "const DeliverableView = () => null;",
-  "../deliverables/registry": "const hasNoPreview = () => false;",
   "../deliverables/viewport": "const useNearViewport = () => () => true;",
   "./besideStore": "const besideOf = () => null, openBeside = () => {}, sameTarget = () => false;",
   "../ui": "const Ic = () => null;",
@@ -230,6 +229,65 @@ test("a line that opens starts the reread the page never said it could: one time
     await settle();
     assert.equal(timers(), 0, "none once the thread closed");
   }));
+
+test("with no thread (the stepper unsaid) no timer and no listener are kept; given one, both are, until it is gone", async () => {
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible", heard: 0 });
+  const [add, remove] = [page.addEventListener.bind(page), page.removeEventListener.bind(page)];
+  page.addEventListener = (...a) => (page.heard++, add(...a));
+  page.removeEventListener = (...a) => (page.heard--, remove(...a));
+  const had = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: page });
+  const timers = new Set();
+  const [set, clear] = [globalThis.setInterval, globalThis.clearInterval];
+  globalThis.setInterval = (...a) => { const t = set(...a); timers.add(t); return t; };
+  globalThis.clearInterval = (t) => (timers.delete(t), clear(t));
+  try {
+    calls.length = 0;
+    const m = mount("no thread");
+    await settle();
+    assert.deepEqual([timers.size, page.heard, calls.length], [0, 0, 0], "nothing kept, nothing asked");
+    lineOpens();
+    await settle();
+    assert.deepEqual([timers.size, page.heard, calls.length], [0, 0, 0], "nor by a line that opens");
+    m.setRaw(GOOD);
+    await settle();
+    assert.deepEqual([timers.size, page.heard, calls.length], [1, 1, 1], "a thread: its reread and its listener");
+    m.setRaw(GOOD.replace(/V$/, "W"));
+    await settle();
+    assert.deepEqual([timers.size, page.heard, calls.length], [1, 1, 2], "another: read, one of each still");
+    m.setRaw("no thread");
+    await settle();
+    assert.deepEqual([timers.size, page.heard], [0, 0], "none again: both let go of");
+    m.setRaw(GOOD);
+    await settle();
+    m.dispose();
+    assert.deepEqual([timers.size, page.heard], [0, 0], "and as it closes");
+  } finally {
+    for (const t of timers) clear(t);
+    globalThis.setInterval = set;
+    globalThis.clearInterval = clear;
+    if (had) Object.defineProperty(globalThis, "document", had);
+    else delete globalThis.document;
+  }
+});
+
+test("a list handed on from another page of the thread stands until this one's own read lands", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    const seed = { list: [{ id: "one" }, { id: "two" }], more: true, of: GOOD };
+    let files;
+    const dispose = solid.createRoot((d) => {
+      files = useThreadDeliverables(() => GOOD, () => null, seed);
+      return d;
+    });
+    assert.deepEqual([files.list(), files.more(), files.of()], [seed.list, true, GOOD], "at once");
+    await settle();
+    assert.deepEqual([files.list().map((d) => d.id), files.more(), files.of()], [[`dlv-${GOOD}`], false, GOOD], "then its own");
+    dispose();
+  } finally {
+    mock.timers.reset();
+  }
+});
 
 test("Thread.tsx reads its files by the parsed id, as it reads its children", () => {
   const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/thread/Thread.tsx"), "utf8");

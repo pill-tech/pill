@@ -131,7 +131,7 @@ describe("drawn ahead of the hub: the model", () => {
     assert.deepEqual([p.open.length, p.resolved.length], [0, 1], "Open 0 · Resolved 1 at once");
     assert.equal(p.resolved[0].resolved_at, 50);
     assert.deepEqual(p.resolved[0].resolved_by, ME);
-    assert.equal(M.noteThreadStatus(p.resolved[0]).words, "Resolved · You", "its token");
+    assert.equal(M.noteThreadStatus(p.resolved[0]).words, "Resolved by you", "its token");
     // Taken; a read asked before it landed (still open) arrives: still drawn resolved.
     ops = ops.map((o) => ({ ...o, settled: 100 }));
     assert.equal(M.pendingNoteOps([n], ops, 200).length, 1, "the stale read keeps it");

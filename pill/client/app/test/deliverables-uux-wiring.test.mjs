@@ -647,8 +647,8 @@ export function render(props: any) {
     const waiting = render({ placement: "fullpage", proposedCount: 1, canCompare: true, onPlacementChange() {}, sendCommand: async () => ({}) });
     assert.doesNotMatch(waiting, /A proposal waits/);
     assert.doesNotMatch(waiting, /class="dlv-banner dlv-proposal/);
-    assert.match(waiting, /<button type="button" class="dlv-proposal-pill" aria-label="Proposal, review"/);
-    assert.match(waiting, /<span class="dlv-pill-word">Proposal<\/span><span class="dlv-pill-n" aria-hidden="true">1<\/span><span class="dlv-pill-review"> · Review<\/span>/);
+    assert.match(waiting, /<button type="button" class="dlv-proposal-pill" aria-label="Review proposal"/);
+    assert.match(waiting, /Review\s*(?:<!--.*?-->)?<span class="dlv-pill-word"> proposal<\/span>/);
   });
 
   test("fix round: Start thread is offered on a file with nothing the hub keeps (#13256 P1-5)", () => {

@@ -423,6 +423,7 @@ export function SharedSurfaceHost(): JSX.Element {
               canShowBeside={p().canShowBeside}
               onSaid={p().onSaid}
               sidebarPin={p().sidebarPin}
+              siblings={p().siblings}
               appSidebar={p().appSidebar}
               onToggleSidebarPin={p().onToggleSidebarPin}
               onRestore={p().onRestore}

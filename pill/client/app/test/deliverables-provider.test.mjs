@@ -629,12 +629,12 @@ describe("a provider's file in a thread's card and a notice's", () => {
     assert.match(lineage, /\.phn \.dlc-sum\{display:none\}/);
   });
   test("a provider's file never pulled is one compact row: no crop, opened by a press anywhere, Open pressed once", () => {
-    assert.match(card, /const hasCrop = \(\) => release\(\) \|\| props\.deliverable\.source\.kind !== "provider" \|\| Boolean\(props\.deliverable\.head_revision \|\| shownRev\(\)\);/);
+    assert.match(card, /const hasCrop = \(\) => release\(\) \|\| \(props\.deliverable\.source\.kind === "provider" \? Boolean\(props\.deliverable\.head_revision \|\| shownRev\(\)\) : drawn\(\)\);/);
     assert.match(card, /data-compact=\{hasCrop\(\) \? undefined : "true"\}/);
     // A press anywhere opens it here; a pop-out click (`takePopoutClick`) is taken first, into a window of its own.
     assert.match(card, /onClick=\{\(e: MouseEvent\) => !hasCrop\(\) && !takePopoutClick\(e, popout\) && open\(false\)\}/);
     assert.match(card, /<Show when=\{hasCrop\(\)\}>\s*\{\/\*[\s\S]*?\*\/\}\s*<div class=\{\["dlc-crop"/);
-    assert.match(card, /<Show when=\{!hasCrop\(\)\}>\s*<Ic i="i-doc" class="ic s dlc-ic" \/>/);
+    assert.match(card, /<Show when=\{!hasCrop\(\)\}>\s*<Ic i=\{glyphFor\(props\.deliverable\.name, props\.deliverable\.media_type, props\.deliverable\.source\)\} class="ic s dlc-ic" \/>/);
     assert.match(card, /e\.stopPropagation\(\);\s*if \(!takePopoutClick\(e, popout\)\) open\(action\(\) === "Compare" \|\| action\(\) === "Review"\)/);
     assert.match(lineage, /\.dlc\[data-compact\]\{background-color:var\(--u-panel\);border-radius:var\(--u-r-panel\);cursor:pointer\}/);
     // The compact row's height is the head's own (40px, 52px under a finger): no rule of its own repeats it.

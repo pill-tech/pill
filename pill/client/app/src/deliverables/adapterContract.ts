@@ -123,6 +123,9 @@ export interface SaveStateDetail {
   reset?: boolean;
 }
 
+/** How Compare lays two revisions out: beside each other, or one over the other under a divider. */
+export type CompareLayout = "side" | "slider";
+
 export interface DeliverableAdapterProps {
   deliverable: DeliverableRecord;
   revision: DeliverableRevisionRecord | null;
@@ -153,6 +156,13 @@ export interface DeliverableAdapterProps {
    * changed between them (Office's semantic summary).
    */
   compareWith?: { revision: DeliverableRevisionRecord; fileUrl: string } | null;
+  /**
+   * In Compare, on the main side only, for a kind that can lay one revision over the other (a picture): `slider`, both
+   * in one frame under a divider; `side`, each on its own side. Left out where the slider is not offered.
+   */
+  compareView?: CompareLayout;
+  /** The other revision could not be drawn over this one (its address ran out, a format the browser has no reader for). */
+  onCompareViewLost?: () => void;
   /**
    * In Compare, on the main side only: what the adapter found changed between `compareWith` and this revision, for the
    * stepper to walk (so it never says "No differences" beside the adapter's own summary); null when it has none to say.

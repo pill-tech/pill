@@ -387,15 +387,15 @@ describe("#19158 UN-1: one Notes drawer and Send updates to thread, in Chrome", 
     await mount({ placement: "panel", thread: "thr_a", notesOpen: false });
     await page.until(`!!__q(".t-probe")`);
     assert.equal(await page.run(`__q(".t-probe").dataset.notesOpen`), "false");
-    assert.equal(await page.run(`!!__q(".dlv-notes-dot")`), false);
+    assert.equal(await page.run(`!!__q(".dlv-notes-btn[data-anchored]")`), false);
     await page.run(`(__q(".t-pick").click(), true)`);
-    await page.until(`!!__q(".dlv-notes-dot")`);
+    await page.until(`!!__q(".dlv-notes-btn[data-anchored]")`);
     assert.match(await page.run(`__q(".dlv-notes-btn").getAttribute("aria-label")`), /note on S!A1$/);
-    // No second way in: the dot is on the one Notes toggle.
+    // No second way in: it is said on the one Notes toggle.
     assert.equal(await page.run(`[...__m.el.querySelectorAll("button")].filter((b) => /^(Mark|Note here|Note on page|Add note)$/.test(b.textContent.trim())).length`), 0);
     await page.run(`(__q(".dlv-notes-btn").click(), true)`);
     await page.until(`__q(".t-probe").dataset.notesOpen === "true" && !!__q(".dlv-notes-field")`);
-    assert.equal(await page.run(`!!__q(".dlv-notes-dot")`), false, "open: no dot");
+    assert.equal(await page.run(`!!__q(".dlv-notes-btn[data-anchored]")`), false, "open: the toggle is itself again");
     assert.equal(await page.run(`__text(".dlv-target .dlv-chip-text")`), "S!A1", "pre-anchored on the place picked");
     assert.equal(await page.run(`__text(".dlv-compose-hint")`), "Select cells to anchor");
     await page.run(`(__btn("Note the whole file instead").click(), true)`);

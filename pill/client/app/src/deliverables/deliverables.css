@@ -55,7 +55,7 @@ html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 
 .dlv-bar-slot[data-slot=center]{gap:4px;flex:0 1 auto;justify-content:center;overflow-x:auto;scrollbar-width:none}
 /* Empty is what it shows, not what it holds: an adapter's toolbar is portaled in even with no tool to give (a read-only
    DOCX or XLSX with no tool of its own), and an empty .dlv-tools would still take the slot and a 12px gap (#18388 M1). */
-.dlv-bar-slot[data-slot=center]:not(:has(.dlv-tools>*,.dlv-find,.dlv-stepper)){display:none}
+.dlv-bar-slot[data-slot=center]:not(:has(.dlv-tools>*,.dlv-find,.dlv-stepper,.dlv-cmpview)){display:none}
 .dlv-bar-slot[data-slot=center]::-webkit-scrollbar{display:none}
 .dlv-bar-slot[data-slot=right]{gap:4px;flex:none;justify-content:flex-end;margin-inline-start:auto}
 /* A word's pill keeps a little more room from the icons after it than the icons keep from each other. */
@@ -252,7 +252,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 .dlv-notice-actions{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 16px}
 /* A proposal in view (Iter 1.6): one compact 36px strip, tokens and no sentence. `Proposal`, the agent's summary cut to
    its one line, `Stale` where its base moved, then Edit Rev H and the decisions at the end. */
-.dlv-banner.dlv-proposal{flex-wrap:nowrap;gap:8px;min-height:36px;padding:2px 4px 2px 12px}
+.dlv-banner.dlv-proposal{flex-wrap:nowrap;gap:8px;min-height:36px;padding:2px 12px}
 .dlv-proposal-words{display:flex;flex:1 1 auto;flex-wrap:nowrap;align-items:center;gap:8px;margin:0;min-width:0;overflow:hidden}
 .dlv-proposal-head{flex:none;display:inline-flex;align-items:center;height:22px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-small);font-weight:600;white-space:nowrap}
 .dlv-proposal-sum{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:var(--u-t-small)}
@@ -450,6 +450,10 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
   .dlv-body:has(>.dlv-notes[data-detent=full]:not([data-settled],[data-rising]))>.dlv-main{clip-path:inset(calc(var(--dlv-sheet-top) + var(--_sheet-r,20px)) 0 0 0)}
   html[data-u-kb] .dlv[data-placement=mobile] .dlv-body:has(>.dlv-notes:focus-within:not([data-settled]))>.dlv-main{clip-path:inset(calc(var(--dlv-sheet-top) + var(--_sheet-r,20px)) 0 0 0)}
   .dlv-notes .dlv-sheet-handle{display:block}
+  /* A finger's 44px grab lies over the head's own air, never a second band of it above the tabs: over the list, all 44px of
+     it a press, and under the tabs and the ×, which keep all of theirs. */
+  .dlv-notes>.dlv-sheet-handle{z-index:1}
+  .dlv-notes-head>:is(.dlv-seg,.dlv-notes-hide){position:relative;z-index:2}
   .dlv-notes{--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
   html[data-mode="paper"] .dlv-notes{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
   /* On the sheet's panel the segmented track and the edits card are a step the other way, on the ground. */
@@ -575,16 +579,25 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 /* Side by side from 1100px of surface (two equal columns, a rule between); one at a time under it (2.4, 10). */
 .dlv-cmp-head{display:flex;gap:8px;align-items:baseline;margin:0;padding:6px var(--u-gutter);border-bottom:1px solid var(--u-rule);color:var(--u-text-2);font:var(--u-t-small)}
 .dlv-cmp-head strong{color:var(--u-text);font:var(--u-t-name)}
-.dlv-compare>.dlv-side+.dlv-side{border-inline-start:1px solid var(--u-rule)}
 .dlv-compare[data-show=after]>.dlv-side[data-side=before],.dlv-compare[data-show=before]>.dlv-side[data-side=main]{display:none}
 /* Notes stand aside in Compare: no quoted-note chips over one side only, so both sides' words start on one line. */
 .dlv-compare .dla-quotes{display:none}
+.dlv-cmp-what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Beside each other the two sides stand line for line: the main side's own summary of what changed (the bar's stepper
+   lists the same changes) would push its file a strip lower than the other's. One side at a time, it is drawn. */
+@container dlv (min-width:1100px){.dlv-compare .dlv-office-diff{display:none}}
 .dlv-compare>.dlv-side>.dlv-cmp-head{display:none}
 @container dlv (min-width:1100px){
   .dlv-compare>.dlv-side{display:grid!important}
+  /* The rule is between two: one side alone has none down its edge. */
+  .dlv-compare>.dlv-side+.dlv-side{border-inline-start:1px solid var(--u-rule)}
   .dlv-compare>.dlv-side>.dlv-cmp-head{display:flex}
   .dlv-cmp-row{display:none}
 }
+/* One picture over the other (`data-layout=slider`): one frame at any width, its two revisions named in it. */
+.dlv-compare[data-layout=slider]>.dlv-side[data-side=before]{display:none!important}
+.dlv-compare[data-layout=slider]>.dlv-side[data-side=main]{display:grid!important;border:0}
+.dlv-compare[data-layout=slider]>.dlv-side>.dlv-cmp-head{display:none}
 .dlv-stepper{display:flex;flex:0 1 auto;align-items:center;gap:2px;min-width:0}
 .dlv-stepper>:is(.dlv-btn,.dlv-tool){flex:none}
 .dlv-stepper .dlv-step-pill{flex:0 1 auto;min-width:0;max-width:min(40cqi,100%);overflow:hidden}
@@ -600,6 +613,8 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-state-shell{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;min-width:0;min-height:0;container-type:inline-size;container-name:dlv;
   background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
 .dlv-state-shell>.dlv-bar>.dlv-bar-slot[data-slot=right]:empty{display:none}
+/* Under 880px the surface has the thread's files in More, which this bar has not. */
+@container dlv (max-width:879px){.dlv-state-shell .dlv-sibs{display:none}}
 .dlv-state-shell[data-placement=mobile]{position:fixed;top:var(--vv-top,0px);right:0;bottom:auto;left:0;height:var(--app-h,min(100%,100dvh));z-index:40;box-sizing:border-box;padding-right:var(--u-safe-r,0px);padding-left:var(--u-safe-l,0px);padding-top:var(--u-safe-t)}
 /* The phone's bar is the surface's own height on any pointer, so the file never moves the bar down as it opens. */
 .dlv-state-shell[data-placement=mobile] .dlv-bar{min-height:calc(50px + 1px);padding-block:3px}
@@ -618,12 +633,15 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-fallback-next{margin:0;color:var(--u-text-2);text-wrap:pretty}
 .dlv-office>.dlv-fallback{flex:none;align-self:stretch}
 .dlv-fallback-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+/* Expanded it is all there is to see: in the middle of its room, never in a corner of an empty screen. */
+.dlv:not([data-placement=inline]) .dlv-canvas:has(>.dlv-fallback){display:grid;place-items:center}
+.dlv:not([data-placement=inline]) .dlv-canvas>.dlv-fallback{align-self:center}
 .dlv-fallback-actions .dlv-btn{text-decoration:none}
 /* Loading, or a Download reading over the line: dimmed, still focusable, as Load more is. */
 :is(.dlv-fallback-actions .dlv-btn,.dlv-download-btn)[aria-disabled="true"]{opacity:var(--u-dim,.45);cursor:progress}
 /* The primary one: the step's fill and the second colour, legible in both modes (as places.css's Continue). */
 .dlv-fallback-actions .dlv-btn.is-primary[aria-disabled="true"]{opacity:1;background-color:var(--u-step);color:var(--u-text-2)}
-/* On a card's crop (a picture of the file, or in a thread a 72px strip, `.dlc[data-bare]`; nothing in it pressed): what it is, centred on one flat tone step, so
+/* On a card's crop (a picture of the file; nothing in it pressed): what it is, centred on one flat tone step, so
    its words stand in the preview's place and never loose on the thread's ground; the card's Open is the way in. */
 .dlv[data-placement=inline] .dlv-canvas:has(>.dlv-fallback){display:grid;align-content:center;background:var(--u-panel)}
 .dlv[data-placement=inline] .dlv-office:has(>.dlv-fallback){justify-content:center;background:var(--u-panel)}
@@ -777,9 +795,9 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 
 /* -------------------------------------------------------------- one Notes drawer, returning edits (#19158) */
 .dlv-vh{position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-/* A place picked while Notes is closed: a dot on the toggle, never a second button. */
+/* A place picked while Notes is closed: the toggle a tone up, never a dot on it nor a second button. */
 .dlv-notes-btn{position:relative}
-.dlv-notes-dot{position:absolute;top:-3px;right:-4px;width:7px;height:7px;border-radius:50%;background:var(--u-text);box-shadow:0 0 0 2px var(--u-ground);pointer-events:none}
+.dlv-notes-btn[data-anchored]:not([aria-pressed=true]){background-color:var(--dlv-on);color:var(--u-text)}
 /* The field's target: a chip (Whole file, at 0:12, Sales!B3) with its × and the kind's hint beside it. */
 .dlv-compose-at{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
 .dlv-compose-at .dlv-target{max-width:100%;background:var(--u-step);color:var(--u-text)}
@@ -885,6 +903,7 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
   /* The mic, its × and its stop: a finger's size wherever they are drawn (Open point 12). */
   .dlv .vb>.ib{width:44px;height:44px;min-width:44px}
   .dlv-sheet-handle{min-width:44px}
+  .dlv-notes .dlv-sheet-handle{margin-block-end:-20px}
   .dlv-prov-panel-actions .dlv-btn,.dlv-prov-row .dlv-btn,.dlv-prov-row .dlv-prov-conflict{min-height:44px}
   /* A host's own foot (an ask's answers, a notice's actions) is a finger's size too, Expanded on a tablet included. */
   .dlv-host-foot :is(.btn,button){min-height:44px;min-width:44px}
@@ -990,8 +1009,12 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bo
 /* The list: held inside the window and scrolled inside itself, never past the screen's foot; each row one line (the
    check, `Rev N`, its state word, then who and when at the end in the second colour). A proposal that was rejected or
    gave way is listed in the second colour and opens nothing. */
-.dlv-rev-menu{min-width:264px;max-width:min(360px,calc(100vw - 16px));max-height:min(65vh,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));overflow-y:auto;overscroll-behavior:contain}
-.dlv-rev-menu .mi.dlv-rev-row{display:flex;align-items:center;gap:8px;min-width:0;padding-inline:8px 12px}
+.dlv-rev-menu{min-width:300px;max-width:min(360px,calc(100vw - 16px));max-height:min(65vh,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));overflow-y:auto;overscroll-behavior:contain}
+.dlv-rev-menu .mi.dlv-rev-row{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-width:0;padding-inline:8px 12px}
+/* What the revision changed, under its number: the one thing a person picks a version by. */
+.dlv-rev-menu .mi.dlv-rev-row:has(>.dlv-rev-what){height:auto;padding-block:6px;border-radius:var(--u-r-panel)}
+.dlv-rev-what{flex:0 0 100%;box-sizing:border-box;min-width:0;padding-inline-start:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:400 13px/18px var(--u-sans)}
+.dlv-rev-row[data-highlighted] .dlv-rev-what{color:var(--u-text)}
 .dlv-rev-menu .mi.dlv-rev-row:focus-visible{outline:0}
 .dlv-rev-row>.ic,.dlv-rev-check .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .dlv-rev-row>.ic{color:var(--u-text-2)}
@@ -1107,15 +1130,18 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 
 /* Expanded's sidebar toggle, at the bar's start: pressed while the app's sidebar is out. */
 .dlv-bar .dlv-sb-toggle{flex:none}
+/* The thread's files, one after another: its count between its two steps, the glyphs close to it. */
+.dlv-sibs{display:inline-flex;flex:none;align-items:center;margin-inline-end:4px}
+.dlv-sibs-n{min-width:5ch;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap}
 /* Proposals waiting behind the head: one pill beside `Rev N ▾`, a 32px plate (a finger's 44px target round it). */
 .dlv-proposal-pill{flex:none;display:inline-flex;align-items:center;min-height:var(--u-tap);margin:0;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-small);white-space:nowrap;cursor:pointer}
 .dlv-proposal-pill.is-static{cursor:default}
-.dlv-pill-plate{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;height:28px;padding:0 10px;border-radius:var(--u-r-pill);background-color:var(--u-step);box-shadow:none;font-variant-numeric:tabular-nums}
-.dlv-pill-dot{flex:none;width:6px;height:6px;border-radius:var(--u-r-pill);background:currentColor}
-.dlv-pill-review{color:var(--u-text-2)}
-@media (hover:hover){.dlv-proposal-pill:not(.is-static):hover>.dlv-pill-plate{background-color:var(--dlv-over)}}
-.dlv-proposal-pill:not(.is-static):active>.dlv-pill-plate{background-color:var(--dlv-on)}
-.dlv-pill-n{display:none}
+.dlv-pill-plate{display:inline-flex;align-items:center;gap:0;box-sizing:border-box;height:28px;padding:0 12px;border-radius:var(--u-r-pill);background-color:var(--u-step);box-shadow:none;font-variant-numeric:tabular-nums}
+/* It says what pressing it does; a tone up from the bar's other chips, as the one thing here that waits on a person. */
+.dlv-proposal-pill:not(.is-static)>.dlv-pill-plate{background-color:var(--dlv-on);font-weight:600}
+.dlv-pill-word{white-space:pre}
+@media (hover:hover){.dlv-proposal-pill:not(.is-static):hover>.dlv-pill-plate{background-color:color-mix(in srgb,var(--u-text) 18%,var(--u-control))}}
+.dlv-proposal-pill:not(.is-static):active>.dlv-pill-plate{background-color:color-mix(in srgb,var(--u-text) 24%,var(--u-control))}
 /* The keys' place: the plate tinted as pressed, as the revision's trigger is (a ring is taken off app-wide). */
 .dlv .dlv-proposal-pill:focus-visible{outline:0}
 .dlv .dlv-proposal-pill:focus-visible>.dlv-pill-plate{background-color:var(--dlv-on);color:var(--u-text)}
@@ -1124,15 +1150,14 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 @media (hover:hover){.dlv-bar .dlv-head-btn:hover{background-color:var(--dlv-over)}}
 /* It has a face at rest, so in Light its step is the deeper one (the bar's 9% is 7 levels off that face). */
 html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
-/* A narrow surface (a phone, a Side Panel, a small window): the pill is its plate, the dot and the count, its words in
-   its name; the sidebar's toggle gives the name its room (Cmd/Ctrl+\ still brings the sidebar, and with the toggle
+/* A narrow surface (a phone, a Side Panel, a small window): the pill says Review alone, its whole words
+   in its name; the sidebar's toggle gives the name its room (Cmd/Ctrl+\ still brings the sidebar, and with the toggle
    hidden the window-edge strip is drawn again: sidebar-ux.css hides it only beside a toggle in sight), but not while
    the sidebar is out: on an iPad upright that is what made the surface this narrow, and it is the way to put it back.
    Compare is its glyph then, as under 440px: the word's room is the name's. */
 @container dlv (max-width:599px){
-  .dlv-pill-word,.dlv-pill-review,.dlv-proposal-sum{display:none}
-  .dlv-pill-n{display:inline;font-weight:600}
-  .dlv-pill-plate{padding:0 8px}
+  .dlv-pill-word{display:none}
+  .dlv-pill-plate{padding:0 10px}
   .dlv-bar .dlv-sb-toggle:not([aria-pressed=true]){display:none}
   .dlv-bar:has(.dlv-sb-toggle[aria-pressed=true]) .dlv-compare-btn{min-width:var(--u-tap);padding-inline:6px}
   .dlv-bar:has(.dlv-sb-toggle[aria-pressed=true]) .dlv-compare-btn>.ic{display:block}
@@ -1140,15 +1165,20 @@ html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(
   .dlv-bar .dlv-head-btn{padding-inline:8px}
   .dlv-bar .dlv-head-word{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 }
-/* A phone: the bar's chip already says Proposed rev N, so the strip is its decisions on one row (a stale proposal's five
-   may wrap; its Stale token stays). */
+/* A phone: what is proposed, then its decisions, on the strip's one row: nobody accepts what they were not told. The
+   bar's chip already says Proposed rev N, so the strip's own token gives way, and the way back to the head is in the
+   chip's list. A stale proposal's decisions are more than the row holds: they take one of their own. */
 @container dlv (max-width:479px){
-  .dlv-banner.dlv-proposal{flex-wrap:wrap;row-gap:0;padding-inline-start:8px}
-  .dlv-proposal-head{display:none}
-  .dlv-proposal-words{flex:0 1 auto}
-  .dlv-proposal-words:empty,.dlv-proposal-words:not(:has(.dlv-proposal-stale)){display:none}
-  .dlv-proposal-actions{flex:1 1 auto;justify-content:flex-end}
+  .dlv-banner.dlv-proposal{flex-wrap:wrap;row-gap:0;padding-inline-start:var(--u-gutter)}
+  /* 96px, so the three decisions still stand beside it on a 360px phone. */
+  .dlv-proposal>.dlv-proposal-words{flex:1 1 96px}
+  .dlv-proposal-head,.dlv-proposal .dlv-head-btn{display:none}
+  .dlv-proposal-words:not(:has(>:is(.dlv-proposal-sum,.dlv-proposal-stale))){display:none}
+  .dlv-proposal-sum{color:var(--u-text);font:var(--u-t-name)}
+  .dlv-proposal>.dlv-proposal-actions{flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end;margin-inline-start:auto}
 }
+/* Under a finger, at any width: the last decision's face stands on the gutter, its target's clear 6px in it. */
+@media (pointer:coarse){.dlv-proposal>.dlv-proposal-actions{margin-inline-end:10px}}
 
 /* Under a finger: a 44px target whose face is a 32px pill inside it (iPadOS, Pages, Docs), never a 44px blob. The
    target keeps its 44px; a transparent 6px border holds the face in, and every state of the layer (pointed at,
@@ -1177,7 +1207,7 @@ html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(
   /* A finger's targets, faces 32px inside them: the pill, the strip's decisions and Edit Rev H. */
   .dlv-proposal-pill{min-height:44px}
   .dlv-pill-plate{height:32px}
-  .dlv-banner.dlv-proposal{min-height:44px;padding-block:0;padding-inline-end:0}
+  .dlv-banner.dlv-proposal{min-height:44px;padding-block:0;padding-inline:var(--u-gutter) 0}
   .dlv-proposal-actions{gap:0}
   .dlv-proposal-actions .dlv-btn{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box;padding-inline:8px}
   .dlv-decide .dlv-btn{padding-inline:12px}
@@ -1279,10 +1309,9 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 /* A rule parts the tools from the file's own actions, Notes and More: a strip that goes on fades out against it, and
    where the fade falls between two tools the row still ends somewhere. */
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=right]::before{content:"";flex:none;width:1px;height:16px;background:var(--u-rule)}
-/* Whatever tools the bar holds (an editor's strip, a deck's few), the name keeps its room: the proposals' pill is its dot
-   and its count, as in any narrow bar. */
-.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar :is(.dlv-pill-word,.dlv-pill-review){display:none}
-.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-pill-n{display:inline;font-weight:600}
+/* Whatever tools the bar holds (an editor's strip, a deck's few), the name keeps its room: the proposals' pill says
+   Review alone, as in any narrow bar. */
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-pill-word{display:none}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-proposal-pill{justify-content:center;min-width:44px}
 /* So is Edit Rev H its glyph (its words are its name), and a word at rest (Read-only: `Rev 1 of 2` beside it
    says why) is only read out. Conflict and Save failed are always drawn. */

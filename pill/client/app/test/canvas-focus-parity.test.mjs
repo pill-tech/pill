@@ -156,7 +156,7 @@ describe("4 · one-click proposal to edit", () => {
     assert.match(banner, /when=\{stale\(\)\}[\s\S]*Ask again/);
     assert.doesNotMatch(banner, /disabled=\{[^}]*canAccept/);
     assert.match(surface, /const toHead = \(\) => pickRevision\(props\.deliverable\.head_revision\);/, "the head, as Back to latest: `?rev=` dropped");
-    assert.match(surface, /return headEditable\(\) \? `Edit Rev \$\{h\.seq\}` : `Latest · Rev \$\{h\.seq\}`;/);
+    assert.match(surface, /return headEditable\(\) \? `Edit Rev \$\{h\.seq\}` : `Latest, Rev \$\{h\.seq\}`;/);
     assert.match(css, /\.dlv-banner\.dlv-proposal\{flex-wrap:nowrap;gap:8px;min-height:36px;/);
   });
 
@@ -164,9 +164,10 @@ describe("4 · one-click proposal to edit", () => {
     assert.doesNotMatch(banner, /A proposal waits|is proposed/);
     assert.match(banner, /\{props\.model\.revision \? "Proposal" : props\.model\.head\}/);
     assert.match(banner, /Stale<span class="u-sr">/);
-    assert.match(surface, /<span class="dlv-pill-word">\{pillCount\(\) === 1 \? "Proposal" : `\$\{pillCount\(\)\} proposals`\}<\/span>/);
-    // Narrow (a phone, a Side Panel): the plate keeps its dot and the count, its words in its name.
-    assert.match(css, /@container dlv \(max-width:599px\)\{\s*\.dlv-pill-word,\.dlv-pill-review,\.dlv-proposal-sum\{display:none\}\s*\.dlv-pill-n\{display:inline;font-weight:600\}/);
+    assert.match(surface, /Review\s*<span class="dlv-pill-word">\{pillCount\(\) === 1 \? " proposal" : ` \$\{pillCount\(\)\} proposals`\}<\/span>/);
+    assert.doesNotMatch(surface, /dlv-pill-dot|dlv-notes-dot/, "no dots");
+    // Narrow (a phone, a Side Panel): the plate says Review alone, its whole words in its name.
+    assert.match(css, /@container dlv \(max-width:599px\)\{\s*\.dlv-pill-word\{display:none\}/);
   });
 
   test("the pill: a 32px plate in a finger's 44px target, a pill like the bar's every control, never ringed (rul_01MACWFTBZBF11Q0BDW97AMY11)", () => {
@@ -305,12 +306,12 @@ export function render(props: any) {
     assert.doesNotMatch(html, /class="dlv-banner/);
     assert.doesNotMatch(html, /A proposal waits/);
     const left = html.slice(html.indexOf('data-slot="left"'), html.indexOf('data-slot="center"'));
-    assert.match(left, /class="dlv-proposal-pill" aria-label="Proposal, review"/);
+    assert.match(left, /class="dlv-proposal-pill" aria-label="Review proposal"/);
     assert.match(html, /class="dlv-btn dlv-compare-btn"/);
     assert.doesNotMatch(html, /dlv-head-btn/, "the head needs no way to itself");
     const two = render({ placement: "panel", proposedCount: 2 });
-    assert.match(two, /aria-label="2 proposals, review"/);
-    assert.match(two, /<span class="dlv-pill-word">2 proposals<\/span><span class="dlv-pill-n" aria-hidden="true">2<\/span><span class="dlv-pill-review"> · Review<\/span>/);
+    assert.match(two, /aria-label="Review 2 proposals"/);
+    assert.match(two, /Review\s*(?:<!--.*?-->)?<span class="dlv-pill-word"> 2 proposals<\/span>/);
   });
 
   test("a fresh proposal in view: one strip, Edit Rev 2, Compare, Reject, Accept; no pill", () => {
@@ -334,11 +335,11 @@ export function render(props: any) {
     assert.match(html, /class="dlv-proposal-stale"[^>]*>Stale<span class="u-sr">/);
   });
 
-  test("an older revision: Edit Rev 2 in the bar; Latest · Rev 2 where the file is only read", () => {
+  test("an older revision: Edit Rev 2 in the bar; Latest, Rev 2 where the file is only read", () => {
     const html = render({ placement: "fullpage", revision: REVS[0] });
     const left = html.slice(html.indexOf('data-slot="left"'), html.indexOf('data-slot="center"'));
     assert.match(left, /class="dlv-btn dlv-head-btn" aria-label="Edit Rev 2"/);
-    assert.match(render({ placement: "fullpage", revision: REVS[0], readOnly: true }), /aria-label="Latest · Rev 2"/);
+    assert.match(render({ placement: "fullpage", revision: REVS[0], readOnly: true }), /aria-label="Latest, Rev 2"/);
     assert.doesNotMatch(render({ placement: "compare", revision: REVS[0] }), /dlv-head-btn/, "Compare picks its sides itself");
   });
 
@@ -396,7 +397,7 @@ test("measured on a desktop, an iPad on its side and upright, and a phone: sideb
       } else assert.equal(m.toggle, null, at("a phone keeps its drawer, no toggle"));
       assert.equal(m.sidebar.kept, before.kept, at("the kept fold is untouched"));
       assert.ok(m.pill?.shown && m.pill.inLeft, at(`the proposal pill beside Rev N: ${J(m.pill)}`));
-      assert.match(m.pill.text, m.narrow ? /^1$/ : /^Proposal · Review$/, at(`a token, never a sentence: ${J(m.pill.text)}`));
+      assert.match(m.pill.text, m.narrow ? /^Review$/ : /^Review proposal$/, at(`a token, never a sentence: ${J(m.pill.text)}`));
       if (d.touch) assert.ok(m.pill.target >= 44 && m.pill.plate <= 32.5, at(`a 44px target, a 32px plate: ${J(m.pill)}`));
       assert.deepEqual(m.banners, [], at("no banner over the canvas"));
       assert.ok(m.grid && m.grid.voidRight <= 1 && m.grid.gridW >= m.grid.wrapW - 1, at(`the paper meets the right edge: ${J(m.grid)}`));
@@ -431,7 +432,7 @@ test("measured on a desktop, an iPad on its side and upright, and a phone: sideb
       console.log(`  ${at("xlsx proposal")}: ${J(m)}`);
       assert.equal(m.readonly, true, at("the proposal is read only"));
       assert.ok(m.strip && m.strip.h <= (d.touch ? 45.5 : 37.5), at(`one compact strip: ${J(m.strip)}`));
-      assert.ok(m.strip.buttons.includes("Edit Rev 2") && m.strip.buttons.includes("Reject"), at(`Edit Rev 2 beside the decisions: ${J(m.strip.buttons)}`));
+      assert.ok(m.strip.buttons.includes("Edit Rev 2") === (d.name !== "phone") && m.strip.buttons.includes("Reject"), at(`Edit Rev 2 beside the decisions, but on a phone in the chip's list: ${J(m.strip.buttons)}`));
       assert.equal(m.banners.length, 1, at("one strip, nothing else"));
       // One press to the editable head.
       await app.run(`([...document.querySelectorAll(${J(`${P.MAIN} .dlv-proposal .dlv-head-btn`)})][0].click(), true)`);

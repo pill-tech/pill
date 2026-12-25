@@ -192,7 +192,7 @@ describe("A1: the deliverable bus", () => {
     assert.match(card, /return p && \(!h \|\| p\.seq > h\.seq\) \? p : \(h \?\? p\);/);
     assert.match(card, /const r = shownRev\(\);\s*return r && r\.state === "proposed" \? r\.id : null;/, "the crop shows what the head names");
     assert.match(card, /for \(const moved of movedDeliverables\(untrack\(list\), fresh\)\) notifyDeliverableChanged\(moved\);/);
-    assert.match(card, /case "proposed":\s*return `Proposed · Rev \$\{r\.seq\}`;/);
+    assert.match(card, /case "proposed":\s*return `Proposed rev \$\{r\.seq\}`;/);
     assert.match(card, /createEffect\(cardId, \(id\) => onDeliverableChanged\(id, \(\) => setChanged\(\(n\) => n \+ 1\)\)\);/);
   });
 });
@@ -219,7 +219,7 @@ describe("A3/A4: every host switches revisions, and the newest is one tap away",
   test("the newest proposal and the head are one tap away on every host that switches revisions (main's Iter 1.6 pill and head button)", () => {
     const surf = code(read("deliverables/DeliverableSurface.tsx"));
     // The proposal pill opens the newest proposal in place through the host's onPickRevision (#30840); the head button
-    // (`Edit Rev N` / `Latest · Rev N`) takes an older revision back to the head. Both need the host's onPickRevision,
+    // (`Edit Rev N` / `Latest, Rev N`) takes an older revision back to the head. Both need the host's onPickRevision,
     // which Asks, Notices, Files and the overlay now pass (#36396 A3/A4).
     assert.match(surf, /if \(p && props\.onPickRevision\) return \(\) => props\.onPickRevision!\(p\);/);
     assert.match(surf, /const offersHead = \(\) => offBehind\(\) && !!props\.onPickRevision/);
@@ -480,25 +480,25 @@ describe("P1-1: whole threads are told by the page, never by a refusal an older 
 });
 
 describe("B3: Google Docs–style thread cards", () => {
-  test("status tokens: Agent replied, Resolved · You / Agent with its time, nothing for a plain open thread", async () => {
+  test("status tokens: Agent replied, Resolved by you / Agent with its time, nothing for a plain open thread", async () => {
     const M = await load("deliverables/notes/notesModel");
     const me = { kind: "member", member: "mem_1" };
     const agent = { kind: "thread", thread: "thr_1" };
     const name = (a) => (a.kind === "thread" ? "Agent" : "You");
     assert.deepEqual(M.noteThreadStatus({ status: "open", replies: [{ author: me, body: "?", at: 1 }, { author: agent, body: "Fixed", at: 2 }] }, name), { kind: "agent-replied", words: "Agent replied", at: 2 });
     assert.deepEqual(M.noteThreadStatus({ status: "open", replies: [{ author: agent, body: "x", at: 1 }, { author: me, body: "Thanks", at: 3 }] }, name), { kind: "open", words: "", at: null });
-    assert.deepEqual(M.noteThreadStatus({ status: "resolved", resolved_by: me, resolved_at: 9 }, name), { kind: "resolved", words: "Resolved · You", at: 9 });
-    assert.deepEqual(M.noteThreadStatus({ status: "resolved", resolved_by: agent, resolved_at: 9 }, name), { kind: "resolved", words: "Resolved · Agent", at: 9 });
+    assert.deepEqual(M.noteThreadStatus({ status: "resolved", resolved_by: me, resolved_at: 9 }, name), { kind: "resolved", words: "Resolved by you", at: 9 });
+    assert.deepEqual(M.noteThreadStatus({ status: "resolved", resolved_by: agent, resolved_at: 9 }, name), { kind: "resolved", words: "Resolved by Agent", at: 9 });
     assert.deepEqual(M.noteThreadStatus({ status: "resolved" }, name), { kind: "resolved", words: "Resolved", at: null }, "an older hub's note: no who");
-    for (const w of ["Agent replied", "Resolved · You", M.queuedReplyWords(true), M.queuedReplyWords(false)]) assert.doesNotMatch(w, /\.$/, `${w}: a token, never a sentence`);
+    for (const w of ["Agent replied", "Resolved by you", M.queuedReplyWords(true), M.queuedReplyWords(false)]) assert.doesNotMatch(w, /\.$/, `${w}: a token, never a sentence`);
   });
 
   test("the foot: Reply + Resolve open; Reply & reopen + Reopen resolved", async () => {
     const M = await load("deliverables/notes/notesModel");
     assert.deepEqual(M.threadActions("open"), { reply: "Reply", toggle: "Resolve", reopens: false });
     assert.deepEqual(M.threadActions("resolved"), { reply: "Reply & reopen", toggle: "Reopen", reopens: true });
-    assert.equal(M.queuedReplyWords(false), "You · Not sent");
-    assert.equal(M.queuedReplyWords(true), "You · Reopening · Not sent");
+    assert.equal(M.queuedReplyWords(false), "You, not sent");
+    assert.equal(M.queuedReplyWords(true), "You, reopening, not sent");
   });
 
   test("the card: tokens in the head, the thread, the queued reply inside with Edit and Remove, Escape guarded for IME", () => {

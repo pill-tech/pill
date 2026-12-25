@@ -49,6 +49,8 @@ export const PRODUCT_FEATURE_IDS = [
   "deliverable_signature_status",
   "onboarding_permissions",
   "settings_search_ask_agent",
+  "deliverable_image_compare_slider",
+  "deliverable_thread_stepper",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

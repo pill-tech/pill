@@ -271,7 +271,12 @@ export interface RevisionRow {
   /** Who made it and when: the row's compact `Agent  3 h` (the surface names the actor). */
   actor: Actor;
   at: number;
+  /** What it changed, in its maker's own words: its change set's headline, else its summary; "" when neither says. */
+  what: string;
 }
+
+/** What a revision changed, in its maker's words: the headline, else the summary. */
+export const revisionWhat = (r: Pick<DeliverableRevisionRecord, "summary" | "change_set_summary"> | null | undefined): string => (r?.change_set_summary?.headline || r?.summary || "").trim();
 
 /**
  * The switcher's rows, in the order given (newest first): each revision's number and state word, the one in view
@@ -282,7 +287,7 @@ export function revisionRows(revisions: readonly DeliverableRevisionRecord[], vi
   return revisions.map((r) => {
     const badge: RevisionBadge =
       r.state === "proposed" ? "Proposed" : r.state === "rejected" ? "Rejected" : r.state === "superseded" ? "Superseded" : r.id === latest ? "Latest" : "";
-    return { id: r.id, seq: r.seq, label: `Rev ${r.seq}`, badge, current: r.id === viewing, pickable: r.state !== "rejected" && r.state !== "superseded", actor: r.actor, at: r.created_at };
+    return { id: r.id, seq: r.seq, label: `Rev ${r.seq}`, badge, current: r.id === viewing, pickable: r.state !== "rejected" && r.state !== "superseded", actor: r.actor, at: r.created_at, what: revisionWhat(r) };
   });
 }
 
@@ -379,4 +384,9 @@ export function ownSaveMatches(
 export function mountStep(current: string, next: string, state: SaveState): MountStep {
   if (current === next) return "keep";
   return isDirty(state) ? "hold" : "remount";
+}
+
+/** A thread's files in the order it made them; two made in the same millisecond keep one order, by their ids. */
+export function filesInOrder(list: readonly DeliverableRecord[]): DeliverableRecord[] {
+  return list.filter((d) => !d.archived && d.role !== "working_asset").sort((a, b) => Number(a.created_at) - Number(b.created_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

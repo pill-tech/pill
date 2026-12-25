@@ -146,42 +146,23 @@ try {
         check(`glb/${at}: the 3D view draws it`, (await wait(there(`${DLV} canvas.dla-3d-canvas`))) && (await wait(there(`${DLV} .dla-readout`))) && !(await app.run(there(CARD))), J(await measure()));
 
         // Its card in the thread, then beside it.
-        // Every frame from before it opens: how tall each strip is, and whether its file is still opening.
         await go({ kind: "none" });
         await sleep(500);
-        await app.run(`(() => {
-          const seen = (globalThis.__strips = { on: true, opening: [], open: [], cut: [] });
-          const look = () => {
-            for (const c of document.querySelectorAll(".dlc[data-bare] .dlc-crop")) {
-              const h = c.getBoundingClientRect().height, bars = c.querySelector(".dlv-state"), card = c.querySelector(".dlv-fallback"), into = bars ? seen.opening : card ? seen.open : null;
-              if (into && !into.includes(h)) into.push(h);
-              const box = bars ?? card;
-              if (box && box.scrollHeight > Math.ceil(h) && !seen.cut.includes(box.className)) seen.cut.push(box.className);
-            }
-            if (seen.on) requestAnimationFrame(look);
-          };
-          look();
-          return true;
-        })()`);
         await go({ kind: "thread", id: thread });
         const card = `.dlc[data-deliverable="${FILES.step.id}"]`;
         check(`thread/${at}: the thread's card is there`, await wait(there(card)));
         // A thread opens at its newest words, and a card draws its file only near the screen: once it has come to rest, then.
         await sleep(1500);
         await app.run(`(document.querySelector(${J(card)})?.scrollIntoView({ block: "center" }), true)`);
-        check(`thread/${at}: it says the same`, await wait(there(`${card} .dlv-fallback`)), J(await app.run(`document.querySelector(${J(card)})?.innerText ?? ""`)));
-        const words = await app.run(`document.querySelector(${J(card)})?.innerText.replace(/\\s+/g, " ") ?? ""`);
-        check(`thread/${at}: its name, kind and size`, [FILES.step.name, "No preview for this kind of file", FILES.step.kind, FILES.step.size].every((w) => words.includes(w)) && !WAITS.test(words), words);
-        const strips = await app.run("(__strips.on = false, __strips)");
-        check(`thread/${at}: a strip 72px tall, while its file opens and after`, strips.opening.length === 1 && strips.opening[0] === 72 && strips.open.length === 1 && strips.open[0] === 72, J(strips));
-        check(`thread/${at}: nothing in the strip is cut`, strips.cut.length === 0, J(strips));
-        const heads = await app.run(`[...document.querySelectorAll(".dlc .dlc-name")].map((n) => ({ name: n.textContent, bare: n.closest(".dlc").hasAttribute("data-bare"), crop: n.closest(".dlc").querySelector(".dlc-crop")?.getBoundingClientRect().height, wants: n.scrollWidth, has: n.clientWidth }))`);
+        const row = await app.run(`(() => { const c = document.querySelector(${J(card)}); return { compact: c.hasAttribute("data-compact"), crop: !!c.querySelector(".dlc-crop"), icon: !!c.querySelector(".dlc-ic"), h: c.getBoundingClientRect().height, words: c.innerText.replace(/\\s+/g, " ").trim() }; })()`);
+        check(`thread/${at}: one row, its icon, name and Open`, row.compact && !row.crop && row.icon && row.h <= (device.touch ? 56 : 44) && row.words.includes(FILES.step.name) && /Open$/.test(row.words) && !WAITS.test(row.words), J(row));
+        const heads = await app.run(`[...document.querySelectorAll(".dlc .dlc-name")].map((n) => ({ name: n.textContent, compact: n.closest(".dlc").hasAttribute("data-compact"), crop: n.closest(".dlc").querySelector(".dlc-crop")?.getBoundingClientRect().height, wants: n.scrollWidth, has: n.clientWidth }))`);
         if (device.mobile) check(`thread/${at}: no file name is cut`, heads.length > 0 && heads.every((h) => h.wants <= h.has), J(heads));
         const model = heads.find((h) => h.name === GLB.name);
-        check(`thread/${at}: a model's card keeps its picture's height`, model && !model.bare && model.crop === (device.mobile ? 132 : 152), J(heads));
-        await shoot("thread", device, mode, words);
+        check(`thread/${at}: a model's card keeps its picture's height`, model && !model.compact && model.crop === (device.mobile ? 132 : 152), J(heads));
+        await shoot("thread", device, mode, row.words);
         if (!device.touch) {
-          await app.run(`(document.querySelector(${J(`${card} .dlc-crop`)})?.click(), true)`);
+          await app.run(`(document.querySelector(${J(card)})?.click(), true)`);
           check(`panel/${at}: beside the thread`, await wait(there(`section.dlv[data-placement=panel] .dlv-fallback`)), J(await measure()));
           const m = await measure();
           check(`panel/${at}: its kind, size and Download`, m?.meta[0] === FILES.step.kind && m.meta[1] === FILES.step.size && m.button?.label === "Download" && !WAITS.test(m.words), J(m));

@@ -1531,11 +1531,14 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       const livePage = f === "CodeAndDocsAdapter.tsx" && /^\.\.\/\.\.\/(viz\/HtmlView|asks\/pageKind|files\/fileLinks)$|^\.\.\/surfaceMoves$/.test(m[1]);
       // #38104: a Markdown document names its pictures as its notes do (`../imageNoteLabel`, pure: no state, no hub).
       const pictures = f === "CodeAndDocsAdapter.tsx" && m[1] === "../imageNoteLabel";
+      // A Markdown document marks its notes on its own words (`../textMarks`, the layer's own: the drawn text in, ranges
+      // and numbers out, no hub), as Find tints its matches.
+      const noted = f === "CodeAndDocsAdapter.tsx" && m[1] === "../textMarks";
       // `../office/officeFormats`: pure extension/MIME helpers (no side effects), for `deliverableExt`.
       const ok = f === "longText.ts"
         ? /^\.\.\/\.\.\/files\/stream$|^\.\.\/localBytes$/
         : /^\.\.\/\.\.\/(md\/(pierre|Words|imageRef)|wiki\/Mermaid)$|^\.\.\/(localBytes|hostContext|office\/officeFormats)$/;
-      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || livePage || pictures || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
+      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || livePage || pictures || noted || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
     }
   }
   const c = code("CodeAndDocsAdapter.tsx");

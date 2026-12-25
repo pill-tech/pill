@@ -1185,7 +1185,7 @@ test("two pictures with the same words in a Markdown deliverable are two: each i
 
     // The deliverable's own Notes lists it by that name and where on it; picked, it marks the second picture only.
     if (!(await app.run(`!!document.querySelector('.dlv .dlv-notes')`))) await app.run(`document.querySelector('.dlv .dlv-notes-btn')?.click()`);
-    const head = `[...document.querySelectorAll('.dlv .dlv-notes .dlv-note-head')].find((h) => h.textContent.includes('Shot 2 · Box ('))`;
+    const head = `[...document.querySelectorAll('.dlv .dlv-notes .dlv-note-head')].find((h) => h.textContent.includes('Shot 2, area'))`;
     await app.until(`!!${head}`, 15_000);
     await app.run(`${head}.click()`);
     await app.until(`${pics}[1].hasAttribute('data-picked')`, 5_000);
@@ -1206,7 +1206,7 @@ test("two pictures with the same words in a Markdown deliverable are two: each i
     await openPicture(1);
     await overlayNotes();
     await app.until(`${overlayHeads}.length === 1`, 10_000);
-    assert.match((await app.run(overlayHeads))[0], /Box \(/);
+    assert.match((await app.run(overlayHeads))[0], /Area/);
     await app.run(`[...document.querySelectorAll('.dlo .dlv-notes .dlv-note-head')][0].click()`);
     const resolve = `[...document.querySelectorAll('.dlo .dlv-notes .dlv-link')].find((l) => l.textContent.trim() === 'Resolve')`;
     await app.until(`!!${resolve}`, 10_000);

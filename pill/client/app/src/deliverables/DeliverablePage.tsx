@@ -6,10 +6,10 @@
 // toggle; Back, or leaving any other way, lets go and the sidebar is as the member kept it.
 
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { go, goBack, leaveCheckInFlight, onLeave, parentOf, phone, place, previousPlace, replacePlace, setUpPlace, stepInFlight, type Place } from "../route";
 import { backLabelFor, liveNames } from "../shell/backLabel";
-import { shownPlace } from "../shell/shownPlace";
+import { shownPlace, shownPreviousPlace } from "../shell/shownPlace";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { besideOf, openBeside, sameTarget } from "../thread/besideStore";
@@ -20,18 +20,42 @@ import { markSwipeBackCommitted } from "../shell/spatialTransition";
 import { ReaderTrouble } from "../files/ReaderTrouble";
 import { deliverableReason } from "./hubBridge";
 import type { DeliverablePlacement } from "./adapterContract";
+import { filesInOrder } from "./surfaceModel";
 import type { DeliverableTarget } from "./DeliverableView";
 import { useExpandedFocus } from "./expandedFocus";
 import { SharedSurface } from "./sharedSurface";
 import type { DeliverableSaveCheck } from "./DeliverableSurface";
+import { useThreadDeliverables, type ThreadFiles } from "../thread/DeliverableCard";
+import { isThreadId } from "../ids";
+import type { FileSiblings, StepDir } from "./FileSteps";
 import type { DeliverableRecord } from "./types";
 import { useViews } from "../views/data";
 import { deliverablePinState, pinOf } from "../views/model";
 import { toggleDeliverablePin, unpinRow } from "../views/pins";
 import { isPopoutWindow } from "../shell/popout";
+import { hasFeature } from "../features";
 
 /** How long a landed file waits, out of sight, for the screen to say it may be left: past it, it is seen again while it asks. */
 const LEAVE_MS = 60;
+
+/**
+ * A step to another of the thread's files, handed from the page left to the page it opens (each file is a page of its
+ * own): the list being walked, so it is the same list on a file two threads share, and drawn with no read to wait for;
+ * the button the keyboard pressed, and where the two stood in the bar.
+ */
+interface Stepped {
+  id: string;
+  files: ThreadFiles;
+  held: StepDir | null;
+  end: number;
+}
+let stepped: Stepped | null = null;
+/** The step that opened `id`, taken by its page alone: any other page opened lets go of it. */
+function takeStep(id: string): Stepped | null {
+  const s = stepped;
+  stepped = null;
+  return s?.id === id ? s : null;
+}
 
 export function DeliverablePage(props: { id: string; page?: boolean; rev?: string; compare?: string; view?: "compare"; note?: string }): JSX.Element {
   // A pop-out window (Wave N3) is this file alone: no Back out of it, no thread beside it, no screen above it.
@@ -47,7 +71,8 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
   const target = (): DeliverableTarget => (props.page ? { kind: "page", page: props.id } : { kind: "deliverable", id: props.id, rev: props.rev ?? null, compare: props.compare ?? null });
   const placement = (): DeliverablePlacement => (props.view === "compare" ? "compare" : phone() ? "mobile" : "fullpage");
   const here = () => place().screen as Extract<ReturnType<typeof place>["screen"], { kind: "deliverable" }>;
-  const thread = () => record()?.thread ?? null;
+  // A memo: the record is read again as a new object, and nothing is read again for the same thread.
+  const thread = createMemo(() => record()?.thread ?? null);
   // Pin to sidebar (Sidebar Pages S4): on its own project's sidebar, or Home's for a file of no project. A page an
   // agent made before the terms were locked is no Deliverable to pin.
   const views = useViews();
@@ -58,6 +83,52 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
     if (props.page || !r) return null;
     return deliverablePinState(pin(), r.archived);
   };
+  // The files its thread delivered, in the order it made them (as its cards stand, the first at the top): read through
+  // one after another here, Back still going where the first was opened from. A pop-out is its file alone, and nothing
+  // is read where the hub does not say the stepper.
+  // Whose files: the thread being walked, else the one it was opened from, else the one that made it. A file another
+  // thread made and this one revised is in both threads' lists, and is read among those the reader came from.
+  const steps = () => !pop && !props.page && hasFeature("deliverable_thread_stepper");
+  const came = takeStep(props.id);
+  const openedFrom = () => {
+    const s = shownPreviousPlace()?.screen;
+    return s?.kind === "thread" && isThreadId(s.id) ? s.id : null;
+  };
+  const [from, setFrom] = createSignal<string | null>(came?.files.of ?? untrack(openedFrom), { ownedWrite: true });
+  const pack = useThreadDeliverables(() => (steps() ? (from() ?? thread()) : null), () => null, came?.files);
+  // Opened from a thread that has nothing to do with it (a link in its words): its maker's files, as from anywhere else.
+  // A long walk's list cut before it stays the walk's.
+  createEffect(
+    () => pack.of() !== null && pack.of() === from() && !pack.list().some((d) => d.id === props.id) && !(came && pack.more()),
+    (stranger) => void (stranger && setFrom(null)),
+  );
+  const files = createMemo(() => filesInOrder(pack.list()));
+  let held = came?.held ?? null;
+  const siblings = createMemo((): FileSiblings | null => {
+    const all = files();
+    const at = all.findIndex((d) => d.id === props.id);
+    if (props.view === "compare" || at < 0 || all.length < 2) return null;
+    return {
+      at,
+      total: all.length,
+      counted: !pack.more(),
+      name: all[at]!.name,
+      stepped: !!came,
+      end: came?.end ?? 0,
+      onStep: (dir, by) => {
+        const next = all[at + dir];
+        const of = untrack(pack.of);
+        if (!next || !of) return;
+        stepped = { id: next.id, files: { list: untrack(pack.list), more: untrack(pack.more), of }, held: by.held ? dir : null, end: by.end };
+        replacePlace({ project: place().project, screen: { kind: "deliverable", id: next.id } });
+      },
+      heldStep: (done) => {
+        const was = held;
+        if (done) held = null;
+        return was;
+      },
+    };
+  });
   /** Up from a Deliverable opened from outside (a link, a reload): its thread when it has one, else the screen above. */
   const up = (): Place | null => {
     const t = thread();
@@ -160,6 +231,7 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
         onPhase={focus.onPhase}
         appSidebar={focus.appSidebar()}
         sidebarPin={sidebarPin()}
+        siblings={siblings()}
         onToggleSidebarPin={(pinned) => void toggleDeliverablePin(views, props.id, pinScope(), pinned)}
         onUnpinSidebar={pin() ? () => void unpinRow(pin()!) : undefined}
         // What went wrong, in its own words, with Try again; a file that is gone says so, with Back (13). A reason only a
