@@ -109,6 +109,9 @@ pub struct WayIn {
     /// The metered media renders the hub tracks (NI-W7): kept in
     /// `<data>/media_renders.sqlite`, never the record's.
     pub(crate) media_renders: Arc<crate::integrations::media_render::MediaRenderRegistry>,
+    /// Threads' live subscriptions to integrations' triggers: kept in
+    /// `<data>/integration_subscriptions.sqlite`, never the record's.
+    pub(crate) subscriptions: Arc<crate::integrations::subscriptions::Subscriptions>,
     /// The product features this hub offers, `feat:<id>` each: the very list
     /// its welcome says ([`crate::Config::resolve_advertised_features`],
     /// worked out once as the hub starts).

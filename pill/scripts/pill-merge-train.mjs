@@ -1836,7 +1836,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/flighty/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/google-analytics/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
-  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs", "pill/crates/hub/tests/integration_subscriptions.rs"]],
   ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/microsoft-365/pill-plugin.json", ["pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs"]],
   ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs"]],

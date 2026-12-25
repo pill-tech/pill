@@ -5097,12 +5097,7 @@ impl IntegrationManifest {
     /// filter script (`filtered`); never one that is `subscription_only`. Checked when a routine is made or
     /// changed, and again every time the hub sends it to its node.
     pub fn routine_trigger(&self, trigger_id: &str, routine_interval: Option<u64>, filtered: bool) -> Result<&TriggerSpec, String> {
-        if self.runtime.mode == RuntimeMode::RemoteMcp {
-            return Err(format!("{} is a remote MCP server: it has no triggers", self.display()));
-        }
-        let Some(trigger) = self.triggers.iter().find(|t| t.id == trigger_id) else {
-            return Err(format!("{} has no trigger `{trigger_id}`", self.display()));
-        };
+        let trigger = self.known_trigger(trigger_id)?;
         if trigger.subscription_only {
             return Err(format!("`{trigger_id}` is only for a live subscription that ends by itself: a routine would run it around the clock"));
         }
@@ -5114,11 +5109,40 @@ impl IntegrationManifest {
             }
             _ => {}
         }
-        if trigger.command_args.is_empty() {
-            return Err(format!("`{trigger_id}` names no command"));
-        }
         if filtered && !trigger.filter_script_supported {
             return Err(format!("`{trigger_id}` hands its events to the agent whole: it takes no filter script"));
+        }
+        Ok(trigger)
+    }
+
+    /// The trigger a live thread subscription names
+    /// (`integration_subscribe`): as [`IntegrationManifest::routine_trigger`],
+    /// but one that is `subscription_only` too, since a subscription ends by
+    /// itself. Never a routine's or a View's way to one.
+    pub fn subscription_trigger(&self, trigger_id: &str) -> Result<&TriggerSpec, String> {
+        self.known_trigger(trigger_id)
+    }
+
+    /// A live subscription's trigger with the words it runs: its parameters
+    /// and its filter held to what the manifest declares
+    /// ([`IntegrationManifest::trigger_args`]).
+    pub fn plan_subscription_trigger(&self, trigger_id: &str, params: &BTreeMap<String, String>, filter: Option<&pill_proto::TriggerMatchFilter>) -> Result<(&TriggerSpec, Vec<String>), String> {
+        let trigger = self.subscription_trigger(trigger_id)?;
+        let args = self.trigger_args(trigger, params, filter)?;
+        Ok((trigger, args))
+    }
+
+    /// One of `triggers[]` that names a command: never a remote MCP
+    /// server's (it has none, and a webhook is never one).
+    fn known_trigger(&self, trigger_id: &str) -> Result<&TriggerSpec, String> {
+        if self.runtime.mode == RuntimeMode::RemoteMcp {
+            return Err(format!("{} is a remote MCP server: it has no triggers", self.display()));
+        }
+        let Some(trigger) = self.triggers.iter().find(|t| t.id == trigger_id) else {
+            return Err(format!("{} has no trigger `{trigger_id}`", self.display()));
+        };
+        if trigger.command_args.is_empty() {
+            return Err(format!("`{trigger_id}` names no command"));
         }
         Ok(trigger)
     }

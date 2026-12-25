@@ -845,7 +845,10 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // 221 since NI-W5's `integration_outward_send` (an email or invite the
     // member approved in Inbox, sent once; deferred, never core, held from a
     // reader).
-    assert!(worker.len() <= 221, "{} worker tools", worker.len());
+    // 224 since a thread's live subscriptions (`integration_subscribe`,
+    // `integration_unsubscribe`, `integration_subscriptions`; +3; deferred,
+    // never core, listed by a hub that offers them alone).
+    assert!(worker.len() <= 224, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1374,9 +1377,17 @@ mod ceilings {
     // `WORKER_TOOLS`, under 1 KB as sent): worker 221, writer 228, Hive 351,
     // home 553, owner 596. Worker/owner byte ceilings rise to the next 500 B
     // step for the combined AVW-1 + NI-W5 surface.
-    pub const WORKER_BYTES: usize = 229_000;
-    pub const WRITER_TOOLS: usize = 228;
-    pub const WRITER_BYTES: usize = 235_500;
+    // A thread's live subscriptions (`integrations::subscriptions`, +3 to
+    // every tier through `WORKER_TOOLS`; deferred, never core; only on a hub
+    // that offers `integration_subscriptions`, counted here as the most there
+    // is): worker 224, writer 231, Hive 354, home 556, owner 599. They add
+    // 1_774 B as sent to each (`job_01MAQJX14597XAMXG4Q0X01ZN4`), so each byte
+    // ceiling rises by 2_000 B: worker 229_000 -> 231_000, writer 235_500 ->
+    // 237_500, Hive 386_000 -> 388_000, home 560_000 -> 562_000, owner
+    // 604_500 -> 606_500.
+    pub const WORKER_BYTES: usize = 231_000;
+    pub const WRITER_TOOLS: usize = 231;
+    pub const WRITER_BYTES: usize = 237_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1426,8 +1437,9 @@ mod ceilings {
     // Hive 349, measured 383_505 B (`job_01MAQ0JWM3C8QHTGP4WFYVBYJ3`); ceiling
     // rises to the next 500 B (383_500 -> 384_000).
     // AVW-1's `secret_store` (+1) + NI-W5's `integration_outward_send` (+1): Hive 351.
-    pub const HIVE_TOOLS: usize = 351;
-    pub const HIVE_BYTES: usize = 386_000;
+    // Live subscriptions (+3, see the worker's note): Hive 354.
+    pub const HIVE_TOOLS: usize = 354;
+    pub const HIVE_BYTES: usize = 388_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1581,10 +1593,11 @@ mod ceilings {
     // Appearance Wave A1: `member_set_ui_prefs`'s `appearance` adds 2_775 B
     // (neither a worker's nor the Hive's), on a hub that offers it alone;
     // home and owner byte ceilings raised by +3_000 B over AVW-1 + NI-W5.
-    pub const HOME_TOOLS: usize = 553;
-    pub const HOME_BYTES: usize = 560_000;
-    pub const OWNER_TOOLS: usize = 596;
-    pub const OWNER_BYTES: usize = 604_500;
+    // Live subscriptions (+3, see the worker's note): home 556, owner 599.
+    pub const HOME_TOOLS: usize = 556;
+    pub const HOME_BYTES: usize = 562_000;
+    pub const OWNER_TOOLS: usize = 599;
+    pub const OWNER_BYTES: usize = 606_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

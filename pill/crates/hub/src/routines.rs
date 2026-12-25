@@ -33,6 +33,18 @@
 //!   (`parked`) crashes it in the record at once; one refused for room on
 //!   its node is no crash. Turned on or put in test again, it starts afresh
 //!   (`restart_nonce`).
+//! - **One watcher for all who listen.** On a hub that offers live
+//!   subscriptions, an integration's trigger runs once on its node for
+//!   everyone who listens to it there with the same parameters
+//!   ([`watch_key`]): routines, Views' leases and threads' subscriptions
+//!   ([`Fans`]). Shared, it reads no filter of its own: every event comes to
+//!   the hub, which reads each listener's ([`Worker::watch_event`]), so no
+//!   one's filter has the node note as seen what another waits for. It runs
+//!   under a routine's own id wherever one listens, so the routine goes on
+//!   from there once the others left, and under one of the hub's making where
+//!   none does; each time that changes its node hands over what it kept
+//!   ([`Seat`]). A subscription's trouble is its own: while one listens, a
+//!   failing trigger is never held against a routine beside it.
 //! - **Gates and scripts.** A run the record says is due
 //!   (`routine.gate_due`, `routine.script_due`, or one left waiting by a
 //!   hub that stopped) is sent to its node with what set it off; its end
@@ -55,13 +67,15 @@ use pill_proto::fleet::NodeUpdateState;
 use pill_proto::integrations_exec::{CallsHeld, IntegrationOp, IntegrationResult, NotHeld};
 use pill_proto::wire::{
     HubFrame, RoutineScriptCancel, RoutineScriptIntegration, RoutineScriptResultFrame, RoutineScriptRun, RoutineScriptStage, RoutineWatchEventFrame, RoutineWatchSpec,
-    RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE,
+    IntegrationTriggerRun, RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_SHARED_FEATURE,
+    INTEGRATION_TRIGGER_V2_FEATURE,
 };
+use pill_proto::integration_subscriptions::{IntegrationSubscription, SubscriptionStatus};
 use pill_proto::{
-    bounded_payload, debounce_or_default, evaluate_gate_result, truncate_utf8, Actor, Command, Compartment, CompartmentId, Event, EventKind,
-    GateEvaluation, GateMode, Millis, Node, NodeId, Place, PlaceState, Project, ProjectId, ProjectReach, ProjectState, Reach, RoutineDoes, RoutineEventFilter,
+    bounded_payload, debounce_or_default, evaluate_gate_result, truncate_utf8, Actor, CapabilityTier, Command, Compartment, CompartmentId, Event, EventKind,
+    GateEvaluation, GateMode, IntegrationTriggerWatch, Millis, Node, NodeId, NormalizedTriggerEvent, Place, PlaceState, Project, ProjectId, ProjectReach, ProjectState, Reach, RoutineDoes, RoutineEventFilter,
     RoutineId, RoutineRunsOn, RoutineState, RoutineWatch, RoutineWatchReport, RoutineWhen, RowKind, Run, RunId, RunStage, RunTrigger, Scope,
-    ThreadReach, ROUTINE_ERROR_MAX, ROUTINE_PAYLOAD_MAX,
+    ThreadReach, TriggerMatchFilter, ROUTINE_ERROR_MAX, ROUTINE_PAYLOAD_MAX,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
@@ -70,6 +84,7 @@ use tokio::task::JoinHandle;
 use crate::clock::Clock;
 use crate::connections::{self, Serving};
 use crate::files::IntegrationCallError;
+use crate::integrations::subscriptions::{self, HostState, Seat, Standing, Subscriptions, Taken, Told};
 use crate::keys::Keys;
 use crate::nodes::{NodeNow, Nodes};
 use crate::record::Record;
@@ -77,6 +92,8 @@ use crate::record::Record;
 /// How long a due gate or script waits for a node that may run it before
 /// its run fails.
 pub const DISPATCH_WAIT_MS: Millis = 30_000;
+/// How long what a subscription's thread could not be told now waits.
+const TELL_AGAIN_MS: Millis = 5_000;
 /// How long past its own timeout a node may take to answer a gate or a
 /// script before its run fails.
 pub const ANSWER_GRACE_MS: Millis = 30_000;
@@ -117,6 +134,11 @@ pub(crate) enum Msg {
     /// Views' leases changed (opened, closed, rebound, let go): their
     /// refresh watches are worked out again.
     ViewWatchesChanged,
+    /// A thread's subscription was made or ended.
+    SubscriptionsChanged,
+    /// What gathered for a subscription is to be told (its debounce is over,
+    /// or it could not be told before).
+    SubscriptionDue(String, tokio::time::Instant),
 }
 
 /// How a gate's integration call ended: what it printed (scrubbed on its
@@ -171,8 +193,12 @@ impl Routines {
     /// it runs each refresh trigger a live lease's adapter names beside the
     /// routines' own watchers ([`Worker::view_refresh`]), each event letting
     /// that provider's snapshots go and telling its leases to list again.
+    ///
+    /// With `subscriptions` (a hub that offers them), it runs threads' live
+    /// subscriptions too, and a trigger several listen to once for them all;
+    /// with none, each routine's and View's runs by itself.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn start(record: Record, nodes: Nodes, keys: Arc<Keys>, clock: Arc<dyn Clock>, plugins: Arc<crate::custom_plugins::CustomPlugins>, every: Duration, views: Option<(Arc<crate::view_contracts::ViewContracts>, crate::clients::Lines)>) -> (Arc<Routines>, Vec<JoinHandle<()>>) {
+    pub(crate) fn start(record: Record, nodes: Nodes, keys: Arc<Keys>, clock: Arc<dyn Clock>, plugins: Arc<crate::custom_plugins::CustomPlugins>, every: Duration, views: Option<(Arc<crate::view_contracts::ViewContracts>, crate::clients::Lines)>, subscriptions: Option<Arc<Subscriptions>>) -> (Arc<Routines>, Vec<JoinHandle<()>>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let told = tx.clone();
         record.subscribe(move |events| {
@@ -187,9 +213,23 @@ impl Routines {
         // stage anything: only runs staged by then were left by a stopped
         // hub.
         let start_rev = record.revision();
-        let mut worker = Worker::new(record, nodes, keys, clock, start_rev);
+        let mut worker = Worker::new(record, nodes.clone(), keys, clock, start_rev);
         worker.tx = Some(tx.clone());
         worker.plugins = plugins;
+        if let Some(subscriptions) = subscriptions {
+            let woken = tx.clone();
+            subscriptions.wire(
+                Arc::new(move || {
+                    let _ = woken.send(Msg::SubscriptionsChanged);
+                }),
+                Arc::new(move |node, run| host_state(nodes.connected_now().iter().find(|(id, _)| id == node).map(|(_, now)| now), run, true)),
+            );
+            worker.fans.seats = subscriptions.seats().unwrap_or_else(|err| {
+                eprintln!("pill-hub: routines: which watchers were shared could not be read: {err}");
+                HashMap::new()
+            });
+            worker.subscriptions = Some(subscriptions);
+        }
         if let Some((contracts, feed)) = views {
             let woken = tx.clone();
             contracts.on_leases_changed(Arc::new(move || {
@@ -377,12 +417,422 @@ fn trigger_wait(run: &pill_proto::wire::IntegrationTriggerRun, says: impl Fn(&st
     trigger_update_wait(&run.run, says)
 }
 
+/// How the machine that keeps an integration stands for a trigger's run:
+/// `now` is its connection, none while it is away. `subscribed`: a thread's
+/// subscription listens, which only a machine that shares a trigger runs.
+fn host_state(now: Option<&NodeNow>, run: &IntegrationTriggerRun, subscribed: bool) -> HostState {
+    let Some(now) = now else { return HostState::Away("the machine that keeps its integration is away".into()) };
+    let says = |feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
+    let why = if !runs_triggers(now) {
+        Some("the machine that keeps its integration runs a pill.dev from before integration triggers: update it")
+    } else {
+        trigger_not_held(now, run).map(|why| match why {
+            NotHeld::NoEgress => "the machine that keeps its integration runs a pill.dev from before integrations' network egress confinement: update it",
+            NotHeld::NoSandbox => "the machine that keeps its integration cannot hold an integration's run in its own sandbox (its system has none pill can use), and this trigger runs only held in one",
+            NotHeld::NeedsSetup => "the machine that keeps its integration runs Windows without the one-time administrator setup this trigger needs to reach the network: run `pill-node setup-windows-confinement` there as an administrator, with Pill up to date",
+            NotHeld::RunsOnce => "the machine that keeps its integration runs Windows, which cannot hold a trigger that streams, and this one runs only held: use one that polls, or keep the integration on another machine",
+        })
+    };
+    if let Some(why) = why {
+        return HostState::Unable(why.into());
+    }
+    if let Some(why) = trigger_wait(run, says) {
+        return HostState::Unable(why.into());
+    }
+    if subscribed && !says(INTEGRATION_TRIGGER_SHARED_FEATURE) {
+        return HostState::Unable("the machine that keeps its integration runs a pill.dev from before live subscriptions: update it".into());
+    }
+    HostState::Ready
+}
+
+/// Who listens to an integration's trigger, each by a filter of its own.
+#[derive(Clone, Debug, PartialEq)]
+enum Listener {
+    /// Set off by each event, said with its profile as `profile` names it.
+    Routine { id: RoutineId, profile: String, filter: Option<TriggerMatchFilter> },
+    /// A View's leases on this provider, told to list again.
+    View { provider_ref: String },
+    /// A thread's live subscription.
+    Subscription { id: String, filter: Option<TriggerMatchFilter> },
+}
+
+impl Listener {
+    fn filter(&self) -> Option<&TriggerMatchFilter> {
+        match self {
+            Listener::Routine { filter, .. } | Listener::Subscription { filter, .. } => filter.as_ref(),
+            Listener::View { .. } => None,
+        }
+    }
+
+    fn routine(&self) -> Option<&RoutineId> {
+        match self {
+            Listener::Routine { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    fn subscription(&self) -> Option<&str> {
+        match self {
+            Listener::Subscription { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether `other` is the same one, whatever its filter is now.
+    fn is(&self, other: &Listener) -> bool {
+        match (self, other) {
+            (Listener::Routine { id: a, .. }, Listener::Routine { id: b, .. }) => a == b,
+            (Listener::View { provider_ref: a }, Listener::View { provider_ref: b }) => a == b,
+            (Listener::Subscription { id: a, .. }, Listener::Subscription { id: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// A listener that is to have its trigger run now, and the run it alone
+/// would make.
+struct Wanted {
+    listener: Listener,
+    /// What it runs under when it is alone: a routine's or a View's refresh
+    /// watch's own id. None for a subscription, never run so.
+    alone: Option<RoutineWatchSpec>,
+    host: NodeId,
+    run: IntegrationTriggerRun,
+    /// [`watch_key`].
+    key: String,
+    /// The level it was planned at.
+    tier: CapabilityTier,
+    /// The trigger's own `filter_fields`.
+    filter_fields: Vec<String>,
+}
+
+/// What an integration's trigger runs once for: its machine, its integration,
+/// its profile (by its own id, however a listener names it), its trigger (by
+/// the id its manifest gives it), its parameters, and whether it is held in
+/// its machine's sandbox. Filters are no part of it: they are read per
+/// listener. Nor is a level: the least of its listeners' is run at.
+fn watch_key(host: &NodeId, run: &IntegrationTriggerRun, profile: Option<&pill_proto::IntegrationProfileRow>) -> String {
+    key_of(host, &run.integration_id, profile.map(|p| p.id.as_str()), &run.trigger_id, &run.params, run.run.proxied)
+}
+
+fn key_of(host: &NodeId, integration: &str, profile: Option<&str>, trigger: &str, params: &BTreeMap<String, String>, confined: bool) -> String {
+    serde_json::json!([host, integration, profile.unwrap_or(pill_proto::integrations_exec::DEFAULT_PROFILE), trigger, params, confined]).to_string()
+}
+
+/// The machine a [`watch_key`] is of.
+fn host_of(key: &str) -> Option<NodeId> {
+    serde_json::from_str::<Vec<serde_json::Value>>(key).ok()?.first()?.as_str()?.parse().ok()
+}
+
+/// A trigger's `filter_fields`, as its manifest declares them.
+fn filter_fields(entry: &crate::integrations::Entry, trigger: &str) -> Vec<String> {
+    entry.manifest.triggers.iter().find(|t| t.id == trigger).map(|t| t.filter_fields.clone()).unwrap_or_default()
+}
+
+/// Whether an event, as its node said it, is for a listener with `filter`.
+/// A line that is no event (none a node says) is everyone's.
+fn is_for(filter: Option<&TriggerMatchFilter>, event: Option<&NormalizedTriggerEvent>) -> bool {
+    match (filter, event) {
+        (Some(filter), Some(event)) => filter.may_match(event),
+        _ => true,
+    }
+}
+
+/// An integration's trigger as it runs on a node, and everyone who listens.
+struct Fan {
+    key: String,
+    node: NodeId,
+    fingerprint: String,
+    /// What it ran as before for the same trigger (another interval, alone,
+    /// under another id): what those still say as they stop is taken, for
+    /// their node has noted it as seen.
+    earlier: Vec<String>,
+    listeners: Vec<Listener>,
+    /// The event its lines are: the trigger's id.
+    trigger: String,
+    /// Raised to start it again.
+    nonce: u64,
+    /// How its node last said it stands.
+    report: Option<RoutineWatchReport>,
+}
+
+/// The most of what a trigger ran as before that is still taken.
+const EARLIER_MOST: usize = 8;
+
+impl Fan {
+    /// Whether what `node` says under `fingerprint` is of this trigger.
+    fn hears(&self, node: &NodeId, fingerprint: &str) -> bool {
+        self.node == *node && (self.fingerprint == fingerprint || self.earlier.iter().any(|earlier| earlier == fingerprint))
+    }
+
+    fn parked(&self) -> bool {
+        matches!(self.report, Some(RoutineWatchReport::Failed { parked: true, .. }))
+    }
+
+    /// Whether a thread's subscription listens.
+    fn subscribed(&self) -> bool {
+        self.listeners.iter().any(|l| l.subscription().is_some())
+    }
+
+    fn listens(&self, routine: &RoutineId) -> bool {
+        self.listeners.iter().any(|l| l.routine() == Some(routine))
+    }
+
+    /// Whether its node, which gave up on it, is to try it again: for one
+    /// who came to it since, or because a subscription that listened left (what
+    /// it asked for may be all that failed).
+    fn tries_again(&self, now: &[Listener]) -> bool {
+        let gone = |one: &Listener| !now.iter().any(|l| l.is(one));
+        self.parked() && (now.iter().any(|l| !self.listeners.iter().any(|was| was.is(l))) || self.listeners.iter().any(|was| was.subscription().is_some() && gone(was)))
+    }
+}
+
+/// How a trigger stands, as a routine that listens to it is told: beside a
+/// subscription (`subscribed`) a failure is no crash of the routine's, for it
+/// may be of what the subscription alone asked. It waits; its node says how it
+/// does by itself once the subscription is gone.
+fn for_routine(report: &RoutineWatchReport, subscribed: bool) -> RoutineWatchReport {
+    match report {
+        RoutineWatchReport::Failed { node, error, .. } if subscribed => RoutineWatchReport::Waiting { node: Some(node.clone()), reason: error.clone() },
+        report => report.clone(),
+    }
+}
+
+/// Integrations' triggers as they run, and under which id each does.
+#[derive(Default)]
+struct Fans {
+    /// Those sent now, by the id each runs under: a routine's, a View's
+    /// refresh watch's ([`view_watch_id`]) or one of its own
+    /// ([`shared_watch_id`]).
+    running: HashMap<RoutineId, Fan>,
+    /// Which id each trigger last ran under, by its [`watch_key`], as the hub
+    /// keeps it.
+    seats: HashMap<String, Seat>,
+    /// An id a trigger ran under before, and the one it runs under since.
+    moved: HashMap<RoutineId, RoutineId>,
+}
+
+/// The watchers each node is sent.
+type Sent = Vec<(NodeId, RoutineWatchSpec)>;
+
+/// How each routine stands whose node says nothing of it.
+type Reports = Vec<(RoutineId, RoutineWatchReport)>;
+
+/// What comes of working out who listens to what ([`Fans::seat`]).
+#[derive(Default)]
+struct Seated {
+    /// What each node is sent.
+    sent: Sent,
+    /// How each routine stands whose node says nothing of it: one that began,
+    /// or stopped, listening to a trigger that runs on.
+    reports: Reports,
+    /// What each subscription that joined a trigger in trouble waits for.
+    waits: Vec<(String, NodeId, String)>,
+    /// Seats to keep, or (none) to let go.
+    seats: Vec<(String, Option<Seat>)>,
+    /// Ids whose kept state its node is to forget.
+    forget: Vec<(NodeId, RoutineId)>,
+    /// Ids that ran on a node and run nowhere now.
+    gone: Vec<(RoutineId, NodeId)>,
+}
+
+impl Fans {
+    /// The trigger a word of `routine`'s watcher from `node` is of: the one
+    /// that runs under that id now, or that did before and whose last words
+    /// still come.
+    fn hearing(&self, routine: &RoutineId, node: &NodeId, fingerprint: &str) -> Option<RoutineId> {
+        let hears = |id: &&RoutineId| self.running.get(*id).is_some_and(|fan| fan.hears(node, fingerprint));
+        Some(routine).filter(hears).or_else(|| self.moved.get(routine).filter(hears)).cloned()
+    }
+
+    /// Whether a routine's trigger runs, under whatever id.
+    fn serves(&self, routine: &RoutineId) -> bool {
+        self.running.values().any(|fan| fan.listens(routine))
+    }
+
+    /// Whether what `routine` kept may still be on its node for another
+    /// watcher to go on from.
+    fn handed_on(&self, routine: &RoutineId) -> bool {
+        self.seats.values().any(|seat| !seat.adopted && seat.id != *routine && seat.adopt.iter().any(|from| from.routine == routine.as_str()))
+    }
+
+    /// `id`'s node said a word of it as it runs now: it has what it goes on
+    /// from. The seat to keep, when that is news.
+    fn heard(&mut self, id: &RoutineId) -> Option<(String, Seat)> {
+        let key = &self.running.get(id)?.key;
+        let seat = self.seats.get_mut(key).filter(|seat| seat.id == *id && !seat.adopted && !seat.adopt.is_empty())?;
+        seat.adopted = true;
+        Some((key.clone(), seat.clone()))
+    }
+
+    /// Gives each trigger wanted the id it runs under and what its node is
+    /// told: one for all who listen to the same ([`watch_key`]) where its node
+    /// can share it (`shares`), else each by itself.
+    ///
+    /// It runs under a listening routine's own id: the one it has, else the
+    /// oldest's. With no routine, a lone View's; else the one it has, while
+    /// that is the hub's or a listening View's; else a new one of the hub's
+    /// (`mark` makes each its own, so nothing said late of one before it is
+    /// ever taken for it). Whenever it changes, its node hands over what it
+    /// kept ([`Seat::handed_on`]). `held`: what those who only wait listen to,
+    /// whose seat is kept. So is one that nobody listens to now, whosever id
+    /// it is under, while a routine that listened to it is there
+    /// (`existing`): once back, it goes on from the one state its node has
+    /// ([`Seat::goes_on_for`]).
+    fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, shares: impl Fn(&NodeId) -> bool, mut mark: impl FnMut() -> String) -> Seated {
+        let mut together: BTreeMap<String, Vec<Wanted>> = BTreeMap::new();
+        let mut alone: Vec<Wanted> = Vec::new();
+        for one in wanted {
+            if shares(&one.host) {
+                together.entry(one.key.clone()).or_default().push(one);
+            } else {
+                alone.push(one);
+            }
+        }
+        let was = std::mem::take(&mut self.running);
+        let mut running: HashMap<RoutineId, Fan> = HashMap::new();
+        let mut out = Seated::default();
+        for one in alone {
+            let Some(spec) = one.alone else { continue };
+            let fan = fan_after(was.get(&spec.routine).filter(|fan| fan.key == one.key), one.key, one.host.clone(), &spec, vec![one.listener]);
+            running.insert(spec.routine.clone(), fan);
+            out.sent.push((one.host, spec));
+        }
+        for (key, group) in together {
+            // The only one there is goes as it always went.
+            let lone = group.first().filter(|_| group.len() == 1).and_then(|one| one.alone.as_ref());
+            // A View back by itself has its own id, and what is kept there:
+            // the routines it is kept for lose nothing by it.
+            let goes_on = |seat: &Seat| lone.is_some_and(|spec| spec.routine == seat.id) || seat.goes_on_for(group.iter().filter_map(|one| one.listener.routine()));
+            let (before, let_go) = match self.seats.get(&key).cloned() {
+                Some(seat) if goes_on(&seat) => (Some(seat), None),
+                seat => (None, seat),
+            };
+            out.forget.extend(let_go.filter(|seat| seat.own).map(|seat| (group[0].host.clone(), seat.id)));
+            let of_its_own = |id: &RoutineId| group.iter().find(|one| one.alone.as_ref().is_some_and(|spec| spec.routine == *id));
+            let has = |id: &RoutineId| group.iter().any(|one| one.listener.routine() == Some(id));
+            let kept = before.as_ref().map(|seat| &seat.id);
+            let id = kept
+                .filter(|id| has(id))
+                .or_else(|| group.iter().filter_map(|one| one.listener.routine()).min())
+                .or_else(|| lone.map(|spec| &spec.routine))
+                .or_else(|| kept.filter(|id| before.as_ref().is_some_and(|seat| seat.own) || of_its_own(id).is_some()))
+                .cloned();
+            let (id, new_epoch) = id.map_or_else(
+                || {
+                    let mark = mark();
+                    (shared_watch_id(&key, &mark), mark)
+                },
+                |id| (id, String::new()),
+            );
+            let lead = of_its_own(&id);
+            let (profile_id, epoch) = match (before.as_ref().filter(|seat| seat.id == id), lead) {
+                // Shared, a routine's reset (or another name for its profile)
+                // is not the others' to miss events over: it is taken up once
+                // it is by itself.
+                (Some(seat), _) if lone.is_none() => (seat.profile_id.clone(), seat.epoch.clone()),
+                (_, Some(lead)) => (lead.run.profile_id.clone(), lead.run.cursor_epoch.clone()),
+                (Some(seat), None) => (seat.profile_id.clone(), seat.epoch.clone()),
+                (None, None) => (group[0].run.profile_id.clone(), new_epoch),
+            };
+            let (adopt, adopted) = match &before {
+                None => (Vec::new(), false),
+                // Reset: it goes on from nothing.
+                Some(seat) if seat.id == id && seat.epoch != epoch => (Vec::new(), false),
+                Some(seat) if seat.id == id && seat.profile_id == profile_id => (seat.adopt.clone(), seat.adopted),
+                Some(seat) => (seat.handed_on(), false),
+            };
+            let mut routines: Vec<RoutineId> = before.as_ref().map(|seat| seat.routines.iter().filter(|routine| existing.contains(*routine)).cloned().collect()).unwrap_or_default();
+            for routine in group.iter().filter_map(|one| one.listener.routine()) {
+                if !routines.contains(routine) {
+                    routines.push(routine.clone());
+                }
+            }
+            let seat = Seat { id: id.clone(), own: lead.is_none(), profile_id, epoch, adopt, adopted, routines, stopped: false };
+            if before.as_ref() != Some(&seat) {
+                out.seats.push((key.clone(), Some(seat.clone())));
+                self.seats.insert(key.clone(), seat.clone());
+            }
+            let ran_as = before.as_ref().and_then(|seat| was.get(&seat.id)).filter(|fan| fan.key == key);
+            if let Some(seat) = before.as_ref().filter(|seat| seat.id != id) {
+                self.moved.values_mut().filter(|now| **now == seat.id).for_each(|now| *now = id.clone());
+                self.moved.insert(seat.id.clone(), id.clone());
+            }
+
+            let listeners: Vec<Listener> = group.iter().map(|one| one.listener.clone()).collect();
+            let joined: Vec<Listener> = listeners.iter().filter(|l| !ran_as.is_some_and(|fan| fan.listeners.iter().any(|was| was.is(l)))).cloned().collect();
+            let host = group[0].host.clone();
+            let mut spec = lone.cloned().unwrap_or_else(|| {
+                let nonce = ran_as.map_or(0, |fan| fan.nonce + u64::from(fan.tries_again(&listeners)));
+                shared_spec(&group, &seat, nonce)
+            });
+            if let Some(run) = spec.integration.as_mut().filter(|_| !seat.adopt.is_empty()) {
+                run.adopt = seat.adopt.clone();
+                spec.fingerprint = sha256_hex(&format!("{}\n{}", spec.fingerprint, serde_json::to_string(&seat.adopt).unwrap_or_default()));
+            }
+            let fan = fan_after(ran_as, key, host.clone(), &spec, listeners);
+            for one in joined {
+                match (&one, &fan.report) {
+                    // One that goes on as it was says nothing anew: who joined
+                    // it is told how it stands.
+                    (Listener::Routine { id, .. }, Some(report)) => out.reports.push((id.clone(), for_routine(report, fan.subscribed()))),
+                    (Listener::Subscription { id, .. }, Some(RoutineWatchReport::Failed { error: why, .. } | RoutineWatchReport::Waiting { reason: why, .. })) => out.waits.push((id.clone(), host.clone(), why.clone())),
+                    _ => {}
+                }
+                // A routine that listens through another's id has no use for
+                // what it kept by itself: read on from there one day, it would
+                // be told again what it is told meanwhile.
+                if let Some(routine) = one.routine().filter(|routine| **routine != id) {
+                    out.forget.push((host.clone(), routine.clone()));
+                }
+            }
+            running.insert(id, fan);
+            out.sent.push((host, spec));
+        }
+        // A trigger nobody listens to any more: its seat is kept while a
+        // routine that listened to it is there. Any other is let go, and what
+        // it kept under an id of its own with it.
+        let runs: HashSet<&String> = running.values().map(|fan| &fan.key).collect();
+        let over: Vec<String> = self.seats.keys().filter(|key| !runs.contains(key) && !held.contains(*key)).cloned().collect();
+        for key in over {
+            if let Some(seat) = self.seats.get_mut(&key).filter(|seat| seat.routines.iter().any(|routine| existing.contains(routine))) {
+                if !seat.stopped {
+                    seat.stopped = true;
+                    if std::mem::take(&mut seat.adopted) {
+                        seat.adopt.clear();
+                    }
+                    out.seats.push((key, Some(seat.clone())));
+                }
+                continue;
+            }
+            let Some(seat) = self.seats.remove(&key) else { continue };
+            if let Some(host) = host_of(&key).filter(|_| seat.own) {
+                out.forget.push((host, seat.id));
+            }
+            out.seats.push((key, None));
+        }
+        for (id, fan) in &was {
+            if !running.contains_key(id) {
+                out.gone.push((id.clone(), fan.node.clone()));
+            }
+            // A routine that no longer listens to one that ran under another's
+            // id: its node says nothing of it.
+            let left = fan.listeners.iter().filter_map(Listener::routine).filter(|routine| *routine != id && !running.values().any(|fan| fan.listens(routine)));
+            out.reports.extend(left.map(|routine| (routine.clone(), RoutineWatchReport::Stopped { reason: None })));
+        }
+        self.moved.retain(|was, now| was != now && running.contains_key(now));
+        self.running = running;
+        out.forget.retain(|(_, id)| !self.handed_on(id));
+        out
+    }
+}
+
 /// Where an integration trigger goes now.
 enum TriggerPlaced {
-    /// To this node, as this watcher.
-    Sent(NodeId, Box<RoutineWatchSpec>),
-    /// Nowhere yet: why, and the node it waits for.
-    Wait(String, Option<NodeId>),
+    /// To its machine.
+    Sent(Box<Wanted>),
+    /// Nowhere yet: why, the node it waits for, and what it is of.
+    Wait(String, Option<NodeId>, String),
     /// Nowhere until something changes (its grant, its manifest, its
     /// machine's pairing): why.
     Refused(String),
@@ -394,6 +844,71 @@ enum TriggerPlaced {
 pub fn trigger_fingerprint(trigger: &pill_proto::IntegrationTriggerWatch, run: &pill_proto::wire::IntegrationTriggerRun) -> String {
     let text = format!("{}\n{}", serde_json::to_string(trigger).unwrap_or_default(), serde_json::to_string(run).unwrap_or_default());
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a node is told of a trigger several listen to, under `seat`: run at
+/// the least level any of them is given and as often as the quickest asks,
+/// with no filter (each is read here), and nothing left out for coming all at
+/// once. What it asks beyond that is what those who listen now ask for.
+fn shared_spec(group: &[Wanted], seat: &Seat, nonce: u64) -> RoutineWatchSpec {
+    let least = group.iter().min_by_key(|one| (one.tier, one.alone.as_ref().map(|spec| spec.routine.clone()))).expect("somebody listens");
+    let run = IntegrationTriggerRun {
+        profile_id: seat.profile_id.clone(),
+        cursor_epoch: seat.epoch.clone(),
+        poll_interval_secs: group.iter().map(|one| one.run.poll_interval_secs).min().unwrap_or_default(),
+        match_filter: None,
+        shared: true,
+        require_jid_resolve: group.iter().any(|one| one.listener.filter().is_some_and(TriggerMatchFilter::reads_whatsapp_jid)),
+        keep_fields: least.filter_fields.clone(),
+        adopt: Vec::new(),
+        ..least.run.clone()
+    };
+    RoutineWatchSpec {
+        routine: seat.id.clone(),
+        script: RoutineWatchSpec::trigger_placeholder(),
+        fingerprint: sha256_hex(&serde_json::to_string(&run).unwrap_or_default()),
+        content_sha256: None,
+        debounce_ms: pill_proto::DEBOUNCE_MIN_MS,
+        coalesce: true,
+        env: BTreeMap::new(),
+        restart_nonce: nonce,
+        integration: Some(run),
+    }
+}
+
+/// A trigger as `spec` runs it now. `ran_as`: as it ran before, for the same
+/// [`watch_key`], whose last words are still taken; unchanged, how it stands
+/// is too.
+fn fan_after(ran_as: Option<&Fan>, key: String, node: NodeId, spec: &RoutineWatchSpec, listeners: Vec<Listener>) -> Fan {
+    let mut earlier: Vec<String> = ran_as.map(|fan| fan.earlier.iter().chain([&fan.fingerprint]).filter(|was| **was != spec.fingerprint).cloned().collect()).unwrap_or_default();
+    earlier.drain(..earlier.len().saturating_sub(EARLIER_MOST));
+    let report = ran_as.filter(|fan| fan.fingerprint == spec.fingerprint && fan.nonce == spec.restart_nonce).and_then(|fan| fan.report.clone());
+    let trigger = spec.integration.as_ref().map(|run| run.trigger_id.clone()).unwrap_or_default();
+    Fan { key, node, fingerprint: spec.fingerprint.clone(), earlier, listeners, trigger, nonce: spec.restart_nonce, report }
+}
+
+/// What came of a call on the hub's own files, a failure said in the log.
+fn or_said<T>(done: Result<T, String>) -> Option<T> {
+    done.map_err(|err| eprintln!("pill-hub: routines: {err}")).ok()
+}
+
+/// How a watcher stands as its node said it, by that node, whatever node the
+/// report names.
+fn reported(node: &NodeId, frame: RoutineWatchStateFrame) -> RoutineWatchReport {
+    match frame.report {
+        // Refused for room on its node: no crash, and nothing to back off
+        // from; it waits, and is tried again with its next sync.
+        RoutineWatchReport::Failed { error, .. } if frame.capacity_limit && !frame.parked => RoutineWatchReport::Waiting { node: Some(node.clone()), reason: error },
+        RoutineWatchReport::Failed { error, parked, .. } => RoutineWatchReport::Failed { node: node.clone(), error, parked: parked || frame.parked },
+        RoutineWatchReport::Starting { .. } => RoutineWatchReport::Starting { node: node.clone() },
+        RoutineWatchReport::Running { started_at, .. } => RoutineWatchReport::Running { node: node.clone(), started_at },
+        RoutineWatchReport::Waiting { reason, .. } => RoutineWatchReport::Waiting { node: Some(node.clone()), reason },
+        stopped @ RoutineWatchReport::Stopped { .. } => stopped,
+    }
 }
 
 /// A gate's integration call, as its node answered it: what it printed
@@ -670,9 +1185,6 @@ pub(crate) type Reached = HashMap<Option<ProjectId>, (HashMap<String, bool>, boo
 struct Assigned {
     node: NodeId,
     fingerprint: String,
-    /// The event its lines are, for an integration's trigger (its id);
-    /// none for a watcher (`watch`).
-    event: Option<String>,
 }
 
 /// A gate or script sent to a node, until it answers.
@@ -767,22 +1279,30 @@ struct Worker {
     view_contracts: Option<Arc<crate::view_contracts::ViewContracts>>,
     /// The members' lines, where a View's slot is told to list again.
     feed: Option<crate::clients::Lines>,
-    /// Views' refresh watches sent now, by their own id (never a routine's,
-    /// [`view_watch_id`]): kept apart from `watchers`, so none is ever
-    /// said to the record.
-    view_watches: HashMap<RoutineId, ViewWatch>,
-    /// Every id a View's refresh watch was sent under since the hub
-    /// started: a word on one let go since is dropped, never the record's.
-    view_known: HashSet<RoutineId>,
-}
-
-/// A View's refresh watch: where it runs, as what, and the provider whose
-/// leases each of its events tells to list again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ViewWatch {
-    node: NodeId,
-    fingerprint: String,
-    provider_ref: String,
+    /// Integrations' triggers, one for all who listen to the same.
+    fans: Fans,
+    /// Threads' live subscriptions, where this hub offers them.
+    subscriptions: Option<Arc<Subscriptions>>,
+    /// Those that listened as last read: what goes on running while the
+    /// hub's file of them cannot be.
+    listening: Vec<IntegrationSubscription>,
+    /// The threads that hold one now.
+    subscribed: HashSet<String>,
+    /// When the subscriptions are to be looked at next: the next one's time
+    /// is out, or one could not be dealt with before.
+    next_look: Option<Millis>,
+    /// When each subscription with a [`Msg::SubscriptionDue`] on its way is
+    /// told.
+    due_soon: HashMap<String, tokio::time::Instant>,
+    /// Routines removed, whose kept state is forgotten once who goes on from
+    /// it is worked out.
+    removed: Vec<RoutineId>,
+    /// Those gone whose watcher's last lines may still come, under the id
+    /// another took over.
+    late: HashSet<RoutineId>,
+    /// The record could not be read as the watchers were last worked out:
+    /// they are again on the next tick.
+    unsettled: bool,
 }
 
 /// The cursor epoch every View's refresh watch is planned under.
@@ -795,8 +1315,21 @@ const VIEW_REFRESH_EPOCH: &str = "view-contract-refresh-v1";
 /// `SHA-256("view-contract-refresh-v1|<host>|<provider_ref>|<trigger>")` in
 /// Crockford base 32.
 pub(crate) fn view_watch_id(host: &NodeId, provider_ref: &str, trigger: &str) -> RoutineId {
+    made_id(&format!("{VIEW_REFRESH_EPOCH}|{host}|{provider_ref}|{trigger}"))
+}
+
+/// The id a trigger runs under when it runs under no routine's or View's:
+/// its own for each time one is made (`mark`, kept with its [`Seat`]), so its
+/// node never takes a late word of one that ended for the next, and none a
+/// routine is ever given, as [`view_watch_id`].
+fn shared_watch_id(key: &str, mark: &str) -> RoutineId {
+    made_id(&format!("integration-trigger-shared-v1|{key}|{mark}"))
+}
+
+/// `rtn_` and the first 16 bytes of `SHA-256(text)`.
+fn made_id(text: &str) -> RoutineId {
     const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    let digest = Sha256::digest(format!("{VIEW_REFRESH_EPOCH}|{host}|{provider_ref}|{trigger}").as_bytes());
+    let digest = Sha256::digest(text.as_bytes());
     let mut first = [0u8; 16];
     first.copy_from_slice(&digest[..16]);
     let value = u128::from_be_bytes(first);
@@ -861,8 +1394,15 @@ impl Worker {
             plugins: Arc::new(crate::custom_plugins::CustomPlugins::in_memory()),
             view_contracts: None,
             feed: None,
-            view_watches: HashMap::new(),
-            view_known: HashSet::new(),
+            fans: Fans::default(),
+            subscriptions: None,
+            listening: Vec::new(),
+            subscribed: HashSet::new(),
+            next_look: None,
+            due_soon: HashMap::new(),
+            removed: Vec::new(),
+            late: HashSet::new(),
+            unsettled: false,
         }
     }
 
@@ -873,6 +1413,14 @@ impl Worker {
         self.reload_on().await;
         self.recover().await;
         self.reconcile().await;
+        // What a stopped hub had gathered and not told.
+        let untold = self.subscriptions.as_ref().map(|subs| subs.untold()).transpose().unwrap_or_else(|err| {
+            eprintln!("pill-hub: routines: {err}");
+            None
+        });
+        for id in untold.unwrap_or_default() {
+            self.tell_in(id, Duration::ZERO);
+        }
         while let Some(msg) = rx.recv().await {
             match msg {
                 Msg::Events(events) => self.events(events).await,
@@ -887,7 +1435,14 @@ impl Worker {
                     let _ = done.send(());
                 }
                 Msg::PollDone(run, end) => self.poll_done(run, end).await,
-                Msg::ViewWatchesChanged => self.reconcile().await,
+                Msg::ViewWatchesChanged | Msg::SubscriptionsChanged => self.reconcile().await,
+                // One put off or brought forward since is told then.
+                Msg::SubscriptionDue(id, at) => {
+                    if self.due_soon.get(&id) == Some(&at) {
+                        self.due_soon.remove(&id);
+                        self.tell(vec![id]).await;
+                    }
+                }
             }
         }
     }
@@ -983,7 +1538,6 @@ impl Worker {
         let mut watchers_changed = false;
         let mut placement_changed = false;
         let mut bumped: HashSet<RoutineId> = HashSet::new();
-        let mut removed: Vec<RoutineId> = Vec::new();
         let mut due: Vec<(RunId, RunStage)> = Vec::new();
         let mut ended: Vec<RunId> = Vec::new();
         for ev in &events {
@@ -991,6 +1545,9 @@ impl Worker {
             // never a run's own comings and goings, nor a watcher's word.
             if changes_watchers(ev.kind) {
                 watchers_changed = true;
+            }
+            if !self.subscribed.is_empty() && touches_subscriber(ev, &self.subscribed) {
+                placement_changed = true;
             }
             if places_programs(ev.kind) || answers_secret(ev) {
                 placement_changed = true;
@@ -1012,7 +1569,7 @@ impl Worker {
                         self.said_waiting.remove(&routine);
                     }
                 }
-                EventKind::RoutineRemoved => removed.extend(routine_of(ev)),
+                EventKind::RoutineRemoved => self.removed.extend(routine_of(ev)),
                 EventKind::RoutineGateDue | EventKind::RoutineScriptDue => {
                     let Some(run) = ev.detail.get("run").and_then(|r| r.as_str()).and_then(|r| RunId::parse(r).ok()) else { continue };
                     let stage = if ev.kind == EventKind::RoutineGateDue { RunStage::Gate } else { RunStage::Script };
@@ -1050,9 +1607,17 @@ impl Worker {
             self.cancel_unwanted().await;
             self.reconcile().await;
         }
-        for routine in removed {
+    }
+
+    /// Lets go of routines removed, once the watchers are worked out without
+    /// them ([`Worker::reconcile`]).
+    fn forget_removed(&mut self) {
+        for routine in std::mem::take(&mut self.removed) {
             if let Some(host) = self.trigger_hosts.remove(&routine) {
-                self.clear_trigger_state(host, &routine);
+                // Handed on to those who still listen: nothing to forget.
+                if !self.fans.handed_on(&routine) {
+                    self.clear_trigger_state(host, &routine);
+                }
             }
             self.prune(&routine);
         }
@@ -1092,7 +1657,13 @@ impl Worker {
         self.said_broken.remove(routine);
         self.said_waiting.remove(routine);
         self.envs.remove(routine);
-        self.lines.retain(|(r, _), _| r != routine);
+        // Its last lines may still come, for those who listen on: each is
+        // still taken once ([`Fans::hearing`]).
+        if self.fans.moved.contains_key(routine) {
+            self.late.insert(routine.clone());
+        } else {
+            self.lines.retain(|(r, _), _| r != routine);
+        }
         self.states.retain(|(r, _), _| r != routine);
         self.on.retain(|r| &r.id != routine);
         // Its stop is still taken, quietly, from the node it ran on.
@@ -1272,9 +1843,19 @@ impl Worker {
     /// Tells every node that runs scripts the watchers it is to run, where
     /// that changed or its connection was welcomed since it was last told
     /// ([`sync_due`]), and keeps the record's word on watchers that run
-    /// nowhere.
+    /// nowhere. Where the record cannot be read nothing changes, and it is
+    /// tried again on the next tick.
     async fn reconcile(&mut self) {
-        let Some((routines, rows)) = self.rows().await else { return };
+        self.unsettled = !self.work_out().await;
+        if !self.unsettled {
+            self.forget_removed();
+        }
+    }
+
+    /// [`Worker::reconcile`]'s work: false when the record could not be read,
+    /// nothing done.
+    async fn work_out(&mut self) -> bool {
+        let Some((routines, rows)) = self.rows().await else { return false };
         let connected = self.nodes.connected_now();
         let mut want: BTreeMap<NodeId, Vec<RoutineWatchSpec>> = BTreeMap::new();
         let mut reached: Reached = HashMap::new();
@@ -1283,7 +1864,10 @@ impl Worker {
         let mut broken: Vec<(RoutineId, Option<NodeId>, String)> = Vec::new();
         // What each live integration trigger's place may do with its
         // profile now, read once: never sent where it is not given.
-        let Some(uses) = self.trigger_uses(&routines, &rows).await else { return };
+        let Some(uses) = self.trigger_uses(&routines, &rows).await else { return false };
+        // Everyone whose integration trigger is to run now, and what those
+        // who only wait listen to: its place is kept for them.
+        let Some((mut listening, mut held)) = self.subscribers(&rows, &connected).await else { return false };
         for routine in &routines {
             if let RoutineWhen::IntegrationTrigger(trigger) = &routine.when {
                 if routine.state != RoutineState::On || not_live(routine, &rows).is_some() {
@@ -1294,14 +1878,13 @@ impl Worker {
                 }
                 let placed = self.place_trigger(routine, trigger, uses.get(&routine.id).and_then(Option::as_ref), &rows, &connected);
                 match placed {
-                    TriggerPlaced::Sent(node, spec) => {
+                    TriggerPlaced::Sent(wanted) => {
                         self.said_waiting.remove(&routine.id);
                         self.said_broken.remove(&routine.id);
-                        self.trigger_hosts.insert(routine.id.clone(), node.clone());
-                        assigned.insert(routine.id.clone(), Assigned { node: node.clone(), fingerprint: spec.fingerprint.clone(), event: Some(trigger.trigger_id.clone()) });
-                        want.entry(node).or_default().push(*spec);
+                        listening.push(*wanted);
                     }
-                    TriggerPlaced::Wait(why, node) => {
+                    TriggerPlaced::Wait(why, node, key) => {
+                        held.insert(key);
                         if self.said_waiting.get(&routine.id) != Some(&why) {
                             self.said_waiting.insert(routine.id.clone(), why.clone());
                             waits.push((routine.id.clone(), node, why));
@@ -1352,7 +1935,7 @@ impl Worker {
                         restart_nonce: self.nonces.get(&routine.id).copied().unwrap_or_default(),
                         integration: None,
                     });
-                    assigned.insert(routine.id.clone(), Assigned { node, fingerprint, event: None });
+                    assigned.insert(routine.id.clone(), Assigned { node, fingerprint });
                 }
                 // Waiting for a node (once per why), whether it ran before
                 // or never started: no failure, and nothing to back off. A
@@ -1369,7 +1952,10 @@ impl Worker {
         }
         // Views' refresh watches, beside the routines' own: one per
         // machine, provider and trigger, whatever leases read it.
-        for (node, spec) in self.view_refresh(&rows, &connected).await {
+        listening.extend(self.view_refresh(&rows, &connected).await);
+        let existing: HashSet<RoutineId> = routines.iter().map(|routine| routine.id.clone()).collect();
+        let (sent, reports) = self.seat(listening, &held, &existing, &connected);
+        for (node, spec) in sent {
             want.entry(node).or_default().push(spec);
         }
         // Each node that runs scripts is told all it is to run, if that
@@ -1421,6 +2007,219 @@ impl Worker {
             let id = self.id("watch-broken");
             self.commit(id, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine, report })).await;
         }
+        // What its node will not say of a routine that began, or stopped,
+        // listening to a trigger that runs on for others.
+        for (routine, report) in reports {
+            if self.said_waiting.contains_key(&routine) || self.said_broken.contains_key(&routine) {
+                continue;
+            }
+            let id = self.id("watch-shared");
+            self.commit(id, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine, report })).await;
+        }
+        true
+    }
+
+    /// Has the subscriptions looked at again by `at`.
+    fn look_by(&mut self, at: Millis) {
+        self.next_look = Some(self.next_look.map_or(at, |next| next.min(at)));
+    }
+
+    /// Threads' subscriptions to run now, and what those that only wait for
+    /// their machine listen to; each looked at again by its thread's access
+    /// now. One whose time is out is told what gathered for it, then ends;
+    /// one whose thread is gone ends unsaid; one whose thread may no longer
+    /// use its profile, or whose trigger can no longer run, ends and says
+    /// so; one that can no longer be read ends alone. While the hub's file of
+    /// them cannot be read, those last known go on. None when the record could
+    /// not be (nothing changes this time).
+    async fn subscribers(&mut self, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> Option<(Vec<Wanted>, HashSet<String>)> {
+        let (mut wanted, mut held) = (Vec::new(), HashSet::new());
+        self.next_look = None;
+        self.subscribed.clear();
+        let Some(subs) = self.subscriptions.clone() else { return Some((wanted, held)) };
+        let now = self.clock.now();
+        match or_said(subs.active()) {
+            Some((listening, unreadable)) => {
+                for one in &unreadable {
+                    or_said(subscriptions::end_unreadable(&self.record, &subs, one, now).await);
+                }
+                self.listening = listening;
+            }
+            None => {
+                // No seat is let go for want of who sits in it.
+                held.extend(self.fans.seats.keys().cloned());
+                self.look_by(now + TELL_AGAIN_MS);
+            }
+        }
+        let known = self.plugins.for_agents();
+        let mut asked = Vec::new();
+        for sub in self.listening.clone() {
+            // Its time is out; or it has every event it was made for, and a
+            // hub that stopped never said so.
+            let (closing, reached) = (now >= sub.expires_at, sub.max_events.is_some_and(|most| sub.event_count >= most));
+            if closing || reached {
+                match or_said(subscriptions::tell(&self.record, &subs, &self.plugins, &sub.id, now, closing).await) {
+                    Some(Told::Ended) => continue,
+                    // The record would not take it now: tried again.
+                    _ => self.look_by(now + TELL_AGAIN_MS),
+                }
+                if closing {
+                    continue;
+                }
+            }
+            self.look_by(sub.expires_at);
+            self.subscribed.insert(sub.thread.to_string());
+            let entry = known.get(&sub.integration).cloned();
+            asked.push((sub, entry));
+        }
+        if asked.is_empty() {
+            return Some((wanted, held));
+        }
+        let read = self
+            .record
+            .read(move |store| {
+                Ok(asked
+                    .into_iter()
+                    .map(|(sub, entry)| {
+                        let stands = subscriptions::standing(store, entry.as_ref(), &sub.thread, &sub.integration, sub.profile_id.as_deref(), now);
+                        (sub, entry, stands.map_err(|err| err.to_string()))
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await;
+        for (sub, entry, stands) in or_said(read.map_err(|err| err.to_string()))? {
+            // One whose own rows cannot be read waits; the rest go on.
+            let stands = stands.unwrap_or_else(|err| {
+                self.look_by(now + TELL_AGAIN_MS);
+                Standing::Waits(format!("whether it may go on could not be read: {err}"))
+            });
+            let ended = match (stands, entry) {
+                (Standing::Given(used), Some(entry)) => {
+                    let watch = subscriptions::watch_of(&sub);
+                    match crate::integrations::plan_subscription_trigger(&entry, &watch, &used, "", |host| rows.nodes.iter().find(|n| n.id == *host).map(|n| n.os.as_str())) {
+                        Err(why) => Some((SubscriptionStatus::Failed, why)),
+                        Ok((host, _)) if !rows.nodes.iter().any(|n| n.id == host && !n.revoked) => Some((SubscriptionStatus::AccessLost, "the machine that keeps its integration is no longer paired".to_owned())),
+                        Ok((host, run)) => {
+                            let key = watch_key(&host, &run, used.profile.as_ref());
+                            match host_state(connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), &run, true) {
+                                HostState::Ready => {
+                                    // It runs from here: what it waited for is over.
+                                    let listens = self.fans.running.values().any(|fan| fan.listeners.iter().any(|l| l.subscription() == Some(&sub.id)));
+                                    or_said(subs.stands(&sub.id, &host, if listens { sub.waiting.as_deref() } else { None }));
+                                    wanted.push(Wanted {
+                                        listener: Listener::Subscription { id: sub.id.clone(), filter: sub.filter.clone() },
+                                        alone: None,
+                                        host,
+                                        run,
+                                        key,
+                                        tier: used.access.capability_tier,
+                                        filter_fields: filter_fields(&entry, &sub.trigger),
+                                    });
+                                }
+                                HostState::Away(why) | HostState::Unable(why) => {
+                                    held.insert(key);
+                                    or_said(subs.stands(&sub.id, &host, Some(&why)));
+                                }
+                            }
+                            None
+                        }
+                    }
+                }
+                (Standing::Waits(why), entry) => {
+                    let confined = entry.as_ref().is_none_or(crate::integrations::trigger_confined);
+                    held.insert(key_of(&sub.node, &sub.integration, sub.profile_id.as_deref(), &sub.trigger, &sub.params, confined));
+                    or_said(subs.stands(&sub.id, &sub.node, Some(&why)));
+                    None
+                }
+                (Standing::Closed, _) => {
+                    or_said(subs.end(&sub.id, SubscriptionStatus::ThreadClosed, now));
+                    None
+                }
+                (Standing::Lost(why), _) => Some((SubscriptionStatus::AccessLost, why)),
+                // Never: one with no entry is lost.
+                (Standing::Given(_), None) => None,
+            };
+            if let Some((status, why)) = ended {
+                or_said(subscriptions::end_saying(&self.record, &subs, &sub.id, status, &why, now).await);
+            }
+        }
+        Some((wanted, held))
+    }
+
+    /// Works out which trigger runs under which id ([`Fans::seat`]), as the
+    /// nodes stood when this began, and keeps what came of it: what goes to
+    /// each node, and what is to be said of routines whose node will not.
+    fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, connected: &[(NodeId, NodeNow)]) -> (Sent, Reports) {
+        let offered = self.subscriptions.is_some();
+        let shares = |node: &NodeId| offered && connected.iter().any(|(id, now)| id == node && now.capabilities.iter().chain(&now.features).any(|c| c == INTEGRATION_TRIGGER_SHARED_FEATURE));
+        let (boot, n) = (self.boot.clone(), &mut self.n);
+        let mark = || {
+            *n += 1;
+            format!("shared@{boot}.{n}")
+        };
+        let seated = self.fans.seat(wanted, held, existing, shares, mark);
+        for (node, spec) in &seated.sent {
+            if self.fans.running.get(&spec.routine).is_some_and(|fan| fan.listens(&spec.routine)) {
+                self.trigger_hosts.insert(spec.routine.clone(), node.clone());
+            }
+        }
+        for (node, id) in seated.forget {
+            self.clear_trigger_state(node, &id);
+        }
+        for (id, node) in seated.gone {
+            self.last_node.insert(id, node);
+        }
+        for id in self.fans.running.keys() {
+            self.last_node.remove(id);
+        }
+        if let Some(subs) = &self.subscriptions {
+            for (key, seat) in &seated.seats {
+                or_said(seat.as_ref().map_or_else(|| subs.drop_seat(key), |seat| subs.put_seat(key, seat)));
+            }
+            for (id, node, why) in &seated.waits {
+                or_said(subs.stands(id, node, Some(why)));
+            }
+        }
+        let over: HashSet<RoutineId> = self.late.iter().filter(|id| !self.fans.moved.contains_key(*id)).cloned().collect();
+        self.late.retain(|id| !over.contains(id));
+        self.lines.retain(|(id, _), _| !over.contains(id));
+        (seated.sent, seated.reports)
+    }
+
+    /// Has what gathered for a subscription told after `wait`; once, however
+    /// often it is asked meanwhile, at the soonest it was asked for.
+    fn tell_in(&mut self, id: String, wait: Duration) {
+        let Some(tx) = self.tx.clone() else { return };
+        let at = tokio::time::Instant::now() + wait;
+        if self.due_soon.get(&id).is_some_and(|due| *due <= at) {
+            return;
+        }
+        self.due_soon.insert(id.clone(), at);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(at).await;
+            let _ = tx.send(Msg::SubscriptionDue(id, at));
+        });
+    }
+
+    /// Tells subscriptions' threads what gathered for them now. One that
+    /// ended with it is let go of: its trigger stops if nobody else listens.
+    async fn tell(&mut self, ids: Vec<String>) {
+        let Some(subs) = self.subscriptions.clone() else { return };
+        let mut ended = false;
+        for id in ids {
+            match subscriptions::tell(&self.record, &subs, &self.plugins, &id, self.clock.now(), false).await {
+                Ok(Told::Done) => {}
+                Ok(Told::Ended) => ended = true,
+                Ok(Told::Later) => self.tell_in(id, Duration::from_millis(TELL_AGAIN_MS as u64)),
+                Err(err) => {
+                    eprintln!("pill-hub: routines: {err}");
+                    self.tell_in(id, Duration::from_millis(TELL_AGAIN_MS as u64));
+                }
+            }
+        }
+        if ended {
+            self.reconcile().await;
+        }
     }
 
     /// Views' refresh watches to send now, by node: each integration
@@ -1432,7 +2231,7 @@ impl Worker {
     /// passed), its `stream` where it has one and it runs, else its `poll`.
     /// One per machine, provider and trigger however many leases read it;
     /// none once the last lease reading it lets go.
-    async fn view_refresh(&mut self, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> Vec<(NodeId, RoutineWatchSpec)> {
+    async fn view_refresh(&self, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> Vec<Wanted> {
         let Some(contracts) = self.view_contracts.clone() else { return Vec::new() };
         let catalog = contracts.adapter_catalog(&self.plugins);
         let refreshed = |lease: &crate::view_contracts::RefreshLease| {
@@ -1441,7 +2240,6 @@ impl Worker {
         };
         let leases: Vec<crate::view_contracts::RefreshLease> = contracts.refresh_watches().into_iter().filter(refreshed).collect();
         if leases.is_empty() {
-            self.view_watches.clear();
             return Vec::new();
         }
         let now = self.clock.now();
@@ -1465,12 +2263,11 @@ impl Worker {
             Ok(options) => options,
             Err(err) => {
                 eprintln!("pill-hub: routines: Views' refresh watches could not be read: {err}");
-                self.view_watches.clear();
                 return Vec::new();
             }
         };
         let says = |now: &NodeNow, feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
-        let mut planned: BTreeMap<(NodeId, String, String), (pill_proto::IntegrationTriggerWatch, pill_proto::wire::IntegrationTriggerRun)> = BTreeMap::new();
+        let mut planned: BTreeMap<(NodeId, String, String), Wanted> = BTreeMap::new();
         for option in options {
             let (Some(refresh), Some(host)) = (option.adapter.refresh.clone(), option.host.clone()) else { continue };
             let provider_ref = option.provider_ref();
@@ -1511,34 +2308,31 @@ impl Worker {
                 if crate::integrations::proxied_path_check_for_os(&run.run, Some(hosting.os.as_str())).is_err() || trigger_wait(&run, |feature| says(node_now, feature)).is_some() {
                     continue;
                 }
-                planned.insert(key, (watch, run));
-                break;
-            }
-        }
-        let mut out = Vec::new();
-        let mut next = HashMap::new();
-        for ((host, provider_ref, trigger_id), (watch, run)) in planned {
-            let routine = view_watch_id(&host, &provider_ref, &trigger_id);
-            let fingerprint = trigger_fingerprint(&watch, &run);
-            self.view_known.insert(routine.clone());
-            next.insert(routine.clone(), ViewWatch { node: host.clone(), fingerprint: fingerprint.clone(), provider_ref });
-            out.push((
-                host,
-                RoutineWatchSpec {
-                    routine,
+                let spec = RoutineWatchSpec {
+                    routine: view_watch_id(&host, &provider_ref, &watch.trigger_id),
                     script: RoutineWatchSpec::trigger_placeholder(),
-                    fingerprint,
+                    fingerprint: trigger_fingerprint(&watch, &run),
                     content_sha256: None,
                     debounce_ms: debounce_or_default(None),
                     coalesce: true,
                     env: BTreeMap::new(),
                     restart_nonce: 0,
-                    integration: Some(run),
-                },
-            ));
+                    integration: Some(run.clone()),
+                };
+                let wanted = Wanted {
+                    listener: Listener::View { provider_ref: provider_ref.clone() },
+                    alone: Some(spec),
+                    host: host.clone(),
+                    key: watch_key(&host, &run, used.profile.as_ref()),
+                    tier: used.access.capability_tier,
+                    filter_fields: filter_fields(&option.entry, &watch.trigger_id),
+                    run,
+                };
+                planned.insert(key, wanted);
+                break;
+            }
         }
-        self.view_watches = next;
-        out
+        planned.into_values().collect()
     }
 
     /// Whether a node may speak of a routine's watcher: the node it is sent
@@ -1550,27 +2344,25 @@ impl Worker {
         }
     }
 
-    async fn watch_event(&mut self, node: NodeId, frame: RoutineWatchEventFrame) {
-        // A View's refresh watch: its event lets its provider's snapshots
-        // go and tells its leases to list again. Nothing of it (its
-        // payload, its line) reaches the record or a View.
-        if let Some(view) = self.view_watches.get(&frame.routine) {
-            if view.node != node || view.fingerprint != frame.fingerprint {
-                return;
-            }
-            let key = (frame.routine.clone(), node.clone());
-            if let Some((instance, seq)) = self.lines.get(&key) {
-                if frame.instance < *instance || (frame.instance == *instance && frame.seq <= *seq) {
-                    return;
-                }
-            }
-            self.lines.insert(key, (frame.instance, frame.seq));
-            if let Some(contracts) = &self.view_contracts {
-                contracts.refresh_triggered(self.feed.as_ref(), &view.provider_ref);
-            }
-            return;
+    /// Whether a line of `routine`'s from `node` is new: each is taken once,
+    /// in order; never by the state said last, which overtakes lines on the
+    /// node's lane.
+    fn new_line(&mut self, routine: &RoutineId, node: &NodeId, instance: u64, seq: u64) -> bool {
+        let key = (routine.clone(), node.clone());
+        if self.lines.get(&key).is_some_and(|taken| (instance, seq) <= *taken) {
+            return false;
         }
-        if self.view_known.contains(&frame.routine) {
+        self.lines.insert(key, (instance, seq));
+        true
+    }
+
+    async fn watch_event(&mut self, node: NodeId, frame: RoutineWatchEventFrame) {
+        // An integration's trigger: under the id it runs under now, or one
+        // it ran under before and still says its last of.
+        if let Some(fan) = self.fans.hearing(&frame.routine, &node, &frame.fingerprint) {
+            if self.new_line(&frame.routine, &node, frame.instance, frame.seq) {
+                self.fan_out(&fan, node, frame).await;
+            }
             return;
         }
         // Only from the node it runs on, and only for the watcher it has
@@ -1579,35 +2371,84 @@ impl Worker {
         if assigned.node != node || assigned.fingerprint != frame.fingerprint {
             return;
         }
-        // A watcher's lines are `watch`; an integration trigger's events its
-        // own id, each line one event as routines are given it.
-        let event = assigned.event.clone().unwrap_or_else(|| "watch".into());
-        // Each line once, in order: never by the state said last, which
-        // overtakes lines on the node's lane.
-        let key = (frame.routine.clone(), node.clone());
-        if let Some((instance, seq)) = self.lines.get(&key) {
-            if frame.instance < *instance || (frame.instance == *instance && frame.seq <= *seq) {
-                return;
+        if !self.new_line(&frame.routine, &node, frame.instance, frame.seq) {
+            return;
+        }
+        let id = format!("routine-watch-line:{}:{}:{}:{}", frame.routine, node, frame.instance, frame.seq);
+        self.trigger_routine(id, frame.routine, "watch".into(), watch_payload(&frame.payloads, frame.dropped)).await;
+    }
+
+    async fn trigger_routine(&self, id: String, routine: RoutineId, event: String, payload: Option<String>) {
+        let trigger = RoutineTriggerEvent { routine, event, payload, cause: None, origin_is_routine: false, channel: None, labels: Vec::new(), state: None, actor_kind: None };
+        self.commit(id, Command::HubRoutineTriggerEvent(trigger)).await;
+    }
+
+    /// Gives a trigger's events to everyone who listens, each by its own
+    /// filter: a routine is set off by those that match, a View's leases are
+    /// told to list again (nothing of an event reaches it), and a
+    /// subscription keeps those that match to tell its thread.
+    async fn fan_out(&mut self, fan: &RoutineId, node: NodeId, frame: RoutineWatchEventFrame) {
+        let Some((listeners, trigger)) = self.fans.running.get(fan).map(|fan| (fan.listeners.clone(), fan.trigger.clone())) else { return };
+        let events: Vec<(String, Option<NormalizedTriggerEvent>)> = frame.payloads.into_iter().map(|line| { let event = serde_json::from_str(&line).ok(); (line, event) }).collect();
+        let mut now_due = Vec::new();
+        for listener in listeners {
+            let matching = events.iter().filter(|(_, event)| is_for(listener.filter(), event.as_ref()));
+            match &listener {
+                Listener::View { provider_ref } => {
+                    if let Some(contracts) = &self.view_contracts {
+                        contracts.refresh_triggered(self.feed.as_ref(), provider_ref);
+                    }
+                }
+                Listener::Routine { id, profile, .. } => {
+                    let lines: Vec<String> = matching
+                        .map(|(line, event)| match event {
+                            // Said as this routine names its profile.
+                            Some(event) if event.profile_id != *profile => NormalizedTriggerEvent { profile_id: profile.clone(), ..event.clone() }.line(),
+                            _ => line.clone(),
+                        })
+                        .collect();
+                    if lines.is_empty() && frame.dropped == 0 {
+                        continue;
+                    }
+                    let mut line = format!("routine-watch-line:{id}:{node}:{}:{}", frame.instance, frame.seq);
+                    if *id != frame.routine {
+                        line.push_str(&format!(":{}", frame.routine));
+                    }
+                    self.trigger_routine(line, id.clone(), trigger.clone(), watch_payload(&lines, frame.dropped)).await;
+                }
+                Listener::Subscription { id, .. } => {
+                    let Some(subs) = self.subscriptions.clone() else { continue };
+                    let mut gathers = false;
+                    for (line, _) in matching {
+                        match or_said(subs.take(id, line, self.clock.now())) {
+                            Some(Taken::Kept { full: true, .. }) => now_due.push(id.clone()),
+                            Some(Taken::Kept { .. }) => gathers = true,
+                            Some(Taken::No) | None => {}
+                        }
+                    }
+                    if gathers && !now_due.contains(id) {
+                        let wait = or_said(subs.get(id)).flatten().map_or(0, |sub| sub.debounce_ms);
+                        self.tell_in(id.clone(), Duration::from_millis(u64::from(wait)));
+                    }
+                }
             }
         }
-        self.lines.insert(key, (frame.instance, frame.seq));
-        let trigger = RoutineTriggerEvent {
-            routine: frame.routine.clone(),
-            event,
-            payload: watch_payload(&frame.payloads, frame.dropped),
-            cause: None,
-            origin_is_routine: false,
-            channel: None,
-            labels: Vec::new(),
-            state: None,
-            actor_kind: None,
-        };
-        self.commit(format!("routine-watch-line:{}:{}:{}:{}", frame.routine, node, frame.instance, frame.seq), Command::HubRoutineTriggerEvent(trigger)).await;
+        now_due.dedup();
+        if !now_due.is_empty() {
+            self.tell(now_due).await;
+        }
     }
 
     async fn watch_state(&mut self, node: NodeId, frame: RoutineWatchStateFrame) {
-        // A View's refresh watch is never the record's to hear of.
-        if self.view_known.contains(&frame.routine) {
+        if let Some(fan) = self.fans.running.get(&frame.routine) {
+            if fan.node == node && fan.fingerprint == frame.fingerprint {
+                self.fan_state(node, frame).await;
+            }
+            return;
+        }
+        // Its own trigger's watcher stopped because it listens through
+        // another's: it runs all the same.
+        if self.fans.serves(&frame.routine) {
             return;
         }
         if !self.speaks_for(&frame.routine, &node) {
@@ -1625,27 +2466,73 @@ impl Worker {
         if matches!(frame.report, RoutineWatchReport::Stopped { .. }) && !self.watchers.contains_key(&frame.routine) && held {
             return;
         }
-        let key = (frame.routine.clone(), node.clone());
-        if self.states.get(&key).is_some_and(|newest| frame.instance < *newest) {
+        if !self.new_state(&frame.routine, &node, frame.instance) {
             return;
         }
-        self.states.insert(key, frame.instance);
-        // Said by the node it came from, whatever node the report names.
-        let report = match frame.report {
-            // Refused for room on its node: no crash, and nothing to back
-            // off from; it waits, and is tried again with its next sync.
-            RoutineWatchReport::Failed { error, .. } if frame.capacity_limit && !frame.parked => RoutineWatchReport::Waiting { node: Some(node.clone()), reason: error },
-            RoutineWatchReport::Failed { error, parked, .. } => RoutineWatchReport::Failed { node: node.clone(), error, parked: parked || frame.parked },
-            RoutineWatchReport::Starting { .. } => RoutineWatchReport::Starting { node: node.clone() },
-            RoutineWatchReport::Running { started_at, .. } => RoutineWatchReport::Running { node: node.clone(), started_at },
-            RoutineWatchReport::Waiting { reason, .. } => RoutineWatchReport::Waiting { node: Some(node.clone()), reason },
-            stopped @ RoutineWatchReport::Stopped { .. } => stopped,
-        };
+        let routine = frame.routine.clone();
+        self.say_state(routine, reported(&node, frame)).await;
+    }
+
+    /// Whether what `node` says of a watcher's start is not of an older one.
+    fn new_state(&mut self, routine: &RoutineId, node: &NodeId, instance: u64) -> bool {
+        let key = (routine.clone(), node.clone());
+        if self.states.get(&key).is_some_and(|newest| instance < *newest) {
+            return false;
+        }
+        self.states.insert(key, instance);
+        true
+    }
+
+    async fn say_state(&mut self, routine: RoutineId, report: RoutineWatchReport) {
         if matches!(report, RoutineWatchReport::Waiting { .. }) {
-            self.said_waiting.remove(&frame.routine);
+            self.said_waiting.remove(&routine);
         }
         let id = self.id("watch-state");
-        self.commit(id, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine: frame.routine, report })).await;
+        self.commit(id, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine, report })).await;
+    }
+
+    /// How an integration's trigger stands, for everyone who listens: each
+    /// routine's row says it ([`for_routine`]), and a subscription what it
+    /// waits for. Given up on by its node, it ends the subscriptions, saying
+    /// why, and is tried again for the routines without them.
+    async fn fan_state(&mut self, node: NodeId, frame: RoutineWatchStateFrame) {
+        if !self.new_state(&frame.routine, &node, frame.instance) {
+            return;
+        }
+        let seat = frame.routine.clone();
+        let report = reported(&node, frame);
+        if let (Some((key, seat)), Some(subs)) = (self.fans.heard(&seat), &self.subscriptions) {
+            or_said(subs.put_seat(&key, &seat));
+        }
+        let Some(fan) = self.fans.running.get_mut(&seat) else { return };
+        fan.report = Some(report.clone());
+        let (listeners, subscribed) = (fan.listeners.clone(), fan.subscribed());
+        let mut ended = false;
+        for listener in listeners {
+            match listener {
+                Listener::Routine { id, .. } => self.say_state(id, for_routine(&report, subscribed)).await,
+                Listener::View { .. } => {}
+                Listener::Subscription { id, .. } => {
+                    let Some(subs) = self.subscriptions.clone() else { continue };
+                    match &report {
+                        RoutineWatchReport::Failed { error, parked: true, .. } => {
+                            or_said(subscriptions::end_saying(&self.record, &subs, &id, SubscriptionStatus::Failed, error, self.clock.now()).await);
+                            ended = true;
+                        }
+                        RoutineWatchReport::Failed { error: why, .. } | RoutineWatchReport::Waiting { reason: why, .. } => {
+                            or_said(subs.stands(&id, &node, Some(why)));
+                        }
+                        RoutineWatchReport::Running { .. } => {
+                            or_said(subs.stands(&id, &node, None));
+                        }
+                        RoutineWatchReport::Starting { .. } | RoutineWatchReport::Stopped { .. } => {}
+                    }
+                }
+            }
+        }
+        if ended {
+            self.reconcile().await;
+        }
     }
 
     // ------------------------------------------------------ gates, scripts
@@ -2009,8 +2896,12 @@ impl Worker {
             };
             self.fail(&run, flight.stage, flight.mode, why, Some(flight.node.clone()), (now - flight.sent_at).max(0) as u64, true).await;
         }
+        // A subscription's time is out; or what could not be read before is
+        // read again.
+        if self.unsettled || self.next_look.is_some_and(|at| now >= at) {
+            self.reconcile().await;
+        }
     }
-
 
     // ------------------------------------------------ integration triggers
 
@@ -2050,7 +2941,7 @@ impl Worker {
     /// that keeps its profile, as the catalog's manifest and its place's
     /// access plan it, while that node is here and runs triggers held in
     /// its own sandbox.
-    fn place_trigger(&self, routine: &pill_proto::Routine, trigger: &pill_proto::IntegrationTriggerWatch, used: Option<&crate::integrations::RoutineUse>, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
+    fn place_trigger(&self, routine: &pill_proto::Routine, trigger: &IntegrationTriggerWatch, used: Option<&crate::integrations::RoutineUse>, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
         let Some(used) = used else { return TriggerPlaced::Refused(crate::integrations::ROUTINE_NOT_GIVEN.to_owned()) };
         // The built-ins and the owner's approved plugins: a routine is never
         // set off one in test.
@@ -2066,24 +2957,10 @@ impl Worker {
         if !rows.nodes.iter().any(|n| n.id == host && !n.revoked) {
             return TriggerPlaced::Refused("the machine that keeps its integration is no longer paired".into());
         }
-        let Some((_, now)) = connected.iter().find(|(id, _)| id == &host) else {
-            return TriggerPlaced::Wait("the machine that keeps its integration is away".into(), Some(host));
-        };
-        let why = if !runs_triggers(now) {
-            Some("the machine that keeps its integration runs a pill.dev from before integration triggers: update it")
-        } else {
-            trigger_not_held(now, &run).map(|why| match why {
-                NotHeld::NoEgress => "the machine that keeps its integration runs a pill.dev from before integrations' network egress confinement: update it",
-                NotHeld::NoSandbox => "the machine that keeps its integration cannot hold an integration's run in its own sandbox (its system has none pill can use), and this trigger runs only held in one",
-                NotHeld::NeedsSetup => "the machine that keeps its integration runs Windows without the one-time administrator setup this trigger needs to reach the network: run `pill-node setup-windows-confinement` there as an administrator, with Pill up to date",
-                NotHeld::RunsOnce => "the machine that keeps its integration runs Windows, which cannot hold a trigger that streams, and this one runs only held: use one that polls, or keep the integration on another machine",
-            })
-        };
-        if let Some(why) = why {
-            return TriggerPlaced::Wait(why.into(), Some(host));
-        }
-        if let Some(why) = trigger_wait(&run, |feature| now.capabilities.iter().chain(&now.features).any(|c| c == feature)) {
-            return TriggerPlaced::Wait(why.into(), Some(host));
+        let key = watch_key(&host, &run, used.profile.as_ref());
+        match host_state(connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), &run, false) {
+            HostState::Ready => {}
+            HostState::Away(why) | HostState::Unable(why) => return TriggerPlaced::Wait(why, Some(host), key),
         }
         let fingerprint = trigger_fingerprint(trigger, &run);
         let spec = RoutineWatchSpec {
@@ -2095,9 +2972,17 @@ impl Worker {
             coalesce: trigger.coalesce,
             env: BTreeMap::new(),
             restart_nonce: self.nonces.get(&routine.id).copied().unwrap_or_default(),
-            integration: Some(run),
+            integration: Some(run.clone()),
         };
-        TriggerPlaced::Sent(host, Box::new(spec))
+        TriggerPlaced::Sent(Box::new(Wanted {
+            listener: Listener::Routine { id: routine.id.clone(), profile: trigger.profile_id.clone(), filter: trigger.match_filter.clone() },
+            alone: Some(spec),
+            host,
+            run,
+            key,
+            tier: used.access.capability_tier,
+            filter_fields: filter_fields(entry, &trigger.trigger_id),
+        }))
     }
 
     // ------------------------------------------- a gate's integration call
@@ -2392,6 +3277,17 @@ fn places_programs(kind: EventKind) -> bool {
                 | K::IntegrationProfileChecked
                 | K::IntegrationAccessSet
         )
+}
+
+/// Whether an event may change what a thread's subscription may use, or
+/// whether the thread is there at all: `threads` hold one.
+fn touches_subscriber(ev: &Event, threads: &HashSet<String>) -> bool {
+    use EventKind as K;
+    match ev.kind {
+        K::IntegrationAllowedOnce | K::IntegrationOnceEnded | K::ThreadsMovedOffHub => true,
+        K::ThreadArchived | K::ThreadRemoved | K::ThreadMoved | K::ThreadReachMoved | K::ThreadHandedOff | K::ThreadPlacePinned | K::ThreadBound | K::ThreadTargetSet => threads.contains(&ev.row.id),
+        _ => false,
+    }
 }
 
 fn routine_of(ev: &Event) -> Option<RoutineId> {
@@ -2730,6 +3626,10 @@ mod tests {
             param_specs: Default::default(),
             diff_fields: Vec::new(),
             match_filter: None,
+            shared: false,
+            require_jid_resolve: false,
+            keep_fields: Vec::new(),
+            adopt: Vec::new(),
         };
         // A poll and a stream that name a host, then each that names none.
         let all = |said: &[&str]| [(Poll, true), (Stream, true), (Poll, false), (Stream, false)].map(|(kind, hosts)| trigger_not_held(&now(said), &run(kind, if hosts { &["api.example.com"] } else { &[] }, true)));
@@ -2745,6 +3645,24 @@ mod tests {
         signs_in.run.aws_sso = Some(pill_proto::integrations_exec::AwsSsoRun { start_url: "https://example.awsapps.com/start".into(), sso_region: "us-east-1".into(), account_id: "123456789012".into(), role_name: "ReadOnly".into(), registration_scopes: Vec::new() });
         assert_eq!(trigger_not_held(&now(&[CONTAINER]), &signs_in), setup, "its sign-in is renewed over the network");
         assert_eq!(trigger_not_held(&now(&[CONTAINER]), &run(Stream, &["api.example.com"], false)), None, "its host's own run");
+        // A routine's and a subscription's alike; and a subscription asks
+        // for a machine that shares a trigger besides.
+        let (poll, stream) = (run(Poll, &["api.example.com"], true), run(Stream, &["api.example.com"], true));
+        let windows = [CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_SHARED_FEATURE, SANDBOX, EGRESS, CONTAINER, PROXIED];
+        let unable = |said: &[&str], run: &IntegrationTriggerRun, subscribed: bool| match host_state(Some(&now(said)), run, subscribed) {
+            HostState::Unable(why) => why,
+            stands => panic!("{stands:?}"),
+        };
+        for subscribed in [false, true] {
+            assert_eq!(host_state(Some(&now(&windows)), &poll, subscribed), HostState::Ready);
+            assert!(unable(&windows, &stream, subscribed).contains("cannot hold a trigger that streams"));
+            assert!(unable(&windows[..6], &poll, subscribed).contains("setup-windows-confinement"));
+            assert!(unable(&windows[2..], &poll, subscribed).contains("from before integration triggers"));
+            assert!(matches!(host_state(None, &poll, subscribed), HostState::Away(_)));
+        }
+        let unshared: Vec<&str> = windows.into_iter().filter(|said| *said != INTEGRATION_TRIGGER_SHARED_FEATURE).collect();
+        assert_eq!(host_state(Some(&now(&unshared)), &poll, false), HostState::Ready);
+        assert!(unable(&unshared, &poll, true).contains("from before live subscriptions"));
     }
 
     fn rows(nodes: Vec<Node>, places: Vec<Place>) -> Rows {
@@ -2978,6 +3896,378 @@ mod tests {
         assert_eq!(one("never-kept").unwrap_err(), "no secret `never-kept` is kept");
         assert_eq!(one("github-token").unwrap().get("K").map(String::as_str), Some("ghp_given-0123456789"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ------------------------------------------------- who runs under what
+
+    const R1: &str = "rtn_01J00000000000000000000001";
+    const R2: &str = "rtn_01J00000000000000000000002";
+    const R3: &str = "rtn_01J00000000000000000000003";
+
+    /// Who listens to the one trigger of these tests.
+    #[derive(Clone, Copy)]
+    enum Who {
+        /// A routine, under the mark of its last reset.
+        Routine(&'static str, &'static str),
+        View,
+        /// A subscription, and whether its filter reads a WhatsApp address.
+        Sub(&'static str, bool),
+    }
+    use Who::{Routine as Rtn, Sub, View};
+
+    fn view_id() -> RoutineId {
+        view_watch_id(&id(A), "wacli|me", "messages.new")
+    }
+
+    fn wants(who: Who) -> Wanted {
+        let (listener, own, epoch) = match who {
+            Rtn(routine, epoch) => (Listener::Routine { id: id(routine), profile: "me".into(), filter: None }, Some(id(routine)), epoch),
+            View => (Listener::View { provider_ref: "wacli|me".into() }, Some(view_id()), VIEW_REFRESH_EPOCH),
+            Sub(name, jid) => {
+                let filter = serde_json::json!({ "clauses": [{ "field": if jid { "chat_jid" } else { "is_from_me" }, "op": "eq", "value": "x" }] });
+                (Listener::Subscription { id: name.into(), filter: serde_json::from_value(filter).unwrap() }, None, "")
+            }
+        };
+        let run: IntegrationTriggerRun = serde_json::from_value(serde_json::json!({
+            "run": { "integration_id": "wacli", "profile": "me", "program": "wacli" },
+            "integration_id": "wacli", "profile_id": "me", "trigger_id": "messages.new", "kind": "stream", "cursor_epoch": epoch
+        }))
+        .unwrap();
+        let alone = own.map(|routine| RoutineWatchSpec {
+            fingerprint: format!("{routine} alone, {epoch}"),
+            routine,
+            script: RoutineWatchSpec::trigger_placeholder(),
+            content_sha256: None,
+            debounce_ms: 1_000,
+            coalesce: true,
+            env: BTreeMap::new(),
+            restart_nonce: 0,
+            integration: Some(run.clone()),
+        });
+        Wanted { listener, alone, host: id(A), run, key: key_of(&id(A), "wacli", Some("me"), "messages.new", &BTreeMap::new(), false), tier: CapabilityTier::Standard, filter_fields: vec!["chat_jid".into()] }
+    }
+
+    struct Table {
+        fans: Fans,
+        n: u32,
+        /// The routines there are, on or off.
+        existing: HashSet<RoutineId>,
+    }
+
+    impl Default for Table {
+        fn default() -> Self {
+            Table { fans: Fans::default(), n: 0, existing: [R1, R2, R3].map(id).into() }
+        }
+    }
+
+    impl Table {
+        /// These listen now: the one watcher sent, and what else came of it.
+        fn listen(&mut self, who: &[Who]) -> (RoutineWatchSpec, Seated) {
+            let n = &mut self.n;
+            let mark = || {
+                *n += 1;
+                format!("shared@{n}")
+            };
+            let mut out = self.fans.seat(who.iter().map(|who| wants(*who)).collect(), &HashSet::new(), &self.existing, |_| true, mark);
+            assert_eq!((out.sent.len(), self.fans.seats.len()), (1, 1), "one watcher, one seat");
+            (out.sent.pop().unwrap().1, out)
+        }
+
+        fn nobody(&mut self) -> Seated {
+            let out = self.fans.seat(Vec::new(), &HashSet::new(), &self.existing, |_| true, || unreachable!("nobody to run it for"));
+            assert!(out.sent.is_empty() && self.fans.seats.values().all(|seat| seat.stopped && seat.routines.iter().any(|routine| self.existing.contains(routine))));
+            out
+        }
+
+        /// Its node says how the one watcher stands.
+        fn says(&mut self, report: RoutineWatchReport) {
+            let at = self.fans.running.keys().next().unwrap().clone();
+            self.fans.heard(&at);
+            self.fans.running.get_mut(&at).unwrap().report = Some(report);
+        }
+    }
+
+    fn runs() -> RoutineWatchReport {
+        RoutineWatchReport::Running { node: id(A), started_at: 1 }
+    }
+
+    fn gave_up() -> RoutineWatchReport {
+        RoutineWatchReport::Failed { node: id(A), error: "store is locked".into(), parked: true }
+    }
+
+    fn from(spec: &RoutineWatchSpec) -> Vec<String> {
+        spec.integration.as_ref().unwrap().adopt.iter().map(|from| from.routine.clone()).collect()
+    }
+
+    fn of(spec: &RoutineWatchSpec) -> &IntegrationTriggerRun {
+        spec.integration.as_ref().unwrap()
+    }
+
+    /// `S2-P2-2`: a routine that listens has its own id back at once, and is
+    /// by itself as it always was once the subscription leaves: its reset
+    /// starts it afresh, and nothing the subscription asked stays.
+    #[test]
+    fn a_routine_has_its_own_id_back_however_it_came_to_share() {
+        let mut t = Table::default();
+        let (alone, _) = t.listen(&[Sub("isb_1", true)]);
+        assert!(of(&alone).shared && of(&alone).require_jid_resolve && of(&alone).cursor_epoch == "shared@1");
+        t.says(runs());
+        // Made, or turned on again, beside a live subscription.
+        let (both, _) = t.listen(&[Rtn(R1, ""), Sub("isb_1", true)]);
+        assert_eq!((both.routine.as_str(), from(&both)), (R1, vec![alone.routine.to_string()]), "its own, from where the shared one was");
+        t.says(runs());
+        // Reset meanwhile: not the subscription's to miss an event over.
+        let (same, _) = t.listen(&[Rtn(R1, "reset@5"), Sub("isb_1", true)]);
+        assert_eq!(same, both);
+        let (left, _) = t.listen(&[Rtn(R1, "reset@5")]);
+        let run = of(&left);
+        assert_eq!((left.routine.as_str(), run.cursor_epoch.as_str(), run.shared, run.require_jid_resolve), (R1, "reset@5", false, false), "and now it is reset");
+        assert!(run.adopt.is_empty(), "from nothing");
+        // Another reset, by itself: at once.
+        assert_eq!(of(&t.listen(&[Rtn(R1, "reset@6")]).0).cursor_epoch, "reset@6");
+
+        // Never reset, it goes on from where the shared one was; and signed
+        // out by itself, what its node kept for it stays, to go on from.
+        let mut t = Table::default();
+        t.listen(&[Sub("isb_1", true)]);
+        t.says(runs());
+        t.listen(&[Rtn(R1, ""), Sub("isb_1", true)]);
+        t.says(runs());
+        let (left, _) = t.listen(&[Rtn(R1, "")]);
+        assert_eq!((left.routine.as_str(), of(&left).cursor_epoch.as_str(), of(&left).shared, of(&left).require_jid_resolve), (R1, "", false, false));
+        t.says(runs());
+        assert!(t.nobody().forget.is_empty(), "its cursor is kept");
+        let (back, out) = t.listen(&[Rtn(R1, "")]);
+        assert_eq!((back.routine.as_str(), of(&back).cursor_epoch.as_str(), from(&back), out.forget.len()), (R1, "", Vec::new(), 0));
+
+        // One that turned off beside a subscription, and on again.
+        t.listen(&[Rtn(R1, ""), Sub("isb_1", false)]);
+        t.says(runs());
+        let (without, _) = t.listen(&[Sub("isb_1", false)]);
+        assert_eq!(from(&without), [R1]);
+        t.says(runs());
+        t.listen(&[Rtn(R1, ""), Sub("isb_1", false)]);
+        t.says(runs());
+        assert_eq!(t.listen(&[Rtn(R1, "")]).0.routine.as_str(), R1);
+    }
+
+    /// The same for a View; and a subscription left alone runs under an id of
+    /// the hub's own.
+    #[test]
+    fn a_view_shares_under_its_own_id_and_has_it_back() {
+        let mut t = Table::default();
+        let (view, _) = t.listen(&[View]);
+        assert_eq!((&view.routine, of(&view).shared), (&view_id(), false));
+        t.says(runs());
+        let (both, _) = t.listen(&[View, Sub("isb_1", false)]);
+        assert_eq!((&both.routine, of(&both).shared, from(&both).len()), (&view_id(), true, 0));
+        t.says(runs());
+        let (sub, _) = t.listen(&[Sub("isb_1", false)]);
+        assert_eq!((from(&sub), sub.routine == view_id()), (vec![view_id().to_string()], false));
+        t.says(runs());
+        // A View that comes to it leaves it where it is; alone, it has its own.
+        assert_eq!(t.listen(&[View, Sub("isb_1", false)]).0, sub);
+        let (view, _) = t.listen(&[View]);
+        assert_eq!((&view.routine, from(&view), of(&view).shared), (&view_id(), vec![sub.routine.to_string()], false));
+    }
+
+    /// `S3-P2-1`: handed on again before its node said a word of the first
+    /// time, whoever had it first is still named; once it did, no more.
+    #[test]
+    fn a_trigger_handed_on_twice_before_its_node_said_a_word_names_them_both() {
+        for heard in [false, true] {
+            let mut t = Table::default();
+            t.listen(&[Rtn(R1, ""), Rtn(R2, ""), Sub("isb_1", false)]);
+            t.says(runs());
+            let (second, _) = t.listen(&[Rtn(R2, ""), Sub("isb_1", false)]);
+            assert_eq!((second.routine.as_str(), from(&second)), (R2, vec![R1.to_owned()]));
+            assert!(t.fans.handed_on(&id(R1)), "not to be forgotten yet");
+            if heard {
+                t.says(runs());
+                assert!(!t.fans.handed_on(&id(R1)), "it has it now");
+                assert_eq!(t.listen(&[Rtn(R2, ""), Sub("isb_1", false)]).0, second, "nor started again for it");
+            }
+            let (third, _) = t.listen(&[Sub("isb_1", false)]);
+            assert_eq!(from(&third), if heard { vec![R2] } else { vec![R1, R2] }, "oldest first");
+            assert_eq!(t.fans.handed_on(&id(R1)), !heard);
+            // The last words of each are still this trigger's.
+            for (was, fingerprint) in [(R1, "R1's"), (R2, second.fingerprint.as_str())] {
+                let hears = t.fans.hearing(&id(was), &id(A), fingerprint);
+                assert_eq!(hears.is_some(), was == R2, "{was}: by what it ran as");
+            }
+        }
+    }
+
+    /// Two routines on one trigger, the newer one's id kept since the older
+    /// was off for a while; then both stop at once.
+    fn both_stopped() -> Table {
+        let mut t = Table::default();
+        for who in [&[Rtn(R1, ""), Rtn(R2, "")][..], &[Rtn(R2, "")], &[Rtn(R1, ""), Rtn(R2, "")]] {
+            t.listen(who);
+            t.says(runs());
+        }
+        let out = t.nobody();
+        assert!(out.forget.is_empty() && matches!(&out.seats[..], [(_, Some(seat))] if seat.id == id(R2) && seat.stopped));
+        assert!(t.nobody().seats.is_empty(), "kept once");
+        t
+    }
+
+    /// `R2-P2-1`: routines that stopped together go on from what their node
+    /// kept for them all, whichever of them is back first.
+    #[test]
+    fn routines_that_stopped_together_go_on_from_where_they_were() {
+        let mut t = both_stopped();
+        let (back, out) = t.listen(&[Rtn(R1, ""), Rtn(R2, "")]);
+        assert_eq!((back.routine.as_str(), from(&back)), (R2, Vec::new()), "under the id that has it");
+        assert_eq!(out.forget, [(id(A), id(R1))]);
+
+        // One of them alone; the other after its node said a word, or before.
+        for heard in [false, true] {
+            let mut t = both_stopped();
+            let (back, out) = t.listen(&[Rtn(R1, "")]);
+            assert_eq!((back.routine.as_str(), from(&back)), (R1, vec![R2.to_owned()]));
+            assert!(out.forget.is_empty() && t.fans.handed_on(&id(R2)), "its node has yet to hand it over");
+            if heard {
+                t.says(runs());
+            }
+            let (both, out) = t.listen(&[Rtn(R1, ""), Rtn(R2, "")]);
+            assert_eq!((both.routine.as_str(), from(&both)), (R1, vec![R2.to_owned()]));
+            assert_eq!(out.forget.len(), usize::from(heard), "forgotten only once it is handed over");
+        }
+
+        // The one that has it, by itself: as it always was, or reset meanwhile.
+        for epoch in ["", "reset@5"] {
+            let (back, _) = both_stopped().listen(&[Rtn(R2, epoch)]);
+            assert_eq!((back.routine.as_str(), of(&back).cursor_epoch.as_str(), from(&back)), (R2, epoch, Vec::new()));
+        }
+    }
+
+    /// A routine that stopped beside `other`, which went on without it and
+    /// then ended too; and the id that has what the routine goes on from.
+    fn stopped_before(other: Who) -> (Table, RoutineId) {
+        let mut t = Table::default();
+        t.listen(&[Rtn(R1, ""), other]);
+        t.says(runs());
+        let (on, _) = t.listen(&[other]);
+        assert_eq!((from(&on), on.routine == id(R1)), (vec![R1.to_owned()], false));
+        t.says(runs());
+        let out = t.nobody();
+        assert!(out.forget.is_empty() && matches!(&out.seats[..], [(_, Some(seat))] if seat.id == on.routine && seat.stopped));
+        assert!(t.nobody().seats.is_empty(), "kept once");
+        (t, on.routine)
+    }
+
+    /// `R3-P2-1`: a routine that stopped beside a subscription goes on from
+    /// where that one was, though it ended first; its node forgets that once
+    /// nobody is there to.
+    #[test]
+    fn a_routine_goes_on_from_a_subscription_that_ended_while_it_was_stopped() {
+        let (mut t, shared) = stopped_before(Sub("isb_1", true));
+        let (back, out) = t.listen(&[Rtn(R1, "")]);
+        assert_eq!((back.routine.as_str(), of(&back).cursor_epoch.as_str(), of(&back).shared, from(&back)), (R1, "", false, vec![shared.to_string()]));
+        assert!(out.forget.is_empty() && t.fans.handed_on(&shared), "its node has yet to hand it over");
+        t.says(runs());
+        // By itself from then on: no more is kept than its own.
+        assert!(t.nobody().forget.is_empty());
+        assert_eq!(from(&t.listen(&[Rtn(R1, "")]).0), Vec::<String>::new());
+
+        // The routine removed, or the trigger another's now.
+        let (mut t, shared) = stopped_before(Sub("isb_1", false));
+        t.existing.remove(&id(R1));
+        assert_eq!(t.nobody().forget, [(id(A), shared)]);
+        assert!(t.fans.seats.is_empty());
+        let (mut t, shared) = stopped_before(Sub("isb_1", false));
+        let (new, out) = t.listen(&[Sub("isb_2", false)]);
+        assert_eq!((from(&new), new.routine == shared, out.forget), (Vec::new(), false, vec![(id(A), shared)]));
+    }
+
+    /// The same beside a View, which may come and go by itself meanwhile.
+    #[test]
+    fn a_routine_goes_on_from_a_view_that_ended_while_it_was_stopped() {
+        for again in [false, true] {
+            let (mut t, view) = stopped_before(View);
+            assert_eq!(view, view_id());
+            if again {
+                let (alone, out) = t.listen(&[View]);
+                assert_eq!((&alone.routine, from(&alone), out.forget.len()), (&view_id(), Vec::new(), 0));
+                t.says(runs());
+                assert!(t.nobody().forget.is_empty());
+            }
+            let (back, out) = t.listen(&[Rtn(R1, "")]);
+            assert_eq!((back.routine.as_str(), of(&back).shared, from(&back), out.forget.len()), (R1, false, vec![view_id().to_string()], 0));
+        }
+    }
+
+    /// What stopped routines had read to is theirs: whoever asks for the same
+    /// trigger later is not told what came before; and it goes with the last
+    /// routine it was kept for.
+    #[test]
+    fn nobody_else_goes_on_from_what_stopped_routines_had_read_to() {
+        for who in [Rtn(R3, ""), View, Sub("isb_1", false)] {
+            let (new, out) = both_stopped().listen(&[who]);
+            assert!(from(&new).is_empty() && new.routine != id(R2) && out.forget.is_empty());
+        }
+        let mut t = both_stopped();
+        t.existing.remove(&id(R2));
+        assert!(t.nobody().seats.is_empty(), "another that listened is there");
+        t.existing.remove(&id(R1));
+        assert!(matches!(&t.nobody().seats[..], [(_, None)]) && t.fans.seats.is_empty());
+        // A View's is let go at once.
+        let mut t = Table::default();
+        t.listen(&[View]);
+        assert!(t.nobody().forget.is_empty() && t.fans.seats.is_empty());
+    }
+
+    /// `S3-P2-2`: one that ended and one like it made at once never share an
+    /// id, so a late word to forget the first is not the second's.
+    #[test]
+    fn each_watcher_of_the_hubs_own_has_an_id_of_its_own() {
+        let mut t = Table::default();
+        let (first, _) = t.listen(&[Sub("isb_1", false)]);
+        assert_eq!(t.nobody().forget, [(id(A), first.routine.clone())]);
+        let (second, _) = t.listen(&[Sub("isb_2", false)]);
+        assert_ne!(first.routine, second.routine);
+        assert!(from(&second).is_empty(), "nor reads on from what the first had read to");
+    }
+
+    /// `S3-P2-3`: one its node gave up on is tried again for whoever comes to
+    /// it, whatever they are; and `S2-P2-1`: for those left once a
+    /// subscription went, whose asking may be all that failed.
+    #[test]
+    fn a_watcher_given_up_on_is_tried_again_for_who_comes_and_once_a_subscription_left() {
+        let mut t = Table::default();
+        let (first, _) = t.listen(&[View, Sub("isb_1", false)]);
+        t.says(gave_up());
+        assert_eq!(t.listen(&[View, Sub("isb_1", false)]).0, first, "nobody new: it rests");
+        t.says(gave_up());
+        let (again, out) = t.listen(&[View, Sub("isb_1", false), Sub("isb_2", false)]);
+        assert_eq!((again.fingerprint == first.fingerprint, again.restart_nonce), (true, first.restart_nonce + 1));
+        assert!(out.waits.is_empty() && t.fans.running.values().all(|fan| fan.report.is_none()), "how it does is yet to be said");
+
+        let mut t = Table::default();
+        let (all, _) = t.listen(&[Rtn(R1, ""), Rtn(R2, ""), Sub("isb_1", false)]);
+        t.says(gave_up());
+        let (left, _) = t.listen(&[Rtn(R1, ""), Rtn(R2, "")]);
+        assert_eq!((left.fingerprint == all.fingerprint, left.restart_nonce), (true, all.restart_nonce + 1));
+        t.says(gave_up());
+        assert_eq!(t.listen(&[Rtn(R1, ""), Rtn(R2, "")]).0, left, "failing by themselves, it rests");
+
+        // Failing, not given up on: who comes waits for the same, said so.
+        let mut t = Table::default();
+        t.listen(&[View, Sub("isb_1", false)]);
+        t.says(RoutineWatchReport::Failed { node: id(A), error: "no network".into(), parked: false });
+        let (_, out) = t.listen(&[View, Sub("isb_1", false), Sub("isb_2", false)]);
+        assert_eq!(out.waits, [("isb_2".to_owned(), id(A), "no network".to_owned())]);
+    }
+
+    #[test]
+    fn a_failure_beside_a_subscription_is_no_crash_of_a_routines() {
+        for parked in [false, true] {
+            let failed = RoutineWatchReport::Failed { node: id(A), error: "store is locked".into(), parked };
+            assert_eq!(for_routine(&failed, true), RoutineWatchReport::Waiting { node: Some(id(A)), reason: "store is locked".into() });
+            assert_eq!(for_routine(&failed, false), failed, "its own, by itself");
+        }
+        assert_eq!(for_routine(&runs(), true), runs());
     }
 
     #[test]

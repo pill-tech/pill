@@ -84,6 +84,7 @@ pub mod run_cloud_guard;
 pub mod stripe_link;
 pub mod web_deploy;
 pub mod sessions;
+pub mod subscriptions;
 pub mod vault_lease;
 pub mod preflight;
 pub mod docusign_envelopes;
@@ -126,7 +127,7 @@ pub const EXTENSION_PAIR_TOOL: &str = "integration_extension_pair";
 pub const SETUP_TOOLS: [&str; 8] = [PLUGIN_CHECK_TOOL, PROFILE_TEST_TOOL, OWNER_STEP_TOOL, OWNER_STEP_START_TOOL, OWNER_STEP_POLL_TOOL, OWNER_STEP_CANCEL_TOOL, OWNER_STEP_INPUT_TOOL, EXTENSION_PAIR_TOOL];
 /// The hub's Layer-2 integration tools, metered renders' among them
 /// ([`media_render::TOOLS`], NI-W7).
-pub const TOOLS: [&str; 23] = [
+pub const TOOLS: [&str; 26] = [
     CATALOG_TOOL,
     EXEC_TOOL,
     SUGGEST_TOOL,
@@ -151,6 +152,9 @@ pub const TOOLS: [&str; 23] = [
     git_forge::TOOLS[1],
     // NI-W5: an email or invite the member approved in Inbox, sent once.
     outward_email_cal::OUTWARD_SEND_TOOL,
+    subscriptions::TOOLS[0],
+    subscriptions::TOOLS[1],
+    subscriptions::TOOLS[2],
 ];
 /// What the catalog lists at most in one answer.
 pub const CATALOG_MOST: usize = 40;
@@ -2115,6 +2119,7 @@ pub fn specs() -> Vec<ToolSpec> {
     all.extend(media_render::specs());
     all.extend(git_forge::specs());
     all.push(outward_email_cal::spec());
+    all.extend(subscriptions::specs());
     all
 }
 
@@ -2284,6 +2289,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
         render if media_render::TOOLS.contains(&render) => Box::pin(media_render::call(way, thread, render, args)).await,
         forge if git_forge::TOOLS.contains(&forge) => Box::pin(git_forge::call(way, thread, forge, args)).await,
         outward_email_cal::OUTWARD_SEND_TOOL => Box::pin(outward_email_cal::send(way, thread, args)).await,
+        live if subscriptions::TOOLS.contains(&live) => Box::pin(subscriptions::call(way, thread, live, args)).await,
         other => Err(format!("`{other}` is not an integration tool")),
     };
     match done {
@@ -3084,9 +3090,13 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let narrow = query.is_some() && total <= CATALOG_NARROW_MOST;
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
+    let subscribes = way.offers_feature(subscriptions::FEATURE);
     for one in &mut listed {
         let Some(entry) = one["id"].as_str().and_then(|id| known.get(id)) else { continue };
         let Some(fields) = one.as_object_mut() else { continue };
+        if let Some(triggers) = subscriptions::catalog_triggers(entry, narrow).filter(|_| subscribes) {
+            fields.insert("triggers".into(), triggers);
+        }
         if narrow {
             fields.extend(usage_hints(entry, renders));
         }
@@ -7220,10 +7230,35 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
         return Err(why);
     }
     let spec = entry.manifest.routine_trigger(&trigger.trigger_id, trigger.poll_interval_secs, filtered)?;
-    let slug = used.profile.as_ref().map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     // As the routine narrows it, its parameters filled: every check below
     // reads the words that run.
     let args = entry.manifest.trigger_args(spec, &trigger.params, trigger.match_filter.as_ref())?;
+    plan_trigger_run(entry, spec, args, trigger, used, cursor_epoch, None)
+}
+
+/// [`plan_trigger`] for a thread's live subscription
+/// (`integration_subscribe`): one that is `subscription_only` too, since a
+/// subscription ends by itself, and one whose words its manifest names among
+/// its read-only commands at a read-only grant, as the thread's own call of
+/// them (`integration_exec`) would run. Every other check is the same. Never
+/// a routine's or a View's. `os_of`: the system of the machine it runs on, in
+/// that machine's words.
+pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, os_of: impl FnOnce(&NodeId) -> Option<&'a str>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+    let (spec, args) = entry.manifest.plan_subscription_trigger(&trigger.trigger_id, &trigger.params, trigger.match_filter.as_ref())?;
+    let (host, run) = plan_trigger_run(entry, spec, args.clone(), trigger, used, cursor_epoch, Some(&entry.tier_rules()))?;
+    // No one approved its parameters, as the owner does a routine's: they
+    // name no path outside the run's own folder, as a call's words from
+    // elsewhere may not, whether or not the run itself is held in one.
+    proxied_path_check_for_os(&IntegrationRunSpec { argv: args, proxied: true, ..run.run.clone() }, os_of(&host))?;
+    Ok((host, run))
+}
+
+/// The run a trigger the manifest let through (`spec`, its words `args`)
+/// makes, held to every check a call's words are. `named`: the commands each
+/// level names, where a call of these words by who asks would be let through
+/// by them.
+fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, args: Vec<String>, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, named: Option<&IntegrationTierRules>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+    let slug = used.profile.as_ref().map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     // At the level its place is given: a level's own blocked flags hold.
     let tier = effective_tier(entry, used.access.capability_tier).unwrap_or(used.access.capability_tier);
     let mut run = plan_profile(entry, used.profile.as_ref(), plan_run_for_tier(entry, &slug, tier, &args)?)?;
@@ -7235,7 +7270,8 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
     // not to a level's list (`tier_subcommands`), which names what a
     // caller may run. GitLab's read-only list leaves out `api`, which its
     // pinned read-only polls run (`#20329` Review 1 P2-1).
-    tier_allows_offered(&IntegrationTierRules::default(), &entry.offered_tiers(), used.access.capability_tier, own_tier, &args)?;
+    let allows = |rules: &IntegrationTierRules| tier_allows_offered(rules, &entry.offered_tiers(), used.access.capability_tier, own_tier, &args);
+    allows(&IntegrationTierRules::default()).or_else(|why| named.map_or(Err(why), allows))?;
     bound_args(&run, &args)?;
     run.proxied = trigger_confined(entry);
     // One that sets a parameter goes as its manifest wrote it, for the node
@@ -7272,6 +7308,12 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
             param_specs,
             diff_fields: spec.diff_fields.clone(),
             match_filter: trigger.match_filter.clone(),
+            // One alone, until the hub finds others listen to the same
+            // (`crate::routines`).
+            shared: false,
+            require_jid_resolve: false,
+            keep_fields: Vec::new(),
+            adopt: Vec::new(),
         },
     ))
 }

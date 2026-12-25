@@ -288,6 +288,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_EXEC_FEATURE,
     INTEGRATION_TRIGGERS_FEATURE,
     INTEGRATION_TRIGGER_V2_FEATURE,
+    INTEGRATION_TRIGGER_SHARED_FEATURE,
     JOB_ENV_FEATURE,
     HARNESS_WARM_FEATURE,
     CREATE_BASE_FEATURE,
@@ -696,6 +697,17 @@ pub const INTEGRATION_TRIGGERS_FEATURE: &str = "integration_triggers";
 /// that uses one ([`IntegrationTriggerRun::needs_trigger_v2_feature`]): the
 /// routine waits, saying to update that machine.
 pub const INTEGRATION_TRIGGER_V2_FEATURE: &str = "integration_trigger_v2";
+
+/// The feature that says a node runs one trigger for several who listen to
+/// it ([`IntegrationTriggerRun::shared`]): every event goes to the hub, none
+/// dropped for how many come at once, with what the hub needs to read each
+/// one's own filter; a WhatsApp message whose sender could not be looked up
+/// is read again where the hub says so
+/// ([`IntegrationTriggerRun::require_jid_resolve`]); and what one watcher
+/// kept goes on under another ([`IntegrationTriggerRun::adopt`]). A node
+/// without it would lose events without a word, so each routine's trigger
+/// runs there by itself, and no thread's subscription does.
+pub const INTEGRATION_TRIGGER_SHARED_FEATURE: &str = "integration_trigger_shared";
 
 /// The capability that says a node runs Sidebar Pages' actions
 /// ([`HubFrame::PageActionRun`], answered by [`NodeFrame::PageActionResult`]).
@@ -7702,9 +7714,51 @@ pub struct IntegrationTriggerRun {
     /// Only the events that match are passed on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_filter: Option<crate::routine_script::TriggerMatchFilter>,
+    /// Several listen to it, and the hub reads each one's filter: every
+    /// event is passed on (never with a `match_filter`), in as many frames
+    /// as it takes, none dropped past a frame's bounds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    /// Someone's filter on the hub reads a WhatsApp address
+    /// ([`crate::routine_script::WHATSAPP_JID_FIELDS`]): where a LID cannot
+    /// be asked for, the read fails and is made again, as it does for a
+    /// `match_filter` that reads one, rather than pass on (and note as seen)
+    /// a message no filter would know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_jid_resolve: bool,
+    /// The trigger's own `filter_fields`: kept of an event whose payload is
+    /// too long for one line
+    /// ([`crate::routine_script::NormalizedTriggerEvent::line_keeping`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_fields: Vec<String>,
+    /// The watchers that ran this same trigger before it, oldest first: what
+    /// they kept becomes this one's, so nothing is passed on twice and
+    /// nothing in between is lost. What is kept moves from one to the next,
+    /// so only one of them has it: the oldest that still does, where a node
+    /// never came to run those after it. Done once; with nothing there to
+    /// take, nothing is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adopt: Vec<TriggerStateFrom>,
+}
+
+/// Whose kept state a trigger goes on from ([`IntegrationTriggerRun::adopt`]):
+/// the watcher it was kept for, as it named the profile and under the mark it
+/// was planned with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerStateFrom {
+    pub routine: String,
+    pub profile_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cursor_epoch: String,
 }
 
 impl IntegrationTriggerRun {
+    /// Whether only a node with [`INTEGRATION_TRIGGER_SHARED_FEATURE`] may be
+    /// sent it.
+    pub fn needs_trigger_shared_feature(&self) -> bool {
+        self.shared || self.require_jid_resolve || !self.adopt.is_empty()
+    }
+
     /// Whether only a node with [`INTEGRATION_TRIGGER_V2_FEATURE`] may be
     /// sent it.
     pub fn needs_trigger_v2_feature(&self) -> bool {
@@ -11996,6 +12050,10 @@ mod tests {
                 param_specs: BTreeMap::new(),
                 diff_fields: Vec::new(),
                 match_filter: None,
+                shared: false,
+                require_jid_resolve: false,
+                keep_fields: Vec::new(),
+                adopt: Vec::new(),
             }),
         };
         let json = round_trip_hub(HubFrame::RoutineWatchSync(RoutineWatchSync { watches: vec![spec.clone()] }));
@@ -12031,6 +12089,10 @@ mod tests {
             param_specs: BTreeMap::new(),
             diff_fields: Vec::new(),
             match_filter: None,
+            shared: false,
+            require_jid_resolve: false,
+            keep_fields: Vec::new(),
+            adopt: Vec::new(),
         };
         let json = serde_json::to_value(&run).unwrap();
         assert_eq!(json["empty_exit"], serde_json::json!({ "code": 1, "stderr_contains": "No result found" }), "{json}");
@@ -12050,6 +12112,32 @@ mod tests {
         later["empty_exit"]["stdout_contains"] = serde_json::json!("later");
         let read: IntegrationTriggerRun = serde_json::from_value(later).unwrap();
         assert_eq!(read.empty_exit, run.empty_exit);
+    }
+
+    /// A trigger one alone listens to is sent as it always was; one several
+    /// share says so, and only a node that runs one is sent it.
+    #[test]
+    fn a_shared_trigger_says_so_and_one_alone_is_sent_as_before() {
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_TRIGGER_SHARED_FEATURE));
+        let before = serde_json::json!({
+            "run": { "integration_id": "wacli", "profile": "me", "program": "wacli" },
+            "integration_id": "wacli", "profile_id": "me", "trigger_id": "messages.new", "kind": "stream"
+        });
+        let alone: IntegrationTriggerRun = serde_json::from_value(before).unwrap();
+        assert!(!alone.needs_trigger_shared_feature());
+        let said = serde_json::to_value(&alone).unwrap();
+        for field in ["shared", "require_jid_resolve", "keep_fields", "adopt"] {
+            assert!(said.get(field).is_none(), "{field}: {said}");
+        }
+        let adopt = TriggerStateFrom { routine: "rtn_1".into(), profile_id: "me".into(), cursor_epoch: String::new() };
+        for run in [
+            IntegrationTriggerRun { shared: true, keep_fields: vec!["chat_jid".into()], ..alone.clone() },
+            IntegrationTriggerRun { require_jid_resolve: true, ..alone.clone() },
+            IntegrationTriggerRun { adopt: vec![adopt], ..alone },
+        ] {
+            assert!(run.needs_trigger_shared_feature());
+            assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(serde_json::to_value(&run).unwrap()).unwrap(), run);
+        }
     }
 
     /// Trigger Engine v2: what a trigger with none of it sends is what it

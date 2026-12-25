@@ -94,6 +94,7 @@ pub mod ids;
 pub mod integrations;
 pub mod integrations_exec;
 pub mod integration_sessions;
+pub mod integration_subscriptions;
 pub mod json_line;
 pub mod link_queue;
 pub mod link_tokens;

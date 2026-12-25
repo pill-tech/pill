@@ -2668,6 +2668,14 @@ pub const WORKER_TOOLS: &[&str] = &[
     // the hub exactly as approved (held from a thread that only reads,
     // `READS_ONLY_HELD`).
     crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL,
+    // A thread's live subscriptions to an integration's trigger
+    // (`integrations::subscriptions`): made, ended and listed; none core,
+    // found with `tool_find` where the hub offers them
+    // ([`Catalog::without_integration_subscriptions`]). A thread that only
+    // reads may wait on an event as it may on a wake.
+    crate::integrations::subscriptions::SUBSCRIBE_TOOL,
+    crate::integrations::subscriptions::UNSUBSCRIBE_TOOL,
+    crate::integrations::subscriptions::LIST_TOOL,
     // Deliverables, co-edited (`deliverables.rs`): inspected and compared
     // (reads), patched and proposed, and a revision committed from its
     // bytes, from a cloud sandbox too (never offered to a thread that only
@@ -6418,6 +6426,15 @@ impl Catalog {
             }
             unsaid(&mut tool.input);
         }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The tools as a hub that does not offer live subscriptions
+    /// (`integrations::subscriptions::FEATURE`) lists them: none of theirs
+    /// seen or found with `tool_find`. A call of one is refused, saying so.
+    pub fn without_integration_subscriptions(mut self) -> Catalog {
+        self.list.retain(|tool| !crate::integrations::subscriptions::TOOLS.contains(&tool.name.as_str()));
         self.digest = digest_of(&self.list);
         self
     }

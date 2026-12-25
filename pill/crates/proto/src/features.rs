@@ -179,6 +179,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // `integration_outward_send`. An agent sends there as before NI-W5, and
     // the app draws the draft's card from then.
     redpill("outward_email_cal_drafts", "Email & calendar editable outward draft Inbox card and send gate (NI-W5)"),
+    // No screen of its own yet: its agents' tools wait for it
+    // (`WayIn::offers_feature`), and a hub that does not say it lists none of
+    // them (`integration_subscribe`, `integration_unsubscribe`,
+    // `integration_subscriptions`) nor any trigger in `integration_catalog`.
+    redpill("integration_subscriptions", "A thread's live subscriptions to its integrations' events"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread
@@ -472,6 +477,18 @@ mod tests {
         assert!(!cards(Stable, None));
         assert!(cards(Stable, Some("pill_link_cards")));
         assert!(!cards(Redpill, Some("-pill_link_cards")));
+    }
+
+    /// Being lived with on Redpill: a public build offers it only when told
+    /// to, by name or with the whole track.
+    #[test]
+    fn live_subscriptions_are_a_redpill_hubs_alone() {
+        let id = crate::integration_subscriptions::INTEGRATION_SUBSCRIPTIONS_FEATURE;
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let token = format!("{FEATURE_PREFIX}{id}");
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
+        assert!(offers("0.1.1-redpill.49", None) && !offers("0.1.1", None) && !offers("1.0.0", None));
+        assert!(offers("1.0.0", Some(id)) && offers("1.0.0", Some("redpill")) && !offers("0.1.1-redpill.49", Some("-integration_subscriptions")));
     }
 
     #[test]

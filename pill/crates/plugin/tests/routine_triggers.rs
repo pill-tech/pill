@@ -562,3 +562,26 @@ fn new_mail_is_bounded_by_its_date_and_never_by_a_page_alone() {
     let at = search.iter().position(|word| word == "{param:query}").unwrap();
     assert_eq!((search[at - 1].as_str(), search[at + 1].as_str()), ("(", ")"));
 }
+
+/// A live subscription ends by itself, so it may name what a routine never
+/// may; nothing else of a trigger's rules is any looser for it.
+#[test]
+fn a_live_subscription_plans_a_subscription_only_trigger_and_a_routine_still_never_does() {
+    let uber = checked(bundled("uber")).expect("checks clean");
+    let (ride, args) = uber.plan_subscription_trigger("rides.status_changed", &params(&[]), Some(&filter("current.state"))).expect("a subscription's to run");
+    assert!(ride.subscription_only);
+    assert_eq!(args, words(&["rides", "status", "--json"]));
+    for (interval, filtered) in [(None, false), (Some(3_600), false), (None, true)] {
+        let refused = uber.routine_trigger("rides.status_changed", interval, filtered).unwrap_err();
+        assert!(refused.contains("only for a live subscription"), "never a routine's: {refused}");
+    }
+    assert!(uber.plan_subscription_trigger("rides.status_changed", &params(&[("rider", "x")]), None).unwrap_err().contains("takes no parameter"));
+    assert!(uber.plan_subscription_trigger("rides.status_changed", &params(&[]), Some(&filter("snapshot.trip.route"))).unwrap_err().contains("cannot be filtered on"));
+    assert!(uber.subscription_trigger("rides.ended").unwrap_err().contains("has no trigger"));
+
+    let github = checked(bundled("github")).expect("checks clean");
+    let (_, args) = github.plan_subscription_trigger("prs.opened", &params(&[("repo", "octo/app")]), None).expect("one a routine may run too");
+    assert!(args.windows(2).any(|w| w == ["--repo", "octo/app"]), "{args:?}");
+    assert!(github.plan_subscription_trigger("prs.opened", &params(&[("repo", "octo")]), None).is_err(), "held to its pattern");
+    assert!(checked(bundled("notion")).unwrap().subscription_trigger("pages.updated").unwrap_err().contains("remote MCP server"));
+}

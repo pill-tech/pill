@@ -2460,7 +2460,23 @@ clock. Where that is not safe (a private API that may close the account of
 whoever polls it all day), set `"subscription_only": true`. The hub then
 refuses the trigger to every routine and View, when one is saved and each time
 it would be sent. Only a live subscription, which ends by itself, may use it.
-Live subscriptions are not offered yet, so for now nothing runs such a trigger.
+
+### Live subscriptions
+
+A thread waits on a trigger with `integration_subscribe`: one chat, one
+repository, one ride. It names the integration, the trigger, and, as a routine
+does, `params` and a `filter` on the trigger's `filter_fields`. Each event that
+matches wakes the thread; those within `debounce_ms` come as one message. It
+ends after `ttl_secs` (two hours unless it says, a day at most) or
+`max_events`, when its thread is archived, or when the thread may no longer
+use the profile. No one is asked for a yes: only what the manifest declares
+runs, on a profile the thread may use already. A hub offers it by the product
+feature `integration_subscriptions` (on Redpill for now).
+
+There, a trigger runs once on its machine for everyone who listens to it with
+the same parameters: routines, Views and threads. The hub reads each one's
+filter, so write `filter_fields` for what a listener would pick by: of an event
+too long to pass on whole, those fields are kept, up to 1 KB each.
 
 ### Triggers, or why none
 

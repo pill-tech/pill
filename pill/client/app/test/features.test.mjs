@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, pill.link cards, the Vault password, the pull request card, outward drafts, the composer's superpowers, a machine's disk cleanup, the rebuilt setup guide, a Settings search handed to an agent, a picture's Compare slider and the stepper through a thread's files are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, pill.link cards, the Vault password, the pull request card, outward drafts, the composer's superpowers, a machine's disk cleanup, the rebuilt setup guide, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files and live subscriptions to integrations are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -51,6 +51,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "telegram_in_app_login", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
     { id: "outward_email_cal_drafts", stage: "Redpill" },
+    { id: "integration_subscriptions", stage: "Redpill" },
     { id: "composer_superpowers", stage: "Redpill" },
     { id: "onboarding_flow", stage: "Redpill" },
     { id: "settings_search_ask_agent", stage: "Redpill" },

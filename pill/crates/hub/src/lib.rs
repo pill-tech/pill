@@ -801,6 +801,7 @@ impl Hub {
             secret_leases: secret_leases::SecretLeaseRegistry::default(),
             approved_uses: vault::ApprovedUses::open(keys.clone(), clock.now())?,
             media_renders: Arc::new(integrations::media_render::MediaRenderRegistry::open(&config.data, clock.now())),
+            subscriptions: Arc::new(integrations::subscriptions::Subscriptions::open(&config.data)),
             advertised_features: offered.clone(),
             remote_mcp_oauth: Arc::new(remote_mcp_oauth::RemoteMcpOauthRegistry::default()),
             oauth_capture: oauth_capture::Captures::default(),
@@ -925,6 +926,8 @@ impl Hub {
         let catalog = if way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE) { catalog } else { catalog.without_synced_snippets() };
         // Nor of how the app looks, where no screen sets or draws it.
         let catalog = if way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE) { catalog } else { catalog.without_appearance() };
+        // Nor are the tools of live subscriptions, where they are not.
+        let catalog = if way.offers_feature(integrations::subscriptions::FEATURE) { catalog } else { catalog.without_integration_subscriptions() };
         let tools = tools::Tools::with_catalog(way.clone(), transcripts.clone(), outbox.clone(), past.clone(), decider.clone(), catalog, config.tool_surface);
         // A peer's answer an `op_wait` took and dropped unanswered goes back
         // to the runner, which steers it into the asking turn.
@@ -1832,7 +1835,7 @@ impl Hub {
         // left behind.
         let routines = if runs_here {
             let every = Duration::from_millis(config.tick_ms.max(1)).min(Duration::from_secs(1));
-            let (routines, running) = routines::Routines::start(record.clone(), nodes.clone(), keys.clone(), clock.clone(), way.custom_plugins.clone(), every, Some((way.view_contracts.clone(), way.lines.clone())));
+            let (routines, running) = routines::Routines::start(record.clone(), nodes.clone(), keys.clone(), clock.clone(), way.custom_plugins.clone(), every, Some((way.view_contracts.clone(), way.lines.clone())), way.offers_feature(integrations::subscriptions::FEATURE).then(|| way.subscriptions.clone()));
             for task in running {
                 stop_on_demotion.push(task.abort_handle());
                 tasks.push(task);
