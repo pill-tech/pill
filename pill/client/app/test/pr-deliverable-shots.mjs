@@ -10,7 +10,7 @@
 //   side-panel     the GitHub card's Beside pressed: the Side Panel from 900px of host (Expanded on a tablet upright,
 //                  Full screen on a phone), the action bar under the card;
 //   expanded       the GitHub pull request Expanded (Full screen on a phone): one centred 720px column on a desktop;
-//   compare        rev 1 against rev 2: the delta ledger over the card;
+//   compare        rev 1 against rev 2: a tile for each field that moved, over the card;
 //   inbox-compose  the ask's page in Inbox (`#/inbox/<ask>`) with Request changes opened and a comment typed, the whole
 //                  composer in the picture (its Cancel and Request changes too): one that runs past its edge fails;
 //   notice         the notice's page in Inbox, the merged Forgejo pull request drawn live.
@@ -19,12 +19,17 @@
 //   merge-confirm  the same card after Merge's first press: Confirm and Cancel;
 //   inbox-ask      the merge ask's page with its actions at rest: Merge in the solid button, no Approve;
 //   inbox-review   the review ask's page: Approve in the solid button, no Merge;
-//   expanded-ready a pull request ready to merge, Expanded: Merge first, nothing in the fault's colour;
-//   thread-ask     the same ask's card in its thread.
+//   expanded-ready a pull request ready to merge, Expanded: Merge first, the capsule sealed;
+//   thread-ask     the same ask's card in its thread;
+//   thread-balanced a pull request that takes out about as much as it adds, with one check: its map and its ring;
+//   thread-rtl     the thread's card right to left;
+//   thread-contrast the thread's card in Windows' High Contrast (forced colours), Dark or Light as the cell says.
 // Each picture is taken first, then measured (`AUDIT`): no sideways scroll, nothing within 8px of the viewport's sides,
 // nothing cut off or running past its card, every control at least 44px under a finger, every control and chip a full
 // pill, no box line, ring, outline or shadow at rest, no mid-dot, no orange, figures in tabular numerals, links never
-// draggable, no raw id in the words. The findings go to `audit.json`; any finding (or a view that did not draw) fails.
+// draggable, no raw id in the words. And what a drawing can get wrong: words under 4.5:1 on their own ground as painted (faded and drained as they are), a small
+// filled round (a status dot), a file's name on the map broken over two lines, cut inside its extension or run past its
+// place, the edge between what it adds and removes through its words. The findings go to `audit.json`; any finding (or a view that did not draw) fails.
 //
 //   CHROME=<headless chrome> node test/pr-deliverable-shots.mjs [--out test/out/pr-deliverable] [--only thread,compare] [--extras]
 //     [--cells desktop-1440-dark,phone-390-light] [--soft]
@@ -87,6 +92,8 @@ export const AUDIT = (scope = ".fpr, .fpr-delta, .fpp-acts", { page = false } = 
     }
   }
   const coarse = matchMedia("(pointer: coarse)").matches;
+  // Windows' High Contrast: there a hairline is what tells two parts apart, and the colours are the system's.
+  const contrast = matchMedia("(forced-colors: active)").matches;
   const shells = cards.map((el) => el.closest(".dlc[data-pr]")?.querySelector(".dlc-act")).filter(Boolean);
   const controls = [...cards.flatMap((el) => [...el.querySelectorAll("button, a[href], [role=radio], summary")]), ...shells];
   if (coarse) for (const c of controls) {
@@ -96,42 +103,103 @@ export const AUDIT = (scope = ".fpr, .fpr-delta, .fpp-acts", { page = false } = 
     if (b.height + 0.5 < 44 || b.width + 0.5 < 44) out.push("target under 44px: " + (c.getAttribute("aria-label") || c.textContent.trim()) + " " + Math.round(b.width) + "x" + Math.round(b.height));
   }
   // A full pill: every control, chip, badge and segment, its radius at least half its height.
-  const pills = cards.flatMap((el) => [...el.querySelectorAll("button, a.u-btn, a.fpr-ic, .fpr-state, .fpr-seg, .fpr-split")]);
+  const pills = cards.flatMap((el) => [...el.querySelectorAll("button, a.u-btn, a.fpr-ic, .fpr-badge, .fpr-chip, .fpr-commit, .fpr-seg, .fpr-split")]);
   for (const p of pills) {
     const b = p.getBoundingClientRect();
     if (!b.height) continue;
     const rad = parseFloat(getComputedStyle(p).borderTopLeftRadius) || 0;
     if (rad + 1 < b.height / 2) out.push("not a pill: " + name(p) + " " + Math.round(rad) + "px on " + Math.round(b.height) + "px");
   }
-  // Calm and aligned: every name on one edge, every value on the next, every chevron on the far one, Compare's ledger on
-  // the card's own; the state its one badge, and nothing else in a line on a ground of its own.
-  for (const host of new Set(cards.filter((el) => el.matches(".fpr, .fpr-delta")).map((el) => el.parentElement))) {
-    const seen = (sel) => [...host.querySelectorAll(sel)].filter((x) => x.getClientRects().length && x.textContent.trim());
-    // A chevron by its middle, where it stands however far round it has turned.
-    const edges = (list, side) => list.map((x) => x.getBoundingClientRect()).map((r) => (side === "middle" ? r.left + r.width / 2 : r[side]));
-    const start = getComputedStyle(host).direction === "rtl" ? "right" : "left";
-    for (const [what, list, side] of [
-      ["names", seen(".fpr-k, .fpr-dk"), start],
-      ["values", seen(".fpr-v, .fpr-db"), start],
-      ["chevrons", [...host.querySelectorAll(".fpr-chev")].filter((x) => x.getClientRects().length), "middle"],
-    ]) if (Math.max(...edges(list, side)) - Math.min(...edges(list, side)) > 1) out.push(what + " on more than one edge: " + [...new Set(edges(list, side).map(Math.round))].join(", "));
-    for (const card of host.querySelectorAll(".fpr")) {
-      if (card.querySelectorAll(".fpr-state").length > 1) out.push("more than one badge");
-      // Its first line reads on without a hole: the words of each part stand close to the next, not only its box.
-      const line = card.querySelector(".fpr-id-top"), at = line.getBoundingClientRect();
-      const parts = [...line.children].filter((x) => x.getClientRects().length).map((x) => {
-        const words = document.createRange();
-        words.selectNodeContents(x);
-        const seen = [...(x.textContent.trim() ? words : x).getClientRects()].filter((r) => r.width && r.bottom > at.top && r.top < at.bottom);
-        return { box: x.getBoundingClientRect(), left: Math.min(...seen.map((r) => r.left)), right: Math.max(...seen.map((r) => r.right)), badge: x.matches(".fpr-state") };
-      }).sort((a, b) => a.left - b.left);
-      // An ask's wraps: next is what follows it on its own line.
-      const beside = (a, b) => a.box.top < b.box.bottom - 2 && b.box.top < a.box.bottom - 2;
-      parts.forEach((p, i) => { const next = parts.slice(i + 1).find((x) => beside(p, x)); if (next && (next.badge ? next.box.left : next.left) - (p.badge ? p.box.right : p.right) > 16) out.push("a hole in the first line"); });
-      for (const x of card.querySelectorAll(".fpr-id-bar *, .fpr-r *")) if (!x.matches(".fpr-state, .fpr-ic:hover, .fpr-ic:focus-visible") && getComputedStyle(x).backgroundColor !== "rgba(0, 0, 0, 0)") { out.push("a value on a ground of its own: " + name(x)); break; }
+  // The map: every place's words on one line, inside it. A name said to be whole is; one cut short gives way in its stem,
+  // some of it left, its extension never.
+  for (const el of cards) for (const at of el.querySelectorAll(".fpr-place")) {
+    const box = at.getBoundingClientRect(), says = at.getAttribute("aria-label") || "";
+    if (!box.width) continue;
+    if (!says || at.title !== says) out.push("a place with no name of its own: " + says);
+    const n = at.querySelector(".fpr-place-n");
+    for (const w of at.querySelectorAll(":scope > *")) {
+      const r = w.getBoundingClientRect();
+      if (r.height > 17) out.push("a place's words on two lines: " + says);
+      if (r.left < box.left - 0.5 || r.right > box.right + 0.5 || r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5 || (w !== n && w.scrollWidth > w.clientWidth + 1)) out.push("words past their place: " + says);
+    }
+    if (!n) continue;
+    // Where what it adds ends, drawn over what it removes: never through a line of its words.
+    const share = parseFloat(at.style.getPropertyValue("--add")) / 100, edge = box.top + box.height * share;
+    if (!at.dataset.beside && share > 0 && share < 1) for (const w of at.querySelectorAll(":scope > *")) { const r = w.getBoundingClientRect(); if (edge > r.top + 0.5 && edge < r.bottom - 0.5) out.push("an edge through a place's words: " + says); }
+    const stem = n.querySelector(".fpr-stem"), ext = n.querySelector(".fpr-ext"), cut = stem.scrollWidth > stem.clientWidth;
+    if (stem.textContent + ext.textContent !== says.split(", ")[0].split("/").pop()) out.push("a place's name is not its file's: " + says);
+    if (ext.scrollWidth > ext.clientWidth + 1 || ext.getBoundingClientRect().right > n.getBoundingClientRect().right + 0.5) out.push("an extension cut: " + says);
+    if (cut && at.dataset.name === "whole") out.push("a name cut that was said to be whole: " + says);
+    if (cut && stem.clientWidth < 30) out.push("too little of a name: " + says);
+  }
+  // A tile's words: each on one line, inside its tile.
+  for (const el of cards) for (const w of el.querySelectorAll(".fpr-tile :is(.fpr-said, .fpr-tally, .fpr-noun, .fpr-k, .fpr-gate, .fpr-ring-n, .fpr-diff)")) {
+    const r = w.getBoundingClientRect(), t = w.closest(".fpr-tile").getBoundingClientRect();
+    if (!r.width) continue;
+    const lines = document.createRange();
+    lines.selectNodeContents(w);
+    const tops = [...lines.getClientRects()].filter((x) => x.width > 1).map((x) => x.top + x.height / 2);
+    if (Math.max(...tops) - Math.min(...tops) > 8) out.push("a word broken: " + name(w) + " '" + w.textContent.trim().slice(0, 24) + "'");
+    if (r.right > t.right - 7 || r.left < t.left + 7) out.push("a word at its tile's edge: " + name(w) + " '" + w.textContent.trim().slice(0, 24) + "'");
+  }
+  // Any colour the page computes (\`color(srgb …)\` of a color-mix too), as its own red, green, blue and alpha.
+  const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+  const seenColours = new Map();
+  const rgba = (v) => {
+    if (!seenColours.has(v)) {
+      pen.clearRect(0, 0, 1, 1);
+      pen.fillStyle = "rgba(0,0,0,0)";
+      pen.fillStyle = v;
+      pen.fillRect(0, 0, 1, 1);
+      const d = pen.getImageData(0, 0, 1, 1).data;
+      seenColours.set(v, [d[0], d[1], d[2], d[3] / 255]);
+    }
+    return seenColours.get(v);
+  };
+  for (const el of document.querySelectorAll(".fpr, .fpr-delta")) {
+    if (!el.getClientRects().length || !cards.some((c) => c === el || c.contains(el))) continue;
+    const lum = ([r, g, b]) => { const f = (n) => ((n /= 255) <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4); return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    for (const c of el.querySelectorAll("*")) {
+      const r = c.getBoundingClientRect(), cs = getComputedStyle(c);
+      if (!r.width) continue;
+      const own = [...c.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      const live = c.getAnimations().some((a) => a.playState === "running");
+      if (!own && !live && !(c instanceof SVGElement && c.tagName !== "circle" && c.tagName !== "rect") && r.width >= 3 && r.width <= 16 && Math.abs(r.width - r.height) <= 2 && !c.textContent.trim()) {
+        const round = c instanceof SVGElement ? c.tagName === "circle" && cs.fill !== "none" && rgba(cs.fill)[3] > 0.2 : (parseFloat(cs.borderTopLeftRadius) || 0) >= r.width / 2 - 1.5 && rgba(cs.backgroundColor)[3] > 0.2;
+        if (round) out.push("a status dot: " + name(c) + " " + Math.round(r.width) + "px");
+      }
+      if (!own || c.closest(".u-sr, :disabled") || c instanceof SVGElement) continue;
+      // Its words and the ground beside them as they are painted: each box's ground laid under them from the inside out,
+      // then faded and drained of colour as that box is. A ground of several colours (a place on the map, a draft's
+      // hatching) is read over each.
+      const over = (t, u) => { const k = t[3] + u[3] * (1 - t[3]); return k ? [...[0, 1, 2].map((i) => (t[i] * t[3] + u[i] * u[3] * (1 - t[3])) / k), k] : [0, 0, 0, 0]; };
+      const boxes = [];
+      for (let a = c; a; a = a.parentElement) {
+        const as = getComputedStyle(a), many = as.backgroundImage === "none" ? [] : as.backgroundImage.match(/(?:color|rgba?)\\([^)]*\\)/g) ?? [];
+        const flat = a.matches(".fpr-face") ? over(rgba(getComputedStyle(a, "::before").backgroundColor), rgba(as.backgroundColor)) : rgba(as.backgroundColor);
+        const s = /saturate\\(([\\d.]+)\\)/.exec(as.filter);
+        boxes.push({ grounds: many.length ? many.map((v) => over(rgba(v), flat)) : [flat], fade: Number(as.opacity), drain: s ? Number(s[1]) : 1 });
+      }
+      const drained = ([r, g, b, k], s) => [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s, 0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s].reduce((o, m, i) => ((o[Math.floor(i / 3)] += m * [r, g, b][i % 3]), o), [0, 0, 0]).map((n) => Math.min(255, Math.max(0, n))).concat(k);
+      let least = 99;
+      for (let n = 0; n < Math.max(...boxes.map((x) => x.grounds.length)); n++) {
+        let ink = rgba(cs.color), ground = [0, 0, 0, 0];
+        for (const { grounds, fade, drain } of boxes) {
+          const under = grounds[Math.min(n, grounds.length - 1)];
+          ink = over(ink, under);
+          ground = over(ground, under);
+          if (drain !== 1) (ink = drained(ink, drain)), (ground = drained(ground, drain));
+          ink = [...ink.slice(0, 3), ink[3] * fade];
+          ground = [...ground.slice(0, 3), ground[3] * fade];
+        }
+        const [hi, lo] = [lum(ink), lum(ground)].sort((x, y) => y - x);
+        least = Math.min(least, (hi + 0.05) / (lo + 0.05));
+      }
+      if (least < 4.5) out.push("contrast " + least.toFixed(2) + ": " + name(c) + " '" + c.textContent.trim().slice(0, 24) + "'");
     }
   }
   const orange = (v) => {
+    if (/^color\\(/.test(v || "")) v = "rgba(" + rgba(v).join(", ") + ")";
     const m = /rgba?\\(([\\d.]+),\\s*([\\d.]+),\\s*([\\d.]+)(?:,\\s*([\\d.]+))?/.exec(v || "");
     if (!m || (m[4] !== undefined && Number(m[4]) < 0.05)) return false;
     const [r, g, b] = [m[1], m[2], m[3]].map((n) => Number(n) / 255);
@@ -147,10 +215,10 @@ export const AUDIT = (scope = ".fpr, .fpr-delta, .fpp-acts", { page = false } = 
   for (const el of cards) {
     for (const c of [el, ...el.querySelectorAll("*")]) {
       const cs = getComputedStyle(c);
-      if (orange(cs.backgroundColor) || orange(cs.color) || orange(cs.fill) || orange(cs.stroke)) out.push("orange: " + name(c));
+      if (!contrast && (orange(cs.backgroundColor) || orange(cs.color) || orange(cs.fill) || orange(cs.stroke))) out.push("orange: " + name(c));
       if (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0 && c !== document.activeElement) out.push("an outline: " + name(c));
       for (const side of ["Top", "Right", "Bottom", "Left"]) if (cs["border" + side + "Style"] !== "none" && parseFloat(cs["border" + side + "Width"]) > 0) { out.push("a box line: " + name(c)); break; }
-      if (cs.boxShadow && cs.boxShadow !== "none" && c !== document.activeElement) out.push("a shadow: " + name(c) + " " + cs.boxShadow);
+      if (!contrast && cs.boxShadow && cs.boxShadow !== "none" && c !== document.activeElement) out.push("a shadow: " + name(c) + " " + cs.boxShadow);
     }
     for (const n of el.querySelectorAll(".num")) if (!/tabular-nums/.test(getComputedStyle(n).fontVariantNumeric)) out.push("figures not tabular: " + n.textContent.trim());
     for (const i of el.querySelectorAll("img, a[href]")) if (i.getAttribute("draggable") !== "false") out.push("draggable: " + i.tagName);
@@ -297,7 +365,7 @@ async function main() {
         async open() {
           await calm();
           await go({ kind: "deliverable", id: w.github.deliverable, view: "compare", compare: w.github.revs[0] });
-          if (!(await wait(`${MAIN} .fpr-delta`, 25_000))) return "Compare drew no ledger";
+          if (!(await wait(`${MAIN} .fpr-delta`, 25_000))) return "Compare drew nothing that moved";
           await sleep(900);
           return null;
         },
@@ -395,6 +463,34 @@ async function main() {
           return frameWhole(".nip-inl .fpp-acts .fpr-bar", ".nip-inl .fpr-decline");
         },
       },
+      { name: "thread-balanced", extra: true, scope: `${cardOf(w.balanced.deliverable)} .fpr`, open: () => toCard(w.balanced.deliverable) },
+      {
+        name: "thread-rtl",
+        extra: true,
+        scope: `${cardOf(w.github.deliverable)} .fpr`,
+        async open() {
+          const missing = await toCard(w.github.deliverable);
+          if (missing) return missing;
+          // The card alone turns: the app itself is not right to left yet.
+          await app.run(`(document.querySelector(${J(cardOf(w.github.deliverable))}).setAttribute("dir", "rtl"), true)`);
+          await sleep(400);
+          return null;
+        },
+        close: () => app.run(`(document.querySelector(${J(cardOf(w.github.deliverable))})?.removeAttribute("dir"), true)`),
+      },
+      {
+        name: "thread-contrast",
+        extra: true,
+        scope: `${cardOf(w.github.deliverable)} .fpr`,
+        async open(mode) {
+          const missing = await toCard(w.github.deliverable);
+          if (missing) return missing;
+          await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: mode.theme }] });
+          await sleep(400);
+          return null;
+        },
+        close: () => app.send("Emulation.setEmulatedMedia", { features: [] }),
+      },
     ].filter((s) => (ONLY.length ? ONLY.includes(s.name) : EXTRAS || !s.extra));
 
     for (const device of DEVICES) {
@@ -409,7 +505,7 @@ async function main() {
         for (const s of SHOTS) {
           let missing = null;
           try {
-            missing = await s.open();
+            missing = await s.open(mode);
           } catch (e) {
             missing = `failed: ${String(e?.message ?? e).slice(0, 300)}`;
           }
@@ -422,6 +518,7 @@ async function main() {
           const said = app.said.splice(0).filter((x) => x.level === "error").slice(-6).map((x) => String(x.text).slice(0, 240));
           audit.push({ file, cell, device: device.name, mode: mode.name, shot: s.name, facts, findings, said });
           console.log(`shot: ${file}${findings.length ? `  FINDINGS: ${findings.join("; ")}` : ""}`);
+          await s.close?.();
           await app.run(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`).catch(() => {});
           await sleep(150);
         }

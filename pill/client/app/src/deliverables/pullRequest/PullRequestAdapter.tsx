@@ -4,7 +4,7 @@
 // newest snapshot this device has (`prStore.ts`: a Refresh pressed anywhere shows here at once); an earlier revision
 // shows its own. Refresh and Open on <forge> everywhere; Approve, Request changes and Merge where the member reads it
 // whole (the Side Panel, Expanded, Full screen), never in a thread's card. In Compare (on the main side) it reads the
-// earlier snapshot too, sets the two side by side as a ledger, and tells the stepper which fields moved. On a hub that
+// earlier snapshot too, draws what moved between the two over the card, and tells the stepper which fields moved. On a hub that
 // does not take the pull request commands (`prFeature.ts`) it is read-only: its Open on <forge> alone. On one that does
 // not offer the card it is the plain card of a file no adapter draws, and it waits until the hub has said. Nothing here
 // is edited: the hub commits a new snapshot when the forge's pull request changes.
@@ -16,7 +16,8 @@ import type { CompareChange } from "../notes/notesModel";
 import { Notice, useBytes, useViewerSaveState } from "../adapters/shared";
 import { notifyDeliverableChanged } from "../deliverableBus";
 import type { Answer, PrActionArgs, PrActionOutput, PrRefreshOutput } from "../../settings/integrations/api";
-import { PrActionBar, PullRequestCard, PullRequestDeltaLedger } from "./PullRequestCard";
+import { PullRequestCompare } from "./PrCompare";
+import { PrActionBar, PullRequestCard } from "./PullRequestCard";
 import FallbackCard from "../FallbackCard";
 import { hubFeaturesSaid, hubSupportsPrCardActions, prCardHidden } from "./prFeature";
 import { newestOf, notePrSnapshot } from "./prStore";
@@ -102,7 +103,7 @@ function PullRequestView(props: DeliverableAdapterProps): JSX.Element {
     const b = before();
     return props.compareWith && b.s === "ok" ? b.snap : null;
   };
-  // Compare's stepper walks the fields that moved, so it never says "No differences" beside the ledger.
+  // Compare's stepper walks the fields that moved, so it never says "No differences" over what moved.
   createEffect(
     () => {
       const a = read();
@@ -133,7 +134,7 @@ function PullRequestView(props: DeliverableAdapterProps): JSX.Element {
         {(snap) => (
           <>
             <Show when={earlier() && prDeltas(earlier()!, snap()).some((d) => d.changed)}>
-              <PullRequestDeltaLedger before={earlier()!} after={snap()} />
+              <PullRequestCompare before={earlier()!} after={snap()} />
             </Show>
             <PullRequestCard snapshot={snap()} placement={props.placement} onRefresh={atHead() && hubSupportsPrCardActions() ? refresh : undefined}>
               <Show when={atHead() && actsHere(props.placement) && !props.deliverable.archived && hubSupportsPrCardActions()}>

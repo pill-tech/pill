@@ -4,27 +4,16 @@
    shadow; every control a full pill; no mid-dot, no orange. */
 
 .fpp-card{min-width:0}
-/* The ask's own facts read as the card's lines do, on no rules, and their values stand on the card's values' edge: the
-   card is 16px in from the facts, so its names take 16px less than theirs. */
-.nip[data-category=pull_request]>*{--fpr-kw:80px}
-.nip[data-category=pull_request]>.nip-kv>div{grid-template-columns:calc(var(--fpr-kw) + 16px) minmax(0,1fr);column-gap:16px;border:0}
+/* The ask's own facts, on no rules, their values on one edge. */
+.nip[data-category=pull_request]>*{--fpp-kw:96px}
+.nip[data-category=pull_request]>.nip-kv>div{grid-template-columns:var(--fpp-kw) minmax(0,1fr);column-gap:16px;border:0}
 .nip[data-category=pull_request]>.nip-kv :is(dt,dd){padding:6px 0}
 @container (max-width:420px){
-  .nip[data-category=pull_request]>*{--fpr-kw:60px}
+  .nip[data-category=pull_request]>*{--fpp-kw:76px}
 }
 /* On a card that already stands on the panel (a thread's ask, the phone's Inbox), the live card steps up once more: the
    floating tone, its chips back on the panel's. */
 .nip-inl .fpp-live.dlc[data-pr=true]{--u-surf:var(--u-control);--u-step:var(--u-panel);--u-hover:var(--u-panel);background:var(--u-control)}
-/* An ask says whose repository it is at any width: its first line wraps, never drops the owner nor cuts a name. What
-   wraps starts on the repository's own edge, the mark and the icons staying on the first line. */
-.fpp-live .fpr-id-bar{align-items:start}
-.fpp-live .fpr-id-top{flex-wrap:wrap;align-items:flex-start;padding-inline-start:24px}
-.fpp-live .fpr-mark{margin-block:4px;margin-inline-start:-24px}
-.fpp-live .fpr-repo{display:block;flex:0 1 auto;min-width:0;white-space:normal}
-.fpp-live .fpr-repo>*{display:inline-block;max-width:100%;overflow:visible;overflow-wrap:anywhere}
-.fpp-live :is(.fpr-repo,.fpr-ref){line-height:24px}
-.fpp-live .fpr-ref{margin-inline-end:8px}
-.fpp-live .fpr-state{margin-inline-start:0}
 .fpp-acts{display:grid;gap:12px;min-width:0}
 .fpp-wait{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .fpp-wait>.fpr-decline{margin-inline-start:0}

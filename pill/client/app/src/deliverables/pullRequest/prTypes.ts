@@ -2,7 +2,7 @@
 // request on GitHub, one merge request on GitLab, or one pull request on Forgejo, one revision per refresh that changed
 // something. Read here, fail-closed: a payload that breaks the shape anywhere (a key missing, a word this file does not
 // know, a list past its bound, a link that is not `https://` on the forge's own host) draws no card at all, never a part
-// of one. The words the card says (its state, its checks' rollup, its reviewers' verdicts, Compare's ledger) are made
+// of one. The words the card says (its state, its checks' rollup, its reviewers' verdicts, what moved in Compare) are made
 // here too, so the tests read them as they are. Pure: no page, no Solid.
 
 /** The media type the hub keeps a pull request snapshot under. */
@@ -477,12 +477,25 @@ export function prMergeable(s: Pick<PullRequestSnapshotV1, "state">): boolean {
 /** What a bar's controls are read from. */
 type PrStanding = Pick<PullRequestSnapshotV1, "state" | "mergeable" | "mergeable_label"> & { checks: readonly Pick<PrCheckSnapshot, "state">[] };
 
+/** Whether a check has yet to say: one runs, or waits to. */
+export function checksOut(checks: readonly Pick<PrCheckSnapshot, "state">[]): boolean {
+  return checks.some((c) => c.state === "running" || c.state === "queued");
+}
+
 /**
- * Whether it is ready to merge: open, the forge says nothing stands in its way, and no check failed (one the forge does
- * not require still did). What its own card then puts first.
+ * Whether nothing known stands in its way: open, the forge says it merges (never where it says not, whatever its label),
+ * and no check failed (one the forge does not require still did). Checks may still be out.
+ */
+export function prClear(s: PrStanding): boolean {
+  return prMergeable(s) && s.mergeable !== false && mergeableSaid(s) && !mergeableNotable(s) && checkRollup(s.checks).counts.failed === 0;
+}
+
+/**
+ * Whether it is ready to merge: nothing stands in its way and every check there is has passed (or was skipped); one that
+ * runs, waits or was cancelled has not. What its own card then puts first; until then it leads with Approve.
  */
 export function prReady(s: PrStanding): boolean {
-  return prMergeable(s) && mergeableSaid(s) && !mergeableNotable(s) && checkRollup(s.checks).counts.failed === 0;
+  return prClear(s) && ["ok", "none"].includes(checkRollup(s.checks).tone);
 }
 
 /** What an ask recommends of a pull request: merging it, approving it as a review, or `"unknown"`: it says neither. */
@@ -494,7 +507,8 @@ export type PrControl = "approve" | "changes" | "merge" | "decline";
  * The action bar's controls, the one put first in the solid button. An ask offers what it recommends, never the other
  * beside it: a merge ask no Approve (which would only leave a review), a review ask no Merge. One that says neither
  * offers both and leads with Approve, however ready the pull request is. The pull request's own card (no intent) leads
- * with Merge once it is ready, else with Approve; a draft is offered no Merge at all.
+ * with Merge once it is ready (`prReady`), else with Approve: a review can be given while the checks run, blocked or
+ * not; a draft is offered no Merge at all.
  */
 export function prControls(s: PrStanding, intent: PrIntent | null, declines: boolean): PrControl[] {
   const last: PrControl[] = declines ? ["decline"] : [];
@@ -573,7 +587,7 @@ export function refusalWords(reason: string | null | undefined): string {
 
 // ---------------------------------------------------------------------------------------------------- Compare
 
-/** One line of Compare's ledger: what a field was, what it is (each as tokens), and whether it moved. */
+/** One field of Compare: what a field was, what it is (each as tokens), and whether it moved. */
 export interface PrDelta {
   key: "state" | "head" | "diff" | "checks" | "reviews" | "mergeable";
   label: string;

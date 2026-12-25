@@ -4,8 +4,8 @@
 //
 //   ?surface= thread (a thread's card) | panel (beside a thread) | fullpage (Expanded) | mobile (the phone's Full
 //             screen) | compare (rev 1 against rev 2) | inbox (an ask's page in Inbox) | card (the ask's card in a thread)
-//   &state=   github (open, rev 2, blocked) | github-r1 | github-ready (nothing in its way) | gitlab (a draft merge request) | gitlab-open (that one, ready) | forgejo
-//             (merged) | bad (a link that is not on its host: no card)
+//   &state=   github (open, rev 2, blocked) | github-r1 (clean, its checks still out) | github-ready (nothing in its way) | gitlab (a draft merge request) | gitlab-open (that one, ready) | forgejo
+//             (merged) | balanced (as much out as in, one check) | picture (balanced, then a picture added: a file more, no line) | crowded (seven reviewers, sixty checks, a hundred files, long names and branches) | bad (a link that is not on its host: no card)
 //   &mode=    ink | paper;  &compose=1 (Request changes opened);  &reject=1 (the hub refuses the next action)
 //   &spoof=1  (the ask's pin is a file kept under the pull request's media type, an Artifact: no pull request actions)
 //   &untyped=1 (the ask's pin declares no media type: read by its deliverable's own row)
@@ -15,7 +15,8 @@
 //   &unsettled=1 (the hub took the action but did not settle the ask: `settled: false`); =merged (and answers with the
 //             pull request merged, as a merge does)
 //   &waits=ok|stuck  (the ask's part waits on an earlier one: answered first as the ask's page does; or it can't be yet)
-//   &moves=1  (Refresh finds a new head commit)
+//   &moves=1  (Refresh finds a new head commit); =passed (Refresh finds every check passed)
+//   &dir=rtl  (the page right to left)
 //   &intent=approve (the ask is for a review) | none (it says neither: another action) | words (merging, in its words alone)
 //   &facts=other (the ask's fact names another base than the pull request's)
 //
@@ -30,7 +31,7 @@ import { DeliverableSurface } from "../../../src/deliverables/DeliverableSurface
 import { holdLocalFile } from "../../../src/deliverables/localBytes";
 import { PR_MEDIA_TYPE } from "../../../src/deliverables/pullRequest/prTypes";
 import { PreflightApprovalPart } from "../../../src/asks/PreflightApprovalPart";
-import { FORGEJO_MERGED, GITHUB_R1, GITHUB_R2, GITHUB_READY, GITLAB_DRAFT, nameOf } from "./snapshots.mjs";
+import { FORGEJO_MERGED, GITHUB_BALANCED, GITHUB_R1, GITHUB_R2, GITHUB_READY, GITLAB_DRAFT, nameOf } from "./snapshots.mjs";
 
 const q = new URLSearchParams(location.search);
 const surface = q.get("surface") ?? "thread";
@@ -41,6 +42,7 @@ const theme = mode === "paper" ? "light" : "dark";
 
 document.documentElement.dataset.mode = mode;
 document.documentElement.dataset.uAt = phone ? "phone" : "desk";
+if (q.get("dir") === "rtl") document.documentElement.dir = "rtl";
 document.body.insertAdjacentHTML("afterbegin", `<div hidden>${sprite}</div>`);
 const scrolls = surface === "thread" || surface === "inbox" || surface === "card";
 if (scrolls) {
@@ -52,6 +54,24 @@ document.body.style.background = "var(--u-ground)";
 document.body.style.color = "var(--u-text)";
 
 type Snap = typeof GITHUB_R1;
+/** A pull request at the edges of what a snapshot holds. */
+const CROWDED = {
+  ...GITHUB_R2,
+  title: "Reconciliation: move the settlement panel, its stories and every caller onto the streaming ledger client",
+  repo: "northwind-payments-platform/settlement-reconciliation-service",
+  number: 104_182,
+  head_branch: "feature/settlement-reconciliation-streaming-client-and-callers",
+  base_branch: "release/2027.01-settlement-train",
+  author: "a-contributor-with-a-long-handle",
+  additions: 18_240,
+  deletions: 9_310,
+  changed_files: 412,
+  commits: 128,
+  files: Array.from({ length: 100 }, (_, i) => ({ path: `src/components/settlement/TransactionReconciliationSettlementPanel${i}.stories.tsx`, status: "modified", additions: 260 - i, deletions: (i * 13) % 97 })),
+  files_truncated: true,
+  checks: Array.from({ length: 60 }, (_, i) => ({ name: `integration / settlement shard ${i + 1} of 60 (node 24, postgres 18)`, state: i < 41 ? "passed" : i < 44 ? "failed" : i < 55 ? "running" : "queued", url: null, summary: null })),
+  reviews: ["priya-n", "marcus-lindqvist", "tomas-k", "ines", "hugo-m", "rafa", "a-reviewer-with-a-very-long-handle"].map((author, i) => ({ author, verdict: i === 0 ? "changes_requested" : i < 4 ? "approved" : "commented", at: null })),
+} as unknown as Snap;
 const SNAPS: Record<string, Snap[]> = {
   github: [GITHUB_R1, GITHUB_R2],
   "github-r1": [GITHUB_R1],
@@ -59,6 +79,12 @@ const SNAPS: Record<string, Snap[]> = {
   gitlab: [GITLAB_DRAFT as unknown as Snap],
   "gitlab-open": [{ ...GITLAB_DRAFT, state: "open", title: "Terraform plan diff for staging rollouts" } as unknown as Snap],
   forgejo: [FORGEJO_MERGED as unknown as Snap],
+  balanced: [GITHUB_BALANCED as unknown as Snap],
+  picture: [
+    GITHUB_BALANCED as unknown as Snap,
+    { ...GITHUB_BALANCED, changed_files: 7, files: [...GITHUB_BALANCED.files, { path: "docs/queue.png", status: "added", additions: 0, deletions: 0 }], revision: 2, fetched_at: GITHUB_BALANCED.fetched_at + 60_000 } as unknown as Snap,
+  ],
+  crowded: [CROWDED],
   bad: [{ ...GITHUB_R2, url: "https://evil.example/acme/atlas/pull/4182" }],
 };
 const snaps = SNAPS[state] ?? SNAPS.github!;
@@ -183,7 +209,9 @@ const ASK = {
         ? (name: string) => (name === "integration.pr_action" ? { ok: true, output: { ok: true, settled: false, ...(q.get("unsettled") === "merged" ? { snapshot: { ...last, state: "merged", revision: seq + 1, fetched_at: last.fetched_at + 60_000 } } : {}) } } : null)
         : q.get("moves") === "1"
           ? (name: string) => (name === "integration.pr_refresh" ? { ok: true, output: { snapshot: { ...last, head_sha: "0f1e2d3c4b5a69788796a5b4c3d2e1f001122334", revision: seq + 1, fetched_at: last.fetched_at + 60_000 } } } : null)
-          : null,
+          : q.get("moves") === "passed"
+            ? (name: string) => (name === "integration.pr_refresh" ? { ok: true, output: { snapshot: { ...last, checks: last.checks.map((c) => ({ ...c, state: "passed" })), revision: seq + 1, fetched_at: last.fetched_at + 60_000 } } } : null)
+            : null,
   // `row`: what the hub's own row says (`deliverables.get`): a spoofed pin's deliverable is a file, not the forge's card.
   deliverables: { [ID]: { record, row: spoof ? { ...record, source: { kind: "artifact" as const, attachment: "att_spoof" } } : record, head, url: urls[urls.length - 1], seq } },
 };
