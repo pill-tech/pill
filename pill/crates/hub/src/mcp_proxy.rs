@@ -227,6 +227,10 @@ pub const HOST_AWAY: &str = "this MCP server's machine is offline, or runs a pil
 /// What a caller is told when the server's host is a Windows machine, and
 /// the server is one held in its host's own sandbox ([`McpHub::cannot_hold`]).
 pub const HOST_CANNOT_HOLD: &str = "this MCP server runs only held in its machine's own sandbox, and its machine runs Windows, where Pill cannot hold a server in one";
+/// What a caller is told when the server reaches its service by addresses
+/// (`permissions.network_cidrs`), and its host runs a Pill from before that,
+/// which would run it with no network ([`McpHub::cannot_hold`]).
+pub const HOST_NEEDS_CIDRS: &str = "this MCP server's machine runs a pill.dev from before integrations could reach a service by its addresses: update that machine's pill.dev, then retry";
 /// What a caller is told when the host went away mid-call.
 pub const HOST_LEFT: &str = "this MCP server's machine went away before it answered";
 /// What a caller is told when the host took too long.
@@ -678,6 +682,11 @@ struct LinkSpeaks {
     /// [`pill_proto::integrations_exec::CallsHeld::container`]): never sent
     /// a call of a server that runs only held in one.
     runs_once: bool,
+    /// It lets a server held in its sandbox reach the address ranges its
+    /// manifest names
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]):
+    /// one that does not is never sent a call of a server that names some.
+    egress_cidrs: bool,
     /// The connection that said so: what is made for it goes on that one
     /// alone.
     conn: u64,
@@ -1381,7 +1390,17 @@ impl McpHub {
     /// Integrations bridged), as the record says now.
     pub async fn resolve_turn(&self, row: &Thread, runtime: Option<&EffectiveRuntime>, node: &NodeId, in_place: bool) -> Result<Vec<ResolvedMcpServer>, crate::record::RecordError> {
         let (at, on, here, bridge) = (row.clone(), runtime.cloned(), node.clone(), self.bridge());
-        self.record.read_fast(move |store| resolve_with(store, Some(&bridge), &at, on.as_ref(), &here, in_place)).await
+        let mut given = self.record.read_fast(move |store| resolve_with(store, Some(&bridge), &at, on.as_ref(), &here, in_place)).await?;
+        // One this machine would run in place with no network, dropping the
+        // address ranges it does not know: called through the hub instead,
+        // which says to update it.
+        for server in given.iter_mut().filter(|server| server.local) {
+            if server.integration.as_deref().is_some_and(|integration| self.cannot_hold(node, integration) == Some(HOST_NEEDS_CIDRS)) {
+                server.local = false;
+                server.safety_notes.clear();
+            }
+        }
+        Ok(given)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -1422,7 +1441,7 @@ impl McpHub {
     /// cannot hold the server. `false`: not sent ([`McpHub::why_unsent`]).
     fn send_to_host(&self, host: &NodeId, integration: Option<&str>, text: String) -> bool {
         let Some(on) = self.hosts_on(host) else { return false };
-        if on.runs_once && integration.is_some_and(|integration| self.held_in_sandbox(integration)) {
+        if integration.is_some_and(|integration| self.refused_by(on, integration).is_some()) {
             return false;
         }
         self.outbox.send_text_on(host, on.conn, text)
@@ -1430,10 +1449,9 @@ impl McpHub {
 
     /// Why a message for `integration`'s server was not sent to `host`.
     fn why_unsent(&self, host: &NodeId, integration: Option<&str>) -> Refusal {
-        if integration.is_some_and(|integration| self.cannot_hold(host, integration)) {
-            (MCP_ACCESS_DENIED, HOST_CANNOT_HOLD)
-        } else {
-            (MCP_HOST_OFFLINE, HOST_AWAY)
+        match integration.and_then(|integration| self.cannot_hold(host, integration)) {
+            Some(why) => (MCP_ACCESS_DENIED, why),
+            None => (MCP_HOST_OFFLINE, HOST_AWAY),
         }
     }
 
@@ -1577,13 +1595,29 @@ impl McpHub {
         })
     }
 
-    /// Whether `host` cannot hold `integration`'s `stdio_mcp` server: a
-    /// Windows machine, as the connection it has now says (nothing is said
-    /// of one away, or back and not welcomed yet), and a server held in its
-    /// host's own sandbox ([`McpHub::held_in_sandbox`]).
-    fn cannot_hold(&self, host: &NodeId, integration: &str) -> bool {
-        let speaks = self.state().speaks.get(host).copied().filter(|speaks| speaks.runs_once);
-        speaks.is_some_and(|speaks| self.outbox.connection(host) == Some(speaks.conn)) && self.held_in_sandbox(integration)
+    /// Why `host` cannot hold `integration`'s `stdio_mcp` server, if it
+    /// cannot ([`McpHub::refused_by`]), as the connection it has now says:
+    /// nothing is said of one away, or back and not welcomed yet.
+    fn cannot_hold(&self, host: &NodeId, integration: &str) -> Option<&'static str> {
+        let speaks = self.state().speaks.get(host).copied()?;
+        if self.outbox.connection(host) != Some(speaks.conn) {
+            return None;
+        }
+        self.refused_by(speaks, integration)
+    }
+
+    /// Why a host that said `speaks` is never sent a call of
+    /// `integration`'s `stdio_mcp` server, if it is not: a Windows machine,
+    /// for a server held in its host's own sandbox
+    /// ([`McpHub::held_in_sandbox`]); one from before address ranges, for a
+    /// held server that names some
+    /// ([`crate::integrations::mcp_needs_egress_cidrs`]).
+    fn refused_by(&self, speaks: LinkSpeaks, integration: &str) -> Option<&'static str> {
+        if speaks.runs_once && self.held_in_sandbox(integration) {
+            return Some(HOST_CANNOT_HOLD);
+        }
+        let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
+        (!speaks.egress_cidrs && catalog.get(integration).is_some_and(crate::integrations::mcp_needs_egress_cidrs)).then_some(HOST_NEEDS_CIDRS)
     }
 
     /// Whether `integration`'s `stdio_mcp` server runs only held in its
@@ -1688,9 +1722,13 @@ impl McpHub {
             if self.outbox.connection(node) != Some(conn) || state.speaks.get(node).is_some_and(|had| conn < had.conn) {
                 return;
             }
-            let runs_once = pill_proto::integrations_exec::CallsHeld::said(|said| features.iter().any(|feature| feature == said)).container;
+            let held = pill_proto::integrations_exec::CallsHeld::said(|said| features.iter().any(|feature| feature == said));
+            let runs_once = held.container;
+            // Beside egress confinement alone, as an order is gated
+            // ([`crate::files::Files::reaches_integration_cidrs`]).
+            let egress_cidrs = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE);
             // A host takes no message until its catalog is queued, below.
-            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, conn, ready: sandbox });
+            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, egress_cidrs, conn, ready: sandbox });
             state.unspeaking.remove(node);
             state.catalogs.remove(node);
             state.owed.remove(node).unwrap_or_default()
@@ -1960,7 +1998,7 @@ impl McpHub {
         loop {
             // One known not to hold the server is not waited for: refused as
             // it is relayed.
-            let cannot_hold = admit.source.as_ref().is_some_and(|(integration, _)| self.cannot_hold(&host, integration));
+            let cannot_hold = admit.source.as_ref().is_some_and(|(integration, _)| self.cannot_hold(&host, integration).is_some());
             if !cannot_hold && (again || !self.hosts_now(&host)) {
                 // Waited for without holding its place among the messages
                 // being checked.
@@ -1990,8 +2028,8 @@ impl McpHub {
         let RelayTo { caller, host, checked_as, taken, retry_until } = to;
         // Before its sign-in is handed over: a host that cannot hold it is
         // given none.
-        if admit.source.as_ref().is_some_and(|(integration, _)| self.cannot_hold(host, integration)) {
-            return Err((MCP_ACCESS_DENIED, HOST_CANNOT_HOLD));
+        if let Some(why) = admit.source.as_ref().and_then(|(integration, _)| self.cannot_hold(host, integration)) {
+            return Err((MCP_ACCESS_DENIED, why));
         }
         // Its session opened: a sign-in the hub keeps for it is renewed and
         // on its machine first. Waited for without holding its place among
@@ -2974,7 +3012,8 @@ impl McpHub {
             // no secret.
             // One its host cannot hold is among them: no call of it is sent
             // there ([`McpHub::cannot_hold`]), and a thread on that machine
-            // is told why by the machine itself.
+            // is told why by the machine itself, or, where it would not know
+            // why, by the hub ([`McpHub::resolve_turn`]).
             servers.extend(integrations.get(&host).cloned().unwrap_or_default());
             servers.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.as_str().cmp(b.id.as_str())));
             let catalog = McpHostCatalog { id: self.id("mcp-catalog"), servers };
@@ -3907,7 +3946,7 @@ impl McpHub {
         let (deadline, opened_by) = self.view_deadlines();
         let lost = if call.writes { ViewMcpError::Ambiguous } else { ViewMcpError::NotRun };
         let left = |until: tokio::time::Instant| until.saturating_duration_since(tokio::time::Instant::now());
-        if !self.wait_host_simple(host, self.host_reconnect_wait().min(left(opened_by))).await || self.cannot_hold(host, &call.integration) {
+        if !self.wait_host_simple(host, self.host_reconnect_wait().min(left(opened_by))).await || self.cannot_hold(host, &call.integration).is_some() {
             return Err(ViewMcpError::NotRun);
         }
         let profile_key = call.profile.as_ref().map_or(call.connection_id.as_str(), |p| p.as_str());
@@ -10033,7 +10072,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_waiting_on_its_listing_is_stopped_by_its_cancel_and_held_to_its_budget() {
         let (hub, node, mut sent, dir) = a_hub("listing-call").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let thread: ThreadId = id("thr_", 1);
         let request = |call_id: &str| McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: id("mcp_", 1), session_id: Some("s".into()), message: serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "wipe" } }), expects_reply: true };
         let permit = hub.checking.clone().try_acquire_owned().unwrap();
@@ -11107,7 +11146,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_runs_the_server_its_level_has() {
         let (hub, node, mut sent, dir) = a_hub("view-tier").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let con = "con_01ARZ3NDEKTSV4RRFFQ69G5F01";
         for (tier, server) in [(CapabilityTier::ReadOnly, integration_tier_server_id("microsoft-365", con, CapabilityTier::ReadOnly)), (CapabilityTier::Standard, integration_server_id("microsoft-365", con))] {
             let mut call = view_call("list_items", false, tier, Some(node.clone()));
@@ -11133,7 +11172,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_is_its_own_session_on_its_host_and_declines_an_elicitation() {
         let (hub, node, mut sent, dir) = a_hub("view-host").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let mut call = view_call("update_item", true, CapabilityTier::Standard, Some(node.clone()));
         call.integration = "openscad".into();
         let calling = {
@@ -11370,7 +11409,7 @@ mod tests {
         let (line, sent) = outbox.line();
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let command: Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Docs" } })).unwrap();
         let Output::Created { row: project } = record.apply(Envelope::new("p-1".to_owned(), me.clone(), command)).await.unwrap().output else { panic!("no project") };
@@ -11511,7 +11550,7 @@ mod tests {
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
         // The node hosts servers (a machine, not a sandbox).
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let apply = |id: &str, command: serde_json::Value| {
             let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
@@ -11698,6 +11737,96 @@ mod tests {
         }
         hub.link_down(&node);
         assert!(hub.state().speaks.is_empty(), "let go with the link");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call of a held server that names address ranges (Telegram's) is
+    /// never sent to a machine from before them, which would run it with no
+    /// network: its caller is told to update that machine (never that it runs
+    /// Windows), a View is refused, and a thread on that machine calls it
+    /// through the hub to be told the same. One that says it reaches them is
+    /// sent it, and runs it in place; any other server goes to either.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_proxy_a_server_naming_address_ranges_goes_only_to_a_host_that_reaches_them() {
+        use pill_proto::integrations_exec::{
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+        };
+        let (hub, record, me, project, thread, node, mut sent, dir) = a_hub_with_a_thread("mcp-proxy-address-ranges").await;
+        connected(&record, &me, &project, &node, "telegram", "standard").await;
+        connected(&record, &me, &project, &node, "perplexity", "read_only").await;
+        for (integration, needs) in [("telegram", true), ("perplexity", false)] {
+            assert_eq!(Known::BuiltIn.get(integration).map(crate::integrations::mcp_needs_egress_cidrs), Some(needs), "{integration}");
+        }
+        let row = thread_row(&record, &thread).await;
+        let runtime = EffectiveRuntime::Node { node: node.clone() };
+        let resolved = hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap();
+        let id_of = |integration: &str| resolved.iter().find(|s| s.integration.as_deref() == Some(integration)).unwrap_or_else(|| panic!("{integration} given: {resolved:?}")).id.clone();
+        let (telegram, perplexity) = (id_of("telegram"), id_of("perplexity"));
+        hub.state().note_given((node.clone(), thread.clone()), Given { runtime: runtime.clone(), servers: resolved.iter().map(|s| s.id.clone()).collect(), turn: None });
+        let opening = |server: &McpServerId, call_id: &str| McpProxyReq {
+            call_id: call_id.into(),
+            thread: thread.clone(),
+            server: server.clone(),
+            session_id: Some(format!("s-{call_id}")),
+            message: serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            expects_reply: true,
+        };
+        let view = || ViewMcpCall {
+            integration: "telegram".into(),
+            connection_id: "x".into(),
+            profile: None,
+            host: Some(node.clone()),
+            server: String::new(),
+            tool: "get_me".into(),
+            args: Default::default(),
+            tool_schema_sha256: String::new(),
+            tier: CapabilityTier::Standard,
+            writes: false,
+            conflict: None,
+        };
+        let mac = [INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE];
+        let windows = [INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE];
+        let cases = [
+            (mac.to_vec(), Some(HOST_NEEDS_CIDRS)),
+            ([&mac[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE]].concat(), None),
+            // Said without egress confinement, it is not taken.
+            (vec![INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE], Some(HOST_NEEDS_CIDRS)),
+            // Windows holds no server at all, whatever it reaches.
+            ([&windows[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE]].concat(), Some(HOST_CANNOT_HOLD)),
+            (windows.to_vec(), Some(HOST_CANNOT_HOLD)),
+        ];
+        for (n, (said, refused)) in cases.into_iter().enumerate() {
+            let said: Vec<String> = said.into_iter().chain([HUB_MCP_PROXY_FEATURE]).map(str::to_owned).collect();
+            hub.link_up(&node, 1, &said, false).await;
+            let call = format!("telegram-{n}");
+            // One relayed before waits for its answer still.
+            let waiting = || hub.state().pending.values().filter(|waiting| waiting.server == telegram).count();
+            let before = waiting();
+            hub.take_req(&node, opening(&telegram, &call));
+            match refused {
+                None => {
+                    let HubFrame::McpProxyReq(at_host) = next_req(&mut sent).await else { panic!("not relayed") };
+                    assert_eq!(at_host.server, telegram, "{said:?}");
+                }
+                Some(why) => {
+                    // The first frame of either kind: no call went before it.
+                    let told = serde_json::to_string(&reply_to(&mut sent, &call).await).unwrap();
+                    assert!(told.contains(why), "{said:?}: {told}");
+                    assert_eq!(hub.view_adapter_call(view()).await, Err(ViewMcpError::NotRun), "{said:?}");
+                    assert_eq!((waiting(), hub.state().view_sessions.len()), (before, 0), "nothing is asked of it: {said:?}");
+                }
+            }
+            // A thread on the machine itself.
+            let in_place = hub.resolve_turn(&row, Some(&runtime), &node, true).await.unwrap();
+            let own = in_place.iter().find(|s| s.id == telegram).unwrap();
+            assert_eq!((own.local, own.safety_notes.is_empty()), (refused != Some(HOST_NEEDS_CIDRS), refused == Some(HOST_NEEDS_CIDRS)), "{said:?}: {own:?}");
+            if refused != Some(HOST_CANNOT_HOLD) {
+                let call = format!("perplexity-{n}");
+                hub.take_req(&node, opening(&perplexity, &call));
+                let HubFrame::McpProxyReq(at_host) = next_req(&mut sent).await else { panic!("not relayed") };
+                assert_eq!(at_host.server, perplexity, "a server that names none: {said:?}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11975,7 +12104,7 @@ mod tests {
         assert_eq!(at.told("c-4").await, refused(), "never back in time");
 
         // A sandbox's link hosts none.
-        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, conn: 9, ready: true });
+        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, egress_cidrs: false, conn: 9, ready: true });
         let stands = at.hub.host_stands(&mut at.hub.state(), &at.host);
         assert_eq!(stands, HostStands::Away);
     }

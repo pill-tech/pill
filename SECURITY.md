@@ -376,7 +376,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   (`api.telegram.org`, media included).
 - **Telegram sign-in.** Only when you connect the Telegram integration, the machine you keep it on
   signs in and runs it over MTProto straight to Telegram's own servers, never through one of
-  Pill's. Signing in by QR code or phone uses Pill's own Telegram app: its ID names the app to
+  Pill's; held in that machine's sandbox, it reaches only the address ranges Telegram publishes,
+  through that machine's own local proxy (see "Integrations called from another machine"). Signing
+  in by QR code or phone uses Pill's own Telegram app: its ID names the app to
   Telegram and gives us no way into an account. The session it gets is your whole account: it is
   kept on that machine alone (`0600`), and never sent to the hub, a screen or us. The phone number,
   code and password you type in Settings go through your hub to that machine and are kept nowhere.
@@ -630,10 +632,20 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   and ends the tunnel when its `server_name` names another host (one behind the same CDN address),
   is missing or malformed, or is hidden (Encrypted Client Hello). `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
   `http://` request through `CONNECT`, gets `403` for one; the vendor APIs manifests name are
-  HTTPS. Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
+  HTTPS. An address is reached in one case alone. An integration Pill ships may name public address
+  ranges (`permissions.network_cidrs`, at most 32, IPv4 `/16` or narrower and IPv6 `/32` or
+  narrower) where its service is dialed by address and its protocol is not TLS: today Telegram's
+  14 published ranges, for MTProto. For those the proxy opens a `CONNECT` on port 443 to an address
+  inside one, looks up no name, and passes the bytes on as they are, whatever they carry. Every
+  address in a range is checked public before the call starts, by the hub and again by the machine,
+  and the address asked for once more before it is dialed; an IPv4 address written as IPv6 is
+  refused. A host named by name still carries TLS alone, a plain `http://` or whole `https://`
+  request to any address is still refused, and a plugin of your own that names a range is refused.
+  A machine whose Pill is from before this is never sent such a call: the hub says to update it.
+  Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
   (`?private_token=`, `?api_key=`), which the header check never sees. A CLI whose manifest names
-  no host gets no proxy and no network at all. Every other connection is refused by the OS: on
-  macOS by Seatbelt (which also denies the DNS resolver's and the Keychain's services, and reads of
+  no host and no range gets no proxy and no network at all. Every other connection is refused by
+  the OS: on macOS by Seatbelt (which also denies the DNS resolver's and the Keychain's services, and reads of
   `/Library/Keychains`; `HOME` is never moved); on Linux in a user and network namespace of the
   call's own (no interface but its own loopback), or, where the kernel allows no user namespace, by
   Landlock's TCP rules (Linux 6.7 or later), which let it connect to its proxy's port alone. Both

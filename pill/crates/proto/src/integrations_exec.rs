@@ -86,6 +86,19 @@ pub const INTEGRATION_EGRESS_CONFINEMENT_FEATURE: &str = "integration_egress_con
 /// helper).
 pub const INTEGRATION_EXEC_HELPERS_FEATURE: &str = "integration_exec_helpers";
 
+/// The feature that says a node lets a call from elsewhere reach the public
+/// address ranges its manifest names ([`IntegrationRunSpec::allowed_cidrs`],
+/// `permissions.network_cidrs`), each checked again
+/// ([`network_cidr_check`]): through the run's own proxy, by `CONNECT` on
+/// port 443 alone, to an address inside one of them. Said only beside
+/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
+/// ([`crate::wire::HOST_FEATURES`]), never by Windows without its
+/// administrator setup. A node from before it would drop the ranges without
+/// a word and run the program with no network at all: the hub says to update
+/// it, never sends it the call
+/// ([`IntegrationRunSpec::needs_egress_cidrs_feature`]).
+pub const INTEGRATION_EGRESS_CIDRS_FEATURE: &str = "integration_egress_cidrs";
+
 /// The confinement tier a node holds a call from elsewhere's network in,
 /// one of these four, said beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
 /// ([`crate::wire::HOST_FEATURES`]): read by the hub alone, to show which
@@ -1293,6 +1306,15 @@ pub struct IntegrationRunSpec {
     /// proxied run reaches no network at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_hosts: Vec<String>,
+    /// The public address ranges a call from elsewhere may reach besides
+    /// ([`Self::proxied`]), each as [`network_cidr_check`] says it
+    /// (`149.154.160.0/20`): a built-in manifest's own
+    /// `permissions.network_cidrs`, for a protocol that dials addresses, not
+    /// names (Telegram's MTProto). At most [`NETWORK_CIDRS_MOST`]. Checked
+    /// again on the node, which opens a tunnel to one on port 443 alone.
+    /// Only to a node with [`INTEGRATION_EGRESS_CIDRS_FEATURE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_cidrs: Vec<String>,
     /// The helper programs a call from elsewhere may run besides its own
     /// (the manifest's `runtime.exec_helpers`: `node` for a Node-based
     /// CLI), each a bare name ([`exec_helper_check`]), checked again on
@@ -1694,10 +1716,18 @@ pub struct ArgBinding {
 }
 
 impl IntegrationRunSpec {
-    /// Whether it reaches the network: it names hosts, or signs in to AWS
-    /// IAM Identity Center, which the node renews itself before the run.
+    /// Whether it reaches the network: it names hosts or address ranges, or
+    /// signs in to AWS IAM Identity Center, which the node renews itself
+    /// before the run.
     pub fn reaches_network(&self) -> bool {
-        !self.allowed_hosts.is_empty() || self.aws_sso.is_some()
+        !self.allowed_hosts.is_empty() || !self.allowed_cidrs.is_empty() || self.aws_sso.is_some()
+    }
+
+    /// Whether only a node with [`INTEGRATION_EGRESS_CIDRS_FEATURE`] may run
+    /// it: a call from elsewhere that names address ranges. A local run's
+    /// network is not held, so it needs nothing new.
+    pub fn needs_egress_cidrs_feature(&self) -> bool {
+        self.proxied && !self.allowed_cidrs.is_empty()
     }
 
     /// Whether only a node with [`INTEGRATION_SANDBOX_FEATURE`] may run it:
@@ -2628,6 +2658,12 @@ impl IntegrationOp {
     /// sent it: a call from elsewhere whose run names helper programs.
     pub fn needs_exec_helpers_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_exec_helpers_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_EGRESS_CIDRS_FEATURE`] may be
+    /// sent it: a call from elsewhere whose run names address ranges.
+    pub fn needs_egress_cidrs_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_egress_cidrs_feature)
     }
 
     /// Whether only a node with [`INTEGRATION_PROFILES_V2_FEATURE`] may be
@@ -4247,8 +4283,10 @@ pub const DANGEROUS_ENV: &[&str] = &[
     "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "NODE_USE_ENV_PROXY", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 ];
 
-/// Prefixes of the same kind.
-pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "BASH_FUNC_", "BUN_INSPECT_"];
+/// Prefixes of the same kind. `TELEGRAM_PROXY_*` is where telegram-mcp's
+/// traffic goes (one more set per account, by suffix): the node alone says
+/// it, on a call from elsewhere.
+pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "BASH_FUNC_", "BUN_INSPECT_", "TELEGRAM_PROXY_"];
 
 /// Words that, anywhere in a variable's name, mark a switch that weakens
 /// TLS or another safety check (`TOOL_SKIP_VERIFY`, `X_NO_VERIFY`,
@@ -4678,6 +4716,164 @@ pub fn network_host_check(host: &str) -> Result<String, String> {
         return refused("it is this machine or its own network");
     }
     Ok(lower)
+}
+
+/// The most address ranges one integration may name
+/// (`permissions.network_cidrs`, [`IntegrationRunSpec::allowed_cidrs`]).
+pub const NETWORK_CIDRS_MOST: usize = 32;
+
+/// The IPv4 ranges [`ip_is_public`] refuses, whole, by network and prefix.
+const NOT_PUBLIC_V4: [(std::net::Ipv4Addr, u32); 14] = {
+    use std::net::Ipv4Addr as V4;
+    [
+        (V4::new(0, 0, 0, 0), 8),
+        (V4::new(10, 0, 0, 0), 8),
+        (V4::new(100, 64, 0, 0), 10),
+        (V4::new(127, 0, 0, 0), 8),
+        (V4::new(169, 254, 0, 0), 16),
+        (V4::new(172, 16, 0, 0), 12),
+        (V4::new(192, 0, 0, 0), 24),
+        (V4::new(192, 0, 2, 0), 24),
+        (V4::new(192, 168, 0, 0), 16),
+        (V4::new(198, 18, 0, 0), 15),
+        (V4::new(198, 51, 100, 0), 24),
+        (V4::new(203, 0, 113, 0), 24),
+        (V4::new(224, 0, 0, 0), 4),
+        (V4::new(240, 0, 0, 0), 4),
+    ]
+};
+
+/// The IPv6 ranges no address range may touch, whole: every one
+/// [`ip_is_public`] refuses, and every form that carries an IPv4 address
+/// (`::a.b.c.d`, mapped, translated, NAT64, 6to4), which it reads as that
+/// address. The forms are refused whatever they carry: a range of them names
+/// IPv4 hosts, and those are named as IPv4.
+const NOT_PUBLIC_V6: [(std::net::Ipv6Addr, u32); 13] = {
+    use std::net::Ipv6Addr as V6;
+    [
+        // `::`, `::1` and the IPv4-compatible form.
+        (V6::new(0, 0, 0, 0, 0, 0, 0, 0), 96),
+        (V6::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96),
+        (V6::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
+        (V6::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
+        (V6::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
+        (V6::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
+        (V6::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
+        (V6::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
+        (V6::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
+        (V6::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+        (V6::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+        (V6::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
+        (V6::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+    ]
+};
+
+/// An address range a call from elsewhere may reach, read and checked
+/// ([`NetworkCidr::parse`]): the one definition the manifest's check, the
+/// hub and the node share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkCidr {
+    V4 { net: u32, prefix: u32 },
+    V6 { net: u128, prefix: u32 },
+}
+
+/// Whether two ranges of `bits`-bit addresses share an address: their first
+/// bits, as many as the shorter prefix has, are the same.
+fn ranges_overlap(a: u128, a_prefix: u32, b: u128, b_prefix: u32, bits: u32) -> bool {
+    let shared = a_prefix.min(b_prefix);
+    // A prefix of none shares every address (and a whole shift would overflow).
+    shared == 0 || (a ^ b) >> (bits - shared) == 0
+}
+
+/// The bits of a `bits`-bit address after its first `prefix`.
+fn host_bits(prefix: u32, bits: u32) -> u128 {
+    let whole = if bits == 128 { u128::MAX } else { (1 << bits) - 1 };
+    if prefix == 0 { whole } else { whole.checked_shr(prefix).unwrap_or(0) }
+}
+
+impl NetworkCidr {
+    /// `<address>/<prefix>`, written the one way it can be (a dotted quad or
+    /// RFC 5952, no leading zero, no bit set past the prefix), IPv4 `/16` to
+    /// `/32` or IPv6 `/32` to `/128`, every address in it public
+    /// ([`ip_is_public`]): it shares none with any range that is not
+    /// ([`NOT_PUBLIC_V4`], [`NOT_PUBLIC_V6`]). Why not, in words.
+    pub fn parse(cidr: &str) -> Result<NetworkCidr, &'static str> {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        const WRITTEN: &str = "it is not written as <address>/<prefix>, in its one standard form";
+        if cidr.is_empty() {
+            return Err("it is empty");
+        }
+        // The longest of them, whole (`ffff:...:ffff/128`), is 43 bytes.
+        if cidr.len() > 43 || !cidr.bytes().all(|b| b.is_ascii_hexdigit() || matches!(b, b'.' | b':' | b'/')) {
+            return Err(WRITTEN);
+        }
+        let (address, length) = cidr.split_once('/').ok_or("it has no prefix (`/22`)")?;
+        let ip: IpAddr = address.parse().map_err(|_| WRITTEN)?;
+        let prefix: u32 = length.parse().map_err(|_| WRITTEN)?;
+        let (bits, broadest) = if ip.is_ipv4() { (32, 16) } else { (128, 32) };
+        if prefix > bits {
+            return Err("its prefix is longer than an address");
+        }
+        if format!("{ip}/{prefix}") != cidr {
+            return Err(WRITTEN);
+        }
+        if prefix < broadest {
+            return Err("it is too broad: IPv4 is /16 or narrower, IPv6 /32 or narrower");
+        }
+        let net = match ip {
+            IpAddr::V4(ip) => u128::from(u32::from(ip)),
+            IpAddr::V6(ip) => u128::from(ip),
+        };
+        let host = host_bits(prefix, bits);
+        if net & host != 0 {
+            return Err("it has bits set past its prefix");
+        }
+        let private = match ip {
+            IpAddr::V4(_) => NOT_PUBLIC_V4.iter().any(|(held, length)| ranges_overlap(net, prefix, u128::from(u32::from(*held)), *length, bits)),
+            IpAddr::V6(_) => NOT_PUBLIC_V6.iter().any(|(held, length)| ranges_overlap(net, prefix, u128::from(*held), *length, bits)),
+        };
+        // Its two ends besides, as a run's own addresses are asked.
+        let last = net | host;
+        let last = match ip {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::from(last as u32)),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::from(last)),
+        };
+        if private || !ip_is_public(ip) || !ip_is_public(last) {
+            return Err("it holds an address that is not public (private, loopback, link-local, reserved, or IPv4 carried in IPv6)");
+        }
+        Ok(match ip {
+            IpAddr::V4(ip) => NetworkCidr::V4 { net: u32::from(ip), prefix },
+            IpAddr::V6(ip) => NetworkCidr::V6 { net: u128::from(ip), prefix },
+        })
+    }
+
+    /// Whether `ip` is in it: IPv4 in an IPv4 range and IPv6 in an IPv6 one
+    /// alone, never an IPv4 address written as IPv6 (`::ffff:a.b.c.d`).
+    pub fn contains(self, ip: std::net::IpAddr) -> bool {
+        use std::net::IpAddr;
+        match (self, ip) {
+            (NetworkCidr::V4 { net, prefix }, IpAddr::V4(ip)) => ranges_overlap(u128::from(net), prefix, u128::from(u32::from(ip)), 32, 32),
+            (NetworkCidr::V6 { net, prefix }, IpAddr::V6(ip)) => ranges_overlap(net, prefix, u128::from(ip), 128, 128),
+            _ => false,
+        }
+    }
+}
+
+/// One address range a call from elsewhere may reach
+/// ([`IntegrationRunSpec::allowed_cidrs`]), as it was given: only the one
+/// way of writing it passes ([`NetworkCidr::parse`]), so what is returned is
+/// always `cidr` itself.
+pub fn network_cidr_check(cidr: &str) -> Result<String, String> {
+    match NetworkCidr::parse(cidr) {
+        Ok(_) => Ok(cidr.to_owned()),
+        Err(why) => Err(format!("`{}` is not an address range a call from elsewhere may reach: {why}", cidr.chars().filter(|c| !c.is_control()).take(64).collect::<String>())),
+    }
+}
+
+/// Whether `ip` is in `cidr`, a range [`network_cidr_check`] passes: any
+/// other holds no address ([`NetworkCidr::contains`]).
+pub fn cidr_contains_ip(cidr: &str, ip: std::net::IpAddr) -> bool {
+    NetworkCidr::parse(cidr).is_ok_and(|cidr| cidr.contains(ip))
 }
 
 /// A program's names to match against a list of refused ones: its file
@@ -12240,6 +12436,159 @@ mod tests {
         assert_eq!(serde_json::from_str::<IntegrationRunSpec>(r#"{"integration_id":"github","profile":"work","program":"gh"}"#).unwrap(), bare);
         assert!(!crate::wire::WIRE_FEATURES.contains(&INTEGRATION_EGRESS_CONFINEMENT_FEATURE), "said only where the node can hold it");
         assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_EGRESS_CONFINEMENT_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_EGRESS_CONFINEMENT_FEATURE), "a hub takes it from a node's hello");
+    }
+
+    /// `permissions.network_cidrs`: one way of writing each, no broader than
+    /// it may be, and no bit past its prefix.
+    #[test]
+    fn an_address_range_is_written_one_way_and_is_never_too_broad() {
+        for good in [
+            "91.108.56.0/22", "149.154.160.0/20", "91.105.192.0/23", "185.76.151.0/24", "149.154.0.0/16", "8.8.8.8/32", "2001:b28:f23d::/48", "2001:67c:4e8::/48", "2a0a:f280::/32", "2606:4700:4700::1111/128",
+        ] {
+            assert_eq!(network_cidr_check(good).as_deref(), Ok(good), "{good}");
+        }
+        for bad in [
+            "", " ", "/", "/22", "91.108.56.0", "91.108.56.0/", "91.108.56.0/22/", "91.108.56.0//22", "91.108.56.0/22/22", " 91.108.56.0/22", "91.108.56.0/22 ", "91.108.56.0 /22", "91.108.56.0/22\n", "91.108.56.0/\t22", "91.108.56.0\0/22",
+            // A leading zero, a sign, another base, a mask, an address in short.
+            "91.108.56.0/022", "91.108.56.0/+22", "91.108.56.0/-1", "91.108.56.0/0x16", "91.108.56.0/255.255.252.0", "091.108.56.0/22", "91.108.56/22", "1533818880/22",
+            // A port, a name, a user, brackets, a zone.
+            "91.108.56.0:443/22", "91.108.56.0/22:443", "telegram.org/22", "a@91.108.56.0/22", "[2001:b28:f23d::]/48", "[2001:b28:f23d::/48]", "2001:b28:f23d::%eth0/48", "2001:b28:f23d::%1/48",
+            // IPv6 not as RFC 5952 writes it.
+            "2001:B28:F23D::/48", "2001:0b28:f23d::/48", "2001:b28:f23d:0:0:0:0:0/48", "2001:b28:f23d:0::/48", "2001:b28:f23d::0/48",
+            // Bits past the prefix.
+            "91.108.57.0/22", "91.108.56.1/22", "149.154.167.51/20", "8.8.8.9/31", "2001:b28:f23d::1/48", "2001:b28:f23d:1::/48",
+            // Too broad, or longer than an address.
+            "0.0.0.0/0", "91.108.0.0/15", "91.0.0.0/8", "::/0", "2a0a:f280::/31", "2a00::/16", "2000::/3", "91.108.56.0/33", "2001:b28:f23d::/129", "91.108.56.0/4294967318",
+        ] {
+            let err = network_cidr_check(bad).expect_err(bad);
+            assert!(err.contains("not an address range") && !err.contains(['\n', '\t', '\0']), "{bad:?}: {err}");
+            assert!(!cidr_contains_ip(bad, "91.108.56.1".parse().unwrap()) && !cidr_contains_ip(bad, "2001:b28:f23d::1".parse().unwrap()), "{bad:?} holds nothing");
+        }
+    }
+
+    /// Every address of a range that passes is public: a range that holds
+    /// one that is not, lies in one or straddles one, is refused.
+    #[test]
+    fn an_address_range_holds_public_addresses_alone() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        for (net, prefix) in NOT_PUBLIC_V4 {
+            // It, its first and last address, and every range around either
+            // that a manifest could write.
+            let first = u32::from(net);
+            let last = first | host_bits(prefix, 32) as u32;
+            for end in [first, last] {
+                assert!(!ip_is_public(IpAddr::V4(end.into())), "{net}/{prefix}: the list is ip_is_public's");
+                for broad in 16..=32u32 {
+                    let cidr = format!("{}/{broad}", Ipv4Addr::from(end & !(host_bits(broad, 32) as u32)));
+                    assert!(network_cidr_check(&cidr).is_err(), "{cidr} touches {net}/{prefix}");
+                }
+            }
+        }
+        for (net, prefix) in NOT_PUBLIC_V6 {
+            let first = u128::from(net);
+            for end in [first, first | host_bits(prefix, 128)] {
+                for broad in 32..=128u32 {
+                    let cidr = format!("{}/{broad}", Ipv6Addr::from(end & !host_bits(broad, 128)));
+                    assert!(network_cidr_check(&cidr).is_err(), "{cidr} touches {net}/{prefix}");
+                }
+            }
+        }
+        // IPv4 carried in IPv6 is refused even where it carries a public one.
+        for carried in ["::ffff:149.154.160.0/116", "::ffff:8.8.8.8/128", "::8.8.8.8/128", "::ffff:0:808:808/128", "64:ff9b::808:808/128", "2002:808:808::/48"] {
+            assert!(network_cidr_check(carried).is_err(), "{carried}");
+        }
+        // Both ends public, and a private range between them.
+        assert!(ip_is_public("192.0.1.0".parse().unwrap()) && ip_is_public("192.0.255.255".parse().unwrap()));
+        for straddling in ["198.51.0.0/16", "203.0.0.0/16", "192.0.0.0/16", "192.0.2.0/23"] {
+            assert!(network_cidr_check(straddling).is_err(), "{straddling}");
+        }
+    }
+
+    /// The check and [`ip_is_public`] agree on the whole of IPv4: a `/16`
+    /// passes exactly when each of its `/24`s does, and a `/24` exactly when
+    /// its addresses are public (no range it refuses is narrower than one).
+    /// In IPv6, on each side of every edge between public and not.
+    #[test]
+    fn an_address_range_is_public_exactly_when_ip_is_public_says_so() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        for high in 0..=u16::MAX {
+            let net = u32::from(high) << 16;
+            let public = |third: u32, fourth: u32| ip_is_public(IpAddr::V4(Ipv4Addr::from(net | (third << 8) | fourth)));
+            let whole = (0..=255).all(|third| public(third, 0));
+            assert_eq!(network_cidr_check(&format!("{}/16", Ipv4Addr::from(net))).is_ok(), whole, "{}/16", Ipv4Addr::from(net));
+            // Those with an edge inside, a /24 at a time.
+            if !whole && (0..=255).any(|third| public(third, 0)) {
+                for third in 0..=255 {
+                    let cidr = format!("{}/24", Ipv4Addr::from(net | (third << 8)));
+                    assert_eq!(network_cidr_check(&cidr).is_ok(), (0..=255).all(|fourth| public(third, fourth)), "{cidr}");
+                }
+            }
+        }
+        for (net, prefix) in NOT_PUBLIC_V6 {
+            let first = u128::from(net);
+            let last = first | host_bits(prefix, 128);
+            for beside in [first.checked_sub(1), last.checked_add(1)].into_iter().flatten() {
+                let ip = Ipv6Addr::from(beside);
+                let held = NOT_PUBLIC_V6.iter().any(|(net, prefix)| ranges_overlap(beside, 128, u128::from(*net), *prefix, 128));
+                assert_eq!(network_cidr_check(&format!("{ip}/128")).is_ok(), !held, "{ip}");
+                assert_eq!(ip_is_public(IpAddr::V6(ip)), !held, "{ip}: just outside {net}/{prefix}");
+            }
+        }
+    }
+
+    /// An address is in a range of its own family alone.
+    #[test]
+    fn an_address_is_in_a_range_of_its_own_family_alone() {
+        let holds = |cidr: &str, ip: &str| cidr_contains_ip(cidr, ip.parse().unwrap());
+        for inside in ["149.154.160.0", "149.154.167.51", "149.154.175.255"] {
+            assert!(holds("149.154.160.0/20", inside), "{inside}");
+        }
+        for outside in ["149.154.159.255", "149.154.176.0", "8.8.8.8", "::ffff:149.154.167.51", "::149.154.167.51", "::ffff:0:959a:a733", "64:ff9b::959a:a733", "2002:959a:a733::1"] {
+            assert!(!holds("149.154.160.0/20", outside), "{outside}");
+        }
+        assert!(holds("8.8.8.8/32", "8.8.8.8") && !holds("8.8.8.8/32", "8.8.8.9"));
+        for inside in ["2001:b28:f23d::", "2001:b28:f23d:f001::a", "2001:b28:f23d:ffff:ffff:ffff:ffff:ffff"] {
+            assert!(holds("2001:b28:f23d::/48", inside), "{inside}");
+        }
+        for outside in ["2001:b28:f23c::1", "2001:b28:f23e::", "149.154.167.51", "::1"] {
+            assert!(!holds("2001:b28:f23d::/48", outside), "{outside}");
+        }
+        assert!(holds("2606:4700:4700::1111/128", "2606:4700:4700::1111") && !holds("2606:4700:4700::1111/128", "2606:4700:4700::1112"));
+        // One that does not pass holds nothing.
+        assert!(!holds("10.0.0.0/16", "10.0.0.1") && !holds("0.0.0.0/0", "8.8.8.8") && !holds("::/0", "2606:4700::1"));
+    }
+
+    /// `allowed_cidrs` is left out when empty, makes a run one that reaches
+    /// the network, and sends a call from elsewhere, and no other, only to a
+    /// node that says it holds them.
+    #[test]
+    fn allowed_cidrs_are_on_the_wire_only_when_named_and_gate_only_a_proxied_run() {
+        let bare = IntegrationRunSpec { integration_id: "telegram".into(), profile: "default".into(), program: "telegram-mcp".into(), ..IntegrationRunSpec::default() };
+        assert!(!serde_json::to_string(&bare).unwrap().contains("allowed_cidrs") && !bare.reaches_network());
+        let local = IntegrationRunSpec { allowed_cidrs: vec!["149.154.160.0/20".into()], ..bare.clone() };
+        let text = serde_json::to_string(&local).unwrap();
+        assert!(text.contains(r#""allowed_cidrs":["149.154.160.0/20"]"#), "{text}");
+        assert_eq!(serde_json::from_str::<IntegrationRunSpec>(&text).unwrap(), local);
+        assert!(local.reaches_network() && !local.needs_egress_cidrs_feature(), "a local run's network is not held");
+        let proxied = IntegrationRunSpec { proxied: true, ..local.clone() };
+        assert!(proxied.needs_egress_cidrs_feature() && proxied.reaches_network());
+        assert!(!IntegrationRunSpec { proxied: true, allowed_hosts: vec!["api.example.com".into()], ..bare }.needs_egress_cidrs_feature());
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        assert!(exec(proxied.clone()).needs_egress_cidrs_feature() && exec(proxied).reaches_network() && !exec(local).needs_egress_cidrs_feature());
+        assert!(!crate::wire::WIRE_FEATURES.contains(&INTEGRATION_EGRESS_CIDRS_FEATURE), "said only where the node can hold it");
+        assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_EGRESS_CIDRS_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_EGRESS_CIDRS_FEATURE), "a hub takes it from a node's hello");
+    }
+
+    /// Where telegram-mcp's traffic goes is the node's alone to say, for
+    /// every account's suffix too; its own settings are not touched.
+    #[test]
+    fn a_telegram_proxy_is_never_a_manifests_or_a_profiles_to_name() {
+        for name in ["TELEGRAM_PROXY_TYPE", "TELEGRAM_PROXY_HOST", "TELEGRAM_PROXY_PORT_WORK", "TELEGRAM_PROXY_SECRET", "telegram_proxy_type"] {
+            assert!(is_dangerous_env(name) && env_reserved(name), "{name}");
+        }
+        for name in ["TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_SESSION_STRING", "TELEGRAM_EVENT_FEED", "TELEGRAM_PROXY"] {
+            assert!(!is_dangerous_env(name), "{name}");
+        }
     }
 
     /// `runtime.exec_helpers`: a bare program name alone, never a shell, a

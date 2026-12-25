@@ -3921,6 +3921,9 @@ pub struct AgentManagedNodeHint {
     pub teardown_command: Option<String>,
 }
 
+/// Why a manifest that is no audited built-in may not name address ranges.
+pub const NETWORK_CIDRS_BUILT_IN_ONLY: &str = "permissions.network_cidrs is only for audited built-in packages Pill ships: a custom manifest names its hosts in permissions.network";
+
 /// What an integration may reach.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3928,6 +3931,13 @@ pub struct IntegrationPermissions {
     /// Hosts it talks to, e.g. `api.github.com`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub network: Vec<String>,
+    /// Public address ranges it talks to on port 443, for a protocol that
+    /// dials addresses, not names (Telegram's MTProto): `149.154.160.0/20`,
+    /// each as [`pill_proto::integrations_exec::network_cidr_check`] says
+    /// it. Only an audited built-in Pill ships may name one
+    /// ([`NETWORK_CIDRS_BUILT_IN_ONLY`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_cidrs: Vec<String>,
     /// Paths it reads or writes outside its profile folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
@@ -3940,7 +3950,7 @@ pub struct IntegrationPermissions {
 
 impl IntegrationPermissions {
     pub fn is_empty(&self) -> bool {
-        self.network.is_empty() && self.files.is_empty() && self.os_permissions.is_empty() && self.public_webhook.is_none()
+        self.network.is_empty() && self.network_cidrs.is_empty() && self.files.is_empty() && self.os_permissions.is_empty() && self.public_webhook.is_none()
     }
 
     /// Whether `network` names `host`: exactly, or under a `*.` name, by
@@ -4780,6 +4790,19 @@ fn check_hosts(network: &[String], wrong: &mut Vec<String>) {
     }
 }
 
+/// `permissions.network_cidrs`: at most
+/// [`pill_proto::integrations_exec::NETWORK_CIDRS_MOST`], each once, each a
+/// public range written its one standard way
+/// ([`pill_proto::integrations_exec::network_cidr_check`]).
+fn check_cidrs(cidrs: &[String], wrong: &mut Vec<String>) {
+    use pill_proto::integrations_exec::{network_cidr_check, NETWORK_CIDRS_MOST};
+    if cidrs.len() > NETWORK_CIDRS_MOST {
+        wrong.push(format!("permissions.network_cidrs names {} ranges: at most {NETWORK_CIDRS_MOST}", cidrs.len()));
+    }
+    unique("permissions.network_cidrs", cidrs, wrong);
+    wrong.extend(cidrs.iter().filter_map(|cidr| network_cidr_check(cidr).err()).map(|why| format!("permissions.network_cidrs: {why}")));
+}
+
 fn check_pattern(field: &str, pattern: Option<&str>, wrong: &mut Vec<String>) {
     if let Some(pattern) = pattern {
         if pattern.is_empty() {
@@ -5384,6 +5407,12 @@ impl IntegrationManifest {
             wrong.push("agent_hints.safety_notes entries are one line each: no newlines or control characters".into());
         }
         check_hosts(&self.permissions.network, &mut wrong);
+        // A range of addresses is reached with no name checked and no TLS
+        // asked for: only an audited built-in Pill ships may name one.
+        if !self.permissions.network_cidrs.is_empty() && !(allow_built_in && self.built_in && self.tier != IntegrationTier::Custom) {
+            wrong.push(NETWORK_CIDRS_BUILT_IN_ONLY.into());
+        }
+        check_cidrs(&self.permissions.network_cidrs, &mut wrong);
         unique("permissions.os_permissions", &self.permissions.os_permissions, &mut wrong);
         check_public_webhook(self.permissions.public_webhook, &mut wrong);
         if let Some(retention) = &self.retention {

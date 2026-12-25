@@ -349,13 +349,18 @@ fn trigger_not_held(now: &NodeNow, run: &pill_proto::wire::IntegrationTriggerRun
 /// machine `says` its features. A profile's file variables and an output
 /// redaction need `integration_runtime_v3`; a secret config file needs
 /// `integration_secret_config_file` (an older machine would drop it, and
-/// the tool would read its owner's own config in its place).
+/// the tool would read its owner's own config in its place); a held run's
+/// address ranges need `integration_egress_cidrs` (an older machine would
+/// run it with no network).
 fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, says: impl Fn(&str) -> bool) -> Option<&'static str> {
     if run.needs_runtime_v3_feature() && !says(pill_proto::integrations_exec::INTEGRATION_RUNTIME_V3_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before its session files and output redaction: update it");
     }
     if run.needs_secret_config_file_feature() && !says(pill_proto::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' private config files: update it");
+    }
+    if run.needs_egress_cidrs_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before integrations could reach a service by its addresses: update it");
     }
     None
 }
@@ -2573,6 +2578,23 @@ mod tests {
         assert_eq!(trigger_update_wait(&filed, saying(&[INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "placed");
         assert_eq!(trigger_update_wait(&filed, saying(&[INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "it needs nothing of runtime_v3's");
         assert_eq!(trigger_update_wait(&plain, saying(&[])), None, "a run with no file waits for nothing new");
+    }
+
+    /// A held trigger whose run names address ranges waits for a machine that
+    /// says `integration_egress_cidrs`, and is placed on one that does; one
+    /// that is not held, or names none, waits for nothing new.
+    #[test]
+    fn a_held_trigger_naming_address_ranges_waits_for_a_machine_that_reaches_them() {
+        use pill_proto::integrations_exec::{IntegrationRunSpec, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+        let held = IntegrationRunSpec { integration_id: "telegram".into(), profile: "default".into(), program: "telegram-mcp".into(), proxied: true, allowed_cidrs: vec!["149.154.160.0/20".into()], ..IntegrationRunSpec::default() };
+        fn saying(features: &'static [&'static str]) -> impl Fn(&str) -> bool {
+            move |feature| features.contains(&feature)
+        }
+        let why = trigger_update_wait(&held, saying(&[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE])).expect("it waits");
+        assert!(why.contains("by its addresses") && why.ends_with("update it"), "{why}");
+        assert_eq!(trigger_update_wait(&held, saying(&[INTEGRATION_EGRESS_CIDRS_FEATURE])), None, "placed");
+        assert_eq!(trigger_update_wait(&IntegrationRunSpec { proxied: false, ..held.clone() }, saying(&[])), None, "its host's own run is not held");
+        assert_eq!(trigger_update_wait(&IntegrationRunSpec { allowed_cidrs: Vec::new(), ..held }, saying(&[])), None, "it names none");
     }
 
     /// Its command ids carry this process's nonce, never its process id.

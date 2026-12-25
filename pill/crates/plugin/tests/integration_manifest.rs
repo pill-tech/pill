@@ -4651,7 +4651,7 @@ fn packages_installed_beside_a_uv_package_are_only_for_audited_built_ins() {
     let none = parse(capped("custom", false, None, None));
     assert!(!none.install.as_ref().unwrap().installs_with());
     assert!(serde_json::to_value(none.install.as_ref().unwrap()).unwrap().get("with").is_none());
-    // CiteURL is the one built-in that sets it today.
+    // CiteURL and Telegram are the built-ins that set it today.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
     let mut setting = Vec::new();
     for entry in std::fs::read_dir(&root).unwrap().flatten() {
@@ -4661,7 +4661,55 @@ fn packages_installed_beside_a_uv_package_are_only_for_audited_built_ins() {
             setting.push(entry.file_name().to_string_lossy().into_owned());
         }
     }
-    assert_eq!(setting, ["citeurl"]);
+    setting.sort();
+    assert_eq!(setting, ["citeurl", "telegram"]);
+}
+
+/// `permissions.network_cidrs` (public address ranges, for a protocol that
+/// dials addresses) is only for audited built-ins Pill ships, whatever a
+/// manifest says of itself: at most 32, each once, each public and written
+/// its one way. The schema refuses what the validator does.
+#[test]
+fn address_ranges_are_only_for_audited_built_ins() {
+    use pill_proto::integrations_exec::NETWORK_CIDRS_MOST;
+    let ranged = |tier: &str, built_in: bool, cidrs: Value| {
+        let mut manifest = cli_manifest();
+        set(&mut manifest, &["tier"], json!(tier));
+        if built_in {
+            set(&mut manifest, &["built_in"], json!(true));
+        }
+        set(&mut manifest, &["permissions"], json!({ "network_cidrs": cidrs }));
+        parse(manifest)
+    };
+    let one = || json!(["149.154.160.0/20", "2001:b28:f23d::/48"]);
+    let audited = ranged("open_source_cli", true, one());
+    assert_eq!(audited.check(None, true), Ok(()));
+    assert!(!audited.permissions.is_empty() && audited.permissions.network.is_empty());
+    says(&audited.check(None, false).unwrap_err(), integ::NETWORK_CIDRS_BUILT_IN_ONLY);
+    for (tier, built_in) in [("custom", false), ("custom", true), ("open_source_cli", false)] {
+        says(&ranged(tier, built_in, one()).check(None, true).unwrap_err(), integ::NETWORK_CIDRS_BUILT_IN_ONLY);
+    }
+    for bad in ["149.154.160.0", "149.154.160.1/20", "149.154.0.0/15", "10.0.0.0/16", "127.0.0.0/16", "169.254.0.0/16", "0.0.0.0/0", "::/0", "fd00::/32", "::ffff:149.154.160.0/116", "2001:B28:F23D::/48", " 149.154.160.0/20", "telegram.org"] {
+        says(&ranged("open_source_cli", true, json!([bad])).check(None, true).unwrap_err(), "is not an address range a call from elsewhere may reach");
+    }
+    says(&ranged("open_source_cli", true, json!(["8.8.8.0/24", "8.8.8.0/24"])).check(None, true).unwrap_err(), "permissions.network_cidrs lists an entry twice");
+    let most: Vec<String> = (0..NETWORK_CIDRS_MOST).map(|n| format!("8.8.{n}.0/24")).collect();
+    assert_eq!(ranged("open_source_cli", true, json!(most)).check(None, true), Ok(()));
+    let over: Vec<String> = (0..=NETWORK_CIDRS_MOST).map(|n| format!("8.8.{n}.0/24")).collect();
+    says(&ranged("open_source_cli", true, json!(over)).check(None, true).unwrap_err(), "names 33 ranges: at most 32");
+    // Written back as said, left out when unset; no channel's or place's key.
+    assert_eq!(serde_json::to_value(&audited.permissions).unwrap(), json!({ "network_cidrs": one() }));
+    assert!(serde_json::to_value(parse(cli_manifest())).unwrap()["permissions"].get("network_cidrs").is_none());
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins/pill-plugin.schema.json")).unwrap()).unwrap();
+    for kind in ["place", "sandbox"] {
+        let keys = schema["$defs"][kind]["properties"]["permissions"]["propertyNames"]["enum"].as_array().unwrap();
+        assert!(!keys.contains(&json!("network_cidrs")), "{kind}");
+    }
+    assert_eq!(schema["$defs"]["integration"]["properties"]["permissions"]["properties"]["network_cidrs"]["maxItems"], json!(NETWORK_CIDRS_MOST));
+    // Telegram is the one built-in that names any: its published ranges, no host.
+    let telegram = parse(shipped_raw("telegram"));
+    assert_eq!(telegram.check(None, true), Ok(()));
+    assert!(telegram.permissions.network.is_empty() && telegram.permissions.network_cidrs.len() == 14, "{:?}", telegram.permissions);
 }
 
 /// Lean 4 is the one built-in that asks for its release's own caps

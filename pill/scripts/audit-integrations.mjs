@@ -252,7 +252,7 @@ const DANGEROUS_ENV = new Set([
   // and whether Node's own `fetch` reads the proxy variables.
   'OPENSSL_CONF', 'OPENSSL_MODULES', 'OPENSSL_ENGINES', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH', 'NODE_USE_ENV_PROXY', 'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
 ]);
-const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'BASH_FUNC_', 'BUN_INSPECT_'];
+const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
 
 function dangerousEnv(name) {
@@ -679,6 +679,11 @@ const SPLUNK_READ_ONLY_TOOLS = [
   'o11y_get_apm_trace_tool', 'o11y_get_apm_exemplar_traces', 'o11y_get_apm_profiling_data', 'o11y_search_alerts_or_incidents',
 ];
 
+// Telegram's data centres, as https://core.telegram.org/resources/cidr.txt lists them.
+const TELEGRAM_CIDRS = [
+  '91.108.56.0/22', '91.108.4.0/22', '91.108.8.0/22', '91.108.16.0/22', '91.108.12.0/22', '149.154.160.0/20', '91.105.192.0/23', '91.108.20.0/22', '185.76.151.0/24',
+  '2001:b28:f23d::/48', '2001:b28:f23f::/48', '2001:67c:4e8::/48', '2001:b28:f23c::/48', '2a0a:f280::/32',
+];
 const POLICIES = {
   'dev.pill.kubectl': (m, err) => {
     const levels = m.runtime?.tier_subcommands ?? {};
@@ -1033,6 +1038,11 @@ const POLICIES = {
     const i = m.install ?? {};
     // PyPI's telegram-mcp is an unrelated project: only the git source is upstream's.
     if (i.strategy !== 'uv' || i.package_spec !== 'telegram-mcp' || i.git_url !== 'https://github.com/chigwell/telegram-mcp.git' || !/^[0-9a-f]{40}$/.test(i.git_rev ?? '') || i.allow_scripts !== true) err('Telegram installs one audited commit of chigwell/telegram-mcp: install.strategy uv, package_spec "telegram-mcp", git_url "https://github.com/chigwell/telegram-mcp.git", a 40-hex git_rev, allow_scripts true (never PyPI\'s unrelated telegram-mcp)');
+    // Telethon speaks to the node's egress proxy through python-socks, which upstream leaves to an extra.
+    if (!deepEqual(i.with, ['python-socks==3.2.2'])) err('Telegram installs python-socks beside it, so a held session can go through the node\'s proxy: install.with ["python-socks==3.2.2"]');
+    // MTProto dials addresses, never names: Telegram's own published ranges, whole, and nothing else.
+    if ((m.permissions?.network ?? []).length) err('Telegram is reached by address alone: no permissions.network host');
+    if (!deepEqual([...(m.permissions?.network_cidrs ?? [])].sort(), [...TELEGRAM_CIDRS].sort())) err(`Telegram reaches the ranges of https://core.telegram.org/resources/cidr.txt alone: permissions.network_cidrs ${JSON.stringify(TELEGRAM_CIDRS)}`);
     if (m.binary_name !== 'telegram-mcp' || m.runtime?.command !== 'telegram-mcp') err('Telegram runs telegram-mcp, never its session generator: binary_name and runtime.command "telegram-mcp"');
     if ((m.runtime?.args ?? []).length) err('Telegram takes no runtime.args: its positional words are file roots, and stdio is the default');
     const env = m.runtime?.env_overrides ?? {};
@@ -1044,6 +1054,8 @@ const POLICIES = {
     // No server roots: the client's MCP Roots alone bound the file tools, and
     // TELEGRAM_SERVER_ROOTS_ONLY would only let an injected server root override them.
     for (const name of ['MCP_TRANSPORT', 'MCP_HOST', 'MCP_PORT', 'TELEGRAM_ALLOWED_ROOTS', 'TELEGRAM_SERVER_ROOTS_ONLY', 'TELEGRAM_ENV_FILE', 'TELEGRAM_MEDIA_BASE_URL']) if (name in env) err(`Telegram leaves ${name} unset`);
+    // Where its traffic goes is the node's alone to say, for every account's suffix.
+    for (const name of Object.keys(env)) if (/^TELEGRAM_PROXY_/i.test(name)) err(`Telegram's proxy is never the manifest's to name: ${name}`);
     // argparse (allow_abbrev, parse_known_args) takes any unique prefix of a long option.
     const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
     for (const flag of ['--transport', '--transpor', '--transpo', '--transp', '--trans', '--tran', '--tra', '--tr', '--t', '--host', '--hos', '--ho', '--h', '--port', '--por', '--po', '--p']) if (!flags.has(flag)) err(`Telegram must block ${flag} on every run (argparse reads it as --transport, --host or --port)`);
@@ -3691,13 +3703,15 @@ async function selfTest() {
     ['seventeen steps', { ...least(), provisioning_steps: Array.from({ length: 17 }, (_, i) => `step ${i}`) }],
   ]) ok(withNode(node).length > 0, `the schema refuses an agent_managed_node with ${what}`);
   // Online lookups for a git-pinned uv install: GitHub Releases and an OSV
-  // commit query, never PyPI (whose telegram-mcp is another project).
+  // commit query, never PyPI (whose telegram-mcp is another project), and
+  // PyPI for the package installed beside it.
   const tgEntry = { folder: 'telegram', manifest: tgManifest, errors: [], warnings: [] };
   const tgQ = osvQuery(tgEntry);
   ok(tgQ && tgQ.commit === tgRev && !tgQ.package && !tgQ.version, `OSV is asked about the pinned commit, not a PyPI package (${JSON.stringify(tgQ)})`);
-  ok(osvQueries(tgEntry).length === 1 && osvQueries(tgEntry)[0].commit === tgRev, 'a commit query is asked once, with no package to pair');
+  const beside = (q) => !q.commit && q.package?.ecosystem === 'PyPI' && q.package.name === 'python-socks' && q.version === '3.2.2';
+  ok(osvQueries(tgEntry).length === 2 && osvQueries(tgEntry)[0].commit === tgRev && beside(osvQueries(tgEntry)[1]), `a commit query is asked once, with no package to pair, then the package installed beside it (${JSON.stringify(osvQueries(tgEntry))})`);
   opts.overrides.set('telegram', '3.5.34');
-  ok(osvQuery(tgEntry) === null && osvQueries(tgEntry).length === 0, 'a --version-override of a git-pinned install names no commit: OSV is not asked');
+  ok(osvQuery(tgEntry) === null && osvQueries(tgEntry).length === 1 && beside(osvQueries(tgEntry)[0]), 'a --version-override of a git-pinned install names no commit: OSV is asked only of the package beside it');
   opts.overrides.delete('telegram');
   const tgAsked = [];
   const tgHttp = async (url, init = {}) => {
@@ -3716,7 +3730,7 @@ async function selfTest() {
   ok(tgAsked[0] === 'https://api.github.com/repos/chigwell/telegram-mcp/releases?per_page=50', `GitHub Releases of upstream_repo are read (${tgAsked[0]})`);
   tgAsked.length = 0;
   await advisories([tgEntry], tgHttp);
-  ok(!tgAsked.some((u) => u.includes('pypi.org') || u.includes('"PyPI"')) && tgAsked.some((u) => u.startsWith('OSV:') && u.includes(tgRev)) && tgAsked.some((u) => u.includes('/repos/chigwell/telegram-mcp/security-advisories')), `advisories ask OSV about the commit and GitHub about the repository, never PyPI (${tgAsked.join(' ')})`);
+  ok(!tgAsked.some((u) => u.includes('pypi.org') || /"PyPI","name":"telegram/i.test(u)) && tgAsked.some((u) => u.startsWith('OSV:') && u.includes(tgRev)) && tgAsked.some((u) => u.includes('/repos/chigwell/telegram-mcp/security-advisories')), `advisories ask OSV about the commit and GitHub about the repository, never PyPI (${tgAsked.join(' ')})`);
   // P2-1 (#21780): the pinned commit is the one upstream tagged for the version.
   const REF = 'https://api.github.com/repos/chigwell/telegram-mcp/git/ref/tags/';
   const tagHttp = (routes) => async (url) => {
@@ -3775,6 +3789,21 @@ async function selfTest() {
     POLICIES[id](m, (why) => errs.push(why));
     return errs;
   };
+  // permissions.network_cidrs: an audited built-in's alone, each written its one way.
+  const cidrErrors = (mutate) => {
+    const m = structuredClone(tgManifest);
+    mutate(m);
+    return validate(schemaForTest, schemaForTest, m);
+  };
+  ok(cidrErrors(() => {}).length === 0, `the schema takes Telegram's address ranges (${cidrErrors(() => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['a custom manifest\'s', (m) => { m.tier = 'custom'; delete m.install.with; }],
+    ['one not built in', (m) => { delete m.built_in; delete m.install.with; }],
+    ['none', (m) => { m.permissions.network_cidrs = []; }],
+    ['too many', (m) => { m.permissions.network_cidrs = Array.from({ length: 33 }, (_, i) => `8.8.${i}.0/24`); }],
+    ['one twice', (m) => { m.permissions.network_cidrs.push(m.permissions.network_cidrs[0]); }],
+    ...['8.8.8.8', '8.0.0.0/15', '0.0.0.0/0', '8.8.8.0/33', '8.8.8.0/024', '08.8.8.0/24', '::/0', '2a00::/31', '2a0a:f280::/129', '2A0A:F280::/32', '[2a0a:f280::]/32', '2a0a:f280::%1/32', 'telegram.org/24', '8.8.8.0/24 ', '8.8.8.0:443/24'].map((cidr) => [JSON.stringify(cidr), (m) => { m.permissions.network_cidrs = [cidr]; }]),
+  ]) ok(cidrErrors(mutate).length > 0, `the schema refuses permissions.network_cidrs: ${what}`);
   ok(policyErrors('dev.pill.telegram', tgManifest, () => {}).length === 0, `Telegram's shipped manifest passes its policy (${policyErrors('dev.pill.telegram', tgManifest, () => {}).join('; ')})`);
   for (const [what, mutate] of [
     ['.env read', (m) => { delete m.runtime.env_overrides.PYTHON_DOTENV_DISABLED; }],
@@ -3785,6 +3814,16 @@ async function selfTest() {
     ['an abbreviation open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transp'); }],
     ['a root prefix open', (m) => { m.runtime.blocked_arg_prefixes = ['~', '.', '\\']; }],
     ['positional args', (m) => { m.runtime.args = ['/']; }],
+    ['no python-socks', (m) => { delete m.install.with; }],
+    ['another python-socks', (m) => { m.install.with = ['python-socks==3.2.1']; }],
+    ['another package beside it', (m) => { m.install.with.push('markdown==3.11.4'); }],
+    ['a host named', (m) => { m.permissions.network = ['api.telegram.org']; }],
+    ['no address ranges', (m) => { delete m.permissions; }],
+    ['a range dropped', (m) => { m.permissions.network_cidrs.pop(); }],
+    ['another range', (m) => { m.permissions.network_cidrs.push('8.8.8.0/24'); }],
+    ['a range twice', (m) => { m.permissions.network_cidrs.push(m.permissions.network_cidrs[0]); }],
+    ['a range widened', (m) => { m.permissions.network_cidrs = m.permissions.network_cidrs.map((c) => (c === '149.154.160.0/20' ? '149.154.0.0/16' : c)); }],
+    ['a proxy of the manifest\'s', (m) => { m.runtime.env_overrides.TELEGRAM_PROXY_TYPE = ''; }],
     ['PyPI package', (m) => { delete m.install.git_url; delete m.install.git_rev; m.install.allow_scripts = false; }],
     ['another fork', (m) => { m.install.git_url = 'https://github.com/fork/telegram-mcp.git'; }],
     ['probe without JSON check', (m) => { delete m.auth.providers[0].test_json_match; }],

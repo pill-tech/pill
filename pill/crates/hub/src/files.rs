@@ -289,6 +289,10 @@ pub struct Files {
     /// programs
     /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE`]).
     integration_exec_helpers: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they let a call from elsewhere reach the address
+    /// ranges its manifest names
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]).
+    integration_egress_cidrs: Mutex<HashMap<NodeId, bool>>,
     /// The tier each node said it holds a call from elsewhere's network in
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES`]):
     /// shown, never routed on ([`Files::calls_held`] is).
@@ -497,6 +501,7 @@ impl Files {
             integration_exec: Mutex::new(HashMap::new()),
             integration_calls_held: Mutex::new(HashMap::new()),
             integration_exec_helpers: Mutex::new(HashMap::new()),
+            integration_egress_cidrs: Mutex::new(HashMap::new()),
             integration_confinement_tier: Mutex::new(HashMap::new()),
             integration_profiles_v2: Mutex::new(HashMap::new()),
             hub_skills: Mutex::new(HashMap::new()),
@@ -933,6 +938,10 @@ impl Files {
         let confines = held.egress || held.container;
         let helpers = confines && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE);
         self.integration_exec_helpers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), helpers);
+        // Beside egress confinement alone: Windows without its setup reaches
+        // no address.
+        let cidrs = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE);
+        self.integration_egress_cidrs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), cidrs);
         let tier = confines.then(|| confinement_tier(features)).flatten();
         let mut tiers = self.integration_confinement_tier.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match tier {
@@ -1051,6 +1060,7 @@ impl Files {
         drop_from(&self.integration_exec, node);
         drop_from(&self.integration_calls_held, node);
         drop_from(&self.integration_exec_helpers, node);
+        drop_from(&self.integration_egress_cidrs, node);
         drop_from(&self.integration_confinement_tier, node);
         drop_from(&self.integration_profiles_v2, node);
         drop_from(&self.hub_skills, node);
@@ -1117,6 +1127,7 @@ impl Files {
             || has(&self.integration_exec, node)
             || has(&self.integration_calls_held, node)
             || has(&self.integration_exec_helpers, node)
+            || has(&self.integration_egress_cidrs, node)
             || has(&self.integration_confinement_tier, node)
             || has(&self.integration_profiles_v2, node)
             || has(&self.hub_skills, node)
@@ -3748,6 +3759,14 @@ impl Files {
         self.integration_exec_helpers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it lets a call from
+    /// elsewhere reach the address ranges its manifest names
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]),
+    /// beside [`Self::confines_integration_egress`].
+    pub fn reaches_integration_cidrs(&self, node: &NodeId) -> bool {
+        self.integration_egress_cidrs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// The tier `node` said, at its last welcome, that it holds a call from
     /// elsewhere's network in (`user_netns`, `landlock_tcp`, `seatbelt`,
     /// `appcontainer`;
@@ -3986,6 +4005,9 @@ impl Files {
         // offline run needs no way to the network.
         let (sandbox, egress) = (held.sandbox || held.container, held.egress || held.container);
         integration_gate(op, self.runs_integration_profiles_v2(node), sandbox, egress, self.runs_integration_exec_helpers(node), &self.name_of(node))?;
+        // An older node would drop the address ranges without a word, and run
+        // the program with no network at all.
+        egress_cidrs_gate(op, self.reaches_integration_cidrs(node), &self.name_of(node))?;
         // An older node would drop the MCP check and pass the probe on its
         // program being found.
         if op.needs_mcp_probe_feature() && !self.probes_mcp_integrations(node) {
@@ -5963,6 +5985,19 @@ pub fn integration_gate(op: &pill_proto::integrations_exec::IntegrationOp, profi
     Ok(())
 }
 
+/// Whether a node that said `cidrs` may be sent `op`, or why not: a call from
+/// elsewhere that names address ranges (`permissions.network_cidrs`) goes only
+/// to one that says
+/// [`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]; one
+/// from before is told to update. Asked once [`integration_gate`] has passed,
+/// so of a node that holds a call's network.
+pub fn egress_cidrs_gate(op: &pill_proto::integrations_exec::IntegrationOp, cidrs: bool, machine: &str) -> Result<(), String> {
+    if op.needs_egress_cidrs_feature() && !cidrs {
+        return Err(format!("{machine} runs a pill.dev from before integrations could reach a service by its addresses: update this machine's pill.dev, then retry"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod host_ask_tests {
     use super::*;
@@ -6864,6 +6899,45 @@ mod waiting_tests {
         files.note_features(&node, &said(&[INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE]), false);
         files.forget_node(&node);
         assert!(!files.runs_integration_exec_helpers(&node) && files.integration_confinement_tier(&node).is_none() && !files.confines_integration_egress(&node));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A node's word that it reaches a manifest's address ranges is taken only
+    /// beside egress confinement, said again at each welcome, let go with the
+    /// node, and asked of every order that names some.
+    #[test]
+    fn a_nodes_address_ranges_are_taken_only_beside_egress_confinement() {
+        use pill_proto::integrations_exec::{
+            IntegrationOp, IntegrationRunSpec, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_CIDRS_FEATURE as CIDRS, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EXEC_FEATURE as EXEC,
+            INTEGRATION_PROFILES_V2_FEATURE as PROFILES, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
+        };
+        let dir = std::env::temp_dir().join(format!("pill-files-cidrs-{}", crate::keys::random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+        let outbox = Outbox::default();
+        let files = Files::new(outbox.clone(), Arc::new(keys));
+        let node: NodeId = pill_proto::IdGen::new().id(1);
+        // Connected: one that is not is refused before any of this is asked.
+        let (line, _sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let run = IntegrationRunSpec { integration_id: "telegram".into(), profile: "default".into(), program: "telegram-mcp".into(), proxied: true, allowed_cidrs: vec!["149.154.160.0/20".into()], ..IntegrationRunSpec::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        assert!(!files.reaches_integration_cidrs(&node), "one that said nothing");
+        for (said, reaches) in [
+            (&[EXEC, PROFILES, SANDBOX, EGRESS, CIDRS][..], true),
+            (&[EXEC, PROFILES, SANDBOX, EGRESS], false),
+            (&[EXEC, PROFILES, SANDBOX, CIDRS], false),
+            (&[EXEC, PROFILES, CONTAINER, CIDRS], false),
+            (&[EXEC, PROFILES, SANDBOX, EGRESS, CONTAINER, CIDRS], false),
+        ] {
+            files.note_features(&node, &said.iter().map(|f| (*f).to_owned()).collect::<Vec<String>>(), false);
+            assert_eq!((files.reaches_integration_cidrs(&node), files.integration_gates(&node, &op).is_ok()), (reaches, reaches), "{said:?}");
+        }
+        files.note_features(&node, &[EXEC, PROFILES, SANDBOX, EGRESS].map(str::to_owned), false);
+        let why = files.integration_gates(&node, &op).unwrap_err();
+        assert!(why.contains("reach a service by its addresses") && why.contains("update this machine's pill.dev"), "{why}");
+        files.forget_node(&node);
+        assert!(!files.reaches_integration_cidrs(&node) && !files.holds(&node), "let go with the node");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8438,6 +8512,25 @@ mod integration_gate_tests {
         assert!(integration_gate(&none, true, true, true, false, "Studio").is_ok(), "a run naming no helper needs nothing new");
         let local = IntegrationOp::Exec { run: IntegrationRunSpec { proxied: false, ..run }, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
         assert!(integration_gate(&local, true, false, false, false, "Studio").is_ok(), "the host's own run is not held");
+    }
+
+    /// A call from elsewhere naming address ranges
+    /// (`permissions.network_cidrs`) goes only to a node that says it reaches
+    /// them: one from before would drop them and run it with no network, and
+    /// is told to update. A run naming none, or the host's own, needs
+    /// nothing new.
+    #[test]
+    fn a_call_from_elsewhere_naming_address_ranges_needs_a_node_that_reaches_them() {
+        use super::egress_cidrs_gate;
+        let run = IntegrationRunSpec { integration_id: "telegram".into(), profile: "default".into(), program: "telegram-mcp".into(), proxied: true, allowed_cidrs: vec!["149.154.160.0/20".into()], ..IntegrationRunSpec::default() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        assert_eq!(
+            egress_cidrs_gate(&exec(run.clone()), false, "Studio").unwrap_err(),
+            "Studio runs a pill.dev from before integrations could reach a service by its addresses: update this machine's pill.dev, then retry"
+        );
+        assert!(egress_cidrs_gate(&exec(run.clone()), true, "Studio").is_ok());
+        assert!(egress_cidrs_gate(&exec(IntegrationRunSpec { allowed_cidrs: Vec::new(), ..run.clone() }), false, "Studio").is_ok(), "a run naming none needs nothing new");
+        assert!(egress_cidrs_gate(&exec(IntegrationRunSpec { proxied: false, ..run }), false, "Studio").is_ok(), "the host's own run is not held");
     }
 
     /// `#17876` N5: the one tier a node says is kept, read alone; none

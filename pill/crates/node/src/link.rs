@@ -3757,12 +3757,13 @@ mod tests {
         // the one tier it holds the network in.
         let egress = pill_proto::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE.to_owned();
         let helpers = pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE.to_owned();
+        let cidrs = pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE.to_owned();
         assert!(!WIRE_FEATURES.contains(&egress.as_str()) && !WIRE_FEATURES.contains(&helpers.as_str()));
         let tiers: Vec<String> = pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.iter().map(|(feature, _)| (*feature).to_owned()).collect();
         for (sandbox, reveal, confines) in [(false, false, None), (false, true, seatbelt), (true, false, whole(Net::LandlockTcp)), (true, true, None), (false, false, whole(Net::UserNetns)), (false, true, whole(Net::AppContainer))] {
             let said = hello_features(sandbox, reveal, confines);
             let on = confines.is_some();
-            assert_eq!((said.contains(&sandboxing), said.contains(&egress), said.contains(&helpers)), (on, on, on), "{sandbox} {reveal} {confines:?}");
+            assert_eq!((said.contains(&sandboxing), said.contains(&egress), said.contains(&cidrs), said.contains(&helpers)), (on, on, on, on), "{sandbox} {reveal} {confines:?}");
             let tier: Vec<&String> = tiers.iter().filter(|tier| said.contains(tier)).collect();
             assert_eq!(tier, confines.map(|holds| holds.net.feature().to_owned()).iter().collect::<Vec<_>>(), "the one tier it holds, or none: {confines:?}");
         }
@@ -3785,8 +3786,8 @@ mod tests {
     fn windows_says_egress_confinement_only_with_its_setup_whole() {
         use crate::integration_egress::Net;
         use pill_proto::integrations_exec::{
-            CallsHeld, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS,
-            INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
+            CallsHeld, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CIDRS_FEATURE as CIDRS,
+            INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
         };
         let said = |confines| {
             let without = hello_features(false, true, None);
@@ -3798,10 +3799,10 @@ mod tests {
         };
         assert_eq!(said(OFFLINE_ALONE), [HELPERS, CONTAINER]);
         assert_eq!(read(OFFLINE_ALONE), CallsHeld { sandbox: false, egress: false, container: true });
-        assert_eq!(said(whole(Net::AppContainer)), [SANDBOX, EGRESS, HELPERS, CONTAINER, PROXIED]);
+        assert_eq!(said(whole(Net::AppContainer)), [SANDBOX, EGRESS, CIDRS, HELPERS, CONTAINER, PROXIED]);
         assert_eq!(read(whole(Net::AppContainer)), CallsHeld { sandbox: true, egress: true, container: true });
         for net in [Net::Seatbelt, Net::UserNetns, Net::LandlockTcp] {
-            assert_eq!(said(whole(net)), [SANDBOX, EGRESS, HELPERS, net.feature()], "as before");
+            assert_eq!(said(whole(net)), [SANDBOX, EGRESS, CIDRS, HELPERS, net.feature()], "the same of each");
             assert_eq!(read(whole(net)), CallsHeld { sandbox: true, egress: true, container: false });
         }
     }
