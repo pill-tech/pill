@@ -460,6 +460,34 @@ fn path_refused(path: &str, within: &[String], own: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- register
 
+/// How many live deliverables a project has, and how many the work outside
+/// projects has. Neither asks for `gone = 0`: a deliverable is archived,
+/// never removed (`Ctx::remove` refuses one), and without it SQLite answers
+/// both from the index `r_deliverable_i0` alone, reading no row.
+pub(crate) const ACTIVE_DELIVERABLES_IN_PROJECT: &str = "SELECT COUNT(*) FROM r_deliverable WHERE project = ? AND archived = 0";
+pub(crate) const ACTIVE_DELIVERABLES_OUTSIDE_PROJECTS: &str = "SELECT COUNT(*) FROM r_deliverable WHERE project IS NULL AND archived = 0";
+
+fn active_deliverable_count(conn: &Connection, project: Option<&ProjectId>) -> R<i64> {
+    Ok(match project {
+        Some(pid) => conn.prepare_cached(ACTIVE_DELIVERABLES_IN_PROJECT)?.query_row([pid.as_str()], |row| row.get(0))?,
+        None => conn.prepare_cached(ACTIVE_DELIVERABLES_OUTSIDE_PROJECTS)?.query_row([], |row| row.get(0))?,
+    })
+}
+
+/// Room for one more live deliverable in `project` (or outside projects),
+/// which keeps at most `cap`: refused when there is none, saying what to do
+/// `instead`; else the warning it gets, from the `warn_at`th on.
+fn room_for_one(conn: &Connection, project: Option<&ProjectId>, cap: i64, warn_at: i64, instead: &str) -> R<Option<String>> {
+    let count = active_deliverable_count(conn, project)?;
+    let whose = if project.is_some() { "project" } else { "workspace" };
+    if count >= cap {
+        return invalid(format!("{whose} is at {count}/{cap} active deliverables: archive older deliverables with `deliverable_archive`{instead}"));
+    }
+    let after = count + 1;
+    Ok((after >= warn_at)
+        .then(|| format!("{whose} is at {after}/{cap} active deliverables: archive older deliverables with `deliverable_archive` or reuse existing ones before hitting the cap")))
+}
+
 pub(crate) fn register(ctx: &mut Ctx, a: &DeliverableRegister) -> R<Output> {
     register_with_cap(ctx, a, DELIVERABLES_MOST, DELIVERABLES_WARN_AT)
 }
@@ -597,20 +625,7 @@ fn register_with_cap(ctx: &mut Ctx, a: &DeliverableRegister, cap: i64, warn_at: 
     let render_job_id = a.render_job_id.as_deref().map(render_job_id).transpose().or_else(invalid)?;
     let role = a.role.unwrap_or_default();
     // Archived ones free their room.
-    let (cond, params) = match &project {
-        Some(pid) => ("project = ? AND archived = 0", vec![Sql::Text(pid.to_string())]),
-        None => ("project IS NULL AND archived = 0", Vec::new()),
-    };
-    let count = ctx.count(RowKind::Deliverable, cond, &params)?;
-    let whose = if project.is_some() { "project" } else { "workspace" };
-    if count >= cap {
-        return invalid(format!(
-            "{whose} is at {count}/{cap} active deliverables: archive older deliverables with `deliverable_archive`, or commit a new revision to an existing deliverable instead of registering another"
-        ));
-    }
-    let after = count + 1;
-    let warning = (after >= warn_at)
-        .then(|| format!("{whose} is at {after}/{cap} active deliverables: archive older deliverables with `deliverable_archive` or reuse existing ones before hitting the cap"));
+    let warning = room_for_one(ctx.conn, project.as_ref(), cap, warn_at, ", or commit a new revision to an existing deliverable instead of registering another")?;
     let mut deliverable = Deliverable {
         id: ctx.id(),
         project,
@@ -986,9 +1001,20 @@ pub(crate) fn resolve_proposal(ctx: &mut Ctx, a: &DeliverableResolveProposal) ->
 }
 
 pub(crate) fn archive(ctx: &mut Ctx, a: &DeliverableArchive) -> R<Output> {
+    archive_with_cap(ctx, a, DELIVERABLES_MOST, DELIVERABLES_WARN_AT)
+}
+
+/// [`archive`], where one unarchived takes room as a new one does
+/// ([`register_with_cap`]). Archiving one, or leaving one as it is, takes
+/// none: never refused for it, nor warned.
+fn archive_with_cap(ctx: &mut Ctx, a: &DeliverableArchive, cap: i64, warn_at: i64) -> R<Output> {
     let who = who(ctx.conn, &ctx.actor)?;
     let mut deliverable = seen(ctx.conn, &who, &a.deliverable)?;
+    let mut warning = None;
     if deliverable.archived != a.archived {
+        if !a.archived {
+            warning = room_for_one(ctx.conn, deliverable.project.as_ref(), cap, warn_at, " before unarchiving this one")?;
+        }
         deliverable.archived = a.archived;
         deliverable.updated_at = ctx.now;
         ctx.put(&mut deliverable)?;
@@ -998,7 +1024,7 @@ pub(crate) fn archive(ctx: &mut Ctx, a: &DeliverableArchive) -> R<Output> {
             json!({ "deliverable": deliverable.id, "project": deliverable.project, "archived": deliverable.archived, "by": ctx.actor }),
         );
     }
-    Ok(out(DeliverableOut::Archived { deliverable: deliverable.id, archived: deliverable.archived }))
+    Ok(out(DeliverableOut::Archived { deliverable: deliverable.id, archived: deliverable.archived, warning }))
 }
 
 /// `deliverable.promote`: a working asset made a final deliverable, by
@@ -2653,5 +2679,86 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// Archives or unarchives one under the small cap: the warning, which
+    /// the answer's JSON names only when there is one.
+    fn set_archived(ctx: &mut Ctx, id: &DeliverableId, archived: bool) -> R<Option<String>> {
+        let output = archive_with_cap(ctx, &DeliverableArchive { deliverable: id.clone(), archived }, CAP, WARN_AT)?;
+        let Output::Deliverable { deliverable: said } = output else { panic!("not a deliverable's answer: {output:?}") };
+        let json = serde_json::to_value(&said)?;
+        let DeliverableOut::Archived { deliverable, archived: now, warning } = said else { panic!("not an archiving: {said:?}") };
+        assert_eq!((&deliverable, now), (id, archived));
+        assert_eq!(json.get("warning").and_then(Value::as_str), warning.as_deref(), "{json}");
+        assert_eq!(json.as_object().unwrap().contains_key("warning"), warning.is_some(), "{json}");
+        Ok(warning)
+    }
+
+    fn archivings(ctx: &Ctx) -> usize {
+        ctx.events.iter().filter(|event| event.kind == EventKind::DeliverableArchived).count()
+    }
+
+    /// In a project and outside projects, each by its own count and in its
+    /// own words.
+    #[test]
+    fn an_unarchiving_warns_near_the_cap_and_is_refused_at_it_while_archiving_never_is() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "Its owner", 1_000).unwrap() };
+        let made = store.apply(&Envelope::new("a-project", member.clone(), Command::ProjectCreate(serde_json::from_value(json!({ "name": "Docs" })).unwrap())), 1_000).unwrap();
+        let Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        let project = ProjectId::parse(&row.id).unwrap();
+        store
+            .with_ctx(member, 2_000, |ctx| {
+                // The project stays full while the work outside projects
+                // goes through every step, then the other way round.
+                fill(ctx, Some(&project), "project")?;
+                let outside = fill(ctx, None, "workspace")?;
+                steps(ctx, None, "workspace", outside)?;
+                let inside = ctx.list::<Deliverable>("project = ? AND archived = 0", &[Sql::Text(project.to_string())])?.into_iter().map(|d| d.id).collect();
+                steps(ctx, Some(&project), "project", inside)
+            })
+            .unwrap();
+    }
+
+    /// From full (`ids`), every way one is archived and unarchived; full
+    /// again after.
+    fn steps(ctx: &mut Ctx, project: Option<&ProjectId>, whose: &str, ids: Vec<DeliverableId>) -> R<()> {
+        assert_eq!((ids.len() as i64, active_deliverable_count(ctx.conn, project)?), (CAP, CAP));
+        let near = |after: i64| Some(format!("{whose} is at {after}/{CAP} active deliverables: archive older deliverables with `deliverable_archive` or reuse existing ones before hitting the cap"));
+
+        // Active already, at the cap: nothing to do, nothing said.
+        let before = archivings(ctx);
+        assert_eq!(set_archived(ctx, &ids[0], false)?, None);
+        assert_eq!(archivings(ctx), before);
+
+        // Archived, from the cap down: never warned; nor again.
+        for id in &ids[..3] {
+            assert_eq!(set_archived(ctx, id, true)?, None);
+        }
+        assert_eq!(set_archived(ctx, &ids[0], true)?, None);
+        assert_eq!((archivings(ctx), active_deliverable_count(ctx.conn, project)?), (before + 3, 2));
+
+        // Back to 3, below where it warns; then 4 and 5, each warned.
+        for (id, warning) in ids[..3].iter().zip([None, near(4), near(5)]) {
+            assert_eq!(set_archived(ctx, id, false)?, warning);
+        }
+
+        // Its room taken by a new one: refused, still archived, no event.
+        set_archived(ctx, &ids[0], true)?;
+        let (taker, _, _) = registered(ctx, &nth(project, 6))?;
+        let before = archivings(ctx);
+        match set_archived(ctx, &ids[0], false) {
+            Err(Stop::No(Rejected::Invalid { reason })) => {
+                assert_eq!(reason, format!("{whose} is at 5/5 active deliverables: archive older deliverables with `deliverable_archive` before unarchiving this one"));
+            }
+            other => panic!("not refused as invalid: {other:?}"),
+        }
+        assert!(ctx.need::<Deliverable>(ids[0].as_str())?.archived, "still archived");
+        assert_eq!((archivings(ctx), active_deliverable_count(ctx.conn, project)?), (before, CAP));
+
+        // Until one is archived.
+        assert_eq!(set_archived(ctx, &taker, true)?, None);
+        assert_eq!(set_archived(ctx, &ids[0], false)?, near(5));
+        Ok(())
     }
 }

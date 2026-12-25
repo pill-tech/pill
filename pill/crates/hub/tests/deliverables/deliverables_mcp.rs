@@ -2615,4 +2615,5 @@ async fn a_commit_tells_what_its_registration_warned_of() {
     let again = send().await;
     assert_eq!((&again["deliverable"], &again["revision"]), (&first["deliverable"], &first["revision"]), "{again}");
     assert_eq!(again["warnings"], json!([warning]), "{again}");
+    w.hub.stop().await;
 }

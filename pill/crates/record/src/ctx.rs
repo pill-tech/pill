@@ -1017,8 +1017,14 @@ impl Ctx<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Removes a row. It stays as a marker so clients can be told.
+    /// Removes a row. It stays as a marker so clients can be told. Never a
+    /// deliverable: those are archived.
     pub fn remove(&mut self, kind: RowKind, key: &str) -> R<bool> {
+        assert_ne!(
+            kind,
+            RowKind::Deliverable,
+            "deliverables are archived, never removed: `active_deliverable_count` counts on `r_deliverable` having no `gone = 1` rows"
+        );
         let mut stmt = self.conn.prepare_cached(&schema::sql(kind).gone)?;
         let changed = stmt.execute(rusqlite::params![self.rev.0 as i64, key])?;
         if changed > 0 {
@@ -1113,6 +1119,24 @@ impl Ctx<'_> {
                 command: what.to_owned(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod remove_tests {
+    use pill_proto::*;
+
+    use crate::SqliteStore;
+
+    /// The count of live deliverables reads no `gone`
+    /// (`reduce::deliverable::active_deliverable_count`), so none may be
+    /// marked so.
+    #[test]
+    #[should_panic(expected = "deliverables are archived, never removed")]
+    fn a_deliverable_is_never_removed() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let _ = store.with_ctx(member, 1_000, |ctx| ctx.remove(RowKind::Deliverable, "del_01ARZ3NDEKTSV4RRFFQ69G5FA1"));
     }
 }
 

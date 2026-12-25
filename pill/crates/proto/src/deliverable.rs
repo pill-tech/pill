@@ -44,8 +44,8 @@ pub const DELIVERABLE_VERSION_MOST: usize = 256;
 /// The most deliverables one project (or the work outside projects) keeps,
 /// archived ones aside.
 pub const DELIVERABLES_MOST: i64 = 100_000;
-/// How many of them it keeps before each new registration warns that the
-/// most is near.
+/// How many of them it keeps before each new registration, and each one
+/// unarchived, warns that the most is near.
 pub const DELIVERABLES_WARN_AT: i64 = 80_000;
 const _: () = assert!(0 < DELIVERABLES_WARN_AT && DELIVERABLES_WARN_AT < DELIVERABLES_MOST);
 /// The most revisions one deliverable keeps.
@@ -1710,6 +1710,11 @@ pub enum DeliverableOut {
     Archived {
         deliverable: DeliverableId,
         archived: bool,
+        /// Said when unarchiving this one leaves its project (or the work
+        /// outside projects) near the most it keeps
+        /// ([`DELIVERABLES_WARN_AT`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A working asset made a final deliverable (or one already).
     Promoted {
@@ -1966,10 +1971,20 @@ mod tests {
 
     #[test]
     fn outputs_and_pins_read_back() {
-        let out = DeliverableOut::Archived { deliverable: DeliverableId::parse("del_01ARZ3NDEKTSV4RRFFQ69G5FA1").unwrap(), archived: true };
-        let json = serde_json::to_value(&out).unwrap();
-        assert_eq!(json["op"], "archived");
-        assert_eq!(serde_json::from_value::<DeliverableOut>(json).unwrap(), out);
+        // An archiving as an older record kept it, with no warning, reads
+        // back and is written the same; one with a warning keeps it.
+        let archived = |warning: Option<&str>| DeliverableOut::Archived {
+            deliverable: DeliverableId::parse("del_01ARZ3NDEKTSV4RRFFQ69G5FA1").unwrap(),
+            archived: warning.is_none(),
+            warning: warning.map(str::to_owned),
+        };
+        let older = serde_json::json!({ "op": "archived", "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FA1", "archived": true });
+        assert_eq!(serde_json::from_value::<DeliverableOut>(older.clone()).unwrap(), archived(None));
+        assert_eq!(serde_json::to_value(archived(None)).unwrap(), older);
+        let near = archived(Some("project is at 80000/100000 active deliverables"));
+        let json = serde_json::to_value(&near).unwrap();
+        assert_eq!(json, serde_json::json!({ "op": "archived", "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FA1", "archived": false, "warning": "project is at 80000/100000 active deliverables" }));
+        assert_eq!(serde_json::from_value::<DeliverableOut>(json).unwrap(), near);
         // A registration as an older record kept it, with no warning, reads
         // back and is written the same.
         let older = serde_json::json!({ "op": "registered", "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FA1", "created": true });

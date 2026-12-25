@@ -535,7 +535,10 @@ fn indexes(kind: RowKind) -> &'static [&'static str] {
         // outcome's; every project's, newest change first. Never `archived`
         // before that last one: with no statistics (as every live record is)
         // SQLite takes it over `thread`, `outcome` and the id alike, and
-        // each of those reads walks every live deliverable.
+        // each of those reads walks every live deliverable. The first also
+        // covers the count of the live ones
+        // (`reduce::deliverable::active_deliverable_count`), which reads no
+        // row: keep `project, archived` leading it.
         RowKind::Deliverable => &["project, archived, updated_at", "project, source_key", "thread", "outcome", "updated_at"],
         // A deliverable's lineage in order, and its revisions in one state
         // (its waiting proposals). `seq` is unique per deliverable
@@ -3740,6 +3743,37 @@ mod tests {
         check(&empty, "empty");
         let filled = delivered_seeded();
         check(&filled, "without statistics");
+        filled.execute_batch("ANALYZE").unwrap();
+        check(&filled, "analyzed");
+    }
+
+    /// The count of a project's live deliverables, and of those outside
+    /// projects, asked at each registration and unarchiving, is answered by
+    /// the index alone, reading no row; and counts what a scan does.
+    #[test]
+    fn the_count_of_live_deliverables_is_answered_by_its_index_alone() {
+        use crate::reduce::deliverable::{ACTIVE_DELIVERABLES_IN_PROJECT, ACTIVE_DELIVERABLES_OUTSIDE_PROJECTS};
+        let d = table(RowKind::Deliverable);
+        let wanted = format!("SEARCH {d} USING COVERING INDEX {d}_i0 (project=? AND archived=?)");
+        let check = |conn: &Connection, when: &str| {
+            // With its project unknown, and with one the record holds, since
+            // with statistics SQLite weighs the value too.
+            for sql in [ACTIVE_DELIVERABLES_IN_PROJECT.to_owned(), ACTIVE_DELIVERABLES_IN_PROJECT.replace('?', "'prj_3'"), ACTIVE_DELIVERABLES_OUTSIDE_PROJECTS.to_owned()] {
+                assert_eq!(plan(conn, &sql), wanted, "{when}: {sql}");
+            }
+        };
+        let empty = Connection::open_in_memory().unwrap();
+        create(&empty).unwrap();
+        check(&empty, "empty");
+        let filled = delivered_seeded();
+        // One project's moved outside projects.
+        assert!(filled.execute(&format!("UPDATE {d} SET project = NULL WHERE project = 'prj_5'"), []).unwrap() > 0);
+        check(&filled, "without statistics");
+        let scanned = |cond: &str| -> i64 { filled.query_row(&format!("SELECT COUNT(*) FROM {d} NOT INDEXED WHERE gone = 0 AND archived = 0 AND {cond}"), [], |row| row.get(0)).unwrap() };
+        let inside: i64 = filled.query_row(ACTIVE_DELIVERABLES_IN_PROJECT, ["prj_3"], |row| row.get(0)).unwrap();
+        let outside: i64 = filled.query_row(ACTIVE_DELIVERABLES_OUTSIDE_PROJECTS, [], |row| row.get(0)).unwrap();
+        assert!(inside > 0 && outside > 0);
+        assert_eq!((inside, outside), (scanned("project = 'prj_3'"), scanned("project IS NULL")));
         filled.execute_batch("ANALYZE").unwrap();
         check(&filled, "analyzed");
     }
