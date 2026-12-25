@@ -399,6 +399,46 @@ fn an_item_a_member_holds_is_closed_by_the_member_not_hive() {
     assert_eq!(w.item(&item).state, ItemState::Closed);
 }
 
+/// The project's Hive is told how to close an item a system holds: take
+/// hold of it first, which it may, and then the close goes through. Nobody
+/// else is pointed there: not a worker, not another project's Hive, and not
+/// the Hive itself for an item a member, someone outside or a timer holds.
+#[test]
+fn only_the_projects_hive_is_told_to_take_hold_of_a_systems_item() {
+    const HINT: &str = "; if you mean to close it by hand, take hold with item_hold first";
+    let Shop { mut w, launch, worker, .. } = shop();
+    let hive = w.hive(&launch);
+    let other = w.project("Autumn fair");
+    let theirs = w.hive(&other);
+    let kit = w.outcome(&launch, "Print run");
+    let held_by = |w: &mut World, holder: Holder| {
+        let mut held = item_under(&kit, &format!("Held by {}", holder.kind()));
+        held.holder = Some(holder);
+        w.file(w.member(), held).0
+    };
+    let (until, owner) = (w.now + DAY, w.owner.clone());
+    let system = held_by(&mut w, Holder::System { name: "merge-train".into() });
+
+    let refused = w.refused(World::agent(&hive), close(&system, None));
+    assert!(matches!(&refused, Rejected::NotAllowed { reason } if *reason == format!("an item that closes by hand is closed by its holder; this one is held by the system{HINT}")), "{refused:?}");
+    for by in [&worker, &theirs] {
+        let refused = w.refused(World::agent(by), close(&system, None));
+        assert!(!refused.to_string().contains("item_hold"), "{refused}");
+    }
+    for holder in [Holder::Member { member: owner }, Holder::Outside { who: "The caterer".into() }, Holder::Time { until }] {
+        let item = held_by(&mut w, holder);
+        let refused = w.refused(World::agent(&hive), close(&item, None));
+        says(&refused, "closed by its holder; this one is held by");
+        assert!(!refused.to_string().contains("item_hold"), "{refused}");
+    }
+
+    // As it was told.
+    let hold = Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: system.clone(), holder: Holder::Agent { role: None }, note: None, epoch: None, auto_dispatch: None, handoff: None, handoff_post: None });
+    w.ok(World::agent(&hive), hold);
+    w.ok(World::agent(&hive), close(&system, None));
+    assert_eq!(w.item(&system).state, ItemState::Closed);
+}
+
 /// The edges, one row each: helpers after the lease lapsed and helpers of
 /// helpers close; the Hive does not close items held by a time, someone
 /// outside or a system; a routine and a caller from outside are refused.

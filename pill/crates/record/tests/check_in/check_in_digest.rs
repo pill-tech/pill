@@ -77,7 +77,7 @@ fn ledger(project: Option<&ProjectId>) -> ProjectSetCheckInLedger {
 
 fn hold(item: &ItemId, reason: &str, recheck: &str) -> ProjectSetCheckInLedger {
     ProjectSetCheckInLedger {
-        upsert_holds: Some(vec![CheckInHoldInput { item: item.clone(), reason: reason.into(), recheck_condition: recheck.into(), release_item: None }]),
+        upsert_holds: Some(vec![CheckInHoldInput { item: item.clone(), reason: reason.into(), recheck_condition: recheck.into(), release_item: None, remaining_check_ins: (), updated_at: () }]),
         ..Default::default()
     }
 }
@@ -302,9 +302,9 @@ fn long_words_are_cut_and_holds_that_cannot_be_are_skipped() {
 
     let long = "the printer said it would call back once the proofs are checked ".repeat(5);
     let mut set = hold(&open, &long, "the proofs are back");
-    set.upsert_holds.as_mut().unwrap().push(CheckInHoldInput { item: claimed.clone(), reason: "waiting".into(), recheck_condition: "later".into(), release_item: None });
+    set.upsert_holds.as_mut().unwrap().push(CheckInHoldInput { item: claimed.clone(), reason: "waiting".into(), recheck_condition: "later".into(), release_item: None, remaining_check_ins: (), updated_at: () });
     set.commitments = Some(vec!["Ship the kit by Friday".into(), long.clone()]);
-    set.pending_asks = Some(vec![CheckInPendingAskInput { ask: ask.clone(), note: long.clone() }]);
+    set.pending_asks = Some(vec![CheckInPendingAskInput { ask: ask.clone(), note: long.clone(), recorded_at: () }]);
     let done = w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(set));
     let Output::LedgerSet { adjusted, skipped } = &done.output else { panic!("{:?}", done.output) };
     assert_eq!(skipped, &[LedgerSkipped { item: claimed.clone(), why: "claimed".into() }]);
@@ -334,7 +334,7 @@ fn long_words_are_cut_and_holds_that_cannot_be_are_skipped() {
     // skipped, the rest kept.
     let items: Vec<ItemId> = (0..=CHECK_IN_HOLDS_MOST).map(|n| w.file(World::agent(&hive), held_for(&outcome, &format!("Kit {n}"), &workhorse)).0).collect();
     let full = |items: &[ItemId]| ProjectSetCheckInLedger {
-        upsert_holds: Some(items.iter().map(|item| CheckInHoldInput { item: item.clone(), reason: "the courier".into(), recheck_condition: "booked".into(), release_item: None }).collect()),
+        upsert_holds: Some(items.iter().map(|item| CheckInHoldInput { item: item.clone(), reason: "the courier".into(), recheck_condition: "booked".into(), release_item: None, remaining_check_ins: (), updated_at: () }).collect()),
         ..ledger(None)
     };
     assert_eq!(items.iter().collect::<std::collections::HashSet<_>>().len(), items.len(), "each filed anew");
@@ -365,7 +365,7 @@ fn commitments_and_tracked_asks_are_kept_and_pruned() {
     let ask = raise(&mut w, &hive, "May we print?");
     let mut set = ledger(None);
     set.commitments = Some(vec!["Ship the kit by Friday".into()]);
-    set.pending_asks = Some(vec![CheckInPendingAskInput { ask: ask.clone(), note: "the printer waits on it".into() }]);
+    set.pending_asks = Some(vec![CheckInPendingAskInput { ask: ask.clone(), note: "the printer waits on it".into(), recorded_at: () }]);
     w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(set));
     let (_, digest) = scheduled(&mut w, &project);
     assert_eq!(section(&digest, "Commitments"), "Ship the kit by Friday");
@@ -2027,7 +2027,7 @@ fn a_release_items_state_is_told_and_a_closed_one_ends_its_hold_at_the_next_chec
             w.member(),
             Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
                 project: Some(project.clone()),
-                upsert_holds: Some(vec![CheckInHoldInput { item: item.clone(), reason: format!("{title} waits"), recheck_condition: "its release item closes".into(), release_item: Some(release.clone()) }]),
+                upsert_holds: Some(vec![CheckInHoldInput { item: item.clone(), reason: format!("{title} waits"), recheck_condition: "its release item closes".into(), release_item: Some(release.clone()), remaining_check_ins: (), updated_at: () }]),
                 ..Default::default()
             }),
         );
@@ -2152,7 +2152,7 @@ fn a_ledger_call_naming_no_field_is_refused_after_who_may_keep_it() {
     w.ok(w.member(), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { commitments: Some(Vec::new()), ..ledger(Some(&project)) }));
 
     // `efficiency_marks` alone is a call; `[]` of it alone clears them.
-    let mark = CheckInEfficiencyMarkInput { key: "review.queue".into(), status: CheckInEfficiencyStatus::Applied, note: "one reviewer per three".into() };
+    let mark = CheckInEfficiencyMarkInput { key: "review.queue".into(), status: CheckInEfficiencyStatus::Applied, note: "one reviewer per three".into(), expires_at: (), updated_at: () };
     let set = marks(&w);
     w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { efficiency_marks: Some(vec![mark]), ..ledger(None) }));
     assert_eq!(project_row(&w, &project).check_in_ledger.efficiency_marks.len(), 1);

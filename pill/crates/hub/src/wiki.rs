@@ -362,6 +362,37 @@ mod tests {
         (record, me, project, now, transcripts)
     }
 
+    /// The writer of a project's Rules page past 8,192 bytes is told that
+    /// its readers may never see it whole, at any write that leaves it so;
+    /// at or under, and on any other page, nothing is said. The read
+    /// itself is never cut.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_long_rules_page_is_said_to_its_writer_and_never_cut_for_its_reader() {
+        use pill_proto::{command::Command, WIKI_RULES_SLUG, WIKI_RULES_SPILL};
+        assert_eq!(WIKI_RULES_SPILL, 8_192);
+        let (record, me, project, now, _transcripts) = a_wiki("rules-spill", "# Guide\n").await;
+        let write = |slug: &str, body: String, expected: Option<u32>| {
+            let page = pill_proto::WikiWrite { project: Some(project.clone()), slug: slug.into(), title: Some("A page".into()), summary: Some("How we work".into()), body, expected_version: expected, change_summary: "Written".into(), ..Default::default() };
+            let envelope = pill_proto::Envelope::new(format!("{slug}-{expected:?}"), me.clone(), Command::WikiWrite(page));
+            let applied = record.apply(envelope);
+            async move { serde_json::to_value(applied.await.unwrap().output).unwrap() }
+        };
+        let long = "é".repeat(WIKI_RULES_SPILL / 2);
+        let at_most = write(WIKI_RULES_SLUG, long.clone(), Some(1)).await;
+        assert!(at_most["version"] == 2 && at_most.get("note").is_none(), "{at_most}");
+        let over = write(WIKI_RULES_SLUG, format!("{long}."), Some(2)).await;
+        let note = over["note"].as_str().unwrap_or_else(|| panic!("{over}"));
+        assert!(over["version"] == 3 && note.contains("8193 bytes, over 8 KiB") && note.contains("trim it or split it"), "{over}");
+        let same = write(WIKI_RULES_SLUG, format!("{long}."), Some(3)).await;
+        assert!(same["version"] == 3 && same["note"] == over["note"], "sent again unchanged: {same}");
+        for slug in ["ops/rules", "handbook"] {
+            let other = write(slug, format!("{long}."), None).await;
+            assert!(other["version"] == 1 && other.get("note").is_none(), "{other}");
+        }
+        let whole = read(&record, &me, "wiki.read", json!({ "project": project, "slug": WIKI_RULES_SLUG }), now).await.unwrap();
+        assert_eq!(whole["page"]["body"], json!(format!("{long}.")), "read whole");
+    }
+
     /// WB-3C: `wiki.read` with `section` answers that heading's section
     /// of the page as it is now or of an earlier version, saying what it
     /// matched and how to read on; left out, the page is read whole as

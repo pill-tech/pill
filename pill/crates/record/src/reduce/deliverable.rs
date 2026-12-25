@@ -1778,26 +1778,42 @@ pub(crate) fn pins_count(pinned: &[DeliverableRefBlock]) -> u32 {
     u32::try_from(pinned.len()).unwrap_or(u32::MAX)
 }
 
+/// How many deliverables of another project a refused pin names.
+const ELSEWHERE_NAMED: usize = 5;
+
 /// What a notice or an ask of `project` pins, each at an exact revision, as
 /// `who` may pin it: at most [`DELIVERABLE_REFS_MOST`], each once, each a
-/// deliverable of that project `who` sees. One rule for `deliverable.pin`
-/// and for the `deliverables` an `ask.raise` or a `notice.post` brings,
+/// deliverable of that project `who` sees. Those of another project are
+/// named together, the first [`ELSEWHERE_NAMED`] of them, by the ids sent
+/// alone (never whose they are), and only once each one sent is known to be
+/// seen: one `who` does not see reads as not there, whatever is beside it.
+/// One rule for `deliverable.pin` and for the `deliverables` an `ask.raise` or a `notice.post` brings,
 /// which read it before anything of theirs is written or told. Writes
 /// nothing.
 pub(crate) fn resolve_pins(ctx: &Ctx, who: &Who, project: &Option<ProjectId>, raw: &[DeliverableRefBlock]) -> R<Vec<DeliverableRefBlock>> {
     if raw.len() > DELIVERABLE_REFS_MOST {
         return invalid(format!("a notice or an ask pins at most {DELIVERABLE_REFS_MOST} deliverables"));
     }
-    let mut pinned: Vec<DeliverableRefBlock> = Vec::new();
+    let mut named: Vec<(DeliverableRefBlock, Deliverable)> = Vec::new();
     for block in raw.iter().map(trimmed_ref) {
         block.check().or_else(invalid)?;
-        if pinned.iter().any(|p| p.deliverable == block.deliverable) {
+        if named.iter().any(|(p, _)| p.deliverable == block.deliverable) {
             return invalid(format!("{} is pinned once", block.deliverable));
         }
         let deliverable = seen(ctx.conn, who, &block.deliverable)?;
-        if &deliverable.project != project {
-            return invalid("a notice or an ask pins deliverables of its own project alone");
-        }
+        named.push((block, deliverable));
+    }
+    let elsewhere: Vec<&str> = named.iter().filter(|(_, d)| &d.project != project).map(|(_, d)| d.id.as_str()).collect();
+    if !elsewhere.is_empty() {
+        let more = match elsewhere.len().saturating_sub(ELSEWHERE_NAMED) {
+            0 => String::new(),
+            more => format!(" +{more} more"),
+        };
+        let ids = elsewhere[..elsewhere.len().min(ELSEWHERE_NAMED)].join(", ");
+        return invalid(format!("{ids}{more}: a notice or an ask pins deliverables of its own project alone"));
+    }
+    let mut pinned: Vec<DeliverableRefBlock> = Vec::new();
+    for (block, deliverable) in named {
         let revision = match (&block.revision, &deliverable.head_revision) {
             (Some(given), _) => Some(revision_of(ctx.conn, &deliverable.id, given)?.id),
             (None, Some(head)) => Some(head.clone()),

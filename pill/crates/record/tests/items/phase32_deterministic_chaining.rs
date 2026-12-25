@@ -179,6 +179,8 @@ fn ledger(by_project: Option<&ProjectId>, item: &ItemId, release: Option<&ItemId
             reason: "Waits for the venue".into(),
             recheck_condition: "The venue item closes".into(),
             release_item: release.cloned(),
+            remaining_check_ins: (),
+            updated_at: (),
         }]),
         ..Default::default()
     })
@@ -254,7 +256,7 @@ fn a_check_in_hold_ends_as_its_release_item_closes() {
     w.ok(
         World::agent(&l.hive),
         Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
-            upsert_holds: Some(vec![CheckInHoldInput { item: held.clone(), reason: "Waits for the venue, still".into(), recheck_condition: "The venue item closes".into(), release_item: None }]),
+            upsert_holds: Some(vec![CheckInHoldInput { item: held.clone(), reason: "Waits for the venue, still".into(), recheck_condition: "The venue item closes".into(), release_item: None, remaining_check_ins: (), updated_at: () }]),
             ..Default::default()
         }),
     );

@@ -189,7 +189,7 @@ fn stored(w: &World, project: &ProjectId) -> Vec<CheckInHold> {
 fn holding(project: Option<&ProjectId>, upsert: &[(&ItemId, &str, &str)], remove: &[&ItemId]) -> Command {
     Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
         project: project.cloned(),
-        upsert_holds: (!upsert.is_empty()).then(|| upsert.iter().map(|(item, reason, recheck)| CheckInHoldInput { item: (*item).clone(), reason: (*reason).into(), recheck_condition: (*recheck).into(), release_item: None }).collect()),
+        upsert_holds: (!upsert.is_empty()).then(|| upsert.iter().map(|(item, reason, recheck)| CheckInHoldInput { item: (*item).clone(), reason: (*reason).into(), recheck_condition: (*recheck).into(), release_item: None, remaining_check_ins: (), updated_at: () }).collect()),
         remove_holds: (!remove.is_empty()).then(|| remove.iter().map(|item| (*item).clone()).collect()),
         ..Default::default()
     })

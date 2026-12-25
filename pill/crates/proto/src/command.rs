@@ -54,6 +54,12 @@ macro_rules! null_as {
     )*};
 }
 
+/// Reads whatever is there, `null` or any other value, and keeps none of it:
+/// for a field the hub alone sets, which a caller sends back as it read it.
+fn null_as_discarded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(|_| ())
+}
+
 null_as! {
     null_as_manual: ClosesOn = manual;
     null_as_default_lease: Millis = default_lease;
@@ -615,6 +621,12 @@ pub struct ProjectSetCheckInLedger {
     pub efficiency_marks: Option<Vec<CheckInEfficiencyMarkInput>>,
 }
 
+// The fields typed `()` in the three below are the hub's own, as the ledger
+// is read back (`rows::CheckInEfficiencyMark`, `CheckInHold`,
+// `CheckInPendingAsk`): a row read may be sent again as it is. Whatever they
+// hold is dropped as it is read, never in the schema and never written on;
+// any other unknown key is still refused.
+
 // One bottleneck marked.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -626,6 +638,12 @@ pub struct CheckInEfficiencyMarkInput {
     /// <=120 chars.
     #[serde(default, deserialize_with = "null_as_default")]
     pub note: String,
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub expires_at: (),
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub updated_at: (),
 }
 
 // One ready item held back, with why and what releases it.
@@ -641,6 +659,12 @@ pub struct CheckInHoldInput {
     /// Its close ends the hold; left out on renewal: kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_item: Option<ItemId>,
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub remaining_check_ins: (),
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub updated_at: (),
 }
 
 // One ask to track.
@@ -652,6 +676,9 @@ pub struct CheckInPendingAskInput {
     /// <=160 chars.
     #[serde(default, deserialize_with = "null_as_default")]
     pub note: String,
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub recorded_at: (),
 }
 
 /// A project's check-in turn ended: what the hub counted of it.
@@ -8695,6 +8722,66 @@ mod tests {
         assert_eq!(a.pending_asks.unwrap()[0].note, "");
         assert_eq!(a.efficiency_marks, Some(Vec::new()), "`[]` kept: it clears");
         assert!(a.commitments.is_none(), "left out stays left out");
+    }
+
+    /// A ledger row sent back as it was read is taken: what the hub alone
+    /// sets of it is dropped, whatever it holds, and never written on. A key
+    /// neither side knows is still refused, and the schema names none of
+    /// the dropped ones.
+    #[test]
+    fn a_check_in_ledger_row_read_is_sent_back_as_it_is() {
+        fn back<T: serde::de::DeserializeOwned + Serialize>(row: Value, dropped: &[&str]) {
+            let sent = |row: &Value| serde_json::from_value::<T>(row.clone());
+            let mut bare = row.clone();
+            for key in dropped {
+                bare.as_object_mut().unwrap().remove(*key).unwrap_or_else(|| panic!("the premise: the row read says `{key}`: {row}"));
+            }
+            let taken = sent(&row).unwrap_or_else(|why| panic!("{row}: {why}"));
+            assert_eq!(serde_json::to_value(&taken).unwrap(), bare, "what the hub sets is not written on");
+            for key in dropped {
+                for value in [Value::Null, serde_json::json!("soon"), serde_json::json!(-1), serde_json::json!({ "at": [1, null] })] {
+                    let mut odd = row.clone();
+                    odd[*key] = value;
+                    let taken = sent(&odd).unwrap_or_else(|why| panic!("{odd}: {why}"));
+                    assert_eq!(serde_json::to_value(&taken).unwrap(), bare, "{odd}");
+                }
+            }
+            let mut unknown = row.clone();
+            unknown["why"] = serde_json::json!("x");
+            let why = sent(&unknown).err().expect("`why` is no key").to_string();
+            assert!(why.contains("unknown field `why`"), "{why}");
+        }
+        let item: ItemId = "itm_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let release: ItemId = "itm_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+        let ask: AskId = "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let mark = CheckInEfficiencyMark { key: "review.queue".into(), status: CheckInEfficiencyStatus::Applied, note: "one per three".into(), expires_at: Some(9), updated_at: 7 };
+        back::<CheckInEfficiencyMarkInput>(serde_json::to_value(&mark).unwrap(), &["expires_at", "updated_at"]);
+        let hold = CheckInHold { item, reason: "proofs".into(), recheck_condition: "back".into(), remaining_check_ins: 1, updated_at: 7, release_item: Some(release) };
+        back::<CheckInHoldInput>(serde_json::to_value(&hold).unwrap(), &["remaining_check_ins", "updated_at"]);
+        let pending = CheckInPendingAsk { ask, note: "the printer".into(), recorded_at: 7 };
+        back::<CheckInPendingAskInput>(serde_json::to_value(&pending).unwrap(), &["recorded_at"]);
+
+        // The hub's own fields never swap in for one of another row's.
+        let error = serde_json::from_value::<CheckInPendingAskInput>(serde_json::json!({ "ask": pending.ask, "expires_at": 9 })).unwrap_err().to_string();
+        assert!(error.contains("unknown field `expires_at`"), "{error}");
+
+        // The schema is the one a caller had before: only what it may set.
+        let spec = registry().into_iter().find(|spec| spec.name == "project.set_check_in_ledger").expect("the command");
+        let schema = spec.args.to_string();
+        for hidden in ["expires_at", "updated_at", "recorded_at", "remaining_check_ins"] {
+            assert!(!schema.contains(hidden), "`{hidden}` in {schema}");
+        }
+        for (list, keys) in [
+            ("upsert_holds", &["item", "reason", "recheck_condition", "release_item"][..]),
+            ("pending_asks", &["ask", "note"]),
+            ("efficiency_marks", &["key", "note", "status"]),
+        ] {
+            let of = spec.args["properties"][list]["items"]["properties"].as_object().unwrap_or_else(|| panic!("{list}: {schema}"));
+            let (mut named, mut wanted): (Vec<&str>, Vec<&str>) = (of.keys().map(String::as_str).collect(), keys.to_vec());
+            named.sort_unstable();
+            wanted.sort_unstable();
+            assert_eq!(named, wanted, "{list}");
+        }
     }
 
     /// `thread.remove`'s `only_if_empty` is left out as false, as every

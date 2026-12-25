@@ -1016,10 +1016,10 @@ fn pruned(events: &[Event], project: &ProjectId) -> usize {
 fn ledger_hold(w: &mut World, project: &ProjectId, items: &[&ItemId], release: Option<(&ItemId, &ItemId)>) {
     let mut upsert: Vec<CheckInHoldInput> = items
         .iter()
-        .map(|item| CheckInHoldInput { item: (*item).clone(), reason: format!("waits on {item}"), recheck_condition: "the freeze lands".into(), release_item: None })
+        .map(|item| CheckInHoldInput { item: (*item).clone(), reason: format!("waits on {item}"), recheck_condition: "the freeze lands".into(), release_item: None, remaining_check_ins: (), updated_at: () })
         .collect();
     if let Some((held, by)) = release {
-        upsert.push(CheckInHoldInput { item: held.clone(), reason: format!("waits on {by}"), recheck_condition: format!("{by} closes"), release_item: Some(by.clone()) });
+        upsert.push(CheckInHoldInput { item: held.clone(), reason: format!("waits on {by}"), recheck_condition: format!("{by} closes"), release_item: Some(by.clone()), remaining_check_ins: (), updated_at: () });
     }
     w.ok(w.member(), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { project: Some(project.clone()), upsert_holds: Some(upsert), ..Default::default() }));
 }

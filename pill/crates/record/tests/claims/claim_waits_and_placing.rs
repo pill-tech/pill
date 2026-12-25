@@ -32,7 +32,8 @@ use pill_proto::*;
 use pill_record::RecordStore;
 
 const WAITING: &str = "the item waits on something still open; resolve or remove its open waits before claiming it";
-const PLACING: &str = "another Hive thread is placing this item right now; wait for its turn to finish";
+/// Said after the placing thread's id: every caller here sees it.
+const PLACING: &str = "is placing this item right now; wait for its turn to finish";
 const GO: &str = "the item is held waiting for a member's go; wait for the hold to be released before claiming it";
 const YOUR_GO: &str = "this item is held waiting for your go; release the hold first before claiming it";
 const GHOST_ITEM: &str = "itm_01JD0000000000000000000000";
@@ -128,11 +129,16 @@ fn conflict_says(refused: &Rejected, words: &str, what: &str) {
 }
 
 /// Sends a command that must be refused as a conflict saying `words`, and
-/// checks it changed nothing: the item, the threads and the revision.
+/// checks it changed nothing: the item, the threads and the revision. One
+/// held back by a placing thread is told which.
 fn refused_cleanly(w: &mut World, actor: Actor, command: Command, item: &ItemId, words: &str, what: &str) {
     let (before, threads, rev) = (snapshot(w, item), thread_count(w), w.store.revision());
     let refused = w.refused(actor, command);
     conflict_says(&refused, words, what);
+    if words == PLACING {
+        let placing = w.item(item).placing.expect("the premise: a thread is placing it");
+        conflict_says(&refused, &format!("{placing} {PLACING}"), what);
+    }
     assert_eq!(snapshot(w, item), before, "{what}: the item is as it was");
     assert_eq!(thread_count(w), threads, "{what}: no thread was made");
     assert_eq!(w.store.revision(), rev, "{what}: nothing was written");

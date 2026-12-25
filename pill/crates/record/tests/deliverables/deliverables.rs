@@ -1381,6 +1381,54 @@ fn a_deliverable_that_may_not_be_pinned_refuses_the_whole_ask_or_notice() {
     assert!(w.store.find::<Notice>(old.as_str()).unwrap().unwrap().past);
 }
 
+/// Every deliverable of another project a pin names is said at once, in the
+/// order sent, five at most and how many more, by id alone. One the caller
+/// does not see is never among them: beside those it does, it still reads
+/// as not there, word for word as one that never was. Nothing is pinned.
+#[test]
+fn a_refused_pin_names_each_deliverable_of_another_project() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let legal = w.project("Legal affairs");
+    let worker = World::agent(&w.thread(Some(&p), "Forecast agent"));
+    let human = w.member();
+    let d = register(&mut w, Some(&p), "Q3 forecast.xlsx");
+    let theirs: Vec<DeliverableId> = (0..7).map(|n| register(&mut w, Some(&legal), &format!("Contract {n}.docx"))).collect();
+    let notice: NoticeId = made(&w.ok(worker.clone(), posting("Q3 forecast started", Some(&p), None, Vec::new(), Vec::new())));
+    let pin = |files: &[&DeliverableId]| Command::DeliverablePinRefs(DeliverablePinRefs { notice: Some(notice.clone()), ask: None, deliverables: files.iter().map(|file| block(file)).collect() });
+    let said = |ids: &[&DeliverableId], more: &str| format!("{}{more}: a notice or an ask pins deliverables of its own project alone", ids.iter().map(|id| id.as_str()).collect::<Vec<_>>().join(", "));
+    let t: Vec<&DeliverableId> = theirs.iter().collect();
+
+    for (sent, wanted) in [
+        (vec![t[0]], said(&t[..1], "")),
+        (vec![t[1], &d, t[0]], said(&[t[1], t[0]], "")),
+        (t[..5].to_vec(), said(&t[..5], "")),
+        ([&[&d][..], &t[..6]].concat(), said(&t[..5], " +1 more")),
+        (t.clone(), said(&t[..5], " +2 more")),
+    ] {
+        let refused = w.refused(human.clone(), pin(&sent));
+        assert!(matches!(&refused, Rejected::Invalid { reason } if *reason == wanted), "{refused:?}, not `{wanted}`");
+        assert!(!refused.to_string().contains("Legal") && !refused.to_string().contains(legal.as_str()), "{refused}");
+        assert!(w.store.all::<DeliverablePin>().unwrap().is_empty(), "nothing is pinned, the project's own neither");
+    }
+
+    // The worker sees none of the other project's: each reads as one that
+    // never was, wherever it stands.
+    let ghost = DeliverableId::from_ulid(ulid::Ulid::new());
+    let as_one = |refused: &Rejected, id: &DeliverableId| format!("{refused} | {refused:?}").replace(id.as_str(), "<id>");
+    for (kept, missing) in [(vec![t[0]], vec![&ghost]), (vec![&d, t[0]], vec![&d, &ghost])] {
+        let (kept, missing) = (w.refused(worker.clone(), pin(&kept)), w.refused(worker.clone(), pin(&missing)));
+        assert!(not_found(&kept), "{kept:?}");
+        assert_eq!(as_one(&kept, t[0]), as_one(&missing, &ghost));
+    }
+    // One not there beside another project's the caller sees: not there.
+    for sent in [vec![t[0], &ghost], vec![&ghost, t[0]]] {
+        let refused = w.refused(human.clone(), pin(&sent));
+        assert!(not_found(&refused) && !refused.to_string().contains(t[0].as_str()), "{refused:?}");
+    }
+    assert!(w.store.all::<DeliverablePin>().unwrap().is_empty());
+}
+
 /// A repeat of a notice's key is still dropped before its deliverables are
 /// read, so a retry whose file has gone since is no error.
 #[test]

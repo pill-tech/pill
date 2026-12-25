@@ -126,7 +126,7 @@ fn starting(ask: &AskId) -> Command {
 
 fn tracking(asks: &[&AskId]) -> Command {
     Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
-        pending_asks: Some(asks.iter().map(|ask| CheckInPendingAskInput { ask: (*ask).clone(), note: "waits on it".into() }).collect()),
+        pending_asks: Some(asks.iter().map(|ask| CheckInPendingAskInput { ask: (*ask).clone(), note: "waits on it".into(), recorded_at: () }).collect()),
         ..Default::default()
     })
 }

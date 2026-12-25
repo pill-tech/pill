@@ -252,11 +252,19 @@ fn sources_dropped(sent: Option<&Sent>, threads: &[ThreadId], commits: &[String]
 }
 
 /// What a write says it did, the summary's note first: none, if nothing.
-fn notes(summary: Option<String>, sources: Option<String>) -> Option<String> {
-    match (summary, sources) {
-        (Some(summary), Some(sources)) => Some(format!("{summary}; {sources}")),
-        (summary, sources) => summary.or(sources),
-    }
+fn notes(said: [Option<String>; 3]) -> Option<String> {
+    let said: Vec<String> = said.into_iter().flatten().collect();
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+/// What the writer of a project's Rules page past [`WIKI_RULES_SPILL`] is
+/// told: every agent reads that page whole before it acts, and a read this
+/// long is put in a file by its harness, where it may go unread. Nothing is
+/// ever cut from the read itself.
+fn rules_spill(page: &WikiPage) -> Option<String> {
+    (page_is_rules(page) && page.body.len() > WIKI_RULES_SPILL).then(|| {
+        format!("the page is {} bytes, over {} KiB: a read of it may spill to a file its readers never open, so trim it or split it into linked pages", page.body.len(), WIKI_RULES_SPILL / 1024)
+    })
 }
 
 /// The page as the conflict hands it back.
@@ -612,7 +620,8 @@ pub(crate) fn write(ctx: &mut Ctx, a: &WikiWrite) -> R<Output> {
                 ctx::row_ref(&page),
                 with_contact(&page.contact, json!({ "project": page.project, "slug": page.slug, "version": 1, "title": page.title, "change_summary": change, "superseded": superseded, "by": ctx.actor, "created": true })),
             );
-            Ok(Output::WikiWritten { page: page.id, slug, version: 1, summary: echoed, note: notes(summary_note, sources_note) })
+            let spill_note = rules_spill(&page);
+            Ok(Output::WikiWritten { page: page.id, slug, version: 1, summary: echoed, note: notes([summary_note, sources_note, spill_note]) })
         }
         Some(mut page) => {
             // An archived page is out of the index and every search: a
@@ -676,7 +685,7 @@ pub(crate) fn write(ctx: &mut Ctx, a: &WikiWrite) -> R<Output> {
                 // Nothing to change: it was read and found true.
                 ctx.put(&mut page)?;
                 ctx.emit(EventKind::WikiVerified, ctx::row_ref(&page), with_contact(&page.contact, json!({ "project": page.project, "slug": page.slug, "version": page.version, "by": ctx.actor })));
-                return Ok(Output::WikiWritten { page: page.id.clone(), slug, version: page.version, summary: echoed, note: notes(summary_note, sources_note) });
+                return Ok(Output::WikiWritten { page: page.id.clone(), slug, version: page.version, summary: echoed, note: notes([summary_note, sources_note, rules_spill(&page)]) });
             }
             // Its words as they were, only its watched paths changed: a
             // version that writes no words.
@@ -716,7 +725,7 @@ pub(crate) fn write(ctx: &mut Ctx, a: &WikiWrite) -> R<Output> {
                     detail
                 }),
             );
-            Ok(Output::WikiWritten { page: page.id.clone(), slug, version: page.version, summary: echoed, note: notes(summary_note, sources_note) })
+            Ok(Output::WikiWritten { page: page.id.clone(), slug, version: page.version, summary: echoed, note: notes([summary_note, sources_note, rules_spill(&page)]) })
         }
     }
 }
