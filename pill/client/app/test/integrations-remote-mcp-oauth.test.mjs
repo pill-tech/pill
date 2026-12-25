@@ -749,6 +749,8 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
   let gen = 0;
   let stage = "idle";
   let why = "";
+  /** Setting up, as the frame says it: from `settingUp` until its install ends, or the stage moves on. */
+  let installing = false;
   let parts = {};
   const finished = [];
   const kept = [];
@@ -767,6 +769,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
       gen += 1;
       stage = s;
       why = w;
+      installing = false;
     },
     gen: () => gen,
     live: (g) => g === gen,
@@ -779,8 +782,12 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     words: (r, f) => plainWords(r, "") || f,
     saidAs: (r, said) => (kept.push([r, said]), said),
     use: (p) => (parts = p),
+    settingUp: () => (installing = true),
     install: async () => {
+      const mine = gen;
+      installing = true;
       await rpc("install", () => {});
+      if (mine === gen) installing = false;
       return refuse === "install" ? "The program could not be added." : "";
     },
     conn: () => (rows.connections.length ? { id: rows.connections[0], default_node_id: "nod_1" } : undefined),
@@ -835,6 +842,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     finished,
     kept,
     stage: () => stage,
+    installing: () => installing,
     why: () => why,
   };
 }
@@ -1115,6 +1123,34 @@ test("a hosted sign-in that asks for no secret still starts with none", async ()
   assert.deepEqual(sheet.finished, [{ lead: "Connected to ", profile: "ipr_2", connection: "con_1" }]);
 });
 
+test("a program's sign-in tried again at once is setting up from the press, before the last take-back ends; a hosted server never is", async () => {
+  for (const cli of [true, false]) {
+    const sheet = await remoteSheet({ cli, start: started(), end: new Promise(() => {}) });
+    const installs = () => sheet.sent.filter((c) => c === "install").length;
+    sheet.act().on();
+    await waitFor(() => sheet.hubCalls.some(([c]) => c === "start"), { label: "the sign-in begun" });
+    assert.equal(sheet.installing(), false, "the tool is there, the vendor is waited on");
+    sheet.hold("profile_remove");
+    sheet.alt().on();
+    await waitFor(() => sheet.sent.at(-1) === "profile_remove", { label: "the take-back on its way" });
+    assert.equal(sheet.installing(), false, "stopped");
+    sheet.act().on();
+    assert.equal(sheet.installing(), cli, "from the press");
+    await tick(20);
+    assert.equal(installs(), cli ? 1 : 0, "the take-back is still going");
+    assert.equal(sheet.installing(), cli);
+    // Stopped while it waits: over, and the take-back ending later starts nothing.
+    sheet.alt().on();
+    assert.equal(sheet.installing(), false, "stopped again");
+    sheet.act().on();
+    sheet.release();
+    await waitFor(() => sheet.hubCalls.filter(([c]) => c === "start").length === 2, { label: "the last try's sign-in" });
+    assert.equal(installs(), cli ? 2 : 0, "one install for the try that went on");
+    assert.equal(sheet.installing(), false);
+    sheet.close();
+  }
+});
+
 test("the frame's take-back waits for every create on its way, then is its own undo: only rows this sheet made, the profile before the connection", () => {
   const SHEET = source("settings/integrations/SetupSheet.tsx");
   assert.match(SHEET, /\n\s+takeBack,\n/);
@@ -1137,7 +1173,7 @@ test("the frame's take-back waits for every create on its way, then is its own u
   assert.match(SHEET, /if \(again\) \{\n[^\n]+\n\s+return no \? \{ reason: [^\n]+ \} : \{ id: again\.id \};/, "a profile signed in again is handed back as it is, never made");
   const remote = KINDS.slice(KINDS.indexOf("function RemoteKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("function RemoteKind") + 10));
   // A program's own sign-in (IC-4 `oauth_pkce`) adds the program to the machine after the wait, before the connection.
-  assert.match(remote, /const gen = x\.gen\(\);\n\s+await back;\n\s+if \(!x\.live\(gen\)\) return;\n(?:\s+\/\/[^\n]*\n)*(?:\s+if \(cli(?: && !x\.again)?\) \{\n\s+const added = await x\.install\(\);\n\s+if \(!x\.live\(gen\)\) return;\n\s+if \(added\) return void x\.to\("failed", added\);\n\s+\}\n)?\s+const k = await x\.connection\(\);/, "a new try waits for the last take-back");
+  assert.match(remote, /const gen = x\.gen\(\);\n\s+\/\/[^\n]*\n\s+if \(cli\) x\.settingUp\(\);\n\s+await back;\n\s+if \(!x\.live\(gen\)\) return;\n(?:\s+\/\/[^\n]*\n)*(?:\s+if \(cli(?: && !x\.again)?\) \{\n\s+const added = await x\.install\(\);\n\s+if \(!x\.live\(gen\)\) return;\n\s+if \(added\) return void x\.to\("failed", added\);\n\s+\}\n)?\s+const k = await x\.connection\(\);/, "a new try waits for the last take-back");
   assert.doesNotMatch(remote, /await x\.takeBack\(\)/, "the stage never waits on a take-back (Review 1 M1)");
   assert.match(remote, /<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b)");
 });
