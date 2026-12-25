@@ -23,15 +23,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MAIN = "section.dlv:not([data-placement=inline])";
 const SVG = (r) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><circle cx="160" cy="100" r="${r}" fill="#345"/></svg>`);
 
-/** The app on a demo hub that says `features` (`PILL_HUB_FEATURES`), its showcase seeded, and hands to press it with. */
-async function world(features) {
+/** The app on a demo hub that says `features` (`PILL_HUB_FEATURES`), its showcase seeded, and hands to press it with; stopped with the test (`signal`). */
+async function world(features, signal) {
   const { openApp } = await import("./browser.mjs");
   const { seedShowcase, showcaseFiles } = await import("../demo/deliverables-showcase.mjs");
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
   let app;
   try {
-    app = await openApp({ width: 1440, height: 900, hover: true });
+    app = await openApp({ width: 1440, height: 900, hover: true, signal });
   } finally {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -205,8 +205,8 @@ async function stepper(t) {
   await app.until(`!location.hash.includes("/deliverable/")`, 10_000);
 }
 
-test("a hub that says neither part: a picture's Compare and an Expanded file as they were; the rest of the redesign under a hand", { skip, timeout: 600_000 }, async () => {
-  const t = await world("stable");
+test("a hub that says neither part: a picture's Compare and an Expanded file as they were; the rest of the redesign under a hand", { skip, timeout: 600_000 }, async ({ signal }) => {
+  const t = await world("stable", signal);
   const { app, w } = t;
   try {
     await noSlider(t);
@@ -283,8 +283,8 @@ test("a hub that says neither part: a picture's Compare and an Expanded file as 
   }
 });
 
-test("a hub that says both: the slider and the stepper under a hand", { skip, timeout: 600_000 }, async () => {
-  const t = await world("stable,deliverable_image_compare_slider,deliverable_thread_stepper");
+test("a hub that says both: the slider and the stepper under a hand", { skip, timeout: 600_000 }, async ({ signal }) => {
+  const t = await world("stable,deliverable_image_compare_slider,deliverable_thread_stepper", signal);
   try {
     await stepper(t);
     await slider(t);
@@ -293,9 +293,9 @@ test("a hub that says both: the slider and the stepper under a hand", { skip, ti
   }
 });
 
-test("each part is its own: a hub that says the slider alone has no stepper, and one that says the stepper alone no slider", { skip, timeout: 600_000 }, async () => {
+test("each part is its own: a hub that says the slider alone has no stepper, and one that says the stepper alone no slider", { skip, timeout: 600_000 }, async ({ signal }) => {
   for (const [said, on, off] of [["deliverable_image_compare_slider", slider, noStepper], ["deliverable_thread_stepper", stepper, noSlider]]) {
-    const t = await world(`stable,${said}`);
+    const t = await world(`stable,${said}`, signal);
     try {
       await off(t);
       await on(t);
@@ -329,8 +329,8 @@ const MARKS = `(() => {
   };
 })()`;
 
-test("a note's place as the hub has it: moved, lost, found twice; opened by its link; one mark a number", { skip, timeout: 600_000 }, async () => {
-  const t = await world("stable");
+test("a note's place as the hub has it: moved, lost, found twice; opened by its link; one mark a number", { skip, timeout: 600_000 }, async ({ signal }) => {
+  const t = await world("stable", signal);
   const { app, w } = t;
   try {
     // Three notes on the first revision; the second says two of their words elsewhere, or again.
@@ -445,8 +445,8 @@ test("a note's place as the hub has it: moved, lost, found twice; opened by its 
   }
 });
 
-test("under a finger: the Notes grab's whole 44px, a 360px phone's one-row strip, Accept clear of the edge, a card's whole name", { skip, timeout: 600_000 }, async () => {
-  const t = await world("stable");
+test("under a finger: the Notes grab's whole 44px, a 360px phone's one-row strip, Accept clear of the edge, a card's whole name", { skip, timeout: 600_000 }, async ({ signal }) => {
+  const t = await world("stable", signal);
   const { app, w } = t;
   try {
     await t.touch(true);
@@ -580,8 +580,8 @@ test("under a finger: the Notes grab's whole 44px, a 360px phone's one-row strip
   }
 });
 
-test("Notes put away from whole: the passage picked under it is in view, and one the reader left stays left", { skip, timeout: 600_000 }, async () => {
-  const t = await world("stable");
+test("Notes put away from whole: the passage picked under it is in view, and one the reader left stays left", { skip, timeout: 600_000 }, async ({ signal }) => {
+  const t = await world("stable", signal);
   const { app, w } = t;
   try {
     const long = registerKept(app.hub, { project: w.project, thread: w.thread, name: "Long.md", mime: "text/markdown", bytes: Buffer.from(TEXT()) });
@@ -686,8 +686,8 @@ test("Notes put away from whole: the passage picked under it is in view, and one
   }
 });
 
-test("the stepper: a file two threads share keeps the reader's list, the keyboard keeps its button, and it never leaves the bar", { skip, timeout: 600_000 }, async () => {
-  const t = await world("stable,deliverable_thread_stepper");
+test("the stepper: a file two threads share keeps the reader's list, the keyboard keeps its button, and it never leaves the bar", { skip, timeout: 600_000 }, async ({ signal }) => {
+  const t = await world("stable,deliverable_thread_stepper", signal);
   const { app, w } = t;
   try {
     const newThread = (title) => {
