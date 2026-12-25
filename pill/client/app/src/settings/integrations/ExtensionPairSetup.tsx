@@ -641,19 +641,16 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
       </LRows>
     );
   };
-  /** What is the member's to do now (in the text colour), and what Pill waits for. */
+  /** Nothing is the member's to do until the tool is on the machine: only then are the steps said (`now`). */
+  const adding = () => !added() && !again;
+  /** The machine's name alone: a machine's heartbeat, which lists them all again, draws nothing again under the rows. */
+  const machine = createMemo(() => x.hostName());
+  /** What is the member's to do now (in the text colour), and what Pill waits for, once the tool is there. */
   const now = () => {
-    const words = { browser: name(), machine: x.hostName() };
+    if (adding()) return null;
+    const words = { browser: name(), machine: machine() };
     if (test() === "ok" || test() === "bad") return null;
     if (test() === "run") return <Wait label="Testing">{`Testing ${name()}.`}</Wait>;
-    // Nothing is the member's to do until the tool is on the machine: only then are the steps said.
-    if (!added() && !again) {
-      return (
-        <SettingUp x={x} name={tool} own>
-          <Wait>{`Adding ${tool} to ${x.hostName()}.`}</Wait>
-        </SettingUp>
-      );
-    }
     if (!seen() && !until() && !over()) {
       return (
         <>
@@ -710,6 +707,12 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
           <Note fault>{rowWhy()}</Note>
         </Show>
         {rowsPart()}
+        {/* Apart from `now`, which is drawn again as what it reads changes: a slow install keeps its one panel, its time and the member's place. */}
+        <Show when={adding()}>
+          <SettingUp x={x} name={tool} own>
+            <Wait>{`Adding ${tool} to ${x.hostName()}.`}</Wait>
+          </SettingUp>
+        </Show>
         {now()}
       </Show>
     </Show>

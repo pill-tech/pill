@@ -7,7 +7,8 @@
 // - one that answers at once (the tool is there already) never flashes "may take a few minutes";
 // - Stop waiting, or Cancel, is there to press all along, and leaves nothing on the hub, nor on the sheet once the
 //   install it left behind answers;
-// - no machine is said to hold a code back while it is still installing (45s and more).
+// - no machine is said to hold a code back while it is still installing (45s and more), nor by the try before it;
+// - a wait stays the one it was as the page hears of the machines again (a heartbeat, a harness's update read again).
 //
 // Telegram's own runs on a real `pill-node` (integrations-telegram-live.mjs), its answer to the install held.
 //
@@ -18,7 +19,7 @@ import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { missing } from "./integrations-live-node.mjs";
 import { CODE, PHONE, field, offerInAppLogin, openSheet, press as pressIn, sheetText, telegramNode, type, until } from "./integrations-telegram-live.mjs";
-import { HOLD, KINDS, MINUTES, RECORD, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
+import { BEAT, HOLD, KINDS, LIVE, MINUTES, RECORD, SHORT, TOO_SOON, button, closeSheet, fill, left, load, openKind, press, sleep, standIn, telegramSheet, unseed, waitAt, words } from "./integrations-setup-wait-lib.mjs";
 
 const why = missing();
 const J = JSON.stringify;
@@ -33,9 +34,9 @@ const sentAt = async (app) => {
 };
 
 /** `t`, the test it is for: one timed out takes the app down with it. */
-async function world(t) {
+async function world(t, more) {
   const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
-  const studio = await standIn(app);
+  const studio = await standIn(app, more);
   await load(app);
   await load(app);
   return { app, studio };
@@ -263,6 +264,153 @@ test("a harness's Install says it is setting up from the press until the hub ans
     assert.equal(await app.run(`!!${ROW}.querySelector('.u-btn')`), false, "nothing to press again");
     await app.run("__release()");
     assert.ok(await until(() => app.run(`!${ROW}`), 20_000), "installed: a row of its own now, with no Install");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a code late in one try is not said to be late in the next until that one's own sign-in has waited as long", { skip: why || false, timeout: 300_000 }, async (t) => {
+  const { app, studio } = await world(t, [LIVE, SHORT]);
+  const NOTE = /has not handed the code over/;
+  const noted = () => until(async () => NOTE.test(await words(app)), 10_000);
+  // The next try's install outlasts the long wait itself (2s here), and a take-back comes before it.
+  const slower = () => app.run(`(globalThis.__wbHold = { "integration.install": 3000, "integration.disconnect": 600 }, true)`);
+  const again = async (re) => {
+    await app.run(`(__long = 2000, __live.parsed = {}, __live.started.length = 0, __seen.length = 0, __wbSent.length = 0, true)`);
+    await press(app, re);
+    const at = await sentAt(app);
+    await sleep(Math.max(0, at + 2400 - (await app.run("Date.now()"))));
+    const during = await words(app);
+    assert.match(during, /Setting up/, "its tool is still on its way");
+    assert.doesNotMatch(during, NOTE);
+    const login = await until(() => app.run("__live.started[0] ?? 0"), 10_000);
+    assert.ok(login > at + 2900, `the sign-in begins once the tool is there: ${login - at}ms`);
+    assert.ok(await noted(), `said again, once this one is late too: ${await words(app)}`);
+    for (const s of (await seen(app)).filter((s) => NOTE.test(s.text ?? ""))) assert.ok(s.t >= login + 1900, `said ${s.t - login}ms from its sign-in: ${s.text}`);
+  };
+  try {
+    for (const k of KINDS.filter((k) => ["github", "wacli"].includes(k.id)))
+      await t.test(`${k.kind} (${k.id})`, async () => {
+        unseed(app.hub, k.id);
+        await openKind(app, k, studio.id);
+        await hold(app, 100);
+        await app.run(`(__long = 1000, __live.parsed = {}, true)`);
+        await press(app, k.press);
+        assert.ok(await noted(), `the first try is late: ${await words(app)}`);
+        await slower();
+        await press(app, /^Stop waiting$/);
+        await again(k.press);
+        if (k.id === "github") {
+          // Late, then there, then run out: the new code's try begins as clean.
+          await app.run(`(__live.parsed = { device_code: "ABCD-1234", verification_uri: "https://github.com/login/device", expires_in_secs: 2 }, true)`);
+          assert.ok(await until(async () => /ABCD-1234/.test(await words(app)), 10_000), await words(app));
+          assert.ok(await until(() => button(app, /^Get a new code$/), 10_000), `it runs out: ${await words(app)}`);
+          await again(/^Get a new code$/);
+        }
+        await press(app, /^Stop waiting$/);
+        await closeSheet(app);
+      });
+  } finally {
+    await app.close();
+  }
+});
+
+test("a browser's slow setup keeps its one panel, its time and the member's place through every machine's heartbeat", { skip: why || false, timeout: 120_000 }, async (t) => {
+  const { app, studio } = await world(t, [SHORT, BEAT]);
+  try {
+    const k = KINDS.find((k) => k.id === "your-browser");
+    // A low window: the rows and the wait under them are taller than the sheet.
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 400, deviceScaleFactor: 1, mobile: false });
+    await load(app);
+    unseed(app.hub, k.id);
+    await openKind(app, k, studio.id);
+    await hold(app, 20_000);
+    await app.run("(__long = 3000, true)");
+    await press(app, k.press);
+    await sentAt(app);
+    assert.ok(await until(() => app.run(`!!document.querySelector('.u-setup')`), 5000), await words(app));
+    await sleep(300);
+    const from = await app.run(`(() => { const w = (globalThis.__wait = document.querySelector('.u-setup')); const b = w.closest('.u-sheet-b'); b.scrollTop = 0; return { t: Date.now(), scrolls: b.scrollHeight > b.clientHeight + 1 }; })()`);
+    assert.ok(from.scrolls, "the member can scroll away from it");
+    // More than the long wait of them, each well inside it: a wait begun again at each would never get there.
+    for (let i = 0; i < 12; i++) {
+      assert.equal(await app.run("__beat()"), true, "the machines' health is heard");
+      await sleep(400);
+      const now = await app.run(`(() => { const w = document.querySelector('.u-setup'); return { same: !!w && w === globalThis.__wait, one: document.querySelectorAll('.u-setup').length, top: w?.closest('.u-sheet-b')?.scrollTop }; })()`);
+      assert.deepEqual(now, { same: true, one: 1, top: 0 }, `heartbeat ${i + 1}`);
+    }
+    assert.equal(await app.run(`document.querySelector('.u-setup-t').textContent`), "Still setting up BrowserSkill");
+    const still = (await seen(app)).find((s) => s.title === "Still setting up BrowserSkill");
+    assert.ok(still.t - from.t < 3400, `on its own time, not the last heartbeat's: ${still.t - from.t}ms`);
+    await closeSheet(app);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a hub's own sign-in tried again at once is setting up from the press, its last try's take-back still going", { skip: why || false, timeout: 120_000 }, async (t) => {
+  const { app, studio } = await world(t);
+  const asked = (name) => app.run(`__wbSent.filter((s) => s.name === ${J(name)}).length`);
+  try {
+    const k = KINDS.find((k) => k.id === "zoho-cliq");
+    unseed(app.hub, k.id);
+    await openKind(app, k, studio.id);
+    // Stopped with its profile still being made: the take-back waits for it to land.
+    await app.run(`(globalThis.__wbHold = { "integration.profile_add": 6000 }, __wbSent.length = 0, true)`);
+    await press(app, k.press);
+    assert.ok(await until(async () => (await asked("integration.profile_add")) === 1, 10_000), await words(app));
+    await press(app, /^Stop waiting$/);
+    await until(() => button(app, k.press), 5000);
+    await fill(app, k);
+    await app.run(`(globalThis.__wbHold = { "integration.install": 1500 }, __seen.length = 0, true)`);
+    await press(app, k.press);
+    await sleep(1000);
+    assert.equal(await asked("integration.install"), 1, "the take-back is still going: the second install is not asked for yet");
+    assert.match(await words(app), /Setting up…/);
+    for (const s of await seen(app)) assert.doesNotMatch(s.text ?? "", /Waiting for /, "nothing to wait for at the vendor's yet");
+    // Stopped there, it is idle and says so: nothing is left setting up.
+    await press(app, /^Stop waiting$/);
+    assert.ok(await until(() => button(app, k.press), 5000), await words(app));
+    assert.doesNotMatch(await words(app), /Setting up/);
+    // Once more, to the end of it: the tool, then the vendor.
+    await fill(app, k);
+    await app.run("(__seen.length = 0, true)");
+    await press(app, k.press);
+    assert.ok(await until(async () => (await asked("integration.install")) === 2, 15_000), "installed once the take-back is over");
+    for (const s of await seen(app)) assert.doesNotMatch(s.text ?? "", /Waiting for /);
+    assert.ok(await until(async () => (await seen(app)).some((s) => k.next.test(s.text ?? "")), 10_000), await words(app));
+    await closeSheet(app);
+    assert.ok(await until(() => left(app.hub, k.id).length === 0, 10_000), "nothing left on the hub");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a harness updating is one wait, however often how it goes is read", { skip: why || false, timeout: 120_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
+  try {
+    await load(app);
+    await app.run(`(() => {
+      const p = __pill.the();
+      const read = p.read.bind(p);
+      const mac = { node: "n-mac", name: "Studio Mac", online: true, installed: true, version: "1.2.0" };
+      p.read = (name, ...rest) => name !== "harness.versions" ? read(name, ...rest) : read(name, ...rest).then((r) => ({ ...r, harnesses: [...(r.harnesses ?? []).filter((h) => h.harness !== "codex"), { ...(r.harnesses ?? []).find((h) => h.harness === "codex"), harness: "codex", nodes: [mac] }] }));
+      globalThis.__reads = 0;
+      globalThis.__state = { state: "updating" };
+      p.harnessUpdates = async (harness) => (globalThis.__reads++, { harness, nodes: [{ node: "n-mac", installed_version: "1.2.0", latest_version: "1.3.0", ...globalThis.__state }] });
+      location.hash = "#/settings/models/codex";
+      return true;
+    })()`);
+    const WAIT = `document.querySelector('.us-page .hx-ver .u-setup-in')`;
+    await app.until(`!!${WAIT}`, 20_000);
+    const from = await app.run(`(globalThis.__wait = ${WAIT}, globalThis.__spin = ${WAIT}.querySelector('.u-spin'), globalThis.__state = { state: "updating", wait_reason: "Waiting for 2 running threads" }, globalThis.__reads)`);
+    assert.ok(await until(() => app.run(`globalThis.__reads >= ${from} + 2`), 20_000), "read again, twice");
+    await sleep(300);
+    assert.match(await app.run(`document.querySelector('.us-page .hx-ver').innerText`), /Waiting for 2 running threads/, "the row follows what was read");
+    assert.deepEqual(await app.run(`[${WAIT} === globalThis.__wait, ${WAIT}.querySelector('.u-spin') === globalThis.__spin, globalThis.__wait.isConnected]`), [true, true, true], "the same wait, neither spun nor said again");
+    // Over: its end is what it came to.
+    await app.run(`(globalThis.__state = { state: "current", installed_version: "1.3.0" }, true)`);
+    assert.ok(await until(() => app.run(`!${WAIT} && /Up to date/.test(document.querySelector('.us-page .hx-ver').innerText)`), 15_000), await app.run(`document.querySelector('.us-page .hx-ver').innerText`));
   } finally {
     await app.close();
   }

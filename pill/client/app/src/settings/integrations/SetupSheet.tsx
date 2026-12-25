@@ -285,6 +285,11 @@ export interface Setup {
    * its way, no page to approve, nothing to scan). `SettingUp` draws it.
    */
   installing: () => boolean;
+  /**
+   * An install comes next in this stage: `installing` from now, before `install` is called (a take-back may have to end
+   * first). `install` ends it, as does any move to another stage. Nothing for a hosted server, which installs nothing.
+   */
+  settingUp: () => void;
   /** It has taken `INSTALL_SLOW_MS`: a first setup, which may take minutes. */
   installSlow: () => boolean;
   /** Runs an install of the kind's own (a companion tool, an extension's helper) as `install` runs: `name` is what is set up. */
@@ -1159,6 +1164,10 @@ function Frame(props: FrameProps): JSX.Element {
       }
     }
   };
+  /** A kind's own run about to install (`Setup.settingUp`), as `run` says it of its own. */
+  const settingUp = () => {
+    if (e.tier !== "remote") setInstalling(true);
+  };
   const install = async (at = host()): Promise<string> => {
     if (e.tier === "remote") return "";
     const a = await whileInstalling(e.name, () => installCall(e.id, at));
@@ -1792,6 +1801,7 @@ function Frame(props: FrameProps): JSX.Element {
       Can,
       install,
       installing,
+      settingUp,
       installSlow,
       whileInstalling,
       connection,

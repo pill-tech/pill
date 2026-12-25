@@ -67,6 +67,61 @@ export const RECORD = `(() => {
   document.body ? start() : addEventListener('DOMContentLoaded', start);
 })();`;
 
+/**
+ * A machine's live sign-in, for a kind whose code the test hands over: `__live.parsed` is what it has shown so far (the
+ * hub's words: `device_code`, `verification_uri`, `expires_in_secs`), `__live.started` when each one began. It runs until
+ * the page calls it off. Added after `STUB`.
+ */
+export const LIVE = `(() => {
+  const live = (globalThis.__live = { parsed: {}, started: [] });
+  const Real = globalThis.Worker;
+  globalThis.Worker = class extends Real {
+    postMessage(m, ...rest) {
+      const step = m?.op === "cmd" ? /^integration[.]owner_step_(start|poll|cancel)$/.exec(m.name)?.[1] : undefined;
+      if (!step) return super.postMessage(m, ...rest);
+      if (step === "start") live.started.push(Date.now());
+      const id = "live-" + live.started.length;
+      const output = () => step === "start" ? { kind: "integration_owner_step_started", session_id: id } : step === "cancel" ? { kind: "integration_owner_step_cancelled", session_id: m.args.session_id, cancelled: true } : { kind: "integration_owner_step_events", session_id: m.args.session_id, state: "running", seq: 1, parsed: live.parsed };
+      setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { op: "answer", answer: { id: m.id, ok: true, rev: 0, output: output() } } })), step === "poll" ? 200 : 40);
+    }
+  };
+})();`;
+
+/** `__long`, where it is set: how long the page's 45s waits take instead (`LONG_WAIT_MS`, `INSTALL_LONG_MS`). */
+export const SHORT = `(() => {
+  const real = globalThis.setTimeout;
+  globalThis.__long = 0;
+  globalThis.setTimeout = (fn, ms, ...args) => real(fn, ms === 45000 && globalThis.__long ? globalThis.__long : ms, ...args);
+})();`;
+
+/** `__beat()`: every machine's heartbeat comes, as the hub sends it (a new health row, `beat_at` moved). False: no row to send yet. */
+export const BEAT = `(() => {
+  const subs = new Set();
+  let from, last;
+  const note = (sub, what) => what?.row?.kind === "health" && subs.add(sub);
+  globalThis.__beat = () => {
+    if (!last?.value?.places?.length) return false;
+    last = { ...last, value: { ...last.value, places: last.value.places.map((p) => ({ ...p, beat_at: Date.now() })) } };
+    from.dispatchEvent(new MessageEvent("message", { data: { op: "values", values: [...subs].map((sub) => ({ ...last, sub })) } }));
+    return true;
+  };
+  const Real = globalThis.Worker;
+  globalThis.Worker = class extends Real {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener("message", ({ data, isTrusted }) => {
+        if (!isTrusted || data?.op !== "values") return;
+        for (const v of data.values) if (subs.has(v.sub) && v.value) [from, last] = [this, v];
+      });
+    }
+    postMessage(m, ...rest) {
+      if (m?.op === "sub") note(m.sub, m.what);
+      if (m?.op === "subs") for (const s of m.subs ?? []) note(s.sub, s.what);
+      return super.postMessage(m, ...rest);
+    }
+  };
+})();`;
+
 /** What only a tool that is there can lead to: none of it is said while it is on its way. */
 export const TOO_SOON = /Getting a |Generating QR|Scan with|Waiting for (?:you|code|scan|sign-in page|approval)|Testing (?:the|your|with|it)|Reading your sign-in|Syncing your|not handed|Asking for a code|New code|Link Desktop Device|Linked Devices|Paste the link|turn on its connection/;
 /** What only a slow install says. */
@@ -112,10 +167,10 @@ export function unseed(hub, id) {
   for (const c of rows(hub, "integration_connection").filter((c) => c.integration_id === id)) cmd(hub, "integration.disconnect", { connection: c.id });
 }
 
-/** Puts the stand-in machine (a Mac, the page on it) and the recorder in the page; `load` opens the app on them. */
-export async function standIn(app) {
+/** Puts the stand-in machine (a Mac, the page on it), the recorder and `more` in the page; `load` opens the app on them. */
+export async function standIn(app, more = []) {
   const studio = studioOf(app.hub);
-  for (const source of [STUB({ here: studio.id }), OS_AS, RECORD]) await app.send("Page.addScriptToEvaluateOnNewDocument", { source });
+  for (const source of [STUB({ here: studio.id }), OS_AS, RECORD, ...more]) await app.send("Page.addScriptToEvaluateOnNewDocument", { source });
   return studio;
 }
 export async function load(app, mode = "ink", hash = "") {

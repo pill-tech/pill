@@ -765,13 +765,11 @@ function MachineRow(props: { m: MachineUpdate; label: string; sending?: boolean;
   const name = () => str(props.m.name) || "This machine";
   // The kit's row is a button or not once, as it is drawn: a row whose end leads somewhere is drawn again as one.
   const leads = createMemo(() => (end().kind === "manual" || end().kind === "newer" ? end().kind : ""));
+  // Updating is read again every few seconds, each answer a new one: its end is drawn on the kind alone, so the wait
+  // stays the one it was (its spinner never starts over, nor is it announced again).
+  const kind = createMemo(() => end().kind);
   const trail = () => {
-    const e = end();
-    if (e.kind === "word") return <span class="u-set-v">{e.words}</span>;
-    if (e.kind === "apply") return <Btn onClick={props.onUpdate}>{e.version ? `Update to ${e.version}` : "Update"}</Btn>;
-    if (e.kind === "manual") return <span class="u-set-v">{e.version ? `${e.version} available` : "Update available"}</span>;
-    if (e.kind === "newer") return <span class="u-set-v">Needs a newer Pill</span>;
-    if (e.kind === "updating")
+    if (kind() === "updating")
       return (
         <span class="u-set-acts">
           <SetupWait inline title="Updating" />
@@ -780,6 +778,11 @@ function MachineRow(props: { m: MachineUpdate; label: string; sending?: boolean;
           </Btn>
         </span>
       );
+    const e = end();
+    if (e.kind === "word") return <span class="u-set-v">{e.words}</span>;
+    if (e.kind === "apply") return <Btn onClick={props.onUpdate}>{e.version ? `Update to ${e.version}` : "Update"}</Btn>;
+    if (e.kind === "manual") return <span class="u-set-v">{e.version ? `${e.version} available` : "Update available"}</span>;
+    if (e.kind === "newer") return <span class="u-set-v">Needs a newer Pill</span>;
     return (
       <span class="u-set-acts">
         <span class="u-set-v fault">Failed</span>

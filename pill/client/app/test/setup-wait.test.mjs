@@ -34,6 +34,23 @@ test("a code is waited on only once its step runs: the 45s are never counted fro
   assert.doesNotMatch(KINDS, /Still setting up/);
 });
 
+test("a try that is over takes its long wait with it, and a hub's own sign-in is setting up from the press", () => {
+  const stoppable = KINDS.slice(KINDS.indexOf("function useStoppable("), KINDS.indexOf("const siteOf ="));
+  assert.match(stoppable, /createEffect\(\s*\(\) => working\(x\),\s*\(on\) => \{\s*if \(!on\) setLong\(false\);\s*\},\s*\);/);
+  const remote = KINDS.slice(KINDS.indexOf("export function RemoteKind("), KINDS.indexOf("function BrowserKind("));
+  assert.match(remote, /x\.to\("working"\);\s*const gen = x\.gen\(\);\s*(\/\/[^\n]*\s*)*if \(cli\) x\.settingUp\(\);\s*await back;/, "before the take-back it waits for, as the sheet's own run");
+  assert.match(SHEET, /const settingUp = \(\) => \{\s*if \(e\.tier !== "remote"\) setInstalling\(true\);\s*\};/, "never for what installs nothing, which would not end it");
+});
+
+test("a wait is not drawn again as the machines, or a harness's update, are read again", () => {
+  const now = EXT.slice(EXT.indexOf("const now = () => {"), EXT.indexOf("return (\n    <Show\n      when={rowsOn()}"));
+  assert.ok(now.length > 200);
+  assert.doesNotMatch(now, /<SettingUp|x\.hostName\(\)/);
+  assert.match(EXT, /<Show when=\{adding\(\)\}>\s*<SettingUp x=\{x\} name=\{tool\} own>/);
+  const row = HARNESSES.slice(HARNESSES.indexOf("function MachineRow("), HARNESSES.indexOf("function RemoveSection("));
+  assert.match(row, /const kind = createMemo\(\(\) => end\(\)\.kind\);\s*const trail = \(\) => \{\s*if \(kind\(\) === "updating"\)\s*return \(/, "on the kind alone, before the rest of the answer is read");
+});
+
 test("every kind that puts a tool on a machine draws its waits through SettingUp", () => {
   const body = (name) => KINDS.slice(KINDS.indexOf(`function ${name}(`), KINDS.indexOf("\n}\n", KINDS.indexOf(`function ${name}(`)));
   for (const k of ["NoneKind", "OauthKind", "PasteKind", "DeviceKind", "KeyKind", "ImportKind", "VaultKind", "RemoteKind", "BrowserKind", "LocalKind"]) assert.match(body(k), /<SettingUp x=\{x\}/, k);

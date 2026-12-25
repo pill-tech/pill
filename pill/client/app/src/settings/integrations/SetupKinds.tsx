@@ -81,7 +81,8 @@ export const LONG_WAIT_MS = 45_000;
  * A wait for a step whose code, page or QR may be slow to come (a device code, a QR): it can be stopped at any time and
  * tried again, and after a while the sheet says plainly that the code is on the machine. That while is counted from
  * `begin`, called as the step itself starts (`Flow.phase`'s "login"): the tool's install before it may take minutes, and
- * no machine is holding back a code meanwhile. Stopping ends a live sign-in
+ * no machine is holding back a code meanwhile. A try that is over takes its long wait with it, so the next one ("Try
+ * again", "Get a new code") says nothing of it while its own tool is put on the machine. Stopping ends a live sign-in
  * on the machine (the stage moves on, and the frame calls it off), and what the sheet made for a first sign-in goes
  * with it (`Setup.fall`), so no new profile is left behind the idle sheet; the next try waits for that.
  */
@@ -91,6 +92,12 @@ function useStoppable(x: Setup, has: () => boolean, onStop?: () => void) {
     setLong(false);
     x.after(LONG_WAIT_MS, () => !has() && setLong(true));
   };
+  createEffect(
+    () => working(x),
+    (on) => {
+      if (!on) setLong(false);
+    },
+  );
   const stop: Act = {
     label: "Stop waiting",
     on: () => {
@@ -1222,6 +1229,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       setSending(false);
       x.to("working");
       const gen = x.gen();
+      // Setting up from the press on, a take-back still going included, as the sheet's own run is.
+      if (cli) x.settingUp();
       await back;
       if (!x.live(gen)) return;
       // A program's own sign-in: the program on the chosen machine (found there already, or added), every time, so a
