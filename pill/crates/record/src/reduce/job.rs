@@ -140,8 +140,8 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     }
     // A machine and a folder are for a command on a machine, never one in
     // a sandbox (which names its own folder to send).
-    if a.sandbox.is_some() && (a.node.is_some() || a.folder.is_some()) {
-        return invalid("`node` and `folder` are for a command on a machine: leave them out with `sandbox`");
+    if let Some(why) = beside_sandbox(a) {
+        return invalid(why);
     }
     if let Some(folder) = &a.folder {
         if let Err(why) = super::remote::folder_ok(folder) {
@@ -346,6 +346,25 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
         }
     }
     Ok((thread, remote))
+}
+
+/// Why a job naming `sandbox` is refused for a `node` or a top-level
+/// `folder` beside it, saying what to do with each: a folder to send goes
+/// inside `sandbox`, or is dropped when one is named there already. Never
+/// moved there for the caller. `None` when neither is there, or no
+/// `sandbox` is.
+fn beside_sandbox(a: &JobStart) -> Option<String> {
+    let sandbox = a.sandbox.as_ref()?;
+    let folder = a.folder.as_ref().map(|_| match &sandbox.folder {
+        None => "with `sandbox`, `folder` goes inside it: `sandbox: {folder: \"...\"}`",
+        Some(_) => "`sandbox` already names its own `folder`: drop the top-level `folder`",
+    });
+    let node = a.node.as_ref().map(|_| "`node` is for a command on a machine: leave it out with `sandbox`");
+    match (folder, node) {
+        (None, None) => None,
+        (Some(why), None) | (None, Some(why)) => Some(why.to_owned()),
+        (Some(folder), Some(node)) => Some(format!("{folder}; {node}")),
+    }
 }
 
 /// Why a job that uploads `folder` from a cloud sandbox is refused, naming
@@ -2588,6 +2607,67 @@ mod tests {
         apply(&mut store, member, Command::ReachSet(ReachSet { target: ReachTarget::SandboxProvider { provider }, reach: Some(Reach::nowhere()), force: true, inherit: false }));
         assert_eq!(first(&mut store, again()), "Runs in the sandbox sb-9, already running");
         assert_eq!(first(&mut store, JobSandbox::default()), "Runs in a new sandbox");
+    }
+
+    /// `node` and a top-level `folder` beside `sandbox` are refused, each
+    /// combination saying what to do with what was sent, and nothing is
+    /// moved for the caller; a folder inside `sandbox`, and either of the
+    /// two with no `sandbox`, are taken.
+    #[test]
+    fn a_job_naming_a_machines_fields_beside_its_sandbox_is_told_where_each_goes() {
+        use pill_proto::command::{JobStart, NodePair, SandboxProviderAdd};
+        const INSIDE: &str = "with `sandbox`, `folder` goes inside it: `sandbox: {folder: \"...\"}`";
+        const DROP: &str = "`sandbox` already names its own `folder`: drop the top-level `folder`";
+        const NODE: &str = "`node` is for a command on a machine: leave it out with `sandbox`";
+        let (mut store, thread, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let member = Actor::Member { member: owner };
+        let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None };
+        store.apply(&Envelope::new(String::from("p1"), member.clone(), Command::SandboxProviderAdd(add)), 1_000).unwrap();
+        let pair = NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) };
+        let Output::Created { row } = store.apply(&Envelope::new(String::from("n1"), member.clone(), Command::NodePair(pair)), 1_000).unwrap().output else { panic!("no machine was paired") };
+        let studio = NodeId::parse(&row.id).unwrap();
+        let job = |sandbox: Option<JobSandbox>, node: bool, folder: Option<&str>| JobStart {
+            secrets: Default::default(),
+            id: None,
+            thread: thread.clone(),
+            command: "cargo test".into(),
+            place: None,
+            sandbox,
+            notify_on_end: None,
+            node: node.then(|| studio.clone()),
+            folder: folder.map(str::to_owned),
+        };
+        let bare = || Some(JobSandbox::default());
+        let sending = || Some(JobSandbox { folder: Some("/srv/work/app".into()), ..JobSandbox::default() });
+        store
+            .in_test_ctx(member, |ctx| {
+                // The thread runs on Studio, so `node` alone is its own machine.
+                let mut row: Thread = ctx.need(thread.as_str()).unwrap();
+                row.node = Some(studio.clone());
+                ctx.put(&mut row).unwrap();
+                let top = Some("/srv/work/app");
+                for (sandbox, node, folder, said) in [
+                    (bare(), false, top, INSIDE.to_owned()),
+                    (sending(), false, top, DROP.to_owned()),
+                    (bare(), true, None, NODE.to_owned()),
+                    (sending(), true, None, NODE.to_owned()),
+                    (bare(), true, top, format!("{INSIDE}; {NODE}")),
+                    (sending(), true, top, format!("{DROP}; {NODE}")),
+                ] {
+                    let asked = job(sandbox, node, folder);
+                    match super::check_as(ctx, &asked, None) {
+                        Err(Stop::No(Rejected::Invalid { reason })) => assert_eq!(reason, said),
+                        other => panic!("{asked:?}: not refused as invalid: {:?}", other.map(|_| ()).map_err(Stop::into_rejected)),
+                    }
+                }
+                for taken in [job(bare(), false, None), job(sending(), false, None), job(None, true, None), job(None, false, top), job(None, true, top)] {
+                    if let Err(why) = super::check_as(ctx, &taken, None) {
+                        panic!("{taken:?}: refused: {:?}", why.into_rejected());
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     /// A sandbox its own job kept, destroyed since: known so to the thread

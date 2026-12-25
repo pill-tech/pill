@@ -708,8 +708,8 @@ pub struct ItemSetScope {
     /// `[]` clears them. Left out: kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lanes: Option<Vec<String>>,
-    /// What its work touches (files or leaf folders; at most 32), the
-    /// whole list; `[]` clears them. Left out: kept.
+    /// Files or folders 5+ levels deep (max 32); replaces the list; `[]`
+    /// clears; omitted keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub touches: Option<Vec<String>>,
 }
@@ -1206,7 +1206,7 @@ pub struct ItemFile {
     /// Lanes, for the project's WIP limits.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<String>,
-    /// Relative repo files or leaf folders it touches, for overlaps.
+    /// Relative repo files or folders 5+ levels deep, for overlaps.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub touches: Vec<String>,
     /// Where its thread runs, this task alone, ahead of its role's

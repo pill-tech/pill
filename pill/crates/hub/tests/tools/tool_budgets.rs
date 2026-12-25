@@ -1823,6 +1823,20 @@ fn job_start_says_where_a_pull_lands_unasked() {
     assert!(whole.description.contains("its cloud sandbox's workspace, never a read-only `paths` folder"), "{}", whole.description);
 }
 
+/// Both `touches` fields are served whole (never cut), saying the depth the
+/// record takes a folder at (`MIN_TOUCH_DIR_DEPTH`).
+#[test]
+fn touches_say_the_depth_a_folder_needs() {
+    let all = every_tool();
+    let deep = format!("files or folders {}+ levels deep", pill_proto::registry::MIN_TOUCH_DIR_DEPTH);
+    for name in ["item_file", "item_set_scope"] {
+        let tool = all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}` is no tool"));
+        let said = tool.input["properties"]["touches"]["description"].as_str().unwrap_or_default();
+        eprintln!("TOUCHES {name}: {} B said, {} B as sent", said.len(), sent(tool));
+        assert!(said.to_lowercase().contains(&deep) && !said.ends_with('…'), "{name}: {said}");
+    }
+}
+
 /// `branch_delete` (a `wip/<slug>` deleted on origin: a worker's own, the
 /// Hive's any) sits beside `branch_push`: a hub tool every tier that is
 /// offered `branch_push` is offered too, deferred, never core, a write,
