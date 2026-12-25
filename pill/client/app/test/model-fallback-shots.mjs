@@ -2,7 +2,9 @@
 // With no default model picked, on the real app over a real hub (UI Quality Gate, layer 3): a new Home thread opens on the
 // model last used and runs on it; New project's team starts on it; a project whose Hive has no model says so over its
 // composer, picked there in one press; a project an agent asks for (`project.create`) comes to Inbox with its team on a
-// model, and the yes lands in its Project setup; and with nothing to run on, Enter sends nothing and asks for a model.
+// model, and the yes lands in its Project setup; and with nothing to run on, Enter sends nothing and asks for a model, in
+// the app (a new thread, and the Assistant's own whose model's account was turned off since) and in the Menu Bar popover
+// (380x520, on the desktop's pass: to Home, to a project with a long name, to the Assistant).
 // Desktop 1440x900 (mouse), Tablet 834x1194 and Phone 390x844 (finger), in Dark (ink) and Light (paper).
 //
 //   CHROME=/path/to/chrome node test/model-fallback-shots.mjs --out /tmp/model-fallback [--frames desk,tablet,phone]
@@ -34,13 +36,15 @@ const check = (what, ok, got = null) => {
 };
 const CHIP = `document.querySelector('.comp-r .u-mp-chip')`;
 const ROW = `document.querySelector('.cmp-model')`;
-/** What a row over the composer measures: inside the screen, on a ground of its own, its controls pills, on one line and,
+/** What a row over the composer measures: inside the screen, as round as the composer, on a ground of its own, its controls pills, on one line and,
  *  under a finger, 44px. */
 const MEASURE = (finger) => `(() => {
   const r = ${ROW}; if (!r) return ['no row'];
   const out = []; const b = r.getBoundingClientRect(); const s = getComputedStyle(r);
   if (b.left < 8 || b.right > innerWidth - 8) out.push('at the edge');
   if (parseFloat(s.borderTopWidth) > 0 || s.boxShadow !== 'none') out.push('a box line');
+  const round = getComputedStyle(document.querySelector('.comp')).borderTopLeftRadius;
+  if (s.borderTopLeftRadius !== round) out.push('not as round as the composer: ' + s.borderTopLeftRadius + ' ' + round);
   const seen = (e) => { for (; e; e = e.parentElement) { const g = getComputedStyle(e).backgroundColor; if (g !== 'transparent' && !g.endsWith(', 0)')) return g; } return null; };
   if (seen(r) === seen(r.parentElement)) out.push('no ground of its own: ' + seen(r));
   const mid = [...r.querySelectorAll('button')].map((c) => { const q = c.getBoundingClientRect(); return q.top + q.height / 2; });
@@ -59,11 +63,37 @@ async function mode(app, f, m) {
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${m}` });
   await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(m)} && __pill.the().status.caughtUp`, 30_000);
 }
+/** The least of a desktop shell the popover's own window needs (`shell/desktopCompanion.ts`). */
+const TRAY_SHELL = `(() => { if (!location.hash.startsWith('#/tray')) return; const calls = (globalThis.__trayCalls = []); const no = () => Promise.resolve(); globalThis.__PILL_TEST_COMPANION__ = { version: 1, isTray: true, getState: () => Promise.resolve({ platform: 'macos', tray_enabled: true, tray_active: true, hotkey: { state: 'off' } }), setTray: no, setCloseToTray: no, setHotkey: no, setRecording: no, openSystemSettings: no, openMain: (r) => (calls.push(r), no()), hide: no, quit: no, setStatus: no, onState: () => () => {}, onFocusComposer: () => () => {}, onNavigate: () => () => {} }; })();`;
+/** What does not fit in the popover: `name` shortens (`cut`: it is long) beside what `say` says and its link, all of it,
+ *  the card and Send inside the window, nothing scrolled sideways (its body scrolls by itself, the page never does). */
+const TRAY_FITS = (name, say, cut) => `(() => {
+  const el = (q) => document.querySelector(q), box = (q) => el(q).getBoundingClientRect(); const out = [];
+  if (!el(${J(name)}) || !el(${J(say)} + ' .tpop-act')) return ['not drawn'];
+  const n = el(${J(name)}), link = box(${J(say)} + ' .tpop-act'), send = box('.tpop-send'), card = box('.tpop-cap');
+  for (const q of ['.tpop', '.tpop-body', '.tpop-cap', '.tpop-rows']) if (el(q) && el(q).scrollWidth > el(q).clientWidth) out.push(q + ' is wider inside: ' + el(q).scrollWidth + ' ' + el(q).clientWidth);
+  if (Math.abs(card.left - (innerWidth - card.right)) > 1) out.push('the card is off its middle: ' + card.left + ' ' + (innerWidth - card.right));
+  if (send.right > card.right - 7) out.push('Send past the card: ' + send.right + ' ' + card.right);
+  if (link.right > send.left - 4) out.push('its link at Send: ' + link.right + ' ' + send.left);
+  if (n.getBoundingClientRect().right > link.left) out.push('the name runs into it');
+  const pill = getComputedStyle(el(${J(say)} + ' .tpop-act'));
+  if (link.height < 24 || parseFloat(pill.borderRadius) < link.height / 2 - 1 || pill.backgroundColor === getComputedStyle(el('.tpop-cap')).backgroundColor) out.push('its link is no pill: ' + link.height + ' ' + pill.borderRadius + ' ' + pill.backgroundColor);
+  const hit = document.elementFromPoint(link.right - 2, link.top + link.height / 2);
+  if (!hit?.closest('.tpop-act')) out.push('the end of its link is covered by ' + hit?.className);
+  const isCut = n.scrollWidth > n.clientWidth;
+  if (isCut !== ${!!cut}) out.push(isCut ? 'a short name is cut' : 'the premise: the name is not cut');
+  if (isCut && n.clientWidth < 80) out.push('the name is squeezed away: ' + n.clientWidth);
+  return out; })()`;
 const go = (app, to) => app.run(`(__pill.go(${J(to)}), true)`);
 const shot = async (app, name) => (await sleep(700), app.shot(join(OUT, `${name}.png`)));
 const type = async (app, words) => {
   await app.run(`(document.querySelector('.comp [contenteditable]')?.focus(), true)`);
   await app.send("Input.insertText", { text: words });
+};
+/** The words, once: a draft kept from the pass before holds them already. The caret after them, either way. */
+const typeOnce = async (app, words) => {
+  if (await app.run(`!!document.querySelector('.comp [contenteditable]')?.textContent?.includes(${J(words)})`)) await app.run(`(() => { const e = document.querySelector('.comp [contenteditable]'); e.focus(); getSelection().selectAllChildren(e); getSelection().collapseToEnd(); return true; })()`);
+  else await type(app, words);
 };
 const enter = (app, f) => (f.finger ? app.run(`(document.querySelector('.comp .snd').click(), true)`) : app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" }));
 
@@ -161,7 +191,7 @@ for (const f of FRAMES) {
       const runsOn = await app.run(`__pill.the().read("settings.defaults", {}).then((d) => d.runs_on ?? null)`);
       check(`${at}: the hub has nothing to run on`, runsOn === null, runsOn);
       const before = rows(hub, "thread").length;
-      await type(app, "Plan the launch");
+      await typeOnce(app, "Plan the launch");
       await enter(app, f);
       await app.until(`!!${ROW} || !!document.querySelector('.sub-setup')`, 10_000).catch(() => null);
       const said = await app.run(`(${ROW} || document.querySelector('.sub-setup'))?.textContent ?? null`);
@@ -175,6 +205,95 @@ for (const f of FRAMES) {
       const faults = await app.run(MEASURE(f.finger));
       check(`${at}: its row sits right`, faults.length === 0, faults);
       await shot(app, `${at}-7-no-model-picked`);
+    }
+    // The Assistant's own thread, there from before: it follows the model chosen for the Assistant, whose account was
+    // turned off since, and its row still names it.
+    const chosen = "Sonnet 5.5";
+    cmd(hub, "account.turn_on", { account: "Anthropic" });
+    cmd(hub, "harness.set_auth", { harness: "claude-code", mode: "api", provider: "Anthropic" });
+    cmd(hub, "workspace.set_assistant_model", { model: chosen, harness: "claude-code" });
+    cmd(hub, "channel.add", { name: "In-app", plugin: "dev.pill.inapp" });
+    const own = await waitFor("the Assistant's thread", () => rows(hub, "workspace")[0]?.assistant_thread);
+    cmd(hub, "account.turn_off", { account: "Anthropic" });
+    const ownRow = () => rows(hub, "thread").find((t) => t.id === own);
+    const kept = ownRow();
+    check(`${f.name}: the premise: the Assistant's thread follows it and still names it`, kept?.model === chosen && kept.follows_assistant === true, kept && { model: kept.model, follows: kept.follows_assistant });
+    for (const [m, theme] of MODES) {
+      const at = `${f.name}-${theme}`;
+      await mode(app, f, m);
+      await go(app, { project: null, screen: { kind: "thread", id: own } });
+      await app.until(`!!document.querySelector('.comp [contenteditable]')`, 30_000);
+      await sleep(1_500);
+      const runs = await app.run(`__pill.the().read("settings.defaults", {}).then((d) => d.assistant_runs)`);
+      check(`${at}: the hub says the Assistant's model cannot run`, runs === false, runs);
+      await typeOnce(app, "What is on today?");
+      await enter(app, f);
+      await app.until(`!!${ROW}`, 10_000).catch(() => null);
+      const said = await app.run(`${ROW}?.textContent ?? null`);
+      check(`${at}: the Assistant's thread asks for another`, /^Model unavailable/.test(said ?? ""), said);
+      await sleep(500);
+      const now = ownRow();
+      check(`${at}: and is sent nothing`, (now.queued ?? []).length === (kept.queued ?? []).length && now.last_seq === kept.last_seq, { queued: now.queued, last_seq: [kept.last_seq, now.last_seq] });
+      check(`${at}: its words stay`, await app.run(`document.querySelector('.comp [contenteditable]')?.textContent?.includes('What is on today?')`));
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await sleep(400);
+      const faults = await app.run(MEASURE(f.finger));
+      check(`${at}: its row sits right`, faults.length === 0, faults);
+      await shot(app, `${at}-9-assistant-model-unavailable`);
+    }
+    // The Menu Bar popover: the same thought there is held back too, its words kept, a press from where a model is set.
+    if (!f.finger) {
+      const LONG = "International partnerships and field operations";
+      const far = madeId(cmd(hub, "project.create", { name: LONG }));
+      await app.send("Page.addScriptToEvaluateOnNewDocument", { source: TRAY_SHELL });
+      for (const [m, theme] of MODES) {
+        await app.send("Emulation.setDeviceMetricsOverride", { width: 380, height: 520, deviceScaleFactor: 0, mobile: false });
+        for (const [to, value, opens] of [["home", "", "#/settings/models"], ["long-name", far, `#/p/${far}`], ["assistant", "__assistant__", "#/assistant"]]) {
+          const at = `tray-${theme}-${to}`;
+          await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${m}&at=${at}#/tray` });
+          await app.until(`!!document.querySelector('.tpop-field') && __pill.the().status.caughtUp && [...document.querySelectorAll('.tpop-sel option')].some((o) => o.value === ${J(value)})`, 30_000);
+          await app.run(`(() => { const s = document.querySelector('.tpop-sel'); s.value = ${J(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); document.querySelector('.tpop-field').focus(); return true; })()`);
+          await sleep(700);
+          const before = [rows(hub, "thread").length, ownRow().last_seq];
+          await app.send("Input.insertText", { text: "Plan the launch" });
+          await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+          const said = await app.until(`document.querySelector('.tpop-say.fault')?.textContent`, 10_000).catch(() => null);
+          check(`${at}: a model is asked for`, /^No model\s*Pick one$/.test((said ?? "").trim()), said);
+          check(`${at}: said to a screen reader`, (await app.run(`document.querySelector('.tpop-say.fault [role="alert"]')?.textContent`)) === "No model");
+          check(`${at}: nothing is sent`, J([rows(hub, "thread").length, ownRow().last_seq]) === J(before));
+          check(`${at}: the words stay`, (await app.run(`document.querySelector('.tpop-field').value`)).includes("Plan the launch"));
+          const sits = await app.run(TRAY_FITS('.tpop-dest-v', '.tpop-say.fault', to === "long-name"));
+          check(`${at}: it fits beside Send`, sits.length === 0, sits);
+          await shot(app, `${at}-8-no-model`);
+          if (to === "long-name") {
+            // The check itself: with the card as wide as what it holds, as it was once, it must not pass.
+            await app.run(`(document.head.insertAdjacentHTML('beforeend', '<style id="wide">.tpop-body,.tpop-cap{grid-template-columns:auto!important}</style>'), true)`);
+            const wide = await app.run(TRAY_FITS('.tpop-dest-v', '.tpop-say.fault', true));
+            check(`${at}: a card past the popover's edge is caught`, wide.length > 0, wide);
+            await app.run(`(document.getElementById('wide').remove(), true)`);
+          }
+          await app.run(`(document.querySelector('.tpop-say.fault .tpop-act').click(), true)`);
+          const went = await app.run(`__trayCalls.at(-1)`);
+          check(`${at}: Pick one opens where it is picked`, String(went).startsWith(opens), went);
+          await app.run(`(localStorage.removeItem('pill.tray.draft'), true)`);
+        }
+      }
+      // Sent to the project with the long name, once a model runs: its name shortens beside Open too.
+      cmd(hub, "account.turn_on", { account: "Anthropic" });
+      for (const [m, theme] of MODES) {
+        const at = `tray-${theme}-long-name`;
+        await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${m}&at=${at}-sent#/tray` });
+        await app.until(`!!document.querySelector('.tpop-field') && __pill.the().status.caughtUp && [...document.querySelectorAll('.tpop-sel option')].some((o) => o.value === ${J(far)})`, 30_000);
+        await app.run(`(() => { const s = document.querySelector('.tpop-sel'); s.value = ${J(far)}; s.dispatchEvent(new Event('change', { bubbles: true })); document.querySelector('.tpop-field').focus(); return true; })()`);
+        await sleep(700);
+        await app.send("Input.insertText", { text: "Plan the launch" });
+        await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+        const said = await app.until(`document.querySelector('.tpop-say.ok')?.textContent`, 20_000).catch(() => app.run(`document.querySelector('.tpop-say')?.textContent ?? null`));
+        check(`${at}: sent once a model runs`, (said ?? "").startsWith(`Sent to ${LONG}`), said);
+        const sits = await app.run(TRAY_FITS('.tpop-say-w', '.tpop-say.ok', true));
+        check(`${at}: what was sent fits beside Send`, sits.length === 0, sits);
+        await shot(app, `${at}-10-sent`);
+      }
     }
   } catch (e) {
     // The other sizes still run.

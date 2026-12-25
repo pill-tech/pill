@@ -16,15 +16,17 @@ import { For, Show, createEffect, createMemo, createSignal, onSettled } from "so
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { ModelContext, makeModel, useModel } from "../model";
-import { the, useRows } from "../sync";
-import { hashOf } from "../route";
+import { status, the, useRow, useRows } from "../sync";
+import { hashOf, settingsAt } from "../route";
 import { mode } from "../theme";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { answerOf } from "../asks/answerRows";
 import { sendRow } from "../asks/sendRow";
 import { clickStart, moved, pressCounts } from "../asks/focusQueue";
 import { sendInApp, useInAppChannel, useInAppOn } from "../chat/inAppData";
-import { captureTargets, noUndo, oneTap, readDraft, resolveDest, rowSignature, shiftedRows, targetOf, writeDraft } from "./trayModel";
+import { captureRuns, captureTargets, noUndo, oneTap, readDraft, resolveDest, rowSignature, shiftedRows, targetOf, writeDraft } from "./trayModel";
+import type { CaptureTarget, SaidRuns } from "./trayModel";
+import { projectHiveRole } from "../thread/execLocation";
 import { SETTINGS_ROUTE, companionApi, validRoute } from "../shell/desktopCompanion";
 import type { CompanionApi } from "../shell/desktopCompanion";
 import "../design/desktop-companion.css";
@@ -100,6 +102,22 @@ export function TrayPopover(): JSX.Element {
   const [busy, setBusy] = createSignal(false);
   const [sent, setSent] = createSignal<{ name: string; route: string } | null>(null);
   const [fault, setFault] = createSignal("");
+  /** Where a model is picked, when the thought was held back for want of one. */
+  const [pickAt, setPickAt] = createSignal("");
+  const roles = useRows("role", () => ({ kind: "role", where: { project_role: "hive" } }));
+  const assistantThread = useRow("thread", () => str(m.workspace()?.assistant_thread) || null);
+  /** Whether it has a model to run on. The line down, its row not read yet, or no answer: it goes, as ever, and the hub has the last word. */
+  const runs = async (target: CaptureTarget): Promise<boolean> => {
+    if (status()?.line !== "open" || (target.kind === "in-app" && str(m.workspace()?.assistant_thread) && !assistantThread())) return true;
+    const said = await the()
+      .read<SaidRuns>("settings.defaults", {})
+      .catch(() => null);
+    const hive = target.kind === "thread" ? projectHiveRole(roles(), target.project) : null;
+    return !said || captureRuns(target, said, m.workspace(), hive, assistantThread() ?? null);
+  };
+  /** Its Hive's model in the project's composer, the Assistant's in its header, any other's in Settings. */
+  const modelAt = (target: CaptureTarget): string =>
+    target.kind === "in-app" ? "#/assistant" : hashOf(target.project ? { project: target.project, screen: { kind: "new" } } : settingsAt("models"));
   /** The focus in the field, the caret after its words: a draft kept from before is carried on, never typed over. */
   const focusComposer = () => {
     if (!field) return;
@@ -107,20 +125,29 @@ export function TrayPopover(): JSX.Element {
     const n = field.value.length;
     field.setSelectionRange(n, n);
   };
+  /** Sent: the words go, unless more was typed as they were on their way. */
+  const letGo = (words: string) => {
+    if (text().trim() !== words) return;
+    keep("");
+    if (field) field.value = "";
+  };
   const capture = async () => {
     const words = text().trim();
     if (!words || busy()) return;
     const target = targetOf(targets(), destValue());
     if (!target) return;
     setBusy(true);
+    setSent(null);
     setFault("");
+    setPickAt("");
     try {
+      // Never a thread or a message that can only fail: the words stay, and where to pick a model is a press away.
+      if (!(await runs(target))) return void (setFault("No model"), setPickAt(modelAt(target)));
       if (target.kind === "in-app") {
         // The member's own line to their assistant, as the In-app chat sends it.
         const why = await sendInApp(str(inApp()?.name), words, [], null);
         if (why) return void setFault("Not sent");
-        keep("");
-        if (field) field.value = "";
+        letGo(words);
         return void setSent({ name: target.name, route: "#/in-app" });
       }
       const project = target.project;
@@ -135,8 +162,7 @@ export function TrayPopover(): JSX.Element {
         setFault("Not sent");
         return;
       }
-      keep("");
-      if (field) field.value = "";
+      letGo(words);
       setSent({ name, route: hashOf({ project, screen: { kind: "thread", id } }) });
     } catch {
       setFault("Not sent");
@@ -234,7 +260,7 @@ export function TrayPopover(): JSX.Element {
             placeholder="Ask or capture…"
             aria-label="Quick Capture"
             value={text()}
-            onInput={(e) => (keep(e.currentTarget.value), setSent(null), setFault(""))}
+            onInput={(e) => (keep(e.currentTarget.value), setSent(null), setFault(""), setPickAt(""))}
             onKeyDown={onComposerKey}
           />
           <div class="tpop-cap-f">
@@ -247,20 +273,27 @@ export function TrayPopover(): JSX.Element {
                       {targetOf(targets(), destValue())?.name ?? "Home"}
                     </span>
                     <Ic i="i-down" class="u-ic tpop-sel-ic" />
-                    <select class="tpop-sel" aria-label="Destination" value={destValue()} onChange={(e) => setDest(e.currentTarget.value)}>
+                    <select class="tpop-sel" aria-label="Destination" value={destValue()} onChange={(e) => (setDest(e.currentTarget.value), setFault(""), setPickAt(""))}>
                       <For each={targets()}>{(t) => <option value={t.value}>{t.name}</option>}</For>
                     </select>
                   </span>
                   <Show when={fault()}>
-                    <span class="tpop-say fault">{fault()}</span>
+                    <span class="tpop-say fault">
+                      <span role="alert">{fault()}</span>
+                      <Show when={pickAt()}>
+                        <button type="button" class="tpop-act" onClick={() => open(pickAt())}>
+                          Pick one
+                        </button>
+                      </Show>
+                    </span>
                   </Show>
                 </span>
               }
             >
               {(s) => (
                 <span class="tpop-say ok">
-                  Sent to {s().name}
-                  <button type="button" class="tpop-link" onClick={() => open(s().route)}>
+                  <span class="tpop-say-w">Sent to {s().name}</span>
+                  <button type="button" class="tpop-act" onClick={() => open(s().route)}>
                     Open
                   </button>
                 </span>

@@ -49,6 +49,47 @@ export function runsAlone(harness: string, needing: readonly string[] | null, se
   return !!set && (set.harness ? set.harness === harness : !!rowIn(index, { ...set, harness }));
 }
 
+/**
+ * Whether what one of the Assistant's threads follows runs (`RunsBy.assistant`): null where no model is `chosen` for the
+ * Assistant. One whose row names no model (`named` empty) runs as a new one does, on the default where that model cannot
+ * (`runs`, the hub's `assistant_runs`). One whose row names that model waits for it, whatever the default is (`own`, its
+ * `assistant_own_runs`). One whose row still names another runs on that one: null, as it follows none.
+ */
+export function assistantFor(chosen: StartOn | null, named: string, runs: boolean, own: boolean): boolean | null {
+  if (!chosen) return null;
+  if (!named) return runs;
+  return named === chosen.model ? own : null;
+}
+
+/** What a thread would run on, as far as the device knows. */
+export interface RunsBy {
+  own: { model: string | null; harness: string | null };
+  /** What the role it runs as names; null with none. */
+  role: { model: string | null; harness: string | null } | null;
+  /**
+   * It follows a model chosen for the Assistant: whether that runs. Null where it follows none. Its row holds a copy of
+   * that model, which stays there once it cannot run: false, the row's own (`own`) is that copy, and counts for nothing.
+   */
+  assistant: boolean | null;
+  /** Nothing need be named: the hub has a harness of its own, or what runs is not known yet. */
+  anything: boolean;
+  /** Whether new work that names nothing has a model (`startOn`). */
+  start: boolean;
+  runsAlone: (harness: string) => boolean;
+}
+
+/**
+ * Whether what is sent has something to run on, as the hub resolves it (`model_for`). A harness named alone stays that
+ * harness: the hub puts no model there that nobody chose. Nor is another put in place of one chosen for the Assistant.
+ */
+export function canRunOn(o: RunsBy): boolean {
+  const own = o.assistant === false && o.own.model ? { model: null, harness: null } : o.own;
+  if (own.model || o.role?.model || o.assistant) return true;
+  const harness = own.harness || o.role?.harness;
+  if (harness) return o.runsAlone(harness);
+  return o.anything || (o.assistant === null && o.start);
+}
+
 /** Whether the catalogue runs a model now: a row of it, and not one down or signed out. */
 export const runsNow = (index: RowIndex, v: StartOn): boolean => {
   const row = rowIn(index, { ...v });

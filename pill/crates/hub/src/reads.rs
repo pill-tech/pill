@@ -2240,7 +2240,7 @@ async fn answer_node_capacity(record: &Record, sight: Box<Sight>, name: &str, ar
 /// `settings.defaults`, for [`read_seen_here`].
 async fn answer_settings_defaults(record: &Record, with: &ReadWith<'_>, name: &str, args: Value) -> Result<Value, String> {
     let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
-    let (ws, harnesses, models, roles, accounts, runnable, needing) = record
+    let (ws, harnesses, models, roles, accounts, runnable, needing, assistant_runs, assistant_own_runs) = record
         .read(|store| {
             Ok((
                 store.find::<Workspace>(WORKSPACE_KEY)?,
@@ -2254,6 +2254,8 @@ async fn answer_settings_defaults(record: &Record, with: &ReadWith<'_>, name: &s
                 // harness is not added yet.
                 store.workspace_default()?,
                 store.harnesses_needing_a_model()?,
+                store.assistant_resolves()?,
+                store.assistant_own_runs()?,
             ))
         })
         .await
@@ -2308,6 +2310,12 @@ async fn answer_settings_defaults(record: &Record, with: &ReadWith<'_>, name: &s
         "own_harness": with.way.is_some_and(|way| way.default_harness.is_some()),
         // The added harnesses that run nothing with no model named.
         "harnesses_needing_a_model": needing,
+        // Whether an Assistant thread with no model of its own has
+        // one to run on.
+        "assistant_runs": assistant_runs,
+        // Whether the Assistant's own model runs: what one whose row
+        // names that model waits for, whatever the default is.
+        "assistant_own_runs": assistant_own_runs,
         "naming_model": job(pill_proto::SystemJob::Titles),
         "memory_model": job(pill_proto::SystemJob::Recall),
         "small_models": small_models,

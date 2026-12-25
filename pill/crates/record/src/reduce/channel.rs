@@ -711,6 +711,21 @@ pub(crate) fn assistant_runs(ctx: &Ctx) -> R<Option<(String, Option<String>)>> {
     assistant_runs_on(ctx, None)
 }
 
+/// Whether one of the Assistant's threads that names no model of its own has
+/// one to run on, as its next turn resolves it ([`crate::hub`]'s
+/// `model_for`): the Assistant's, else the workspace's default, but never
+/// one inferred past a model the member chose for the Assistant.
+pub(crate) fn assistant_resolves(ctx: &Ctx) -> R<bool> {
+    if assistant_runs(ctx)?.is_some() {
+        return Ok(true);
+    }
+    let workspace: Option<Workspace> = ctx.get(WORKSPACE_KEY)?;
+    if workspace.is_some_and(|w| w.assistant_model.is_some() && w.default_model.is_none()) {
+        return Ok(false);
+    }
+    Ok(crate::hub::default_run(ctx, None)?.is_some())
+}
+
 /// What the Assistant runs on now ([`assistant_runs`]), for one of its
 /// threads when `on` is given. A model that names no harness, where two or
 /// more added harnesses run it, runs in the oldest row the record has of

@@ -4221,6 +4221,22 @@ impl SqliteStore {
         })
     }
 
+    /// Whether an Assistant thread that names no model of its own has one to
+    /// run on: false where the model the member chose for the Assistant
+    /// cannot run and no default stands in for it
+    /// ([`reduce::channel::assistant_resolves`]).
+    pub fn assistant_resolves(&self) -> Result<bool, StoreError> {
+        self.reading(wall_clock(), reduce::channel::assistant_resolves)
+    }
+
+    /// Whether the Assistant's own model runs ([`reduce::channel::assistant_runs`]):
+    /// what an Assistant thread there already waits for, its row holding a
+    /// copy of that model, where a new one would run on the default
+    /// ([`Self::assistant_resolves`]).
+    pub fn assistant_own_runs(&self) -> Result<bool, StoreError> {
+        self.reading(wall_clock(), |ctx| Ok(reduce::channel::assistant_runs(ctx)?.is_some()))
+    }
+
     /// Whether nothing `thread` could run on resolves: not its own model,
     /// the Assistant's (for a thread that follows it), the workspace's
     /// default, the one last used, nor the hub's pick. By what could run

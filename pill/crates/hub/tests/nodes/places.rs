@@ -737,6 +737,7 @@ fn settings_read_their_defaults_catalog_versions_and_capacity() {
     assert!(defaults["assistant_picture"]["now"].is_null() && defaults["assistant_picture"]["default"].is_null(), "no picture by default: {defaults}");
     assert_eq!(defaults["timezone"]["auto"], "auto");
     assert_eq!(defaults["system_jobs"]["retired"], json!(["judge", "cleanup"]));
+    assert_eq!((&defaults["assistant_runs"], &defaults["assistant_own_runs"]), (&json!(false), &json!(false)), "no model yet for the Assistant to run on: {defaults}");
     client.done("workspace.set_timezone", json!({ "timezone": "" }));
     let auto = read(&mut client, "settings.defaults", json!({}));
     assert_eq!((&auto["timezone"]["set"], &auto["timezone"]["is_auto"]), (&json!("auto"), &json!(true)), "{auto}");

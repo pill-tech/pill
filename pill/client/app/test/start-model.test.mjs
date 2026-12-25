@@ -76,6 +76,38 @@ test("a harness named alone runs unless it needs a model, and the default is not
   assert.equal(S.runsAlone("claude-code", null, null, index), true, "not said: the hub has the last word");
 });
 
+test("a send runs on the thread's own model, its role's, or what stands behind them; never past one chosen for the Assistant", () => {
+  const none = { model: null, harness: null };
+  const can = (o) => S.canRunOn({ own: none, role: null, assistant: null, anything: false, start: false, runsAlone: (h) => h === "antigravity", ...o });
+  assert.equal(can({}), false, "nothing anywhere");
+  assert.equal(can({ own: { model: "a", harness: null } }), true);
+  assert.equal(can({ role: { model: "a", harness: null } }), true);
+  assert.equal(can({ start: true }), true, "what new work starts on");
+  assert.equal(can({ anything: true }), true, "the hub's own harness, or not known yet");
+  // A worker's role whose model went with its account, its harness left.
+  assert.equal(can({ role: { model: null, harness: "claude-code" }, start: true }), false, "no model nobody chose is put in it");
+  assert.equal(can({ role: { model: null, harness: "antigravity" } }), true, "it brings its own");
+  assert.equal(can({ assistant: true }), true);
+  assert.equal(can({ assistant: false, start: true }), false, "the Assistant's chosen model cannot run: another does not stand in");
+  // A thread there from before keeps its copy of the model that went, and of the harness it ran in.
+  assert.equal(can({ assistant: false, own: { model: "gone", harness: "claude-code" }, start: true }), false, "its row's copy of that model is no model of its own");
+  assert.equal(can({ assistant: false, own: { model: "gone", harness: "antigravity" } }), false, "nor is the harness beside it one named alone");
+  assert.equal(can({ assistant: true, own: { model: "a", harness: "claude-code" } }), true);
+  assert.equal(can({ assistant: null, own: { model: "a", harness: null } }), true, "moved to a model of its own, it follows no more");
+  assert.equal(can({ assistant: false, anything: true }), true);
+});
+
+test("an Assistant thread there already waits for the model it names; one that names none has the default's", () => {
+  const chosen = { model: "chosen", harness: "claude-code", effort: null };
+  // The Assistant's model gone, a default set: `runs` says yes, `own` no.
+  assert.equal(S.assistantFor(chosen, "", true, false), true, "names none: the default runs it");
+  assert.equal(S.assistantFor(chosen, "chosen", true, false), false, "names the one that went: held back");
+  assert.equal(S.assistantFor(chosen, "before", true, false), null, "still on the one before it: its own model runs it");
+  assert.equal(S.assistantFor(chosen, "", false, false), false);
+  assert.equal(S.assistantFor(chosen, "chosen", true, true), true);
+  assert.equal(S.assistantFor(null, "any", false, false), null, "none chosen: it follows none");
+});
+
 test("a yes to a thread's new project makes one, its ids kept on the command", () => {
   const part = (args) => ({ id: "p1", spec: { kind: "change", of: { kind: "setting", command: { name: "project.create", args } } } });
   assert.equal(E.makesProject(part({ name: "Gong" })), true);

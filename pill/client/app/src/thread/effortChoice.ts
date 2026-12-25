@@ -26,6 +26,16 @@ export function createdOn(c: Chosen, picked: boolean, inProject: boolean): { mod
 }
 
 /**
+ * What a new thread's picker shows and sends. Until a model is picked, what new work starts on (`start`) stands where
+ * the model goes: where it runs may be picked before any model is known. Once anything is picked, the start model's
+ * speed is not carried with it: only a speed the member picks is sent.
+ */
+export function shownChoice<C extends Chosen>(choice: C, picked: boolean, inProject: boolean, start: Partial<Chosen>): C {
+  if (inProject || choice.model) return choice;
+  return { ...choice, ...start, ...(picked ? { speed: null } : {}) };
+}
+
+/**
  * The `thread.handoff` a change of a thread's choice from `was` to `c` sends; null when neither its model, its harness,
  * its effort nor its place changed. In a project the model, harness and effort are Hive's: only the place moves.
  *

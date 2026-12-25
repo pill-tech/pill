@@ -1,7 +1,7 @@
-/* No model to run on, said over the composer with the way out beside it (`Composer`, `HiveModel`): one soft container on
-   the composer's own tone, no line round it, its controls pills. On a phone the words take a line of their own and the
+/* No model to run on, said over the composer with the way out beside it (`Composer`, `NoModel`): one soft container on
+   the composer's own tone and as round as it, no line round it, its controls pills. On a phone the words take a line of their own and the
    controls go under them together. */
-.cmp-model{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;padding:8px 8px 8px 16px;border-radius:var(--u-r-window,16px);
+.cmp-model{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;padding-block:8px;padding-inline:16px 8px;border-radius:var(--u-r-panel,12px);
   background:var(--u-panel,var(--panel));color:var(--text)}
 .cmp-model-w{flex:1 1 160px;min-width:0;padding-block:4px;font:var(--t-ui)}
 .cmp-model-a{display:flex;flex-wrap:wrap;gap:8px;min-width:0}

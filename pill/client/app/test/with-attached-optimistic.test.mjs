@@ -178,7 +178,8 @@ test("Composer: a new discussion carrying parts opens at once only where words a
   assert.ok(branchAt > 0, "the optimistic branch");
   assert.ok(waitAt > branchAt, "the wait for the hub's word stays for a Home thread not known to be set up");
   // Only a model the member picked counts: the one last used is sent too (`says()`), but may be set up no more (#63340).
-  assert.match(composer, /const named = Object\.keys\(createdOn\(c, picked\(\), inProject\(\)\)\)\.length > 0;\n\s+const atOnce = !!\(props\.project \|\| about \|\| named \|\| hub\.setup\(\)\.ready === true\);/);
+  // So it reads `choice()`, what was picked, never what is shown: that takes the default model once a place is picked.
+  assert.match(composer, /const named = Object\.keys\(createdOn\(choice\(\), picked\(\), inProject\(\)\)\)\.length > 0;\n\s+const atOnce = !!\(props\.project \|\| about \|\| named \|\| hub\.setup\(\)\.ready === true\);/);
   // Drawn with what it carries, then sent right behind thread.create, before the composer clears and the thread opens.
   // Sent, then drawn in the same beat knowing the command's id (residual B: its queued row is known by it), then opened.
   const sentAt = branch.indexOf('const sent = p.send("thread.send_attached", sendArgs(id, body, x.notes, x.refs, false, tagged as unknown as Json[], inline));');
