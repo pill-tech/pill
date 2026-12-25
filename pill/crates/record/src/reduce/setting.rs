@@ -5953,7 +5953,9 @@ fn retention_text(retention: &pill_proto::storage::NodeRetentionSettings) -> Str
     parts.join(" · ")
 }
 
-/// Where runs start, in words for the member's ask.
+/// Where runs start, in words for the member's ask. The thread raising it
+/// reads it back, so a sandbox provider its work is outside the reach of is
+/// said as one that is not there is (`plain::sandbox_provider_name`).
 pub(crate) fn target_text(ctx: &Ctx, target: Option<&pill_proto::targets::ExecTarget>) -> R<String> {
     use pill_proto::targets::ExecTarget;
     let node = |id: &NodeId| -> R<String> { Ok(ctx.get::<Node>(id.as_str())?.map(|n| n.name).unwrap_or_else(|| "a machine".into())) };
@@ -5962,19 +5964,17 @@ pub(crate) fn target_text(ctx: &Ctx, target: Option<&pill_proto::targets::ExecTa
         Some(ExecTarget::Vm { node: id }) => format!("The Isolated VM on {}", node(id)?),
         Some(ExecTarget::Node { node: id }) => format!("{}, directly", node(id)?),
         Some(ExecTarget::Sandbox { provider }) => {
-            let named = ctx
-                .get::<Workspace>(WORKSPACE_KEY)?
-                .and_then(|w| w.sandbox_providers.into_iter().find(|p| &p.id == provider).map(|p| p.name))
-                .unwrap_or_else(|| "a provider's".into());
+            let sight = super::plain::sight_of(ctx)?;
+            let named = super::plain::sandbox_provider_name(ctx, provider.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider's".into());
             format!("A {named} sandbox")
         }
         Some(ExecTarget::SandboxAuto) => "A sandbox, from each provider that runs threads in turn".to_owned(),
         Some(ExecTarget::SandboxChain { providers }) => {
-            let ws = ctx.get::<Workspace>(WORKSPACE_KEY)?;
-            let names: Vec<String> = providers
+            let sight = super::plain::sight_of(ctx)?;
+            let names = providers
                 .iter()
-                .map(|id| ws.as_ref().and_then(|w| w.sandbox_providers.iter().find(|p| &p.id == id)).map(|p| p.name.clone()).unwrap_or_else(|| "a provider".into()))
-                .collect();
+                .map(|id| Ok(super::plain::sandbox_provider_name(ctx, id.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider".into())))
+                .collect::<R<Vec<String>>>()?;
             format!("A sandbox: {}", names.join(", else "))
         }
     })

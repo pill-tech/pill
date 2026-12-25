@@ -1973,3 +1973,212 @@ fn a_provider_waited_on_stays_and_its_settled_waits_go_with_it() {
     assert!(w.store.find::<Provider>("deciders").unwrap().is_none());
     assert_eq!(waits(&w), 0, "no wait is left on a provider that is gone");
 }
+
+// ------------- A sandbox provider's name across a wall (`itm_01MAQAS1892G4PYAET9PV8DSTD`)
+
+/// An id no sandbox provider has.
+const NO_PROVIDER: &str = "sbx_01JD0000000000000000000099";
+
+fn only(project: &ProjectId) -> Option<Reach> {
+    Some(Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, ..Reach::nowhere() })
+}
+
+/// An integrated provider called `name` that runs threads, serving every
+/// work until [`reaches_only`] says otherwise.
+fn lab(w: &mut World, plugin: &str, name: &str) -> SandboxProviderId {
+    w.ok(w.member(), command("sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": plugin, "name": name })));
+    let added = sandbox_providers(w).into_iter().find(|p| p.name == name).expect("the premise: a provider");
+    assert!(added.supports_threads() && added.reach.is_none(), "the premise: it runs threads, for every work");
+    added.id
+}
+
+fn reaches_only(w: &mut World, provider: &SandboxProviderId, reach: Option<Reach>) {
+    w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::SandboxProvider { provider: provider.clone() }, reach, force: true }));
+}
+
+/// A project in a sealed compartment of its own, and a thread in it.
+fn sealed_project(w: &mut World, name: &str) -> (ProjectId, ThreadId) {
+    let project = w.project(name);
+    let sealed: CompartmentId = made(&w.ok(w.member(), command("compartment.create", serde_json::json!({ "name": name, "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", serde_json::json!({ "project": project, "compartment": sealed })));
+    let thread = w.thread(Some(&project), "Client work");
+    (project, thread)
+}
+
+/// All a thread reads back of the ask its `command` raises: its title, then
+/// what each part says it is now, would be, and the blocks it is reviewed by.
+fn ask_read(w: &mut World, thread: &ThreadId, command: Command) -> String {
+    let name = command.name();
+    let applied = w.ok(World::agent(thread), command);
+    assert!(asked(&applied), "{name}: {:?}", applied.output);
+    let ask = w.ask(&raised(&applied));
+    let mut read = vec![ask.title.clone(), serde_json::to_string(&ask.blocks).unwrap()];
+    for part in &ask.parts {
+        let PartSpec::Change { before, after, .. } = &part.spec else { panic!("{name}: {:?}", part.spec) };
+        read.extend([format!("before: {before}"), format!("after: {after}"), serde_json::to_string(&part.blocks).unwrap()]);
+    }
+    read.join("\n")
+}
+
+/// Each setting that says a sandbox provider it is given, naming `it`.
+fn naming(project: &ProjectId, shared: &SandboxProviderId, it: &str) -> Vec<(&'static str, Command)> {
+    let (one, chain, chain_last) = (format!("sandbox:{it}"), format!("sandbox:{it},{shared}"), format!("sandbox:{shared},{it}"));
+    let mut all = vec![
+        ("reordered", command("sandbox_provider.reorder", serde_json::json!({ "providers": [it] }))),
+        ("another's new name", provider_update(shared, serde_json::json!({ "name": it }))),
+    ];
+    for target in [one, chain, chain_last] {
+        all.push(("where new runs start", command("workspace.set_target", serde_json::json!({ "target": target }))));
+        all.push(("where a project runs", command("project.set_target", serde_json::json!({ "project": project, "target": target }))));
+        all.push(("where its discussions run", command("project.set_discussion_target", serde_json::json!({ "project": project, "target": target }))));
+    }
+    all
+}
+
+/// The ask a thread raises reads the same, byte for byte, for a sandbox
+/// provider that does not cover its work as for one that is not there:
+/// another open project's, a sealed compartment's, and, from inside a
+/// sealed compartment, every open project's and another compartment's. One
+/// that covers it, or that has no reach of its own, is named.
+#[test]
+fn a_sandbox_provider_past_the_threads_reach_is_asked_about_as_one_not_there() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let office = w.project("The office move");
+    let open = w.thread(Some(&launch), "Print quotes");
+    let (client_a, sealed) = sealed_project(&mut w, "Client A");
+    let (client_b, _) = sealed_project(&mut w, "Client B");
+    let shared = lab(&mut w, "boat.dev", "Shared lab");
+    let walled = lab(&mut w, "e2b.dev", "Walled lab");
+    for (what, thread, project, reach, told) in [
+        ("open, another open project's", &open, &launch, only(&office), false),
+        ("open, a sealed compartment's", &open, &launch, only(&client_a), false),
+        ("sealed, every open project's", &sealed, &client_a, Some(Reach::everywhere()), false),
+        ("sealed, an open project's", &sealed, &client_a, only(&office), false),
+        ("sealed, another compartment's", &sealed, &client_a, only(&client_b), false),
+        ("open, its own project's", &open, &launch, only(&launch), true),
+        ("open, every open project's", &open, &launch, Some(Reach::everywhere()), true),
+        ("sealed, its own project's", &sealed, &client_a, only(&client_a), true),
+    ] {
+        reaches_only(&mut w, &walled, reach);
+        for ((setting, naming_it), (_, naming_none)) in naming(project, &shared, walled.as_str()).into_iter().zip(naming(project, &shared, NO_PROVIDER)) {
+            let (it, none) = (ask_read(&mut w, thread, naming_it), ask_read(&mut w, thread, naming_none));
+            assert!(!none.contains("Walled lab"), "{what}, {setting}: {none}");
+            if told {
+                assert!(it.contains("Walled lab"), "{what}, {setting}: one that covers it goes unnamed: {it}");
+            } else {
+                assert_eq!(it, none, "{what}, {setting}: told apart from one not there");
+            }
+        }
+    }
+    // One with no reach of its own serves every work, sealed included.
+    for (thread, project) in [(&open, &launch), (&sealed, &client_a)] {
+        for (setting, naming_it) in naming(project, &walled, shared.as_str()) {
+            let it = ask_read(&mut w, thread, naming_it);
+            assert!(it.contains("Shared lab"), "{setting}: {it}");
+        }
+    }
+}
+
+/// What a setting is now is kept the same way: where new runs start, and
+/// (from an open thread, which sees another open project) that project's
+/// runs and discussions and its role's threads, set to a provider past the
+/// thread's reach, read as set to one since removed. (A provider is never
+/// narrowed away from a project or a role set to it, so a thread's own
+/// project is never set to one past its reach.)
+#[test]
+fn a_target_set_to_a_sandbox_provider_past_the_threads_reach_reads_as_one_removed() {
+    // The asks of a thread (sealed or open) clearing each target it may ask
+    // about, all naming one provider that reaches the other project and,
+    // where `covers`, the thread's own; removed first where `removed`.
+    let reads = |inside: bool, covers: bool, chain: bool, removed: bool| -> Vec<String> {
+        let mut w = World::new();
+        let office = w.project("The office move");
+        let (project, thread) = if inside {
+            sealed_project(&mut w, "Client A")
+        } else {
+            let project = w.project("Spring launch");
+            let thread = w.thread(Some(&project), "Print quotes");
+            (project, thread)
+        };
+        let shared = lab(&mut w, "boat.dev", "Shared lab");
+        let walled = lab(&mut w, "e2b.dev", "Walled lab");
+        let projects = if covers { vec![office.clone(), project] } else { vec![office.clone()] };
+        reaches_only(&mut w, &walled, Some(Reach { projects: ProjectReach::Only { projects }, ..Reach::nowhere() }));
+        let target = if chain { format!("sandbox:{walled},{shared}") } else { format!("sandbox:{walled}") };
+        let role: RoleId = made(&w.ok(w.member(), command("role.create", serde_json::json!({ "scope": { "kind": "project", "project": office }, "name": "Movers", "target": target }))));
+        let set = |target: Option<&str>| {
+            [
+                command("workspace.set_target", serde_json::json!({ "target": target })),
+                command("project.set_target", serde_json::json!({ "project": office, "target": target })),
+                command("project.set_discussion_target", serde_json::json!({ "project": office, "target": target })),
+            ]
+        };
+        for setting in set(Some(&target)) {
+            w.ok(w.member(), setting);
+        }
+        if removed {
+            w.ok(w.member(), command("sandbox_provider.remove", serde_json::json!({ "provider": walled })));
+            assert_eq!(w.store.find::<Role>(role.as_str()).unwrap().unwrap().target, Some(target.parse().unwrap()), "the premise: the target is kept");
+        }
+        let clear_role = command("role.update", serde_json::json!({ "role": role, "clear": ["target"] }));
+        // A sealed thread sees no open project: the workspace's alone.
+        let asks = if inside { 1 } else { 4 };
+        set(None).into_iter().chain([clear_role]).take(asks).map(|clearing| ask_read(&mut w, &thread, clearing)).collect()
+    };
+    for inside in [false, true] {
+        let gone = reads(inside, false, false, true);
+        assert!(gone.iter().all(|read| read.contains("A a provider's sandbox")), "sealed {inside}: {gone:?}");
+        assert_eq!(reads(inside, false, false, false), gone, "sealed {inside}: told apart from one removed");
+        for read in reads(inside, true, false, false) {
+            assert!(read.contains("A Walled lab sandbox"), "sealed {inside}: one that covers it goes unnamed: {read}");
+        }
+        // A list drops a provider removed (`targets::sandbox_provider_gone`),
+        // so none is left naming one: said in the words one not there has.
+        for read in reads(inside, false, true, false) {
+            assert!(!read.contains("Walled lab") && read.contains("A sandbox: a provider, else Shared lab"), "sealed {inside}: {read}");
+        }
+        for read in reads(inside, true, true, false) {
+            assert!(read.contains("A sandbox: Walled lab, else Shared lab"), "sealed {inside}: {read}");
+        }
+    }
+}
+
+/// A role in another open project, made or changed to run in that project's
+/// own provider: the member is asked, and the thread asking, past that
+/// provider's reach, reads it as one not found. (An id that is not there is
+/// refused before anything is asked, so no ask names one: `plain`'s own
+/// tests hold the two to the same words.)
+#[test]
+fn a_role_of_another_project_never_names_its_sandbox_provider_to_a_thread_outside_it() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let office = w.project("The office move");
+    let shared = lab(&mut w, "boat.dev", "Shared lab");
+    let walled = lab(&mut w, "e2b.dev", "Walled lab");
+    let scope = serde_json::json!({ "kind": "project", "project": office });
+    let role: RoleId = made(&w.ok(w.member(), command("role.create", serde_json::json!({ "scope": scope, "name": "Movers" }))));
+    let outside = w.thread(Some(&launch), "Print quotes");
+    for (reach, told) in [(only(&office), false), (Some(Reach::everywhere()), true), (None, true)] {
+        match reach {
+            Some(reach) => reaches_only(&mut w, &walled, Some(reach)),
+            None => {
+                w.ok(w.member(), Command::ReachSet(ReachSet { inherit: true, target: ReachTarget::SandboxProvider { provider: walled.clone() }, reach: None, force: true }));
+            }
+        }
+        for (target, words) in [
+            (format!("sandbox:{walled}"), "one not found sandbox"),
+            (format!("sandbox:{walled},{shared}"), "one not found, then Shared lab"),
+        ] {
+            for asking in [
+                command("role.create", serde_json::json!({ "scope": scope, "name": "Packers", "target": target })),
+                command("role.update", serde_json::json!({ "role": role, "target": target })),
+            ] {
+                let name = asking.name();
+                let read = ask_read(&mut w, &outside, asking);
+                assert_eq!(read.contains("Walled lab"), told, "{name} to {target}: {read}");
+                assert_eq!(read.contains(words), !told, "{name} to {target}: {read}");
+            }
+        }
+    }
+}

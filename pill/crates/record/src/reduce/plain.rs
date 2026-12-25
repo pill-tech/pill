@@ -814,13 +814,13 @@ fn looks_like_id(text: &str) -> bool {
 /// What a thread asking sees by: its work, and whether it is a contact's
 /// conversation (which sees no skill and no MCP server, as a read shows
 /// it none).
-struct Sight {
+pub(super) struct Sight {
     reaching: Reaching,
     contact: bool,
 }
 
 /// The sight of the thread a command is from; none for anyone else.
-fn sight_of(ctx: &Ctx) -> R<Option<Sight>> {
+pub(super) fn sight_of(ctx: &Ctx) -> R<Option<Sight>> {
     Ok(match &ctx.actor {
         Actor::Thread { thread } => match ctx.get::<Thread>(thread.as_str())? {
             Some(row) => Some(Sight { reaching: super::reach::reaching(ctx, &row)?, contact: row.contact_conversation() }),
@@ -834,6 +834,20 @@ fn sight_of(ctx: &Ctx) -> R<Option<Sight>> {
 /// asking.
 fn provider_reached(ctx: &Ctx, mine: &Sight, name: &str) -> bool {
     matches!(ctx.get::<Account>(name), Ok(Some(account)) if mine.reaching.covers(&account.reach))
+}
+
+/// A sandbox provider's name, by its id, where whoever asks may be told it:
+/// a thread only of one that covers its work (`targets::provider_covers`;
+/// one with no reach of its own covers every work), anyone else of any.
+/// None alike for one that is not there, one out of the thread's reach and
+/// one with no name, so what is said of an id never tells them apart.
+pub(super) fn sandbox_provider_name(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Option<String>> {
+    let reaching = sight.map(|mine| &mine.reaching);
+    Ok(ctx
+        .get::<Workspace>(WORKSPACE_KEY)?
+        .and_then(|w| w.sandbox_providers.into_iter().find(|p| p.id.as_str() == id && pill_proto::targets::provider_covers(reaching, p)))
+        .map(|p| p.name.trim().to_owned())
+        .filter(|name| !name.is_empty()))
 }
 
 /// A row's name, by its id: what a member would know it by. A row the
@@ -871,12 +885,7 @@ fn name_seen(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Name> {
         "wk" => RowKind::WikiPage,
         "skl" => RowKind::Skill,
         "mcp" => RowKind::McpServer,
-        "sbx" => {
-            let workspace = ctx.get::<Workspace>(WORKSPACE_KEY)?;
-            return Ok(workspace
-                .and_then(|w| w.sandbox_providers.into_iter().find(|p| p.id.as_str() == id).map(|p| p.name))
-                .map_or(Name::NotFound, Name::Is));
-        }
+        "sbx" => return Ok(sandbox_provider_name(ctx, id, sight)?.map_or(Name::NotFound, Name::Is)),
         _ => return Ok(Name::Unknown),
     };
     let body: Option<String> = ctx
@@ -1742,6 +1751,123 @@ pub(crate) fn asks_first_words(asks_first: AsksFirst) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sandbox provider is named to a thread only where it covers the
+    /// thread's work, both ways across a sealed wall; to the member and the
+    /// hub, always. Out of reach, each way a target or an id is said reads,
+    /// byte for byte, as an id that is not there does.
+    #[test]
+    fn a_sandbox_provider_out_of_reach_is_said_as_one_that_is_not_there() {
+        use crate::RecordStore;
+        use pill_proto::targets::ExecTarget;
+
+        const MISSING: &str = "sbx_01JD0000000000000000000099";
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let command = |name: &str, args: Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}")) };
+        let mut sent = 0;
+        let mut send = |name: &str, args: Value| -> String {
+            sent += 1;
+            match store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command(name, args)), 1_000).unwrap().output {
+                Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        };
+        let mut project = |name: &str, sealed: bool| -> (ProjectId, Actor) {
+            let project = send("project.create", serde_json::json!({ "name": name }));
+            if sealed {
+                let compartment = send("compartment.create", serde_json::json!({ "name": name, "sealed": true }));
+                send("project.set_compartment", serde_json::json!({ "project": project, "compartment": compartment }));
+            }
+            let thread = send("thread.create", serde_json::json!({ "project": project, "title": "Work" }));
+            (ProjectId::parse(&project).unwrap(), Actor::Thread { thread: ThreadId::parse(&thread).unwrap() })
+        };
+        let (launch_project, launch) = project("Launch", false);
+        let (office_project, office) = project("Office", false);
+        let (client_a_project, client_a) = project("Client A", true);
+        let (client_b_project, client_b) = project("Client B", true);
+
+        let only = |project: &ProjectId| Some(Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, ..Reach::nowhere() });
+        // Each provider: its name as kept, its reach, and the threads told it.
+        let providers: Vec<(&str, Option<Reach>, Vec<&Actor>)> = vec![
+            ("Shared lab", None, vec![&launch, &office, &client_a, &client_b]),
+            ("  Padded lab ", None, vec![&launch, &office, &client_a, &client_b]),
+            ("Open lab", Some(Reach::everywhere()), vec![&launch, &office]),
+            ("Office lab", only(&office_project), vec![&office]),
+            ("Client A lab", only(&client_a_project), vec![&client_a]),
+            ("Client B lab", only(&client_b_project), vec![&client_b]),
+            ("Nowhere lab", Some(Reach::nowhere()), vec![]),
+        ];
+        let id = |n: usize| format!("sbx_01JD00000000000000000000{n:02}");
+        let kept = |n: usize, name: &str, reach: &Option<Reach>| -> SandboxProvider {
+            serde_json::from_value(serde_json::json!({ "id": id(n), "name": name, "kind": "integrated", "plugin": "boat.dev", "added_at": 0, "reach": reach })).unwrap()
+        };
+        let mut rows: Vec<SandboxProvider> = providers.iter().enumerate().map(|(n, (name, reach, _))| kept(n, name, reach)).collect();
+        // One with no name of its own is said as one not found, to anyone.
+        let nameless = providers.len();
+        rows.push(kept(nameless, " \t ", &None));
+        let shared = id(0);
+
+        // All that is said of `it`, wherever an ask says a sandbox provider.
+        let said = |ctx: &Ctx, it: &str| -> R<Vec<String>> {
+            let sight = sight_of(ctx)?;
+            let mut said = vec![match name_seen(ctx, it, sight.as_ref())? {
+                Name::Is(name) => format!("is {name}"),
+                Name::NotFound => "not found".to_owned(),
+                Name::Unknown => "unknown".to_owned(),
+            }];
+            for target in [format!("sandbox:{it}"), format!("sandbox:{it},{shared}"), format!("sandbox:{shared},{it}")] {
+                // The shared one's own chain names it once alone.
+                let Ok(target) = target.parse::<ExecTarget>() else { continue };
+                said.push(super::super::setting::target_text(ctx, Some(&target))?);
+                let role = |target: Option<ExecTarget>| -> Role {
+                    let a = serde_json::from_value(serde_json::json!({ "scope": { "kind": "project", "project": launch_project }, "name": "Builder", "target": target })).unwrap();
+                    super::super::setup::role_made(&a, RoleId::parse("rol_01JD0000000000000000000000").unwrap(), Vec::new())
+                };
+                let (with, without) = (role(Some(target.clone())), role(None));
+                said.push(format!("{:?}", role_words(ctx, &without, &with)?));
+                said.push(format!("{:?}", role_words(ctx, &with, &without)?));
+                let create = command("role.create", serde_json::json!({ "scope": { "kind": "workspace" }, "name": "Builder", "target": target }));
+                said.push(format!("{:?} {:?}", words(ctx, &create)?, fields(ctx, &create)?));
+            }
+            for asked in [
+                command("sandbox_provider.reorder", serde_json::json!({ "providers": [it] })),
+                command("sandbox_provider.update", serde_json::json!({ "provider": shared, "name": it })),
+            ] {
+                said.push(format!("{:?} {:?}", words(ctx, &asked)?, fields(ctx, &asked)?));
+            }
+            Ok(said)
+        };
+
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                let mut workspace: Workspace = ctx.need(WORKSPACE_KEY)?;
+                workspace.sandbox_providers = rows;
+                ctx.put(&mut workspace)?;
+                for (who, actor) in [("the member", &member), ("the hub", &Actor::Hub), ("Launch", &launch), ("Office", &office), ("Client A", &client_a), ("Client B", &client_b)] {
+                    ctx.actor = actor.clone();
+                    let missing = said(ctx, MISSING)?;
+                    assert_eq!(missing[0], "not found", "{who}");
+                    assert_eq!(missing[1], "A a provider's sandbox", "{who}");
+                    assert!(missing.iter().any(|words| words == "A sandbox: a provider, else Shared lab"), "{who}: {missing:?}");
+                    assert!(missing.iter().any(|words| words == "A sandbox: Shared lab, else a provider"), "{who}: {missing:?}");
+                    for (n, (name, _, told)) in providers.iter().enumerate() {
+                        let words = said(ctx, &id(n))?;
+                        if !matches!(actor, Actor::Thread { .. }) || told.contains(&actor) {
+                            let name = name.trim();
+                            assert_eq!(words[0], format!("is {name}"), "{who} is told of {name}");
+                            assert_eq!(words[1], format!("A {name} sandbox"), "{who}: {name}, trimmed");
+                            assert!(words.iter().all(|words| words.contains(name)), "{who}: {name} in each: {words:?}");
+                        } else {
+                            assert_eq!(words, missing, "{who}: {name} reads apart from one not there");
+                        }
+                    }
+                    assert_eq!(said(ctx, &id(nameless))?, missing, "{who}: one with no name");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
 
     /// A contact's conversation is named no skill and no MCP server, as a
     /// read shows it none, whatever their audience; other work their
