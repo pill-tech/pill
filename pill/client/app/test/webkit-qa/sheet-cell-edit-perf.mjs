@@ -19,8 +19,8 @@
 //     the formula bar's Enter with its cell scrolled away, the inline editor opened (F2) on a cell scrolled away, Find's
 //     jump, frozen panes' edges and an editor opened in a frozen pane, in a frozen column scrolled down and in a frozen
 //     row scrolled sideways): where the grid scrolled and whether the active cell shows after each; `--strict-reveal 1`
-//     fails the run on one that does not. An editor's `clear` (reported, never failed on) says which of its left end,
-//     middle and right end nothing lies over: a row head or a frozen pane may.
+//     fails the run on one that does not, or was never read. An editor's `clear` (reported, never failed on) says which
+//     of its left end, middle and right end nothing lies over: a row head or a frozen pane may.
 //   --mode shots            screenshots for a visual sign-off (--shots <folder>), Dark and Light: on desktop and ipad the
 //     inline editor opened on a cell scrolled away (beside its thread), on tablet and phone (834x1194, 390x844, by
 //     touch) the workbook Expanded and its editor opened by a double tap, then on that cell scrolled away
@@ -1002,7 +1002,8 @@ async function revealSteps(browser, view, demo, engine, report) {
     await f.ctx.close();
   }
   report.dom.push({ label: LABEL, engine, view: `${view.id}/reveal`, steps });
-  const missed = Object.values(steps).some((v) => Array.isArray(v) && v.some((w) => w === "inView=false" || (/^misses=/.test(w) && w !== "misses=0")));
+  // A step never read (the frozen panes' steps threw, the panes never stuck, an editor never opened) is a miss too.
+  const missed = Object.values(steps).some((v) => Array.isArray(v) && (!v.some((w) => /^inView=/.test(w)) || v.some((w) => w === "inView=false" || w === "editor=not opened" || (/^misses=/.test(w) && w !== "misses=0"))));
   console.log(`${LABEL} ${engine} ${view.id} REVEAL ${missed ? "MISSED" : "IN VIEW"} ${J(steps)}`);
   if (missed) report.revealMissed = (report.revealMissed ?? 0) + 1;
 }
