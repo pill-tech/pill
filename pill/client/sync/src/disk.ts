@@ -394,7 +394,8 @@ const STORES = ["base", "rows", "meta", "runs", "outbox"];
 /**
  * How long opening the device's database may take. A browser can leave an open pending for good (another tab's old
  * connection that never steps aside, a database process wedged after the app was put away on iOS): past this, the open
- * fails, so the start goes on without the copy rather than wait on it ("Connecting…" for good).
+ * fails, so the start goes on without the copy rather than wait on it ("Connecting…" for good). Time that ran out while
+ * the page was frozen (`FREEZE_OVERSHOOT_MS`) is given again, once for each open.
  */
 export const OPEN_TIMEOUT_MS = 5_000;
 /**
@@ -407,6 +408,8 @@ export const LOAD_FIRST_TIMEOUT_MS = 8_000;
  * `Pill.start` ends a worker whose engine is not ready within `START_TIMEOUT_MS`, which this stays under.
  */
 export const LOAD_FIRST_MOST_MS = 10_000;
+/** The least the worker gives the launch's read, however little of the start its own load left: enough for a healthy copy. */
+export const LOAD_FIRST_MIN_MS = 500;
 /**
  * How long the second read (`loadRest`) may go without getting anywhere: as long as the first. Past it the engine takes
  * the copy whole from the hub, rather than say "Syncing" for good.
@@ -420,9 +423,9 @@ export const LOAD_RUNS_TIMEOUT_MS = 8_000;
  */
 export const LOAD_MOST_STALLS = 8;
 /**
- * A read's timer that runs this much later than it was set for was held up with the whole page (a tab frozen in the
- * background), not by the database: what the database answered meanwhile is still to be heard. Longer than a busy worker
- * holds a timer up.
+ * An open's or a read's timer that runs this much later than it was set for was held up with the whole page (a tab
+ * frozen in the background), not by the database: what the database answered meanwhile is still to be heard. Longer than
+ * a busy worker holds a timer up.
  */
 export const FREEZE_OVERSHOOT_MS = 1_000;
 
@@ -735,7 +738,22 @@ export class IdbDisk implements Disk {
       };
       const open = this.factory.open(`pill-sync:${this.name}`, VERSION);
       if (this.openTimeoutMs > 0 && Number.isFinite(this.openTimeoutMs)) {
-        timer = setTimeout(() => fail(new DiskTimeout(`opening the device's database took longer than ${this.openTimeoutMs} ms`)), this.openTimeoutMs);
+        let thawed = false;
+        let setFor = 0;
+        const lookIn = () => {
+          setFor = performance.now() + this.openTimeoutMs;
+          timer = setTimeout(look, this.openTimeoutMs);
+        };
+        const look = () => {
+          // Frozen with the page: the open may have been answered meanwhile, and is heard only after this. Its time is
+          // given again, once. A read waiting on it keeps its own bound (`bounded`): the launch's never passes its most.
+          if (!thawed && performance.now() - setFor >= FREEZE_OVERSHOOT_MS) {
+            thawed = true;
+            return lookIn();
+          }
+          fail(new DiskTimeout(`opening the device's database took longer than ${this.openTimeoutMs} ms`));
+        };
+        lookIn();
       }
       open.onupgradeneeded = (event: IDBVersionChangeEvent) => {
         // Made afresh after this disk had it open: deleted or evicted under the page.
