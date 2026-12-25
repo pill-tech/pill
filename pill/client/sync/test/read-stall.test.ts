@@ -347,27 +347,46 @@ test("the launch's read, with nothing left of the start, fails at once and begin
 
 // --- What is left of the page's wait once the worker has loaded. ---
 
-/** Any time: the page's and the worker's `performance.now()` both count from here. */
+/** Any time. */
 const ORIGIN = 1_700_000_000_000;
+const HOUR = 3_600_000;
 
-/** `performance` for this test: `now()` is `age.ms`, counted from `ORIGIN`. */
-function agedClock(t: TestContext) {
-  const age = { ms: 0 };
-  t.mock.method(performance, "now", () => age.ms);
-  t.mock.getter(performance, "timeOrigin", () => ORIGIN);
-  return age;
+/** The clocks of whichever context runs, the page or its worker: its age, its `timeOrigin`, and the wall clock. */
+function clocksOf(t: TestContext) {
+  const at = { age: 0, origin: ORIGIN, wall: ORIGIN };
+  t.mock.method(performance, "now", () => at.age);
+  t.mock.getter(performance, "timeOrigin", () => at.origin);
+  t.mock.method(Date, "now", () => at.wall);
+  return at;
+}
+
+/** What each launch's read is given at most, as its disk is told; the read itself is not made. */
+function mostsOf(t: TestContext) {
+  const mosts: unknown[] = [];
+  t.mock.method(IdbDisk.prototype, "loadFirst", function (this: { loadFirstMostMs?: number }) {
+    mosts.push(this.loadFirstMostMs);
+    return Promise.resolve(null);
+  });
+  return mosts;
 }
 
 let workers = 0;
+/** The tests whose `self` is put back at their end already. */
+const mended = new WeakSet<TestContext>();
 
 /** The worker's module loaded afresh, over a scope the test plays: what it posted, and the page's messages to it. */
 async function freshWorker(t: TestContext) {
-  const real = Object.getOwnPropertyDescriptor(globalThis, "self");
+  // Once a test, before its first worker: a later one would take the worker before it for the real `self`, and `after`
+  // hooks run in the order they were given, so the last to put one back would leave that.
+  if (!mended.has(t)) {
+    mended.add(t);
+    const real = Object.getOwnPropertyDescriptor(globalThis, "self");
+    t.after(() => (real ? Object.defineProperty(globalThis, "self", real) : delete (globalThis as { self?: unknown }).self));
+  }
   const posted: ToPage[] = [];
   const listeners: Array<(e: MessageEvent) => void> = [];
   const self = { postMessage: (m: ToPage) => void posted.push(m), addEventListener: (type: string, fn: (e: MessageEvent) => void) => void (type === "message" && listeners.push(fn)) };
   Object.defineProperty(globalThis, "self", { value: self, configurable: true, writable: true });
-  t.after(() => (real ? Object.defineProperty(globalThis, "self", real) : delete (globalThis as { self?: unknown }).self));
   await import(`../src/worker.js?stall=${++workers}`);
   const send = (data: unknown) => {
     for (const fn of listeners) fn({ data } as MessageEvent);
@@ -386,11 +405,29 @@ async function initPosted(port: Partial<Port> = {}) {
   return posted[0]!;
 }
 
-test("the page says when its wait for the worker began, on the clock the two share", async (t) => {
-  const age = agedClock(t);
-  age.ms = 5_000;
+test("a test that loads several workers leaves `self` as it found it, there or not", async (t) => {
+  const found = Object.getOwnPropertyDescriptor(globalThis, "self");
+  t.after(() => (found ? Object.defineProperty(globalThis, "self", found) : delete (globalThis as { self?: unknown }).self));
+  const own: PropertyDescriptor = { value: { real: true }, configurable: true, writable: true, enumerable: false };
+  for (const [what, before] of [["not there", undefined], ["there", own]] as const) {
+    delete (globalThis as { self?: unknown }).self;
+    if (before) Object.defineProperty(globalThis, "self", before);
+    await t.test(what, async (t) => {
+      for (let i = 0; i < 3; i++) await freshWorker(t);
+      assert.notEqual((globalThis as { self?: unknown }).self, before?.value, "a worker's meanwhile");
+    });
+    const after = Object.getOwnPropertyDescriptor(globalThis, "self");
+    assert.deepEqual(after, before, what);
+    assert.equal(after?.value, before?.value, `${what}: the very one`);
+  }
+});
+
+test("the page says when its wait for the worker began, by the wall clock", async (t) => {
+  const at = clocksOf(t);
+  // Its `timeOrigin` an hour from the wall clock, as after the clock was set since it loaded.
+  Object.assign(at, { age: 5_000, origin: ORIGIN - HOUR, wall: ORIGIN + 5_000 });
   // Whatever the page does before its first message is part of the wait.
-  const init = await initPosted({ addEventListener: () => void (age.ms += 40) });
+  const init = await initPosted({ addEventListener: () => void ((at.age += 40), (at.wall += 40)) });
   assert.equal(init.startedAt, ORIGIN + 5_000);
 });
 
@@ -404,20 +441,19 @@ test("a page with no `performance` says it by its wall clock", async (t) => {
 });
 
 test("the worker takes what the page has waited already off the launch's read, and always leaves it a little", async (t) => {
-  // Its age alone is played: its databases open after this test, and would clear their timers from the next one's clock.
-  const age = agedClock(t);
-  const mosts: unknown[] = [];
-  t.mock.method(IdbDisk.prototype, "loadFirst", function (this: { loadFirstMostMs?: number }) {
-    mosts.push(this.loadFirstMostMs);
-    return Promise.resolve(null);
-  });
+  // No timers played: its databases open after this test, and would clear theirs from the next one's clock.
+  const at = clocksOf(t);
+  const mosts = mostsOf(t);
   for (const [what, ms, startedAt, most] of [
     // The page says when its wait began. Chromium: the worker is 20 ms old however long its main script took to fetch.
     ["a script that took 3 s", 20, ORIGIN + 20 - 3_000, LOAD_FIRST_MOST_MS - 3_000],
     ["a worker as old as the wait", 4_000, ORIGIN, LOAD_FIRST_MOST_MS - 4_000],
     ["a script that took 9.6 s", 20, ORIGIN + 20 - 9_600, LOAD_FIRST_MIN_MS],
     ["a script that took 11.5 s", 20, ORIGIN + 20 - 11_500, LOAD_FIRST_MIN_MS],
-    ["a wait said to begin later than now", 4_000, ORIGIN + 60_000, LOAD_FIRST_MOST_MS],
+    // The wall clock set back meanwhile, a little or a lot: never less than the worker's age.
+    ["less said than the worker's age", 4_000, ORIGIN + 1_000, LOAD_FIRST_MOST_MS - 4_000],
+    ["a wait said to begin later than now", 4_000, ORIGIN + 60_000, LOAD_FIRST_MOST_MS - 4_000],
+    ["the clock set back an hour, 11.5 s old", 11_500, ORIGIN + HOUR, LOAD_FIRST_MIN_MS],
     // It does not, or not so it can be read: the worker's age.
     ["not said, no age", 0, undefined, LOAD_FIRST_MOST_MS],
     ["not said", 4_000, undefined, LOAD_FIRST_MOST_MS - 4_000],
@@ -427,11 +463,29 @@ test("the worker takes what the page has waited already off the launch's read, a
     ["no number at all", 4_000, null, LOAD_FIRST_MOST_MS - 4_000],
   ] as const) {
     const w = await freshWorker(t);
-    age.ms = ms;
+    // Its `timeOrigin` an hour from the wall clock, as after the clock was set since it started: nothing counts from it.
+    Object.assign(at, { age: ms, origin: ORIGIN - HOUR, wall: ORIGIN + ms });
     w.send(initOf(`spent-${workers}`, startedAt === undefined ? {} : { startedAt }));
     await tick();
     w.send({ op: "stop" });
     assert.deepEqual(mosts.splice(0), [most], what);
+  }
+});
+
+test("the clock set between the page's load and the worker's takes nothing off the launch's read", async (t) => {
+  const at = clocksOf(t);
+  const mosts = mostsOf(t);
+  for (const [what, set] of [["on an hour", HOUR], ["back an hour", -HOUR]] as const) {
+    // The page loaded 60 s ago; the clock was set since, which its `timeOrigin` does not hear of.
+    Object.assign(at, { age: 60_000, origin: ORIGIN - 60_000, wall: ORIGIN + set });
+    const { startedAt } = await initPosted();
+    // The worker, 164 ms later and 20 ms old, its `timeOrigin` by the clock as set.
+    const w = await freshWorker(t);
+    Object.assign(at, { age: 20, origin: ORIGIN + set + 144, wall: ORIGIN + set + 164 });
+    w.send(initOf(`set-${workers}`, { startedAt }));
+    await tick();
+    w.send({ op: "stop" });
+    assert.deepEqual(mosts.splice(0), [LOAD_FIRST_MOST_MS - 164], what);
   }
 });
 
@@ -656,7 +710,7 @@ test("a worker 11.5 s in loading still draws the device's copy with no network",
   const from = real();
   t.mock.method(performance, "now", () => 20 + real() - from);
   const w = await freshWorker(t);
-  w.send(initOf("slow-load", { startedAt: performance.timeOrigin + performance.now() - 11_500 }));
+  w.send(initOf("slow-load", { startedAt: Date.now() - 11_500 }));
   await until(() => w.posted.some((m) => m.op === "status" && m.status.ready), 3_000, "ready");
   w.send({ op: "sub", sub: 1, what: { list: { kind: "thread" } } });
   const drawn = () => w.posted.flatMap((m) => (m.op === "values" ? m.values : [])).find((v) => v.sub === 1)?.value;
