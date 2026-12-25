@@ -76,7 +76,7 @@ test("world: the commands only some worlds run are pill-hub commands on this rev
   if (!existsSync(table)) return t.skip("no pill/crates/proto beside pill/bench");
   const src = readFileSync(table, "utf8");
   const registered = new Set([...src.matchAll(/^\s*"([a-z_]+\.[a-z_.]+)" => /gm)].map((m) => m[1]));
-  for (const name of [...SNAPSHOT_COMMANDS, "harness.set_auth", "outcome.create", "project.set_hive_heartbeat", "project.pause", "project.resume", "item.file", "contact.add", "decision.record", "wiki.write", "thread.create", "thread.send", "model.add", "account.set_model", "plugin.install", "channel.add", "workspace.set_assistant_model", "workspace.set_hub_node", "place.update", "assistant.contact.update", "thread.archive", "connection.make"]) assert.ok(registered.has(name), `${name} is a pill-hub command`);
+  for (const name of [...SNAPSHOT_COMMANDS, "harness.set_auth", "outcome.create", "project.set_hive_heartbeat", "project.pause", "project.resume", "item.file", "contact.add", "decision.record", "wiki.write", "thread.create", "thread.send", "thread.send_attached", "model.add", "account.set_model", "plugin.install", "channel.add", "workspace.set_assistant_model", "workspace.set_hub_node", "place.update", "assistant.contact.update", "thread.archive", "connection.make"]) assert.ok(registered.has(name), `${name} is a pill-hub command`);
   const reads = readFileSync(join(bench, "..", "crates", "proto", "src", "reads.rs"), "utf8");
   assert.match(reads, /"usage\.dashboard"/, "the hub's usage read a grant run is costed from");
 });

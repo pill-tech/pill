@@ -201,7 +201,7 @@ impl schemars::JsonSchema for Rank {
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "string",
-            "description": "A sort key. Rows are ordered by comparing ranks as strings.",
+            "description": "A sort key, compared as text.",
             "pattern": "^[0-9A-Za-z]{6}([0-9A-Za-z]*[1-9A-Za-z])?$",
         })
     }

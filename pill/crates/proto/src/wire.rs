@@ -1371,6 +1371,12 @@ pub struct Hello {
     /// from before, which is sent each list once per connection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_catalogs: Vec<String>,
+    /// The folder it keeps its threads' own folders in
+    /// (`<node data>/threads`), links followed. The hub takes it only as
+    /// [`crate::node_files::threads_dir_ok`] does. None from a node from
+    /// before, or one with no such folder to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_dir: Option<String>,
 }
 
 impl Hello {
@@ -9726,6 +9732,7 @@ mod tests {
                 arch: None,
                 update: None,
                 tool_catalogs: Vec::new(),
+                threads_dir: None,
             }),
             NodeFrame::Entry(piece.clone()),
             NodeFrame::Entry(EntryFrame {
@@ -11797,12 +11804,28 @@ mod tests {
             arch: None,
             update: None,
             tool_catalogs: Vec::new(),
+            threads_dir: None,
         };
         let back: Hello = serde_json::from_str(&serde_json::to_string(&hello).unwrap()).unwrap();
         assert!(back.capabilities().iter().any(|c| c == CAP_ROUTINE_SCRIPTS));
         assert!(back.can(CAP_ROUTINE_SCRIPTS));
         let older = Hello { features: vec!["sends_bodies".into()], ..back };
         assert!(!older.can(CAP_ROUTINE_SCRIPTS));
+    }
+
+    /// Where a node keeps its threads' folders is said beside the rest: a
+    /// hello without it reads as before, and one that says none writes none.
+    #[test]
+    fn a_node_says_where_its_threads_folders_are_and_an_older_one_does_not() {
+        let (_, _, node) = routine_ids();
+        let older = serde_json::json!({ "wire": WIRE_VERSION, "node": node, "key": "k", "engine": "e" });
+        let hello: Hello = serde_json::from_value(older).unwrap();
+        assert_eq!(hello.threads_dir, None);
+        assert!(serde_json::to_value(&hello).unwrap().get("threads_dir").is_none());
+        let said = Hello { threads_dir: Some("/srv/pill/threads".into()), ..hello };
+        let json = serde_json::to_value(&said).unwrap();
+        assert_eq!(json["threads_dir"], "/srv/pill/threads");
+        assert_eq!(serde_json::from_value::<Hello>(json).unwrap(), said);
     }
 
     #[test]

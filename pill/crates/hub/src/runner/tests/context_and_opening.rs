@@ -1609,7 +1609,7 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
     let reported = pill_proto::Envelope::new(
         "c-reported".to_owned(),
         Actor::Hub,
-        Command::HubNodeReported(NodeReported { node: in_boat.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat.clone()), capacity: None }),
+        Command::HubNodeReported(NodeReported { node: in_boat.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat.clone()), capacity: None, threads_dir: None }),
     );
     store.apply(&reported, now).unwrap();
     assert_eq!(heavy(&heavy_on(&store, &mac)), None);
@@ -1796,7 +1796,7 @@ fn threads_keep_their_ways_of_working_and_suggest_what_helps() {
     assert!(!PROACTIVE_SUGGESTIONS_RULE.contains("`plugins_available`") && PROACTIVE_SUGGESTIONS_RULE.contains("`channels_catalog`"));
     assert!(PROACTIVE_SUGGESTIONS_RULE.contains("never for one-off Q&A, tasks/wiki or if declined/left") && PROACTIVE_SUGGESTIONS_RULE.contains("never install software, add creds/channels or spend before they say yes"));
     // A tool already installed is registered without asking first.
-    assert!(PROACTIVE_SUGGESTIONS_RULE.contains("register tools already installed as Integrations says"));
+    assert!(PROACTIVE_SUGGESTIONS_RULE.contains("register installed tools/MCP servers as Integrations says"));
     // Routines are proposed where the record takes them: by a project's
     // Hive, and by a thread outside every project for the workspace.
     assert!(!PROACTIVE_SUGGESTIONS_RULE.contains("`routine_propose`"));
@@ -2118,7 +2118,7 @@ fn every_kind_of_thread_is_told_its_part_and_only_tools_it_may_use() {
     let contact_rules = rules_of(&store, &tagged(&home_row, pill_proto::Tier::Trusted));
     none_of(&contact_rules, &workspace_tools, "a contact's conversation");
     assert!(!contact_rules.iter().any(|r| r == REPLY_FORMATS_RULE || r == HOME_PROJECTS_RULE || r == PROACTIVE_SUGGESTIONS_RULE));
-    for owners in ["take over what the owner does by hand", "audited open source first", "a project with outcomes", "work that will last or take many steps", "frontier model"] {
+    for owners in ["take over what the owner does by hand", "else audited open source", "a project with outcomes", "work that will last or take many steps", "frontier model"] {
         assert!(!contact_rules.iter().any(|r| r.contains(owners)), "a contact's conversation is told {owners:?}");
     }
     let tag = tagged(&home_row, pill_proto::Tier::Trusted).assistant.unwrap();
@@ -2552,8 +2552,8 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
                 // AB-3E: a tiered Hive Discussion keeps the delegation
                 // sentence (`fit_reachable`): `outcome_create` is reached.
                 "Told to make all the decisions, decide, say what you chose, and propose; told to make it now, create it (`outcome_create`).",
-                "Propose a new goal as an outcome first (`outcome_propose`).",
-                "File work under its outcome before anyone starts it (`item_file` with `outcome` and `holder`); its doer claims it (`item_claim`).",
+                "Propose only a separate new goal as an outcome (`outcome_propose`).",
+                "File concrete work at once under the outcome it fits (`item_file` with `outcome` and `holder`); its doer claims it (`item_claim`).",
                 "lasting knowledge is the wiki, repeatable multi-role flows its `playbooks/`;",
                 prompt::WRITE_PLAYBOOKS.trim_end(),
                 "Or start it: `thread_create` with `claim_item` and `first_message`.",
@@ -3171,7 +3171,7 @@ fn roles_are_model_strengths_and_playbooks_combine_them() {
     assert!(HIVE_SEAT_RULE.contains("multi-role workflows") && HIVE_SEAT_RULE.contains("playbooks") && HIVE_SEAT_RULE.contains("suggest any missing role"));
     assert!(PROJECT_AUTONOMY_RULE.contains("naming each step's role and model") && PROACTIVE_SUGGESTIONS_RULE.contains("multi-role workflow"));
     assert!(HIVE_ROUTINES_RULE.contains("until the owner turns it back on") && !HIVE_ROUTINES_RULE.contains("dry-run"));
-    assert!(REPLY_FORMATS_RULE.contains("binary files download") && WIKI_RULE.contains("once the project has pages"));
+    assert!(WIKI_RULE.contains("once the project has pages"));
 }
 
 #[test]
@@ -5085,7 +5085,7 @@ fn a_cloud_sandbox_thread_is_told_the_machines_and_folders_it_reaches() {
     assert!(workspace.sandbox_providers[0].supports_threads(), "the premise: its provider runs threads");
     let provider = workspace.sandbox_providers[0].id.clone();
     let boxed = pair(&mut w, "bt-1f2e", "4d");
-    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None })).unwrap();
+    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None })).unwrap();
     // A machine kept for Design alone: its own threads, never Engineering's
     // nor Home's.
     let rig = pair(&mut w, "Design rig", "5e");
@@ -5543,7 +5543,7 @@ fn a_pool_sandbox_is_out_of_reach_of_work_its_provider_no_longer_covers() {
     let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
     let (pool, pool_name) = (ws.sandbox_providers[0].id.clone(), ws.sandbox_providers[0].name.clone());
     let sandbox: pill_proto::NodeId = w.made(w.me.clone(), sandbox_cmd("node.pair", serde_json::json!({ "name": "pool-1", "public_key": format!("sha256:{}", "3c".repeat(32)) }))).parse().unwrap();
-    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), capacity: None, sandbox: Some(pool.clone()) })).unwrap();
+    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), capacity: None, sandbox: Some(pool.clone()), threads_dir: None })).unwrap();
     let row = w.store.find::<pill_proto::Node>(sandbox.as_str()).unwrap().unwrap();
     assert_eq!(row.sandbox.as_ref(), Some(&pool), "the premise: pool-1 is the provider's sandbox: {row:?}");
     let machines = |w: &HiveWorld| ready(&w.store, &w.task, None, w.now, catalog(), None, crate::integrations::catalog()).unwrap().expect("ready").machines;
@@ -5584,7 +5584,7 @@ fn a_thread_living_on_a_pool_sandbox_is_let_in_at_no_place_and_still_placed_ther
     let (mut w, _studio, _laptop) = sandbox_world();
     let pool = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let sandbox: pill_proto::NodeId = w.made(w.me.clone(), sandbox_cmd("node.pair", serde_json::json!({ "name": "pool-1", "public_key": format!("sha256:{}", "3c".repeat(32)) }))).parse().unwrap();
-    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), capacity: None, sandbox: Some(pool.clone()) })).unwrap();
+    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), capacity: None, sandbox: Some(pool.clone()), threads_dir: None })).unwrap();
     let task = w.task.clone();
     for turn in 1..=3 {
         w.send(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: task.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
@@ -5637,7 +5637,7 @@ fn an_inherited_sandbox_target_is_told_its_reach_unmarked_and_heartbeats_change_
     // digests, the same line.
     let before: Vec<String> = [&w.task, &w.home].into_iter().map(|t| digest_of_row(&w, &w.row(t))).collect();
     let capacity = pill_proto::vm::HostCapacity { total_ram_mb: 32768, total_cpus: 12 };
-    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: studio.clone(), os: "macOS 27".into(), capacity: Some(capacity), sandbox: None })).unwrap();
+    w.send(Actor::Hub, Command::HubNodeReported(NodeReported { node: studio.clone(), os: "macOS 27".into(), capacity: Some(capacity), sandbox: None, threads_dir: None })).unwrap();
     w.send(w.me.clone(), sandbox_cmd("node.pause", serde_json::json!({ "node": studio }))).unwrap();
     assert_eq!(w.store.find::<pill_proto::Node>(studio.as_str()).unwrap().unwrap().state, pill_proto::places::NodeState::Paused, "the premise: paused");
     let paused: Vec<String> = [&w.task, &w.home].into_iter().map(|t| digest_of_row(&w, &w.row(t))).collect();

@@ -225,7 +225,7 @@ fn the_node_that_joins_is_agent_managed_and_named_only_by_its_projects_threads()
     let ws = workspace(&w);
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
     let provider = workspace(&w).sandbox_providers[0].id.clone();
-    w.hub(Command::HubNodeReported(NodeReported { node: id.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: id.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None })).unwrap();
     let row = node(&w, &id);
     assert!(row.sandbox.is_none() && !row.placed && !row.is_machine(), "{row:?}");
     assert!(w.store.all::<Place>().unwrap().iter().all(|p| p.node.as_ref() != Some(&id)), "no place");
@@ -457,7 +457,7 @@ fn a_servers_label_never_passes_for_another_machine_or_place() {
     let m = w.member();
     w.send(m, Command::NodeJoinToken(NodeJoinToken { multi: false, expires: None, max_uses: None, digest: digest(40) })).unwrap();
     let machine: NodeId = made(&w.hub(Command::HubNodeJoined(NodeJoined { digest: digest(40), id: None, name: "Build box".into(), os: "macOS".into(), public_key: digest(41) })).unwrap());
-    w.hub(Command::HubNodeReported(NodeReported { node: machine.clone(), os: "macOS".into(), sandbox: None, capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: machine.clone(), os: "macOS".into(), sandbox: None, capacity: None, threads_dir: None })).unwrap();
     // Nor with a joiner or emoji variation selector no one sees in it.
     for label in ["Build box", "build   BOX", "Build\u{200D} box", "Bu\u{200C}ild box", "Build\u{FE0F} box", "Build box\u{200D}"] {
         let mut named = attach(1, Some(&ops), AgentManagedTransport::OutboundJoin);

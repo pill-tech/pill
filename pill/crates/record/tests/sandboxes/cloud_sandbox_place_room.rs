@@ -77,7 +77,7 @@ fn lab() -> Lab {
         Command::PlaceUpdate(PlaceUpdate { region: None, place: at_mac.clone(), name: None, kind: None, at_once: Some(1), when_full: None, state: None, keeps_idle: None, updates: None, clear_keeps_idle: false }),
     );
     let pool_node = pair(&mut w, "pool-1", "2b");
-    w.hub(Command::HubNodeReported(NodeReported { node: pool_node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool.clone()), capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: pool_node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool.clone()), capacity: None, threads_dir: None })).unwrap();
     assert!(w.store.all::<Place>().unwrap().iter().all(|p| p.node.as_ref() != Some(&pool_node)), "the premise: no place of its own");
     let project = w.project("Launch");
     let mut lab = Lab { w, project, mac, at_mac, pool, pool_node, cloud };
@@ -636,7 +636,7 @@ fn sealed_work_is_told_of_a_pool_only_while_one_is_paired() {
     lab.refused_on(&thread, &mac, pill_record::NO_PLACE_SEALED, "none paired");
     lab.ends(&thread);
     let paired = pair(&mut lab.w, "cloud-1", "5e");
-    lab.w.hub(Command::HubNodeReported(NodeReported { node: paired.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(cloud), capacity: None })).unwrap();
+    lab.w.hub(Command::HubNodeReported(NodeReported { node: paired.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(cloud), capacity: None, threads_dir: None })).unwrap();
     lab.refused_on(&thread, &paired, pill_record::POOL_SEALED, "one paired");
     lab.ends(&thread);
     lab.w.ok(lab.w.member(), Command::NodeRevoke(OnNode { node: paired }));

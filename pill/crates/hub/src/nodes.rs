@@ -2645,6 +2645,23 @@ async fn door(record: Option<&crate::record::Record>, keys: &Keys, hello: &Hello
     }
 }
 
+/// Whether a hello said nothing of its machine that goes on its row.
+fn says_nothing(said: &pill_proto::command::NodeReported) -> bool {
+    said.os.is_empty() && said.sandbox.is_none() && said.capacity.is_none() && said.threads_dir.is_none()
+}
+
+/// Whether the node's row still says where it keeps its threads' folders:
+/// then a hello that says nothing is kept too, as it takes that back (a
+/// thread's own folder is told by it). A row that cannot be read counts as
+/// one that does: keeping the hello again changes nothing.
+async fn threads_dir_kept(record: &crate::record::Record, node: &NodeId) -> bool {
+    let at = node.clone();
+    match record.read_fast(move |store| store.find::<pill_proto::Node>(at.as_str())).await {
+        Ok(row) => row.is_some_and(|row| row.threads_dir.is_some()),
+        Err(_) => true,
+    }
+}
+
 /// Whether a node let in by `door` is still a paired node's, its line now
 /// put where a revoke cuts it: `None` keeps it, else why its line is
 /// closed. A row that cannot be read says nothing of the node: it is told
@@ -2772,7 +2789,10 @@ impl Inner {
 
     /// What a node said of its machine in its hello on `conn` goes on its
     /// row, in the order it said it: nothing of a connection older than its
-    /// newest ([`Inner::says_still`]).
+    /// newest ([`Inner::says_still`]). One that says nothing of it is kept
+    /// only where the row still holds a threads' folder, which it takes back
+    /// ([`threads_dir_kept`]): asked in its turn, once all said before it is
+    /// on the row.
     fn machine_reported(&self, conn: Option<u64>, said: pill_proto::command::NodeReported) {
         let Some(record) = self.record.get() else { return };
         let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2785,6 +2805,9 @@ impl Inner {
             tokio::spawn(async move {
                 let mut n: u64 = 0;
                 while let Some(said) = rx.recv().await {
+                    if says_nothing(&said) && !threads_dir_kept(&record, &said.node).await {
+                        continue;
+                    }
                     n += 1;
                     // Each hello is its own command: a machine that goes from
                     // A to B and back to A is kept as A again, never answered
@@ -3131,14 +3154,19 @@ impl Inner {
         self.outbox.paused(BEFORE_REPORTS).await;
         self.note_hello(&node, conn);
         // What it says of its machine goes on its row: its system, its
-        // memory and CPUs (what its Isolated VM's caps are held to), and
-        // the provider whose sandbox it runs in.
-        let os = hello.os.as_deref().map(said).unwrap_or_default();
-        let sandbox = hello.sandbox.as_deref().and_then(|p| pill_proto::SandboxProviderId::parse(p.trim()).ok());
-        let capacity = hello.capacity.filter(|c| c.total_ram_mb > 0 && c.total_cpus > 0);
-        if !os.is_empty() || sandbox.is_some() || capacity.is_some() {
-            self.machine_reported(Some(conn), pill_proto::command::NodeReported { node: node.clone(), os, sandbox, capacity });
-        }
+        // memory and CPUs (what its Isolated VM's caps are held to), the
+        // provider whose sandbox it runs in, and where it keeps its
+        // threads' own folders.
+        // One that says nothing of it goes too, in its turn: it may take
+        // back where they are.
+        let said = pill_proto::command::NodeReported {
+            node: node.clone(),
+            os: hello.os.as_deref().map(said).unwrap_or_default(),
+            sandbox: hello.sandbox.as_deref().and_then(|p| pill_proto::SandboxProviderId::parse(p.trim()).ok()),
+            capacity: hello.capacity.filter(|c| c.total_ram_mb > 0 && c.total_cpus > 0),
+            threads_dir: hello.threads_dir.as_deref().and_then(pill_proto::threads_dir_ok),
+        };
+        self.machine_reported(Some(conn), said);
         // What it says of its Isolated VM.
         // A node that does not speak of one (from before Isolated VMs, or
         // put back to such a version) has none: what an earlier version
@@ -10040,6 +10068,17 @@ mod silent_cut_tests {
         world.hub.record.read(move |store| store.find::<pill_proto::Node>(id.as_str())).await.unwrap().expect("its row")
     }
 
+    /// Waits until the record says `node`'s system is `os`: long, as each
+    /// report queued before it is a commit of its own, up to a second each
+    /// on a busy disk.
+    async fn until_os(world: &World, node: &NodeId, os: &str) {
+        let until = Instant::now() + Duration::from_secs(90);
+        while row_of(world, node).await.os != os {
+            assert!(Instant::now() < until, "{os}: what it said is kept");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// A machine's system, its Isolated VM and its computer use as one hello
     /// (`mark`) says them: the last held by `holder`.
     fn machine_said(mark: &str, holder: &ThreadId) -> (String, pill_proto::vm::VmReport, pill_proto::cua::ComputerUseStatus) {
@@ -10112,7 +10151,7 @@ mod silent_cut_tests {
                 other => panic!("{other:?}"),
             };
             let (os, vm, cua) = machine_said("another", &new_holder);
-            inner.machine_reported(Some(1), pill_proto::command::NodeReported { node: other.clone(), os, sandbox: None, capacity: None });
+            inner.machine_reported(Some(1), pill_proto::command::NodeReported { node: other.clone(), os, sandbox: None, capacity: None, threads_dir: None });
             inner.vm_reported(&other, Some(1), vm);
             inner.cua_reported(&other, Some(1), cua);
             let until = Instant::now() + Duration::from_secs(10);
@@ -10143,6 +10182,68 @@ mod silent_cut_tests {
             listening.abort();
             world.end().await;
         }
+    }
+
+    /// Where a node keeps its threads' folders is what its newest hello said:
+    /// one that says nothing of its machine takes it back, in its turn even
+    /// right behind the one that said it, and never when it is an older
+    /// connection's, held up while the node dialed again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hello_that_says_nothing_takes_a_threads_folder_back_in_its_turn_alone() {
+        let mut world = World::start("threads-dir-order").await;
+        let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let dial = |threads_dir: Option<&'static str>| {
+            let node = node.clone();
+            async move {
+                let mut said: serde_json::Value = serde_json::from_str(&hello(&node)).unwrap();
+                for says in ["os", "sandbox", "capacity"] {
+                    said.as_object_mut().unwrap().remove(says);
+                }
+                said["threads_dir"] = threads_dir.into();
+                let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+                socket.send(Message::Text(said.to_string())).await.unwrap();
+                socket
+            }
+        };
+        // Reports are kept in the order they are said: once another node's,
+        // said now, is, all said before it were.
+        let pair = NodePair { id: None, name: "Another".into(), public_key: crate::keys::digest("another-key") };
+        let other = match world.hub.record.apply(Envelope::new("pair-another", Actor::Member { member: world.owner.clone() }, Command::NodePair(pair))).await.unwrap().output {
+            Output::Created { row } => NodeId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let says = |node: &NodeId, os: &str, threads_dir: Option<&str>| pill_proto::command::NodeReported { node: node.clone(), os: os.into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) };
+
+        // Said and taken back at once, over and over: the last word holds.
+        for _ in 0..20 {
+            inner.machine_reported(None, says(&node, "", Some("/srv/a/threads")));
+            inner.machine_reported(None, says(&node, "", None));
+        }
+        inner.machine_reported(None, says(&other, "one", None));
+        until_os(&world, &other, "one").await;
+        assert_eq!(row_of(&world, &node).await.threads_dir, None, "taken back right behind it");
+        inner.machine_reported(None, says(&node, "", None));
+        inner.machine_reported(None, says(&node, "", Some("/srv/b/threads")));
+        inner.machine_reported(None, says(&other, "two", None));
+        until_os(&world, &other, "two").await;
+        assert_eq!(row_of(&world, &node).await.threads_dir.as_deref(), Some("/srv/b/threads"));
+
+        // An older connection that says nothing, held up while a newer one
+        // says where they are: nothing of it is taken back.
+        let (reached, go) = inner.outbox.pause_at(BEFORE_REPORTS);
+        let (_, older) = hear_bursts(dial(None).await);
+        paused(&reached).await;
+        let newer = read_off(dial(Some("/srv/c/threads")).await);
+        until_said_up(&mut world, &node).await;
+        go.notify_one();
+        assert_eq!(close_heard(older).await, NEWER_CONNECTION);
+        inner.machine_reported(None, says(&other, "three", None));
+        until_os(&world, &other, "three").await;
+        assert_eq!(row_of(&world, &node).await.threads_dir.as_deref(), Some("/srv/c/threads"), "the newer one's stays");
+        newer.abort();
+        listening.abort();
+        world.end().await;
     }
 
     /// `itm_01MAMX6MJG023PXY74RB5P0VTK`: a node's connection overtaken before

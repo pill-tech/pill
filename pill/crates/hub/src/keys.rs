@@ -2507,6 +2507,7 @@ mod tests {
             retention: Default::default(),
             storage: None,
             agent_managed: None,
+            threads_dir: None,
             capacity: None,
             vm: pill_proto::VmSettings::default(),
             id: one.clone(),

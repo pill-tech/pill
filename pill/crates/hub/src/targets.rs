@@ -982,6 +982,7 @@ mod tests {
             retention: Default::default(),
             storage: None,
             agent_managed: None,
+            threads_dir: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }

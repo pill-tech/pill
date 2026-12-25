@@ -745,10 +745,14 @@ async function buildWorld({ opts, log, harness, router, turnMs, root, surface, b
       return hiveSeats.get(project);
     },
 
-    /** Sends the member's words to a thread; answers the transcript position before it, for `waitTurn`. */
-    async sendTurn(thread, text) {
+    /**
+     * Sends the member's words to a thread; answers the transcript position before it, for `waitTurn`. With `attachments`
+     * (kept files' `att_…` ids), the message carries them, as the app sends one with a picture on it (`thread.send_attached`).
+     */
+    async sendTurn(thread, text, { attachments = [] } = {}) {
       const before = (await readTranscript(hub, thread)).lastSeq ?? 0;
-      must(await hub.cmd("thread.send", { thread, text }), `thread.send ${thread}`);
+      const [name, args] = attachments.length ? ["thread.send_attached", { thread, text, attachments }] : ["thread.send", { thread, text }];
+      must(await hub.cmd(name, args), `${name} ${thread}`);
       return before;
     },
 

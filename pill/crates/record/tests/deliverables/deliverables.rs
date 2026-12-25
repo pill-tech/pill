@@ -2198,6 +2198,72 @@ fn a_thread_registers_a_file_in_its_own_folder_in_pills_state_and_no_other_threa
     }
 }
 
+/// A machine whose data lies elsewhere says where it keeps its threads'
+/// folders: a thread that runs there names a file in its own, as it does
+/// under a home. Never another thread's, one on another machine, one that
+/// only looks like it, a key inside it, nor anything by a folder too broad
+/// or secret to be a node's, which is never kept.
+#[test]
+fn a_thread_registers_a_file_in_its_own_folder_where_its_machine_keeps_it() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let studio = paired(&mut w, "Studio", "1a");
+    let laptop = paired(&mut w, "Laptop", "2b");
+    let place = place_of(&w, &studio);
+    let mut create = new_thread(Some(&p), "Draft the plan");
+    create.place = Some(place.clone());
+    let me: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    let mut create = new_thread(Some(&p), "Someone else's");
+    create.place = Some(place);
+    let other: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    let actor = World::agent(&me);
+    let file = |node: &NodeId, path: String| DeliverableSource::Node { node: node.clone(), place: None, path };
+    let say = |w: &mut World, node: &NodeId, threads_dir: Option<&str>| {
+        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) }));
+        w.store.find::<Node>(node.as_str()).unwrap().unwrap().threads_dir
+    };
+    let refused = |w: &mut World, by: &Actor, node: &NodeId, path: &str, why: &str| {
+        let before = w.store.all::<Deliverable>().unwrap().len();
+        let refused = register_in(w, by.clone(), Some(&p), "Not its", file(node, path.to_owned())).unwrap_err();
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains(why)), "{path}: {refused:?}");
+        assert_eq!(w.store.all::<Deliverable>().unwrap().len(), before, "{path}: nothing recorded");
+    };
+
+    for (n, threads) in ["/tmp/bench-x/hub-data/local-node/data/threads", "/var/lib/pill-hub/local-node/data/threads"].into_iter().enumerate() {
+        let own = format!("{threads}/{me}/plan.docx");
+        refused(&mut w, &actor, &studio, &own, "outside the folders");
+        // Said by another machine: nothing of this one.
+        assert_eq!(say(&mut w, &laptop, Some(threads)).as_deref(), Some(threads));
+        refused(&mut w, &actor, &studio, &own, "outside the folders");
+        assert_eq!(say(&mut w, &studio, Some(&format!("{threads}/"))).as_deref(), Some(threads), "kept in one form");
+        register_in(&mut w, actor.clone(), Some(&p), &format!("Plan {n}"), file(&studio, own.clone())).expect("its own folder's file");
+        register_in(&mut w, actor.clone(), Some(&p), &format!("Deep {n}"), file(&studio, format!("file://{threads}/{me}/tree/deep/q3.xlsx"))).expect("inside it");
+        for (by, node, path, why) in [
+            (World::agent(&other), &studio, own.clone(), "outside the folders"),
+            (actor.clone(), &studio, format!("{threads}/{other}/plan.docx"), "outside the folders"),
+            // The machine it runs on alone, whatever another one said.
+            (actor.clone(), &laptop, own.clone(), "outside the folders"),
+            (actor.clone(), &studio, format!("/srv/uploads{own}"), "outside the folders"),
+            (actor.clone(), &studio, format!("{threads}/{me}x/plan.docx"), "outside the folders"),
+            (actor.clone(), &studio, format!("{threads}/{me}/../{other}/plan.docx"), "`..`"),
+            (actor.clone(), &studio, format!("{threads}/{me}/.ssh/id_ed25519"), "secrets"),
+            (actor.clone(), &studio, format!("{threads}/{me}/tree/.aws/credentials"), "secrets"),
+        ] {
+            refused(&mut w, &by, node, &path, why);
+        }
+        // Said no more: none.
+        assert_eq!(say(&mut w, &studio, None), None);
+        refused(&mut w, &actor, &studio, &own, "outside the folders");
+        say(&mut w, &laptop, None);
+    }
+
+    for bad in ["/", "/tmp", "/tmp/threads", "/var/lib/threads", "/home/ana/threads", "threads", "~/threads", "/srv/pill/../x/threads", "/srv/pill", "/home/ana/.ssh/threads", "/Volumes/Disk/threads"] {
+        assert_eq!(say(&mut w, &studio, Some(bad)), None, "{bad} kept");
+        let path = format!("{}/{me}/plan.docx", bad.trim_end_matches('/'));
+        assert!(register_in(&mut w, actor.clone(), Some(&p), "Not its", file(&studio, path.clone())).is_err(), "{path}");
+    }
+}
+
 /// A thread names a file of a thread it comes from only inside the folders
 /// it may read: a helper working in its starter's worktree (`<W>/tree`)
 /// names a file there, but nothing beside it in its starter's own folder;

@@ -1204,6 +1204,7 @@ async fn main() {
         arch: if legacy { None } else { Some(std::env::consts::ARCH.into()) },
         update: None,
         tool_catalogs: Vec::new(),
+        threads_dir: None,
     });
     socket.send(Message::Text(serde_json::to_string(&hello).unwrap())).await.expect("the hello is sent");
     let welcome = loop {

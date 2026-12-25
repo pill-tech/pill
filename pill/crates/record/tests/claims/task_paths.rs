@@ -653,7 +653,7 @@ fn a_threads_folder_on_no_machine_of_the_workspaces_is_refused_before_anything_i
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
     let boat = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let boxed = paired(&mut w, "bt-9a9a", "aa");
-    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None }));
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None }));
     let gone = paired(&mut w, "Old laptop", "bb");
     w.ok(w.member(), Command::NodeRevoke(OnNode { node: gone.clone() }));
     let stranger: NodeId = pill_proto::IdGen::new().id(77);

@@ -772,8 +772,9 @@ test("the overfit lint scans every F5 text against every guide, and finds none",
   assert.ok(!(await scenarioTexts({ foundations: false })).some((t) => f5.get(t.id)));
   // What the extractor is told was asked for is held to the same bar as what the member says.
   const requests = F5.flatMap((s) => [s.script.request, ...s.script.sessions.flat().map((t) => t.request)].filter(Boolean).map((text) => ({ id: s.id, text })));
+  assert.ok(requests.length > 0 && requests.every((r) => texts.some((t) => t.id === r.id && t.text === r.text)), "every request is scanned");
   const targets = DEFAULT_TARGETS.map((path) => ({ path, text: readFileSync(path, "utf8") }));
-  assert.deepEqual(lintOverfit({ texts: [...texts, ...requests], targets }), []);
+  assert.deepEqual(lintOverfit({ texts, targets }), []);
   // Planted in a guide's body it is found; in a pack's test-only turns, which no agent is told, it is not.
   const pack = targets.find((t) => t.path.endsWith("ecommerce_ops.rs"));
   const gram = [...ngrams(scen("B.PAIR.F5_01.FIRE").prompts[0])][0];

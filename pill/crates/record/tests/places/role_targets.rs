@@ -589,7 +589,7 @@ fn a_thread_in_a_providers_sandbox_stays_isolated_against_a_sandbox_it_inherits(
     let pool = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let mac = pair(&mut w, "MacBook Pro", 1);
     let box_node = pair(&mut w, "bt-1f2e", 9);
-    w.hub(Command::HubNodeReported(NodeReported { node: box_node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool.clone()), capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: box_node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool.clone()), capacity: None, threads_dir: None })).unwrap();
     let lab = w.project("Lab");
     let talk = w.discussion(&lab, "In the pool");
     bind(&mut w, &talk, &box_node);

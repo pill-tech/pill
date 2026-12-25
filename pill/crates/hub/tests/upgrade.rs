@@ -210,6 +210,7 @@ fn hello(kind: Kind, id: &str, key: &str) -> Value {
         arch: binary.map(|_| "x86_64".into()),
         update: None,
         tool_catalogs: Vec::new(),
+        threads_dir: None,
         jobs: Vec::new(),
         wire: WIRE_VERSION,
         min_version: None,

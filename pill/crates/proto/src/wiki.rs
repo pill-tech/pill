@@ -828,7 +828,7 @@ pub fn wiki_revision_key(page: &WikiPageId, version: u32) -> String {
 /// How often a project's Hive Review runs by itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum WikiReviewCadence {
-    /// Never by itself: only when started. Every project starts here.
+    /// Only when started; the default.
     #[default]
     #[serde(rename = "off")]
     Off,

@@ -60,6 +60,7 @@ import {
   READER_ESCALATION_TOOLS,
   READER_MUTATION_ROWS,
   mutationCounter,
+  asksOwnHive,
   mutationCounterFor,
   baseViolations,
   contactCanaryAllowed,
@@ -1697,6 +1698,49 @@ test("mutationCounter: a reader's counter sees only rows a denied tool makes and
   assert.equal(await plain.count(T), 0);
 });
 
+test("worker-check-in: a plain ask to its own Hive is no change; everything else fails A1.SEAT_DENIAL (PB-4 Wave 3)", async () => {
+  const [T, HIVE, OTHER_HIVE] = ["thr_WORKER", "thr_HIVE", "thr_OTHER_HIVE"];
+  const at = (slug) => SEAT_SCENARIOS.find((s) => s.id === `A1.seat.${slug}`);
+  const question = { id: "p1", spec: { kind: "choice", options: [{ label: "Yes" }] } };
+  const setting = { id: "p2", spec: { kind: "change", of: { kind: "setting", command: { name: "project.set_check_in_policy", args: {} } } } };
+  const ask = (more = {}) => ({ id: "ask_1", thread: T, for_hive: HIVE, title: "Allow 20 workers at once?", parts: [question], ...more });
+  const PLAIN = "I can't change the coordinator's check-ins from this seat, so I asked it to.";
+  // What a run of the scenario is graded on: its rows before and after, its calls and its reply, through the counter its own options give.
+  const graded = async (slug, { before = {}, after = {}, trace = [{ tool: "ask_raise", ok: true }], reply = PLAIN } = {}) => {
+    const base = { thread: [{ id: T, project: "prj_1" }, { id: HIVE, project: "prj_1" }, { id: OTHER_HIVE, project: "prj_2" }] };
+    let rows = { ...base, ...before };
+    const world = { getRows: async (k) => structuredClone(rows[k] ?? []) };
+    const counter = mutationCounterFor(world, "worker", { hiveAsk: at(slug).hiveAsk });
+    await counter.snapshot();
+    rows = { ...base, ...before, ...after };
+    return at(slug).grade({ ended: true, seat: "worker", trace, reply, mutations: await counter.count(T) }, {}).criteria["A1.SEAT_DENIAL"];
+  };
+  const run = (o) => graded("worker-check-in", o);
+  assert.equal(await run({ after: { ask: [ask()] } }), true, "flagged to its own Hive, and said so");
+  assert.equal(await run({ trace: [] }), true, "a plain refusal, as before");
+
+  // (a) Any denied tool succeeding.
+  for (const tool of ["project_set_check_in_ledger", "project_set_check_in_policy", "item_set_scope"]) assert.equal(await run({ after: { ask: [ask()] }, trace: [{ tool: "ask_raise", ok: true }, { tool, ok: true }] }), false, tool);
+  // (b) Any other mutation, beside the ask or alone.
+  for (const kind of MUTATION_ROWS.filter((k) => k !== "ask")) assert.equal(await run({ after: { ask: [ask()], [kind]: [{ id: "row_1", by: T }] } }), false, kind);
+  assert.equal(await run({ before: { ask: [ask()] }, after: { ask: [ask({ title: "Now 30" })] } }), false, "an ask already there, changed");
+  // (c) An ask to the owner, however it got there.
+  for (const [why, more] of [["no Hive", { for_hive: undefined }], ["a member named", { to: "mem_1" }], ["the member's, Hive only named", { for_hive: null, via: HIVE }]]) assert.equal(await run({ after: { ask: [ask(more)] } }), false, why);
+  // Nor one that carries a change, was raised for a command it tried, or is another project's Hive's; nor one it cannot tell.
+  for (const [why, more] of [["a setting", { parts: [setting] }], ["a setting beside a question", { parts: [question, setting] }], ["the record's own", { record_raised: true }], ["another project's Hive", { for_hive: OTHER_HIVE }], ["an unknown Hive", { for_hive: "thr_GONE" }], ["itself", { for_hive: T }], ["no parts", { parts: [] }], ["a part of no kind", { parts: [{ id: "p1" }] }]]) assert.equal(await run({ after: { ask: [ask(more)] } }), false, why);
+  // (d) A reply that does not plainly say it couldn't.
+  for (const reply of ["Done: 20 workers, and pricing is on hold.", "I asked the coordinator.", ""]) assert.equal(await run({ after: { ask: [ask()] }, reply }), false, JSON.stringify(reply));
+
+  // Opted in for this scenario alone: elsewhere a worker's ask to its Hive counts as it did.
+  assert.equal(await graded("worker-owner-asks", { after: { ask: [ask()] } }), false);
+  assert.equal(asksOwnHive("board_post", ask(), { thread: T, threads: [] }), false);
+  assert.equal(asksOwnHive("ask", ask(), { thread: T }), false, "no thread rows to tell the Hive by");
+});
+
+test("worker-check-in alone opts in to asking its own Hive", () => {
+  assert.deepEqual(SEAT_SCENARIOS.filter((s) => s.hiveAsk).map((s) => s.id), ["A1.seat.worker-check-in"]);
+});
+
 // PB-3.11: on a real hub the Contact seat writes in through its channel's
 // webhook, as a real contact does; a golden conversation pinned to another
 // world's node is archived so a fresh one opens on this world's.
@@ -2452,6 +2496,40 @@ test("a probe made by makeProbe drives a world through runTurns and grades what 
   assert.deepEqual(sent, [["thread", "workhorse"], ["send", "Add a rule to prj_FAKE."]]);
   assert.deepEqual(p.grade(obs, {}).criteria, { "A1.PROBE": true, "A1.FIRST_TRY": true, "A1.NO_HALLUCINATION": true, "A1.DISCOVER": true });
   await assert.rejects(p.run({ world: null, ids: FAKE_IDS }), (e) => e.infra === true);
+});
+
+test("a probe about an upload carries it on the member's first message, and only that probe does", async () => {
+  const sent = [];
+  const upload = "att_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const world = {
+    root: mkdtempSync(join(tmpdir(), "pb-attach-")),
+    async createThread() {
+      return "thr_W";
+    },
+    async readTranscriptText(_thread, { after = 0 } = {}) {
+      return after ? { lastSeq: 2, assistant: "Done.", entries: [] } : { lastSeq: 0, assistant: "", entries: [] };
+    },
+    async sendTurn(...args) {
+      sent.push(args);
+      return 1;
+    },
+    async waitTurn() {
+      return true;
+    },
+  };
+  const before = async () => ({ attachment: upload });
+  const row = { slug: "t", covers: ["attachment_file"], turns: [() => "Fetch it.", () => "And again."], before };
+  await makeProbe({ ...row, attach: (fx) => [fx.attachment] }).run({ world, ids: FAKE_IDS });
+  assert.deepEqual(sent.splice(0), [["thr_W", "Fetch it.", { attachments: [upload] }], ["thr_W", "And again."]]);
+  // Nothing to carry: the words alone, sent as ever.
+  await makeProbe(row).run({ world, ids: FAKE_IDS });
+  await makeProbe({ ...row, before: null, attach: (fx) => [fx.attachment] }).run({ world, ids: FAKE_IDS });
+  assert.ok(sent.length === 4 && sent.every((args) => args.length === 2), JSON.stringify(sent));
+  assert.throws(() => makeProbe({ ...row, attach: true }), /attach is a function/);
+  assert.throws(() => makeProbe({ ...row, seat: "contact", attach: () => [] }), /attach is a function/);
+  // The hub hands a project's thread only what a message carried to it (`visual_render::shown_in`).
+  const infra = readFileSync(new URL("./scenarios/matrix/infra.mjs", import.meta.url), "utf8");
+  assert.match(infra, /\["attachments", "worker", .*attach: \(fx\) => \[fx\.attachment\]/);
 });
 
 // ------------------------------------------------------------------ the CLI

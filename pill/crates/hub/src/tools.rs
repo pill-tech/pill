@@ -690,7 +690,7 @@ pub const SETTINGS_PROPOSE_OPAQUE_ARGS: &str = "As that command's own tool takes
 /// tools' own, in place of their whole schemas. Display only: each is read
 /// as before ([`argument_schemas`]).
 pub const PROJECT_PROPOSE_OPAQUE: &[(&str, &str)] = &[
-    ("icon", "As project_set_icon takes it."),
+    ("icon", "{kind: glyph, glyph: folder}, or {kind: picture, at} from `picture_upload`."),
     ("hive", "{model: {model, harness?, effort?}, why?, at_once?}"),
     ("workhorse", "As `hive`; left out, 3 at once."),
     ("metadata", "All you learned, for its setup discussion (object or text), as project_create takes it: no secrets, none from a sealed side."),
@@ -4314,7 +4314,8 @@ const LEXICON: &[(&str, &[&str])] = &[
     ("prioritize", &["rank"]),
     ("first", &["rank"]),
     ("top", &["rank"]),
-    ("order", &["rank"]),
+    ("order", &["rank", "reorder"]),
+    ("sort", &["rank", "reorder"]),
     ("reorder", &["rank"]),
     ("pause", &["park", "hold", "pause"]),
     ("suspend", &["park", "hold", "pause"]),
@@ -4333,6 +4334,7 @@ const LEXICON: &[(&str, &[&str])] = &[
     ("finished", &["closed", "complete", "close"]),
     ("completed", &["closed", "complete", "close"]),
     ("done", &["closed", "complete", "close"]),
+    ("finish", &["complete", "close"]),
     ("recipe", &["playbook"]),
     ("workflow", &["playbook"]),
     ("template", &["playbook"]),
@@ -4473,6 +4475,23 @@ const LEXICON: &[(&str, &[&str])] = &[
     ("versions", &["fleet_status", "harness_versions", "page_add_version"]),
     ("fleet", &["fleet_status"]),
     ("managed", &["agent_node_list", "agent_node"]),
+    ("suggest", &["propose"]),
+    ("save", &["commit", "save", "write"]),
+    ("publish", &["publish", "upsert"]),
+    ("undo", &["restore", "revert", "undo"]),
+    ("rollback", &["restore", "revert"]),
+    ("checkpoint", &["restore"]),
+    ("unpark", &["resume"]),
+    ("continue", &["handoff", "resume"]),
+    ("migrate", &["handoff", "move"]),
+    ("fresh", &["rotate"]),
+    ("holder", &["leases"]),
+    ("holds", &["leases"]),
+    ("unpair", &["revoke"]),
+    ("disconnect", &["revoke", "unlink", "remove"]),
+    ("operation", &["op"]),
+    ("activity", &["stats"]),
+    ("throughput", &["stats"]),
 ];
 
 /// The name parts a query's word at `at` means in other words
@@ -13106,6 +13125,92 @@ mod tests {
         let claim = listed_now.iter().find(|tool| tool.name == "item_claim").unwrap();
         assert_eq!(found["matches"], json!([{ "name": "item_claim", "description": blurb(claim), "core": true }]), "{found}");
         assert_eq!(found["note"], "`core: true`: in your list already, call it directly.", "{found}");
+    }
+
+    /// PB-4 Wave 3: plain words lead with the tool they mean, not one beside
+    /// it in its family, and a tool easily taken for another names the other
+    /// in its own words, so a reader of one is sent on to the right one.
+    #[test]
+    fn plain_words_lead_with_the_tool_meant_and_siblings_name_each_other() {
+        let every = all_registered();
+        for (query, wanted) in [
+            ("set the order of goals", "outcome_reorder"),
+            ("suggest a goal", "outcome_propose"),
+            ("unpark item", "item_resume"),
+            ("fresh session for a thread", "thread_rotate"),
+            ("continue thread on another machine", "thread_handoff"),
+            ("finish a board task", "board_task_complete"),
+            ("who holds board tasks", "board_leases"),
+            ("board activity numbers", "board_stats"),
+            ("publish a view", "sidebar_page_upsert"),
+            ("cancel a background operation", "op_cancel"),
+        ] {
+            let asked = Query::new(query);
+            let mut scored: Vec<(usize, &str)> = every.iter().map(|tool| (score_in(tool, &asked), tool.name.as_str())).collect();
+            scored.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.cmp(y)));
+            assert_eq!(scored[0].1, wanted, "{query}: {:?}", &scored[..4]);
+        }
+        for (tool, other) in [
+            ("board_read", "board_search"),
+            ("board_read", "board_stats"),
+            ("board_leases", "board_tasks"),
+            ("outcome_rank", "outcome_reorder"),
+            ("outcome_reorder", "outcome_rank"),
+            ("outcome_create", "outcome_propose"),
+            ("item_wait", "wait_add"),
+            ("item_resume", "wait_remove"),
+            ("item_batch", "item_file"),
+            ("thread_remove", "thread_archive"),
+            ("thread_archive", "thread_unarchive"),
+            ("thread_restore", "thread_unarchive"),
+            ("thread_compact", "thread_rotate"),
+            ("thread_handoff", "thread_create"),
+            ("thread_find", "threads_search"),
+            ("threads_search", "thread_find"),
+            ("consult_cancel", "op_cancel"),
+            ("recall_search", "recall_ask"),
+            ("deliverable_commit_revision", "deliverable_commit"),
+            ("deliverable_answer_review", "ask_answer"),
+            ("project_since_seen", "board_read"),
+            ("wiki_review_schedule_set", "wiki_review_start"),
+            ("assistant_routine_upsert", "routine_propose"),
+        ] {
+            let found = every.iter().find(|one| one.name == tool).unwrap_or_else(|| panic!("`{tool}` is no tool"));
+            assert!(every.iter().any(|one| one.name == other), "`{other}` is no tool");
+            assert!(found.description.contains(&format!("`{other}`")), "`{tool}` names `{other}`: {}", found.description);
+        }
+        // A setting only the owner turns applies at once on his direct word
+        // and is asked of him otherwise (`setting::by_thread`): said as it
+        // is, whole, never that it always asks. Approvals made to ask less
+        // are asked whatever his word (`setting::asks_less`). Idle
+        // compaction's (#51574) is held the same and does not say it: its
+        // own words leave no room for it under the 400 characters shown.
+        // Folder access is always asked of him, whatever his word
+        // (`pill_proto::hard_floor_always_asked`), so it never says it.
+        let unsaid = ["workspace_set_assistant_picture", "workspace_set_idle_compact", "workspace_set_folder_access"];
+        let settings: Vec<_> = every.iter().filter(|tool| tool.name.starts_with("workspace_set_") && !unsaid.contains(&tool.name.as_str())).collect();
+        assert_eq!(settings.len(), 15);
+        for tool in settings {
+            let ends = match tool.name.as_str() {
+                "workspace_set_asks_first" => "Call directly; asks the owner unless he said so, and always to ask less than now.",
+                _ => "Call directly; asks the owner unless he said so.",
+            };
+            assert!(tool.description.ends_with(ends), "`{}`: {}", tool.name, tool.description);
+        }
+        // Cutting a machine off interrupts work and applies at once too: the
+        // owner is asked first.
+        for name in ["node_turn_off", "node_revoke"] {
+            let found = every.iter().find(|one| one.name == name).unwrap();
+            assert!(found.description.ends_with("Ask the owner first (`ask_raise`) unless just confirmed."), "`{name}`: {}", found.description);
+        }
+        // Several steps in one call, never steered away from.
+        let moves = every.iter().find(|one| one.name == "board_task_move").unwrap();
+        assert!(moves.description.contains("Does all of these in one call; the single-step `board_task_*` tools do the same."), "{}", moves.description);
+        // Asked for only where it can be granted: one connected already.
+        let access = every.iter().find(|one| one.name == "integration_request_access").unwrap();
+        assert!(access.description.contains("Never one not connected yet: suggest connecting it."), "{}", access.description);
+        let drop = every.iter().find(|one| one.name == "item_drop").unwrap();
+        assert!(drop.description.contains("Ask the owner first (`ask_raise`)"), "{}", drop.description);
     }
 
     /// Hill-Climb Wave 5A gate: any tool the hub serves (from all four of

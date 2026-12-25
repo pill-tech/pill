@@ -1144,7 +1144,11 @@ pub(crate) fn paths_the_caller_holds(ctx: &Ctx, paths: &[String]) -> R<()> {
                     folders.extend(pill_proto::sent_folder_paths_on_node(&project.settings.sent.folders, row.as_ref().and_then(|row| row.node.as_ref())));
                 }
             }
-            let given = |path: &String| pill_proto::path_within(path, &held) || pill_proto::own_thread_workspace_path(path, thread.as_str());
+            let threads_dir = match &row {
+                Some(row) => threads_dir_of(ctx, row)?,
+                None => None,
+            };
+            let given = |path: &String| pill_proto::path_within(path, &held) || pill_proto::own_thread_workspace_path_under(path, thread.as_str(), threads_dir.as_deref());
             let Some(row) = row else {
                 return match paths.iter().find(|path| !given(path)) {
                     None => Ok(()),
@@ -1158,8 +1162,12 @@ pub(crate) fn paths_the_caller_holds(ctx: &Ctx, paths: &[String]) -> R<()> {
                 };
             }
             // Its own folder in Pill's state is its own to pass on; no other
-            // thread's is, unless it was given it.
-            if let Some(path) = paths.iter().find(|path| !given(path) && pill_proto::thread_workspace_of(path).is_some()) {
+            // thread's is, unless it was given it: under a home, or where
+            // its machine said it keeps them (there the folder it works in,
+            // its starter's perhaps, was given it too).
+            let line_gave: Vec<String> = held.iter().chain(&folders).cloned().collect();
+            let anothers = |path: &String| (!given(path) && pill_proto::thread_workspace_of(path).is_some()) || pill_proto::anothers_thread_folder(path, thread.as_str(), threads_dir.as_deref(), &line_gave);
+            if let Some(path) = paths.iter().find(|path| anothers(path)) {
                 return not_allowed(format!("of a thread's folders in Pill's state, only its own or a folder its line gave it is passed on: `{path}` is neither; share the files another way (a page, a board post, the repo)"));
             }
             // A whole volume, or a folder holding logins: only one it was given.
@@ -1172,6 +1180,27 @@ pub(crate) fn paths_the_caller_holds(ctx: &Ctx, paths: &[String]) -> R<()> {
             }
         }
         _ => not_allowed("only the member, the hub or a thread passing on its own paths names the files a task needs"),
+    }
+}
+
+/// The machine `thread` runs on: its own, else its place's.
+pub(crate) fn runs_on(ctx: &Ctx, thread: &Thread) -> R<Option<NodeId>> {
+    Ok(match (&thread.node, &thread.place) {
+        (Some(node), _) => Some(node.clone()),
+        (None, Some(place)) => ctx.get::<Place>(place.as_str())?.and_then(|place| place.node),
+        (None, None) => None,
+    })
+}
+
+/// Where the machine `thread` runs on ([`runs_on`]) keeps its threads' own
+/// folders, as that machine said ([`pill_proto::Node::threads_dir`]): the
+/// thread's own is the one folder there named by its id
+/// ([`pill_proto::own_thread_workspace_path_under`]). None for a thread on
+/// no machine, or on one that is gone or said none.
+pub(crate) fn threads_dir_of(ctx: &Ctx, thread: &Thread) -> R<Option<String>> {
+    match runs_on(ctx, thread)? {
+        Some(node) => Ok(ctx.get::<Node>(node.as_str())?.filter(|node| !node.revoked).and_then(|node| node.threads_dir)),
+        None => Ok(None),
     }
 }
 

@@ -2136,7 +2136,7 @@ fn base_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: REQUEST_ACCESS_TOOL.to_owned(),
-            description: "Ask the owner for an integration, or one profile, this thread's place lacks: one `integration_catalog` lists that is not connected or not granted to this thread, never one it does not list. Say why in plain words.".to_owned(),
+            description: "Ask the owner to grant this project a connected integration, or one profile of it, that its threads lack (`integration_catalog` lists it). Never one not connected yet: suggest connecting it. Say why in plain words.".to_owned(),
             input: crate::tools::compact_schema(json!({
                 "type": "object",
                 "properties": {

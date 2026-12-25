@@ -382,6 +382,99 @@ fn a_pull_lands_unasked_in_its_threads_own_folder_itself() {
     }
 }
 
+/// On a machine whose data lies elsewhere, a thread's own folder is where
+/// that machine said it keeps them: a pull lands there unasked, as it does
+/// in one under a home, and nowhere beside it.
+#[test]
+fn a_pull_lands_unasked_in_its_threads_own_folder_where_its_machine_keeps_it() {
+    let mut w = World::new();
+    boat(&mut w);
+    let node: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) })));
+    let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&node)).expect("its place").id;
+    let mut create = new_thread(None, "Stills");
+    create.place = Some(place);
+    let t: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    let other = w.thread(None, "Other");
+    let threads = "/var/lib/pill-hub/local-node/data/threads";
+    let pull = |to: &str| JobSandbox { folder: Some("/srv/data/app".into()), pull: Some(JobPull { paths: vec!["stills".into()], to: Some(to.into()) }), ..JobSandbox::default() };
+    let own = format!("{threads}/{t}");
+    assert_eq!(tried(&mut w, &t, pull(&own)), "asked", "nothing said yet");
+    let say = |w: &mut World, threads_dir: Option<&str>| w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) }));
+    say(&mut w, Some(threads)).unwrap();
+    for to in [own.clone(), format!("{own}/out")] {
+        assert_eq!(tried(&mut w, &t, pull(&to)), "ran", "{to}");
+    }
+    for to in [threads.to_owned(), format!("{threads}/{other}"), format!("{threads}/{other}/{t}"), format!("/srv/uploads{own}")] {
+        assert_eq!(tried(&mut w, &t, pull(&to)), "asked", "{to}");
+    }
+    for to in [format!("{own}/../{other}"), format!("{own}/.ssh")] {
+        assert_eq!(tried(&mut w, &t, pull(&to)), "refused", "{to}");
+    }
+}
+
+/// A project's own threads (its worker, its Hive) neither send nor pass on
+/// another thread's folder where their machine said it keeps them, by any
+/// name it goes, nor all of them at once; their own they do, and what
+/// their line gave them there.
+#[test]
+fn a_projects_threads_never_send_or_pass_on_anothers_folder_where_their_machine_keeps_them() {
+    let mut w = World::new();
+    boat(&mut w);
+    let (p, _, _) = project(&mut w, "Web");
+    let node: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) })));
+    let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&node)).expect("its place").id;
+    let other = w.thread(Some(&p), "Other");
+    // Both on that machine: a discussion the member starts, with the
+    // project's Hive, and the worker that Hive starts.
+    let there = |title: &str| {
+        let mut create = new_thread(Some(&p), title);
+        create.place = Some(place.clone());
+        create
+    };
+    let hive: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(there("Plan"))));
+    let mut work = there("Build");
+    work.role = Some(w.project_role(&p, ProjectRole::Workhorse));
+    let worker: ThreadId = made(&w.ok(World::agent(&hive), Command::ThreadCreate(work)));
+    let threads = "/private/var/lib/pill-hub/data/threads";
+    let sends = |folder: &str| JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() };
+    let beside = [
+        threads.to_owned(),
+        format!("{threads}/{other}"),
+        format!("{threads}/{other}/repo"),
+        format!("/var/lib/pill-hub/data/threads/{other}"),
+        format!("/System/Volumes/Data/private/var/lib/pill-hub/data/threads/{other}"),
+        format!("/private/var/lib/pill-hub/data/Threads/{other}"),
+    ];
+    for t in [worker, hive] {
+        let row = w.store.find::<Thread>(t.as_str()).unwrap().unwrap();
+        assert!(row.project.is_some() && row.assistant.is_none(), "a project's own thread");
+        let starts = |paths: &[String]| {
+            let mut create = new_thread(Some(&p), "Child");
+            create.paths = paths.to_vec();
+            Command::ThreadCreate(create)
+        };
+        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) }));
+        for folder in &beside {
+            assert_eq!(tried(&mut w, &t, sends(folder)), "asked", "{folder}");
+            match w.refused(World::agent(&t), starts(std::slice::from_ref(folder))) {
+                Rejected::NotAllowed { reason } => assert!(reason.contains("only its own or a folder its line gave it is passed on"), "{folder}: {reason}"),
+                other => panic!("{folder}: {other:?}"),
+            }
+        }
+        let own = format!("{threads}/{t}");
+        for folder in [own.clone(), format!("{own}/repo"), "/srv/data/app".into()] {
+            assert_eq!(tried(&mut w, &t, sends(&folder)), "ran", "{folder}");
+        }
+        // Started with a folder in its starter's: given it, that alone.
+        let given = format!("{own}/repo");
+        let child: ThreadId = made(&w.ok(World::agent(&t), starts(std::slice::from_ref(&given))));
+        assert_eq!(w.store.find::<Thread>(child.as_str()).unwrap().unwrap().paths, vec![given]);
+        // A machine that no longer says holds none back by it.
+        w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: String::new(), sandbox: None, capacity: None, threads_dir: None })).unwrap();
+        assert_eq!(w.store.find::<Node>(node.as_str()).unwrap().unwrap().threads_dir, None);
+    }
+}
+
 /// The member is asked of a job's warm base, what it brings back and for
 /// how long it keeps its sandbox, in words.
 #[test]

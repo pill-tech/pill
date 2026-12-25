@@ -602,7 +602,7 @@ impl GateMode {
     }
 }
 
-/// Checked before each run: whether the run goes ahead.
+/// Checked before each run: whether it goes ahead.
 // A program run before each run. What it prints (output mode) is given to what the routine does. Its
 // timeout left out is 30 s.
 //

@@ -406,11 +406,7 @@ fn thread_reads_on(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<Vec<String>> {
             add(pill_proto::sent_folder_paths_on_node(&project.settings.sent.folders, Some(node)));
         }
     }
-    let runs_on = match (&row.node, &row.place) {
-        (Some(node), _) => Some(node.clone()),
-        (None, Some(place)) => ctx.get::<Place>(place.as_str())?.and_then(|place| place.node),
-        (None, None) => None,
-    };
+    let runs_on = super::item::runs_on(ctx, row)?;
     if let Some(folder) = row.folder.as_deref().filter(|f| !f.trim().is_empty() && runs_on.as_ref() == Some(node)) {
         let line = super::item::workspace_lineage(ctx, row)?;
         let line: Vec<&str> = line.iter().map(String::as_str).collect();
@@ -424,11 +420,13 @@ fn thread_reads_on(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<Vec<String>> {
 /// named in full (from `/`, a drive, a share or `~`), one that holds
 /// secrets, or one outside every folder it may read. A path in its `own`
 /// folder in Pill's state (`~/.pill/node/threads/<own>`) is its to name,
-/// as the machine reads it for it ([`own_thread_workspace_path`], which
-/// never names one with a key or a login inside it); another thread's,
+/// as the machine reads it for it, and so is its folder where the machine
+/// it runs on said it keeps them (`threads_dir`,
+/// [`own_thread_workspace_path_under`], which never names one with a key or
+/// a login inside it); another thread's,
 /// even one it comes from, only inside the folders it may read (one it
 /// works in, or was passed). A Windows `\` is read as `/`.
-fn path_refused(path: &str, within: &[String], own: &str) -> Option<String> {
+fn path_refused(path: &str, within: &[String], own: &str, threads_dir: Option<&str>) -> Option<String> {
     let bare = path.trim();
     let bare = bare.strip_prefix("file://").unwrap_or(bare);
     if bare.split(['/', '\\']).any(|part| part == "..") {
@@ -445,7 +443,7 @@ fn path_refused(path: &str, within: &[String], own: &str) -> Option<String> {
         return Some(format!("{bare} is not a full path on its machine"));
     }
     let folded = bare.replace('\\', "/");
-    if own_thread_workspace_path(&folded, own) {
+    if own_thread_workspace_path_under(&folded, own, threads_dir) {
         return None;
     }
     if normal_path(&folded).is_some_and(|normal| path_is_secret(&normal) && thread_workspace_of(&normal).is_none()) {
@@ -564,7 +562,9 @@ fn register_with_cap(ctx: &mut Ctx, a: &DeliverableRegister, cap: i64, warn_at: 
             }
             // A thread's: only a file it may read there.
             if let Some(row) = who.row() {
-                if let Some(why) = path_refused(path, &thread_reads_on(ctx, row, node)?, row.id.as_str()) {
+                // Where its own folder is, on the machine it runs on alone.
+                let threads_dir = if super::item::runs_on(ctx, row)?.as_ref() == Some(node) { super::item::threads_dir_of(ctx, row)? } else { None };
+                if let Some(why) = path_refused(path, &thread_reads_on(ctx, row, node)?, row.id.as_str(), threads_dir.as_deref()) {
                     return not_allowed(why);
                 }
             }

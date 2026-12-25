@@ -916,7 +916,7 @@ pub(crate) fn pull_lands_unasked_in(ctx: &Ctx, target: &Thread, sandbox: &JobSan
     let trusted = super::folder_access::trusted_folder(ctx, target, 0)?;
     Ok(match sandbox.pull_to() {
         Some(to) => {
-            pill_proto::own_thread_workspace_path(to, target.id.as_str())
+            pill_proto::own_thread_workspace_path_under(to, target.id.as_str(), super::item::threads_dir_of(ctx, target)?.as_deref())
                 || trusted.is_some_and(|folder| pill_proto::path_within(to, &[folder]))
                 || workspace.is_some_and(|w| pill_proto::path_within(to, &[w]))
         }
@@ -1289,23 +1289,32 @@ pub(crate) fn asks_nothing_first(ctx: &Ctx, thread: &Thread) -> R<bool> {
 /// that holds a login named in several parts (`~/.codex`, `~/.config`),
 /// is still asked ([`pill_proto::folder_sent_only_when_asked`]). That, and
 /// anything a contact's conversation sends, goes unasked only when it is
-/// one of its own folders ([`own_paths`]).
+/// one of its own folders ([`own_paths`]). Nor does anything unasked in the
+/// folder its machine keeps its threads' folders in
+/// ([`super::item::threads_dir_of`]) but its own and what its line gave it
+/// there: another thread's is never its to send.
 pub(crate) fn folder_sent_unasked(ctx: &Ctx, caller: &Thread, folder: &str) -> R<bool> {
-    if pill_proto::own_thread_workspace_path(folder, caller.id.as_str()) {
+    let threads_dir = super::item::threads_dir_of(ctx, caller)?;
+    if pill_proto::own_thread_workspace_path_under(folder, caller.id.as_str(), threads_dir.as_deref()) {
         return Ok(true);
+    }
+    let own = own_paths(ctx, caller)?;
+    if pill_proto::anothers_thread_folder(folder, caller.id.as_str(), threads_dir.as_deref(), &own) {
+        return Ok(false);
     }
     let any_task_names = pill_proto::thread_workspace_of(folder).is_none() && pill_proto::task_paths_ok_for(&[folder.to_owned()], Some(caller.id.as_str())).is_ok();
     if !caller.contact_conversation() && any_task_names && !pill_proto::folder_sent_only_when_asked(folder) {
         return Ok(true);
     }
-    Ok(pill_proto::path_within(folder, &own_paths(ctx, caller)?))
+    Ok(pill_proto::path_within(folder, &own))
 }
 
 /// Whether `caller` sends `folder` to a sandbox without asking for a job of
 /// `target`: one `caller` sends unasked ([`folder_sent_unasked`]), or, for
 /// a job of another thread, one inside that thread's own folder in Pill's
 /// state or its own paths ([`own_paths`]), as `check` lets it; never
-/// another's.
+/// another's. The folder is read on the target's machine, so where that one
+/// keeps its threads' folders counts, wherever the caller runs.
 ///
 /// On a machine where either is held to the folders it was allowed
 /// (`FolderAccessMode::FineGrained`), only one of those, or either's own
@@ -1314,13 +1323,15 @@ pub(crate) fn folder_sent_for_target(ctx: &Ctx, caller: &Thread, target: &Thread
     if !super::folder_access::leaves_unasked(ctx, caller, target, folder)? {
         return Ok(false);
     }
-    if folder_sent_unasked(ctx, caller, folder)? {
-        return Ok(true);
-    }
     if target.id == caller.id {
+        return folder_sent_unasked(ctx, caller, folder);
+    }
+    let there = super::item::threads_dir_of(ctx, target)?;
+    let theirs = own_paths(ctx, target)?;
+    if pill_proto::anothers_thread_folder(folder, target.id.as_str(), there.as_deref(), &theirs) && pill_proto::anothers_thread_folder(folder, caller.id.as_str(), there.as_deref(), &own_paths(ctx, caller)?) {
         return Ok(false);
     }
-    Ok(pill_proto::own_thread_workspace_path(folder, target.id.as_str()) || pill_proto::path_within(folder, &own_paths(ctx, target)?))
+    Ok(folder_sent_unasked(ctx, caller, folder)? || pill_proto::own_thread_workspace_path_under(folder, target.id.as_str(), there.as_deref()) || pill_proto::path_within(folder, &theirs))
 }
 
 /// Whether what a sandbox job of `target`'s sends goes unasked: the folder
@@ -2290,6 +2301,28 @@ mod tests {
                     let folder = format!("{lead}/local-node/data/threads/{thread}");
                     assert!(!folder_sent_unasked(ctx, &row, &folder).unwrap(), "contact {folder}");
                 }
+                // On a machine that said where it keeps its threads'
+                // folders, the one there is its own too, and that alone.
+                let threads = "/srv/pill-node/data/threads";
+                let own = format!("{threads}/{thread}/out");
+                assert!(!folder_sent_unasked(ctx, &row, &own).unwrap(), "on no machine: {own}");
+                let mut node = crate::reduce::pairing::pair_node(ctx, IdGen::new().id(1), "Studio", &format!("sha256:{}", "1a".repeat(32)), "Linux", false, None)?;
+                let row = Thread { node: Some(node.id.clone()), ..row };
+                ctx.put(&mut row.clone()).unwrap();
+                for (said, is_own) in [(None, false), (Some("/srv"), false), (Some("/srv/elsewhere/threads"), false), (Some(threads), true)] {
+                    node.threads_dir = said.map(str::to_owned);
+                    ctx.put(&mut node).unwrap();
+                    assert_eq!(folder_sent_unasked(ctx, &row, &own).unwrap(), is_own, "{said:?}");
+                    assert_eq!(paths_the_caller_holds(ctx, std::slice::from_ref(&own)).is_ok(), is_own, "{said:?}");
+                }
+                for other in [threads.to_owned(), format!("{threads}/thr_01JD0000000000000000000002"), format!("{threads}/{thread}/.ssh"), format!("{threads}/{thread}/../thr_01JD0000000000000000000002")] {
+                    assert!(!folder_sent_unasked(ctx, &row, &other).unwrap(), "{other}");
+                    assert!(paths_the_caller_holds(ctx, std::slice::from_ref(&other)).is_err(), "{other}");
+                }
+                // One no longer paired says nothing.
+                node.revoked = true;
+                ctx.put(&mut node).unwrap();
+                assert!(!folder_sent_unasked(ctx, &row, &own).unwrap());
                 Ok(())
             })
             .unwrap();
@@ -2320,6 +2353,33 @@ mod tests {
                     ctx.put(&mut row).unwrap();
                     assert_eq!(folder_sent_unasked(ctx, &row, "/srv/shared/.config").unwrap(), own, "{node:?}");
                     assert_eq!(paths_the_caller_holds(ctx, &paths(&["/srv/shared/.config"])).is_ok(), own, "{node:?}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// An owner's thread, on a machine that said where it keeps its threads'
+    /// folders: another's there is neither sent unasked nor passed on, though
+    /// a wider folder it was given holds it; one it was given there is both.
+    #[test]
+    fn an_owners_thread_leaves_other_threads_folders_on_its_machine_alone() {
+        let threads = "/srv/pill-node/data/threads";
+        let other = format!("{threads}/thr_01JD0000000000000000000002");
+        let given = format!("{other}/shared");
+        let (mut store, thread) = store_with_thread("/srv/pill-node", &["/srv/pill-node/data", &given]);
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                let mut node = crate::reduce::pairing::pair_node(ctx, IdGen::new().id(1), "Studio", &format!("sha256:{}", "1a".repeat(32)), "Linux", false, None)?;
+                node.threads_dir = Some(threads.into());
+                ctx.put(&mut node).unwrap();
+                let mut row: Thread = ctx.need(thread.as_str()).unwrap();
+                row.node = Some(node.id.clone());
+                ctx.put(&mut row).unwrap();
+                assert!(!row.contact_conversation());
+                for (folder, may) in [(threads.to_owned(), false), (other.clone(), false), (format!("{other}/repo"), false), (given.clone(), true), (format!("{given}/a"), true), (format!("{threads}/{thread}/out"), true), ("/srv/pill-node/data/logs".into(), true)] {
+                    assert_eq!(folder_sent_unasked(ctx, &row, &folder).unwrap(), may, "{folder}");
+                    assert_eq!(paths_the_caller_holds(ctx, std::slice::from_ref(&folder)).is_ok(), may, "{folder}");
                 }
                 Ok(())
             })

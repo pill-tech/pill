@@ -855,6 +855,7 @@ async fn hello(address: &str, node: &NodeId, key: &str, join: Option<&str>) -> R
         arch: None,
         update: None,
         tool_catalogs: Vec::new(),
+        threads_dir: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,

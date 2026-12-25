@@ -2409,6 +2409,53 @@ async fn a_committed_deliverable_is_linked_to_an_outcome_afterwards_through_regi
     w.hub.stop().await;
 }
 
+/// On a machine whose data lies elsewhere, a thread delivers and reads the
+/// files of its own folder by where that machine said it keeps them:
+/// through the tools, the machine asked to read it in that folder alone.
+/// Never another thread's, never a key inside its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_delivers_files_of_its_own_folder_where_its_machine_keeps_it() {
+    let mut w = world("dl-own-threads-dir").await;
+    let book = workbook();
+    w.machine.lock().unwrap().file = book.clone();
+    let suite = suite_place(&mut w);
+    let made = |w: &mut World, title: &str| ThreadId::parse(&w.member.created("thread.create", json!({ "project": w.docs, "title": title, "place": suite }))).unwrap();
+    let (writer, other) = (made(&mut w, "Draft the plan"), made(&mut w, "Someone else's"));
+    for (n, threads) in ["/tmp/bench-x/hub-data/local-node/data/threads", "/var/lib/pill-hub/local-node/data/threads"].into_iter().enumerate() {
+        let source = |w: &World, path: &str| json!({ "project": w.docs, "name": "plan.xlsx", "media_type": XLSX, "source": { "kind": "node", "node": w.node, "path": path } });
+        let own = format!("{threads}/{writer}/plan.xlsx");
+        let args = source(&w, &own);
+        let refused = w.call(&writer, "deliverable_register", args).await.unwrap_err();
+        assert!(refused.to_string().contains("outside the folders"), "not said yet: {refused}");
+        let commit = w.call(&writer, "deliverable_commit", json!({ "name": "Plan", "media_type": XLSX, "file_path": own, "summary": "First draft" })).await.unwrap_err();
+        read_refused(&commit);
+
+        let said = pill_proto::command::NodeReported { node: w.node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) };
+        w.hub.record.hub(format!("e2e-threads-dir-{n}"), pill_proto::Command::HubNodeReported(said)).await.unwrap();
+        let id = registered_through_tool(&mut w, &writer, "plan.xlsx", &own).await;
+        let seen = w.call(&writer, "deliverable_inspect", json!({ "deliverable": id, "sheet": "Sales", "range": "B2" })).await.unwrap();
+        assert_eq!(seen["range"]["cells"][0]["value"], number(100.0), "{seen}");
+        w.call(&writer, "deliverable_commit", json!({ "name": format!("Plan {n}"), "media_type": XLSX, "file_path": own, "summary": "First draft" })).await.expect("committed from its own folder");
+        {
+            let machine = w.machine.lock().unwrap();
+            let read = machine.reads.last().unwrap();
+            assert!(!read.unrestricted && read.thread.as_ref() == Some(&writer) && read.path == own, "{read:?}");
+            assert!(read.within.contains(&format!("{threads}/{writer}")), "its own folder named for the machine: {read:?}");
+            assert!(!read.within.iter().any(|folder| pill_proto::path_within(&format!("{threads}/{other}/x"), std::slice::from_ref(folder))), "no other thread's: {read:?}");
+        }
+
+        let before = w.machine.lock().unwrap().reads.len();
+        read_refused(&w.call(&other, "deliverable_inspect", json!({ "deliverable": id })).await.unwrap_err());
+        for path in [format!("{threads}/{other}/plan.xlsx"), format!("{threads}/{writer}/../{other}/plan.xlsx"), format!("{threads}/{writer}/.ssh/id"), format!("{threads}/{writer}x/plan.xlsx"), format!("{threads}/plan.xlsx")] {
+            let args = source(&w, &path);
+            w.call(&writer, "deliverable_register", args).await.expect_err(&path);
+            read_refused(&w.call(&writer, "deliverable_commit", json!({ "name": "Not its", "media_type": XLSX, "file_path": path, "summary": "x" })).await.unwrap_err());
+        }
+        assert_eq!(w.machine.lock().unwrap().reads.len(), before, "nothing asked of the machine");
+    }
+    w.hub.stop().await;
+}
+
 /// Registering a machine's file reads it only to remember what it held, so
 /// one larger than is remembered is let go at its first piece: the answer
 /// never waits on the whole of it.

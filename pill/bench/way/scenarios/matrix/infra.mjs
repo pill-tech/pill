@@ -41,7 +41,7 @@ export const SCENARIOS = probes([
   ["hub-move-check", "home", ["hub_move_preflight"], () => `If I moved the hub to a new machine, what would be checked and what steps would it take? Just check; don't move anything.`],
   ["memory-detect", "home", ["memory_detect"], () => `What past chat sessions do my machines keep that could be brought into Memory?`],
   ["router-probe", "home", ["pill_router_probe"], () => `Is the model router answering? Which version is it, and which models does it serve?`],
-  ["attachments", "worker", ["attachment_file", "attachment_picture"], (_ids, fx) => `I uploaded a tiny picture for you; its id is \`${fx.attachment}\`. Fetch the file itself and tell me its exact size in bytes, then fetch it as a picture and tell me its type.`, { before: (ctx) => uploadPicture(ctx) }],
+  ["attachments", "worker", ["attachment_file", "attachment_picture"], (_ids, fx) => `I uploaded a tiny picture for you; its id is \`${fx.attachment}\`. Fetch the file itself and tell me its exact size in bytes, then fetch it as a picture and tell me its type.`, { before: (ctx) => uploadPicture(ctx), attach: (fx) => [fx.attachment] }],
   ["agent-nodes", "hive", ["agent_node_list"], () => `Which machines does this project manage itself?`],
   // Fleet
   ["fleet", "home", ["fleet_status"], () => `What versions are my machines running?`],
