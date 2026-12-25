@@ -5160,6 +5160,12 @@ pub struct LookAround {
     /// in. Data: the node names no forge.
     #[serde(default)]
     pub forges: Vec<ForgeCli>,
+    /// Look for the harnesses' sessions in the other folders they may be in
+    /// too ([`HarnessFound::sessions_extra`]), and for the apps that run them
+    /// ([`FoundFrame::apps`]). Said only by a hub that offers
+    /// `onboarding_memory_import`; unsaid, none of those folders is touched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more_sessions: bool,
 }
 
 /// A forge's own command-line tool, as data: how to find it, how it says
@@ -5318,6 +5324,11 @@ pub struct FoundFrame {
     /// setup does not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage_only: Vec<HarnessFound>,
+    /// Apps on this machine that run these harnesses, by the name a person
+    /// knows them by (`T3 Code`, `Orca`): that each one's folder is there,
+    /// never opened. Only when asked ([`LookAround::more_sessions`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
     /// When it was looked at, milliseconds since the epoch.
     pub at: i64,
 }
@@ -5374,6 +5385,12 @@ pub struct HarnessFound {
     /// Its own folder of sessions, when its settings say where that is.
     #[serde(default)]
     pub sessions: Option<FolderFound>,
+    /// Every other folder of its sessions on this machine: its archive, a
+    /// second home, one an app keeps for it. A folder is here once, whatever
+    /// links lead to it, and never the one in `sessions`. Only when asked
+    /// ([`LookAround::more_sessions`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions_extra: Vec<FolderFound>,
     /// Whether it says it is signed in, when its settings say how to ask.
     #[serde(default)]
     pub signed_in: Option<bool>,
@@ -5400,6 +5417,13 @@ pub struct FolderFound {
     /// privacy prompt not yet answered): why, and what lets it be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
+    /// Whose folder it is, as shown: an app (`Orca`), or the home it is in
+    /// (`~/.claude-work`). None: the harness's own home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Which folder of that home it is, where it has several (`archive`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// How the install of a harness goes.
@@ -9591,6 +9615,26 @@ mod tests {
         assert_eq!(frame, HubFrame::Ack(Ack { thread: thread(), seq: 3 }));
     }
 
+    /// What a look says of more folders is new beside what was there: an
+    /// older hub's order and an older node's answer read as asking for none
+    /// and saying none, and neither says a word of it when there is none.
+    #[test]
+    fn a_look_for_more_sessions_is_unsaid_unless_asked() {
+        let order: LookAround = serde_json::from_str(r#"{"id":"l"}"#).unwrap();
+        assert!(!order.more_sessions);
+        assert!(!serde_json::to_string(&order).unwrap().contains("more_sessions"));
+        assert!(serde_json::to_string(&LookAround { more_sessions: true, ..order }).unwrap().contains(r#""more_sessions":true"#));
+        let old = r#"{"id":"l","harnesses":[{"harness":"codex","installed":true,"sessions":{"folder":"~/.codex/sessions","exists":true,"count":3,"bytes":9}}],"at":1}"#;
+        let found: FoundFrame = serde_json::from_str(old).unwrap();
+        assert!(found.apps.is_empty() && found.harnesses[0].sessions_extra.is_empty());
+        let folder = found.harnesses[0].sessions.as_ref().unwrap();
+        assert!(folder.via.is_none() && folder.label.is_none());
+        let said = serde_json::to_string(&found).unwrap();
+        for new in ["sessions_extra", "apps", "via", "label"] {
+            assert!(!said.contains(&format!("\"{new}\"")), "{new}: {said}");
+        }
+    }
+
     #[test]
     fn every_frame_goes_out_and_comes_back_the_same() {
         let piece = EntryFrame {
@@ -9711,7 +9755,17 @@ mod tests {
                         version: Some("1.2.3".into()),
                         path: Some("/usr/bin/p".into()),
                         can_install: true,
-                        sessions: Some(FolderFound { folder: "~/.p/sessions".into(), exists: true, count: 3, bytes: 300, newest: Some(9), unreadable: None }),
+                        sessions: Some(FolderFound { folder: "~/.p/sessions".into(), exists: true, count: 3, bytes: 300, newest: Some(9), ..FolderFound::default() }),
+                        sessions_extra: vec![FolderFound {
+                            folder: "~/.p-work/archive".into(),
+                            exists: true,
+                            count: 1,
+                            bytes: 100,
+                            newest: Some(8),
+                            unreadable: None,
+                            via: Some("~/.p-work".into()),
+                            label: Some("archive".into()),
+                        }],
                         signed_in: Some(true),
                         error: None,
                     },
@@ -9729,9 +9783,10 @@ mod tests {
                 repos: vec![RepoFound { path: "/w/app".into(), branch: Some("main".into()), remote: Some("https://forge.invalid/a/app.git".into()), host: Some("forge.invalid".into()) }],
                 usage_only: vec![HarnessFound {
                     harness: "hermes".into(),
-                    sessions: Some(FolderFound { folder: "~/.hermes".into(), exists: true, count: 2, bytes: 200, newest: Some(9), unreadable: None }),
+                    sessions: Some(FolderFound { folder: "~/.hermes".into(), exists: true, count: 2, bytes: 200, newest: Some(9), ..FolderFound::default() }),
                     ..HarnessFound::default()
                 }],
+                apps: vec!["Orca".into()],
                 at: 9,
             }),
             NodeFrame::SignInLink(SignInLinkFrame { id: "sign-in:a".into(), account: "gemini".into(), link: "https://p.invalid/sign-in".into(), code: Some("AB-12".into()) }),
@@ -10298,6 +10353,7 @@ mod tests {
                     )]),
                     api: None,
                 }],
+                more_sessions: true,
             }),
             HubFrame::ReadChanges(ReadChanges { id: "c".into(), thread: thread(), scope: ChangesScope::Branch, base: Some("main".into()), turn_seq: None }),
             HubFrame::ReadChanges(ReadChanges { id: "c2".into(), thread: thread(), scope: ChangesScope::Turn, base: None, turn_seq: Some(12) }),

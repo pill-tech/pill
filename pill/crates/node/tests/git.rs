@@ -170,7 +170,7 @@ esac"#,
     let missing = ForgeCli { forge: "forge-three".into(), cli: format!("forge-three-{}", std::process::id()), ..ForgeCli::default() };
     let found = look(
         &hub,
-        LookAround { id: "look-1".into(), folders: vec![work.to_string_lossy().into_owned()], forges: vec![first_tool(&bin), second_tool(&bin), missing] },
+        LookAround { id: "look-1".into(), folders: vec![work.to_string_lossy().into_owned()], forges: vec![first_tool(&bin), second_tool(&bin), missing], ..LookAround::default() },
     )
     .await;
 

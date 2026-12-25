@@ -184,6 +184,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
     hidden("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
+    // The hub acts on it by itself: only where it is said does it ask its
+    // machines for the folders besides a harness's own
+    // (`wire::LookAround::more_sessions`).
+    hidden("onboarding_memory_import", "Past sessions imported to Memory from the setup guide, those in a harness's other folders and other apps' too"),
     // Whole, but with no e-signature integration to connect: DocuSign's was
     // taken out. Read through `deliverables.signature_status`
     // ([`crate::reads::SIGNATURE_STATUS_READ`]).

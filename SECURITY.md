@@ -572,6 +572,24 @@ shell: a thread that runs on your machine itself reads what your user can there.
 any other folder asks you, never your assistant. Its folder is checked again right before it is sent,
 so one still waiting when you narrow access stays on your machine, unless you let it out yourself.
 
+## Looking for past sessions
+
+To offer your past sessions to Memory, a machine's node counts the files in each harness's own folder
+of sessions, by name, size and time. Where a hub offers `onboarding_memory_import` (off by default),
+it also looks for sessions kept elsewhere: Codex's archive, Antigravity's second folder, other homes
+beside a harness's own (`~/.claude-work`), those `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
+`PI_CODING_AGENT_DIR` name, and those Orca keeps or T3 Code's settings name. For that it reads the
+names of session files in those folders, whether the folders of T3 Code, Orca, Paradev, Conductor and
+Emdash are there, and T3 Code's `settings.json`. That file can hold keys: only the homes it names for
+Codex and Claude Code are taken from it (`homePath`, and `CODEX_HOME` or `CLAUDE_CONFIG_DIR` where not
+marked sensitive), and nothing in it is logged. The hub is sent each folder's path, how many sessions
+it holds, their size and the newest's time, and the apps' names.
+
+A look opens no session and no other app's database, writes nothing outside Pill's own folder, and
+passes over anything in Documents, Desktop, Downloads, Library (but those apps' folders) or on another
+disk, links followed, so macOS asks you nothing. A network path is never opened. No session is read
+until you import its folder.
+
 ## Integrations called from another machine
 
 An integration a machine keeps (a CLI signed in on it) may be called by a thread on another machine

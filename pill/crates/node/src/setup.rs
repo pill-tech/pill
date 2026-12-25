@@ -51,6 +51,8 @@ pub async fn look_around(node: &Arc<Node>, order: &LookAround) -> FoundFrame {
     let mut engine: Option<(Vec<Value>, pill_proto::wire::Carries)> = None;
     let names = harness_names(settings.iter().map(|table| table.harness.as_str()));
     let mut harnesses = Vec::new();
+    // Whose sessions are looked for in more folders, when asked.
+    let mut more = Vec::new();
     for name in names {
         let table = settings.iter().find(|table| table.harness == name);
         let mut found = HarnessFound { harness: name.clone(), ..HarnessFound::default() };
@@ -92,15 +94,28 @@ pub async fn look_around(node: &Arc<Node>, order: &LookAround) -> FoundFrame {
         }
         if let Some(shape) = table.and_then(|table| table.sessions.clone()) {
             let (sessions, harness) = (node.clone(), name.clone());
+            if order.more_sessions {
+                more.push((name.clone(), shape.clone()));
+            }
             found.sessions = tokio::task::spawn_blocking(move || sessions.sessions.count(&harness, &shape)).await.ok();
         }
         harnesses.push(found);
+    }
+    let mut apps = Vec::new();
+    if order.more_sessions {
+        let node = node.clone();
+        let look = move || crate::session_roots::look(&node.sessions, &crate::session_roots::Machine::here(&node.shared.config.paths().data), &more);
+        let mut found = tokio::task::spawn_blocking(look).await.unwrap_or_default();
+        for harness in &mut harnesses {
+            harness.sessions_extra = found.sessions.remove(&harness.harness).unwrap_or_default();
+        }
+        apps = found.apps;
     }
     let git = crate::git::clis(&order.forges).await;
     let folders = order.folders.clone();
     let repos = tokio::task::spawn_blocking(move || crate::git::repos(&folders)).await.unwrap_or_default();
     let usage_only = tokio::task::spawn_blocking(usage_only_found).await.unwrap_or_default();
-    FoundFrame { id: id.to_owned(), harnesses, git, repos, usage_only, at: now_ms() }
+    FoundFrame { id: id.to_owned(), harnesses, git, repos, usage_only, apps, at: now_ms() }
 }
 
 /// A harness whose settings say no way to find it, as the engine says:

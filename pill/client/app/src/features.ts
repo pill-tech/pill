@@ -45,6 +45,7 @@ export const PRODUCT_FEATURE_IDS = [
   "answered_ask_parts",
   "onboarding_flow",
   "oauth_loopback_capture",
+  "onboarding_memory_import",
   "deliverable_signature_status",
   "onboarding_permissions",
   "settings_search_ask_agent",

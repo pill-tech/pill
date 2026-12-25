@@ -417,19 +417,26 @@ async fn detect(way: &crate::way_in::WayIn, setup: &crate::setup::Setup, past: &
     nodes.sort_by(|a, b| a.name.cmp(&b.name));
     // Only the workspace's harnesses: an older node's others never shown.
     let known = crate::setup::Known::read(&way.record).await;
-    for node in nodes {
+    // Every machine is asked at once, and said in the same order: one slow
+    // to answer holds up none of the others' answers past its own.
+    let asked = nodes.into_iter().map(|node| async move {
         let connected = way.outbox.connected(&node.id);
         let found = match (connected, fresh, setup.last(&node.id)) {
             (_, false, Some(found)) => Some(Ok(found)),
             (true, _, _) => Some(setup.look(&way.outbox, &node.id, Vec::new()).await),
             (false, _, kept) => kept.map(Ok),
         };
+        (node, connected, found)
+    });
+    for (node, connected, found) in futures_util::future::join_all(asked).await {
         let mut harnesses = Vec::new();
         let mut error = None;
         let mut at = None;
+        let mut apps = Vec::new();
         match found {
-            Some(Ok(found)) => {
+            Some(Ok(mut found)) => {
                 at = Some(found.at);
+                apps = std::mem::take(&mut found.apps);
                 let (found_rows, (count, size)) = harnesses_found(known.keep(found));
                 harnesses = found_rows;
                 sessions += count;
@@ -438,14 +445,18 @@ async fn detect(way: &crate::way_in::WayIn, setup: &crate::setup::Setup, past: &
             Some(Err(why)) => error = Some(why),
             None => {}
         }
-        machines.push(serde_json::json!({
+        let mut machine = serde_json::json!({
             "node": node.id,
             "name": node.name,
             "connected": connected,
             "at": at,
             "harnesses": harnesses,
             "error": error,
-        }));
+        });
+        if !apps.is_empty() {
+            machine["apps"] = apps.into();
+        }
+        machines.push(machine);
     }
     let past = past.clone();
     let (uploaded, _) = tokio::task::spawn_blocking(move || past.ingested(&uploaded_node(), UPLOADED_SOURCE)).await.unwrap_or((0, 0));
@@ -469,17 +480,19 @@ async fn detect(way: &crate::way_in::WayIn, setup: &crate::setup::Setup, past: &
 /// A machine's harnesses as Memory shows them, with the past sessions
 /// they keep and their bytes. Tools read for their usage alone (Hermes)
 /// too: offered here, never in setup, marked `usage_only`, and their stores
-/// are no sessions, so they are kept out of the totals.
+/// are no sessions, so they are kept out of the totals. A harness's other
+/// folders are said, and counted, only where a node was asked for them
+/// ([`crate::setup::MORE_SESSIONS_FEATURE`]).
 fn harnesses_found(found: pill_proto::wire::FoundFrame) -> (Vec<Value>, (u64, u64)) {
     let (mut sessions, mut bytes) = (0u64, 0u64);
     let mut harnesses = Vec::new();
     let usage_only = found.usage_only.into_iter().map(|harness| (harness, true));
     for (harness, usage) in found.harnesses.into_iter().map(|harness| (harness, false)).chain(usage_only) {
-        if let Some(folder) = harness.sessions.as_ref().filter(|folder| folder.exists && !usage) {
+        for folder in harness.sessions.iter().chain(&harness.sessions_extra).filter(|folder| folder.exists && !usage) {
             sessions += folder.count;
             bytes += folder.bytes;
         }
-        harnesses.push(serde_json::json!({
+        let mut row = serde_json::json!({
             "harness": harness.harness,
             "installed": harness.installed,
             "version": harness.version,
@@ -487,7 +500,11 @@ fn harnesses_found(found: pill_proto::wire::FoundFrame) -> (Vec<Value>, (u64, u6
             "sessions": harness.sessions,
             "usage_only": usage,
             "error": harness.error,
-        }));
+        });
+        if !harness.sessions_extra.is_empty() {
+            row["sessions_extra"] = serde_json::json!(harness.sessions_extra);
+        }
+        harnesses.push(row);
     }
     (harnesses, (sessions, bytes))
 }
@@ -517,6 +534,34 @@ mod tests {
         assert_eq!(named, [("codex", false), ("claude-code", false), ("hermes", true)]);
         assert_eq!(rows[2]["sessions"]["count"], 2, "its stores are still shown");
         assert_eq!(rows[2]["installed"], false);
+    }
+
+    /// A harness's other folders are said beside its own and counted with it,
+    /// but for one not there and a tool read for its usage alone; with none
+    /// the answer has no word of them.
+    #[test]
+    fn a_harnesss_other_folders_are_shown_and_counted() {
+        use pill_proto::wire::{FolderFound, FoundFrame, HarnessFound};
+        let folder = |name: &str, exists: bool, count: u64| FolderFound { folder: name.into(), exists, count, bytes: count * 10, ..FolderFound::default() };
+        let orca = FolderFound { via: Some("Orca".into()), ..folder("~/.config/orca/x/sessions", true, 5) };
+        let found = FoundFrame {
+            harnesses: vec![
+                HarnessFound {
+                    harness: "codex".into(),
+                    sessions: Some(folder("~/.codex/sessions", true, 12)),
+                    sessions_extra: vec![orca, folder("~/gone", false, 99)],
+                    ..HarnessFound::default()
+                },
+                HarnessFound { harness: "claude-code".into(), sessions: Some(folder("~/.claude/projects", true, 1)), ..HarnessFound::default() },
+            ],
+            usage_only: vec![HarnessFound { harness: "hermes".into(), sessions_extra: vec![folder("~/.hermes-2", true, 7)], ..HarnessFound::default() }],
+            ..FoundFrame::default()
+        };
+        let (rows, totals) = harnesses_found(found);
+        assert_eq!(totals, (18, 180));
+        assert_eq!(rows[0]["sessions"]["count"], 12, "its own folder is said as ever");
+        assert_eq!((rows[0]["sessions_extra"][0]["via"].as_str(), rows[0]["sessions_extra"][0]["count"].as_u64()), (Some("Orca"), Some(5)));
+        assert!(rows[1].get("sessions_extra").is_none());
     }
 
     /// An older node sends every harness its engine knows, Hermes among

@@ -955,7 +955,7 @@ impl Hub {
             }));
         }
         let shapes = forges::load(config.forges.as_deref())?;
-        let setup = Arc::new(setup::Setup::with_forges(shapes.clone()));
+        let setup = Arc::new(setup::Setup::with_forges(shapes.clone()).with_more_sessions(way.offers_feature(setup::MORE_SESSIONS_FEATURE)));
         let files = files::Files::new(outbox.clone(), keys.clone());
         let jobs = jobs::Jobs::new(record.clone(), outbox.clone(), transcripts.clone());
         jobs.use_shared_sandboxes(places.sandboxes.clone(), keys.clone(), &config.data);

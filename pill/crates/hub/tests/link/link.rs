@@ -2324,11 +2324,11 @@ async fn setup_asks_a_node_what_its_machine_has_and_hears_how_an_install_goes() 
         HubFrame::LookAround(look) => Some(look.clone()),
         _ => None,
     }).await;
-    let sessions = FolderFound { folder: "~/.a-harness/sessions".into(), exists: true, count: 12, bytes: 4096, newest: Some(1_900_000_000_000), unreadable: None };
+    let sessions = FolderFound { folder: "~/.a-harness/sessions".into(), exists: true, count: 12, bytes: 4096, newest: Some(1_900_000_000_000), ..FolderFound::default() };
     let found = FoundFrame {
         id: look.id.clone(),
         harnesses: vec![
-            HarnessFound { harness: "a-harness".into(), installed: true, version: Some("1.2.3".into()), path: Some("/usr/bin/a".into()), can_install: true, sessions: Some(sessions), signed_in: None, error: None },
+            HarnessFound { harness: "a-harness".into(), installed: true, version: Some("1.2.3".into()), path: Some("/usr/bin/a".into()), can_install: true, sessions: Some(sessions), ..HarnessFound::default() },
             HarnessFound { harness: "b-harness".into(), can_install: true, ..HarnessFound::default() },
         ],
         at: 1_900_000_000_000,
