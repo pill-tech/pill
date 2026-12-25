@@ -403,6 +403,25 @@ pub trait VaultSyncAdapter: Send + Sync {
         if self.writes_back(settings) { Ok(()) } else { Err(SyncError::ReadOnly) }
     }
 
+    /// Whether it takes this very change to an item that exists upstream,
+    /// asked as [`VaultSyncAdapter::edits_existing`] is, before the change is
+    /// kept here: a manager that writes some fields and not others refuses
+    /// one it would never write, with the error its push would. `existing` is
+    /// the item as kept here before the change, but for its urls: those are
+    /// upstream's, as last known. `wanted` is the item as it would be kept, and
+    /// `changed` the fields of it that are not as last synced. By default,
+    /// whatever `edits_existing` says.
+    fn check_writeback_edit(&self, settings: &BTreeMap<String, String>, _existing: &ExternalItem, _wanted: &ExternalItem, _changed: &BTreeSet<pill_proto::vault::ItemField>) -> Result<(), SyncError> {
+        self.edits_existing(settings)
+    }
+
+    /// Whether it takes `wanted` as a new item, asked before one is owed
+    /// (an item gone upstream, made there again). By default, whenever it
+    /// writes back.
+    fn check_writeback_create(&self, settings: &BTreeMap<String, String>, _wanted: &ExternalItem) -> Result<(), SyncError> {
+        if self.writes_back(settings) { Ok(()) } else { Err(SyncError::ReadOnly) }
+    }
+
     /// Whether the manager is installed, unlocked and permitted here: for
     /// the owner's guided setup.
     async fn probe(&self, ctx: &ProbeContext) -> ProbeResult;
@@ -603,6 +622,13 @@ fn cut(text: &mut String, most: usize) {
         *text = old[..at].to_owned();
         zeroize::Zeroize::zeroize(&mut old);
     }
+}
+
+/// Those of an item's `urls` that Pill keeps, normalized: a pull carries the
+/// first [`URLS_MOST`] no longer than [`URL_BYTES_MOST`] ([`bounded`]), and
+/// what reads as no web address (an app link) is left out of them.
+pub fn urls_kept(urls: &[String]) -> impl Iterator<Item = String> + '_ {
+    urls.iter().filter(|url| url.len() <= URL_BYTES_MOST).take(URLS_MOST).filter_map(|url| normalize_url(url))
 }
 
 /// An item's size as carried: its fields' bytes.
@@ -829,6 +855,13 @@ mod tests {
         let adapter = registry.get(VaultProvider::ApplePasswords).unwrap();
         assert_eq!(adapter.edits_existing(&export), Err(SyncError::ReadOnly));
         assert_eq!(adapter.edits_existing(&BTreeMap::new()), Ok(()));
+        // By default, a change is taken as any is, whatever it changes.
+        let (existing, wanted) = (ExternalItem::new("a", "A"), ExternalItem::new("a", "B").with(|i| i.notes = Some("a note".into())));
+        let changed = BTreeSet::from(pill_proto::vault::ItemField::ALL);
+        assert_eq!(adapter.check_writeback_edit(&BTreeMap::new(), &existing, &wanted, &changed), Ok(()));
+        assert_eq!(adapter.check_writeback_edit(&export, &existing, &wanted, &changed), Err(SyncError::ReadOnly));
+        assert_eq!(adapter.check_writeback_create(&BTreeMap::new(), &wanted), Ok(()));
+        assert_eq!(adapter.check_writeback_create(&export, &wanted), Err(SyncError::ReadOnly));
         let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("", "New").with(|i| i.password = "pw".into()), base_revision: None, changed: BTreeSet::new(), secrets: SourceSecrets::default(), settings: export };
         assert_eq!(registry.push(SyncLocality::MachinePool, VaultProvider::ApplePasswords, &push).await.unwrap_err(), SyncError::ReadOnly);
         assert_eq!(inner.vault.lock().unwrap().pushes, 0, "never reached the manager");

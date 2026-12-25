@@ -28,6 +28,7 @@ export const PRODUCT_FEATURE_IDS = [
   "typed_inbox_parts",
   "terminal",
   "vault_sync_ui",
+  "vault_sync_dashlane",
   "vault_lease",
   "vault_password",
   "agent_vault_writes",

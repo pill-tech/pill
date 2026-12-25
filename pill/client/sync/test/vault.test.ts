@@ -623,7 +623,12 @@ test("Keeper and Dashlane: the credential and the folder each takes, checked bef
 });
 
 test("the adapters' own error codes and the hub's missing CLI are said in words", () => {
-  for (const code of ["not_yet_implemented", "provider_unavailable", "provider_locked", "needs_permission", "bad_credential", "not_found", "read_only", "invalid", "timed_out", "provider_error", "machine_away", "mass_tombstone_guard", "credential_missing", "credential_incomplete", "op_edit_unsafe_passkeys", "apw_password_only_writeback", "server_url_https_required", "kdbx_inconsistent", "pass_cli_cannot_write_notes"]) assert.notEqual(syncErrorWords(code), "Sync error", code);
+  for (const code of ["not_yet_implemented", "provider_unavailable", "provider_locked", "needs_permission", "bad_credential", "not_found", "read_only", "invalid", "timed_out", "provider_error", "machine_away", "mass_tombstone_guard", "credential_missing", "credential_incomplete", "op_edit_unsafe_passkeys", "apw_password_only_writeback", "server_url_https_required", "kdbx_inconsistent", "pass_cli_cannot_write_notes", "pass_cli_cannot_update_secret_fields", "pass_cli_cannot_remove_urls", "server_unreachable", "share_not_found", "ambiguous_item_id"]) assert.notEqual(syncErrorWords(code), "Sync error", code);
+  assert.equal(syncErrorWords("server_unreachable"), "Server not reachable");
+  assert.equal(syncErrorWords("pass_cli_cannot_update_secret_fields"), "Passwords and notes can't sync back");
+  assert.equal(syncErrorWords("pass_cli_cannot_remove_urls"), "Removing websites can't sync back");
+  assert.equal(syncErrorWords("share_not_found"), "Vault access changed");
+  assert.equal(syncErrorWords("ambiguous_item_id"), "Duplicate login ID");
   assert.equal(syncErrorWords("server_url_https_required"), "Server URL must use HTTPS");
   assert.equal(syncErrorWords("kdbx_inconsistent"), "Database could not be saved safely");
   const chips = readinessChips("keeper", probesOf({ found: [{ provider: "keeper", state: "missing" }] }), () => "");

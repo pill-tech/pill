@@ -31,12 +31,23 @@ struct Hubbed {
 }
 
 async fn start_hub(name: &str) -> Hubbed {
+    start_hub_with(name, None).await
+}
+
+/// A hub that syncs Dashlane too, as no build does unless told to.
+async fn start_hub_with_dashlane(name: &str) -> Hubbed {
+    start_hub_with(name, Some(pill_hub::vault_sync::DASHLANE_FEATURE)).await
+}
+
+/// Told `features` (`PILL_HUB_FEATURES`).
+async fn start_hub_with(name: &str, features: Option<&str>) -> Hubbed {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = Arc::new(ManualClock::at(T0));
     let mut config = Config::at(&data);
     config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
+    config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     Hubbed { hub, owner, clock, _scratch: scratch }
@@ -856,7 +867,7 @@ async fn a_synced_login_narrowed_from_its_sources_blanket_asks_each_time() {
 async fn the_member_is_told_what_upstream_deleted() {
     const UPDATED: i64 = T0 - 60_000;
     let dashlane = adapters().dashlane.clone();
-    let h = start_hub("vault-upstream-deleted").await;
+    let h = start_hub_with_dashlane("vault-upstream-deleted").await;
     let added = h.send("vault.source_add", json!({ "provider": "dashlane", "label": "Dashlane", "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" }, "credential": "dcli-0123456789" })).await.expect("added");
     let id = source_id(&added);
     for (external, label) in [("d1", "Mail"), ("d2", "Shop"), ("d3", "News")] {
@@ -962,7 +973,7 @@ async fn a_pools_live_fetch_goes_to_its_machine_and_fails_closed() {
     use pill_proto::wire::VaultSyncJitFetched;
     use pill_proto::vault::VAULT_SYNC_JIT_FEATURE;
     const MAC: &str = "nod_01JD0000000000000000000061";
-    let h = start_hub("vault-pool-jit").await;
+    let h = start_hub_with_dashlane("vault-pool-jit").await;
     let mut member = h.client();
     member.done("node.pair", json!({ "id": MAC, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MAC}")) }));
     let address = format!("ws://{}", h.hub.node_address());
@@ -1039,7 +1050,7 @@ async fn a_thread_in_a_vm_has_nothing_fetched_live_from_a_machine() {
     }
 
     let proton = adapters().proton.clone();
-    let h = start_hub("vault-vm-jit").await;
+    let h = start_hub_with_dashlane("vault-vm-jit").await;
     let mut member = h.client();
     let node = NodeId::parse(MAC).unwrap();
     member.done("node.pair", json!({ "id": MAC, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MAC}")) }));
@@ -1415,4 +1426,66 @@ async fn the_owners_sync_removes_most_of_a_source_only_where_it_says_so() {
     assert_eq!(gone(), ITEMS - 1);
     assert!(workspace_source(&mut h.client(), &id)["status"]["last_error_code"].is_null());
     h.hub.stop().await;
+}
+
+/// VS-4R3: a hub not told to sync Dashlane finds none on a machine that has
+/// it, asks no machine for it by name, adds none and says so, credential unkept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_dashlane_is_not_found_until_the_hub_syncs_it() {
+    use pill_proto::vault::{ProbeState, ProviderProbe};
+    use pill_proto::wire::VaultSyncProbed;
+    const MAC: &str = "nod_01JD0000000000000000000081";
+    adapters();
+    for (name, on) in [("vault-dashlane-off", false), ("vault-dashlane-on", true)] {
+        let h = if on { start_hub_with_dashlane(name).await } else { start_hub(name).await };
+        let mut member = h.client();
+        member.done("node.pair", json!({ "id": MAC, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(&format!("key-of-{MAC}")) }));
+        let mut mac = match StandIn::hello_full(&format!("ws://{}", h.hub.node_address()), MAC, &format!("key-of-{MAC}"), None, false, &["durable_steer", VAULT_SYNC_FEATURE]).await {
+            Greeted::Welcomed(node, _) => node,
+            Greeted::Refused(why) => panic!("{why}"),
+        };
+        let node = pill_proto::NodeId::parse(MAC).unwrap();
+        said_connected_when(&h.hub, &node, VAULT_SYNC_FEATURE, |nodes| nodes.says(&node, VAULT_SYNC_FEATURE)).await;
+        let probing = tokio::spawn({
+            let (way, owner) = (h.hub.way.clone(), Actor::Member { member: h.owner.clone() });
+            async move { way.send(owner, None, "vault.source_probe", json!({ "node": MAC }), vec![]).await }
+        });
+        // Each question as it comes; the machine has both, and an older one
+        // may tell of more than it was asked.
+        let mut asked = Vec::new();
+        let answering = async {
+            loop {
+                let (id, provider) = mac.until("a probe", |frame| if let HubFrame::VaultSyncProbe(order) = frame { Some((order.id.clone(), order.provider)) } else { None }).await;
+                asked.push(provider);
+                let seen = |provider| ProviderProbe { provider, state: ProbeState::Ready, detail: None, supports_writeback: false, node: None };
+                let found = if provider.is_none_or(|one| one == VaultProvider::ApplePasswords) { vec![seen(VaultProvider::ApplePasswords), seen(VaultProvider::Dashlane)] } else { Vec::new() };
+                mac.send(&NodeFrame::VaultSyncProbed(VaultSyncProbed { id, ok: true, found, error: None })).await;
+            }
+        };
+        let probed = tokio::select! {
+            probed = probing => probed.unwrap().expect("probed"),
+            _ = answering => unreachable!("it answers for as long as it is asked"),
+        };
+        if on {
+            assert_eq!(asked, [None], "one question of them all, as ever");
+        } else {
+            for one in [VaultProvider::ApplePasswords, VaultProvider::OnePassword, VaultProvider::KeePassXc] {
+                assert_eq!(asked.iter().filter(|provider| **provider == Some(one)).count(), 1, "{one:?}: {asked:?}");
+            }
+            assert!(!asked.contains(&None) && !asked.contains(&Some(VaultProvider::Dashlane)), "never one that would look for it: {asked:?}");
+        }
+        let found = serde_json::to_value(&probed.output).unwrap();
+        let found: Vec<&str> = found["found"].as_array().unwrap().iter().map(|seen| seen["provider"].as_str().unwrap()).collect();
+        assert_eq!(found, if on { vec!["apple_passwords", "dashlane"] } else { vec!["apple_passwords"] });
+        if !on {
+            let named = h.send("vault.source_probe", json!({ "node": MAC, "provider": "dashlane" })).await.expect("answered");
+            assert_eq!(serde_json::to_value(&named.output).unwrap()["found"], json!([]));
+            let asked = tokio::time::timeout(std::time::Duration::from_millis(300), mac.until("no probe", |frame| matches!(frame, HubFrame::VaultSyncProbe(_)).then_some(()))).await;
+            assert!(asked.is_err(), "the machine was asked for it");
+            let refused = h.send("vault.source_add", json!({ "provider": "dashlane", "label": "Dashlane", "locality": "machine_pool", "machine_pool": [MAC], "mode": "jit_metadata", "credential": "dcli-0123456789" })).await.expect_err("not yet");
+            assert!(format!("{refused:?}").contains("Dashlane is not available yet"), "{refused:?}");
+        }
+        mac.close().await;
+        h.hub.stop().await;
+    }
 }

@@ -3461,6 +3461,7 @@ mod tests {
         let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
         let mut config = crate::Config::at(&dir);
         config.master_key = Some(crate::keys::Kek::from_hex(&"04".repeat(32)).unwrap());
+        config.features_override = Some(crate::vault_sync::DASHLANE_FEATURE.to_owned());
         let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = crate::Hub::start(config, clock).await.unwrap();
         let way = hub.way.clone();

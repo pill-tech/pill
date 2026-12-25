@@ -16,7 +16,8 @@
 //! offered at all (`pill_hub::Config::withheld_tools`); and a feature the hub
 //! acts on by itself asks it in its own code: `web_deploy_release` keeps no
 //! deploy and refuses its commands where it is not offered
-//! (`integrations::web_deploy`).
+//! (`integrations::web_deploy`), and `vault_sync_dashlane` finds, adds and
+//! syncs no Dashlane source (`vault_sync`).
 //!
 //! The app's copy of the ids is `client/app/src/features.ts`; its tests hold
 //! the two alike.
@@ -144,6 +145,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
     hidden("terminal", "Terminal: a screen of its own, and its launchers"),
     hidden("vault_sync_ui", "Password manager sync in Settings, Vault"),
+    // The hub waits for it too: where it is unsaid, Dashlane is neither found,
+    // added nor synced (`pill-hub`'s `vault_sync::DASHLANE_FEATURE`).
+    hidden("vault_sync_dashlane", "Dashlane password manager sync (gated until live E2E passes)"),
     // Its agents' tools wait for it too: a hub that does not say it names no
     // lease in `job_start` or `integration_exec`, and takes none.
     redpill("vault_lease", "Bitwarden & OpenBao single-item secret lease & per-lease inbox unlock (NI-W4)"),
@@ -421,6 +425,20 @@ mod tests {
             assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill), "{id}");
             assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&format!("-{id}")), id), "{id}");
             assert!(!offers("1.0.0", None, id) && offers("1.0.0", Some(id), id) && !offers("1.0.0", Some(other), id), "{id}");
+        }
+    }
+
+    /// Hidden until it has been run against a live Dashlane account: no
+    /// build says it unless told to by name, password manager sync on or not.
+    #[test]
+    fn dashlane_sync_is_hidden_on_every_track() {
+        let at = |id: &str| PRODUCT_FEATURES.iter().position(|feature| feature.id == id).expect("in the table");
+        assert_eq!(PRODUCT_FEATURES[at("vault_sync_dashlane")].stage, FeatureStage::Hidden);
+        assert_eq!(at("vault_sync_dashlane"), at("vault_sync_ui") + 1);
+        for channel in [Stable, Redpill] {
+            let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:vault_sync_dashlane");
+            assert!(!says(None) && !says(Some("redpill")) && !says(Some("vault_sync_ui")), "{channel:?}");
+            assert!(says(Some("vault_sync_ui,vault_sync_dashlane")), "{channel:?}");
         }
     }
 
