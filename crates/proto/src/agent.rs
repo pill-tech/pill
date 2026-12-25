@@ -2079,6 +2079,13 @@ pub fn is_file_decode_error(error: &str) -> bool {
 /// helper leaves an `input_audio` in a tool call's output), and then every
 /// later turn of that session, plain text too, meets the same refusal; a
 /// fresh session, handed the conversation as text alone, gets past it.
+///
+/// Never its `input_modality_disabled` (`model … has no target switched on
+/// that can take pdf input: one that can is disabled or paused by a $0
+/// spend cap`): the session goes on once that target is back on, so nothing
+/// here retires it. Its code and its message both hold the permanent word
+/// `disabled` ([`INVALID_ARGUMENT_PERMANENT`]), whatever envelope a harness
+/// wraps them in.
 pub const UNSUPPORTED_INPUT_MODALITY_CODE: &str = "unsupported_input_modality";
 
 /// pill-router's own words, lowercase, for the media it refuses with
@@ -6199,6 +6206,48 @@ mod turn_silence_tests {
                 for harness in [HarnessId::Codex, HarnessId::ClaudeCode, HarnessId::Antigravity, HarnessId::Opencode] {
                     assert!(!is_poisoned_session_error_for(harness, &error), "{harness:?}: {error}");
                     assert!(!is_first_strike_poisoned_error(harness, &error), "{harness:?}: {error}");
+                }
+            }
+        }
+    }
+
+    /// pill-router's `400 input_modality_disabled` (the one target that can
+    /// take the media is disabled, or paused by a $0 spend cap) retires no
+    /// harness's session, on the first strike or the second, with its code,
+    /// its message or both, in any harness's envelope: the session goes on
+    /// once the target is back on.
+    #[test]
+    fn media_only_a_switched_off_target_can_take_poisons_nothing() {
+        for kind in ["pdf", "audio", "video", "image", "file", "media"] {
+            let message = format!(
+                "model gpt-6.3-astra has no target switched on that can take {kind} input: one that can is disabled or paused by a $0 spend cap"
+            );
+            let body = format!(
+                r#"{{"error":{{"message":"{message}","type":"invalid_request_error","code":"input_modality_disabled"}}}}"#
+            );
+            let code = r#"{"error":{"code":"input_modality_disabled"}}"#;
+            for said in [message.as_str(), body.as_str(), code] {
+                for error in [
+                    said.to_owned(),
+                    said.to_uppercase(),
+                    format!("API Error: 400 {said}"),
+                    format!("The request was rejected as invalid. API Error: 400 {said}"),
+                    format!("unexpected status 400 Bad Request: {said}, url: http://127.0.0.1:4100/v1/responses"),
+                    // Antigravity's, whose own words retire its session alone.
+                    agent_execution_error("Antigravity", &format!("Agent execution error: {said}")),
+                    agent_execution_error("Antigravity", &format!("Agent execution error: 400 INVALID_ARGUMENT: {said}")),
+                    format!("Request contains an invalid argument. {said}"),
+                    format!("Requested entity was not found. {said}"),
+                    format!("{MEDIA_DECODE} {said}"),
+                ] {
+                    assert!(!is_unsupported_input_modality_error(&error), "{error}");
+                    assert!(!is_poisoned_session_error(&error), "{error}");
+                    assert!(!is_transient_mcp_init_error(&error), "{error}");
+                    assert!(!is_stale_quota_replay_error(&error), "{error}");
+                    for harness in HarnessId::ALL {
+                        assert!(!is_poisoned_session_error_for(harness, &error), "{harness:?}: {error}");
+                        assert!(!is_first_strike_poisoned_error(harness, &error), "{harness:?}: {error}");
+                    }
                 }
             }
         }

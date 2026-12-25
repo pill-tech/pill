@@ -565,10 +565,13 @@ pub(super) const REFUSED_STRUCTURED: &[&str] = &[
 ];
 
 /// pill-router's own refusals of a turn's files (MM-2): a modality its
-/// route cannot take (`400 unsupported_input_modality`) or files too large
-/// for one request (`413 input_too_large`). Sending the same files on the
-/// same route gets the same answer, wherever the harness put the words.
-pub(super) const MEDIA_REFUSED: &[&str] = &["unsupported_input_modality", "input_too_large"];
+/// route cannot take (`400 unsupported_input_modality`), one only a target
+/// switched off or paused by a $0 spend cap can (`400
+/// input_modality_disabled`: someone has to switch it on, so no wait gets
+/// past it, and the session is sound), or files too large for one request
+/// (`413 input_too_large`). Sending the same files on the same route gets
+/// the same answer, wherever the harness put the words.
+pub(super) const MEDIA_REFUSED: &[&str] = &["unsupported_input_modality", "input_modality_disabled", "input_too_large"];
 
 /// Words for a passing limit or overload, where no status says so.
 pub(super) const PASSING: &[&str] = &[
