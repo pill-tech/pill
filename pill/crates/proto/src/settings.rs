@@ -960,6 +960,11 @@ pub const HUMAN_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("secret.save", "keeps a value the owner typed in the vault: a thread asks for a secret with `secret.intake_link` or a `secret` part"),
     ("secret.delete", "lets a vaulted secret go: the owner's alone"),
     ("secret.set_policy", "grants a card's use without asking: the owner's alone; a thread asks with a `spend` naming the card"),
+    // Agent vault writes (AVW-1): a thread keeps what it made with
+    // `secret.store`; what was before, and whose a secret is, are the
+    // owner's to change.
+    ("secret.restore_version", "puts an earlier version of a vaulted secret back: the owner's alone; a thread rotates one an agent made with `secret_store`"),
+    ("secret.set_owner", "says who reaches a vaulted secret: the owner's alone"),
     // Password manager sync (VS-1): which managers the vault syncs from,
     // how, and how a conflict settles, are the owner's own.
     ("vault.source_probe", "looks for the owner's password managers on their machines: the owner's alone"),

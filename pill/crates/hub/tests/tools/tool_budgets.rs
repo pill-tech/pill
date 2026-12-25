@@ -836,7 +836,9 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // names under fine-grained folder access.
     // 219 since the composer's `snippet_save` and `snippet_remove` (C12;
     // deferred, never core, held from a reader).
-    assert!(worker.len() <= 219, "{} worker tools", worker.len());
+    // 220 since AVW-1's `secret_store` (deferred, never core, held from a
+    // reader, on a hub that offers `agent_vault_writes`) is a worker's too.
+    assert!(worker.len() <= 220, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1355,9 +1357,18 @@ mod ceilings {
     // tier through `WORKER_TOOLS`, deferred, never core): worker 219, writer
     // 226, Hive 349, home 551, owner 594. Offered only where
     // `synced_snippets` is; counted here as the most there is.
-    pub const WORKER_BYTES: usize = 226_500;
-    pub const WRITER_TOOLS: usize = 226;
-    pub const WRITER_BYTES: usize = 233_500;
+    // AVW-1's `secret_store` (+1 to every tier through `WORKER_TOOLS`,
+    // deferred, never core; only on a hub that offers `agent_vault_writes`,
+    // counted here as the most there is): worker 220, writer 227, Hive 350,
+    // home 552, owner 595. Measured as sent over main `cea4f8108`
+    // (`job_01MAQBFG1KJGDMRB21YC30W118`): worker 227_952 B, writer 234_801,
+    // Hive 385_152, home 556_010, owner 600_409. Each byte ceiling rises to
+    // a 500 B step with 500 B or more to spare: worker 226_500 -> 228_500,
+    // writer 233_500 -> 235_500, Hive 384_000 -> 386_000, home 555_000 ->
+    // 557_000, owner 600_000 -> 601_000.
+    pub const WORKER_BYTES: usize = 228_500;
+    pub const WRITER_TOOLS: usize = 227;
+    pub const WRITER_BYTES: usize = 235_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1406,8 +1417,9 @@ mod ceilings {
     // With the composer's snippets (+2) over main `50ea907e37` (#51636 Wave B):
     // Hive 349, measured 383_505 B (`job_01MAQ0JWM3C8QHTGP4WFYVBYJ3`); ceiling
     // rises to the next 500 B (383_500 -> 384_000).
-    pub const HIVE_TOOLS: usize = 349;
-    pub const HIVE_BYTES: usize = 384_000;
+    // AVW-1's `secret_store` (+1, see the worker's note): Hive 350.
+    pub const HIVE_TOOLS: usize = 350;
+    pub const HIVE_BYTES: usize = 386_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1556,10 +1568,11 @@ mod ceilings {
     // tier, within every tier's byte ceiling: none raised.
     // + the composer's snippets (C12, +2, see the worker's note): home 551,
     // owner 594.
-    pub const HOME_TOOLS: usize = 551;
-    pub const HOME_BYTES: usize = 555_000;
-    pub const OWNER_TOOLS: usize = 594;
-    pub const OWNER_BYTES: usize = 600_000;
+    // AVW-1's `secret_store` (+1, see the worker's note): home 552, owner 595.
+    pub const HOME_TOOLS: usize = 552;
+    pub const HOME_BYTES: usize = 557_000;
+    pub const OWNER_TOOLS: usize = 595;
+    pub const OWNER_BYTES: usize = 601_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

@@ -595,6 +595,8 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         // vault and what it is used for are the hub's, which holds the key
         // store.
         C::SecretSetPolicy(a) => vault::set_policy(ctx, a),
+        C::HubVaultPolicyFirst(a) => vault::policy_first(ctx, a),
+        C::SecretStore(_) | C::SecretRestoreVersion(_) | C::SecretSetOwner(_) => ctx::invalid("the vault is the hub's"),
         C::SecretSave(_) | C::SecretDelete(_) | C::SecretIntakeLink(_) | C::SecretTotpCode(_) | C::SecretCardFill(_) | C::SecretLoginFill(_) => ctx::invalid("the vault is the hub's"),
         // Password manager sync (VS-1): a source's metadata is the record's,
         // set by the owner (its credential taken out by the hub first) and

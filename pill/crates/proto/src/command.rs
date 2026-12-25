@@ -8339,6 +8339,9 @@ commands! {
     "secret.save" => SecretSave(crate::vault::SecretSave), Member, None, "Keep a typed secret in the vault (a card, a password, a TOTP key, an API key, the member's own fields), or write over one with `replace`. Its value goes to the hub's key store alone, checked for its kind (a card's number by Luhn); only safe metadata is told. The owner's alone.";
     "secret.delete" => SecretDelete(crate::vault::SecretDelete), Member, None, "Let a vaulted secret go, with its metadata and its policy. The owner's alone.";
     "secret.set_policy" => SecretSetPolicy(crate::vault::VaultPolicy), Member, None, "Set who may use a vaulted card without being asked each time: the owner's assistant and each project (`ask_each_time` or `blanket`, with an optional cap), and whether the assistant may approve a use on the owner's word in a channel. The owner's alone.";
+    "secret.store" => SecretStore(crate::vault::SecretStore), Anyone, None, "Keep a credential in the owner's vault (a login, an API key, a TOTP key), or with `replace` rotate one agents of this project (or Home) made. This project (or Home) uses it at once; others ask the owner. Never a payment card, nor over a secret the owner or a password manager keeps. Answers its name and version, never the value. To ask the owner for a secret: `secret_intake_link`.";
+    "secret.restore_version" => SecretRestoreVersion(crate::vault::SecretRestoreVersion), Member, None, "Put an earlier version of an agent-made secret back, as its newest version. The owner's alone.";
+    "secret.set_owner" => SecretSetOwner(crate::vault::SecretSetOwner), Member, None, "Set who reaches a kept secret: the workspace, Home alone or one project. The owner's alone.";
     "secret.intake_link" => SecretIntakeLink(crate::vault::SecretIntakeLink), Anyone, None, "Make a one-use end-to-end encrypted form link (15 minutes, at most 60) for the owner to type a secret into: for an ask's `secret` part (`ask`, `part`) or a new one by `name`. Send the link, never ask for a secret in chat.";
     "secret.totp_code" => SecretTotpCode(crate::vault::SecretTotpCode), Anyone, None, "The current 6-digit code of a vaulted TOTP key the thread reaches, and how long it stays good. Never the key.";
     "secret.card_fill" => SecretCardFill(crate::vault::SecretCardFill), Anyone, None, "Type one field of a vaulted card (number, expiry, code, holder) into a browser page on a machine, as a blanket grant or an approved `spend` naming the card allows. Answers the card's last four, never a value.";
@@ -8357,6 +8360,7 @@ commands! {
     "vault.settings_unlock" => VaultSettingsUnlock(crate::vault::VaultSettingsUnlock), Member, None, "Unlock Settings' Vault with the Vault password or the recovery key, until 15 minutes pass unused. Unlocks nothing for a thread. The owner's alone.";
     "vault.settings_lock" => VaultSettingsLock(crate::vault::VaultSettingsLock), Member, None, "Lock Settings' Vault again now. The owner's alone.";
     "vault.unlock_for_ask" => VaultUnlockForAsk(crate::vault::VaultUnlockForAsk), Member, None, "Say yes to a `vault_unlock` part, or to a spend naming a card, with the Vault password in the same step, for one use by the asking thread within 4 hours; or say no. The owner's alone.";
+    "hub.vault_policy_first" => HubVaultPolicyFirst(crate::vault::VaultPolicy), Hub, None, "The hub gives a secret an agent just made the policy it starts with: the project's (or Home's) that made it uses it, everyone else asks. Never one the owner set.";
     "hub.vault_lock" => HubVaultLock(crate::vault::VaultLockSettings), Hub, None, "The hub notes whether a Vault password locks the vault, and whether a channel link may unlock it. Never the password.";
     "hub.vault_source_status" => HubVaultSourceStatus(crate::vault::VaultSourceStatusSet), Hub, None, "The hub notes how a vault source's sync stands: when it last pulled and pushed, what is due, pending, failed or in conflict, and its last error's code. Never a value.";
     "notifications.test" => NotificationsTest(crate::notifications::NotificationsTest), Member, None, "Send the member's devices a test notification through every way a real one would go: live to a connected screen and as an end-to-end encrypted push. The member's own.";
@@ -9969,7 +9973,7 @@ mod tests {
             ("device", vec!["pair", "rename", "revoke", "pair_link", "approve_pairing", "deny_pairing", "set_push_meta"]),
             // The vault (VC-1): typed secrets, card grants, safe use and
             // one-use secret forms.
-            ("secret", vec!["save", "delete", "set_policy", "intake_link", "totp_code", "card_fill", "login_fill"]),
+            ("secret", vec!["save", "delete", "set_policy", "store", "restore_version", "set_owner", "intake_link", "totp_code", "card_fill", "login_fill"]),
             // Password manager sync (VS-1): the owner's sources.
             ("vault", vec!["source_probe", "source_add", "source_update", "source_delete", "source_sync", "conflict_resolve", "lock_status", "password_enable", "password_change", "password_disable", "password_set_options", "settings_unlock", "settings_lock", "unlock_for_ask"]),
             ("notifications", vec!["test"]),
@@ -10144,12 +10148,14 @@ mod tests {
         // its files put back from per-turn git checkpoints).
         // `thread.set_prompt_cache_ttl` and `workspace.set_idle_compact`
         // (+2, opt-in 1h prompt cache and pre-expiry idle compaction).
+        // `secret.store`, `.restore_version` and `.set_owner` (+3, AVW-1
+        // agent vault writes).
         // `workspace.`, `node.` and `project.set_folder_access` (+3, the
         // folder access policy).
         // `snippet.save`, `snippet.remove`, `composer_draft.put`, `.clear`
         // and `.transfer` (+5, C12 and C13: the composer's snippets and
         // drafts on every screen).
-        assert_eq!(wanted.len(), 477);
+        assert_eq!(wanted.len(), 480);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

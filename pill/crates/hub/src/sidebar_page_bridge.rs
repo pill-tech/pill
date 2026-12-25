@@ -408,6 +408,8 @@ pub const BLOCKED_READS: &[&str] = &[
     "reply",
     "sandbox",
     "sandboxes",
+    // A secret's earlier versions (AVW-1): the owner's Vault screen's alone.
+    "secret",
     "secrets",
     "skill",
     "settings",

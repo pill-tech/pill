@@ -1478,7 +1478,7 @@ impl WayIn {
         let (uses, unowned) = crate::reads::secret_uses_of_work(&self.record, &self.keys, project).await.map_err(failed)?;
         let reached = match uses.get(secret) {
             Some(reached) => *reached,
-            None => unowned && !matches!(self.keys.secret_owner(secret), Some(crate::keys::SecretOwner::Project(_))),
+            None => unowned && !matches!(self.keys.secret_owner(secret), Some(crate::keys::SecretOwner::Project(_) | crate::keys::SecretOwner::Home)),
         };
         if !reached {
             return Err(Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's project reaches")));
@@ -1553,12 +1553,13 @@ impl WayIn {
         if !self.keys.vault_lock_on() {
             return Err(Rejected::invalid(format!("{NOT_ON}: use the item as its grant says, or raise a `spend` or an `approve` naming it")));
         }
-        let (thread, assistant) = self.vault_asker(actor).await?;
+        let caller = self.vault_caller(actor).await?;
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
         for (secret, action) in asked {
-            let hidden = !assistant && ws.as_ref().is_some_and(|ws| ws.vault_policies.iter().any(|p| p.secret == secret && !p.allow_projects_list));
-            let action = self.vault_unlock_item(thread.as_ref(), secret, action, Some(hidden), ws.as_ref()).await?;
-            self.vault_unlock_used_outside_a_vm(thread.as_ref(), secret, action, ws.as_ref()).await?;
+            let thread = caller.thread.as_ref().map(|thread| &thread.id);
+            let hidden = self.kept_from(&caller, secret, ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == secret)));
+            let action = self.vault_unlock_item(thread, secret, action, Some(hidden), ws.as_ref()).await?;
+            self.vault_unlock_used_outside_a_vm(thread, secret, action, ws.as_ref()).await?;
         }
         Ok(())
     }
@@ -2580,13 +2581,13 @@ mod tests {
         ] {
             let was = hub.keys.vault_lock_row().unwrap().unwrap().lock_gen;
             let answering = hub.keys.vault_rekey.read().await;
-            let held = hub.keys.sealed_row("ITEM").unwrap().unwrap();
+            let before = hub.keys.put_typed_secret_over("ITEM", "refused", NOW, None, &Default::default(), false, None).unwrap().unwrap();
             let (way, by) = (hub.way.clone(), Actor::Member { member: owner.clone() });
             let asked = tokio::spawn(async move { way.send(by, None, command, args, vec![]).await });
             // Its password is checked by then; the change is what waits.
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             assert!(!asked.is_finished() && hub.keys.vault_lock_row().unwrap().is_some_and(|row| row.lock_gen == was), "{command}");
-            hub.keys.put_sealed_row_back("ITEM", &held).expect("the record refused the answer");
+            assert!(hub.keys.undo_write("ITEM", &before).expect("the record refused the answer"));
             drop(answering);
             asked.await.unwrap().unwrap_or_else(|err| panic!("{command}: {err:?}"));
         }

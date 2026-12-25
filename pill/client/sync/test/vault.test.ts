@@ -229,6 +229,7 @@ test("a source's command is never kept on the device, its credential given or no
   assert.ok(keptOffDevice("vault.source_add", { provider: "onepassword", label: "1P", credential: token }));
   assert.ok(keptOffDevice("vault.source_add", { provider: "keepassxc", label: "KeePassXC", machine_pool: [NODE_A] }), "even with no credential");
   assert.ok(keptOffDevice("vault.source_update", { id: "vs_a1", credential: token }));
+  for (const name of ["secret.store", "secret.restore_version", "secret.set_owner"]) assert.ok(keptOffDevice(name, { name: "acme" }), name);
   assert.ok(keptOffDevice("vault.source_update", { id: "vs_a1", paused: true }), "every update, whatever it changes");
   assert.ok(keptOffDevice("vault.source_add", {}));
 });

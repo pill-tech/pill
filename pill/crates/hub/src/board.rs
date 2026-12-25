@@ -1765,6 +1765,11 @@ pub fn read<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, act
     if pill_proto::reads::VIEW_OFFER_READS.contains(&name) {
         return built_on_heap(|| crate::view_offers::read(record, with, actor, name, args));
     }
+    // An agent-made secret's earlier versions (AVW-1): the owner's Vault
+    // screen's alone, never a tool (`pill_proto::reads::APP_ONLY_READS`).
+    if name == pill_proto::reads::SECRET_HISTORY_READ {
+        return built_on_heap(|| crate::vault_store::history(with, actor, args));
+    }
     if sent_to_reads(name) {
         let args = if args.is_null() { json!({}) } else { args };
         return built_on_heap(|| crate::reads::read(record, with, actor, name, args));

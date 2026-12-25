@@ -793,6 +793,37 @@ start, so the key goes to `<data>/master.key`. Or keep the key elsewhere and pas
 
 `<data folder>` is the folder's full canonical path, as the hub's error messages show it.
 
+## Secrets agents keep
+
+An agent can keep a credential it was given or made (a service login, an API key, a one-time code's
+key) in your Vault instead of in a file or a chat. This is still being tested, so a hub offers it only
+with `agent_vault_writes` turned on in `PILL_HUB_FEATURES`.
+
+- **What it may write.** A new secret, or a new version of one that an agent of the same project (or
+  of Home) made, of the same kind. Never a payment card, and never over a secret you made, one your
+  password manager syncs, one the hub signs in with, or a sign-in it holds. Agents never delete a
+  secret or change who may use it.
+- **Who uses it.** The project that made it (or Home) at once; everyone else has to ask you. A secret
+  made in a sealed compartment is never told outside it.
+- **Earlier versions.** Writing over an agent-made secret keeps the version before, sealed as every
+  secret is (and locked with the Vault password when one is set), at most 20 of each. Only you can
+  list them or put one back, and they are deleted with the secret. A change that is refused leaves
+  the secret, who wrote it and all its earlier versions as they were.
+- **Transcripts.** The value is taken out of the tool call before the hub shows or stores it, and is
+  never in an answer or a log. A call that arrives cut short or garbled is hidden whole, and so is
+  what an agent's CLI says when it refuses one. Anything an agent's CLI asks you that mentions
+  `secret_store` has its words hidden too, whatever it is about: a command, a file or the call
+  itself. You are told that, and the kind of approval where it is one (`Approve command`), so say no
+  unless you expected it. The hub can't take back what the agent itself saw or says again later.
+- **On the machine the agent runs on.** Copies of the call, the value in them, stay there: in the
+  agent's own CLI session, and in Pill's node beside it, which writes down each run
+  (`journals/<chat>.jsonl` in its engine's folder), keeps the chat's own document, and keeps what it
+  sends the hub in its `spool` until about ten minutes after the hub has it. They are readable by
+  your user on that machine. The hub is sent the last of them alone, and takes the value out before
+  it keeps or shows it. Taking it out of the node's copies too is to be done before this is offered.
+- **An older hub.** Put back in front of the same data, a hub from before this keeps Home's own keys
+  from every project rather than opening them to all.
+
 ## The hub's local socket, and paired devices
 
 `pill-hub cmd` and the other subcommands talk to the hub on `<data>/hub.sock`, open to the hub's own

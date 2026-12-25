@@ -45,6 +45,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::clock::Clock;
+use crate::keys::authored::Before;
 use crate::keys::Keys;
 use crate::outbox::Outbox;
 use crate::record::Record;
@@ -816,7 +817,7 @@ impl WayIn {
     async fn dictation(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
         let dictation = self.places.dictation.clone();
         // The name a key was kept under, and what was kept there before.
-        let mut kept_key: Option<(String, Option<String>)> = None;
+        let mut kept_key: Option<(String, Before)> = None;
         let member = matches!(envelope.actor, Actor::Member { .. });
         if let Command::DictationSetTranscription(set) = &mut envelope.command {
             let key = set.key.take().map(|k| k.0.trim().to_owned()).filter(|k| !k.is_empty());
@@ -842,9 +843,9 @@ impl WayIn {
                 if prior.as_deref().is_some_and(crate::signed_in::Held::is_held) {
                     return Err(Rejected::invalid(format!("`{name}` holds a sign-in: name the key otherwise")));
                 }
-                self.keys.put_secret(&name, key, self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the key could not be kept: {error}") })?;
+                let before = self.keys.put_secret_over(&name, key, self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the key could not be kept: {error}") })?;
                 set.key_ref = Some(name.clone());
-                kept_key = Some((name, prior));
+                kept_key = Some((name, before));
             } else if let (Some(name), true) = (&named, member) {
                 // A thread is not told what is kept: a key named here is
                 // asked of the member alone, even on his direct word
@@ -860,8 +861,8 @@ impl WayIn {
             let mode = set.mode.unwrap_or(row.transcription.mode);
             let local = set.local_model.clone().unwrap_or_else(|| row.transcription.local_model.clone());
             if mode == pill_proto::DictationMode::Local && !local.trim().is_empty() && pill_proto::dictation::in_catalog(local.trim()) && dictation.installed(local.trim()).is_none() {
-                if let Some((name, prior)) = kept_key.take() {
-                    self.put_back(&name, prior);
+                if let Some((name, before)) = kept_key.take() {
+                    self.put_back(&name, &before);
                 }
                 return Err(Rejected::invalid(format!("{} is not downloaded on the hub yet: download it first", local.trim())));
             }
@@ -874,8 +875,8 @@ impl WayIn {
         // so: `Dictation::follow` acts on its events, whether the command
         // was applied now or once the member approved it.
         if applied.is_err() {
-            if let Some((name, prior)) = kept_key {
-                self.put_back(&name, prior);
+            if let Some((name, before)) = kept_key {
+                self.put_back(&name, &before);
             }
         }
         applied
@@ -917,19 +918,29 @@ impl WayIn {
         let Some((name, _, _)) = self.secret_answer_part(&envelope, pasted.is_some(), saved.as_deref()).await? else {
             return self.apply_now(envelope).await;
         };
-        // One secret's name at a time, from reading what it holds through
-        // putting it back: two answers told at once (two devices, or two
-        // asks for the same name) never put back over each other.
-        let key = format!("secret:{name}");
+        // From reading what it holds through putting it back: two answers
+        // told at once (two devices, or two asks for the same name) never put
+        // back over each other.
+        self.one_secret(&name, Box::pin(self.keep_secret_held(envelope, pasted, saved, replace, &name))).await
+    }
+
+    /// `work` on the secret under `name`, one at a time: everything that
+    /// keeps, changes or lets go of one the owner or an agent named, and of
+    /// its vault policy, is done under this, so no one of them is ever
+    /// between another's steps (AVW-1). Never taken twice over: `work` calls
+    /// nothing that takes it again. `work` comes on the heap
+    /// (`engineering/hub-debug-stack-headroom`).
+    pub(crate) async fn one_secret<T>(&self, name: &str, work: OnHeap<'_, T>) -> T {
+        let key = format!("secret:{}", name.trim());
         let one = self.lock(&self.finishing).entry(key.clone()).or_default().clone();
         let held = one.lock().await;
-        let kept = self.keep_secret_held(envelope, pasted, saved, replace, &name).await;
+        let done = work.await;
         drop(held);
         let mut finishing = self.lock(&self.finishing);
         if finishing.get(&key).is_some_and(|lock| Arc::strong_count(lock) <= 2) {
             finishing.remove(&key);
         }
-        kept
+        done
     }
 
     /// Where a secret answered to `envelope`'s part goes, once checked: the
@@ -1031,9 +1042,7 @@ impl WayIn {
         // it is picked by its name, or written over, with nothing opened.
         let prior = match self.keys.try_secret_raw(&name) {
             Ok(found) => found.map(|(value, _)| Prior::Value(value)),
-            Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => Some(Prior::Locked(
-                self.keys.sealed_row(&name).ok().flatten().ok_or_else(|| Rejected::conflict("the secret kept changed while it was being answered: answer it again"))?,
-            )),
+            Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => Some(Prior::Locked),
             Err(_) => return Err(Rejected::invalid(format!("the secret kept under `{name}` could not be read, so it is never written over or handed to an ask: keep this one under a new name"))),
         };
         if matches!(&prior, Some(Prior::Value(value)) if crate::signed_in::Held::is_held(value)) {
@@ -1094,8 +1103,7 @@ impl WayIn {
                 }
             }
         }
-        let mut kept: Vec<(String, Option<Prior>)> = Vec::new();
-        let mut prior_typed = None;
+        let mut undo = None;
         if let Some(value) = pasted {
             let value = zeroize::Zeroizing::new(value);
             let now = self.clock.now();
@@ -1106,7 +1114,7 @@ impl WayIn {
             // checked for its part's kind and kept with what is noted of it
             // (a plain one's kind and label cleared).
             let put = if staged {
-                self.keys.put_hub_secret(&name, &value, now)
+                self.keys.put_hub_secret_over(&name, &value, now)
             } else {
                 // A new one is kept only for an owner the ask's reach can
                 // tell; behind a sealed wall that cannot be told it is
@@ -1118,39 +1126,21 @@ impl WayIn {
                 };
                 let (kind, label, fields) = typed_part.unwrap_or_default();
                 let parsed = crate::vault::parse(kind, &value, label.as_deref(), &fields).map_err(Rejected::invalid)?;
-                prior_typed = self.keys.secret_typed(&name);
+                self.stale_policy_dropped(&name).await?;
                 let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
-                self.keys.put_typed_secret_as(&name, &parsed.value, now, owner, &parsed.typed, false, infra.as_ref()).map(Option::unwrap_or_default)
+                self.keys.put_typed_secret_over(&name, &parsed.value, now, owner, &parsed.typed, false, infra.as_ref()).and_then(|before| before.ok_or_else(|| "it was not written".to_owned()))
             };
-            put.map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?;
-            kept.push((name.clone(), prior));
+            undo = Some(put.map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?);
         }
         let Command::AskAnswer(answer) = &mut envelope.command else { unreachable!("only ask.answer carries a secret") };
         // Pinned to the filed project checked above, under this lock: what
         // the answer lends is read back from it (`kept_secret_answers`), not
         // from the ask's project as a later move re-files it.
-        answer.value = pill_proto::AnswerValue::kept_how_for(name, how, reach.filed_project);
+        answer.value = pill_proto::AnswerValue::kept_how_for(name.clone(), how, reach.filed_project);
         let applied = self.apply_now(envelope).await;
         if applied.is_err() {
-            for (name, prior) in kept.into_iter().rev() {
-                match prior {
-                    // Never a staged key: the hub's own secrets are never
-                    // locked (`put_hub_secret` keeps it unlocked, and
-                    // `hub_reserved_name` keeps the Vault's lock off it).
-                    Some(Prior::Locked(row)) => {
-                        if let Err(err) = self.keys.put_sealed_row_back(&name, &row) {
-                            eprintln!("pill-hub: the locked secret `{name}` could not be put back as it was: {err}");
-                        }
-                    }
-                    Some(Prior::Value(value)) if staged => self.put_back_staged(&name, Some(value)),
-                    None if staged => self.put_back_staged(&name, None),
-                    Some(Prior::Value(value)) => self.put_back(&name, Some(value)),
-                    None => self.put_back(&name, None),
-                }
-                // A typed one's notes; a staged key has none.
-                if let Some(typed) = &prior_typed {
-                    self.keys.restore_typed(&name, typed);
-                }
+            if let Some(before) = undo {
+                self.put_back(&name, &before);
             }
         }
         applied
@@ -1168,34 +1158,14 @@ impl WayIn {
         hub_keeps(&self.keys, name)
     }
 
-    /// A staged provider key as it was before a paste was put over it: the
-    /// hub's own still, or none.
-    fn put_back_staged(&self, name: &str, prior: Option<String>) {
-        match prior {
-            Some(value) => {
-                let _ = self.keys.put_hub_secret(name, &value, self.clock.now());
-            }
-            None => {
-                let _ = self.keys.drop_secret(name);
-            }
-        }
-    }
-
-    /// A secret as it was before a key was put over it: its old value, or
-    /// none. Never marked as the hub's own ([`Keys::hub_owns`]): what it
-    /// puts back may be a secret the member kept (an ask's answer refused, a
-    /// dictation key), which the hub would then drop once no row named it.
-    /// One the hub did name keeps its mark, which a put over it never takes
-    /// off. pill-router's goes back with its address
-    /// ([`WayIn::put_pill_router_key_back`]).
-    fn put_back(&self, name: &str, prior: Option<String>) {
-        match prior {
-            Some(value) => {
-                let _ = self.keys.put_secret(name, &value, self.clock.now());
-            }
-            None => {
-                let _ = self.keys.drop_secret(name);
-            }
+    /// A secret as it was before a change now refused was written over it,
+    /// or none; one written since stands ([`Keys::undo_write`]). Whether it
+    /// is the hub's own, and the address pill-router's was given for, are as
+    /// they were too: a secret the member kept is never left marked as the
+    /// hub's, which would let it go once no row named it.
+    fn put_back(&self, name: &str, before: &Before) {
+        if let Err(err) = self.keys.undo_write(name, before) {
+            eprintln!("pill-hub: the secret `{name}` could not be put back as it was: {err}");
         }
     }
 
@@ -1784,7 +1754,7 @@ impl WayIn {
     /// place. Refused, every secret kept for it is let go again, and one it
     /// was put over is kept as it was.
     async fn keep_pasted(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
-        let mut kept: Vec<(String, Option<String>)> = Vec::new();
+        let mut kept: Vec<(String, Before)> = Vec::new();
         let provider = match &envelope.command {
             Command::ApiProviderAdd(add) => Some(add.name.trim().to_owned()),
             Command::ApiProviderUpdate(update) => Some(update.name.trim().to_owned()),
@@ -1814,8 +1784,8 @@ impl WayIn {
             Err(refused) => Err(refused),
         };
         if applied.is_err() {
-            for (name, prior) in kept.into_iter().rev() {
-                self.put_back(&name, prior);
+            for (name, before) in kept.into_iter().rev() {
+                self.put_back(&name, &before);
             }
             if let Some(provider) = provider {
                 self.lock(&self.verified).remove(&provider);
@@ -2169,7 +2139,7 @@ impl WayIn {
         // One that does not open too: it is let go as any other is.
         let held = self.keys.secret_kept(PILL_ROUTER_KEY_SECRET);
         // What was kept before the key put in its place, once one is.
-        let mut kept: Option<Option<PriorKey>> = None;
+        let mut kept: Option<Before> = None;
         let mut let_go = false;
         match &mut envelope.command {
             Command::PillRouterConnect(connect) => {
@@ -2226,8 +2196,8 @@ impl WayIn {
         // Refused, or answered from an earlier try or with nothing changed:
         // the key kept before is the one the record's address goes with.
         if !matches!(&applied, Ok(done) if !done.replayed && matches!(done.output, pill_proto::Output::Done)) {
-            if let Some(prior) = kept {
-                self.put_pill_router_key_back(prior);
+            if let Some(before) = kept {
+                self.put_back(PILL_ROUTER_KEY_SECRET, &before);
             }
         } else if let_go {
             let_go_of_pill_router_key(&self.keys);
@@ -2236,26 +2206,10 @@ impl WayIn {
     }
 
     /// Keeps pill-router's key, given for `url`, with that address: what was
-    /// kept before, so a refusal can put it back.
-    fn keep_pill_router_key(&self, key: &str, url: &str) -> Result<Option<PriorKey>, Rejected> {
-        let address = self.keys.pill_router_key_address();
-        let prior = self.prior_of(PILL_ROUTER_KEY_SECRET)?.map(|key| PriorKey { key: zeroize::Zeroizing::new(key), address });
-        self.keys.put_pill_router_key(key, url, self.clock.now()).map_err(secret_not_kept)?;
-        Ok(prior)
-    }
-
-    /// pill-router's key as it was before one was put over it, with the
-    /// address it was given for; or none.
-    fn put_pill_router_key_back(&self, prior: Option<PriorKey>) {
-        let now = self.clock.now();
-        let put = match prior {
-            Some(PriorKey { key, address: Some(url) }) => self.keys.put_pill_router_key(&key, &url, now).map(|_| ()),
-            Some(PriorKey { key, address: None }) => self.keys.put_hub_secret(PILL_ROUTER_KEY_SECRET, &key, now).map(|_| ()),
-            None => self.keys.drop_secret(PILL_ROUTER_KEY_SECRET).map(|_| ()),
-        };
-        if let Err(err) = put {
-            eprintln!("pill-hub: pill-router's key was not put back as it was, and the one kept is sent only to the address it was given for: {err}");
-        }
+    /// kept before, with its own address, so a refusal can put it back.
+    fn keep_pill_router_key(&self, key: &str, url: &str) -> Result<Before, Rejected> {
+        self.may_be_put_over(PILL_ROUTER_KEY_SECRET)?;
+        self.keys.put_pill_router_key_over(key, url, self.clock.now()).map_err(secret_not_kept)
     }
 
     /// pill-router was disconnected: its key is let go, unless the record
@@ -2282,16 +2236,19 @@ impl WayIn {
 
     /// Keeps one pasted secret under `name`, noting what was kept there
     /// before so a refusal can put it back.
-    fn keep_one(&self, name: &str, value: &str, kept: &mut Vec<(String, Option<String>)>) -> Result<(), Rejected> {
-        let prior = self.prior_of(name)?;
-        self.keys.put_hub_secret(name, value, self.clock.now()).map_err(secret_not_kept)?;
-        kept.push((name.to_owned(), prior));
+    fn keep_one(&self, name: &str, value: &str, kept: &mut Vec<(String, Before)>) -> Result<(), Rejected> {
+        self.may_be_put_over(name)?;
+        let before = self.keys.put_hub_secret_over(name, value, self.clock.now()).map_err(secret_not_kept)?;
+        match kept.iter_mut().find(|(kept, _)| kept == name) {
+            Some((_, first)) => first.and_then(before),
+            None => kept.push((name.to_owned(), before)),
+        }
         Ok(())
     }
 
-    /// What is kept under `name` now, where a pasted secret may be put over
-    /// it; why not, where it may not.
-    fn prior_of(&self, name: &str) -> Result<Option<String>, Rejected> {
+    /// Refused where a pasted secret may not be put over what is kept under
+    /// `name` now.
+    fn may_be_put_over(&self, name: &str) -> Result<(), Rejected> {
         if crate::oauth::reserved(name) || dictation_reserved(name) || crate::remote_mcp::reserved(name) {
             return Err(Rejected::invalid("that secret cannot be kept under the name it would get"));
         }
@@ -2305,7 +2262,7 @@ impl WayIn {
         if prior.as_deref().is_some_and(crate::signed_in::Held::is_held) {
             return Err(Rejected::invalid(format!("`{name}` holds a sign-in: it is not put over")));
         }
-        Ok(prior)
+        Ok(())
     }
 
     /// `base`, or `base-2`, `base-3`... : the first name no secret is kept
@@ -2325,7 +2282,7 @@ impl WayIn {
     /// `again`: the command is one the record took already (only asked of
     /// an MCP server's): its secrets are named as they were the first time
     /// and nothing is kept.
-    async fn take_pasted(&self, again: bool, command: &mut Command, kept: &mut Vec<(String, Option<String>)>) -> Result<(), Rejected> {
+    async fn take_pasted(&self, again: bool, command: &mut Command, kept: &mut Vec<(String, Before)>) -> Result<(), Rejected> {
         match command {
             Command::ChannelAdd(add) => {
                 let taken: std::collections::BTreeSet<String> = self
@@ -9558,12 +9515,11 @@ fn pasted_secret(value: String) -> Result<Option<String>, Rejected> {
     Ok(Some(value.trim().to_owned()))
 }
 
-/// What was kept under a name before an answer wrote over it, to be put
-/// back if the record refuses the answer: its value, or, locked by the
-/// Vault password, its row as it is sealed.
+/// What was kept under a name before an answer wrote over it: its value,
+/// or, locked by the Vault password, only that it is there.
 enum Prior {
     Value(String),
-    Locked(crate::keys::vault_lock::SealedRow),
+    Locked,
 }
 
 /// Whether an answer still carries a secret on its way to the key store
@@ -9639,13 +9595,6 @@ pub(crate) const API_SECRET_PREFIX: &str = "api:";
 
 /// The name the hub keeps pill-router's key under, in its own store.
 pub const PILL_ROUTER_KEY_SECRET: &str = pill_proto::api::PILL_ROUTER_SECRET_NAME;
-
-/// pill-router's key as it was kept before one was put over it.
-struct PriorKey {
-    key: zeroize::Zeroizing<String>,
-    /// The address it was given for, where that was noted.
-    address: Option<String>,
-}
 
 /// Lets pill-router's key go from the hub's store.
 fn let_go_of_pill_router_key(keys: &Keys) {

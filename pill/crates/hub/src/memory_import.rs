@@ -360,6 +360,8 @@ pub fn import(past: &Past, files: &[ImportFile], now: i64, namespace: Option<&st
                     });
                     continue;
                 }
+                // Never a secret an agent kept, as from a node's own files.
+                parsed.entries.iter_mut().for_each(crate::sealed_args::seal_past);
                 ids.insert(parsed.row.id.clone(), file.name.clone());
                 told.push(ImportedFile { name: file.name.clone(), accepted: true, id: Some(parsed.row.id.clone()), entries: parsed.entries.len() as u64, problems: Vec::new() });
                 bodies.push(SessionBody { id: parsed.row.id.clone(), version: parsed.row.version, from: 0, base: None, entries: parsed.entries, done: true, error: None });

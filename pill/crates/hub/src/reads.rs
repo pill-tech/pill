@@ -1603,12 +1603,28 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     } else {
         record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.map(|ws| ws.vault_policies).unwrap_or_default()
     };
-    let assistant = match &sight.thread {
-        Some(row) => record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.and_then(|ws| ws.assistant_thread).is_some_and(|own| own == row.id),
-        None => false,
+    // Whose work the thread's is, as a use of one weighs it
+    // (`vault_caller`), so what is told of a grant is what holds; and whether
+    // it is the owner's assistant.
+    let (works, assistant) = match sight.thread.clone() {
+        Some(row) => record
+            .read(move |store| {
+                let assistant = store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|ws| ws.assistant_thread).is_some_and(|own| own == row.id);
+                Ok((crate::vault_store::VaultWorks::of(store, &row)?, assistant))
+            })
+            .await
+            .map_err(store_err)?,
+        None => Default::default(),
     };
-    let own_project = sight.own_project();
     let policy_of = |name: &str| policies.iter().find(|p| p.secret == name);
+    // Who made each, and how many earlier versions are kept of it
+    // (AVW-1): safe metadata, never a value.
+    let authors = way.keys.secret_authors();
+    let history = if sight.thread.is_none() && !names_alone { way.keys.secret_history_counts() } else { HashMap::new() };
+    let says_owner = sight.thread.is_none() && way.offers_feature(crate::vault_store::FEATURE);
+    let agent_made = |name: &str| authors.get(name).is_some_and(|author| author.agent);
+    // One this thread's own project's agents made for it alone.
+    let own_agents = |name: &str| agent_made(name) && works.project().is_some_and(|own| matches!(owners.get(name), Some(crate::keys::SecretOwner::Project(its)) if its == own));
     // Names alone, never a value; the hub's own sign-in flows and
     // pill-router's key are not secrets anyone names. A thread is told only of a secret
     // a row that reaches it names, or, outside every sealed
@@ -1630,8 +1646,9 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
             None => sight.sees_unowned(),
         })
         // A card the owner keeps from projects' lists is told to the
-        // member and the assistant alone.
-        .filter(|(name, _)| sight.thread.is_none() || assistant || policy_of(name).is_none_or(|p| p.allow_projects_list))
+        // member and the assistant alone; one a sealed project's
+        // agents made is kept from every other's, never its own.
+        .filter(|(name, _)| sight.thread.is_none() || assistant || policy_of(name).is_none_or(|p| p.allow_projects_list) || own_agents(name))
         .map(|(name, version)| {
             // One the hub keeps for itself (a channel's, Git's, a
             // sign-in held): never handed to an ask, so never offered.
@@ -1672,6 +1689,34 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
                     listed["upstream_deleted"] = json!(true);
                 }
             }
+            // An agent's is told as one; which thread and project
+            // made it, to the member and to those agents alone
+            // (they are who may write a new version).
+            let author = authors.get(name.as_str()).filter(|author| author.agent);
+            if let Some(author) = author {
+                listed["origin"] = json!("agent");
+                if sight.thread.is_none() || works.made(author) {
+                    for (field, value) in [
+                        ("created_by_thread", json!(author.created_by_thread)),
+                        ("created_by_project", json!(author.created_by_project)),
+                        ("created_at", json!(author.created_at)),
+                        ("updated_by_kind", json!(author.updated_by_kind)),
+                        ("updated_by_thread", json!(author.updated_by_thread)),
+                        ("updated_at", json!(author.updated_at)),
+                    ] {
+                        if !value.is_null() {
+                            listed[field] = value;
+                        }
+                    }
+                }
+            }
+            // Whose it is, where the owner's screen can change it.
+            if let Some(owner) = owners.get(name.as_str()).filter(|_| says_owner) {
+                listed["owner"] = json!(owner.said());
+            }
+            if let Some(count) = history.get(name.as_str()) {
+                listed["history_count"] = json!(count);
+            }
             if let Some(typed) = typed.get(name.as_str()) {
                 listed["kind"] = json!(typed.kind);
                 if let Some(label) = &typed.label {
@@ -1684,8 +1729,8 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
                 // own grant alone.
                 match (policy_of(name), &sight.thread) {
                     (Some(policy), None) => listed["policy"] = json!(policy),
-                    (policy, Some(_)) if matches!(typed.kind, pill_proto::vault::SecretKind::Card | pill_proto::vault::SecretKind::Password) || provenances.get(name.as_str()).is_some_and(|prov| !prov.source_id.is_empty()) || vault_locked => {
-                        let mut grant = policy.and_then(|p| p.grant_for(own_project.as_ref(), assistant)).cloned().unwrap_or_default();
+                    (policy, Some(_)) if matches!(typed.kind, pill_proto::vault::SecretKind::Card | pill_proto::vault::SecretKind::Password) || (typed.kind == pill_proto::vault::SecretKind::Totp && (author.is_some() || policy.is_some())) || provenances.get(name.as_str()).is_some_and(|prov| !prov.source_id.is_empty()) || vault_locked => {
+                        let mut grant = policy.and_then(|p| works.grant(p, assistant)).cloned().unwrap_or_default();
                         // With no policy of its own, a synced item's
                         // source may grant the assistant its use.
                         let source_blanket = policy.is_none()
@@ -1760,6 +1805,7 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
         let name_blocked = !pill_proto::ask::secret_name_ok(name) || hub_owned || (exists && !reachable(name, hub_owned)) || reach.owner.is_none();
         let owner = match &reach.owner {
             None | Some(crate::keys::SecretOwner::Workspace) => json!({ "kind": "workspace" }),
+            Some(crate::keys::SecretOwner::Home) => json!({ "kind": "home" }),
             Some(crate::keys::SecretOwner::Project(project)) => json!({ "kind": "project", "project": project }),
         };
         answer["target"] = json!({ "name": name, "owner": owner, "sealed": reach.sealed, "name_blocked": name_blocked });
@@ -4181,6 +4227,61 @@ const PLUGIN_TOLD: &[&str] = &["id", "name", "version", "kind", "manifest_hash",
 /// `sign_ins`): never the helper catching it, who started it, or why it
 /// failed in the provider's words.
 const SIGN_IN_TOLD: &[&str] = &["account", "shape", "state", "lapses_at", "rev", "created_rev"];
+
+/// What `settings.list` tells a thread of the workspace's row, beside what
+/// it works out of it (its tokens by what tells them apart, how many wait to
+/// pair). Named one by one, so a field the row gains is no thread's until it
+/// is put here: never the vault's policies (each names a secret, and whose
+/// it is, a sealed project's too) nor its sources and lock, which
+/// `secrets.list` tells a thread as far as it may know.
+const WORKSPACE_SETTINGS_TOLD: &[&str] = &[
+    "name",
+    "assistant_name",
+    "assistant_picture",
+    "timezone",
+    "rules_budget",
+    "asks_first",
+    "roles_asks_first_settled",
+    "threads_joined_at_settled",
+    "integrations_proxy_default_migrated",
+    "default_model",
+    "assistant_model",
+    "decision_model",
+    "drafts_window",
+    "auto_settle_after_ms",
+    "session_rotation",
+    "idle_compact",
+    "personal_channel",
+    "assistant_thread",
+    "routing",
+    "pill_router",
+    "hub_move",
+    "local_node",
+    "threads_off_hub",
+    "nodes_placed",
+    "things_walled",
+    "overlaps_walled",
+    "hub_host",
+    "hub_state",
+    "connection",
+    "tokens_live",
+    "tokens",
+    "pairings_waiting",
+    "sandbox_providers",
+    "sandbox_jobs",
+    "moved_to",
+    "default_target",
+    "folder_access",
+    "assistant",
+    "read_aloud",
+    "release_channel",
+    "hub_version",
+    "update_available",
+    "fleet",
+    "auto_update",
+    "rev",
+    "created_rev",
+];
 
 /// Of `row`, only the fields `keys` names (those it has).
 fn kept_fields(row: &Value, keys: &[&str]) -> Value {
@@ -7611,7 +7712,8 @@ async fn secret_uses(record: &Record, sight: &Sight, owners: &HashMap<String, cr
     // project, nor a thread outside projects.
     let own = sight.own_project();
     let owns = |project: &ProjectId| sight.thread.is_none() || own.as_ref() == Some(project);
-    secret_uses_by(record, owners, &|reach: &Reach| sight.reached(reach), &|project: &ProjectId| sight.sees_project(project), &owns, sight.sees_unowned()).await
+    let home = sight.thread.is_none() || (own.is_none() && sight.sees_unowned());
+    secret_uses_by(record, owners, &|reach: &Reach| sight.reached(reach), &|project: &ProjectId| sight.sees_project(project), &owns, sight.sees_unowned(), home).await
 }
 
 /// As [`secret_uses`], for work with no thread: a routine's, of a project
@@ -7672,7 +7774,8 @@ pub(crate) async fn secret_uses_of_reaching(record: &Record, keys: &crate::keys:
     let unowned = !reaching.sealed();
     let own = reaching.own.project.clone();
     let mine = |p: &ProjectId| own.as_ref() == Some(p);
-    let uses = secret_uses_by(record, &owners, &|reach: &Reach| reaching.covers(reach), &mine, &mine, unowned).await?;
+    let home = own.is_none() && unowned;
+    let uses = secret_uses_by(record, &owners, &|reach: &Reach| reaching.covers(reach), &mine, &mine, unowned, home).await?;
     Ok((uses, unowned))
 }
 
@@ -7773,6 +7876,7 @@ async fn secret_uses_by(
     sees_project: &(dyn Fn(&ProjectId) -> bool + Sync),
     owns_project: &(dyn Fn(&ProjectId) -> bool + Sync),
     workspaces: bool,
+    home: bool,
 ) -> Result<HashMap<String, bool>, String> {
     let (accounts, connections, git, channels, projects, providers, workspace, dictation, asked, sealed) = record
         .read(|store| {
@@ -7851,6 +7955,8 @@ async fn secret_uses_by(
         match owner {
             crate::keys::SecretOwner::Project(project) => named(name, owns_project(project)),
             crate::keys::SecretOwner::Workspace => named(name, workspaces),
+            // Home's alone (AVW-1): work in no project, open.
+            crate::keys::SecretOwner::Home => named(name, home),
         }
     }
     // A secret kept answering an ask only adds the asking project's reach,
@@ -8009,6 +8115,9 @@ async fn settings_list(record: &Record, sight: &Sight, asked: SettingsListArgs) 
                     assistant.remove("notified_at");
                 }
             }
+        }
+        if sight.thread.is_some() {
+            value = kept_fields(&value, WORKSPACE_SETTINGS_TOLD);
         }
         value
     });

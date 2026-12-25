@@ -2270,7 +2270,13 @@ pub const APP_ONLY_READS: &[&str] = &[
     "media_renders.list",
     "media_renders.get",
     SIGNATURE_STATUS_READ,
+    SECRET_HISTORY_READ,
 ];
+
+/// The earlier versions kept of an agent-made secret, by their metadata
+/// ([`crate::vault::SecretHistoryArgs`]): among [`APP_ONLY_READS`], for
+/// Settings' Vault. Never a value, never a thread's.
+pub const SECRET_HISTORY_READ: &str = "secret.history";
 
 /// A View offer's reads (Foundations F4-A), among [`APP_ONLY_READS`]: the
 /// member's app asks whether a reviewed stock View was earned for a scope,
@@ -3387,7 +3393,7 @@ mod tests {
         assert_eq!(&APP_ONLY_READS[6..cards_end], CARD_READS, "pill.link cards in the In-app chat and the shared links ledger: the member's app's alone");
         assert_eq!(&APP_ONLY_READS[cards_end..view_contract_end], VIEW_CONTRACT_READS, "a mounted View's typed data: the host's alone");
         assert_eq!(&APP_ONLY_READS[view_contract_end..view_offer_end], VIEW_OFFER_READS, "a View offer's: the host's alone");
-        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get", SIGNATURE_STATUS_READ], "metered renders, then a Deliverable's signature: the app's alone");
+        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get", SIGNATURE_STATUS_READ, SECRET_HISTORY_READ], "metered renders, a Deliverable's signature, then a secret's earlier versions: the app's alone");
         // The probe's schema takes no key.
         let probe = reads().into_iter().find(|spec| spec.name == "pill_router.probe").unwrap();
         assert!(probe.args["properties"].get("api_key").is_none() && probe.args["properties"].get("url").is_some(), "{}", probe.args);

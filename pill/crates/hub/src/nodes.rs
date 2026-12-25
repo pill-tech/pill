@@ -5133,6 +5133,9 @@ impl Inner {
                 }
                 // A turn's start, with the harness and model the hub ran it on.
                 self.transcripts.stamp(&mut piece);
+                // A secret an agent kept is taken out of what its call says
+                // before anyone hears the piece or it is written.
+                crate::sealed_args::seal_piece(&mut piece);
                 match self.transcripts.take_from(node, &piece, self.outbox.is_sandbox_link(node)) {
                     Taken::Next => {
                         // Taken once, in order: what it wrote is checked
@@ -5402,7 +5405,10 @@ impl Inner {
             NodeFrame::SourceState(frame) => {
                 let _ = self.runner.send(Msg::SourceState { node: node.clone(), frame });
             }
-            NodeFrame::Sessions(frame) => {
+            NodeFrame::Sessions(mut frame) => {
+                // Memory indexes what a session's calls were given: never a
+                // secret an agent kept.
+                frame.bodies.iter_mut().flatten().flat_map(|body| &mut body.entries).for_each(crate::sealed_args::seal_past);
                 let (past, on, source) = (self.past.clone(), node.clone(), frame.source.clone());
                 match tokio::task::spawn_blocking(move || past.take(&on, &frame)).await {
                     Ok(Ok(taken)) => {
@@ -5414,7 +5420,10 @@ impl Inner {
                     Err(err) => eprintln!("pill-hub: past sessions from a node could not be kept: {err}"),
                 }
             }
-            NodeFrame::SessionPage(page) => self.past.page(node, page),
+            NodeFrame::SessionPage(mut page) => {
+                page.entries.iter_mut().for_each(crate::sealed_args::seal_past);
+                self.past.page(node, page)
+            }
             // Usage read from transcripts: kept once, and the node told the
             // last batch held, so it lets go of it.
             NodeFrame::Usage(frame) => {

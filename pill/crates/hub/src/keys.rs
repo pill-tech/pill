@@ -15,6 +15,7 @@
 //! short, sealed under another key or moved to another row is refused, never
 //! read as it is.
 
+pub mod authored;
 pub mod claims;
 pub mod kek;
 pub mod os_store;
@@ -44,30 +45,54 @@ pub use seal::Kek;
 /// `keys.db` (`secret_meta`), never on the answer alone, so taking the
 /// answer back never leaves the secret unowned (reached by every open
 /// project and routine). Dropped with the secret.
+///
+/// Home is kept as a project no thread is in ([`HOME_KEPT_AS`]), never as a
+/// word of its own: a hub from before Home owned any reads an owner it does
+/// not know as none, and would open the secret to every open project. Put
+/// back in front of this file, it keeps Home's from everyone instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretOwner {
     Workspace,
+    /// Home's alone: work in no project, outside every sealed compartment
+    /// (AVW-1).
+    Home,
     Project(ProjectId),
 }
 
+/// Home as `keys.db` keeps it: the project of the id no project is ever
+/// given (its time and its chance all zero).
+const HOME_KEPT_AS: &str = "project:prj_00000000000000000000000000";
+
 impl SecretOwner {
-    /// Who it is kept for, as a refusal tells the member: `workspace`, or
-    /// `project:<id>`.
+    /// Who it is kept for, as a refusal tells the member: `workspace`,
+    /// `home`, or `project:<id>`.
     pub fn said(&self) -> String {
-        self.text()
+        match self {
+            SecretOwner::Home => "home".to_owned(),
+            kept => kept.text(),
+        }
     }
 
+    /// As it is kept.
     fn text(&self) -> String {
         match self {
             SecretOwner::Workspace => "workspace".to_owned(),
+            SecretOwner::Home => HOME_KEPT_AS.to_owned(),
             SecretOwner::Project(project) => format!("project:{project}"),
         }
+    }
+
+    /// One kept, or named by a caller, by its words: `project:` and the id
+    /// Home is kept as is no project's.
+    pub(crate) fn of_project(id: &str) -> Option<SecretOwner> {
+        ProjectId::parse(id).ok().map(SecretOwner::Project).filter(|owner| owner.text() != HOME_KEPT_AS)
     }
 
     fn read(text: &str) -> Option<SecretOwner> {
         match text {
             "workspace" => Some(SecretOwner::Workspace),
-            _ => text.strip_prefix("project:").and_then(|id| ProjectId::parse(id).ok()).map(SecretOwner::Project),
+            "home" | HOME_KEPT_AS => Some(SecretOwner::Home),
+            _ => text.strip_prefix("project:").and_then(SecretOwner::of_project),
         }
     }
 }
@@ -193,10 +218,17 @@ pub struct Keys {
     /// under. Never a value.
     page_auth_watchers: Mutex<Vec<(&'static str, PageAuthWatcher)>>,
     /// Held to write while the Vault password is set, changed or turned off,
-    /// and to read from reading a locked item's row to putting it back: a row
-    /// held over a new key opens nothing, and the item in it would be lost. A
-    /// hub move takes it once its record is frozen, so no change of the
-    /// password is under way as `keys.db` is copied.
+    /// and to read from before a locked item is written over to the change
+    /// it is for being settled ([`Keys::undo_write`]): a row held over a new
+    /// key opens nothing, and the item in it would be lost. A hub move takes
+    /// it once its record is frozen, so no change of the password is under
+    /// way as `keys.db` is copied. An ask's answer is the one such write: a
+    /// key the hub keeps for itself (dictation's, a provider's,
+    /// pill-router's) is never locked. What is read and written in one
+    /// transaction of `keys.db` (an agent's write, an earlier version put
+    /// back) needs none: the key is changed in one too, before it or after.
+    /// Never taken by what may run under it (a yes finished as an ask is
+    /// answered): it would wait for itself behind a change of the key.
     pub(crate) vault_rekey: tokio::sync::RwLock<()>,
     /// What the Vault password has unlocked now (VP-1): one item for one
     /// use by one thread, and Settings while it is open. In memory alone.
@@ -503,7 +535,10 @@ impl Keys {
         )?;
         // The optional Vault password (VP-1): its lock, which items it
         // seals, and an unlock link's tries.
-        vault_lock::make_schema(conn)
+        vault_lock::make_schema(conn)?;
+        // Who made each secret, and the earlier versions of an agent's
+        // (AVW-1).
+        authored::make_schema(conn)
     }
 
     /// The sealed check that a master key is this file's, if one is kept.
@@ -558,6 +593,8 @@ impl Keys {
             let sealed = sealed.map_err(|err| format!("keys.db: {err}"))?;
             kek.open(&sealed, &seal::secret_aad(&name, version as u64)).map(zeroize::Zeroizing::new).map_err(|err| format!("keys.db: secret `{name}`: {err}"))?;
         }
+        // So must every earlier version kept of one.
+        authored::guard(conn, kek)?;
         // The hub's relay seed, when it has one, must open and be a seed.
         Self::relay_seed_of(conn, kek)?;
         Ok(())
@@ -868,6 +905,12 @@ impl Keys {
     /// than the one it holds, so a version that started again at 1 would
     /// leave it on the dropped one.
     pub fn put_secret(&self, name: &str, value: &str, now: Millis) -> Result<u64, String> {
+        self.put_secret_over(name, value, now).map(|before| before.written())
+    }
+
+    /// As [`Keys::put_secret`], with what was there before it, for
+    /// [`Keys::undo_write`].
+    pub(crate) fn put_secret_over(&self, name: &str, value: &str, now: Millis) -> Result<authored::Before, String> {
         self.put_secret_with(name, value, now, Beside::default())
     }
 
@@ -876,10 +919,10 @@ impl Keys {
     /// stays with it however the answer goes, until the secret is dropped.
     #[cfg(test)]
     pub(crate) fn put_secret_owned(&self, name: &str, value: &str, now: Millis, owner: &SecretOwner) -> Result<u64, String> {
-        self.put_secret_with(name, value, now, Beside { owner: Some(owner), ..Beside::default() })
+        self.put_secret_with(name, value, now, Beside { owner: Some(owner), ..Beside::default() }).map(|before| before.written())
     }
 
-    fn put_secret_with(&self, name: &str, value: &str, now: Millis, beside: Beside<'_>) -> Result<u64, String> {
+    fn put_secret_with(&self, name: &str, value: &str, now: Millis, beside: Beside<'_>) -> Result<authored::Before, String> {
         if name.trim().is_empty() {
             return Err("a secret needs a name".into());
         }
@@ -887,8 +930,12 @@ impl Keys {
             return Err("a secret needs a value".into());
         }
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let version = Self::next_version(&tx, name)?;
+        let before = authored::Before::read(&tx, name, version)?;
+        // One an agent made, written over by the owner or for him: the
+        // version before is kept (AVW-1).
+        authored::archive(&tx, name)?;
         let sealed = self.kek.seal(value.as_bytes(), &seal::secret_aad(name, version))?;
         tx.execute(
             "INSERT INTO secret (name, value, version, set_at, vault_sealed) VALUES (?1, ?2, ?3, ?4, 0) \
@@ -901,6 +948,7 @@ impl Keys {
         // A plain value written over a typed one (VC-1) is plain: what was
         // noted of the typed one goes (a vault write notes its own).
         Self::note_typed(&tx, name, &Typed::default())?;
+        authored::note_rewritten(&tx, name, now)?;
         if beside.hub {
             tx.execute("INSERT INTO hub_secret (name, made_at) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING", params![name, now]).map_err(|err| err.to_string())?;
         }
@@ -922,7 +970,7 @@ impl Keys {
         tx.commit().map_err(|err| err.to_string())?;
         drop(conn);
         self.secret_changed(name);
-        Ok(version)
+        Ok(before)
     }
 
     /// As [`Keys::put_secret`] for a typed vault secret (VC-1): its kind,
@@ -952,6 +1000,23 @@ impl Keys {
         only_new: bool,
         infra: Option<&std::collections::HashSet<String>>,
     ) -> Result<Option<u64>, String> {
+        Ok(self.put_typed_secret_over(name, value, now, owner, typed, only_new, infra)?.map(|before| before.written()))
+    }
+
+    /// As [`Keys::put_typed_secret_as`], with what was there before it, read
+    /// in the same write: what [`Keys::undo_write`] puts back should the
+    /// change it is for be refused.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn put_typed_secret_over(
+        &self,
+        name: &str,
+        value: &str,
+        now: Millis,
+        owner: Option<&SecretOwner>,
+        typed: &Typed,
+        only_new: bool,
+        infra: Option<&std::collections::HashSet<String>>,
+    ) -> Result<Option<authored::Before>, String> {
         if name.trim().is_empty() {
             return Err("a secret needs a name".into());
         }
@@ -959,12 +1024,15 @@ impl Keys {
             return Err("a secret needs a value".into());
         }
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let exists: bool = tx.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().map_err(|err| err.to_string())?.is_some();
         if only_new && exists {
             return Ok(None);
         }
         let version = Self::next_version(&tx, name)?;
+        let before = authored::Before::read(&tx, name, version)?;
+        // One an agent made: the version before is kept (AVW-1).
+        authored::archive(&tx, name)?;
         let (sealed, locked) = self.sealed_for_vault(&tx, name, version, value, infra)?;
         tx.execute(
             "INSERT INTO secret (name, value, version, set_at, vault_sealed) VALUES (?1, ?2, ?3, ?4, ?5) \
@@ -975,6 +1043,8 @@ impl Keys {
         Self::note_version(&tx, name, version)?;
         Self::note_held(&tx, name, value)?;
         Self::note_typed(&tx, name, typed)?;
+        authored::note_owners(&tx, name, exists, now)?;
+        self.history_follows(&tx, name)?;
         // A new one's owner; one written over keeps the one it had.
         if let (Some(owner), false) = (owner, exists) {
             tx.execute(
@@ -986,7 +1056,7 @@ impl Keys {
         tx.commit().map_err(|err| err.to_string())?;
         drop(conn);
         self.secret_changed(name);
-        Ok(Some(version))
+        Ok(Some(before))
     }
 
     /// Keeps what is noted of a typed secret: its kind (none for
@@ -1001,16 +1071,6 @@ impl Keys {
         )
         .map(|_| ())
         .map_err(|err| err.to_string())
-    }
-
-    /// Puts back what was noted of a typed secret (a refused answer's put
-    /// back), only while a secret is kept under the name.
-    pub(crate) fn restore_typed(&self, name: &str, typed: &Typed) {
-        let conn = self.conn();
-        let kept = conn.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().ok().flatten().is_some();
-        if kept {
-            let _ = Self::note_typed(&conn, name, typed);
-        }
     }
 
     /// What is noted of the typed secret kept under `name`: its kind,
@@ -1232,14 +1292,27 @@ impl Keys {
     /// names it any more ([`Keys::hub_owns`]). A secret the member kept,
     /// whatever its name, is never marked so.
     pub(crate) fn put_hub_secret(&self, name: &str, value: &str, now: Millis) -> Result<u64, String> {
+        self.put_hub_secret_over(name, value, now).map(|before| before.written())
+    }
+
+    /// As [`Keys::put_hub_secret`], with what was there before it, for
+    /// [`Keys::undo_write`].
+    pub(crate) fn put_hub_secret_over(&self, name: &str, value: &str, now: Millis) -> Result<authored::Before, String> {
         self.put_secret_with(name, value, now, Beside { hub: true, ..Beside::default() })
     }
 
     /// Keeps pill-router's key, as [`Keys::put_hub_secret`] does, with the
     /// address it was given for (`url`, checked), in one write: it is read
-    /// for no other ([`Keys::try_pill_router_key`]).
-    pub(crate) fn put_pill_router_key(&self, key: &str, url: &str, now: Millis) -> Result<u64, String> {
+    /// for no other ([`Keys::try_pill_router_key`]). What was there before
+    /// it, its address among it, for [`Keys::undo_write`].
+    pub(crate) fn put_pill_router_key_over(&self, key: &str, url: &str, now: Millis) -> Result<authored::Before, String> {
         self.put_secret_with(PILL_ROUTER_SECRET_NAME, key, now, Beside { hub: true, bound_to: Some(url), ..Beside::default() })
+    }
+
+    /// [`Keys::put_pill_router_key_over`], where nothing is undone.
+    #[cfg(test)]
+    pub(crate) fn put_pill_router_key(&self, key: &str, url: &str, now: Millis) -> Result<u64, String> {
+        self.put_pill_router_key_over(key, url, now).map(|before| before.written())
     }
 
     /// Notes `url` as the address pill-router's key was given for, where
@@ -1402,6 +1475,7 @@ impl Keys {
         }
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(|err| err.to_string())?;
+        authored::archive(&tx, name)?;
         let next = Self::next_version(&tx, name)?;
         let sealed = self.kek.seal(value.as_bytes(), &seal::secret_aad(name, next))?;
         let changed = tx
@@ -1533,6 +1607,8 @@ impl Keys {
         // Its owner and what was noted of it go with it: one kept again
         // under the name later is a new secret.
         tx.execute("DELETE FROM secret_meta WHERE name = ?", [name]).map_err(|err| err.to_string())?;
+        // And every earlier version of it (AVW-1).
+        authored::forget(&tx, name)?;
         tx.commit().map_err(|err| err.to_string())?;
         drop(conn);
         if gone > 0 {
@@ -1554,6 +1630,8 @@ impl Keys {
         Self::note_version(&tx, name, version)?;
         tx.execute("DELETE FROM hub_secret WHERE name = ?", [name]).map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM secret_meta WHERE name = ?", [name]).map_err(|err| err.to_string())?;
+        // And every earlier version of it (AVW-1).
+        authored::forget(&tx, name)?;
         tx.commit().map_err(|err| err.to_string())?;
         drop(conn);
         self.secret_changed(name);
@@ -2873,11 +2951,11 @@ mod tests {
             names(&conn, "table"),
             [
                 "appdrop_drop", "device", "device_push", "hub_secret", "meta", "node", "page_auth", "page_auth_version",
-                "reset_claim", "reset_spend", "secret", "secret_intake_token", "secret_meta", "secret_version", "token",
+                "reset_claim", "reset_spend", "secret", "secret_history", "secret_intake_token", "secret_meta", "secret_version", "token",
                 "vault_approved_use", "vault_lock", "vault_notice_owed", "vault_sync_queue", "vault_tries",
             ]
         );
-        assert_eq!(names(&conn, "index"), ["appdrop_drop_active", "reset_claim_of", "secret_meta_source"]);
+        assert_eq!(names(&conn, "index"), ["appdrop_drop_active", "reset_claim_of", "secret_history_name", "secret_meta_source"]);
         let has_expect = |conn: &Connection| -> bool {
             conn.query_row("SELECT count(*) FROM pragma_table_info('reset_claim') WHERE name = 'expect_left'", [], |row| row.get::<_, i64>(0)).unwrap() == 1
         };
@@ -2889,6 +2967,11 @@ mod tests {
         }
         // VS-1's synced-item provenance, made in the same transaction.
         for (column, _) in synced::PROVENANCE_COLUMNS {
+            let has: i64 = conn.query_row("SELECT count(*) FROM pragma_table_info('secret_meta') WHERE name = ?1", [column], |row| row.get(0)).unwrap();
+            assert_eq!(has, 1, "secret_meta.{column}");
+        }
+        // AVW-1's authorship, made in the same transaction.
+        for (column, _) in authored::AUTHOR_COLUMNS {
             let has: i64 = conn.query_row("SELECT count(*) FROM pragma_table_info('secret_meta') WHERE name = ?1", [column], |row| row.get(0)).unwrap();
             assert_eq!(has, 1, "secret_meta.{column}");
         }
@@ -2925,8 +3008,9 @@ mod tests {
         assert_eq!(kept, ("claimed".to_owned(), None));
         // Every table of a new file, VC-1's `secret_intake_token` and VS-1's
         // `vault_sync_queue`, VP-1's `vault_lock`, `vault_notice_owed` and
-        // `vault_tries`, and VA-4H's `vault_approved_use` with them.
-        assert_eq!(names(&conn, "table").len(), 20);
+        // `vault_tries`, VA-4H's `vault_approved_use` and AVW-1's
+        // `secret_history` with them.
+        assert_eq!(names(&conn, "table").len(), 21);
         drop(conn);
         // Opened again: nothing more to do, nothing lost.
         let conn = Keys::connect(&path).unwrap();
@@ -3291,5 +3375,40 @@ mod tests {
         }
         assert!(keys.appdrop_manage_key("home", "aaaaa11111").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Home's secrets are kept as a project's that no thread is in: read by
+    /// a hub from before Home owned any, they are nobody's, never everyone's.
+    #[test]
+    fn homes_secrets_stay_shut_to_a_hub_from_before() {
+        /// `SecretOwner::read` as it was before AVW-1 (`7f64f8081d`): one it
+        /// did not know was no owner, and the secret every open project's.
+        fn before(text: &str) -> Option<SecretOwner> {
+            if text == "workspace" {
+                return Some(SecretOwner::Workspace);
+            }
+            text.strip_prefix("project:").and_then(|id| ProjectId::parse(id).ok()).map(SecretOwner::Project)
+        }
+        let dir = std::env::temp_dir().join(format!("pill-hub-home-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::from_hex(&"01".repeat(32)).unwrap()).unwrap();
+        keys.put_secret_owned("H", "home-value-0123456789", 1, &SecretOwner::Home).unwrap();
+        keys.put_secret("LATER", "home-value-0123456789", 1).unwrap();
+        assert!(keys.own_if_unowned("LATER", &SecretOwner::Home).unwrap());
+        for name in ["H", "LATER"] {
+            let kept: String = keys.conn().query_row("SELECT owner FROM secret_meta WHERE name = ?1", [name], |row| row.get(0)).unwrap();
+            let Some(SecretOwner::Project(nobodys)) = before(&kept) else { panic!("{kept} is no owner to it") };
+            assert_eq!(nobodys.as_str(), "prj_00000000000000000000000000");
+            assert_eq!((keys.secret_owner(name), keys.secret_owners().get(name)), (Some(SecretOwner::Home), Some(&SecretOwner::Home)));
+            assert_eq!(keys.secret_owner(name).unwrap().said(), "home");
+        }
+        assert_eq!(before("home"), None, "the premise: the word alone opens it");
+        // Written by this hub's first builds, it is Home's still; and nobody
+        // names the project it is kept as.
+        assert_eq!(SecretOwner::read("home"), Some(SecretOwner::Home));
+        assert_eq!(SecretOwner::of_project("prj_00000000000000000000000000"), None);
+        assert!(crate::vault::owner_of(Some("project:prj_00000000000000000000000000")).is_err());
+        assert_eq!(crate::vault::owner_of(Some("home")), Ok(SecretOwner::Home));
     }
 }

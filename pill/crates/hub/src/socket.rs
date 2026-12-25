@@ -681,7 +681,7 @@ impl Socket {
                     return no(format!("`{name}` is locked by the Vault password: change it in Settings \u{2192} Vault"));
                 }
                 if request["drop"].as_bool() == Some(true) {
-                    return match self.keys.drop_secret(name) {
+                    return match self.way.one_secret(name, Box::pin(async { self.keys.drop_secret(name) })).await {
                         Ok(was) => ok(json!({ "name": name, "dropped": was })),
                         Err(err) => no(err),
                     };
@@ -691,11 +691,12 @@ impl Socket {
                 };
                 // As one kept in the vault: with a Vault password on, locked
                 // with the rest unless it is the hub's own.
-                let infra = match crate::reads::secret_infra_while_locked(&self.record, &self.keys).await {
-                    Ok(infra) => infra,
-                    Err(err) => return no(err),
+                let kept = async {
+                    self.way.stale_policy_dropped(name).await.map_err(|why| why.to_string())?;
+                    let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await?;
+                    self.keys.put_typed_secret_as(name, value, self.clock.now(), None, &crate::keys::Typed::default(), false, infra.as_ref()).map(Option::unwrap_or_default)
                 };
-                match self.keys.put_typed_secret_as(name, value, self.clock.now(), None, &crate::keys::Typed::default(), false, infra.as_ref()).map(Option::unwrap_or_default) {
+                match self.way.one_secret(name, Box::pin(kept)).await {
                     Ok(version) => ok(json!({ "name": name, "version": version })),
                     Err(err) => no(err),
                 }

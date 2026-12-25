@@ -152,9 +152,11 @@ pub mod reads;
 pub mod rewinds;
 pub mod secret_intake;
 pub mod vault;
+pub mod vault_store;
 pub mod vault_sync;
 pub mod vault_unlock;
 mod entity_detail;
+pub use pill_proto::sealed_args;
 pub mod setup;
 pub mod memory_import;
 pub mod git_setup;
@@ -915,6 +917,8 @@ impl Hub {
         let catalog = catalog.await.map_err(|err| format!("the hub's tools could not be made: {err}"))?;
         // Nothing of the Vault password is said where it is not offered.
         let catalog = if vault_unlock::offered(&config, &keys) { catalog } else { catalog.without_vault_password() };
+        // Nor of agents' vault writes.
+        let catalog = if way.offers_feature(vault_store::FEATURE) { catalog } else { catalog.without_agent_vault_writes() };
         // Nor of a vault's secret leases.
         let catalog = if way.offers_feature(integrations::vault_lease::FEATURE) { catalog } else { catalog.without_vault_leases() };
         // Nor of the composer's snippets, nor are their tools listed.

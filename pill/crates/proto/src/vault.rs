@@ -315,6 +315,11 @@ impl GrantRule {
         self.mode == GrantMode::Blanket
     }
 
+    /// Whether it grants and says nothing: what one left out is.
+    pub fn is_plain(&self) -> bool {
+        self.mode == GrantMode::AskEachTime && self.max_amount_minor.is_none() && self.note.is_empty()
+    }
+
     fn check(&self, whose: &str) -> Result<(), String> {
         if self.max_amount_minor.is_some_and(|most| most <= 0) {
             return Err(format!("{whose}: `max_amount_minor` is above zero"));
@@ -349,6 +354,10 @@ pub struct VaultPolicy {
     /// card on the owner's word in a channel (iMessage, Telegram...).
     #[serde(default)]
     pub channels_may_approve: bool,
+    /// Home's other threads: work in no project, outside every sealed
+    /// compartment, that is not the assistant's own (AVW-1).
+    #[serde(default, skip_serializing_if = "GrantRule::is_plain")]
+    pub home: GrantRule,
     /// Projects, each with its grant. A project left out asks each time.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub projects: BTreeMap<ProjectId, GrantRule>,
@@ -378,7 +387,7 @@ pub struct VaultPolicy {
 /// left out).
 impl Default for VaultPolicy {
     fn default() -> VaultPolicy {
-        VaultPolicy { secret: String::new(), assistant: GrantRule::default(), channels_may_approve: false, projects: BTreeMap::new(), allow_projects_list: true, allow_domains: Vec::new(), clear: false, settings_token: None }
+        VaultPolicy { secret: String::new(), assistant: GrantRule::default(), channels_may_approve: false, home: GrantRule::default(), projects: BTreeMap::new(), allow_projects_list: true, allow_domains: Vec::new(), clear: false, settings_token: None }
     }
 }
 
@@ -389,6 +398,7 @@ impl VaultPolicy {
             return Err("`secret` is a kept secret's name".into());
         }
         self.assistant.check("assistant")?;
+        self.home.check("home")?;
         if self.projects.len() > POLICY_PROJECTS_MOST {
             return Err(format!("at most {POLICY_PROJECTS_MOST} projects"));
         }
@@ -408,16 +418,17 @@ impl VaultPolicy {
     /// projects told): what a secret with no policy has, so it is kept as
     /// none.
     pub fn is_plain(&self) -> bool {
-        let plain = |rule: &GrantRule| rule.mode == GrantMode::AskEachTime && rule.max_amount_minor.is_none() && rule.note.is_empty();
-        plain(&self.assistant) && !self.channels_may_approve && self.allow_projects_list && self.allow_domains.is_empty() && self.projects.values().all(plain)
+        self.assistant.is_plain() && self.home.is_plain() && !self.channels_may_approve && self.allow_projects_list && self.allow_domains.is_empty() && self.projects.values().all(GrantRule::is_plain)
     }
 
-    /// The grant a caller has: the assistant's, a project's, or none.
+    /// The grant a caller has: the assistant's, a project's, or, in no
+    /// project, Home's. That work in no project is Home's at all (and not a
+    /// project's helper, nor behind a sealed wall) is the hub's to tell.
     pub fn grant_for(&self, project: Option<&ProjectId>, assistant: bool) -> Option<&GrantRule> {
         match (assistant, project) {
             (true, _) => Some(&self.assistant),
             (false, Some(project)) => self.projects.get(project),
-            (false, None) => None,
+            (false, None) => Some(&self.home),
         }
     }
 }
@@ -466,6 +477,150 @@ pub struct SecretSave {
 /// `secret.delete`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SecretDelete {
+    pub name: String,
+    /// Settings' unlock, needed while a Vault password is on.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub settings_token: Option<crate::dictation::PastedKey>,
+}
+
+/// `secret.store` (AVW-1): a thread keeps a credential it was given or made
+/// (a service login, an API key, a TOTP key) in the vault, or writes a new
+/// version over one an agent made (`replace`). Never a payment card. Its
+/// value is taken out by the hub before anything is written: never
+/// serialized, never shown by `Debug`, never said back.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SecretStore {
+    /// No spaces (`acme/login`).
+    pub name: String,
+    #[schemars(schema_with = "stored_kind_schema")]
+    pub kind: SecretKind,
+    /// 1 to 80 characters. Left out on `replace`: kept as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// `password`: JSON {username, password, urls, totp_uri, notes}. `custom`:
+    /// JSON {fields: {key: value}}. `totp`: an otpauth:// URI or key. Else
+    /// plain text.
+    #[serde(skip_serializing, deserialize_with = "stored_value")]
+    #[schemars(with = "String")]
+    pub value: crate::dictation::PastedKey,
+    /// Write a new version over one an agent of this project (or of Home)
+    /// made; the one before is kept for the owner.
+    #[serde(default)]
+    pub replace: bool,
+}
+
+impl std::fmt::Debug for SecretStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretStore").field("name", &self.name).field("kind", &self.kind).field("label", &self.label).field("value", &"[redacted]").field("replace", &self.replace).finish()
+    }
+}
+
+/// The kinds an agent may keep: every one but a payment card, which a
+/// call naming is still read as, so it is told why it is refused.
+pub const STORED_KINDS: [SecretKind; 5] = [SecretKind::Password, SecretKind::ApiKey, SecretKind::Totp, SecretKind::Generic, SecretKind::Custom];
+
+fn stored_kind_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "string", "enum": STORED_KINDS.map(SecretKind::as_str) })
+}
+
+/// A stored value as a model sends it: text, or a typed one's JSON object
+/// written out as an object, read as the text it stands for. Anything else
+/// is refused in fixed words: serde's own would say a number back, and that
+/// may be the secret.
+fn stored_value<'de, D: serde::Deserializer<'de>>(from: D) -> Result<crate::dictation::PastedKey, D::Error> {
+    use serde::de::{Error, MapAccess, Visitor};
+    struct Text;
+    const WANTED: &str = "a secret's `value` is text: write a number in quotes, and a login or custom fields as a JSON object";
+    impl<'de> Visitor<'de> for Text {
+        type Value = crate::dictation::PastedKey;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a secret's value, as text")
+        }
+        fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+            Ok(crate::dictation::PastedKey(text.to_owned()))
+        }
+        fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
+            Ok(crate::dictation::PastedKey(text))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                fields.insert(key, value);
+            }
+            let mut fields = Value::Object(fields);
+            let text = fields.to_string();
+            wipe(&mut fields);
+            Ok(crate::dictation::PastedKey(text))
+        }
+        fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
+            Err(E::custom(WANTED))
+        }
+        fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
+            Err(E::custom(WANTED))
+        }
+        fn visit_u64<E: Error>(self, _: u64) -> Result<Self::Value, E> {
+            Err(E::custom(WANTED))
+        }
+        fn visit_i128<E: Error>(self, _: i128) -> Result<Self::Value, E> {
+            Err(E::custom(WANTED))
+        }
+        fn visit_u128<E: Error>(self, _: u128) -> Result<Self::Value, E> {
+            Err(E::custom(WANTED))
+        }
+        fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
+            Err(E::custom(WANTED))
+        }
+        fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+            Err(E::custom(WANTED))
+        }
+        fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+            Err(E::custom(WANTED))
+        }
+    }
+    from.deserialize_any(Text)
+}
+
+/// Every string in `value` written over in memory.
+fn wipe(value: &mut Value) {
+    match value {
+        Value::String(text) => zeroize::Zeroize::zeroize(text),
+        Value::Array(list) => list.iter_mut().for_each(wipe),
+        Value::Object(map) => map.values_mut().for_each(wipe),
+        _ => {}
+    }
+}
+
+/// `secret.restore_version` (AVW-1): the owner puts an earlier version of
+/// an agent-made secret back, as a new version; the one it takes the place
+/// of is kept beside the others.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SecretRestoreVersion {
+    pub name: String,
+    /// One `secret.history` lists.
+    pub version: u64,
+    /// Settings' unlock, needed while a Vault password is on.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub settings_token: Option<crate::dictation::PastedKey>,
+}
+
+/// `secret.set_owner` (AVW-1): the owner says whose a kept secret is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SecretSetOwner {
+    pub name: String,
+    /// `workspace`, `home` or `project:<id>`: who reaches it.
+    pub owner: String,
+    /// Settings' unlock, needed while a Vault password is on.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub settings_token: Option<crate::dictation::PastedKey>,
+}
+
+/// `secret.history` (AVW-1): the earlier versions kept of one secret, by
+/// their safe metadata. The member's app's alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SecretHistoryArgs {
     pub name: String,
     /// Settings' unlock, needed while a Vault password is on.
     #[serde(default, skip_serializing)]
@@ -2070,7 +2225,7 @@ mod tests {
         assert!(policy.allow_projects_list, "projects are told of it by default");
         assert!(policy.grant_for(None, true).is_some_and(GrantRule::is_blanket));
         assert!(policy.grant_for(Some(&project), false).is_some_and(|g| !g.is_blanket()));
-        assert!(policy.grant_for(None, false).is_none());
+        assert!(policy.grant_for(None, false).is_some_and(|g| !g.is_blanket()), "Home asks each time unless granted");
         policy.assistant.currency = None;
         assert!(policy.check().is_err(), "an amount needs its currency");
         policy.assistant.currency = Some("eur".into());
@@ -2105,6 +2260,52 @@ mod tests {
         }
     }
 
+    /// AVW-1: what a thread stores is never written, printed or said back,
+    /// however it is sent; a card is no kind its tool names.
+    #[test]
+    fn a_stored_value_is_never_written_shown_or_said_back() {
+        use crate::command::Command;
+        let read = |value: Value| serde_json::from_value::<Command>(serde_json::json!({ "name": "secret.store", "args": { "name": "acme", "kind": "api_key", "value": value } }));
+        let Ok(Command::SecretStore(store)) = read("sk-live-0451".into()) else { panic!("read") };
+        assert_eq!(store.value.0, "sk-live-0451");
+        let command = Command::SecretStore(store);
+        assert!(!serde_json::to_string(&command).unwrap().contains("0451") && !format!("{command:?}").contains("0451"));
+        assert!(format!("{command:?}").contains("[redacted]"));
+        // A login's object is read as its text.
+        let Ok(Command::SecretStore(store)) = read(serde_json::json!({ "username": "a", "password": "hunter-0451" })) else { panic!("read") };
+        assert_eq!(serde_json::from_str::<Value>(&store.value.0).unwrap()["password"], "hunter-0451");
+        // What is no text is refused without being said.
+        for bad in [serde_json::json!(80451), serde_json::json!(-80451), serde_json::json!(8.0451), serde_json::json!([80451]), serde_json::json!(true), Value::Null] {
+            let why = read(bad.clone()).unwrap_err().to_string();
+            assert!(!why.contains("0451") && !why.contains("true"), "{bad}: {why}");
+        }
+        // Nor a whole number wider than JSON's own, from any other reader.
+        use serde::de::{value::Error, IntoDeserializer};
+        for why in [stored_value(IntoDeserializer::<Error>::into_deserializer(-80451i128)), stored_value(IntoDeserializer::<Error>::into_deserializer(80451u128))] {
+            let why = why.map(drop).unwrap_err().to_string();
+            assert!(why.contains("is text") && !why.contains("0451"), "{why}");
+        }
+        assert!(serde_json::from_value::<Command>(serde_json::json!({ "name": "secret.store", "args": { "name": "acme", "kind": "api_key" } })).is_err(), "a value is needed");
+        let spec = crate::registry().into_iter().find(|spec| spec.name == "secret.store").unwrap();
+        assert_eq!(spec.args["properties"]["kind"]["enum"], serde_json::json!(["password", "api_key", "totp", "generic", "custom"]), "{}", spec.args);
+        assert_eq!(spec.args["required"], serde_json::json!(["name", "kind", "value"]), "{}", spec.args);
+        assert_eq!(spec.args["properties"]["value"]["type"], "string", "{}", spec.args);
+    }
+
+    /// AVW-1: Home's grant is silent until given, and read as none before.
+    #[test]
+    fn homes_grant_is_silent_until_given() {
+        let plain = VaultPolicy { secret: "X".into(), allow_projects_list: false, ..Default::default() };
+        assert!(serde_json::to_value(&plain).unwrap().get("home").is_none());
+        let home = VaultPolicy { secret: "X".into(), home: GrantRule { mode: GrantMode::Blanket, ..Default::default() }, ..Default::default() };
+        assert!(!home.is_plain() && home.grant_for(None, false).is_some_and(GrantRule::is_blanket));
+        assert!(home.grant_for(None, true).is_some_and(|g| !g.is_blanket()), "never the assistant's");
+        assert!(home.grant_for(Some(&ProjectId::parse("prj_01JD0000000000000000000002").unwrap()), false).is_none(), "nor a project's");
+        assert_eq!(serde_json::from_value::<VaultPolicy>(serde_json::to_value(&home).unwrap()).unwrap(), home);
+        let bad = VaultPolicy { home: GrantRule { max_amount_minor: Some(1), ..Default::default() }, ..home };
+        assert!(bad.check().unwrap_err().contains("home"));
+    }
+
     /// VP-1: no command carrying a password, a recovery key or a Settings
     /// token is ever written with it, printed with it, or offers a field
     /// for it to a tool.
@@ -2129,6 +2330,8 @@ mod tests {
             ("secret.save", serde_json::json!({ "name": "A", "settings_token": typed }), &["settings_token"]),
             ("secret.delete", serde_json::json!({ "name": "A", "settings_token": typed }), &["settings_token"]),
             ("secret.set_policy", serde_json::json!({ "secret": "A", "settings_token": typed }), &["settings_token"]),
+            ("secret.restore_version", serde_json::json!({ "name": "A", "version": 1, "settings_token": typed }), &["settings_token"]),
+            ("secret.set_owner", serde_json::json!({ "name": "A", "owner": "home", "settings_token": typed }), &["settings_token"]),
         ] {
             let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert!(!serde_json::to_string(&command).unwrap().contains(typed), "{name}");

@@ -116,6 +116,7 @@ pub mod rotation;
 pub mod rows;
 pub mod sandbox_jobs;
 pub mod sandbox_tunnel;
+pub mod sealed_args;
 pub mod settings;
 pub mod skills_mcp;
 pub mod status;

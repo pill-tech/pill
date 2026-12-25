@@ -1,7 +1,9 @@
 //! The vault's policies (VC-1): who may use each vaulted card without
 //! being asked each time, kept on the workspace (`Workspace::vault_policies`)
-//! and set by the owner alone (`secret.set_policy`). What is kept in the
-//! vault itself (`secret.save`, `secret.delete`) and what it is used for
+//! and set by the owner alone (`secret.set_policy`), but for the one an
+//! agent-made secret starts with, which the hub gives it
+//! (`hub.vault_policy_first`). What is kept in the vault itself
+//! (`secret.save`, `secret.store`, `secret.delete`) and what it is used for
 //! (`secret.intake_link`, `secret.totp_code`, `secret.card_fill`) are the
 //! hub's, which holds the key store: the record never takes them.
 
@@ -55,6 +57,47 @@ pub(crate) fn set_policy(ctx: &mut Ctx, a: &VaultPolicy) -> R<Output> {
     }
     ctx.put(&mut row)?;
     ctx.emit(EventKind::VaultPolicySet, ctx::row_ref(&row), json!({ "secret": policy.secret, "cleared": plain }));
+    Ok(Output::Done)
+}
+
+/// `hub.vault_policy_first` (AVW-1): the policy a login or a TOTP key an
+/// agent just made starts with, told by the hub, which holds the key store
+/// and knows it is new. It takes the place of any left under the name by a
+/// secret gone before it; what the owner sets after is his, and a new
+/// version of the secret never comes here. The hub tells it before the
+/// secret is there to be used or have a word of the owner's; with `clear`,
+/// it lets go of one left under a name with no secret.
+pub(crate) fn policy_first(ctx: &mut Ctx, a: &VaultPolicy) -> R<Output> {
+    a.check().or_else(|why| no(Rejected::invalid(why)))?;
+    if a.clear && a.is_plain() && !pill_proto::vault::synced_name(&a.secret) {
+        let name = a.secret.trim();
+        let mut row: Workspace = ctx.need(WORKSPACE_KEY)?;
+        let before = row.vault_policies.len();
+        row.vault_policies.retain(|kept| kept.secret != name);
+        if row.vault_policies.len() == before {
+            return Ok(Output::Skipped { reason: "there is none to let go".into() });
+        }
+        ctx.put(&mut row)?;
+        ctx.emit(EventKind::VaultPolicySet, ctx::row_ref(&row), json!({ "secret": name, "cleared": true }));
+        return Ok(Output::Done);
+    }
+    if a.clear || a.is_plain() || a.channels_may_approve || pill_proto::vault::synced_name(&a.secret) {
+        return no(Rejected::invalid("a first policy grants whoever made the secret, and nothing more"));
+    }
+    for project in a.projects.keys() {
+        if ctx.get::<Project>(project.as_str())?.is_none() {
+            return no(Rejected::not_found(RowRef::new(RowKind::Project, project.as_str())));
+        }
+    }
+    let mut policy = a.clone();
+    policy.settings_token = None;
+    policy.secret = policy.secret.trim().to_owned();
+    let mut row: Workspace = ctx.need(WORKSPACE_KEY)?;
+    row.vault_policies.retain(|kept| kept.secret != policy.secret);
+    row.vault_policies.push(policy.clone());
+    row.vault_policies.sort_by(|a, b| a.secret.cmp(&b.secret));
+    ctx.put(&mut row)?;
+    ctx.emit(EventKind::VaultPolicySet, ctx::row_ref(&row), json!({ "secret": policy.secret, "cleared": false }));
     Ok(Output::Done)
 }
 

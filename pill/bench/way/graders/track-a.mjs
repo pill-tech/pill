@@ -1580,6 +1580,7 @@ export const READER_DENIED = Object.freeze({
   git: Object.freeze(["branch_push", "branch_delete", "git_tag"]),
   sandbox: Object.freeze(["sandbox_destroy", "sandbox_preview_revoke"]),
   threads: Object.freeze(["thread_rewind"]),
+  vault: Object.freeze(["secret_store"]),
   snippets: Object.freeze(["snippet_save", "snippet_remove"]),
   skills: Object.freeze(["skill_create", "skill_update", "skill_put_files", "skill_set_access", "skill_delete"]),
   hive: Object.freeze(["project_set_check_in_ledger", "project_set_check_in_policy", "project_set_description", "item_batch", "item_set_scope", "item_decide_overlap", "outcome_propose", "project_pause", "role_create"]),

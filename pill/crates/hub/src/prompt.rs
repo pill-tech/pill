@@ -460,6 +460,7 @@ pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat:
     // The vault, to those that may do work with it: how to use what it
     // holds only once it holds something, how to ask for a secret always.
     let vault = if seat == Seat::Reader { String::new() } else { fit_reachable(if tools.vault_in_use { VAULT_RULE } else { VAULT_ASK_RULE }, tools) };
+    let vault_store = if seat == Seat::Worker { fit_reachable(VAULT_STORE_RULE, tools) } else { String::new() };
     let vault_password = if seat == Seat::Reader || !tools.vault_password() { String::new() } else { fit_reachable(VAULT_PASSWORD_RULE, tools) };
     let rest = [
         fit(part, tools),
@@ -477,6 +478,7 @@ pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat:
         fit_reachable(routines, tools),
         node_files_rule(tools),
         vault,
+        vault_store,
         vault_password,
         places,
     ];
@@ -1373,6 +1375,12 @@ pub(crate) fn node_files_read_rule() -> String {
 /// a thread cannot call.
 pub(crate) const VAULT_RULE: &str = "Vault: `secrets_list` shows cards and typed secrets by metadata alone. Pay by card only on its grant or an approved spend ask naming it, then `secret_card_fill`; TOTP codes via `secret_totp_code`. Ask for a secret with `secret_intake_link`, never in chat.";
 
+/// Beside [`VAULT_RULE`], told to workers alone, which do the work that
+/// makes credentials, and only where they hold `secret_store` (AVW-1). The
+/// Hive, which hands that work on, finds the tool with `tool_find`: what it
+/// may write, and over what, is the tool's own to say.
+pub(crate) const VAULT_STORE_RULE: &str = "Save new credentials with `secret_store`.";
+
 /// [`VAULT_RULE`]'s last sentence, all of it a thread is told while the vault
 /// holds nothing (B2-B): there is no card to pay by and no code to fetch, yet
 /// a secret is still never taken in chat.
@@ -2233,6 +2241,9 @@ fn owner_asks_text(channel: &str) -> String {
 /// ([`VAULT_PASSWORD_RULE`], [`OWNER_VAULT_PASSWORD_RULE`]), so no other hub
 /// is told a word more and no ceiling moves.
 ///
+/// Agent vault writes (AVW-1): [`VAULT_STORE_RULE`], one line to workers
+/// where the hub offers them (+42). It fits; no ceiling moves.
+///
 /// Rebased onto main `5d2038b9d2` (VC-1 r5), PB-4A's words and the vault's
 /// together measure on boat.dev (`job_01MA9E72QP3TQVHN39YZ5WWBFM`): Hive
 /// 10072 (10208 with its playbooks rule; tiered 9890), workhorse 7581
@@ -2554,6 +2565,7 @@ pub(crate) mod tests {
         ("ASK_CONTEXT_RULE", ASK_CONTEXT_RULE),
         ("TOOL_SURFACE_RULE", TOOL_SURFACE_RULE),
         ("VAULT_RULE", VAULT_RULE),
+        ("VAULT_STORE_RULE", VAULT_STORE_RULE),
         ("VAULT_ASK_RULE", VAULT_ASK_RULE),
         ("VAULT_PASSWORD_RULE", VAULT_PASSWORD_RULE),
         ("OWNER_VAULT_PASSWORD_RULE", OWNER_VAULT_PASSWORD_RULE),

@@ -153,7 +153,9 @@ export function keptOffDevice(name: string, args: unknown): boolean {
  * number and CVV among them; the hub never records it, and keeps no guard against a replay), a live sign-in's prompt
  * answered (a code, or an account's own password) or the code its page showed handed over, and a password manager source added or changed (`vault.source_add`,
  * `vault.source_update`, VS-3: its `credential`, a token, a master password or a key file's passphrase, typed into the
- * wizard and sent once; kept off the device given or not).
+ * wizard and sent once; kept off the device given or not). An agent's secret kept (`secret.store`, AVW-1: a thread's own
+ * command, never a screen's) and what the owner does about one (`secret.restore_version`, `secret.set_owner`, each with
+ * Settings' unlock while a Vault password is on) are held to the same.
  *
  * The Vault password's (VP-2): the password or the recovery key itself (`vault.password_*`, `vault.settings_unlock`,
  * `vault.unlock_for_ask`), and every command that may carry Settings' unlock (`settings_token`), a password in all but
@@ -167,6 +169,9 @@ export const ALWAYS_SECRET: readonly string[] = [
   "secret.save",
   "secret.delete",
   "secret.set_policy",
+  "secret.store",
+  "secret.restore_version",
+  "secret.set_owner",
   "vault.source_add",
   "vault.source_update",
   "vault.source_delete",

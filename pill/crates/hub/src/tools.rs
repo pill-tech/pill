@@ -1211,6 +1211,7 @@ const CURATED: &[(&str, &str)] = &[
     ("thing_unlink", "Unlink a task from a thing"),
     ("thing_report", "Report on a thing"),
     ("secret_intake_link", "Make a one-use secret form link"),
+    ("secret_store", "Keep a credential in the vault"),
     ("secret_totp_code", "Read a vaulted TOTP code"),
     ("secret_card_fill", "Fill a vaulted card's field"),
     ("secret_login_fill", "Fill a vaulted login's field"),
@@ -2815,6 +2816,10 @@ pub const WORKER_TOOLS: &[&str] = &[
     "secret_intake_link",
     "secret_totp_code",
     "secret_card_fill",
+    // A credential an agent made, kept there (AVW-1), only on a hub that
+    // offers it ([`Catalog::without_agent_vault_writes`]); never a reader's
+    // (`READS_ONLY_HELD`).
+    crate::vault_store::TOOL,
     // A login's field (VS-1), origin-pinned to its own https sites.
     "secret_login_fill",
     // Another project's Hive, told what bears on it: a discussion opened
@@ -2986,6 +2991,8 @@ pub const OWNER_ONLY_TOOLS: &[&str] = &[
 /// too ([`READS_ONLY_REFUSED`]), by name or through `tool_run`, and its
 /// prompt names none of them (`prompt::Exposed::held_to_reads_only`).
 pub const READS_ONLY_HELD: &[&str] = &[
+    // A credential kept in the owner's vault (AVW-1).
+    crate::vault_store::TOOL,
     "deliverable_register",
     crate::deliverables::COMMIT,
     "deliverable_pin",
@@ -3231,6 +3238,9 @@ pub const CARDS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"thi
 /// something (NI-W7).
 pub const RENDER_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may estimate renders and read them (`media_render_estimate`, `media_render_status`), never start, update or cancel one"}"#;
 
+/// Why a thread that only reads is refused `secret_store` (AVW-1).
+pub const VAULT_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it keeps no secret in the vault; hand that to a role that writes, or flag it to your own Hive (ask_raise or board_post)"}"#;
+
 /// The tools of the composer's prompt snippets (C12), a thread's only on a
 /// hub that offers them (`pill_proto::composer::SYNCED_SNIPPETS_FEATURE`):
 /// on any other they are in no list ([`Catalog::without_synced_snippets`]),
@@ -3283,6 +3293,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         FILES_WRITE_READS_ONLY_REFUSED
     } else if crate::integrations::media_render::WRITE_TOOLS.contains(&tool) {
         RENDER_READS_ONLY_REFUSED
+    } else if tool == crate::vault_store::TOOL {
+        VAULT_READS_ONLY_REFUSED
     } else if tool == "thread_rewind" {
         REWIND_READS_ONLY_REFUSED
     } else if SNIPPET_TOOLS.contains(&tool) {
@@ -6318,6 +6330,16 @@ impl Catalog {
         self
     }
 
+    /// The tools of a hub that does not offer agents' vault writes (AVW-1):
+    /// `secret_store` is neither listed, found with `tool_find`, nor run.
+    pub fn without_agent_vault_writes(mut self) -> Catalog {
+        self.list.retain(|tool| tool.name != crate::vault_store::TOOL);
+        self.commands.remove(crate::vault_store::TOOL);
+        self.schemas.remove(crate::vault_store::TOOL);
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools as a hub that does not offer the composer's prompt
     /// snippets lists them (C12): without [`SNIPPET_TOOLS`], and
     /// `record_rows` naming no `snippets`. What a call's arguments are read
@@ -8188,6 +8210,11 @@ impl Tools {
     /// does: the same call sent again is done once.
     pub(crate) async fn run_for_socket(&self, thread: &ThreadId, read: bool, name: &str, arguments: Value, call: String) -> (String, Option<String>) {
         let tool = tool_name(name);
+        // A credential on a command line is in the thread's transcript, and
+        // told to every program beside it (AVW-1).
+        if tool == crate::vault_store::TOOL && self.commands.contains_key(&tool) {
+            return (String::new(), Some(crate::vault_store::NEVER_FROM_A_SHELL.to_owned()));
+        }
         let named = if read { self.reads.get(&tool) } else { self.commands.get(&tool) };
         if named.copied() != Some(name) {
             return (String::new(), Some(format!("`{tool}` is not one of this thread's tools")));
