@@ -411,14 +411,14 @@ async fn read_lane(settings: &Settings, paths: &Paths, harness: &str) -> Option<
         // In a clean config root of its own ([`CleanConfig`]): the key the
         // grant just wrote is read, never a gateway an API-mode turn left
         // named in `settings.json`.
-        (Ok(mut env), Ok(())) => match CleanConfig::for_muse(&mut env) {
-            Ok(clean) => {
+        (Ok(env), Ok(())) => match CleanLook::for_muse(env).await {
+            Ok((clean, env)) => {
                 let read = match tokio::time::timeout(LANE_WITHIN, account::read(&exe, &env)).await {
                     Ok(Ok(who)) => LaneRead::State(who.state),
                     Ok(Err(why)) => LaneRead::Failed(one_line(why)),
                     Err(_) => LaneRead::TimedOut(format!("Muse Code did not answer within {} s", LANE_WITHIN.as_secs().max(1))),
                 };
-                finish_look(clean);
+                clean.end().await;
                 read
             }
             Err(why) => LaneRead::Failed(one_line(why)),
@@ -870,7 +870,8 @@ impl CleanConfig {
     /// root, and takes any `META_API_KEY` out of it. None, `env` left
     /// alone, where it names no `XDG_CONFIG_HOME` to stand in for. Never
     /// under [`crate::grants::with_write_lock`], which it takes itself (as
-    /// its end does).
+    /// its end does): blocking, so never on the runtime's own threads
+    /// ([`CleanLook`]).
     pub fn for_muse(env: &mut BTreeMap<String, String>) -> Result<Option<CleanConfig>, String> {
         env.remove("META_API_KEY");
         env.remove("MUSE_WEB_SEARCH_MODE");
@@ -1010,13 +1011,50 @@ impl Drop for CleanConfig {
     }
 }
 
-/// How a clean config root ended for a look that goes on whatever it is
-/// told (a model list, a lane check): said in the log alone.
-pub(crate) fn finish_look(clean: Option<CleanConfig>) {
-    match clean.map(CleanConfig::finish) {
-        Some(Ok(CarryOutcome::SkippedConcurrent(files))) => tracing::warn!(?files, "Muse Code's files changed in its home meanwhile: left as they are there"),
-        Some(Err(why)) => tracing::warn!("{why}"),
-        _ => {}
+/// A [`CleanConfig`] held by a task: made and ended off the runtime's own
+/// threads, as each waits on the grants' write lock (B127), however the task
+/// ends. One dropped part way (its turn stopped, its look given up) still
+/// has its files carried back and its folder removed, by a thread that may
+/// block; at once, here, where no runtime is left to give it one.
+pub(crate) struct CleanLook(Option<CleanConfig>);
+
+impl CleanLook {
+    /// [`CleanConfig::for_muse`]: `env` given back with it, as changed.
+    pub(crate) async fn for_muse(mut env: BTreeMap<String, String>) -> Result<(CleanLook, BTreeMap<String, String>), String> {
+        // Held as a look from the start: one made after its task was given
+        // up is dropped wherever that leaves it.
+        tokio::task::spawn_blocking(move || CleanConfig::for_muse(&mut env).map(|clean| (CleanLook(clean), env)))
+            .await
+            .map_err(|why| format!("Muse Code's clean settings could not be made: {why}"))?
+    }
+
+    /// [`CleanConfig::finish`]; nothing to carry back where there was no
+    /// config root to stand in for.
+    async fn finish(mut self) -> Result<CarryOutcome, String> {
+        let Some(clean) = self.0.take() else { return Ok(CarryOutcome::Applied) };
+        tokio::task::spawn_blocking(move || clean.finish()).await.map_err(|why| format!("Muse Code's sign-in could not be kept: {why}"))?
+    }
+
+    /// Ends one for a look that goes on whatever it is told (a model list, a
+    /// lane check): said in the log alone, as a [`CleanConfig`] dropped is.
+    pub(crate) async fn end(self) {
+        match self.finish().await {
+            Ok(CarryOutcome::Applied) => {}
+            Ok(CarryOutcome::SkippedConcurrent(files)) => tracing::warn!(?files, "Muse Code's files changed in its home meanwhile: left as they are there"),
+            Err(why) => tracing::warn!("{why}"),
+        }
+    }
+}
+
+impl Drop for CleanLook {
+    fn drop(&mut self) {
+        let Some(clean) = self.0.take() else { return };
+        // A runtime shutting down drops the closure instead, and the root
+        // with it: ended all the same.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(move || drop(clean))),
+            Err(_) => drop(clean),
+        }
     }
 }
 
@@ -1091,7 +1129,7 @@ pub async fn cli(cli: Cli, data: &std::path::Path) -> anyhow::Result<()> {
     let setup = table.setup.as_ref().ok_or_else(|| anyhow::anyhow!("{}'s settings name no command", cli.harness))?;
     // Found before anything is made in the node's folder.
     let exe = crate::setup::find(setup).ok_or_else(|| anyhow::anyhow!("{} is not installed on this machine: add it in Settings, Harnesses, then sign in again", cli.harness))?;
-    let mut env = cli_env(&settings, &cli.harness, &paths, cli.action != CliAction::Status)?;
+    let env = cli_env(&settings, &cli.harness, &paths, cli.action != CliAction::Status)?;
     // Muse's `settings.json` already there, given what it lacks to start
     // (never made where it is not there).
     heal_before_run(&settings, &cli.harness, &paths).map_err(anyhow::Error::msg)?;
@@ -1103,9 +1141,9 @@ pub async fn cli(cli: Cli, data: &std::path::Path) -> anyhow::Result<()> {
     // under a turn running now. Its login carried back as it ends.
     // A sign-in or sign-out is said done only once it is kept in the home:
     // never where the home's login changed meanwhile and Muse's was dropped.
-    let clean = CleanConfig::for_muse(&mut env).map_err(anyhow::Error::msg)?;
+    let (clean, env) = CleanLook::for_muse(env).await.map_err(anyhow::Error::msg)?;
     let done = cli_account(&cli, &exe, &env, &at.to_string()).await;
-    let kept = clean.map_or(Ok(CarryOutcome::Applied), CleanConfig::finish).map_err(anyhow::Error::msg);
+    let kept = clean.finish().await.map_err(anyhow::Error::msg);
     let said = done?;
     match kept? {
         CarryOutcome::SkippedConcurrent(files) if cli.action != CliAction::Status && files.contains(&"auth.json") => {
@@ -1348,6 +1386,93 @@ mod tests {
         // A new key timing out replaces the mark, for that key alone.
         assert!(lane_verdict_at(&home, "d2", hung(), now).is_ok());
         assert!(lane_seen_at(&home, "d2", now) && !lane_seen_at(&home, "d1", now));
+    }
+
+    /// How long the grants' write lock is held against what is not to wait
+    /// for it on the runtime's one thread, and how soon that must go on.
+    const LOCK_HELD: Duration = Duration::from_secs(20);
+    const GOES_ON_WITHIN: Duration = Duration::from_secs(10);
+
+    /// A clean config root is made, ended and dropped off the runtime's
+    /// threads: a grant being written holds none of them back, and its files
+    /// are carried back all the same once it is.
+    #[tokio::test]
+    async fn a_clean_config_waits_on_a_grants_write_off_the_runtime() {
+        let (dir, _) = api_mode_home("off-runtime");
+        let auth = dir.join("xdg/config/muse/auth.json");
+        std::fs::write(&auth, r#"{"label":"a"}"#).unwrap();
+        let goes_on = |began: Instant| assert!(began.elapsed() < GOES_ON_WITHIN, "the runtime waited on the lock");
+
+        let (began, lock) = (Instant::now(), crate::grants::write_lock_held_elsewhere(LOCK_HELD));
+        let made = tokio::spawn(CleanLook::for_muse(env_of(&dir)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        goes_on(began);
+        assert!(!made.is_finished(), "made once the lock is let go");
+        drop(lock);
+        let (look, env) = made.await.unwrap().unwrap();
+        let root = look.0.as_ref().unwrap().path().to_path_buf();
+        assert_eq!(env["XDG_CONFIG_HOME"], root.to_string_lossy());
+
+        std::fs::write(root.join("muse/auth.json"), r#"{"label":"b"}"#).unwrap();
+        let (began, lock) = (Instant::now(), crate::grants::write_lock_held_elsewhere(LOCK_HELD));
+        let ended = tokio::spawn(look.finish());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        goes_on(began);
+        assert!(!ended.is_finished() && std::fs::read_to_string(&auth).unwrap().contains("\"a\""));
+        drop(lock);
+        assert_eq!(ended.await.unwrap(), Ok(CarryOutcome::Applied));
+        assert!(std::fs::read_to_string(&auth).unwrap().contains("\"b\"") && !root.exists());
+
+        // Its task given up part way.
+        let (look, _) = CleanLook::for_muse(env_of(&dir)).await.unwrap();
+        let root = look.0.as_ref().unwrap().path().to_path_buf();
+        std::fs::write(root.join("muse/auth.json"), r#"{"label":"c"}"#).unwrap();
+        let given_up = tokio::spawn(async move {
+            let _look = look;
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        let (began, lock) = (Instant::now(), crate::grants::write_lock_held_elsewhere(LOCK_HELD));
+        given_up.abort();
+        assert!(given_up.await.unwrap_err().is_cancelled());
+        goes_on(began);
+        drop(lock);
+        while root.exists() {
+            goes_on(began);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(std::fs::read_to_string(&auth).unwrap().contains("\"c\""), "carried back all the same");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With no runtime left to end it on, one ends as it is dropped.
+    #[test]
+    fn a_clean_config_dropped_with_no_runtime_ends_at_once() {
+        let (dir, _) = api_mode_home("no-runtime");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (look, _) = runtime.block_on(CleanLook::for_muse(env_of(&dir))).unwrap();
+        let root = look.0.as_ref().unwrap().path().to_path_buf();
+        drop(runtime);
+        assert!(root.is_dir());
+        drop(look);
+        assert!(!root.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A turn's lane check waits on a grant's write the same way.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_lane_check_waits_on_a_grants_write_off_the_runtime() {
+        let app = App::new("lane-lock");
+        std::fs::create_dir_all(app.config()).unwrap();
+        let (settings, paths) = (app.settings.clone(), app.paths.clone());
+        let (began, lock) = (Instant::now(), crate::grants::write_lock_held_elsewhere(LOCK_HELD));
+        let read = tokio::spawn(async move { read_lane(&settings, &paths, "muse").await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(began.elapsed() < GOES_ON_WITHIN, "the runtime waited on the lock");
+        assert!(!read.is_finished());
+        drop(lock);
+        assert_eq!(read.await.unwrap(), Some(LaneRead::State("loggedOut".to_owned())));
     }
 
     /// Through Muse itself (the stand-in): a home with no key reads no
