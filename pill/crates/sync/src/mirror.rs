@@ -575,17 +575,17 @@ pub fn change_for_sync(change: Change) -> Change {
 }
 
 /// The member whose own screens alone are given a row, by its key: the one
-/// a draft not sent (`composer_draft`) names first in its id
-/// (`pill_proto::composer_draft_key`). None: every member's are. The key
-/// alone tells, so a row that left is told to those who could hold it and
-/// no one else.
+/// a draft not sent (`composer_draft`) is kept for
+/// (`pill_proto::composer_draft_member`; a key that names none is no one's).
+/// None: every member's are. The key alone tells, so a row that left is told
+/// to those who could hold it and no one else.
 fn kept_for(row: &RowRef) -> Option<&str> {
-    (row.kind == RowKind::ComposerDraft).then(|| row.id.split_once(':').map_or("", |(member, _)| member))
+    (row.kind == RowKind::ComposerDraft).then(|| pill_proto::composer_draft_member(&row.id).unwrap_or_default())
 }
 
-/// Whether a member's screens are given a row, by its key ([`kept_for`]).
+/// Whether a member's screens are given a row, by its key.
 pub(crate) fn given_to(row: &RowRef, member: &MemberId) -> bool {
-    kept_for(row).is_none_or(|kept| kept == member.as_str())
+    row.kind != RowKind::ComposerDraft || pill_proto::composer_draft_is_of(&row.id, member)
 }
 
 fn put_json(row: &AnyRow) -> Arc<str> {

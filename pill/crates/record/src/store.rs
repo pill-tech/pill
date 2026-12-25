@@ -635,6 +635,10 @@ pub const WAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 /// refused. It names no row, so it reads the same whatever was named.
 const EXPECT_REFUSED: &str = "`expect` is a member's: send the command without it";
 
+/// Why a command that expects a draft not its sender's own is refused: the
+/// same whether that draft is there, was let go or never was.
+const EXPECT_DRAFT_REFUSED: &str = "`expect` names a draft that is not the caller's own: a draft is its member's alone";
+
 /// What [`SqliteStore::kept_secret_answers`] fails with on a kept secret
 /// answer whose `kept_for` is in no shape it knows: words that name no
 /// secret, pin or project, since any caller's `secrets.list`, job or routine
@@ -642,10 +646,16 @@ const EXPECT_REFUSED: &str = "`expect` is a member's: send the command without i
 const KEPT_FOR_MALFORMED: &str = "a kept secret answer's `kept_for` is malformed";
 
 /// Whether `actor` may send a command with `expect`: a failed one answers
-/// with the rows it names, so only a member (who sees the whole record)
-/// and the hub may.
+/// with the rows it names, so only a member (who sees the whole record but
+/// others' drafts: [`may_expect_row`]) and the hub may.
 fn may_expect(actor: &Actor) -> bool {
     matches!(actor, Actor::Member { .. } | Actor::Hub)
+}
+
+/// Whether `actor` may name `row` in `expect`: any row, but a draft not sent
+/// only by the member it is kept for. By the row's key, with nothing read.
+fn may_expect_row(actor: &Actor, row: &RowRef) -> bool {
+    row.kind != RowKind::ComposerDraft || matches!(actor, Actor::Member { member } if composer_draft_is_of(&row.id, member))
 }
 
 /// The last revision and the last event's number in the history.
@@ -4818,6 +4828,11 @@ impl SqliteStore {
         // same whatever rows it names, there or not, seen or sealed.
         if !env.expect.is_empty() && !may_expect(&env.actor) {
             return ctx::not_allowed(EXPECT_REFUSED);
+        }
+        // Nor does a member see the whole of what another has not sent: so
+        // refused too before a row is read, whichever way the command came.
+        if env.expect.iter().any(|expect| !may_expect_row(&env.actor, &expect.row)) {
+            return ctx::not_allowed(EXPECT_DRAFT_REFUSED);
         }
         // The same command id again: the first result, and nothing changes.
         // What the hub fills in before the record sees a command (a token's

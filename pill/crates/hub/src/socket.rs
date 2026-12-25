@@ -58,6 +58,17 @@
 //!   the record is.
 //! - `follow`: nothing to send back. Each page is a line of its own, one
 //!   after another, until the caller has everything.
+//!
+//! A draft not sent (`composer_draft`) is its member's own screens' alone,
+//! here as in the feed to clients: no other member, outside caller or seat
+//! is given one, its key, whose it is, or a change or an event about it
+//! ([`given_to`]). `rows` pages through the caller's own as if there were no
+//! others. `changes`, `events` and `follow` leave out what is held back, but
+//! their cursors (`rev`, `next_rev`, `next_seq`) are the whole record's and
+//! run on past it, so a caller that goes on from one misses nothing of its
+//! own: a page may hold fewer than `limit`, or none, and still say
+//! `has_more`, and a gap may show that something was held back, never what
+//! or whose.
 
 use std::net::SocketAddr;
 #[cfg(unix)]
@@ -233,6 +244,15 @@ pub(crate) const THREAD_VERBS: &[&str] = &["command", "read", "reads", "commands
 /// record says the same in its `apply`. It names no row.
 pub(crate) const EXPECT_REFUSED: &str = "`expect` is a member's: send the command without it";
 
+/// Whether a caller is given a row, or an event about it, by the row's key:
+/// a draft not sent, only to the member it is kept for, whom its key names
+/// first (`pill_proto::composer_draft_key`), as `pill_sync` sends one. The
+/// key alone tells: a draft that is gone has no more than that, and one let
+/// go with its thread is so by whoever removed the thread.
+fn given_to(actor: &Actor, row: &RowRef) -> bool {
+    row.kind != RowKind::ComposerDraft || matches!(actor, Actor::Member { member } if pill_proto::composer_draft_is_of(&row.id, member))
+}
+
 /// Whether a thread may ask the socket for `verb`.
 pub(crate) fn thread_may_ask(verb: &str) -> bool {
     THREAD_VERBS.contains(&verb)
@@ -373,7 +393,7 @@ impl Socket {
                     }
                 };
                 // The connection is the feed's from here on.
-                self.follow(&request, rev, limit, &mut lines, &mut write).await;
+                self.follow(&actor, &request, rev, limit, &mut lines, &mut write).await;
                 return;
             }
             let answer = self.answer(actor, &request).await;
@@ -469,8 +489,12 @@ impl Socket {
             };
         }
         match verb {
-            "command" => match Box::pin(self.command(actor, request)).await {
-                Ok(applied) => ok(applied),
+            "command" => match Box::pin(self.command(actor.clone(), request)).await {
+                Ok(mut applied) => {
+                    // A thread removed lets every member's draft in it go.
+                    applied.events.retain(|event| given_to(&actor, &event.row));
+                    ok(applied)
+                }
                 Err(rejected) => refused(&rejected),
             },
             "row" => {
@@ -478,6 +502,10 @@ impl Socket {
                     return no("`kind` is not a kind of row");
                 };
                 let row = RowRef::new(kind, request["id"].as_str().unwrap_or_default());
+                // As one that is not there.
+                if !given_to(&actor, &row) {
+                    return ok(None::<AnyRow>);
+                }
                 match self.record.read(move |store| store.row(&row)).await {
                     Ok(row) => ok(row.map(|row| self.current(row))),
                     Err(err) => no(err.to_string()),
@@ -496,8 +524,25 @@ impl Socket {
                     Value::String(id) => Some(id.clone()),
                     _ => return no("`after` is a row's id: the last page's `next_after`"),
                 };
-                match self.record.read(move |store| store.rows_page(kind, after.as_deref(), limit)).await {
-                    Ok((rows, more)) => {
+                // Drafts are kept in the order of their keys, a member's
+                // together: read from the first of the caller's own, and one
+                // past the page, which alone says whether more of them follow
+                // (`more` would tell of another member's). No one else has
+                // any.
+                let drafts = kind == RowKind::ComposerDraft;
+                let after = match &actor {
+                    _ if !drafts => after,
+                    Actor::Member { member } => after.max(Some(format!("{member}:"))),
+                    _ => return json!({ "ok": true, "result": [], "has_more": false }),
+                };
+                let read = limit + usize::from(drafts);
+                match self.record.read(move |store| store.rows_page(kind, after.as_deref(), read)).await {
+                    Ok((mut rows, mut more)) => {
+                        if drafts {
+                            rows.retain(|row| given_to(&actor, &row.row_ref()));
+                            more = rows.len() > limit;
+                            rows.truncate(limit);
+                        }
                         let next = rows.last().filter(|_| more).map(AnyRow::key);
                         let mut answer = ok(rows.into_iter().map(|row| self.current(row)).collect::<Vec<_>>());
                         answer["has_more"] = json!(more);
@@ -519,7 +564,10 @@ impl Socket {
                     Err(why) => return no(why),
                 };
                 match self.page(FeedAt::from(rev), collections_of(request), false, limit).await {
-                    Ok(page) => ok(json!({ "rev": page.changes_to, "changes": page.changes, "has_more": page.more_changes, "head_rev": page.head })),
+                    Ok(page) => {
+                        let page = page.given_to(&actor);
+                        ok(json!({ "rev": page.changes_to, "changes": page.changes, "has_more": page.more_changes, "head_rev": page.head }))
+                    }
                     Err(err) => no(err),
                 }
             }
@@ -543,8 +591,10 @@ impl Socket {
                     Err(why) => return no(why),
                 };
                 match self.record.read(move |store| store.events_since_page(rev, after_seq, limit)).await {
-                    Ok((events, more)) => {
+                    Ok((mut events, more)) => {
+                        // Where the page ended, whatever is held back of it.
                         let next = events.last().filter(|_| more).map(|last| (last.rev, last.seq));
+                        events.retain(|event| given_to(&actor, &event.row));
                         let mut answer = ok(events);
                         answer["has_more"] = json!(more);
                         if let Some((rev, seq)) = next {
@@ -1150,7 +1200,7 @@ impl Socket {
     /// Changes and events run out at their own pace, so each keeps its own
     /// place. A line's `rev` is the revision everything up to has been sent:
     /// a caller that follows again from it misses nothing.
-    async fn follow<R, W>(&self, request: &Value, rev: Revision, limit: usize, lines: &mut tokio::io::Lines<BufReader<R>>, write: &mut W)
+    async fn follow<R, W>(&self, actor: &Actor, request: &Value, rev: Revision, limit: usize, lines: &mut tokio::io::Lines<BufReader<R>>, write: &mut W)
     where
         R: AsyncRead + Unpin + Send,
         W: AsyncWrite + Unpin + Send,
@@ -1170,8 +1220,11 @@ impl Socket {
                 };
                 let was_more = std::mem::replace(&mut more, page.more_changes || page.more_events);
                 at = page.next();
+                let read_to = page.head;
                 if first || was_more || page.head != head {
-                    let mut line = json!({ "ok": true, "rev": page.whole_to(), "changes": page.changes, "has_more": more });
+                    let whole_to = page.whole_to();
+                    let page = page.given_to(actor);
+                    let mut line = json!({ "ok": true, "rev": whole_to, "changes": page.changes, "has_more": more });
                     if events {
                         line["events"] = json!(page.events);
                     }
@@ -1179,7 +1232,7 @@ impl Socket {
                         return;
                     }
                 }
-                head = page.head;
+                head = read_to;
                 first = false;
                 if more {
                     continue;
@@ -1250,6 +1303,15 @@ impl Page {
             Some(last) => self.changes_to.min(Revision(last.rev.0.saturating_sub(1))),
             None => self.changes_to,
         }
+    }
+
+    /// The page as `actor` is sent it ([`given_to`]). Where it ends
+    /// ([`Page::next`], [`Page::whole_to`]) is asked of it before: that is
+    /// by all that was read.
+    fn given_to(mut self, actor: &Actor) -> Page {
+        self.changes.retain(|change| given_to(actor, &change.row_ref()));
+        self.events.retain(|event| given_to(actor, &event.row));
+        self
     }
 }
 
@@ -1463,6 +1525,25 @@ mod tests {
         for rev in [json!("7"), json!(-1), json!(1.5), json!(true), json!([7]), json!({})] {
             assert!(revision_of(&json!({ "rev": rev })).is_err(), "{rev}");
         }
+    }
+
+    /// A draft, and an event about it, is its own member's alone, by the
+    /// whole of the member's id; any other row is everyone's.
+    #[test]
+    fn a_draft_is_given_to_its_own_member_alone() {
+        let mut ids = pill_proto::IdGen::new();
+        let (ann, ben, thread): (pill_proto::MemberId, pill_proto::MemberId, ThreadId) = (ids.id(1), ids.id(2), ids.id(3));
+        let member = |id: &pill_proto::MemberId| Actor::Member { member: id.clone() };
+        let others = [Actor::Outside { name: ann.to_string() }, Actor::Thread { thread: thread.clone() }, Actor::Hub];
+        let draft = RowRef::new(RowKind::ComposerDraft, format!("{ann}:{thread}"));
+        assert!(given_to(&member(&ann), &draft) && !given_to(&member(&ben), &draft));
+        assert!(others.iter().all(|actor| !given_to(actor, &draft)));
+        // A key that names no member, or only begins with one, is no one's.
+        for key in [String::new(), ann.to_string(), format!("{ann}0:new:home"), ":new:home".into()] {
+            assert!(!given_to(&member(&ann), &RowRef::new(RowKind::ComposerDraft, key.clone())), "{key:?}");
+        }
+        let row = RowRef::new(RowKind::Thread, thread.to_string());
+        assert!(given_to(&member(&ben), &row) && others.iter().all(|actor| given_to(actor, &row)));
     }
 
     fn missing() -> Rejected {

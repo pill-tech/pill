@@ -209,6 +209,11 @@ fn check_in(
             if name.starts_with("outward.") {
                 return invalid(format!("a routine never runs on `{name}`: outward actions are read with `outward_list`"));
             }
+            // Nor by a draft kept or let go: that is told to its member's own
+            // screens alone.
+            if name.starts_with("composer_draft.") {
+                return invalid(format!("a routine never runs on `{name}`: a draft is told of on its member's own screens alone"));
+            }
             if let Some(filter) = filter {
                 well_formed(filter.validate())?;
             }

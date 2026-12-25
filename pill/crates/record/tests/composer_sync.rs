@@ -628,6 +628,76 @@ fn a_draft_is_the_members_alone() {
     assert_eq!(words_in(&w, &thread).as_deref(), Some("Private"));
 }
 
+/// A failed `expect` answers with the rows it names, so one that names a
+/// draft is its own member's alone: anyone else is refused before a row is
+/// read, in the same words whether the draft is kept, was let go or never
+/// was, and whatever revision is guessed.
+#[test]
+fn nobody_expects_another_members_draft() {
+    let dir = folder("expect");
+    let path = dir.join("record.db");
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let ben = MemberId::from_ulid(ulid::Ulid::new());
+    // No command makes a second member.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) \
+             SELECT ?1, rev, created_rev, 0, json_set(body, '$.id', ?1, '$.role', 'member', '$.name', 'Ben'), revoked FROM r_member WHERE id = ?2",
+            rusqlite::params![ben.as_str(), w.owner.as_str()],
+        )
+        .unwrap();
+    let (ann, ben) = (w.member(), Actor::Member { member: ben });
+    let thread = w.thread(None, "Print run");
+    w.ok(ann.clone(), put(draft(&thread, "quokka", 1)));
+    w.ok(ann.clone(), put(draft("new:home", "quokka", 1)));
+    w.ok(ann.clone(), clear("new:home", None));
+    w.ok(ben.clone(), put(draft(&thread, "Ben's own", 1)));
+    let row_of = |who: &Actor, target: &str| RowRef::new(RowKind::ComposerDraft, format!("{}:{target}", who.member().unwrap()));
+    let (kept, let_go, never) = (row_of(&ann, thread.as_str()), row_of(&ann, "new:home"), row_of(&ann, "new:none"));
+    let rev = w.store.find::<ComposerDraftRow>(&kept.id).unwrap().unwrap().rev;
+    let own = row_of(&ben, thread.as_str());
+    let own_rev = w.store.find::<ComposerDraftRow>(&own.id).unwrap().unwrap().rev;
+    let rename = |title: &str| Command::ThreadRename(ThreadRename { thread: thread.clone(), title: title.into() });
+
+    let at = w.store.revision();
+    let routine = Actor::Routine { routine: RoutineId::from_ulid(ulid::Ulid::new()) };
+    for caller in [ben.clone(), World::agent(&thread), routine, Actor::Outside { name: w.owner.to_string() }, Actor::Hub] {
+        let mut told: Vec<Rejected> = Vec::new();
+        for row in [&kept, &let_go, &never] {
+            for guess in [Revision::ZERO, rev, Revision(rev.0 + 1)] {
+                // Alone, and after a row of his own that has not moved, or has.
+                for before in [None, Some(own_rev), Some(Revision::ZERO)] {
+                    let mut envelope = w.envelope(caller.clone(), rename("Peek"));
+                    if let Some(before) = before {
+                        envelope = envelope.expecting(own.clone(), before);
+                    }
+                    told.push(w.store.apply(&envelope.expecting(row.clone(), guess), w.now).unwrap_err());
+                }
+            }
+        }
+        assert!(matches!(&told[0], Rejected::NotAllowed { .. }), "{caller:?}: {:?}", told[0]);
+        assert!(told.iter().all(|one| *one == told[0]), "{caller:?}: told apart: {told:?}");
+        let said = serde_json::to_string(&told).unwrap();
+        assert!(!said.contains("quokka") && !said.contains(w.owner.as_str()), "{caller:?}: {said}");
+    }
+    assert_eq!(w.store.revision(), at, "nothing was done");
+
+    // His own: held to it as any row, and given back where it moved.
+    let envelope = w.envelope(ben.clone(), rename("Behind")).expecting(own.clone(), Revision::ZERO);
+    match w.store.apply(&envelope, w.now).unwrap_err() {
+        Rejected::Expect { current } => {
+            assert_eq!((current.len(), &current[0].row, current[0].rev), (1, &own, own_rev));
+            assert!(matches!(&current[0].now, Some(AnyRow::ComposerDraft(draft)) if draft.words == "Ben's own"), "{current:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let envelope = w.envelope(ben, rename("In step")).expecting(own, own_rev);
+    w.store.apply(&envelope, w.now).expect("his own, as he saw it");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A message lets a draft go only where the member's composer says it was
 /// written in it: a thread's, or the new thread's its first message was.
 #[test]
@@ -744,6 +814,37 @@ fn a_draft_never_moves_to_where_one_was_let_go_since() {
     assert_eq!((words_in(&w, "new:home").as_deref(), words_in(&w, &there)), (Some("Plan it"), None));
     assert_eq!(w.ok(member, transfer("new:home", &there, 101)).output, Output::Done);
     assert_eq!((words_in(&w, "new:home"), words_in(&w, &there).as_deref()), (None, Some("Plan it")));
+}
+
+/// What is weighed against the marker there is when the draft that moves was
+/// last changed, not the clock of the screen that moves it, where that is
+/// behind; and what each composer keeps never goes back from it.
+#[test]
+fn a_draft_changed_since_its_place_was_cleared_moves_there_by_a_slow_clock() {
+    // The draft is changed at 100, and moved by a screen whose clock says 80.
+    for (cleared, moves) in [(90, true), (99, true), (100, false), (110, false)] {
+        let mut w = World::new();
+        let launch = w.project("Spring launch");
+        let member = w.member();
+        let there = format!("new:{launch}");
+        w.ok(member.clone(), clear(&there, Some(cleared)));
+        w.ok(member.clone(), put(draft("new:home", "Plan it", 100)));
+        let done = w.ok(member.clone(), transfer("new:home", &there, 80));
+        if !moves {
+            assert_eq!(skipped(&done), Some("cleared"), "{cleared}");
+            assert_eq!((words_in(&w, "new:home").as_deref(), words_in(&w, &there)), (Some("Plan it"), None), "{cleared}: left whole");
+            continue;
+        }
+        assert_eq!(done.output, Output::Done, "{cleared}");
+        assert_eq!((words_in(&w, "new:home"), words_in(&w, &there).as_deref()), (None, Some("Plan it")), "{cleared}");
+        assert_eq!(drafts(&w)[0].client_updated_at, 100, "{cleared}: as new as its last change");
+        // Where it was, nothing up to its last change is taken; later is.
+        for at in [80, 100] {
+            assert_eq!(skipped(&w.ok(member.clone(), put(draft("new:home", "Late", at)))), Some("cleared"), "{cleared}: {at}");
+        }
+        w.ok(member.clone(), put(draft("new:home", "Typed since", 101)));
+        assert_eq!(words_in(&w, "new:home").as_deref(), Some("Typed since"), "{cleared}");
+    }
 }
 
 /// A screen whose clock runs far ahead holds the others back for the skew
