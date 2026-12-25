@@ -223,7 +223,7 @@ pub fn expose_for_run(env: &mut std::collections::BTreeMap<String, String>, thre
 /// The hub's tool that runs another by name (`tool_run`): listed only to a
 /// thread on the tiered surface, whose list is its tier's core tools.
 pub use pill_proto::tool_run::TOOL_RUN;
-use pill_proto::tool_run::{ArgsAt, Unwrapped};
+use pill_proto::tool_run::{run_shape, ArgsAt, Unwrapped, NEEDS_NAME};
 
 /// The tool a call runs and its arguments, read exactly as the hub runs it
 /// ([`pill_proto::tool_run::unwrap`], the hub's own reading, against every
@@ -1399,6 +1399,9 @@ fn answered_by(store: &Store, thread: &ThreadId, name: &str, arguments: &Value, 
     let answers = answers.or_else(|| store.listed(thread).ok().filter(|listed| listed.contains(name)).map(|_| Answers::Retired));
     match answers {
         Some(answers) => Ok((row, answers, kind)),
+        // A call that names nothing: what a call needs, as `tool_run` with no
+        // `name` is told it, never a guess at the tool meant.
+        None if name.trim().is_empty() => Err(format!("{NEEDS_NAME}: {}", run_shape(None))),
         None => Err(format!("this thread has no tool named {name}")),
     }
 }
@@ -3881,8 +3884,16 @@ mod tests {
             assert_eq!(answered_by(&store, &tiered, name, &json!({}), never).unwrap().1, Answers::Hub, "{name}");
         }
         // Never an empty name, and never the node's own where it may not wait.
-        assert!(answered_by(&store, &tiered, "", &json!({}), never).is_err());
-        assert!(answered_by(&store, &tiered, "  ", &json!({}), never).is_err());
+        // It is told what a call needs, as `tool_run` with no `name` is, on
+        // any thread and whatever its arguments.
+        let needs = "`tool_run` needs `name`, the tool's name (`tool_find` finds it), and its `args`: {\"name\": \"<tool>\", \"args\": {...}}";
+        for thread in [&tiered, &full, &empty] {
+            for name in ["", "   ", "\t\n"] {
+                for arguments in [json!({}), json!({ "query": "x" })] {
+                    assert_eq!(answered_by(&store, thread, name, &arguments, never).unwrap_err(), needs, "{name:?}");
+                }
+            }
+        }
         assert_eq!(answered_by(&store, &tiered, WAIT_ON_BACKGROUND, &json!({}), never).unwrap_err(), "this thread has no tool named wait_on_background");
         assert_eq!(answered_by(&store, &tiered, WAIT_ON_BACKGROUND, &json!({}), |_| true).unwrap().1, Answers::Node);
 

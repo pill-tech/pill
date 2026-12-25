@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
-use pill_hub::integrations::{catalog_id, hosting_node, is_hidden_built_in, plan_run, Catalog, CATALOG_MOST, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, TOOLS};
+use pill_hub::integrations::{before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, plan_run, Catalog, CATALOG_MOST, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, TOOLS};
+use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
     INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
@@ -486,7 +487,8 @@ async fn a_thread_runs_an_integration_another_machine_keeps_and_no_secret_travel
     for field in ["recommend_when", "summary_line", "capability_tags", "quick_examples", "safety_notes"] {
         assert!(suggested["suggestions"][0].get(field).is_some_and(|v| !v.is_null()), "a suggestion says {field}: {suggested}");
     }
-    assert!(of("github")["recommend_when"].as_str().is_some_and(|note| note.contains("pull requests")), "{listed}");
+    let named = w.answered("integration_catalog", json!({ "query": "github" })).await;
+    assert!(named["integrations"][0]["id"] == "github" && named["integrations"][0]["recommend_when"].as_str().is_some_and(|note| note.contains("pull requests")), "{named}");
     assert!(of("github").get("quick_examples").is_none() && of("github").get("safety_notes").is_none(), "the catalog stays compact: {listed}");
     let call = w.call("integration_suggest", json!({ "task": "list docker containers" })).await;
     let suggested: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
@@ -729,22 +731,21 @@ async fn a_thread_is_told_how_to_make_an_agent_managed_node_through_a_cloud() {
         let transports = if node["transports"].is_null() { json!(["ssh_tunnel", "outbound_join"]) } else { node["transports"].clone() };
         json!({ "transports": transports })
     };
-    for item in listed["integrations"].as_array().unwrap() {
-        let id = item["id"].as_str().unwrap();
+    assert!(!listed.to_string().contains("provisioning_steps"), "the steps are integration_suggest's alone");
+    for listed in listed["integrations"].as_array().unwrap() {
+        let id = listed["id"].as_str().unwrap();
+        let said = w.answered("integration_catalog", json!({ "query": id })).await;
+        let item = &said["integrations"][0];
+        assert_eq!(item["id"], id, "the one named comes first: {said}");
         let want = if id == "aws" { marker.clone() } else { marked_by_manifest(id) };
         assert_eq!(item.get("agent_managed_node").cloned().unwrap_or(Value::Null), want, "{item}");
+        assert!(!said.to_string().contains("provisioning_steps"), "the steps are integration_suggest's alone");
     }
-    assert!(!listed.to_string().contains("provisioning_steps"), "the steps are integration_suggest's alone");
 
     // The Settings catalog a thread reads with `setup`: null where none.
-    let call = w.call("integration_catalog", json!({ "setup": true })).await;
-    let result = w.result(&call).await;
-    assert_eq!(result.error, None, "{result:?}");
-    let setup: Value = serde_json::from_str(&result.content).unwrap();
-    let entry = |id: &str| setup["entries"].as_array().unwrap().iter().find(|e| e["id"] == id).cloned().unwrap_or_else(|| panic!("{id}: {setup}"));
-    assert_eq!(entry("aws")["agent_managed_node"], hint);
-    for id in ["github", "docker", "stripe-link"] {
-        assert_eq!(entry(id)["agent_managed_node"], Value::Null, "{id}");
+    for (id, want) in [("aws", hint.clone()), ("github", Value::Null), ("docker", Value::Null), ("stripe-link", Value::Null)] {
+        let setup = w.answered("integration_catalog", json!({ "setup": true, "query": id })).await;
+        assert_eq!((&setup["entries"][0]["id"], &setup["entries"][0]["agent_managed_node"]), (&json!(id), &want), "{setup}");
     }
 }
 
@@ -2295,6 +2296,13 @@ async fn the_owner_adds_approves_and_removes_a_plugin_of_their_own() {
     assert_eq!(w.result(&call).await.error, None);
     let call = w.call("integration_catalog", json!({ "query": "weatherdesk" })).await;
     assert!(w.result(&call).await.content.contains(WEATHERDESK), "found once approved");
+    // Its setup too, by a part of its name, and by no other word.
+    let setup = w.answered("integration_catalog", json!({ "setup": true, "query": "WeatherD" })).await;
+    assert_eq!((&setup["plugins"][0]["id"], &setup["plugins"][0]["state"], &setup["entries"], &setup["total"]), (&json!(WEATHERDESK), &json!("ok"), &json!([]), &json!(1)), "{setup}");
+    let setup = w.answered("integration_catalog", json!({ "setup": true, "query": "docker" })).await;
+    assert!(setup["plugins"] == json!([]) && setup["entries"][0]["id"] == "docker", "{setup}");
+    let index = w.answered("integration_catalog", json!({ "setup": true })).await;
+    assert!(index["plugins"][0]["id"] == WEATHERDESK && index["plugins"][0].get("levels").is_none(), "{index}");
 
     assert!(w.client.get("rows", json!({ "kind": "integration_access" })).to_string().contains(WEATHERDESK), "given to a place");
 
@@ -2970,7 +2978,7 @@ async fn telegrams_in_app_sign_in_is_offered_by_every_hub_but_one_told_to_leave_
     assert_eq!((&auth["flow"], auth.get("providers"), auth.get("legacy_provider"), auth.get("providers_label")), (&json!("api_key_guided"), None, None, None));
     assert_eq!(auth["secrets"].as_array().unwrap().iter().map(|secret| secret["key"].as_str().unwrap()).collect::<Vec<_>>(), ["api_hash", "session_string"]);
     // Nor is a thread told of it, whatever it says.
-    let auth = auth_of(w.answered("integration_catalog", json!({ "setup": true })).await);
+    let auth = auth_of(w.answered("integration_catalog", json!({ "setup": true, "query": "telegram" })).await);
     assert_eq!((&auth["flow"], auth.get("providers")), (&json!("api_key_guided"), None));
     w.client.done("integration.connect", json!({ "integration_id": "telegram", "default_node": studio }));
     for args in [json!({ "integration_id": "telegram", "provider": "telegram_login" }), json!({ "integration_id": "telegram", "provider": "telegram_login", "mode": "phone" })] {
@@ -3006,7 +3014,7 @@ async fn telegrams_in_app_sign_in_is_offered_by_every_hub_but_one_told_to_leave_
     }
     // A thread draws nothing and says nothing of it: it is given both ways,
     // with the id and the modes its own sign-in tools take.
-    let auth = auth_of(w.answered("integration_catalog", json!({ "setup": true })).await);
+    let auth = auth_of(w.answered("integration_catalog", json!({ "setup": true, "query": "telegram" })).await);
     assert_eq!(auth["providers"].as_array().unwrap().iter().map(|way| way["id"].as_str().unwrap()).collect::<Vec<_>>(), ["telegram_login", "session_string"]);
     assert_eq!(auth["providers"][0]["telegram_auth"]["modes"], json!(["qr", "phone"]));
 }
@@ -3384,9 +3392,13 @@ async fn a_hosted_mcp_server_is_offered_to_a_thread_on_any_machine() {
     let docker = w.client.created("integration.connect", json!({ "integration_id": "docker", "default_node": studio }));
     w.grant("docker", "standard");
     w.client.done("integration.update", json!({ "connection": docker, "proxy_allowed": false }));
-    let call = w.call("integration_catalog", json!({})).await;
-    let listed: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
-    let of = |id: &str| listed["integrations"].as_array().unwrap().iter().find(|i| i["id"] == id).cloned().unwrap_or_else(|| panic!("{id} listed: {listed}"));
+    let mut said = Vec::new();
+    for id in ["better-stack", "docker"] {
+        let listed = w.answered("integration_catalog", json!({ "query": id })).await;
+        assert_eq!(listed["integrations"][0]["id"], id, "{listed}");
+        said.push(listed["integrations"][0].clone());
+    }
+    let of = |id: &str| said.iter().find(|i| i["id"] == id).cloned().unwrap();
     let better = of("better-stack");
     assert_eq!((better["connected"].clone(), better["remote_ok"].clone()), (json!(true), json!(true)), "{better}");
     assert_eq!(better["usable"], json!([{ "profile": "default", "tier": "standard" }]), "{better}");
@@ -4916,6 +4928,16 @@ async fn the_whole_catalog_lists_what_a_thread_may_use_and_what_is_connected_bef
     let total = listed["total"].as_u64().unwrap_or_else(|| panic!("{listed}")) as usize;
     assert_eq!((said.len(), total), (CATALOG_MOST, ids.len()), "cut at {CATALOG_MOST}, the total said whole: {said:?}");
     assert!(total > CATALOG_MOST);
+    // Kept inline: the index alone, said to be cut and how to read on.
+    let bytes = serde_json::to_vec(&listed).unwrap().len();
+    assert!(bytes <= AGENT_READ_BYTE_CAP, "{bytes} B: {listed}");
+    assert!(listed["truncated"] == true && ["`query`", "usable_only"].iter().all(|way| listed["note"].as_str().is_some_and(|note| note.contains(way))), "{listed}");
+    assert!(shown.iter().all(|row| row.as_object().unwrap().keys().all(|key| ["id", "name", "connected", "usable", "state", "media_render"].contains(&key.as_str()))), "{listed}");
+    // Words many match: held to the cap too, one at least in full.
+    let many = w.answered("integration_catalog", json!({ "query": "cloud" })).await;
+    let rows = many["integrations"].as_array().unwrap();
+    assert!(serde_json::to_vec(&many).unwrap().len() <= AGENT_READ_BYTE_CAP && many["total"].as_u64().unwrap() > 3, "{many}");
+    assert!(rows.iter().any(|row| row["recommend_when"].is_string()) && many["truncated"] == true && many["note"].is_string(), "{many}");
     assert_eq!(said[..3], ["github", "vercel", "docker"], "usable by id, then connected: {said:?}");
     for usable in &shown[..2] {
         assert!(usable["connected"] == json!(true) && usable["usable"].as_array().is_some_and(|u| !u.is_empty()), "{usable}");
@@ -4931,6 +4953,90 @@ async fn the_whole_catalog_lists_what_a_thread_may_use_and_what_is_connected_bef
     let usable = w.answered("integration_catalog", json!({ "usable_only": true })).await;
     let said: Vec<&str> = usable["integrations"].as_array().unwrap_or_else(|| panic!("{usable}")).iter().map(|i| i["id"].as_str().unwrap()).collect();
     assert_eq!((said, usable["total"].as_u64()), (vec!["github", "vercel"], Some(2)), "{usable}");
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// Hill-Climb Wave 22A: `integration_catalog` with `setup` gives a thread
+/// what its `query` matches, held to what a harness keeps inline, where it
+/// was sent every manifest (600 KB) whatever it asked; a member's
+/// `integration.catalog` is byte for byte what it was, whatever is asked
+/// beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_reads_the_setup_catalog_by_query_and_a_member_reads_it_whole() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let mut w = World::open_with("integrations-proxy-setup-query", &features, Runs::Laptop, |hub, plugins, _studio| {
+        every_bundled(plugins);
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.connect("vercel", &studio, None, "standard");
+    let bytes = |said: &Value| serde_json::to_vec(said).unwrap().len();
+    let ids = |said: &Value| -> Vec<String> { said["entries"].as_array().unwrap_or_else(|| panic!("{said}")).iter().map(|e| e["id"].as_str().unwrap().to_owned()).collect() };
+
+    // The golden: every manifest by id as Settings draws it, the plugins and
+    // the machines, and no other key.
+    let served = Catalog::load(&w._scratch.dir.join("plugins"));
+    let entries: Vec<Value> = served.iter().filter(|e| !is_hidden_built_in(&e.id)).map(|e| catalog_entry(&before_in_app_login(e))).collect();
+    let member = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
+    let golden = json!({ "entries": entries, "plugins": [], "node_capabilities": member["node_capabilities"] });
+    assert_eq!(member.to_string(), golden.to_string());
+    assert!(member["node_capabilities"][&studio]["profiles_v2"] == true && bytes(&member) > 100_000, "{} B", bytes(&member));
+    for args in [json!({ "query": "github" }), json!({ "query": "no such thing" }), json!({ "setup": true, "query": "github", "usable_only": true })] {
+        assert_eq!(w.client.get("read", json!({ "name": "integration.catalog", "args": args })).to_string(), golden.to_string(), "{args}: nothing of a thread's is a member's");
+    }
+    let manifest = |id: &str| entries.iter().find(|e| e["id"] == id).cloned().unwrap_or_else(|| panic!("{id}"));
+
+    // No query (or a blank one): the index, connected first, under the cap.
+    for args in [json!({ "setup": true }), json!({ "setup": true, "query": "" }), json!({ "setup": true, "query": "  \n" })] {
+        let index = w.answered("integration_catalog", args.clone()).await;
+        assert!(bytes(&index) <= AGENT_READ_BYTE_CAP, "{args}: {} B", bytes(&index));
+        assert_eq!((&index["setup_omitted"], &index["truncated"], &index["total"]), (&json!(true), &json!(true), &json!(entries.len())), "{args}: {index}");
+        assert!(index["note"].as_str().is_some_and(|note| note.contains("pass `query`")), "{index}");
+        assert_eq!((index["entries"][0]["id"].as_str(), index["entries"][0]["connected"].as_bool()), (Some("vercel"), Some(true)), "{index}");
+        assert!(ids(&index).len() > 20 && index["entries"].as_array().unwrap().iter().all(|e| e.get("auth").is_none() && e["name"].is_string() && e["connected"].is_boolean()), "{index}");
+        assert_eq!(index["node_capabilities"][&studio], json!({ "os": member["node_capabilities"][&studio]["os"], "online": true }), "{index}");
+    }
+
+    // One named, over the cap by itself: whole, first, never cut inside; the
+    // others its word matches a line each.
+    let github = w.answered("integration_catalog", json!({ "setup": true, "query": " GitHub " })).await;
+    assert!(bytes(&manifest("github")) > AGENT_READ_BYTE_CAP, "the premise");
+    assert_eq!(github["entries"][0], manifest("github"));
+    assert!(github["entries"].as_array().unwrap()[1..].iter().all(|e| e["setup_omitted"] == true && e.get("auth").is_none()), "{:?}", ids(&github));
+    assert!(bytes(&github) < bytes(&manifest("github")) + 2 * AGENT_READ_BYTE_CAP, "{} B", bytes(&github));
+    assert_eq!(github["node_capabilities"][&studio], member["node_capabilities"][&studio], "what each machine can do, in full");
+
+    // Words many match: under the cap, one at least whole, the rest marked.
+    let cloud = w.answered("integration_catalog", json!({ "setup": true, "query": "cloud" })).await;
+    let shown = cloud["entries"].as_array().unwrap();
+    let whole: Vec<&Value> = shown.iter().filter(|e| e.get("setup_omitted").is_none()).collect();
+    assert!(!whole.is_empty() && whole.len() < shown.len() && cloud["total"].as_u64().unwrap() as usize >= shown.len(), "{cloud}");
+    for one in whole {
+        assert_eq!(*one, manifest(one["id"].as_str().unwrap()), "whole, never cut inside");
+    }
+    assert!(bytes(&cloud) <= AGENT_READ_BYTE_CAP && cloud["note"].as_str().is_some_and(|note| note.contains("`setup_omitted`")), "{} B: {cloud}", bytes(&cloud));
+
+    // Nothing matches: empty, with a word on what to try, never an error.
+    let none = w.answered("integration_catalog", json!({ "setup": true, "query": "zzyzx quux" })).await;
+    assert_eq!((&none["entries"], &none["plugins"], &none["node_capabilities"], &none["total"]), (&json!([]), &json!([]), &json!({}), &json!(0)), "{none}");
+    assert!(none["note"].as_str().is_some_and(|note| note.contains("No integration matches")) && none.get("truncated").is_none(), "{none}");
+
+    // The machines alone, asked for so: as before.
+    let machines = w.answered("integration_catalog", json!({ "setup": true, "only": "node_capabilities" })).await;
+    assert_eq!(machines, json!({ "only": "node_capabilities", "node_capabilities": member["node_capabilities"] }));
+
+    // One connected whose sign-in is not usable yet says so in either
+    // index, never read as one that was not connected.
+    w.client.done("integration.connect", json!({ "integration_id": "aws", "default_node": studio }));
+    w.client.created("integration.profile_add", json!({ "integration_id": "aws", "name": "Work", "slug": "work", "fields": { "access_key_id": "AKIAEXAMPLE" } }));
+    for (args, list) in [(json!({}), "integrations"), (json!({ "setup": true }), "entries")] {
+        let index = w.answered("integration_catalog", args).await;
+        let row = |id: &str| index[list].as_array().unwrap().iter().find(|i| i["id"] == id).cloned().unwrap_or_else(|| panic!("{id}: {index}"));
+        assert_eq!((&row("aws")["connected"], &row("aws")["state"]), (&json!(false), &json!("not_checked")), "{index}");
+        assert!(row("vercel").get("state").is_none() && bytes(&index) <= AGENT_READ_BYTE_CAP, "{index}");
+    }
     let _ = (&w.hub, &w.laptop_id);
 }
 
@@ -5339,18 +5445,21 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
     let studio = w.studio_id.clone();
     let ids_in = |listed: &Value| -> Vec<String> { listed.as_array().unwrap_or_else(|| panic!("{listed}")).iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
 
-    // The member's catalog, and an agent's setup one: whole but for them.
+    // The member's catalog, whole but for them; an agent's setup one counts
+    // as many and finds none of them.
     let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
-    let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
     let shipped = Catalog::load(&plugins()).len();
-    for catalog in [&read, &setup] {
-        let ids = ids_in(&catalog["entries"]);
-        assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len());
-        assert!(!ids.iter().any(|id| is_hidden_built_in(id)), "{ids:?}");
-        assert!(["cloudflare", "figma", "figma-code-connect", "stripe-link", "github", "datadog", "neon", "posthog", "stripe", "todoist"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
-    }
+    let ids = ids_in(&read["entries"]);
+    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len());
+    assert!(!ids.iter().any(|id| is_hidden_built_in(id)), "{ids:?}");
+    assert!(["cloudflare", "figma", "figma-code-connect", "stripe-link", "github", "datadog", "neon", "posthog", "stripe", "todoist"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
+    let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
+    assert_eq!(setup["total"], json!(ids.len()), "{setup}");
+    assert!(!ids_in(&setup["entries"]).iter().any(|id| is_hidden_built_in(id)), "{setup}");
 
     for id in HIDDEN_BUILT_IN_INTEGRATIONS {
+        let setup = w.answered("integration_catalog", json!({ "setup": true, "query": id })).await;
+        assert!(!ids_in(&setup["entries"]).iter().any(|i| is_hidden_built_in(i)), "{id}: {setup}");
         let listed = w.answered("integration_catalog", json!({ "query": id.replace('-', " ") })).await;
         assert!(!ids_in(&listed["integrations"]).iter().any(|i| is_hidden_built_in(i)), "{id}: {listed}");
         for said in [id.to_string(), format!("dev.pill.{id}"), id.to_uppercase()] {
