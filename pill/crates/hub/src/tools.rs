@@ -2664,6 +2664,10 @@ pub const WORKER_TOOLS: &[&str] = &[
     // thread that only reads (`READS_ONLY_HELD`).
     crate::integrations::git_forge::SNAPSHOT_TOOL,
     crate::integrations::git_forge::REFRESH_TOOL,
+    // NI-W5: an email or invite the member approved in Inbox, sent once by
+    // the hub exactly as approved (held from a thread that only reads,
+    // `READS_ONLY_HELD`).
+    crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL,
     // Deliverables, co-edited (`deliverables.rs`): inspected and compared
     // (reads), patched and proposed, and a revision committed from its
     // bytes, from a cloud sandbox too (never offered to a thread that only
@@ -3012,6 +3016,8 @@ pub const READS_ONLY_HELD: &[&str] = &[
     // commits a deliverable's revision.
     crate::integrations::git_forge::SNAPSHOT_TOOL,
     crate::integrations::git_forge::REFRESH_TOOL,
+    // Nor does it send an approved email or invite.
+    crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL,
     // Nor does it add a deliverable's revision, settle a proposal, leave
     // or discard a note, or archive one.
     "deliverable_commit_revision",
@@ -3183,6 +3189,8 @@ pub const APPDROP_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"t
 /// Why a thread that only reads is refused `integration_pr_snapshot` or
 /// `integration_pr_refresh`: each commits a pull request card's revision.
 pub const PR_CARD_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it keeps no pull request card and fetches none again (each commits a revision); read a card that is there (`deliverable_inspect`), or flag what it needs to your own Hive (ask_raise or board_post)"}"#;
+/// Why a thread that only reads is refused `integration_outward_send`.
+pub const OUTWARD_SEND_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it sends no email or invite, approved or not; flag what should go out to your own Hive (ask_raise or board_post)"}"#;
 
 /// Whether an `ask_raise`'s arguments name any deliverable to pin. None, a
 /// null and an empty list name none; anything else does, so what cannot be
@@ -3279,6 +3287,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         APPDROP_READS_ONLY_REFUSED
     } else if crate::integrations::git_forge::TOOLS.contains(&tool) {
         PR_CARD_READS_ONLY_REFUSED
+    } else if tool == crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL {
+        OUTWARD_SEND_READS_ONLY_REFUSED
     } else if matches!(tool, "resource_take" | "resource_give_back" | "board_channel_pref") {
         READS_ONLY_CHANGE_REFUSED
     } else if tool == "node_remote_commands_configure" {
@@ -5562,8 +5572,8 @@ fn waits_long(tool: &str, args: &Value) -> bool {
     let wait = args.get("wait").and_then(Value::as_u64).is_some_and(|wait| wait > 0);
     let blocking = args.get("blocking").and_then(Value::as_bool);
     match tool {
-        "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL => true,
         crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
+        "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL | crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
         crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
@@ -5805,6 +5815,9 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // A pull request read whole from its forge (several calls, and a
         // profile's token asked of its machine first) may take a minute.
         crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
+        // An approved email or invite sent on the machine that keeps its
+        // integration, as `integration_exec` runs there.
+        crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
         // A file of up to 64 MiB carried into the thread's folder a chunk
         // at a time (`crate::file_save`) may take minutes.
         crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,

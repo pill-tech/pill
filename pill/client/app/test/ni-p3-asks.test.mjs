@@ -20,6 +20,7 @@ const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
 const O = await load("asks/outwardDraft");
+const OL = await load("asks/outwardDraftLegacy");
 const P = await load("asks/preflightApproval");
 const L = await load("asks/secretLease");
 const Q = await load("asks/quick");
@@ -98,9 +99,22 @@ test("an edit says why it cannot go, in a few words, by the record's own bounds"
   assert.equal(O.editFault({ ...e, cc: Array.from({ length: 33 }, (_, i) => `c${i}@x.io`) }), "At most 32 recipients");
 });
 
-test("a settled draft reads Approved (the integration sends it) or Not sent; sizes read short", () => {
-  assert.deepEqual(O.draftDone({ answer: { value: { kind: "yes" } } }), { word: "Approved", no: false });
-  assert.deepEqual(O.draftDone({ answer: { value: { kind: "no" } } }), { word: "Not sent", no: true });
+test("a settled draft reads as its outward action went, never Sent on the yes alone; sizes read short", () => {
+  const yes = { value: { kind: "yes" } };
+  const used = { ...yes, used: 1_900_000_000_000 };
+  const word = (answer, action) => {
+    const d = O.draftDone({ answer }, action);
+    return [d.word, d.tone, d.logged];
+  };
+  assert.deepEqual(word(used, { status: "resolved", summary: "Q4" }), ["Sent", "ok", true]);
+  assert.deepEqual(word(used, { status: "open", summary: "Q4" }), ["Sending", "wait", false]);
+  assert.deepEqual(word(used, { status: "cancelled", summary: "Not sent: 550 mailbox unavailable" }), ["Not sent", "no", false]);
+  assert.deepEqual(word(used, { status: "cancelled", summary: "Not confirmed: the server gave no answer" }), ["Not confirmed", "no", false]);
+  // The yes unused, or its action not read yet: approved is all that is known. An action marked done by hand is no send.
+  for (const [a, act] of [[yes], [yes, { status: "open" }], [yes, { status: "resolved" }], [used], [used, null], [{ ...yes, used: null }]]) assert.deepEqual(word(a, act), ["Approved", "wait", false]);
+  assert.deepEqual(word({ value: { kind: "no" } }), ["Not sent", "no", false]);
+  assert.deepEqual(word({ ...yes, lapsed: "the thread was removed" }), ["Not sent", "no", false]);
+  assert.deepEqual(word({ value: { kind: "text", text: "later" } }), ["Answered in words", "no", false]);
   assert.equal(O.sizeWords(840), "840 B");
   assert.equal(O.sizeWords(18_400), "18 KB");
   assert.equal(O.sizeWords(3_400_000), "3.4 MB");
@@ -645,6 +659,202 @@ test("N1, N2: Unlock is the owner's alone, and the device is read only where the
   assert.match(c, /\(\) => props\.live,\s*\(live\) => \{\s*if \(!live \|\| asked\) return;/);
   assert.equal(c.match(/verifierHere\(\)\./g)?.length, 1, "called once");
   assert.match(c, /asked = true;\s*void verifierHere\(\)\.then/, "and only inside that effect");
+});
+
+// ── NI-W5: Email & Calendar editable outward draft card (waves/active #51909) ───────────────────────────────────
+
+test("NI-W5: the integration that sends reads by its friendly name, never its id", () => {
+  assert.equal(O.integrationLabel("emails"), "Email");
+  assert.equal(O.integrationLabel("google-workspace"), "Google Workspace");
+  assert.equal(O.integrationLabel("Fastmail"), "Fastmail");
+  assert.equal(O.integrationLabel("apple-calendar"), "Apple Calendar");
+  assert.equal(O.integrationLabel("vdirsyncer"), "Calendar & Contacts");
+  assert.equal(O.integrationLabel("zoho-mail"), "Zoho Mail", "any other in words from its id");
+  assert.equal(O.integrationLabel(""), "");
+});
+
+test("NI-W5: each channel names its fields and its send: an email's To, Cc, Subject, Body; an invite's Attendees, Optional, Event, Notes", () => {
+  assert.deepEqual(O.fieldLabels("email"), { to: "To", cc: "Cc", subject: "Subject", body: "Body" });
+  assert.deepEqual(O.fieldLabels("calendar_invite"), { to: "Attendees", cc: "Optional", subject: "Event", body: "Notes" });
+  assert.equal(O.sendLabel("email"), "Send email");
+  assert.equal(O.sendLabel("calendar_invite"), "Send invite");
+  const part = code("asks/OutwardDraftPart.tsx");
+  assert.match(part, /label=\{labels\(\)\.to\}/, "the To field's label is the channel's");
+  assert.match(part, /aria-label=\{labels\(\)\.subject\}/, "the title is named, never labelled");
+  assert.match(part, /aria-label=\{labels\(\)\.body\}/, "nor is the message");
+  assert.match(part, /integrationLabel\(x\(\)\.integration\)/, "the sender's integration by its friendly name");
+  assert.match(part, /<dl class="od-when" aria-label="Schedule">/, "an invite's schedule: each fact named");
+});
+
+test("NI-W5: one press sends the member's edit first, then the yes; Reset edits replaces Save and Discard", () => {
+  const part = code("asks/OutwardDraftPart.tsx");
+  const send = part.slice(part.indexOf("const onSend = async"), part.indexOf("const onNo = async"));
+  const saved = send.indexOf("await save(e)");
+  const yes = send.indexOf('answerOnce(ask, part, { kind: "yes" }');
+  assert.ok(saved > 0 && yes > saved, "the edit is saved before the yes is sent");
+  assert.match(send, /setWhy\(s\.why \|\| \(await answerOnce/, "a refused edit never sends the yes");
+  assert.ok(!/Save edits|>\s*Discard\s*</.test(part), "no separate save: one press sends");
+  assert.match(part, /Reset edits/);
+  assert.ok(!/Unsaved edits/.test(part));
+  // The order as the part runs it: an edit with changes is one `ask.edit` patch at the revision it began on; none
+  // without changes, so the yes goes at once.
+  const d = O.readOutwardDraft(EMAIL);
+  const base = { rev: 40, attachments: O.attachmentsKey(d) };
+  assert.deepEqual(O.saveStep({ draft: d, edit: { ...O.editOf(d), removed: [0] }, saved: null, base }), { kind: "send", patch: { kind: "outward_draft", remove_attachments: [0] }, rev: 40 });
+  assert.deepEqual(O.saveStep({ draft: d, edit: O.editOf(d), saved: null, base: null }), { kind: "none" });
+});
+
+test("NI-W5: settled, the card says Sent, Approved or Not sent, with Edited and Logged as words, never an id", () => {
+  const part = code("asks/OutwardDraftPart.tsx");
+  assert.ok(!/title=\{x\(\)\.outwardActionId\}/.test(part), "the outward action's id is not even on hover");
+  assert.match(part, /\{done\(\)\.word\}/);
+  assert.match(part, /<Show when=\{done\(\)\.logged\}>[\s\S]{0,120}Logged/, "Logged only for one that went");
+  assert.match(part, /useRow\("outward_action", /, "how it went is the outward action's to say");
+});
+
+test("NI-W5: a draft at the record's own bounds is read whole, never cut without a sign", () => {
+  const of = (n) => "\u{1F4C5}".repeat(n);
+  const d = O.readOutwardDraft({
+    ...EMAIL,
+    subject: of(300),
+    from_label: of(160),
+    attachments: Array.from({ length: 16 }, () => ({ name: of(160), attachment: "att_1" })),
+    event_meta: Array.from({ length: 8 }, () => ({ label: of(80), value: of(400) })),
+  });
+  assert.equal(d.subject, of(300));
+  assert.equal(d.fromLabel, of(160));
+  assert.deepEqual([d.attachments.length, d.attachments[15].name], [16, of(160)]);
+  assert.deepEqual([d.eventMeta.length, d.eventMeta[7].label, d.eventMeta[7].value], [8, of(80), of(400)]);
+});
+
+test("NI-W5: a recipient's name stays with its address, and one the hub cannot send to is said before the yes", () => {
+  assert.deepEqual(O.splitRecipients("Alex Doe <alex@x.example>"), ["Alex Doe <alex@x.example>"]);
+  assert.deepEqual(O.splitRecipients('"Doe, Alex" <alex@x.example>; b@x.example,\nc@x.example'), ['"Doe, Alex" <alex@x.example>', "b@x.example", "c@x.example"]);
+  assert.deepEqual(O.splitRecipients("a@x.example b@x.example"), ["a@x.example", "b@x.example"]);
+  assert.deepEqual(O.splitRecipients("alice"), ["alice"]);
+  assert.ok(O.endsRecipient("a@x.example,") && !O.endsRecipient('"Doe, Al') && !O.endsRecipient("Doe <a@x.example"));
+  for (const ok of ["a@x.example", "Alex Doe <alex@x.example>", '"Doe, Alex" <alex@x.example>']) assert.ok(O.isAddress(ok), ok);
+  for (const bad of ["alice", "a@b", "@x.example", "a@.example", "a@x.", "a b@x.example", "Alex <alex>", "a@x.example\nBcc: b@x.example"]) assert.ok(!O.isAddress(bad), bad);
+  const e = O.editOf(O.readOutwardDraft(EMAIL));
+  assert.equal(O.editFault({ ...e, cc: ["alice"] }), "Not an address: alice");
+  assert.equal(O.editFault({ ...e, to: ["alice"] }, "message"), "", "a message may go to a name");
+});
+
+test("NI-W5: a person reads as their name, then the address it goes to; a name that holds an address is never taken apart", () => {
+  assert.deepEqual(O.personOf("dana.kim@northfield.example"), { name: "", address: "dana.kim@northfield.example" });
+  assert.deepEqual(O.personOf("Sam Rivera <sam@atlas.example>"), { name: "Sam Rivera", address: "sam@atlas.example" });
+  assert.deepEqual(O.personOf('"Kim, Dana (Northfield)" <dana@northfield.example>'), { name: "Kim, Dana (Northfield)", address: "dana@northfield.example" });
+  assert.deepEqual(O.personOf("<dana@northfield.example>"), { name: "", address: "dana@northfield.example" });
+  // From a profile with no address of its own.
+  assert.deepEqual(O.personOf("Sam Rivera (Fastmail Work)"), { name: "", address: "Sam Rivera (Fastmail Work)" });
+  // One address dressed as another, or words the address would hide: as written, whole.
+  for (const raw of ['"dana@northfield.example" <someone@else.example>', "dana@northfield.example <someone@else.example>", "Dana <a@x.example> <b@x.example>", "Dana <a@x.example> and more", "Dana <>"]) assert.deepEqual(O.personOf(raw), { name: "", address: raw }, raw);
+});
+
+test("NI-W5: an invite's leaf shows the day it starts only where that day can be read one way", () => {
+  const day = (value, label = "Starts", ...more) => O.startDay([{ label: "Location", value: "Room 4" }, { label, value }, ...more]);
+  for (const v of ["Fri 8 Jan 2027, 10:00", "Friday, 8 January 2027 10:00", "8 Jan 2027 10:00", "Jan 8, 2027 10:00", "Fri Jan 8 2027 10:00 AM", "2027-01-08 10:00", "2027-01-08T10:00", "2027-01-08T23:30:00", "2027-01-08", "2027-01-08 10:00-10:30", "8 Jan 2027, 10:00-10:30"]) assert.deepEqual(day(v), { month: "Jan", day: "8" }, v);
+  assert.deepEqual(day("Mon 31 May 2027, 09:00", "Start"), { month: "May", day: "31" });
+  for (const v of ["08/01/2027 10:00", "tomorrow at 10", "31 Feb 2027 10:00", "2027-13-08 10:00", "8 Ja 2027", "Room 8 Mart 2027", ""]) assert.equal(day(v), null, v);
+  assert.equal(day("Fri 8 Jan 2027, 10:00", "Ends"), null, "its end is not when it starts");
+  assert.equal(O.startDay([]), null);
+});
+
+test("NI-W5: a start that says its offset shows the day it is in the invite's own time zone, as the hub sends it", () => {
+  const day = (value, ...zone) => O.startDay([{ label: "Starts", value }, ...zone.map((v) => ({ label: "Time zone", value: v }))]);
+  const tallinn = "Europe/Tallinn (UTC+02:00)";
+  // The days `outward_email_cal::when_of` sends these on.
+  for (const [start, d] of [
+    ["2027-01-08T23:30:00Z", "9"],
+    ["2027-01-08T20:00:00-05:00", "9"],
+    ["2027-01-09T00:30:00+05:30", "8"],
+    ["2027-01-08T10:00:00+02:00", "8"],
+    ["2027-01-08T08:00:00.250Z", "8"],
+    ["2027-01-08 23:30:00Z", "9"],
+    ["2027-01-08T23:30Z", "9"],
+  ]) assert.deepEqual(day(start, tallinn), { month: "Jan", day: d }, start);
+  // Over a month's end and a year's, and by the zone's own summer clock.
+  assert.deepEqual(day("2026-12-31T23:30:00Z", tallinn), { month: "Jan", day: "1" });
+  assert.deepEqual(day("2027-07-31T21:30:00Z", tallinn), { month: "Aug", day: "1" });
+  assert.deepEqual(day("2027-01-31T21:30:00Z", tallinn), { month: "Jan", day: "31" });
+  assert.deepEqual(day("2027-01-01T02:00:00Z", "America/New_York"), { month: "Dec", day: "31" });
+  // A clock's reading is the invite's own already: its zone changes nothing.
+  assert.deepEqual(day("2027-01-08T23:30:00", "Asia/Tokyo"), { month: "Jan", day: "8" });
+  assert.deepEqual(O.startDay([{ label: "zone", value: "Asia/Tokyo" }, { label: "When", value: "2027-01-08T20:00:00Z" }]), { month: "Jan", day: "9" });
+  // No zone, or none of that name: the calendar's icon, never a day that may be wrong.
+  assert.equal(day("2027-01-08T10:00:00+02:00"), null, "no zone");
+  for (const zone of ["", "Tallinn", "Europe/Nowhere", "+02:00", "(UTC+02:00)"]) assert.equal(day("2027-01-08T10:00:00+02:00", zone), null, zone);
+  for (const v of ["2027-02-31T10:00:00Z", "2027-01-08T25:00:00Z", "Fri 8 Jan 2027, 23:30 UTC", "8 Jan 2027 23:30 +00:00", "Jan 8, 2027 8:00 PM -05:00"]) assert.equal(day(v, tallinn), null, v);
+});
+
+test("NI-W5: every row of files reaches both edges: two short names share one, a long or a lone one takes it whole", () => {
+  const short = "order.pdf";
+  const long = "Northfield usage summary for November.csv";
+  for (const [names, whole] of [
+    [[], []],
+    [[short], [true]],
+    [[short, short], [false, false]],
+    [[short, short, short], [false, false, true]],
+    [[short, long], [true, true]],
+    [[long, short], [true, true]],
+    [[short, long, short, short], [true, true, false, false]],
+    [[long, long], [true, true]],
+  ]) assert.deepEqual(O.wholeRows(names), whole, names.join(" | "));
+  // Read over what is still attached, so one taken off leaves no hole beside the next.
+  assert.match(code("asks/OutwardDraftPart.tsx"), /wholeRows\(shown\(\)\.map\(\(a\) => a\.name\)\)/);
+});
+
+test("NI-W5: the draft is one flat surface on one edge: nothing pulled out of line, no hairline, ring, shadow or scroller", () => {
+  const css = source("design/ni-p3-asks.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  // But the message's ring on the card from before (`OutwardDraftPartLegacy.tsx`), as it stood.
+  const ring = /textarea\.nip-ta:focus-visible \{[^}]*\}/;
+  assert.match(css, ring);
+  assert.ok(!/outline:\s*[1-9]/.test(css.replace(ring, "")), "no outline anywhere else in the parts' sheet");
+  const od = css.slice(css.indexOf(".nip-od {"));
+  const card = od.slice(od.indexOf(".nip-od .od-card {"), od.indexOf("}", od.indexOf(".nip-od .od-card {")));
+  assert.match(card, /border-radius: var\(--u-r-window\)/);
+  assert.match(card, /background: var\(--u-surf\)/);
+  assert.ok(!/1px|solid/.test(od), "no hairline");
+  assert.ok(!/box-shadow:(?! none)/.test(od), "no shadow");
+  assert.ok(!/margin[a-z-]*:[^;]*-\d/.test(od), "no negative margin");
+  assert.ok(!/max-height|overflow(-y)?: (auto|scroll)/.test(od), "no scroller: the message is read to its end");
+  assert.match(od, /\.nip-od \.od-in \{[^}]*background: transparent;[^}]*field-sizing: content;/);
+  assert.match(od, /\.nip-od \.od-round \{[^}]*border-radius: var\(--u-r-pill\)/);
+  // Where the engine does not size a field itself, both are fitted, and again when their words change from anywhere.
+  const part = code("asks/OutwardDraftPart.tsx");
+  assert.match(part, /const fitSubject = fitted\(\(\) => now\(\)\.subject\);\s*const fitBody = fitted\(\(\) => now\(\)\.body\);/);
+  assert.match(part, /createEffect\(words, /);
+});
+
+test("NI-W5: the card from before keeps its own rules: recipients parted at spaces, any word taken for one, its answer alone said", () => {
+  assert.deepEqual(OL.splitRecipients("a@x.io b@x.io;c@x.io\nA@X.io"), ["a@x.io", "b@x.io", "c@x.io"]);
+  assert.deepEqual(OL.withTyped(O.editOf(O.readOutwardDraft(EMAIL)), { to: "d@x.io", cc: "" }).to, ["dana@northfield.example", "ops@northfield.example", "d@x.io"]);
+  const e = O.editOf(O.readOutwardDraft(EMAIL));
+  assert.equal(OL.editFault({ ...e, to: ["Dana"] }), "");
+  assert.equal(OL.editFault({ ...e, to: [] }), "Add a recipient");
+  assert.deepEqual(OL.draftDone({ answer: { value: { kind: "yes" }, used: 1 } }), { word: "Approved", no: false });
+  assert.deepEqual(OL.draftDone({ answer: { value: { kind: "no" } } }), { word: "Not sent", no: true });
+  assert.deepEqual(OL.draftDone({ answer: { value: { kind: "text" } } }), { word: "Answered in words", no: true });
+});
+
+test("NI-W5: the two cards share no style of their own: each one's classes are on it alone", () => {
+  const classes = (rel) => new Set([...code(rel).matchAll(/\b(?:nip|od)-[a-z0-9-]+\b/g)].map((m) => m[0]));
+  const [now, before] = [classes("asks/OutwardDraftPart.tsx"), classes("asks/OutwardDraftPartLegacy.tsx")];
+  for (const own of ["nip-odl", "nip-form", "nip-f", "nip-f-k", "nip-f-v", "nip-to", "nip-to-r", "nip-to-n", "nip-to-add", "nip-in", "nip-in-w", "nip-sub", "nip-x", "nip-body", "nip-body-t", "nip-ta", "nip-att", "nip-file", "nip-who"]) {
+    assert.ok(before.has(own) && !now.has(own), own);
+  }
+  assert.ok(now.has("nip-od") && !before.has("nip-od"), "the new card's rules are all under its own class");
+  assert.deepEqual([...before].filter((c) => c.startsWith("od-")), []);
+});
+
+test("NI-W5: on the ask's page Answer in words ends the draft's own answers; the field it opens stands under the card", () => {
+  const view = code("asks/AskView.tsx");
+  const button = view.slice(view.indexOf("const inWords = "), view.indexOf("const backing = "));
+  assert.match(button, /hold\(props\.id, str\(p\(\)\.id\), \{ open: true \}\)[\s\S]*\.focus\(\)[\s\S]*Answer in words/);
+  const at = view.indexOf("<OutwardDraftPart");
+  const mount = view.slice(at, at + 2000);
+  assert.match(mount, /^<OutwardDraftPart [^\n]*trail=\{outwardDraftsOffered\(\) \? inWords\(p\) : undefined\}/);
+  assert.match(mount, /class="ask akv-ctl od-words"[\s\S]*words=\{false\} note beforeSend=\{ownSend\}/, "notes on what the ask brings still show there");
 });
 
 // ------------------------------------------------------------------ NI-W4 Step 4 (F10): the vault's profile, by its own name

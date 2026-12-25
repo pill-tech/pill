@@ -2,6 +2,7 @@
 // real components inside the markup of the screen they live in.
 //
 //   ?surface= inbox (the ask's page in Inbox, `AskView.tsx`) or card (its card in a thread, `AskCard.tsx`)
+//   &drafts= sent (the hub sends an approved draft itself: the card of NI-W5) or before (it does not: the one before)
 //   &state= one of STATES below;  &mode= ink or paper;  &bio= face (this device has Face ID) or none
 //   &refuse= unlock (the hub refuses the unlock: a wrong credential);  &hub= hidden (a hub that does not offer `vault_lease`), silent (none has said yet)
 //   &ask= answered (the ask is answered already, this part still open); `__nipAsk("answered" | "open")` moves it later
@@ -15,6 +16,7 @@ import { Show, createSignal } from "solid-js";
 import "virtual:nip-lab-css";
 import sprite from "../../../src/design/sprite.svg?raw";
 import { OutwardDraftPart } from "../../../src/asks/OutwardDraftPart";
+import { outwardDraftsOfferedBy } from "../../../src/asks/outwardDraftOffered";
 import { PreflightApprovalPart } from "../../../src/asks/PreflightApprovalPart";
 import { SecretLeasePart } from "../../../src/asks/SecretLeasePart";
 import { draftHeading, readOutwardDraft } from "../../../src/asks/outwardDraft";
@@ -29,6 +31,9 @@ const state = q.get("state") ?? "od-email";
 const mode = q.get("mode") === "paper" ? "paper" : "ink";
 const bio = q.get("bio") ?? "none";
 const phone = innerWidth <= 600;
+// As a hub that says `feat:outward_email_cal_drafts`, unless told to be one that does not.
+const drafts = q.get("drafts") !== "before";
+outwardDraftsOfferedBy(() => drafts);
 
 document.documentElement.dataset.mode = mode;
 // The app locks its document to one screen for iOS: the lab draws the whole column, never cut at one screen.
@@ -209,12 +214,23 @@ const LEASE = (extra: Record<string, unknown>) => ({
 const yes = { value: { kind: "yes" }, through: "web", at: NOW - 2 * MIN };
 const no = { value: { kind: "no" }, through: "web", at: NOW - 2 * MIN };
 
-type State = { title: string; spec: Record<string, unknown>; answer?: unknown; edited?: boolean; edit?: boolean };
+type State = { title: string; spec: Record<string, unknown>; answer?: unknown; edited?: boolean; edit?: boolean; action?: Record<string, unknown> };
+/** A sent draft's yes, used by the hub, and the outward action it settles. */
+const OAC = "oac_01MA7Q2DJ814T25XWYC7C3DDYJ";
+const used = { ...yes, used: NOW - MIN };
+const LONG_SUBJECT = "Q4 vendor renewal for Northfield and its three regional offices: signed order form, usage summary, revised payment terms and next steps";
+const LONG_FILE = "Northfield Q4 vendor renewal order form with revised payment terms for the three regional offices (signed by both parties).pdf";
+const LONG_NAME = '"Kim, Dana (Northfield Vendor Management and Procurement Operations)" <dana.kim.vendor-management@procurement.northfield.example>';
 const STATES: Record<string, State> = {
   "od-email": { title: "Reply to Dana about the renewal", spec: EMAIL },
   "od-edited": { title: "Reply to Dana about the renewal", spec: EMAIL, edit: true },
   "od-invite": { title: "Invite Northfield to the renewal review", spec: INVITE },
-  "od-sent": { title: "Reply to Dana about the renewal", spec: { ...EMAIL, outward_action_id: "oac_01MA7Q2DJ814T25XWYC7C3DDYJ" }, answer: yes, edited: true },
+  "od-long": { title: "Reply to Dana about the renewal", spec: { ...EMAIL, subject: LONG_SUBJECT, to: [LONG_NAME, "ops@northfield.example"], attachments: [{ name: LONG_FILE, attachment: "att_01MA7Q2DJ814T25XWYC7C3DDYP", media_type: "application/pdf", size: 4_000 }] } },
+  "od-approved": { title: "Reply to Dana about the renewal", spec: { ...EMAIL, outward_action_id: OAC }, answer: yes, action: { status: "open", summary: "Q4 renewal" } },
+  "od-sending": { title: "Reply to Dana about the renewal", spec: { ...EMAIL, outward_action_id: OAC }, answer: used, action: { status: "open", summary: "Q4 renewal" } },
+  "od-sent": { title: "Reply to Dana about the renewal", spec: { ...EMAIL, outward_action_id: OAC }, answer: used, edited: true, action: { status: "resolved", summary: "Q4 renewal" } },
+  "od-failed": { title: "Reply to Dana about the renewal", spec: { ...EMAIL, outward_action_id: OAC }, answer: used, action: { status: "cancelled", summary: "Not sent: Email failed (exit 1): 550 mailbox unavailable" } },
+  "od-unsure": { title: "Reply to Dana about the renewal", spec: { ...EMAIL, outward_action_id: OAC }, answer: used, action: { status: "cancelled", summary: "Not confirmed: the server gave no answer" } },
   "pf-pandadoc": { title: "Send the Northfield MSA for signature", spec: PANDADOC },
   "pf-balanced": { title: "Post the December accruals", spec: JOURNAL(true) },
   "pf-fault": { title: "Post the December accruals", spec: JOURNAL(false) },
@@ -259,6 +275,7 @@ const ASK = {
 (globalThis as { __nip?: unknown }).__nip = {
   rows: {
     ask: { ask_lab: ASK },
+    outward_action: st.action ? { [OAC]: { id: OAC, ...st.action } } : {},
     get member() {
       return Object.fromEntries(sam().map((m) => [m.id, m]));
     },
@@ -349,8 +366,17 @@ const InboxPage = () => (
             <span class="akv-q">{heading()}</span>
           </h2>
           <div class="akq-b">
-            <Part />
-            <Show when={live}>
+            {/* An outward draft's Answer in words ends its own answers; the others' stands under them, as its own did before. */}
+            <Part
+              trail={
+                live && drafts && kind === "outward_draft" ? (
+                  <button type="button" class="lk">
+                    Answer in words
+                  </button>
+                ) : undefined
+              }
+            />
+            <Show when={live && !(drafts && kind === "outward_draft")}>
               <div class="ask akv-ctl">
                 <div class="pt">
                   <div class="acts">
@@ -407,18 +433,21 @@ render(() => <Shell>{surface === "card" ? <Card /> : <InboxPage />}</Shell>, doc
 async function edit() {
   const tick = () => new Promise((r) => requestAnimationFrame(() => r(null)));
   await tick();
-  document.querySelector<HTMLButtonElement>(".nip-att .nip-x")?.click();
+  document.querySelector<HTMLButtonElement>(".od-file .od-x")?.click();
   await tick();
-  const to = document.querySelector<HTMLInputElement>(".nip-to-add input");
+  document.querySelector<HTMLButtonElement>(".od-row .od-plus")?.click();
+  await tick();
+  const to = document.querySelector<HTMLInputElement>(".od-add");
   if (to) {
     to.value = "lee.wong@northfield.example,";
     to.dispatchEvent(new InputEvent("input", { bubbles: true }));
   }
-  const sub = document.querySelector<HTMLInputElement>(".nip-f input[type=text]");
+  const sub = document.querySelector<HTMLTextAreaElement>(".nip-od textarea.od-title");
   if (sub) {
     sub.value = "Q4 renewal: signed order form";
     sub.dispatchEvent(new InputEvent("input", { bubbles: true }));
   }
+  to?.blur();
   await tick();
 }
 

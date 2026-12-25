@@ -96,6 +96,7 @@ The top-level parser sets clap's `infer_subcommands = true` (`H/src/cli.rs:78`),
 | `mc`, `mcp` | A long-running MCP server over stdio (`H/src/mcp.rs`). `m` alone is ambiguous. |
 | `c` … `completion`, `completions` | Writes shell completion scripts, into any folder with `--dir` (`PL/src/clap/commands/completion.rs`). No other top-level command starts with `c`. |
 | `man`, `manu`, `manua`, `manual`, `manuals` | Writes man pages, into any folder with `--dir` (`PL/src/clap/commands/manual.rs:86-95`). `ma` is ambiguous (mailbox, maildir). |
+| `sm`, `smt`, `smtp` | Sends mail outright (`smtp send`, `smtp raw`), past the draft the member approves in Inbox (NI-W5). `s` alone is ambiguous (sieve). |
 | `js`, `jso`, `json`, `json-` … `json-schema`, `json-schemas` | Writes one JSON Schema file per command, into any folder with `-d, --dir`, creating it if needed (`PL/src/clap/commands/json_schema.rs`). Without `--dir` it only prints. Blocked for the same reason as `completion` and `manual`. `j` is ambiguous (jmap). |
 
 | Blocked flag | Why |
@@ -118,7 +119,7 @@ Left out:
 - `vacation get` and `vacation set`: v3 serves the auto-reply over JMAP or Gmail only (`run_vacation`: "this build keeps no client for it"), and no way here configures either, so both always fail. `vacation set` is also gone from `safety_notes`.
 - `json-schema`: blocked at every level (above).
 
-Standard adds sending, flagging, moving, deleting and the protocol-level `imap`, `smtp` and `sieve` commands.
+Standard adds sending, flagging, moving, deleting and the protocol-level `imap` and `sieve` commands. Sending is the hub's: it runs `message send` itself, with a draft the member approved, and refuses a thread's (`integrations::outward_email_cal`); `smtp` is blocked at every level.
 
 ## Variables in path arguments
 

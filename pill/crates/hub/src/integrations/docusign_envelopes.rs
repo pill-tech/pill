@@ -660,7 +660,7 @@ impl DocusignEnvelopes {
     pub async fn settle(&self, envelope: &Envelope) -> bool {
         let mut told = true;
         if let Some(action) = &envelope.outward_action_id {
-            let update = OutwardRecord { id: Some(action.clone()), project: None, kind: None, counterparty: None, references: None, summary: None, status: Some(envelope.status.outward()), item: None };
+            let update = OutwardRecord { id: Some(action.clone()), project: None, kind: None, counterparty: None, references: None, summary: None, status: Some(envelope.status.outward()), item: None, thread_settles_draft: false };
             let id = format!("docusign-outward:{}:{}", envelope.envelope_id, envelope.status.as_str());
             if let Err(rejected) = self.record.hub(id, Command::OutwardRecord(update)).await {
                 eprintln!("pill-hub: a DocuSign envelope's outward action could not be updated: {rejected:?}");

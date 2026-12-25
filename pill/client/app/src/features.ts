@@ -6,6 +6,7 @@
 // of that part is drawn there, and no read that hub would refuse is sent.
 
 import { historyOfferedBy } from "./asks/historyOffered";
+import { outwardDraftsOfferedBy } from "./asks/outwardDraftOffered";
 import { capsulesSaidBy } from "./craft/which";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
@@ -39,6 +40,7 @@ export const PRODUCT_FEATURE_IDS = [
   "integration_code_sign_in",
   "telegram_in_app_login",
   "media_renders",
+  "outward_email_cal_drafts",
   "web_deploy_release",
   "synced_snippets",
   "synced_drafts",
@@ -70,6 +72,8 @@ export const hasFeature = (id: ProductFeatureId): boolean => hasFeatureIn(status
 
 // The rules that tell Inbox History from the Inbox ask it of a leaf that knows no engine.
 historyOfferedBy(() => hasFeature("inbox_history"));
+// So does the card an outward draft is drawn as.
+outwardDraftsOfferedBy(() => hasFeature("outward_email_cal_drafts"));
 // So does what draws a project's icon: null until the hub has said what it offers.
 capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
 // And what says what a machine's Remote commands switch covers (no gated part: every hub that holds threads back says it).

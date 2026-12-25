@@ -1704,6 +1704,7 @@ pub fn outward_update(claimed: &Claimed, extracted: &Extracted, ended: Ended) ->
         summary: Some(cut(&summary, pill_proto::OUTWARD_SUMMARY_MOST)),
         status: Some(status),
         item: None,
+        thread_settles_draft: false,
     }
 }
 

@@ -5479,6 +5479,89 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
     let _ = (&w.hub, &w.laptop_id);
 }
 
+/// NI-W5: an approved email sent through the real run (`exec_claiming`).
+/// Its machine away, the member's yes is never spent; there, exactly the
+/// approved draft is sent it, once. A refusal before the program starts is
+/// said not sent, and one that stopped it midway not confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_email_spends_its_yes_only_on_a_machine_that_is_there() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE];
+    let mut w = World::open_with("integrations-proxy-outward", &features, Runs::Laptop, |hub, plugins, _| {
+        let to = plugins.join("integrations").join("emails");
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::copy(self::plugins().join("integrations/emails/pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        hub.set_env("PILL_HUB_FEATURES", "outward_email_cal_drafts");
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    // Kept at first by a machine that is paired and never on its line.
+    let (attic, _) = w.hub.pair("the attic");
+    let connection = w.client.created("integration.connect", json!({ "integration_id": "emails", "default_node": attic }));
+    let profile = w.client.created("integration.profile_add", json!({ "integration_id": "emails", "name": "Work", "slug": "work", "provider": "gmail", "fields": { "email": "ops@pill.dev" }, "capability_tier": "standard" }));
+    w.hub.signed_in(&profile);
+    w.grant("emails", "standard");
+    let approve = |w: &mut World, label: &str| -> String {
+        let part = json!({ "kind": "outward_draft", "to": ["alex@supplier.example"], "subject": "Terms", "body": "Accepted.", "from_label": label, "integration_id": "emails" });
+        let raised = w.client.done("ask.raise", json!({ "thread": w.thread, "title": "Send the terms?", "context": "The supplier asked for our terms today; approving sends this email as you.", "blocking": false, "parts": [part] }));
+        let ask = raised.pointer("/output/ask/id").and_then(Value::as_str).unwrap_or_else(|| panic!("{raised}")).to_owned();
+        w.client.done("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "web" }));
+        ask
+    };
+    let summary = |w: &mut World, ask: &str| -> (bool, String, String) {
+        let row = |w: &mut World, kind: &str, id: &str| w.client.get("rows", json!({ "kind": kind })).as_array().unwrap().iter().find(|r| r["row"]["id"] == id).unwrap_or_else(|| panic!("no {kind} {id}"))["row"].clone();
+        let ask = row(w, "ask", ask);
+        let part = &ask["parts"][0];
+        let action = row(w, "outward_action", part["spec"]["outward_action_id"].as_str().unwrap());
+        (!part["answer"]["used"].is_null(), action["status"].as_str().unwrap().to_owned(), action["summary"].as_str().unwrap().to_owned())
+    };
+    let tool = pill_hub::integrations::outward_email_cal::OUTWARD_SEND_TOOL;
+
+    // Its machine away (a Mac asleep): nothing is spent, and it goes once
+    // another keeps it.
+    let ask = approve(&mut w, "Pill Ops <ops@pill.dev>");
+    let away = w.refused(tool, json!({ "ask": ask, "part": "p1" })).await;
+    assert!(away.contains("the attic") && away.contains("still good"), "{away}");
+    let (used, status, _) = summary(&mut w, &ask);
+    assert!(!used && status == "open", "{status}");
+    w.client.done("integration.update", json!({ "connection": connection, "default_node": studio }));
+    // Moved, its sign-in is not checked there yet: once it is, it sends.
+    let unchecked = w.refused(tool, json!({ "ask": ask, "part": "p1" })).await;
+    assert!(unchecked.contains("still good"), "{unchecked}");
+    assert!(!summary(&mut w, &ask).0);
+    w.hub.signed_in(&profile);
+
+    // Shown as from another address than the profile sends as.
+    for label in ["Pill <sales@pill.dev>", "Ops - other@pill.dev", "other@pill.dev (Pill)"] {
+        let other = approve(&mut w, label);
+        assert!(w.refused(tool, json!({ "ask": other, "part": "p1" })).await.contains("ask again with the right sender"), "{label}");
+        assert!(!summary(&mut w, &other).0);
+    }
+
+    // Sent: the message on its standard input, once.
+    let call = w.call(tool, json!({ "ask": ask, "part": "p1" })).await;
+    let order = w.studio_runs_for(&call, "sent\n").await;
+    let IntegrationOp::Exec { run, stdin, .. } = &order.op else { panic!("{:?}", order.op) };
+    assert_eq!(run.argv, words(&["message", "send"]));
+    assert!(stdin.as_deref().is_some_and(|m| m.starts_with("From: \"Pill Ops\" <ops@pill.dev>\r\nTo: alex@supplier.example\r\n")), "{stdin:?}");
+    assert_eq!(w.result(&call).await.error, None);
+    assert_eq!((summary(&mut w, &ask).0, summary(&mut w, &ask).1.as_str()), (true, "resolved"));
+    assert!(w.refused(tool, json!({ "ask": ask, "part": "p1" })).await.contains("used already"));
+    // A direct send is refused before any machine is asked.
+    assert!(w.refused(EXEC_TOOL, json!({ "integration": "emails", "args": ["message", "add", "--send"] })).await.contains("outward_draft"));
+
+    // Refused by the machine: not sent, unless it had started.
+    for (reason, said) in [("himalaya could not start: no such file", "Not sent: "), ("himalaya timed out after 90s", "Not confirmed: "), ("himalaya's `stdin` could not be written: broken pipe", "Not confirmed: ")] {
+        let ask = approve(&mut w, "Pill Ops <ops@pill.dev>");
+        let call = w.call(tool, json!({ "ask": ask, "part": "p1" })).await;
+        w.studio_answers(IntegrationResult::Refused { reason: reason.into() }).await;
+        assert!(w.result(&call).await.error.is_some());
+        let (used, status, line) = summary(&mut w, &ask);
+        assert!(used && status == "cancelled" && line.starts_with(said), "{status} {line}");
+    }
+}
+
 /// A profile whose folder is seeded (Calendar & Contacts) stays one
 /// account's, through the command itself: another provider or account is
 /// refused and nothing kept of it; the same values, a value it did not have

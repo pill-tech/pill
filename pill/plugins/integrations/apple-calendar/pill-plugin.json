@@ -241,7 +241,7 @@
     "safety_notes": [
       "Standard adds, changes and deletes events in the member's real calendars, and they sync to every device. Show the event, its calendar and the time first.",
       "delete and update of a repeating event can change one occurrence or the whole series: say which before running it.",
-      "rsvp answers an invitation, which tells its organizer, and add or update with --invite emails an invitation to each attendee: confirm who first.",
+      "Invites are held for Inbox: add, update or edit with --invite, and rsvp, are refused. Raise an outward_draft ask (channel calendar_invite) with Start, End and Time zone facts (Location and Calendar if any); once the member approves it, integration_outward_send adds the event and invites exactly the approved attendees, once. Changing or deleting an event that already has guests is not held and may notify them: ask the member first.",
       "Always act on an event by its full id (--id <id>, from -o json), never by a row number: row numbers come from the last listing any Pill run made on this Mac, so another thread may have replaced them. Interactive mode (-i) and the event picker need a terminal, and delete needs --force.",
       "Blocked: skills (writes agent files), join (opens a browser), completion, and deleting whole calendars."
     ]

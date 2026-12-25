@@ -236,6 +236,14 @@ pub struct OutwardRecord {
     pub status: Option<OutwardActionStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
+    /// A thread may say how an approved email or invite went: on a hub that
+    /// sends none itself (`outward_email_cal_drafts` not offered), where the
+    /// thread that asked does. The hub sets it on every one, whatever the
+    /// caller sent; left out, only the hub and the member say so.
+    /// Never offered to a caller (`schemars(skip)`): the hub decides it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub thread_settles_draft: bool,
 }
 
 /// The arguments of `outward.list`.

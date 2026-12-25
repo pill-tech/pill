@@ -79,6 +79,7 @@ pub mod oauth_pkce;
 pub mod media_render;
 mod owner_step;
 pub mod reconcile;
+pub mod outward_email_cal;
 pub mod run_cloud_guard;
 pub mod stripe_link;
 pub mod web_deploy;
@@ -125,7 +126,7 @@ pub const EXTENSION_PAIR_TOOL: &str = "integration_extension_pair";
 pub const SETUP_TOOLS: [&str; 8] = [PLUGIN_CHECK_TOOL, PROFILE_TEST_TOOL, OWNER_STEP_TOOL, OWNER_STEP_START_TOOL, OWNER_STEP_POLL_TOOL, OWNER_STEP_CANCEL_TOOL, OWNER_STEP_INPUT_TOOL, EXTENSION_PAIR_TOOL];
 /// The hub's Layer-2 integration tools, metered renders' among them
 /// ([`media_render::TOOLS`], NI-W7).
-pub const TOOLS: [&str; 22] = [
+pub const TOOLS: [&str; 23] = [
     CATALOG_TOOL,
     EXEC_TOOL,
     SUGGEST_TOOL,
@@ -148,6 +149,8 @@ pub const TOOLS: [&str; 22] = [
     media_render::TOOLS[4],
     git_forge::TOOLS[0],
     git_forge::TOOLS[1],
+    // NI-W5: an email or invite the member approved in Inbox, sent once.
+    outward_email_cal::OUTWARD_SEND_TOOL,
 ];
 /// What the catalog lists at most in one answer.
 pub const CATALOG_MOST: usize = 40;
@@ -2080,6 +2083,7 @@ pub fn specs() -> Vec<ToolSpec> {
     all.extend(appdrop::specs());
     all.extend(media_render::specs());
     all.extend(git_forge::specs());
+    all.push(outward_email_cal::spec());
     all
 }
 
@@ -2248,6 +2252,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
         appdrop if appdrop::TOOLS.contains(&appdrop) => Box::pin(appdrop::call(way, thread, appdrop, args)).await,
         render if media_render::TOOLS.contains(&render) => Box::pin(media_render::call(way, thread, render, args)).await,
         forge if git_forge::TOOLS.contains(&forge) => Box::pin(git_forge::call(way, thread, forge, args)).await,
+        outward_email_cal::OUTWARD_SEND_TOOL => Box::pin(outward_email_cal::send(way, thread, args)).await,
         other => Err(format!("`{other}` is not an integration tool")),
     };
     match done {
@@ -2418,15 +2423,17 @@ enum ExecFor {
 }
 
 /// `integration_exec`: held to the thread's access, then run on the
-/// machine that keeps it.
+/// machine that keeps it. A send as the member through a mail or calendar
+/// integration is refused here before anything else
+/// ([`outward_email_cal::exec_gate`]): it goes through an approved draft.
 pub async fn exec(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
-    exec_inner(way, thread, args, ExecFor::Agent).await
+    exec_inner(way, thread, args, ExecFor::Agent, None).await
 }
 
 /// [`exec`] for a render `media_render_start` tracks: held to the same
 /// access and checks, but not turned back to the render tools it came from.
 pub(crate) async fn exec_for_media_render(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
-    exec_inner(way, thread, args, ExecFor::MediaRender).await
+    exec_inner(way, thread, args, ExecFor::MediaRender, None).await
 }
 
 /// Where `integration_exec` with `args` would run, held to the same access
@@ -2434,7 +2441,7 @@ pub(crate) async fn exec_for_media_render(way: &WayIn, thread: &ThreadId, args: 
 /// its machine is not where the thread runs (a metered render's output
 /// could not be read back, `media_render`).
 pub async fn exec_plan(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
-    exec_inner(way, thread, args, ExecFor::Plan).await
+    exec_inner(way, thread, args, ExecFor::Plan, None).await
 }
 
 /// Whether a connected hosted (`remote_mcp`) integration has no sign-in to
@@ -2474,7 +2481,60 @@ async fn mcp_not_run(way: &WayIn, entry: &Entry) -> String {
     format!("{} is an MCP server, not a program run once per call: use it through its MCP tools", entry.name())
 }
 
-async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecFor) -> Result<Value, String> {
+/// [`exec`] of an argv the hub built itself from a draft the member
+/// approved (`integration_outward_send`): every access check held as for
+/// any call, then `claim` (the yes spent) awaited right before the machine
+/// is sent the run, so a refusal never spends it.
+pub(crate) async fn exec_claiming(way: &WayIn, thread: &ThreadId, args: &Value, claim: outward_email_cal::Claim<'_>) -> Result<Value, String> {
+    exec_inner(way, thread, args, ExecFor::Agent, Some(claim)).await
+}
+
+/// What a thread's run of an integration uses: where it runs, the profile
+/// and its access, and the connection (and whether other machines may reach
+/// it).
+struct RunAs {
+    runtime: EffectiveRuntime,
+    profile: Option<IntegrationProfileRow>,
+    access: EffectiveIntegrationAccess,
+    connection: (pill_proto::IntegrationConnectionId, Option<bool>),
+}
+
+/// What `thread` runs the integration `key` as, naming the profile `named`
+/// or none: the one it may use, or why there is no such one. The one copy:
+/// a run ([`exec_inner`]) and what is checked before it ([`run_profile`]).
+fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>, offered: &[CapabilityTier], now: pill_proto::Millis) -> Result<Result<RunAs, String>, pill_record::StoreError> {
+    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Err(format!("there is no thread {thread}"))) };
+    let runtime = crate::access_policy::runtime_of(store, &row)?;
+    let Some(runtime) = runtime else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
+    let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key) else {
+        return Ok(Err(format!("{key} is not connected: suggest it to the owner (`integration_suggest`)")));
+    };
+    let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+    let usable = usable(store, thread, key, &profiles, Some(&runtime), now)?;
+    // Picked among those the live manifest lets run, as the catalog
+    // lists them: one held below every offered level never asks a
+    // call to name a profile, nor is named. A lone one still falls
+    // through, to be refused below in words.
+    let live_usable: Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)> = usable.iter().filter(|(p, access)| live(offered, p.as_ref(), access)).cloned().collect();
+    let among = if live_usable.is_empty() { &usable } else { &live_usable };
+    let picked = match pick(among, named, key) {
+        // One of several to be named is asked for as it is; a use given
+        // below every level offered is said to be that.
+        Err(why) if usable.is_empty() || named.is_some() => Err(given_below_offered(store, thread, key, &profiles, named, &runtime, offered, now)?.unwrap_or(why)),
+        picked => picked,
+    };
+    Ok(picked.map(|(profile, access)| RunAs { runtime, profile: profile.clone(), access: access.clone(), connection: (connection.id, connection.proxy_allowed) }))
+}
+
+/// The profile a run of `integration` by `thread` naming `named` would use
+/// now ([`run_as`]); none where it has no profiles.
+pub(crate) async fn run_profile(way: &WayIn, thread: &ThreadId, integration: &str, named: Option<&str>) -> Result<Option<IntegrationProfileRow>, String> {
+    let offered = way.custom_plugins.for_agents().get(integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.offered_tiers();
+    let (thread, key, named, now) = (thread.clone(), integration.to_owned(), named.map(str::to_owned), way.clock.now());
+    way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &offered, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
+}
+
+async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecFor, claim: Option<outward_email_cal::Claim<'_>>) -> Result<Value, String> {
     let integration = text_arg(args, "integration").ok_or("name the `integration`, by its id")?.to_lowercase();
     let argv: Vec<String> = match args.get("args") {
         Some(Value::Array(items)) => items.iter().map(|item| item.as_str().map(str::to_owned).ok_or("`args` is a list of strings")).collect::<Result<_, _>>()?,
@@ -2482,6 +2542,13 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         None | Some(Value::Null) => Vec::new(),
         Some(_) => return Err("`args` is a list of strings".into()),
     };
+    // A send as the member, on a thread's word alone: refused before
+    // anything runs (NI-W5). The hub's own send of an approved draft
+    // carries its claim instead. Where drafts are not offered, none is held.
+    let drafts = way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
+    if claim.is_none() && drafts {
+        outward_email_cal::exec_gate(&integration, &argv)?;
+    }
     let timeout_ms = match args.get("timeout_s").and_then(Value::as_u64) {
         Some(secs) => secs.saturating_mul(1_000).clamp(1_000, EXEC_TIMEOUT_MOST_MS),
         None => EXEC_TIMEOUT_DEFAULT_MS,
@@ -2500,6 +2567,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     }
     // The built-ins and the owner's approved plugins: one in test is never run.
     let entry = way.custom_plugins.for_agents().get(&integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.clone();
+    let entry = if drafts { entry } else { outward_email_cal::before_drafts(&entry).into_owned() };
     // An MCP server is used through its MCP tools, wherever its caller is:
     // said before any machine is looked for, as `plan_program` says it.
     if is_mcp(&entry) {
@@ -2523,34 +2591,8 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     let named = text_arg(args, "profile").map(str::to_owned);
     let offered = entry.offered_tiers();
     let (id, key, now) = (thread.clone(), integration.clone(), way.clock.now());
-    let decided = way
-        .record
-        .read(move |store| {
-            let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(Err(format!("there is no thread {id}"))) };
-            let runtime = crate::access_policy::runtime_of(store, &row)?;
-            let Some(runtime) = runtime else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
-            let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key) else {
-                return Ok(Err(format!("{key} is not connected: suggest it to the owner (`integration_suggest`)")));
-            };
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
-            let usable = usable(store, &id, &key, &profiles, Some(&runtime), now)?;
-            // Picked among those the live manifest lets run, as the catalog
-            // lists them: one held below every offered level never asks a
-            // call to name a profile, nor is named. A lone one still falls
-            // through, to be refused below in words.
-            let live_usable: Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)> = usable.iter().filter(|(p, access)| live(&offered, p.as_ref(), access)).cloned().collect();
-            let among = if live_usable.is_empty() { &usable } else { &live_usable };
-            let picked = match pick(among, named.as_deref(), &key) {
-                // One of several to be named is asked for as it is; a use
-                // given below every level offered is said to be that.
-                Err(why) if usable.is_empty() || named.is_some() => Err(given_below_offered(store, &id, &key, &profiles, named.as_deref(), &runtime, &offered, now)?.unwrap_or(why)),
-                picked => picked,
-            };
-            Ok(picked.map(|(profile, access)| (runtime.clone(), profile.clone(), access.clone(), (connection.id.clone(), connection.proxy_allowed))))
-        })
-        .await
-        .map_err(|err| err.to_string())??;
-    let (runtime, profile, access, (connection_id, owner_proxy)) = decided;
+    let decided = way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &offered, now)).await.map_err(|err| err.to_string())??;
+    let RunAs { runtime, profile, access, connection: (connection_id, owner_proxy) } = decided;
     // A run of an integration that bounds what Pill keeps of its data
     // taints the thread: what it writes to the record from now on is
     // tagged with it, and purged with it.
@@ -2703,6 +2745,13 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         preflight::Gate::Held(need) => Some(preflight::Guard::new(&way.record, preflight::claim(&way.record, thread, need, profile.as_ref().map(|p| &p.id), preflight::Call::Cli(&argv)).await?)),
         preflight::Gate::Pass => None,
     };
+    // An approved draft's yes, spent only now: after every check, its
+    // machine there and able to run it, right before it is sent the run.
+    let claimed = claim.is_some();
+    if let Some(claim) = claim {
+        files.integration_ready(&host, &op)?;
+        claim.await?;
+    }
     // Lost on the way (a timeout, the machine gone): it may have run, so the
     // guard keeps its outcome unknown.
     let result = files.integration(&host, op, Duration::from_millis(timeout_ms) + grace).await?;
@@ -2815,6 +2864,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             }
             Ok(answer)
         }
+        // A refusal of the hub's own send is told from a lost answer
+        // (`outward_email_cal::send_via`).
+        IntegrationResult::Refused { reason } if claimed => Ok(json!({ "refused": reason })),
         IntegrationResult::Refused { reason } => Err(reason),
         other => Err(format!("the machine answered something else: {}", kind(&other))),
     }
@@ -4000,7 +4052,10 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
-    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_hidden_built_in(&e.id) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, e.clone())).collect();
+    // Where drafts are not offered, what is said of one says nothing of them.
+    let drafts = way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
+    let said = |entry: &Entry| if drafts { entry.clone() } else { outward_email_cal::before_drafts(entry).into_owned() };
+    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_hidden_built_in(&e.id) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, said(e))).collect();
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
     let suggested = way

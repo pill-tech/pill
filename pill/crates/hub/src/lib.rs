@@ -1220,7 +1220,8 @@ impl Hub {
         mcp_hub.set_custom_plugins(way.custom_plugins.clone());
         mcp_hub.set_sessions(&supervised);
         // A program's own sign-in the hub keeps (`oauth_pkce`), renewed and
-        // handed to its machine as its MCP server is opened there.
+        // handed to its machine as its MCP server is opened there; and a
+        // hosted mail or calendar server's sends held to approved drafts (NI-W5).
         mcp_hub.set_way(Arc::downgrade(&way));
         // DocuSign envelopes sent under a pre-flight approval (NI-W6): their
         // ledger loaded now, read by the app, polled by the leader alone.

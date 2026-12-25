@@ -8533,7 +8533,7 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
 
     // clap's `infer_subcommands`: every prefix that reaches repl, mcp,
     // completion or manual is blocked, however the call is written.
-    for call in [&["repl"][..], &["rep"], &["re"], &["r"], &["REPL"], &["mc"], &["mcp"], &["--json", "mcp"], &["c"], &["comp", "zsh"], &["completion", "--dir", "/tmp/x"], &["completions"], &["man"], &["manual", "--dir", "/tmp/x"], &["manuals"], &["--log-level", "debug", "repl"], &["js"], &["jso"], &["json"], &["json-"], &["json-sch"], &["json-schema"], &["json-schemas"], &["json-schema", "--dir", "/tmp/x"], &["JSON-SCHEMA"], &["--json", "json-schema"]] {
+    for call in [&["repl"][..], &["rep"], &["re"], &["r"], &["REPL"], &["mc"], &["mcp"], &["--json", "mcp"], &["c"], &["comp", "zsh"], &["completion", "--dir", "/tmp/x"], &["completions"], &["man"], &["manual", "--dir", "/tmp/x"], &["manuals"], &["--log-level", "debug", "repl"], &["js"], &["jso"], &["json"], &["json-"], &["json-sch"], &["json-schema"], &["json-schemas"], &["json-schema", "--dir", "/tmp/x"], &["JSON-SCHEMA"], &["--json", "json-schema"], &["sm"], &["smt", "se"], &["smtp", "send"], &["smtp", "raw"], &["-q", "smtp", "send"]] {
         assert!(blocked(&email, call), "{call:?} should be blocked");
     }
     for call in [&["envelope", "list", "--json"][..], &["message", "read", "42"], &["mailbox", "list"], &["account", "check"], &["jmap"], &["message", "compose", "--to", "a@example.org"], &["attachment", "download", "42"], &["mbox"], &["maildir"]] {

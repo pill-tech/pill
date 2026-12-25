@@ -1563,6 +1563,7 @@ export const READER_DENIED = Object.freeze({
   discussion: Object.freeze(["discussion_create"]),
   appdrop: Object.freeze(["integration_appdrop_publish"]),
   pr_cards: Object.freeze(["integration_pr_snapshot", "integration_pr_refresh"]),
+  outward: Object.freeze(["integration_outward_send"]),
   cards: Object.freeze(["card_create", "card_update", "card_revoke"]),
   files: Object.freeze([
     "attachment_save",

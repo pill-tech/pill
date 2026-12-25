@@ -12,10 +12,11 @@
 //! are answered as any other. What is gated is what the app shows, and so
 //! what it asks for. An agent's tools that would make what no screen shows
 //! may ask the same list (`WayIn::offers_feature` in the hub), as
-//! `media_renders`' and `pill_link_cards`' do; a pull request card's are not
-//! offered at all (`pill_hub::Config::withheld_tools`); and a feature the hub
-//! acts on by itself asks it in its own code: `web_deploy_release` keeps no
-//! deploy and refuses its commands where it is not offered
+//! `media_renders`', `pill_link_cards`' and `outward_email_cal_drafts`' do; a
+//! pull request card's are not offered at all
+//! (`pill_hub::Config::withheld_tools`); and a feature the hub acts on by
+//! itself asks it in its own code: `web_deploy_release` keeps no deploy and
+//! refuses its commands where it is not offered
 //! (`integrations::web_deploy`), and `vault_sync_dashlane` finds, adds and
 //! syncs no Dashlane source (`vault_sync`).
 //!
@@ -173,6 +174,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Its agents' tools wait for it too: a hub that does not say it refuses
     // `media_render_*` and a `working_asset` commit (`WayIn::offers_feature`).
     stable("media_renders", "Metered media and 3D renders, followed as they run (NI-W7)"),
+    // What the hub does waits for it too (`WayIn::offers_feature`): a hub that
+    // does not say it holds no mail or invite for Inbox, and refuses
+    // `integration_outward_send`. An agent sends there as before NI-W5, and
+    // the app draws the draft's card from then.
+    redpill("outward_email_cal_drafts", "Email & calendar editable outward draft Inbox card and send gate (NI-W5)"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread
@@ -439,6 +445,19 @@ mod tests {
             let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:vault_sync_dashlane");
             assert!(!says(None) && !says(Some("redpill")) && !says(Some("vault_sync_ui")), "{channel:?}");
             assert!(says(Some("vault_sync_ui,vault_sync_dashlane")), "{channel:?}");
+        }
+    }
+
+    /// Until it has been lived with on Redpill, a public build never offers
+    /// the outward draft's card nor holds a send for it, unless told to.
+    #[test]
+    fn outward_drafts_are_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:outward_email_cal_drafts");
+        for redpill in ["0.1.1-redpill.1", "0.1.1-redpill.50", "1.0.1-redpill.2"] {
+            assert!(offers(redpill, None) && !offers(redpill, Some("-outward_email_cal_drafts")), "{redpill}");
+        }
+        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("outward_email_cal_drafts")), "{public}");
         }
     }
 

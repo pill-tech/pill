@@ -1083,7 +1083,11 @@ impl Socket {
     /// so a demo can picture one without a payment provider; and what a check
     /// of a profile's sign-in found (`hub.integration_profile_checked`), so a
     /// demo or a test can stage a profile signed in without a machine to
-    /// check it (a new one starts unchecked, `itm_01MA7KBN3MNKNZXSTJW38FBPSA`).
+    /// check it (a new one starts unchecked, `itm_01MA7KBN3MNKNZXSTJW38FBPSA`);
+    /// and an outward draft the member said yes to marked sent
+    /// (`hub.answer_used` on that part alone, unused, saying no draft or
+    /// spend), so a demo can picture a sent draft without a mail server
+    /// (NI-W5).
     /// Nothing else: every other command is refused, and the way in is never
     /// taken as the hub (it refuses the hub's own doing).
     async fn hub_seat_command(&self, request: &Value) -> Result<Applied, Rejected> {
@@ -1095,6 +1099,16 @@ impl Socket {
         let command = crate::tool_args::command(name, args).map_err(|err| Rejected::invalid(format!("`{name}`: {err}")))?;
         match &command {
             Command::HubIntegrationProfileChecked(_) => {}
+            Command::HubAnswerUsed(used) => {
+                let id = used.ask.clone();
+                let ask = self.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.ok().flatten();
+                let approved_draft = ask.as_ref().and_then(|ask| ask.part(&used.part)).is_some_and(|part| {
+                    matches!(part.spec, pill_proto::PartSpec::OutwardDraft { .. }) && part.answer.as_ref().is_some_and(|given| matches!(given.value, pill_proto::AnswerValue::Yes) && given.by.is_some() && given.used.is_none() && given.lapsed.is_none())
+                });
+                if !approved_draft || used.draft.is_some() || used.spend.is_some() || used.unapplied.is_some() || used.last_message.is_some() {
+                    return Err(Rejected::not_allowed("the hub's seat marks sent only an outward draft the member said yes to, not yet used"));
+                }
+            }
             Command::AskRaise(raise) => {
                 if raise.thread.is_none() || !raise.parts.iter().any(|p| p.spec.names_spend_provider()) {
                     return Err(Rejected::not_allowed("the hub's seat raises a payment provider's ask on a thread alone"));

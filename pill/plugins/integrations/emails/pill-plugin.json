@@ -69,6 +69,15 @@
     ],
     "blocked_subcommands": [
       [
+        "sm"
+      ],
+      [
+        "smt"
+      ],
+      [
+        "smtp"
+      ],
+      [
         "r"
       ],
       [
@@ -626,7 +635,7 @@
       "himalaya account check"
     ],
     "safety_notes": [
-      "message send, and compose, reply or forward with --send, send mail as the member: confirm the recipients and the text first.",
+      "Sending is held for Inbox: message send, template send, the smtp commands and --send on any command are refused. Raise an outward_draft ask; once the member approves it (edited or not), integration_outward_send sends exactly the approved draft, once. An email carries about 370 KB of files in all: link to anything larger, since an answered draft cannot be changed.",
       "message delete, mailbox delete, flag set and imap expunge change or remove mail on the server.",
       "Reading never marks a message as seen; --seen is blocked, so mark one with flag add instead."
     ]

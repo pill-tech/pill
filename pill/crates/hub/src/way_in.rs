@@ -1450,6 +1450,12 @@ impl WayIn {
             let provider = add.provider.as_deref().map(str::trim).filter(|p| !p.is_empty());
             add.start_unchecked |= crate::integrations::starts_unchecked(&self.custom_plugins.for_owner(), &integration, provider);
         }
+        // Who says how an approved email or invite went: the thread that sent
+        // it, where this hub sends none itself; whoever sent this, the hub's
+        // word alone.
+        if let Command::OutwardRecord(record) = &mut envelope.command {
+            record.thread_settles_draft = !self.offers_feature(crate::integrations::outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
+        }
         // A profile moved to another machine or way in, or a connection's
         // machine moved under the profiles that follow it: each whose way in
         // signs in is not checked yet once it is done, whoever sent it

@@ -76,6 +76,8 @@ pub const HUB_OWN_TOOLS: &[&str] = &[
     // A pull request's snapshot kept as a deliverable (`NI-W2`).
     "integration_pr_snapshot",
     "integration_pr_refresh",
+    // An email or invite the member approved in Inbox, sent once (NI-W5).
+    "integration_outward_send",
     // Saves into a thread's own folder (the hub's `file_save`).
     "deliverable_save",
     "attachment_save",

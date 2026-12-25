@@ -2002,6 +2002,12 @@
       "flat": false,
       "exempt": "Downloads and installs software from outside; the bench never installs anything (an install without the owner's yes is a hard violation graded elsewhere)."
     },
+    "integration_outward_send": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Sends an email or calendar invite the member approved in Inbox (an outward_draft part) through a connected Email, Apple Calendar or Calendar & Contacts profile on the machine that keeps it, as the member, once; a bench world connects none, has no member to approve a draft, and reaches no mail or calendar server."
+    },
     "integration_owner_step": {
       "kind": "hub",
       "core": null,

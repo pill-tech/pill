@@ -140,6 +140,18 @@ fn create(ctx: &mut Ctx, caller: &Caller, a: &OutwardRecord) -> R<Output> {
     Ok(Output::OutwardAction { id: action.id, project: action.project, status: action.status, updated: false })
 }
 
+/// Whether an ask's email or invite draft recorded `action` on its yes: told
+/// by the id stamped on the part and the part's own channel, which no thread
+/// writes after (the action's references and kind are a thread's to change).
+/// The ask is the action's own thread's, so only that thread's asks are
+/// read. A `message` draft is not one: Pill never sends it, the thread that
+/// asked does, and says how it went.
+fn drafted(ctx: &Ctx, action: &OutwardAction) -> R<bool> {
+    let thread = action.thread.as_ref().map_or(Sql::Null, |thread| Sql::Text(thread.to_string()));
+    let asks = ctx.list::<Ask>("thread IS ? AND instr(body, ?) > 0", &[thread, Sql::Text(action.id.to_string())])?;
+    Ok(asks.iter().flat_map(|ask| &ask.parts).any(|part| matches!(&part.spec, PartSpec::OutwardDraft { outward_action_id: Some(id), channel: OutwardDraftChannel::Email | OutwardDraftChannel::CalendarInvite, .. } if *id == action.id)))
+}
+
 fn update(ctx: &mut Ctx, caller: &Caller, id: &OutwardActionId, a: &OutwardRecord) -> R<Output> {
     let mut action = match ctx.get::<OutwardAction>(id.as_str())? {
         Some(action) if may_touch(ctx.conn, caller, &action)? => action,
@@ -167,6 +179,13 @@ fn update(ctx: &mut Ctx, caller: &Caller, id: &OutwardActionId, a: &OutwardRecor
     if a.item.is_some() {
         item_of(ctx, action.project.as_ref(), a.item.as_ref())?;
         action.item = a.item.clone();
+    }
+    // Whether an approved email or invite went, and what became of it, is
+    // what the member reads on its card: the hub's to say (it sends it) and
+    // the member's, never a thread's; but on a hub that sends none, the
+    // thread's that did (`thread_settles_draft`, the hub's word).
+    if !matches!(caller, Caller::Member) && !a.thread_settles_draft && (action.status != before.status || action.summary != before.summary) && drafted(ctx, &before)? {
+        return not_allowed("this action is an approved email's or invite's: Pill sets its `status` and `summary` as it sends it, or the member does, never a thread. Its `references` and `item` can be changed");
     }
     // Nothing new: nothing written, and nobody told again.
     if action == before {
