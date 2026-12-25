@@ -3053,7 +3053,15 @@ mod tests {
             assert_eq!(spec.caller, crate::Caller::Member, "{name}");
             assert!(is_setting(name) && thread_may_send(name) && offered_to_threads(name, spec.caller) && !human_only(name), "{name} is a thread's tool");
             let mut names = Vec::new();
-            fields(&spec.args, &mut names);
+            let mut args = spec.args.clone();
+            // The one `key` that is no key: the color of code's keywords in
+            // a theme of the member's own (`#RRGGBB` or refused). Taken out
+            // there alone, so any other `key` still fails.
+            if name == "member.set_ui_prefs" {
+                let colors = args.pointer_mut("/$defs/CustomSyntaxPalette/properties").and_then(Value::as_object_mut).expect("a theme's syntax colors");
+                assert!(colors.remove("key").is_some());
+            }
+            fields(&args, &mut names);
             let filled = hub_filled(name);
             for field in names.iter().filter(|field| !filled.contains(&field.as_str())) {
                 assert!(!SECRET_FIELDS.contains(&field.as_str()) && field != "key" && field != "value", "{name} takes `{field}`");

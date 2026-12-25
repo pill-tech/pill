@@ -237,7 +237,7 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("thread.seen", "Mark {} as read", "a thread"),
     ("thread.reorder", "Reorder your threads", ""),
     ("rule.mark", "Mark a use of a rule as wrong", ""),
-    ("member.set_ui_prefs", "Change how your screens are laid out", ""),
+    ("member.set_ui_prefs", "Change how your screens look and are laid out", ""),
     ("member.set_notification_prefs", "Change your notifications", ""),
     ("device.set_push_meta", "Change notifications on a device", ""),
     ("notifications.test", "Send you a test notification", ""),
@@ -502,7 +502,9 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
                     continue;
                 }
             }
-            let words = say(value, named, 0, key);
+            // How the app looks, each field it lets go said too.
+            let looks = if name == "member.set_ui_prefs" && key == "appearance" { appearance_words(value, named) } else { None };
+            let words = looks.unwrap_or_else(|| say(value, named, 0, key));
             if words.is_empty() {
                 continue;
             }
@@ -514,6 +516,23 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
         said.sort_by_key(|(label, _)| label != "Text");
     }
     (title, said)
+}
+
+/// A change to how the app looks (`AppearancePrefsPatch`), field by field.
+/// `null` there is a change, back to the default, where [`noise`] takes it
+/// for nothing: said, so a yes never lets go of the member's own themes
+/// (`custom_themes: null`, as `[]`) without his having read it. None when
+/// it is not a group of fields.
+fn appearance_words(value: &Value, named: &dyn Fn(&str) -> Name) -> Option<String> {
+    let said = value.as_object()?.iter().filter_map(|(key, value)| {
+        let words = match (key.as_str(), value) {
+            ("custom_themes", Value::Null) => "none".to_owned(),
+            (_, Value::Null) => "back to the default".to_owned(),
+            _ => say(value, named, 1, key),
+        };
+        (!words.is_empty()).then(|| format!("{} {words}", label(key).to_lowercase()))
+    });
+    Some(said.collect::<Vec<_>>().join(", "))
 }
 
 /// Pre-expiry idle compaction as Settings says it: `Off`, or which
@@ -2521,6 +2540,27 @@ mod tests {
         assert!(after.contains("Sound: subtle"), "{after}");
         assert!(after.contains("inbox and assistant"), "an override's too: {after}");
         assert!(!after.contains("assistant_only") && !after.contains("inbox_and_assistant"), "{after}");
+    }
+
+    /// A change to how the app looks says each field it lets go (`null`),
+    /// the member's own themes above all: never a yes to what is unsaid.
+    #[test]
+    fn an_appearance_let_go_is_said_field_by_field() {
+        let said = |appearance: Value| words_with("member.set_ui_prefs", &serde_json::json!({ "appearance": appearance }), &nobody);
+        let (title, mixed) = said(serde_json::json!({ "theme": "nord", "accent": null, "custom_themes": null }));
+        assert_eq!(title, "Change how your screens look and are laid out");
+        assert_eq!(mixed, "Appearance: accent back to the default, custom themes none, theme nord");
+        // Alone, it is said too: not empty, which would read "As asked".
+        assert_eq!(said(serde_json::json!({ "custom_themes": null })).1, "Appearance: custom themes none");
+        assert_eq!(said(serde_json::json!({ "custom_themes": [] })).1, "Appearance: custom themes none", "the same said either way");
+        // Every field that `null` lets go.
+        for field in ["theme", "accent", "ui_font", "reading_font", "code_font", "code_wrap", "terminal_sync"] {
+            let words = said(serde_json::json!({ field: null })).1;
+            assert_eq!(words, format!("Appearance: {} back to the default", field.replace('_', " ")));
+        }
+        assert_eq!(said(serde_json::json!({ "code_wrap": false, "terminal_sync": false })).1, "Appearance: code wrap off, terminal sync off");
+        // `null` elsewhere is a field left out, still unsaid.
+        assert_eq!(words_with("member.set_ui_prefs", &serde_json::json!({ "hide_settled_threads": true, "sidebar_order": null, "appearance": null }), &nobody).1, "Hide settled threads: on");
     }
 
     /// Memory filters and the two models read as words: the model each

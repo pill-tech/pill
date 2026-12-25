@@ -778,6 +778,9 @@ const ANSWER_VALUES: Json[] = [
 ];
 const answerValue: Gen<Json> = gen.oneOf(from(ANSWER_VALUES), json);
 
+const OWN_COLORS: Json = { ground: "#101112", panel: "#181A1B", control: "#222426", text: "#F0F0F0", text_muted: "#9A9A9A" };
+const OWN_THEME: Json = { id: "mine", name: "Mine", dark: OWN_COLORS, light: OWN_COLORS };
+
 /** Arguments each predictor takes, as the app sends them (and a few the hub refuses). */
 const VALID: Record<string, Gen<Json>> = {
   "thread.create": gen.tuple(from(["t9", "t1", ""]), pword, from<Json>([null, "p1"])).map(([id, title, project]): Json => ({ id, title, project })),
@@ -791,7 +794,9 @@ const VALID: Record<string, Gen<Json>> = {
   "ask.answer_many": gen
     .array(gen.tuple(from(["a1", "a2"]), from(["q1", "q2", "q3"]), answerValue), { maxLength: 3 })
     .map((xs): Json => ({ answers: xs.map(([ask, part, value]) => ({ ask, part, value })) })),
-  "member.set_ui_prefs": gen.tuple(maybe(gen.bool()), maybe(gen.bool())).map(([hide_settled_threads, hide_settled_outcomes]): Json => withFields({ hide_settled_threads, hide_settled_outcomes })),
+  "member.set_ui_prefs": gen
+    .tuple(maybe(gen.bool()), maybe(gen.bool()), maybe(from<Json>(["nord", "pill", "custom:mine", "No", null])), maybe(from<Json>(["moss", "#a1b2c3", "default", "red;", null])), maybe(from<Json>([[], [OWN_THEME], [OWN_THEME, OWN_THEME], null])), json)
+    .map(([hide_settled_threads, hide_settled_outcomes, theme, accent, custom_themes, code_font]): Json => withFields({ hide_settled_threads, hide_settled_outcomes, appearance: withFields({ theme, accent, custom_themes, ...(theme === undefined ? { code_font } : {}) }) })),
   "hub.queued_sent": gen.tuple(THREADS, from(["q1", "q2"])).map(([thread, message]): Json => ({ thread, message })),
   "wiki.review_schedule_set": gen
     .tuple(from(["p1", "p2"]), maybe(from(["off", "every_1h", "every_week", "hourly"])), maybe(gen.bool()))

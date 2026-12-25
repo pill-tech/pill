@@ -213,6 +213,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The app's alone: nothing is asked of the hub for either.
     redpill("deliverable_image_compare_slider", "Two revisions of a picture compared under one divider"),
     redpill("deliverable_thread_stepper", "A thread's files stepped through, one after another, while one is Expanded"),
+    // The hub takes and keeps `member.set_ui_prefs`'s `appearance` whatever is
+    // said here; the app sends it, and a thread's tool names it, only where
+    // this is said (`ui_prefs::APPEARANCE_FEATURE`).
+    hidden("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
 ];
 
 /// The features a hub says, and what it was told that names none.

@@ -487,7 +487,11 @@ mod budget {
         // SB-WAIT-1 (itm_01MA56PJ8ARAPMMF56PP94C7D1) also
         // `show_waiting_section`, `hide_working_section` and
         // `hide_snoozed_threads`. Was 2436.
-        ("member_set_ui_prefs", 3072), // 3043
+        // Appearance Wave A1 (2026-12-25): `appearance`, its fonts and a
+        // theme's whole palette (`AppearancePrefsPatch`), +2_775 B, sent only
+        // by a hub that offers it (`Catalog::without_appearance`). Was 3072
+        // (3043).
+        ("member_set_ui_prefs", 5888), // 5818
         // Routines S1 (2026-12-09, Boat): a routine's programs (a watcher,
         // a gate, a script action, where each runs and an event's filter)
         // are its new shape, said flat (`RoutineScript`, `RoutineRunsOn`).
@@ -1574,10 +1578,13 @@ mod ceilings {
     // owner 594.
     // AVW-1's `secret_store` (+1) + NI-W5's `integration_outward_send` (+1):
     // home 553, owner 596.
+    // Appearance Wave A1: `member_set_ui_prefs`'s `appearance` adds 2_775 B
+    // (neither a worker's nor the Hive's), on a hub that offers it alone;
+    // home and owner byte ceilings raised by +3_000 B over AVW-1 + NI-W5.
     pub const HOME_TOOLS: usize = 553;
-    pub const HOME_BYTES: usize = 557_000;
+    pub const HOME_BYTES: usize = 560_000;
     pub const OWNER_TOOLS: usize = 596;
-    pub const OWNER_BYTES: usize = 601_500;
+    pub const OWNER_BYTES: usize = 604_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

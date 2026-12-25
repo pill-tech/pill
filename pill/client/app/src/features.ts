@@ -55,6 +55,7 @@ export const PRODUCT_FEATURE_IDS = [
   "settings_search_ask_agent",
   "deliverable_image_compare_slider",
   "deliverable_thread_stepper",
+  "appearance_customization",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

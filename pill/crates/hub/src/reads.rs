@@ -9079,8 +9079,9 @@ mod tests {
             show_waiting_section: _,
             hide_working_section: _,
             hide_snoozed_threads: _,
+            appearance: _,
         } = Default::default();
-        const TOLD: &[&str] = &["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", "hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads"];
+        const TOLD: &[&str] = &["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", "hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads", "appearance"];
         let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::ui_prefs::MemberUiPrefs>();
         assert!(!open, "UI preferences hold no key beyond their type's");
         let keys: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
