@@ -3935,6 +3935,19 @@ impl SqliteStore {
         refusable(crate::wiki::turn_index(&self.conn, project, now))
     }
 
+    /// The project's `rules` wiki page, whole, for a thread that is told it
+    /// beside its wiki index: held to the wall [`Self::wiki_turn_index`] is
+    /// (none outside projects, none for a straddler), and none unless the
+    /// page is live and compact, as a check-in's digest says it
+    /// (`check_in::rules_page`, at most `RULES_INLINE_MOST_BYTES`).
+    pub fn wiki_rules_inline(&self, row: &Thread) -> Result<Option<crate::check_in::DigestRulesPage>, StoreError> {
+        let Some(project) = &row.project else { return Ok(None) };
+        if self.straddles(row)? {
+            return Ok(None);
+        }
+        self.reading(0, |ctx| crate::check_in::rules_page(ctx, project))
+    }
+
     /// What `reader` may read of a project's board, channel by channel.
     pub fn board_read_gate(&self, project: &ProjectId, reader: &Actor) -> Result<crate::board::ReadGate, StoreError> {
         refusable(crate::board::read_gate(&self.conn, project, reader))

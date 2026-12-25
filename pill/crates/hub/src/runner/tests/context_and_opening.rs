@@ -1378,6 +1378,155 @@ fn a_turn_opens_with_its_projects_wiki_index_and_never_a_body() {
     assert_eq!(opening_of(&store, &row(&store, &home), None, now).unwrap().wiki, None);
 }
 
+/// What begins the project's `rules` page in an opening's wiki, once told whole.
+const RULES_TOLD: &str = "\n\nProject rules (wiki `rules` v";
+
+/// Rewrites the project's `rules` page, as the member.
+fn write_rules(w: &mut HiveWorld, body: &str) {
+    let version = w.store.all::<pill_proto::WikiPage>().unwrap().into_iter().find(|page| page.slug == pill_proto::wiki::WIKI_RULES_SLUG && page.project.as_ref() == Some(&w.project)).unwrap().version;
+    let write: pill_proto::WikiWrite = serde_json::from_value(serde_json::json!({ "project": w.project, "slug": "rules", "summary": "How we work", "body": body, "expected_version": version, "change_summary": "Rules" })).unwrap();
+    w.send(w.me.clone(), Command::WikiWrite(write)).unwrap();
+}
+
+/// A project's compact `rules` page is told whole after its wiki index, in
+/// the index's own part of the opening, and says no `wiki_read` is needed
+/// only to a thread that reaches it. Past the limit the index names the
+/// page and no body follows.
+#[test]
+fn a_project_thread_is_told_a_compact_rules_page_whole_after_its_index() {
+    let mut w = HiveWorld::new();
+    write_rules(&mut w, "\n# Rules\n\n- Ship on Fridays only.\n");
+    let without: std::collections::HashSet<String> = catalog().iter().filter(|name| *name != "wiki_read").cloned().collect();
+    for thread in [w.talk.clone(), w.task.clone()] {
+        let row = w.row(&thread);
+        let index = w.store.wiki_turn_index(&row, w.now).unwrap().expect("its index");
+        let caller = caller_of_row(&w.store, &row).unwrap();
+        let told = |tools: &Exposed| opening_held(&w.store, &row, None, w.now, tools, crate::integrations::catalog(), false).unwrap();
+        let reads = Exposed::held(catalog(), &caller);
+        assert!(reads.reaches("wiki_read"), "the premise");
+        let opening = told(&reads);
+        assert_eq!(opening.wiki.as_deref(), Some(format!("{index}\n\nProject rules (wiki `rules` v2, loaded here; no `wiki_read` needed while the index lists v2):\n# Rules\n\n- Ship on Fridays only.").as_str()));
+        assert!(!opening.rules.iter().any(|rule| rule.contains("Ship on Fridays only")), "in the wiki's part alone: {:?}", opening.rules);
+        // It cannot call `wiki_read`: the page still, the tool unnamed.
+        let unread = Exposed::held(&without, &caller);
+        assert!(!unread.reaches("wiki_read"), "the premise");
+        assert_eq!(told(&unread).wiki.as_deref(), Some(format!("{index}\n\nProject rules (wiki `rules` v2, loaded here):\n# Rules\n\n- Ship on Fridays only.").as_str()));
+    }
+    let row = w.row(&w.task);
+    // At the limit once trimmed: whole. A byte past it: the index alone.
+    let at_most = "x".repeat(pill_record::RULES_INLINE_MOST_BYTES);
+    write_rules(&mut w, &format!("{at_most}\n"));
+    assert!(opening_of(&w.store, &row, None, w.now).unwrap().wiki.unwrap().ends_with(&format!("while the index lists v3):\n{at_most}")));
+    write_rules(&mut w, &format!("{at_most}x"));
+    let long = opening_of(&w.store, &row, None, w.now).unwrap().wiki;
+    assert_eq!(long, w.store.wiki_turn_index(&row, w.now).unwrap());
+    let long = long.unwrap();
+    assert!(long.contains("- rules [v4, ") && !long.contains(RULES_TOLD) && !long.contains("xxx"), "{long}");
+}
+
+/// The page is told to no thread that is not told its project's index:
+/// one outside projects, a contact's conversation in the project, a
+/// straddler of a sealed wall, and a review of the wiki.
+#[test]
+fn a_rules_page_is_told_to_no_thread_held_from_its_projects_wiki() {
+    use pill_proto::command::*;
+    let mut w = HiveWorld::new();
+    write_rules(&mut w, "- Ship on Fridays only.");
+    let project = w.project.clone();
+    let vault: pill_proto::ProjectId = w.made(w.me.clone(), Command::ProjectCreate(serde_json::from_value(serde_json::json!({ "name": "Vault" })).unwrap())).parse().unwrap();
+    let wall: pill_proto::CompartmentId = w.made(w.me.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Clients".into(), sealed: true })).parse().unwrap();
+    w.send(w.me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(wall) })).unwrap();
+    let sealed_root = started(&mut w, &vault, None, "Clause review");
+    let straddler = started(&mut w, &project, Some((&sealed_root, pill_proto::ParentAs::Helper)), "Launch, from the vault");
+    let straddler = w.row(&straddler);
+    assert!(w.store.straddles(&straddler).unwrap(), "the premise, it straddles");
+    w.send(w.me.clone(), Command::WikiReviewStart(pill_proto::WikiReviewStart { project: Some(project), note: None })).unwrap();
+    let review = w.store.all::<Thread>().unwrap().into_iter().find(|t| matches!(&t.origin, pill_proto::ThreadOrigin::Hub { why, .. } if why == pill_proto::WIKI_REVIEW_WHY)).expect("the review's discussion");
+    assert_eq!(seat_of(&w.store, &review).unwrap(), Seat::WikiReview);
+    let talk = w.row(&w.talk);
+    let contacts = tagged_contact(&talk);
+    assert!(contacts.project.is_some(), "the premise, in the project");
+    let told = |row: &Thread| serde_json::to_string(&opening_of(&w.store, row, None, w.now).unwrap()).unwrap();
+    assert!(told(&talk).contains("Ship on Fridays only."), "the premise: the project's own thread is told it");
+    for (who, row) in [("home", w.row(&w.home)), ("a contact's", contacts), ("a straddler", straddler), ("a wiki review", review)] {
+        let said = told(&row);
+        assert!(!said.contains("Ship on Fridays only.") && !said.contains("Project rules (wiki"), "{who}: {said}");
+    }
+}
+
+/// A compact `rules` page told whole that then outgrows the limit: the next
+/// turn is sent the index alone, listing the newer version and no longer
+/// the one the older copy's label holds to, with no body; then nothing.
+#[test]
+fn a_rules_page_grown_past_the_limit_outdates_the_copy_told_before() {
+    let mut w = HiveWorld::new();
+    let role = w.store.find::<Role>(w.hive_role.as_str()).unwrap().unwrap();
+    let opening = |w: &HiveWorld| opening_of(&w.store, &w.row(&w.talk), Some(&role), w.now).unwrap();
+    let (first, had) = opening_to_send(opening(&w), "", RegistryNote::WithOpening);
+    let first = first.expect("its first turn");
+    assert!(!first.rules.is_empty(), "the premise: a whole opening");
+    let told = first.wiki.expect("its index and rules page");
+    assert!(told.contains("- rules [v1, ") && told.contains(&format!("{RULES_TOLD}1, loaded here; no `wiki_read` needed while the index lists v1):\n")), "{told}");
+    write_rules(&mut w, &"x".repeat(pill_record::RULES_INLINE_MOST_BYTES + 1));
+    let (sent, moved) = opening_to_send(opening(&w), &had, RegistryNote::WithOpening);
+    let sent = sent.expect("the index, changed");
+    assert!(sent.role.is_empty() && sent.rules.is_empty() && sent.registry.is_none(), "the index alone: {sent:?}");
+    let index = sent.wiki.expect("the index");
+    assert!(index.contains("- rules [v2, ") && !index.contains(RULES_TOLD) && !index.contains("xxx"), "{index}");
+    assert_eq!(moved.split_once('/').unwrap().0, had.split_once('/').unwrap().0, "the role and rules' digest holds");
+    assert_eq!(opening_to_send(opening(&w), &moved, RegistryNote::WithOpening), (None, moved.clone()), "said once");
+}
+
+/// Pinned pages sorting ahead of `rules` fill the index until it no longer
+/// lists the page: a compact one is then told no thread whole, since no
+/// later index could say its copy is outdated. A thread told it before is
+/// sent the index alone, which no longer lists the version its copy holds to.
+#[test]
+fn a_rules_page_the_index_leaves_out_is_not_told_whole() {
+    let mut w = HiveWorld::new();
+    let opening = |w: &HiveWorld| opening_of(&w.store, &w.row(&w.talk), None, w.now).unwrap();
+    let (first, had) = opening_to_send(opening(&w), "", RegistryNote::WithOpening);
+    assert!(first.unwrap().wiki.unwrap().contains(RULES_TOLD), "the premise: told whole while listed");
+    for n in 0..10 {
+        let slug = format!("a{n}");
+        let write: pill_proto::WikiWrite = serde_json::from_value(serde_json::json!({ "project": w.project, "slug": slug, "title": slug, "summary": "s".repeat(120), "body": "Words." })).unwrap();
+        w.send(w.me.clone(), Command::WikiWrite(write)).unwrap();
+        w.send(w.me.clone(), Command::WikiPin(serde_json::from_value(serde_json::json!({ "project": w.project, "slug": slug, "pinned": true })).unwrap())).unwrap();
+    }
+    let row = w.row(&w.talk);
+    assert!(w.store.wiki_rules_inline(&row).unwrap().is_some(), "the premise: the page is compact still");
+    let index = w.store.wiki_turn_index(&row, w.now).unwrap().expect("its index");
+    assert!(!index.contains("- rules [v"), "{index}");
+    let last = index.lines().last().unwrap();
+    assert!(last.starts_with("- and ") && last.contains(" more: call wiki_index"), "{index}");
+    let now = opening(&w);
+    assert_eq!(now.wiki.as_deref(), Some(index.as_str()), "the index alone");
+    let (sent, _) = opening_to_send(now, &had, RegistryNote::WithOpening);
+    assert_eq!(sent, Some(Opening { role: String::new(), rules: Vec::new(), registry: None, wiki: Some(index) }));
+}
+
+/// An edit of the `rules` page between turns sends the wiki's part alone:
+/// the role and rules, the cached prefix, are not said again. Unchanged,
+/// the next turn is sent nothing.
+#[test]
+fn an_edited_rules_page_sends_the_wiki_alone_and_an_unchanged_one_nothing() {
+    let mut w = HiveWorld::new();
+    write_rules(&mut w, "- Ship on Fridays only.");
+    let role = w.store.find::<Role>(w.hive_role.as_str()).unwrap().unwrap();
+    let opening = |w: &HiveWorld| opening_of(&w.store, &w.row(&w.talk), Some(&role), w.now).unwrap();
+    let (first, had) = opening_to_send(opening(&w), "", RegistryNote::WithOpening);
+    let first = first.expect("its first turn");
+    assert!(!first.rules.is_empty() && first.wiki.unwrap().ends_with("- Ship on Fridays only."));
+    assert_eq!(opening_to_send(opening(&w), &had, RegistryNote::WithOpening), (None, had.clone()), "unchanged");
+    write_rules(&mut w, "- Ship on Mondays only.");
+    let (sent, moved) = opening_to_send(opening(&w), &had, RegistryNote::WithOpening);
+    let wiki = opening(&w).wiki;
+    assert!(wiki.as_deref().unwrap().ends_with("v3, loaded here; no `wiki_read` needed while the index lists v3):\n- Ship on Mondays only."), "{wiki:?}");
+    assert_eq!(sent, Some(Opening { role: String::new(), rules: Vec::new(), registry: None, wiki }));
+    assert_eq!(moved.split_once('/').unwrap().0, had.split_once('/').unwrap().0, "the role and rules' digest holds");
+    assert_eq!(opening_to_send(opening(&w), &moved, RegistryNote::WithOpening), (None, moved.clone()), "said once");
+}
+
 #[test]
 fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discussion_gathers_an_outcomes_needs_first() {
     use pill_proto::command::*;
