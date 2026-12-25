@@ -26,8 +26,8 @@ rust() {
     [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
   fi
   if ! command -v cargo >/dev/null 2>&1; then
-    echo "offbox-verify: installing a stable Rust toolchain" >&2
-    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >&2
+    echo "offbox-verify: installing the pinned Rust toolchain" >&2
+    RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$pill/../rust-toolchain.toml")" bash "$pill/scripts/ci/setup-rust.sh" --own-rustup >&2
     . "$HOME/.cargo/env"
   fi
 }
@@ -74,6 +74,7 @@ case "$step" in
     # Cargo's jobs held to the box's memory for release builds, unless the caller chose them. A count
     # boat-rust-env.sh chose earlier (PILL_CARGO_BUILD_JOBS_AUTO), maybe for `check`, is worked out again.
     if [ "$(uname -s)" = Linux ] && { [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$CARGO_BUILD_JOBS" = "${PILL_CARGO_BUILD_JOBS_AUTO:-}" ]; }; then
+      # shellcheck disable=SC2034 # boat-rust-env.sh, sourced next, reads it
       PILL_CARGO_BUILD_MODE=release
       . "$pill/scripts/boat-rust-env.sh"
     fi

@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# The security rules every workflow in .github/workflows keeps, offline:
-#   1. none is started by pull_request_target or workflow_run, which give a
-#      pull request's code this repository's secrets and token;
+# The security rules every workflow in .github/workflows keeps, and every
+# action in .github/actions as far as they apply to one, offline:
+#   1. none is started by pull_request_target, workflow_run or issue_comment,
+#      which give a run an outsider starts this repository's secrets and token;
 #   2. each says `permissions:` at its top, and it is `contents: read` alone
 #      (a job that needs more asks for it itself);
 #   3. every action is pinned to a full commit SHA and is one whose caches are
 #      known (ACTIONS below), or is this repository's;
 #   4. every checkout says `persist-credentials: false`;
 #   5. every job has a timeout-minutes;
-#   6. no `run:` has a `${{ }}` in it: a value reaches a script through env;
+#   6. no `run:`, no `shell:` (a step's or a default) and no script handed to an
+#      action has a `${{ }}` in it: a value reaches a script through env;
 #   7. the workflows that build, sign or publish (NO_CACHE below), any that
 #      has a secret, an environment or a write permission, and those they
 #      call, use no GitHub Actions cache at all;
@@ -16,7 +18,8 @@
 #      neither poison a cache nor push main's out;
 #   9. a fork's pull request is told by head.repo.full_name and the author's
 #      type, never by head.repo.fork, which is null (so "not a fork") once the
-#      fork is deleted, and lets a bot through.
+#      fork is deleted, and lets a bot through;
+#  10. another repository's workflow is never given `secrets: inherit`.
 # The rules are then broken one at a time in a small repository of its own,
 # and each break must be refused.
 #
@@ -43,7 +46,9 @@ NO_CACHE = ("release.yml", "mirror.yml", "deploy-app-pages.yml", "harness-smoke.
 
 # Every action a workflow may use, and what turns off the cache it keeps unless
 # told not to. Before adding one, read its action.yml, and its code, at the
-# commit pinned: many cache by default.
+# commit pinned: many cache by default. Read them again at each new commit,
+# Dependabot's too: these go by name, so a version that starts to cache by
+# default, or renames its switch, passes here unseen.
 ACTIONS = {
     "actions/checkout": {},
     "actions/upload-artifact": {},
@@ -69,6 +74,8 @@ KEYS = {
     "workflow": "name run-name on permissions env defaults concurrency jobs",
     "job": "name permissions needs if runs-on environment concurrency outputs env defaults steps timeout-minutes strategy continue-on-error container services uses with secrets",
     "strategy": "matrix fail-fast max-parallel",
+    "defaults": "run",
+    "defaults' run": "shell working-directory",
     "step": "id if name uses run working-directory shell with env continue-on-error timeout-minutes",
     "action": "name author description inputs outputs runs branding",
     "runs": "using steps main pre pre-if post post-if image entrypoint pre-entrypoint post-entrypoint args env",
@@ -76,6 +83,9 @@ KEYS = {
 # One part of an action's path: never empty, `.` or `..`, which would spell an
 # action another way than the rules look for.
 PART = r"(?!\.\.?(?:/|@|$))[A-Za-z0-9_.-]+"
+# An input an action runs: github-script's `script`, and others' by their names
+# (not `description`).
+SCRIPT = r".*script(?!ion).*|run|args|entrypoint|(.*[-_])?(cmd|commands?)"
 
 
 class Unread(Exception):
@@ -284,6 +294,7 @@ class Checks:
     def __init__(self, root):
         self.root, self.folder = root, os.path.join(root, ".github/workflows")
         self.found, self.steps_seen = [], 0
+        self.actions = set()  # this repository's own, as they are read
         self.flows = {}
         for n in sorted(os.listdir(self.folder)):
             if n.endswith((".yml", ".yaml")):
@@ -296,6 +307,10 @@ class Checks:
         strict = self.no_cache()
         for name, flow in self.flows.items():
             self.workflow(name, flow, strict.get(name))
+        # Every action of this repository's, one no workflow uses yet too.
+        for folder, _, files in sorted(os.walk(os.path.join(self.root, ".github/actions"))):
+            for n in sorted({"action.yml", "action.yaml"} & set(files)):
+                self.action(os.path.relpath(os.path.join(folder, n), self.root), None)
         return self.found
 
     def known(self, at, what, node):
@@ -357,12 +372,13 @@ class Checks:
         for event in [on] if isinstance(on, str) else on or []:
             if not isinstance(event, str) or not re.fullmatch(r"[a-z_]+", event):
                 bad(f"is started by {event!r}, which is no event's name")
-            elif event in ("pull_request_target", "workflow_run"):
+            elif event in ("pull_request_target", "workflow_run", "issue_comment"):
                 bad(f"is started by {event}")
         if not on:
             bad("has no `on:`")
         if flow.get("permissions") != {"contents": "read"}:
             bad(f"its top `permissions:` must be `contents: read` alone, not {flow.get('permissions')}")
+        self.defaults(name, flow)
         jobs = flow.get("jobs")
         if not jobs or not isinstance(jobs, dict):
             bad("has no jobs")
@@ -372,6 +388,7 @@ class Checks:
             bad = lambda why, at=at: self.found.append(f"{at}: {why}")
             if not self.known(at, "job", job):
                 continue
+            self.defaults(at, job)
             if "strategy" in job and self.known(at, "strategy", job["strategy"]):
                 matrix = job["strategy"].get("matrix")
                 for key in matrix if isinstance(matrix, dict) else []:
@@ -383,11 +400,25 @@ class Checks:
                 self.pinned(at, job["uses"])
                 if str(job["uses"]).startswith("./") and not re.fullmatch(rf"\./\.github/workflows/{PART}", job["uses"]):
                     bad(f"{job['uses']} is no workflow of .github/workflows")
+                if not str(job["uses"]).startswith("./") and "secrets" in job and not isinstance(job["secrets"], dict):
+                    bad(f"secrets: {job['secrets']}: name each one another repository's workflow is given")
                 continue
             if not re.fullmatch(r"[1-9][0-9]*", str(job.get("timeout-minutes"))):
                 bad("has no timeout-minutes")
             self.steps(at, job.get("steps"), strict)
-        for text in scalars(flow):
+        self.texts(name, flow)
+
+    def defaults(self, at, node):
+        """A workflow's or a job's `defaults:`, whose shell every `run:` goes through."""
+        if "defaults" not in node or not self.known(at, "defaults", node["defaults"]):
+            return
+        run = node["defaults"].get("run")
+        if self.known(at, "defaults' run", run) and "${{" in str(run.get("shell") or ""):
+            self.found.append(f"{at}: a ${{{{ }}}} inside `shell:` (name the shell)")
+
+    def texts(self, name, node):
+        """What no scalar of a workflow or an action may say, wherever it is."""
+        for text in scalars(node):
             # GitHub reads an expression in any case, and a.b as a['b'].
             if re.search(r"\brepo\b['\"\]\s]*[.\[][\s'\"]*fork\b", text, re.I):
                 self.found.append(f"{name}: tells a fork by head.repo.fork: {text}")
@@ -416,6 +447,8 @@ class Checks:
             bad = lambda why: self.found.append(f"{at}: {why}")
             if "${{" in str(step.get("run") or ""):
                 bad("a ${{ }} inside `run:` (hand it over in env)")
+            if "${{" in str(step.get("shell") or ""):
+                bad("a ${{ }} inside `shell:` (name the shell)")
             uses = step.get("uses")
             if uses is None:
                 continue
@@ -432,6 +465,9 @@ class Checks:
             for key in inputs if isinstance(inputs, dict) else []:
                 if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
                     bad(f"with: {key!r} is no input's name")
+            for key, value in given.items():
+                if re.fullmatch(SCRIPT, key) and "${{" in value:
+                    bad(f"a ${{{{ }}}} inside `with: {key}:` (hand it over in env)")
             says = lambda key, want: given.get(key, "").lower() == want
             if action == "actions/checkout" and not says("persist-credentials", "false"):
                 bad("a checkout without persist-credentials: false")
@@ -462,20 +498,33 @@ class Checks:
                     bad(f"{key}: must be off, or setup-node's cache: for a push to refs/heads/main alone")
 
     def local(self, at, uses, strict):
-        """An action of this repository's: its steps keep the rules too."""
+        """An action of this repository's that a step uses, wherever it is."""
         for n in ("action.yml", "action.yaml"):
-            path = os.path.join(self.root, uses, n)
-            if os.path.exists(path):
-                try:
-                    action = read(path)
-                except Unread as e:
-                    self.found.append(f"{uses}: {e}")
-                    return
-                if self.known(uses, "action", action) and self.known(uses, "runs", action.get("runs")):
-                    if action["runs"].get("using") == "composite" or "steps" in action["runs"]:
-                        self.steps(f"{at}: {uses}", action["runs"].get("steps"), strict)
+            if os.path.exists(os.path.join(self.root, uses, n)):
+                self.action(os.path.normpath(os.path.join(uses, n)), strict)
                 return
         self.found.append(f"{at}: no action in {uses}")
+
+    def action(self, path, strict):
+        """One of them, read once for the workflows that may cache and once for
+        those that may not: its steps keep the rules too."""
+        if (path, bool(strict)) in self.actions:
+            return
+        self.actions.add((path, bool(strict)))
+        try:
+            action = read(os.path.join(self.root, path))
+        except Unread as e:
+            self.found.append(f"{path}: {e}")
+            return
+        self.texts(path, action)
+        if not self.known(path, "action", action) or not self.known(path, "runs", action.get("runs")):
+            return
+        runs = action["runs"]
+        if runs.get("using") == "composite" or "steps" in runs:
+            self.steps(path, runs.get("steps"), strict)
+        image = str(runs.get("image") or "")
+        if image.lower().startswith("docker:") and not re.search(r"@sha256:[0-9a-f]{64}$", image):
+            self.found.append(f"{path}: {image} is not pinned to a digest")
 
 
 if __name__ == "__main__":
@@ -484,7 +533,7 @@ if __name__ == "__main__":
     for f in found:
         print(f"FAIL {f}", file=sys.stderr)
     if not found:
-        print(f"ok   {len(checks.flows)} workflows, {checks.steps_seen} steps keep every rule")
+        print(f"ok   {len(checks.flows)} workflows, {len({p for p, _ in checks.actions})} actions of this repository's, {checks.steps_seen} steps keep every rule")
     sys.exit(1 if found else 0)
 PY
 
@@ -601,6 +650,8 @@ step = lambda uses, *given: f"      - uses: {uses}\n" + ("        with:\n" + "".
 on = "on:\n  pull_request:\n  push:\n    branches: [main]\n"
 refused("pull_request_target", "is started by pull_request_target", "  pull_request:\n", "  pull_request_target:\n")
 refused("workflow_run", "is started by workflow_run", "  pull_request:\n", "  workflow_run:\n    workflows: [ci]\n")
+refused("issue_comment", "is started by issue_comment", "  pull_request:\n", "  issue_comment:\n    types: [created]\n")
+refused("a list of triggers with issue_comment", "is started by issue_comment", on, "on: [push, issue_comment]\n")
 refused("a list of triggers", "is started by pull_request_target", on, "on: [push, pull_request_target]\n")
 refused("a single trigger", "is started by workflow_run", on, "on: workflow_run\n")
 for block in ("|", "|-", ">-", ">+"):
@@ -657,6 +708,32 @@ refused("in a one-line script", "inside `run:`", "run: echo plain", 'run: "echo 
 refused("in a folded script", "inside `run:`", "run: echo plain", "run: >-\n          echo\n          ${{ github.actor }}", "called.yml")
 refused("hidden by an escape", "inside `run:`", "run: echo plain", 'run: "echo \\u0024{{ github.actor }}"', "called.yml")
 refused("in an action of this repository's", "inside `run:`", "echo own", "echo ${{ inputs.x }}", ".github/actions/own/action.yml")
+script = lambda key, value: step(f"actions/github-script@{SHA}", f"{key}: {value}")
+for key, value in (
+    ("script", 'console.log("${{ github.event.issue.title }}")'),
+    ("Script", '"${{ github.actor }}"'),
+    ("script", "|\n            const a = 1\n            console.log('${{ github.actor }}')"),
+    ("inlineScript", "echo ${{ github.actor }}"),
+    ("pre-command", "echo ${{ github.actor }}"),
+    ("args", "${{ github.actor }}"),
+):
+    refused(f"in an action's {key}: {' '.join(value.split())}", f"inside `with: {key.lower()}:`", "", script(key, value))
+refused("in a script an action of this repository's hands on", "inside `with: script:`", "", script("script", "${{ inputs.x }}").replace("      ", "    ", 1).replace("\n  ", "\n"), ".github/actions/own/action.yml")
+shell = "defaults:\n  run:\n    shell: ${{ github.event.inputs.shell }}\n"
+refused("in a workflow's default shell", "inside `shell:`", "jobs:\n", shell + "jobs:\n")
+refused("in a job's default shell", "inside `shell:`", "    timeout-minutes: 5\n", "    timeout-minutes: 5\n" + "".join(f"    {l}\n" for l in shell.splitlines()))
+refused("in a default shell on one line", "inside `shell:`", "jobs:\n", 'defaults: { run: { shell: "bash -c ${{ github.actor }} {0}" } }\njobs:\n')
+refused("in a step's shell", "inside `shell:`", "        run: |\n", "        shell: ${{ github.actor }}\n        run: |\n")
+refused("in a step's shell of an action of this repository's", "inside `shell:`", "shell: bash", "shell: ${{ inputs.shell }}", ".github/actions/own/action.yml")
+refused("a key's case: defaults' Run", "is no key of a defaults", "jobs:\n", shell.replace("run:", "Run:") + "jobs:\n")
+refused("a key's case: defaults' Shell", "is no key of a defaults' run", "jobs:\n", shell.replace("shell:", "Shell:") + "jobs:\n")
+for name, old, new in (
+    ("a default shell by its name", "jobs:\n", "defaults:\n  run:\n    shell: bash\n    working-directory: ${{ github.workspace }}\njobs:\n"),
+    ("an input named description or run-id with an expression", "      - uses: ./.github/actions/own\n",
+        step(f"actions/download-artifact@{SHA}", "description: ${{ github.sha }}", "run-id: ${{ github.run_id }}")),
+):
+    got = found({**FILES, ".github/workflows/ci.yml": CI.replace(old, new, 1)})
+    assert old in CI and not got, f"{name} is refused: {got}"
 # 7. No cache at all, nor in what they call.
 for path in (*rules.NO_CACHE, "called.yml"):
     given = f"save-if: ${{{{ {MAIN} }}}}"
@@ -746,6 +823,54 @@ refused("head.repo.fork", "tells a fork by head.repo.fork", "github.event.pull_r
 refused("head.repo['fork']", "tells a fork by head.repo.fork", "github.event.pull_request.head.repo.full_name == github.repository", "!github.event.pull_request.head.repo['fork']")
 refused("head.repo.fork in capitals", "tells a fork by head.repo.fork", "github.event.pull_request.head.repo.full_name == github.repository", "!github.event.pull_request.head['Repo'].Fork")
 refused("a bot let through", "no check of user.type", " && github.event.pull_request.user.type != 'Bot'", "")
+# 10. Secrets handed to another repository's workflow.
+theirs = f"o/r/.github/workflows/x.yml@{SHA}"
+for said in ("inherit", '"inherit"', "Inherit", ""):
+    refused(f"secrets: {said} to another repository's workflow", "name each one another repository's workflow is given",
+        "    uses: ./.github/workflows/called.yml\n", f"    uses: {theirs}\n    secrets: {said}\n", "release.yml")
+for name, new in (
+    ("secrets: inherit to a workflow of this repository's", "    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"),
+    ("a named secret to another repository's", f"    uses: {theirs}\n    secrets:\n      KEY: ${{{{ secrets.KEY }}}}\n"),
+):
+    got = found({**FILES, ".github/workflows/release.yml": RELEASE.replace("    uses: ./.github/workflows/called.yml\n", new)})
+    assert new in RELEASE.replace("    uses: ./.github/workflows/called.yml\n", new) and not got, f"{name} is refused: {got}"
+# An action of this repository's keeps the rules: one a workflow uses, and one
+# none does, however deep and under either name.
+COMPOSITE = "name: x\nruns:\n  using: composite\n  steps:\n"
+runs_echo = "    - run: echo x\n      shell: bash\n"
+for path in (".github/actions/own/action.yml", ".github/actions/unused/action.yml", ".github/actions/a/b/action.yaml"):
+    at = path.split("/", 2)[2]
+    for name, said, steps in (
+        ("sccache's cache", "keeps a cache", runs_echo + '      env:\n        SCCACHE_GHA_ENABLED: "true"\n'),
+        ("sccache's cache, set for later steps", "keeps a cache", runs_echo.replace("echo x", 'echo SCCACHE_GHA_ENABLED=on >>"$GITHUB_ENV"')),
+        ("a layer cache", "keeps a cache", runs_echo.replace("echo x", "docker buildx build --cache-to type=gha .")),
+        ("head.repo.fork", "tells a fork by head.repo.fork", runs_echo + "      if: ${{ !github.event.pull_request.head.repo.fork }}\n"),
+        ("a bot let through", "no check of user.type", runs_echo + "      if: github.event.pull_request.head.repo.full_name == github.repository\n"),
+        ("an action at a tag", "is not pinned", "    - uses: actions/setup-node@v4\n"),
+        ("an action it does not know", "is not in ci-security.sh's ACTIONS", f"    - uses: actions/cache@{SHA}\n"),
+        ("a checkout that keeps credentials", "persist-credentials: false", f"    - uses: actions/checkout@{SHA}\n"),
+        ("setup-node's own cache", "set package-manager-cache", f"    - uses: actions/setup-node@{SHA}\n"),
+        ("an expression in a script", "inside `run:`", runs_echo.replace("echo x", "echo ${{ inputs.x }}")),
+        ("a cache from any run", "save-if must be", f"    - uses: Swatinem/rust-cache@{SHA}\n"),
+    ):
+        got = found({**FILES, path: COMPOSITE + steps})
+        if any(said in g and path in g for g in got):
+            passed += 1
+            print(f"ok   refused: {at}: {name}")
+        else:
+            failed += 1
+            print(f"FAIL not refused: {at}: {name} (wanted '{said}', got {got})", file=sys.stderr)
+got = found({**FILES, ".github/actions/a/b/action.yaml": COMPOSITE + runs_echo, ".github/actions/js/action.yml": "name: x\nruns:\n  using: node24\n  main: index.js\n"})
+assert not got, f"two actions that keep the rules are refused: {got}"
+refused("an action's container at a tag", "is not pinned to a digest", "", "name: x\nruns:\n  using: docker\n  image: docker://alpine:3\n", ".github/actions/box/action.yml")
+refused("an action it cannot read", "cannot be read", "", "name: &x y\n", ".github/actions/odd/action.yml")
+# One that main's push may cache in, called by a workflow that may not cache.
+cached = COMPOSITE + f"    - uses: Swatinem/rust-cache@{SHA}\n      with:\n        save-if: ${{{{ {MAIN} }}}}\n"
+assert not found({**FILES, ".github/actions/own/action.yml": cached}), "an action ci.yml alone uses may cache on main"
+got = found({**FILES, ".github/actions/own/action.yml": cached, ".github/workflows/mirror.yml": PLAIN + "      - uses: ./.github/actions/own\n"})
+assert any("may use none" in g for g in got), f"mirror.yml caches through an action: {got}"
+# One that uses itself ends.
+found({**FILES, ".github/actions/own/action.yml": COMPOSITE + "    - uses: ./.github/actions/own\n"})
 # What the reader does not know, it does not pass.
 for name, old, new in (
     ("an anchor", "    steps:\n", "    steps: &s\n"),

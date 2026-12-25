@@ -7,7 +7,8 @@
 #
 # --own-rustup: a rustup in CARGO_HOME itself, whatever rustup the runner has,
 # and only in the homes given (release.yml's rebuild jobs, whose homes must be
-# apart from the first build's).
+# apart from the first build's; and the scripts that put Rust on a box with
+# none, which pill/scripts/tests/rustup-bootstrap.sh runs).
 #
 # - GitHub's hosted runners (macos-15, ubuntu-*-arm): rustup in the runner
 #   user's home; only the toolchain is installed.

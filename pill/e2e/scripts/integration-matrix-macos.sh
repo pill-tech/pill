@@ -55,7 +55,7 @@ if ! xcode-select -p >/dev/null 2>&1; then
 fi
 if ! command -v rustup >/dev/null 2>&1; then
   say "installing rustup"
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path >>"$log" 2>&1 || fail "rustup install"
+  RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$pill/../rust-toolchain.toml")" bash "$pill/scripts/ci/setup-rust.sh" --own-rustup >>"$log" 2>&1 || fail "rustup install"
 fi
 need_node=1
 if command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=4)?0:1)'; then need_node=0; fi
