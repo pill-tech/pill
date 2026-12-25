@@ -246,7 +246,7 @@ test("pinned files: no flash, live pins, no remount, Notice Focus, Try again and
         const dt = r.querySelector(":scope > dt").getBoundingClientRect();
         const box = r.querySelector(":scope > dd > .fg-w").getBoundingClientRect();
         const cell = r.querySelector(".fg-w th, .fg-w td")?.getBoundingClientRect() ?? box;
-        const ask = r.closest(".akv-a")?.getBoundingClientRect().width ?? 0;
+        const ask = r.closest(".akv-b")?.getBoundingClientRect().width ?? 0;
         return { ask, dtTop: dt.top, dtBottom: dt.bottom, dtLeft: dt.left, boxTop: box.top, boxBottom: box.bottom, boxLeft: box.left, cellTop: cell.top, cellBottom: cell.bottom };
       })()`;
       // Over it, at its left, never overlapping it, however wide the ask is.

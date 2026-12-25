@@ -474,6 +474,31 @@ test("uux-edge-clearance: an ask's answer bar docked on its pane's foot not said
     const side = await atEnd(ask(docked("side", "margin-left:-24px"), 0));
     assert.deepEqual(side.geo, { end: true, foot: 0 });
     assert.deepEqual(side.keys, ["div.akb.side@viewport-left"]);
+    // End to end across its pane, square all round: the pane's own edges, not said, against the window's edge or a sidebar's.
+    const full = 'margin-inline:-24px;border-radius:0;';
+    const btn = (style) => `<button type="button" class="lint-ctl" style="position:absolute;width:120px;height:32px;margin:0;${style}">Approve</button>`;
+    const wide = (cls, style, inner = "") => docked(cls, full + style).replace("</div>", `${inner}</div>`);
+    for (const left of [0, 260]) {
+      const end = await atEnd(ask(wide("wide", "", btn("left:16px;top:10px")), left));
+      assert.deepEqual(end.geo, { end: true, foot: 0 });
+      assert.deepEqual(end.keys, [], `end to end from ${left}`);
+      // Its controls keep 8px from each of its edges: one 4px in at the start, one 2px off its foot, said.
+      assert.deepEqual((await atEnd(ask(wide("wide", "", btn("left:4px;top:10px")), left))).keys, ["button.lint-ctl@bar-left"]);
+      assert.deepEqual((await atEnd(ask(wide("wide", "", btn("left:16px;bottom:2px")), left))).keys, ["button.lint-ctl@bar-bottom"]);
+    }
+    // A notice's foot and a secret's own bar are the same foot: let off end to end, their controls held to the same 8px,
+    // and said when round at the top or 4px up.
+    for (const foot of ["akn-foot", "um-secret-bar"]) {
+      const as = (html) => ask(html.replace('class="akb ', `class="${foot} `), 0);
+      const on = async (html) => { await p.measure(as(html)); await p.run("(document.querySelector('.main.akv').scrollTop = 1e6, new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))"); return keysOf(await p.run(UUX_EXPR), "uux-edge-clearance"); };
+      assert.deepEqual(await on(wide("wide", "", btn("left:16px;top:10px"))), [], foot);
+      assert.deepEqual(await on(wide("wide", "", btn("left:4px;top:10px"))), ["button.lint-ctl@bar-left"], foot);
+      assert.deepEqual(await on(wide("cap", "border-radius:12px 12px 0 0;")), [`div.${foot}.cap@viewport-left`], foot);
+      assert.ok((await on(wide("high", "bottom:-20px;margin-bottom:-20px;"))).includes(`div.${foot}.high@viewport-bottom`), foot);
+    }
+    // Round at the top against the pane's sides, or not sticky: said, as any card there.
+    assert.deepEqual((await atEnd(ask(wide("cap", "border-radius:12px 12px 0 0;"), 0))).keys, ["div.akb.cap@viewport-left"]);
+    assert.deepEqual((await atEnd(ask(wide("loose", "position:static;"), 0))).keys.sort(), ["div.akb.loose@viewport-bottom", "div.akb.loose@viewport-left"]);
     // A composer in the ask's pane, square-footed and on the foot: never let off.
     const comp = await atEnd(ask('<div class="comp" style="position:sticky;bottom:-24px;margin:36px 0 -24px;height:60px;border:1px solid #888;border-radius:12px 12px 0 0;background:#333"></div>'));
     assert.deepEqual(comp.keys, ["div.comp@viewport-bottom"]);

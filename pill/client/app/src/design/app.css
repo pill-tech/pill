@@ -50,6 +50,9 @@ html[data-mode=paper],html[data-mode=paper] body{background:#F4F4F1;color-scheme
    gone; the frame keeps `gap:0` as its own all the same, so no class it takes can give it a gap. A tablet's
    `column-gap:20px` (below) and a folded sidebar's `column-gap:0` (sidebar-ux.css) still win. */
 .bd .app.r27{grid-template-rows:auto minmax(0,1fr) auto;gap:0}
+/* Square to the window, as `.scr{border-radius:0}` above says: 9c's scoped `.scr{border-radius:12px}` beats that the same
+   way, and cut 12px off whatever reaches a corner of the window (an ask's answer bar, end to end on the pane's foot). */
+.bd .app.r27{border-radius:0}
 /* No scroll anchoring in the column: its long lists opt out of it (`<Windowed>`, window.tsx), so Chromium took the
    "All N" / "Load more" / "Show N more" button pressed under them (or the fold below) for what to hold in place and
    scrolled the column down by every row they brought in. A windowed list (60 rows or more, `WINDOW_FROM`) keeps the row

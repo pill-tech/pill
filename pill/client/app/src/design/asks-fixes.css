@@ -47,8 +47,9 @@
 .ask-err .ic{flex:none;margin-top:2px}
 /* What Always grants (M9): a quiet line of its own under the answers, before it is tapped, in the card and the foot. */
 .ask-alw.ask-alw{flex-basis:100%;margin:0;font:var(--u-t-ui);color:var(--u-text-2);text-wrap:pretty;overflow-wrap:anywhere}
-/* In the answer bar, what Always grants has room above and below it (RC-2): never against the buttons or the bar's foot. */
-.bd .akb>.ask-alw.ask-alw{padding-block:4px 8px}
+/* In the answer bar, the bar's own gap and foot give what Always grants its room (RC-2), none of its own on top; and it
+   stands in the middle, under the buttons it explains. */
+.bd .akb>.ask-alw.ask-alw{padding-block:0;text-align:center}
 .ask-hint.ask-hint{margin:0 0 8px;color:var(--u-text-2)}
 
 /* ---- A setting's change as fields: each on its own row, what it is now under it ---- */

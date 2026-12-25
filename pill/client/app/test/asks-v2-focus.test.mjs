@@ -1046,14 +1046,14 @@ for (const [width, height] of [
         // The bar against the ask it docks under, and everything in it against the bar.
         const measure = (id) =>
           app.run(`(() => {
-            const v = ${view(id)}; const a = v.querySelector('article.akv-a'); const b = v.querySelector('.akb');
+            const v = ${view(id)}; const a = v.querySelector('article.akv-a > .akv-b'); const b = v.querySelector('.akb');
             const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, w: r.width, h: r.height }; };
             const m = getComputedStyle(v); const ml = v.getBoundingClientRect().left + v.clientLeft + parseFloat(m.paddingLeft); const mr = v.getBoundingClientRect().left + v.clientLeft + v.clientWidth - parseFloat(m.paddingRight);
             const vb = v.getBoundingClientRect(); const bb = box(b);
             const past = [...b.querySelectorAll('*')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.right > bb.r + 0.5 || r.left < bb.l - 0.5); }).map((e) => e.tagName + '.' + e.className);
             const pri = b.querySelector('.btn.pri'); const ta = b.querySelector('.akf textarea'); const nx = b.querySelector('.akb-next');
             return {
-              art: box(a), bar: bb, main: { l: ml, r: mr }, pane: { l: vb.left + v.clientLeft, r: vb.left + v.clientLeft + v.clientWidth }, past,
+              art: box(a), bar: bb, first: Math.min(...[...b.children].filter((e) => e.getBoundingClientRect().width > 1).map((e) => e.getBoundingClientRect().left)), main: { l: ml, r: mr }, pane: { l: vb.left + v.clientLeft, r: vb.left + v.clientLeft + v.clientWidth }, past,
               mainOver: v.scrollWidth - v.clientWidth, pageOver: document.scrollingElement.scrollWidth - window.innerWidth, vw: document.documentElement.clientWidth,
               pri: pri && { ...box(pri), text: pri.textContent.trim(), cutW: pri.scrollWidth - pri.clientWidth, cutH: pri.scrollHeight - pri.clientHeight },
               btnH: [...b.querySelectorAll('.acts > .btn')].map((x) => x.getBoundingClientRect().height),
@@ -1075,7 +1075,9 @@ for (const [width, height] of [
             assert.ok(m.bar.l <= m.art.l + 0.5 && m.bar.r >= m.art.r - 0.5, `${at}: the bar edge to edge`);
             assert.ok(m.btnH.every((h) => h >= 44), `${at}: 44px targets`);
           } else {
-            assert.ok(Math.abs(m.bar.l - m.art.l) <= 1 && Math.abs(m.bar.r - m.art.r) <= 1, `${at}: the bar flush with the ask`);
+            // The bar end to end across the pane, what it holds on the ask's own column.
+            assert.ok(Math.abs(m.bar.l - m.pane.l) <= 1 && Math.abs(m.bar.r - m.pane.r) <= 1, `${at}: the bar flush with the pane`);
+            assert.ok(Math.abs(m.first - m.art.l) <= 1, `${at}: what the bar holds starts where the ask does`);
             // The ask and its bar centred in the pane (the owner's "falls out of center"): at least 16px each side,
             // and past 752px of ask the same gutter on both, never the start's alone with the end at 16px.
             const left = m.art.l - m.pane.l;
@@ -1155,7 +1157,7 @@ for (const [width, height] of [
           const nid = madeId(posted) ?? rows(app.hub, "notice").find((n) => n.key === `bar-${tag}`)?.id;
           assert.ok(nid, J(posted).slice(0, 400));
           await app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "needs", notice: ${J(nid)} } })`);
-          const nc = await app.until(`(() => { const v = document.querySelector(${J(`.main.akv.akn-focus[data-notice="${nid}"]`)}); const a = v?.querySelector('article.akv-a'); if (!a) return null; const p = v.getBoundingClientRect(), c = a.getBoundingClientRect(); return { l: c.left - p.left - v.clientLeft, r: p.left + v.clientLeft + v.clientWidth - c.right, pane: v.clientWidth }; })()`, 15_000);
+          const nc = await app.until(`(() => { const v = document.querySelector(${J(`.main.akv.akn-focus[data-notice="${nid}"]`)}); const a = v?.querySelector('article.akv-a > .akv-h'); if (!a) return null; const p = v.getBoundingClientRect(), c = a.getBoundingClientRect(); return { l: c.left - p.left - v.clientLeft, r: p.left + v.clientLeft + v.clientWidth - c.right, pane: v.clientWidth }; })()`, 15_000);
           assert.ok(nc.l >= 15 && nc.r >= 15 && (nc.pane < 752 + 32 || Math.abs(nc.l - nc.r) <= 1.5), `${tag}: the notice centred in the pane: ${J(nc)}`);
         }
       }

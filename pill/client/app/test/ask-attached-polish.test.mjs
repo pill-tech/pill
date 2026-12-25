@@ -57,10 +57,10 @@ test("#24147 + #24394 P2-1: the ask's answer bar docks on the pane's very foot p
   assert.ok(app.includes(".app.r27>.main{overflow-y:auto;overscroll-behavior:contain;padding-bottom:24px}"), "the pane keeps 24px under its last line");
   assert.ok(app.includes(`.app.r27:where(:not(.phn))>.main{padding-bottom:calc(24px + ${safe})}`), "and the wide frame's pane an iPad's safe area too");
   assert.ok(focus.includes(".bd .akb{position:sticky;bottom:0;"), "the bar is sticky at the foot");
-  const dock = ".bd .app.r27:not(.phn,.phn *)>.main.akv .akb";
+  const dock = ".bd .app.r27:not(.phn,.phn *)>.main.akv :is(.akb,.akn-foot)";
   assert.ok(
-    focus.includes(`${dock}{bottom:calc(-24px - ${safe});margin-bottom:calc(-24px - ${safe});padding-bottom:calc(16px + ${safe})}`),
-    "docked on the edge past the safe area, the ask ends there, and its buttons stand clear of the home indicator",
+    focus.includes(`${dock}{bottom:calc(-24px - ${safe});margin-bottom:calc(-24px - ${safe});padding:10px max(16px,calc((100% - 752px)/2)) max(12px,${safe});border-radius:0}`),
+    "docked on the edge past the safe area, the ask ends there, its foot 12px or the home indicator's room, its controls on the ask's column, a notice's foot the same",
   );
   assert.ok(!focus.includes(`${dock}{bottom:-24px;margin-bottom:-24px}`), "no fixed 24px left over");
   // #32141: every control in the ask reached by Tab clears the bar and the safe area under it, an Attached row's and
@@ -94,8 +94,35 @@ test("#24147 + #24394 P2-1: the ask's answer bar docks on the pane's very foot p
   // Nor a second in another sheet: Note on the whole deliverable (asks-pages.css) clears the bar by this rule.
   assert.ok(!/scroll-margin/.test(css("design/asks-pages.css")), "no clearance of its own in asks-pages.css");
   // The phone's bar ends the ask (static) and is pinned to the viewport's foot (b22e1c37eb), untouched.
-  assert.ok(focus.includes(".bd .phn .akv .akb{position:static;margin-bottom:-16px;padding-bottom:calc(12px + var(--u-safe-b,0px))}"), "the phone's bar ends the ask over the one safe area (12px, the keys up: --u-safe-b is 0)");
+  assert.ok(focus.includes(".bd .phn .akv .akb{position:static;margin-bottom:-16px;padding-block:10px max(12px,var(--u-safe-b,0px))}"), "the phone's bar ends the ask over the one safe area, never 12px on top of it (12px, the keys up: --u-safe-b is 0)");
   assert.ok(focus.includes(".bd .app.r27.phn>.main.akv>.akv-a>:is(.akb,.akn-foot){order:2}"), "the bar (and Notice Focus's foot) after the spacer, on the pane's foot");
+});
+
+test("an ask's answer bar and a notice's foot run their pane end to end, their controls on the page's own column, nothing stacked under what Always grants", () => {
+  const view = css("asks/ask-view.css");
+  const split = css("design/inbox-split.css");
+  const focus = css("design/asks-focus.css");
+  // `data-u-leave`: the picture of an ask on its way out, which no longer says which ask it was (kit/handoff.ts).
+  const page = ":is([data-ask],[data-notice],[data-u-leave])";
+  const feet = ":is(.akb,.akn-foot)";
+  const pane = `.bd .app.r27:not(.phn)>.main.akv${page}`;
+  assert.ok(view.includes(`${pane}{padding-inline:0}`), "the pane keeps no sides of its own");
+  assert.ok(
+    view.includes(`${pane}>:is(.akv-nav,.sy-off,.akv-ld,.akv-nf),${pane}>.akv-a>:not(${feet}){box-sizing:border-box;width:calc(100% - 32px);max-width:752px;margin-inline:auto}`),
+    "every other row holds the 752px column, 16px in",
+  );
+  // Beside the Inbox's list: that same column in the middle of the pane, never one of the split's own from its start.
+  const ib = ".bd .app.r27.ib-on>.main.akv.akv";
+  assert.ok(!split.includes(`${ib}>`) && !split.includes(`${ib}:is([data-ask]`) && !/--akv-in|752px|768px/.test(split), "the split says no column");
+  assert.ok(split.includes(`${ib}{justify-self:end;box-sizing:border-box;width:calc(100% - var(--ib-l))}`), "no sides of the pane's own there either");
+  // The phone's notice foot as its ask's bar: 10px over, 12px or the safe area under, never one on top of the other.
+  assert.ok(view.includes(".bd .phn .akv .akn-foot{bottom:-16px;margin-inline:calc(-1 * var(--phx,16px));margin-bottom:-16px;padding:10px 16px max(12px,var(--u-safe-b,0px))}"));
+  // A secret's bar steps back over the column's own start alone: a question has no label column to step over.
+  assert.ok(view.includes("margin-inline-start:calc(-1*var(--akv-in))") && !/--akv-lab|var\(--lab\)/.test(view + focus));
+  // Each asks its own width: the words their column, the bar its controls' room (the fold at 700px).
+  assert.ok(focus.includes(".bd :is(.akv-b,.akn-words,.akn-links,.akv .akb){container:akask/inline-size}"));
+  assert.ok(!/\.akv-a\{[^}]*container/.test(focus), "never the whole ask, as wide as the pane now");
+  assert.ok(css("design/asks-fixes.css").includes(".bd .akb>.ask-alw.ask-alw{padding-block:0;text-align:center}"), "the bar's gap and foot are its room, the middle its place");
 });
 
 test("#32045: a secret part's docked bar stays within its own part (no ask-wide hoist), its reasons beside it", () => {
@@ -114,7 +141,7 @@ test("#24394 P2-2: a secret ask's own sticky bar docks as the page's bar does, n
   const wide = ".bd .app.r27:not(.phn,.phn *)>.main.akv";
   assert.ok(secret.includes(".bd .akv .um-secret-stick>.um-secret-bar{position:sticky;bottom:0;z-index:3;}"), "sticky as the page's one bar");
   assert.ok(
-    secret.includes(`${wide} .um-secret-stick>.um-secret-bar{bottom:calc(-24px - ${safe});padding-bottom:calc(16px + ${safe});}`),
+    secret.includes(`${wide} .um-secret-stick>.um-secret-bar{bottom:calc(-24px - ${safe});padding-bottom:max(12px,${safe});}`),
     "on the desktop frame: on the pane's very foot, its buttons clear of the home indicator",
   );
   // The ask ends at the bar only when the bar is its last box: "What it rests on" (an ask with blocks) keeps its place.
@@ -126,7 +153,7 @@ test("#24394 P2-2: a secret ask's own sticky bar docks as the page's bar does, n
   assert.ok(secret.includes(".bd .phn .akv .um-secret-stick>.um-secret-bar{position:static;}"), "the phone's bar stays in flow");
   // Light keeps Dark's steps, as the page's own bar does (ask-view.css): the tray a step past the panel, its field the control.
   assert.ok(
-    secret.includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .um-secret-wrap:not(.um-secret-inl)>.um-secret-bar{background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-control);}'),
+    secret.includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv .um-secret-wrap:not(.um-secret-inl)>.um-secret-bar{background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-control);--u-step:var(--u-control);}'),
     "the Light tray stands off the ground",
   );
   assert.ok(css("asks/ask-view.css").includes(':is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akv :is(.akb,.akn-foot){background:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--step:var(--u-control)}'), "the page's own bar, the same");
