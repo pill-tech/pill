@@ -1,16 +1,17 @@
 // The device's reads (`loadFirst`, `loadRest`, `loadRuns`) given up or going on: one that keeps getting somewhere is
 // waited for past its bound, up to a most; one given up ends its transaction, is never tried again, and holds up no
 // save after it. A second read given up with no network leaves the first screen drawn and the device's copy as it was;
-// the hub, once it answers, sends everything whole.
+// the hub, once it answers, sends everything whole. A page frozen while a read is out gives it one more bound, once.
 
 import "fake-indexeddb/auto";
 import { after, before, test } from "node:test";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 
 import { START_TIMEOUT_MS } from "../src/client.js";
 import { SEP } from "../src/copy.js";
-import { DiskTimeout, IdbDisk, LOAD_FIRST_MOST_MS, LOAD_FIRST_TIMEOUT_MS, LOAD_MOST_STALLS } from "../src/disk.js";
+import { DiskTimeout, FREEZE_OVERSHOOT_MS, IdbDisk, LOAD_FIRST_MOST_MS, LOAD_FIRST_TIMEOUT_MS, LOAD_MOST_STALLS, LOAD_REST_TIMEOUT_MS } from "../src/disk.js";
 import type { Delta } from "../src/disk.js";
 import { Engine } from "../src/engine.js";
 import type { Row } from "../src/frames.js";
@@ -241,6 +242,196 @@ test("the launch's read is given up, however steadily it gets on, before the pag
   assert.ok(LOAD_FIRST_TIMEOUT_MS < LOAD_FIRST_MOST_MS && LOAD_FIRST_MOST_MS < START_TIMEOUT_MS);
 });
 
+// --- The bounds as they ship, on a clock the test moves. ---
+
+/** `setTimeout` and `performance.now()` for this test: time moves only as it says. */
+function clockOf(t: TestContext) {
+  let at = 0;
+  t.mock.method(performance, "now", () => at);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const heard = () => new Promise<void>((r) => setImmediate(r));
+  const jump = async (ms: number) => {
+    at += ms;
+    t.mock.timers.tick(ms);
+    await heard();
+  };
+  return {
+    heard,
+    /** Time goes by, each timer run within 100 ms of when it was set for. */
+    async pass(ms: number) {
+      for (let left = ms; left > 0; left -= 100) await jump(Math.min(100, left));
+    },
+    /** The page frozen for `ms`: on its return the timers run first, all late, before anything the database said. */
+    freeze: jump,
+  };
+}
+
+/** A read begun on a database already open, and how it stands. */
+async function begun<T>(clock: ReturnType<typeof clockOf>, read: (disk: IdbDisk) => Promise<T>, opts: ConstructorParameters<typeof IdbDisk>[2] = {}) {
+  const { factory, opens } = heldFactory();
+  const disk = new IdbDisk("clocked", factory, opts);
+  const db = new Db();
+  opens[0]!.answer(db);
+  const is: { got?: T; error?: Error } = {};
+  read(disk).then(
+    (got) => (is.got = got),
+    (error: Error) => (is.error = error),
+  );
+  await clock.heard();
+  const tx = db.txs[0]!;
+  let n = 0;
+  /** One more record of its first cursor. */
+  const record = () => {
+    const id = `itm_${++n}`;
+    tx.cursors[0]!.answer({ key: `item${SEP}${String(n).padStart(4, "0")}`, value: JSON.stringify([{ id, rev: n }]), continue() {} });
+  };
+  /** Everything it asked for, answered. */
+  const answer = async () => {
+    tx.answerPlain();
+    for (const r of tx.cursors) r.answer(null);
+    await clock.heard();
+  };
+  const out = (why: string) => assert.deepEqual([is, tx.aborted], [{}, 0], why);
+  const givenUp = (says: RegExp) => {
+    assert.ok(is.error instanceof DiskTimeout, `given up: ${String(is.error)}`);
+    assert.match(is.error.message, says);
+    assert.deepEqual([tx.aborted, opens.length, db.closed], [1, 1, 1], "its transaction ended, its connection let go");
+  };
+  return { disk, is, record, answer, out, givenUp };
+}
+
+const loadFirst = (disk: IdbDisk) => disk.loadFirst();
+const loadRest = (disk: IdbDisk) => disk.loadRest();
+
+test("the launch's read, a record coming all along, goes on past its bound and is given up at 10 s", async (t) => {
+  const clock = clockOf(t);
+  const r = await begun(clock, loadFirst);
+  for (let at = 0; at < LOAD_FIRST_MOST_MS - 500; at += 500) {
+    await clock.pass(500);
+    r.record();
+  }
+  await clock.pass(400);
+  r.out(`still read at ${LOAD_FIRST_MOST_MS - 100} ms, past ${LOAD_FIRST_TIMEOUT_MS}`);
+  await clock.pass(100);
+  r.givenUp(/took longer than 10000 ms/);
+});
+
+test("the launch's read, with less left of the start than its bound, is given up when that is spent", async (t) => {
+  const clock = clockOf(t);
+  const r = await begun(clock, loadFirst, { loadFirstMostMs: 3_000 });
+  await clock.pass(2_900);
+  r.out("time is left");
+  await clock.pass(100);
+  r.givenUp(/took longer than 3000 ms/);
+});
+
+test("the launch's read, with nothing left of the start, fails at once and begins nothing; the connection serves what comes next", async () => {
+  const { factory, opens } = heldFactory();
+  const disk = new IdbDisk("spent", factory, { loadFirstMostMs: 0 });
+  const db = new Db();
+  await assert.rejects(disk.loadFirst(), DiskTimeout);
+  opens[0]!.answer(db);
+  await tick();
+  assert.deepEqual([opens.length, db.txs.length, db.closed], [1, 0, 0], "nothing read, no second open");
+  const rest = disk.loadRest();
+  await until(() => db.txs.length === 1);
+  db.txs[0]!.answerPlain();
+  for (const r of db.txs[0]!.cursors) r.answer(null);
+  assert.deepEqual((await rest).rows, []);
+  assert.equal(opens.length, 1);
+  disk.close();
+});
+
+test("the worker takes what its own load took off the launch's read", async (t) => {
+  // Its age alone is played: its databases open after this test, and would clear their timers from the next one's clock.
+  let age = 0;
+  t.mock.method(performance, "now", () => age);
+  const mosts: unknown[] = [];
+  t.mock.method(IdbDisk.prototype, "loadFirst", function (this: { loadFirstMostMs?: number }) {
+    mosts.push(this.loadFirstMostMs);
+    return Promise.resolve(null);
+  });
+  const real = Object.getOwnPropertyDescriptor(globalThis, "self");
+  t.after(() => (real ? Object.defineProperty(globalThis, "self", real) : delete (globalThis as { self?: unknown }).self));
+  for (const spent of [0, 4_000, LOAD_FIRST_MOST_MS + 1_500]) {
+    const listeners: Array<(e: MessageEvent) => void> = [];
+    const self = { postMessage() {}, addEventListener: (type: string, fn: (e: MessageEvent) => void) => void (type === "message" && listeners.push(fn)) };
+    Object.defineProperty(globalThis, "self", { value: self, configurable: true, writable: true });
+    await import(`../src/worker.js?spent=${spent}`);
+    age = spent;
+    for (const fn of listeners) fn({ data: { op: "init", url: "wss://hub.example.com/", token: "t", name: `spent-${spent}`, offline: true } } as MessageEvent);
+    await tick();
+    for (const fn of listeners) fn({ data: { op: "stop" } } as MessageEvent);
+  }
+  assert.deepEqual(mosts, [LOAD_FIRST_MOST_MS, LOAD_FIRST_MOST_MS - 4_000, 0]);
+});
+
+/** Longer than a read after the launch's may take in all. */
+const AWAY = LOAD_REST_TIMEOUT_MS * LOAD_MOST_STALLS + 6_000;
+
+for (const [name, read] of READS.slice(1)) {
+  test(`${name} out while the page is frozen, longer than it may take in all: what the database said meanwhile is heard`, async (t) => {
+    const clock = clockOf(t);
+    const r = await begun<unknown>(clock, read);
+    await clock.pass(1_000);
+    await clock.freeze(AWAY);
+    r.out("not given up as the page returns");
+    await clock.pass(LOAD_REST_TIMEOUT_MS - 100);
+    r.out("given its whole bound again");
+    await r.answer();
+    assert.ok(r.is.got !== undefined && r.is.error === undefined, `read: ${String(r.is.error)}`);
+    r.disk.close();
+  });
+}
+
+test("a second read that says nothing after a freeze is given up its bound later", async (t) => {
+  const clock = clockOf(t);
+  const r = await begun(clock, loadRest);
+  await clock.freeze(AWAY);
+  await clock.pass(LOAD_REST_TIMEOUT_MS - 100);
+  r.out("its one more bound");
+  await clock.pass(100);
+  r.givenUp(/got nowhere for 8000 ms/);
+});
+
+test("a second read is given more time for a freeze once: at the next it is given up", async (t) => {
+  const clock = clockOf(t);
+  const r = await begun(clock, loadRest);
+  await clock.freeze(20_000);
+  r.record();
+  r.out("the first");
+  await clock.freeze(20_000);
+  r.givenUp(/got nowhere for 8000 ms/);
+});
+
+test("a timer a little late is no freeze: the read is given up", async (t) => {
+  const clock = clockOf(t);
+  const r = await begun(clock, loadRest);
+  await clock.freeze(LOAD_REST_TIMEOUT_MS + FREEZE_OVERSHOOT_MS - 100);
+  r.givenUp(/got nowhere for 8000 ms/);
+});
+
+test("the launch's read out while the page is frozen: heard if time is left, never past its most", async (t) => {
+  const clock = clockOf(t);
+  const heard = await begun(clock, loadFirst);
+  await clock.freeze(LOAD_FIRST_MOST_MS - 500);
+  heard.out("not given up as the page returns");
+  await heard.answer();
+  assert.deepEqual(heard.is, { got: null }, "read: an empty database");
+  heard.disk.close();
+
+  const silent = await begun(clock, loadFirst);
+  await clock.freeze(LOAD_FIRST_MOST_MS - 500);
+  await clock.pass(400);
+  silent.out("its most not reached");
+  await clock.pass(100);
+  silent.givenUp(/took longer than 10000 ms/);
+
+  const long = await begun(clock, loadFirst);
+  await clock.freeze(LOAD_FIRST_MOST_MS);
+  long.givenUp(/took longer than 10000 ms|got nowhere for 8000 ms/);
+});
+
 // --- The browser's own database, its second read wedged. ---
 
 const THREAD = "thr_03100000000000000000000000";
@@ -379,10 +570,11 @@ function launch(name: string, up: boolean, loadRestTimeoutMs = 60) {
       ],
       unsubs: [],
     });
+  const disk = new IdbDisk(name, indexedDB, { loadRestTimeoutMs });
   const engine = new Engine({
     url: "wss://hub.example.com/",
     token: "t",
-    disk: new IdbDisk(name, indexedDB, { loadRestTimeoutMs }),
+    disk,
     post: (m: ToPage) => {
       if (m.op === "status") {
         last = m.status;
@@ -417,7 +609,7 @@ function launch(name: string, up: boolean, loadRestTimeoutMs = 60) {
     engine.handle({ op: "stop" });
     await engine.saveNow();
   };
-  return { engine, lists, drawn, line, end, last: () => last };
+  return { engine, disk, lists, drawn, line, end, last: () => last };
 }
 
 /** `run` with a launch over a database whose second read never answers, stopped after it whatever came of it. */
@@ -487,4 +679,20 @@ test("a catch-up under way when the second read is given up, then no network: wh
   const now = await onDevice("under-way");
   assert.deepEqual([now.threads, now.accounts, now.items.length], [[THREAD, OTHER], ["Anthropic", "OpenAI"], 301]);
   assert.ok(Math.max(now.have.core, now.have.open, now.have.threads) <= 5, "no revision past what is whole");
+});
+
+test("a collection the hub sent whole before the second read is given up is the hub's on the device too, though its first save fails; one not sent keeps the device's rows", async (t) => {
+  await keep("half-sent");
+  await wedged("half-sent", true, async (w) => {
+    (await w.line()).say(welcome(9), { t: "rows", reset: ["core"], changes: [put("account", { name: "OpenRouter", rev: 9 })] }, { t: "rows", changes: [put("item", { id: "itm_2", rev: 9 })] });
+    assert.equal(w.engine.whole, false, "the read still out");
+    HubSocket.up = false;
+    // The save after one that fails writes whole every kind but those unread.
+    const save = t.mock.method(w.disk, "save", () => Promise.reject(new Error("the disk is full")), { times: 1 });
+    await until(() => w.engine.whole, 3_000, "the second read given up");
+    await w.engine.saveNow();
+    assert.equal(save.mock.callCount(), 1);
+    await w.engine.saveNow();
+  }, 400);
+  assert.deepEqual(await onDevice("half-sent"), { have: { core: 0, open: 0, threads: 0 }, threads: [THREAD], accounts: ["OpenRouter"], items: ["itm_1"] });
 });

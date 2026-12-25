@@ -1138,8 +1138,10 @@ export class Engine {
         // The rest could not be read (or not in time): every collection is at nothing, so the hub sends them whole. What
         // is held is drawn until it does, as a bloated copy's first screen is (`start`): with no network it is never an
         // empty one. The device keeps its rows until then too (`unread`), but of what the hub sent whole already. A
-        // catch-up that ended meanwhile was built on the rest, so it is caught up no more.
+        // catch-up that ended meanwhile was built on the rest, so it is caught up no more, and no part of one that came
+        // whole is (`status.first`).
         Object.assign(this.copy.have, { core: 0, open: 0, threads: 0 });
+        this.copy.whole.clear();
         this.unread = new Set((["core", "open"] as const).filter((c) => !since.reset.has(c)));
         this.emptied();
         this.held.clear();

@@ -127,10 +127,10 @@ function watched(disk: Disk, extra: Record<string, unknown> = {}) {
 }
 
 /** A device that held a copy at 5: accounts and devices are in the second read, which waits for `release`. */
-function warmDisk(fail = false) {
+function warmDisk(fail = false, kept: Partial<First> = {}) {
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));
-  const first: First = { member: "mem_1", have: { core: 5, open: 5, threads: 5 }, tails: {}, rows: [["thread", THREAD, { id: THREAD, rev: 1 }]], outbox: [], deltas: new Map(), slim: [] };
+  const first: First = { member: "mem_1", have: { core: 5, open: 5, threads: 5 }, tails: {}, rows: [["thread", THREAD, { id: THREAD, rev: 1 }]], outbox: [], deltas: new Map(), slim: [], ...kept };
   const rest: Rest = { rows: [...ACCOUNTS.map((r): [string, string, Row] => ["account", r.name as string, r]), ...DEVICES.map((r): [string, string, Row] => ["device", r.id as string, r])] };
   const disk: Disk = Object.assign(new NoDisk(), {
     loadFirst: async () => first,
@@ -230,6 +230,73 @@ test("a second read that fails after the catch-up ended: not caught up again unt
     assert.equal(w.last().caughtUp, true);
     assert.equal(w.last().resent, undefined);
     w.holds();
+  } finally {
+    release();
+    w.engine.stop();
+    await started.catch(() => {});
+  }
+});
+
+test("a second read that fails after a catch-up's first parts, before its end: the first screen is not said whole over lists never read", async () => {
+  const { disk, release } = warmDisk(true);
+  const w = watched(disk);
+  const started = w.engine.start();
+  try {
+    await until(() => w.engine.ready, 2_000, "ready");
+    w.engine.handle({ op: "subs", subs: SUBS, unsubs: [] });
+    (await w.line(1)).say(welcome(6), ...["core", "first", "threads"].map((part) => ({ t: "caught_up", rev: 6, part })));
+    release();
+    await started;
+    assert.deepEqual([w.last().whole, w.last().first, w.last().caughtUp], [true, false, false]);
+    assert.equal(w.seen.some((s) => s.status.first), false, "never said");
+    (await w.line(2)).say(welcome(6), ...whole(6, true));
+    assert.deepEqual([w.last().first, w.last().caughtUp], [true, true]);
+    w.holds();
+  } finally {
+    release();
+    w.engine.stop();
+    await started.catch(() => {});
+  }
+});
+
+test("a second read that fails after the copy was let go: the copy taken since stands, and no other line is dialled", async () => {
+  // A working set, and a hub that holds none: let go at the welcome, and taken whole on the next line.
+  const { disk, release } = warmDisk(true, { workingSet: true, partial: true, wsJobsBounded: true });
+  const w = watched(disk, { workingSet: true });
+  const started = w.engine.start();
+  try {
+    await until(() => w.engine.ready, 2_000, "ready");
+    w.engine.handle({ op: "subs", subs: SUBS, unsubs: [] });
+    (await w.line(1)).say(welcome(6));
+    (await w.line(2)).say(welcome(6), ...whole(6, true));
+    assert.deepEqual([w.engine.caughtUp, w.engine.whole], [true, false], "caught up, the read still out");
+    release();
+    await started;
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(HubSocket.made.length, 2, "no third line");
+    assert.deepEqual([w.last().caughtUp, w.last().resent, w.engine.stats().have], [true, undefined, { core: 6, open: 6, threads: 6 }]);
+    w.holds();
+  } finally {
+    release();
+    w.engine.stop();
+    await started.catch(() => {});
+  }
+});
+
+test("a second read that fails after the device was signed out: it stays signed out, nothing is on its way again", async () => {
+  const { disk, release } = warmDisk(true);
+  const w = watched(disk);
+  const started = w.engine.start();
+  try {
+    await until(() => w.engine.ready, 2_000, "ready");
+    w.engine.handle({ op: "subs", subs: SUBS, unsubs: [] });
+    (await w.line(1)).say(welcome(6), { t: "caught_up", rev: 6 }, { t: "bye", why: "token", reason: "this device was signed out" });
+    assert.equal(w.last().signedOut, "this device was signed out");
+    release();
+    await started;
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(HubSocket.made.length, 1, "never dialled again");
+    assert.deepEqual([w.last().signedOut, w.last().sync?.phase, w.last().resent], ["this device was signed out", "offline", undefined]);
   } finally {
     release();
     w.engine.stop();

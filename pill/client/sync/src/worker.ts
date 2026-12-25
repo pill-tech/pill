@@ -2,7 +2,7 @@
 // Its first message says which hub and which device; everything after is
 // the page's (`protocol.ts`).
 
-import { IdbDisk, NoDisk } from "./disk.js";
+import { IdbDisk, LOAD_FIRST_MOST_MS, NoDisk } from "./disk.js";
 import type { Disk } from "./disk.js";
 import { Engine } from "./engine.js";
 import type { ToPage, ToWorker } from "./protocol.js";
@@ -72,10 +72,15 @@ scope.addEventListener("message", (event: MessageEvent) => {
 /**
  * The device's database for this hub; where the browser gives none at all (`indexedDB` missing), a disk that keeps
  * nothing, so the app still starts from the hub alone rather than fail to start.
+ *
+ * The page's wait for the engine (`START_TIMEOUT_MS`) began before this worker had loaded: what that took (a worker's
+ * `performance.now()` counts from its creation) comes off what the launch's read may take, so the time left after the
+ * read to start in is the same on a slow device.
  */
 function diskFor(name: string): Disk {
   try {
-    return new IdbDisk(name);
+    const spent = typeof performance !== "undefined" ? performance.now() : 0;
+    return new IdbDisk(name, indexedDB, { loadFirstMostMs: Math.max(0, LOAD_FIRST_MOST_MS - spent) });
   } catch {
     return new NoDisk();
   }

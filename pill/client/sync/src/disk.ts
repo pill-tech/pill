@@ -414,11 +414,22 @@ export const LOAD_RUNS_TIMEOUT_MS = 8_000;
  * without. A slow device's copy is read to its end, not taken from the hub again at every launch.
  */
 export const LOAD_MOST_STALLS = 8;
+/**
+ * A read's timer that runs this much later than it was set for was held up with the whole page (a tab frozen in the
+ * background), not by the database: what the database answered meanwhile is still to be heard. Longer than a busy worker
+ * holds a timer up.
+ */
+export const FREEZE_OVERSHOOT_MS = 1_000;
 
 /** Waits bounded by this disk (`IdbDisk`): left out, the defaults above. Tests make them short. */
 export interface IdbDiskOptions {
   openTimeoutMs?: number;
   loadFirstTimeoutMs?: number;
+  /**
+   * The most the launch's read may take in all, when less is left of the start than `LOAD_FIRST_MOST_MS`: it holds even
+   * under `loadFirstTimeoutMs`, and at 0 the read fails at once.
+   */
+  loadFirstMostMs?: number;
   loadRestTimeoutMs?: number;
   loadRunsTimeoutMs?: number;
   /** About how many characters of JSON one record of a base holds (`CHUNK_CHARS`). */
@@ -682,6 +693,7 @@ export class IdbDisk implements Disk {
   private closed = false;
   private readonly openTimeoutMs: number;
   private readonly loadFirstTimeoutMs: number;
+  private readonly loadFirstMostMs: number | undefined;
   private readonly loadRestTimeoutMs: number;
   private readonly loadRunsTimeoutMs: number;
   private readonly chunkChars: number;
@@ -694,6 +706,7 @@ export class IdbDisk implements Disk {
     this.factory = factory;
     this.openTimeoutMs = opts.openTimeoutMs ?? OPEN_TIMEOUT_MS;
     this.loadFirstTimeoutMs = opts.loadFirstTimeoutMs ?? LOAD_FIRST_TIMEOUT_MS;
+    this.loadFirstMostMs = Number.isFinite(opts.loadFirstMostMs) ? opts.loadFirstMostMs : undefined;
     this.loadRestTimeoutMs = opts.loadRestTimeoutMs ?? LOAD_REST_TIMEOUT_MS;
     this.loadRunsTimeoutMs = opts.loadRunsTimeoutMs ?? LOAD_RUNS_TIMEOUT_MS;
     this.chunkChars = opts.chunkChars ?? CHUNK_CHARS;
@@ -810,34 +823,48 @@ export class IdbDisk implements Disk {
    */
   loadFirst(): Promise<First | null> {
     const ms = this.loadFirstTimeoutMs;
-    const most = Math.max(ms, Math.min(ms * LOAD_MOST_STALLS, LOAD_FIRST_MOST_MS));
-    return this.bounded((watch) => this.readFirst(watch), ms, "reading the device's copy", most);
+    const given = this.loadFirstMostMs;
+    const most = given === undefined ? Math.max(ms, Math.min(ms * LOAD_MOST_STALLS, LOAD_FIRST_MOST_MS)) : Math.max(0, Math.min(ms * LOAD_MOST_STALLS, given));
+    // Never past its most, a frozen page or not: the page's own wait for the start goes on.
+    return this.bounded((watch) => this.readFirst(watch), ms, "reading the device's copy", { most, extend: false });
   }
 
   /**
    * `read`, failed once `ms` pass without its getting anywhere (`Watch.progress`), or `most` in all. It is given up
    * then: its transaction is ended, it is not tried again, and its connection is let go so the next use opens afresh.
-   * No bound when `ms` is not a positive number.
+   * Once in a read, time run out while the page was frozen (`FREEZE_OVERSHOOT_MS`) is given again: `ms` more to get
+   * somewhere, past `most` too with `extend`. No bound when `ms` is not a positive number.
    */
-  private async bounded<T>(read: (watch: Watch) => Promise<T>, ms: number, what: string, most = ms * LOAD_MOST_STALLS): Promise<T> {
+  private async bounded<T>(read: (watch: Watch) => Promise<T>, ms: number, what: string, { most = ms * LOAD_MOST_STALLS, extend = true } = {}): Promise<T> {
+    const isBounded = ms > 0 && Number.isFinite(ms);
+    // Nothing is begun, and the connection is kept: no read hangs on it, and the next use needs it.
+    if (isBounded && most <= 0) throw new DiskTimeout(`no time was left for ${what}`);
     const watch = new Watch();
     const reading = read(watch);
-    if (!(ms > 0) || !Number.isFinite(ms)) return reading;
-    const end = watch.last + most;
+    if (!isBounded) return reading;
+    let end = watch.last + most;
+    let thawed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
       // One timer at a time, set again for what is left when the read got somewhere since: none is made per record.
+      let setFor = 0;
+      const lookIn = (wait: number) => {
+        setFor = performance.now() + wait;
+        timer = setTimeout(look, wait);
+      };
+      const due = () => Math.min(watch.last + ms, end);
       const look = () => {
         const at = performance.now();
-        const due = Math.min(watch.last + ms, end);
-        if (at < due) {
-          timer = setTimeout(look, Math.ceil(due - at));
-          return;
+        if (at >= due() && !thawed && at - setFor >= FREEZE_OVERSHOOT_MS) {
+          thawed = true;
+          watch.last = at;
+          if (extend) end = Math.max(end, at + ms);
         }
-        reject(new DiskTimeout(at >= end ? `${what} took longer than ${most} ms` : `${what} got nowhere for ${ms} ms`));
+        if (at < due()) return lookIn(Math.ceil(due() - at));
+        reject(new DiskTimeout(at >= watch.last + ms ? `${what} got nowhere for ${ms} ms` : `${what} took longer than ${most} ms`));
         watch.giveUp();
       };
-      timer = setTimeout(look, ms);
+      lookIn(Math.min(ms, most));
     });
     try {
       // The race hears both: a read that fails after it was given up is no rejection nobody hears.
