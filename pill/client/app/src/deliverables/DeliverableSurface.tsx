@@ -223,6 +223,11 @@ export interface DeliverableSurfaceProps {
   /** Closes the surface: run once every close step (Office saves first, R-5) said go on. */
   onClose?: () => void;
   /**
+   * Back from Expanded (or a phone's Full screen) to where this same mount stands in its host: nothing is closed, so no
+   * close step runs, and the file stays loaded as it is. Left out, Back closes (`onClose`).
+   */
+  onBack?: () => void;
+  /**
    * Sends words to the file's thread, about the part picked: Ask again's line (a proposal's banner, Compare's decision).
    * Resolves when the thread took it. Without it, a send carries only what waits.
    */
@@ -449,9 +454,12 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   /** The surface's last measured width (0 before the first measure). */
   let surfaceW = 0;
   let surfaceH = 0;
+  /** Whether Notes was opened or closed by hand on this mount: no default moves it from then on. */
+  let notesTouched = false;
   /** Notes opened or closed by the member's own hand: from then on the surface's width never moves it. */
   const setNotesBy = (on: boolean) => {
     notesByDefault = false;
+    notesTouched = true;
     setNotesOpen(on);
   };
   // The playhead's anchor is made only while Notes annotates: Notes closing by any way (the member's hand, or Expanded's
@@ -473,7 +481,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
    * A note action taken in Notes (add, edit, discard, resolve or reopen, reply) is the member's own hand too. Sending
    * is not: the tray and Compare's Ask again send from outside Notes, and never pin it (R2-P2-1).
    */
-  const byHand = () => void (notesByDefault = false);
+  const byHand = () => void ((notesByDefault = false), (notesTouched = true));
   const [filter, setFilter] = createSignal<NotesFilter>("open", { ownedWrite: true });
   const [ownDim, setOwnDim] = createSignal(false, { ownedWrite: true });
   /** Drafts discarded here: `note_discard` deletes them, so they never come back. */
@@ -665,6 +673,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
    * never lies over the file nor takes a row from it. Compare keeps its own (its bar has the room, or its row).
    */
   const barFind = () => shortWide() && props.placement !== "compare";
+  /** Back, in the bar's start slot: to the same mount's own place where the host has one, else the file closes. */
+  const goBack = () => (props.onBack ? props.onBack() : void requestClose());
   /** Closes once every close step said go on: unsaved Office edits are saved first (R-5). */
   const requestClose = async () => {
     if (!(await closeSteps())) return;
@@ -698,8 +708,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     props.closeCheck?.(null);
   });
   /**
-   * A placement that unmounts the file here runs the same steps first (`#13256` P2-7): every move but Expanded and
-   * Compare turned into each other, which keep the same host and the same mount.
+   * A placement that unmounts the file here runs the same steps first (`#13256` P2-7): never Expand and back, nor
+   * Expanded and Compare turned into each other, which keep the same mount (`placementCloses`).
    */
   /** The thread's file before or after this one, once this one's own close steps are done (its edits saved). */
   const stepFile = async (dir: StepDir, from: StepFrom) => {
@@ -756,7 +766,29 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
       // A surface that offers no Notes (read only, none kept) never opens it by default.
       if (notesByDefault && !untrack(() => props.note) && untrack(offersNotes)) setNotesOpen(defaultNotesOpen(w, untrack(listedOpenNotes), untrack(coarse)));
     };
+    /** The surface measured now, before a paint: an observer's word comes a frame later. */
+    const measure = (el: HTMLElement) => {
+      const cs = getComputedStyle(el);
+      const pad = (...sides: string[]) => sides.reduce((n, v) => n + (parseFloat(v) || 0), 0);
+      sized(el.clientWidth - pad(cs.paddingLeft, cs.paddingRight), el.clientHeight - pad(cs.paddingTop, cs.paddingBottom));
+    };
     const ro = new ResizeObserver((entries) => sized(entries[0]?.contentRect.width ?? 0, entries[0]?.contentRect.height ?? 0));
+    // Expanded in place (the same mount): Notes by Expanded's own default, as a file mounted there has it, and put away
+    // again back in the panel. Never where the host says, for a note asked for, or once moved by hand.
+    createEffect(
+      () => props.placement,
+      (now, was) => {
+        if (was === undefined || now === was || untrack(() => props.notesOpen !== undefined || !!props.note)) return;
+        if (now === "fullpage" && was === "panel" && !notesTouched) {
+          notesByDefault = true;
+          const el = untrack(sectionEl);
+          if (el?.isConnected) measure(el);
+        } else if (now === "panel" && notesByDefault) {
+          notesByDefault = false;
+          setNotesOpen(false);
+        }
+      },
+    );
     createEffect(
       () => sectionEl(),
       (el) => {
@@ -765,11 +797,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
         // Measured once as it is placed, before its first paint: the observer's first word comes a frame later, and a
         // file read by then (a CSV beside the thread) was drawn with its tools in the bar, then pushed down by the
         // tool row under 880px, so a press aimed at one row landed on the row above.
-        if (el.isConnected) {
-          const cs = getComputedStyle(el);
-          const pad = (...sides: string[]) => sides.reduce((n, v) => n + (parseFloat(v) || 0), 0);
-          sized(el.clientWidth - pad(cs.paddingLeft, cs.paddingRight), el.clientHeight - pad(cs.paddingTop, cs.paddingBottom));
-        }
+        if (el.isConnected) measure(el);
         ro.observe(el);
       },
     );
@@ -2443,7 +2471,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 </button>
               </Show>
               <Show when={chrome().left.includes("close") && props.onClose}>
-                <button type="button" class="dlv-icon-btn dlv-back" aria-label={backWords()} title={backWords()} onClick={() => void requestClose()}>
+                <button type="button" class="dlv-icon-btn dlv-back" aria-label={backWords()} title={backWords()} onClick={goBack}>
                   <Ic i="i-back" />
                 </button>
               </Show>

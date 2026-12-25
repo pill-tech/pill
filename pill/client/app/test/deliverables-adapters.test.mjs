@@ -1499,8 +1499,8 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       // #26931 (Pill PDF Engine Phase 1): the PDF editor's own controller and chrome (`../pdf/`), and only by `PdfAdapter.tsx`.
       const pdf = f === "PdfAdapter.tsx" && /^\.\.\/pdf\/(pdfEditController|PdfEditToolbar|PdfPageOverlay|PdfPageOrganizer|PdfSignaturePad|pdfSwipe)$/.test(m[1]);
       // waves/active #53101: a trackpad's pinch (`../pinch`, the layer's own: events in, a zoom out, no hub), shared by the
-      // picture and the PDF.
-      const pinch = ["ImageAdapter.tsx", "PdfAdapter.tsx"].includes(f) && m[1] === "../pinch";
+      // picture, the PDF and an HTML page's preview (#59658).
+      const pinch = ["ImageAdapter.tsx", "PdfAdapter.tsx", "CodeAndDocsAdapter.tsx"].includes(f) && m[1] === "../pinch";
       // waves/active #59719, #61502: whether a field has the keys, the app's one reading of it (`../../shell/typing`: the
       // event's target in, yes or no out, no hub), in place of a copy of its own, by the views with keys of their own.
       const typing = ["PdfAdapter.tsx", "ImageAdapter.tsx", "MediaAdapter.tsx"].includes(f) && m[1] === "../../shell/typing";

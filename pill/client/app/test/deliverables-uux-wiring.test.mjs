@@ -816,7 +816,10 @@ describe("Step 4 fix round", () => {
     assert.doesNotMatch(sendAllBody, /byHand\(\)/, "sendAll never pins Notes");
     assert.doesNotMatch(surf, /const sendAllNow = [^\n]*\n\s*byHand\(\)/);
     assert.doesNotMatch(surf, /notesByDefault = false;\s*\}\);/, "never cleared by a measure, only by the member's own toggle");
-    assert.match(surf, /const setNotesBy = \(on: boolean\) => \{\s*notesByDefault = false;\s*setNotesOpen\(on\);\s*\};/);
+    assert.match(surf, /const setNotesBy = \(on: boolean\) => \{\s*notesByDefault = false;\s*notesTouched = true;\s*setNotesOpen\(on\);\s*\};/);
+    // Expanded in the same mount (#59658): its own default then too, never over the host's word, a note asked for or a hand.
+    assert.match(surf, /if \(now === "fullpage" && was === "panel" && !notesTouched\) \{\s*notesByDefault = true;/);
+    assert.match(surf, /\} else if \(now === "panel" && notesByDefault\) \{\s*notesByDefault = false;\s*setNotesOpen\(false\);/);
     // `#19158`: Notes closing by any way lets go of the playhead's own anchor.
     assert.match(surf, /createEffect\(\s*notesOpen,\s*\(open\) => \{\s*if \(!open && untrack\(selection\)\?\.kind === "time"\) setSelection\(null\);\s*\},\s*\{ defer: true \},\s*\);/);
     assert.match(surf, /onPressedChange=\{\(on: boolean\) => setNotesBy\(on\)\}/);
@@ -853,6 +856,9 @@ describe("Step 4 fix round", () => {
   test("P2-7: every move that unmounts the file runs the close steps; unsaved Office edits are saved first", () => {
     assert.match(surf, /if \(placementCloses\(props\.placement, p\) && !\(await closeSteps\(\)\)\) return;/);
     assert.match(surf, /props\.closeCheck\?\.\(closeSteps\);/);
+    // Back closes nothing where the host keeps the mount (#59658), and closes through the steps where it does not.
+    assert.match(surf, /const goBack = \(\) => \(props\.onBack \? props\.onBack\(\) : void requestClose\(\)\);/);
+    assert.match(surf, /class="dlv-icon-btn dlv-back"[^>]*onClick=\{goBack\}/);
     assert.match(office, /const unguard = host\?\.guardClose\?\.\(guard\);/);
   });
 

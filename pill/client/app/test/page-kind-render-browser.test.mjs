@@ -1245,19 +1245,22 @@ const deepText = (root) => `(() => { const out = []; const walk = (n) => { if (n
  * Where a hub web page's tools stand in the Deliverable Surface (page code): which of the surface's places holds them
  * (its bar, the row under it, a phone's bottom bar), each tool's box, and the bar's own parts to hold them to.
  */
+/** The page's zoom among its tools, where the line has the room for it (adapters.css). */
+const ZOOMS = ["Zoom out", "100%, reset to fit", "Zoom in"];
 const surfaceAt = `(() => {
   const dlv = document.querySelector('section.dlv:has(.dla-html)');
   const t = dlv.querySelector('.dla-page-tools');
   const b = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { l: Math.round(r.left * 10) / 10, r: Math.round(r.right * 10) / 10, t: Math.round(r.top * 10) / 10, b: Math.round(r.bottom * 10) / 10, m: Math.round((r.top + r.bottom) / 2), w: Math.round(r.width), h: Math.round(r.height) }; };
   const named = (x) => x.textContent.trim() || x.getAttribute('aria-label');
-  const tools = [...t.querySelectorAll('button')];
+  // What is drawn: the page's zoom leaves the line where it has no room (a phone), for a place over the page's foot.
+  const tools = [...t.querySelectorAll('button')].filter((e) => e.getClientRects().length);
   const bar = dlv.querySelector(':scope > .dlv-bar');
   const barActs = [...bar.querySelectorAll('.dlv-bar-slot[data-slot=right] > :is(button, [role=button])')].filter((e) => e.getBoundingClientRect().width > 0);
   const title = bar.querySelector('.dlv-title');
   const tracks = [...t.querySelectorAll('.vsg')];
   return {
     where: t.closest('.dlv-bar') ? 'bar' : t.closest('.dlv-tool-row') ? 'row' : t.closest('.dlv-bottom') ? 'bottom' : 'own',
-    surface: b(dlv), labels: tools.map(named), boxes: tools.map(b), tracks: tracks.map(b),
+    surface: b(dlv), zoomOver: !!dlv.querySelector('.dla-zoom-over')?.getClientRects().length, labels: tools.map(named), boxes: tools.map(b), tracks: tracks.map(b),
     rows: [...new Set(tools.map((x) => { const r = x.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 6); }))].length,
     words: [...t.querySelectorAll('.vsg.vsg-w .vtw')].every((w) => w.getBoundingClientRect().width > 4),
     checked: tools.filter((x) => x.getAttribute('aria-checked') === 'true').map(named),
@@ -1330,7 +1333,8 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
       assert.equal(seen.ownBar, 0, `${name}: no bar and no foot of the view's own over or under the page`);
       // Its tools stand where the surface keeps every file's: the bar from 880px, the row under a narrower bar, a
       // phone's bottom bar; one line in each, every tool there.
-      assert.deepEqual(at.labels, ["Preview", "Source", "Desktop", "Mobile", "Light", "Dark", "Full screen"], `${name}: every tool, in one place`);
+      assert.deepEqual(at.labels, ["Preview", "Source", "Desktop", "Mobile", "Light", "Dark", ...(w > 600 ? ZOOMS : []), "Full screen"], `${name}: every tool, in one place`);
+      assert.equal(at.zoomOver, w <= 600, `${name}: its zoom drawn once: on the line, or over the page where that is full`);
       assert.equal(at.where, w >= 1024 ? "bar" : w > 600 ? "row" : "bottom", `${name}: in the surface's own place for tools: ${at.where}`);
       assert.equal(at.rows, 1, `${name}: one line, never two: ${J(at.boxes)}`);
       assert.equal(at.over, false, `${name}: nothing past its line`);
@@ -1445,7 +1449,7 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
       for (const bit of ["box-sizing", "addEventListener", "<style>"]) assert.ok(src.includes(bit), `${name}: the source says ${bit}`);
       const inSource = await app.run(surfaceAt);
       assert.deepEqual(inSource.checked.slice(0, 1), ["Source"], `${name}: Source in force`);
-      assert.deepEqual(inSource.off, ["Desktop", "Mobile", "Light", "Dark", "Full screen"], `${name}: the page's own tools wait, dimmed: ${J(inSource.off)}`);
+      assert.deepEqual(inSource.off, ["Desktop", "Mobile", "Light", "Dark", ...(w > 600 ? ZOOMS : []), "Full screen"], `${name}: the page's own tools wait, dimmed: ${J(inSource.off)}`);
       assert.deepEqual(inSource.boxes, was.boxes, `${name}: no tool moves as Source is pressed: Preview is still under the pointer`);
       await snap(app, sessions, join(shots, `surface-${name}-source.png`));
       await app.run(`${tool("Preview")}.click()`);
@@ -1545,7 +1549,7 @@ test("a hub web page beside its thread, Expanded and back, where moving the surf
     const row = await app.run(surfaceAt);
     console.log(`beside row ${J(row)}`);
     assert.equal(row.where, "row", "in the row under the Side Panel's bar");
-    assert.deepEqual(row.labels, ["Preview", "Source", "Desktop", "Mobile", "Light", "Dark"], "every tool on the panel's one line; Full screen is Expanded's");
+    assert.deepEqual(row.labels, ["Preview", "Source", "Desktop", "Mobile", "Light", "Dark", ...(row.surface.w >= 374 ? ZOOMS : [])], "every tool on the panel's one line; Full screen is Expanded's");
     assert.equal(row.rows, 1, `one line, never two: ${J(row.boxes)}`);
     assert.equal(row.over, false, "nothing past the row");
     assert.equal(row.ownRow, 0, "no row of the page's own in its view");
@@ -1565,7 +1569,7 @@ test("a hub web page beside its thread, Expanded and back, where moving the surf
     await alive("section.dlv[data-placement=fullpage]", "Expanded");
     assert.equal(await fresh("section.dlv[data-placement=fullpage]"), true, "a frame of its own after the move");
     const wide = await app.run(surfaceAt);
-    assert.deepEqual(wide.labels, ["Preview", "Source", "Desktop", "Mobile", "Light", "Dark", "Full screen"], "Expanded: Full screen with the rest");
+    assert.deepEqual(wide.labels, ["Preview", "Source", "Desktop", "Mobile", "Light", "Dark", ...(wide.surface.w >= 414 ? ZOOMS : []), "Full screen"], "Expanded: Full screen with the rest");
     assert.equal(wide.where, "bar", "in the bar itself: no line under it at this width");
     await snap(app, sessions, join(shots, "surface-expanded-from-sidepanel-dark.png"));
     await mark("section.dlv[data-placement=fullpage]");

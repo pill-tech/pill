@@ -62,6 +62,8 @@ class MainActivity : BridgeActivity() {
         getBridge()?.webView?.setBackgroundColor(ground)
         // No native focus rectangle over the page from a keyboard or D-pad (minSdk 26): the app draws no focus rings.
         getBridge()?.webView?.defaultFocusHighlightEnabled = false
+        // Two fingers over an HTML file's sandboxed frame: its page keeps those touches, so the shell hands the pinch on.
+        getBridge()?.webView?.let { FramePinchBridge(it).install() }
         PillNotifications.ensureChannels(this)
     }
 

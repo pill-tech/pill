@@ -26,7 +26,7 @@
 //   opens it. Source shows the markup as code. Its tools are the surface's own (`PageTools`, through `ChromeTools`): in
 //   its bar, the row under a narrow bar or a phone's bottom bar, never a second bar over the page.
 
-import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { DeliverableAdapter, DeliverableAdapterProps, SelectorOf } from "./types";
 import { capabilitiesFor, handles } from "./routing";
@@ -37,6 +37,8 @@ import { AddressGone, TEXT_WINDOW, firstWindow, moreToShow, nextWindow, rangeRea
 import type { RangeRead, TextView } from "./longText";
 import { isTicketAddress, readRanOut } from "./remint";
 import { useDeliverableHost } from "../hostContext";
+import { HTML_ZOOM_LEAST, HTML_ZOOM_MOST, htmlZoomKey, htmlZoomOf, htmlZoomStep } from "./htmlZoom";
+import { attachPinch, pinchWheelFactor, type Pinch } from "../pinch";
 import { codeSelector, emitIfValid, snippetHash, textSelector } from "./selectors";
 import { diffSide, linesOf, markdownOutline, renderedOccurrence, splitMermaid } from "./docs";
 import type { HunkRange } from "./docs";
@@ -1137,6 +1139,72 @@ function DiffView(props: DeliverableAdapterProps): JSX.Element {
 
 // ------------------------------------------------------------------ html
 
+/** A web page's zoom, kept by its view: Preview, Source and the surface's own moves never lose it. */
+interface PageZoom {
+  z: () => number;
+  /** Zooms to `z` (bounded), what of the page stands at `clientX` held there; at the page's middle when none is given. */
+  to: (z: number, clientX?: number) => void;
+  /** 100% again, for another file. */
+  reset: () => void;
+  /** The page's box now and the pinch heard on it, or none. */
+  box: (el: HTMLElement | null, pinch?: Pinch) => void;
+  /** The keys are on the page's box, which the page covers: its zoom, which they work, says so (`ZoomTool`). */
+  keys: () => boolean;
+  setKeys: (on: boolean) => void;
+  /** WebKit's own gesture zooms the page now: its Ctrl+wheel for the same pinch zooms nothing (`../pinch`). */
+  gesturing: () => boolean;
+}
+
+function usePageZoom(): PageZoom {
+  const [z, setZ] = createSignal(1, { ownedWrite: true });
+  const [keys, setKeys] = createSignal(false, { ownedWrite: true });
+  let box: HTMLElement | null = null;
+  let pinch: Pinch | null = null;
+  return {
+    z,
+    to: (want, clientX) => {
+      const to = htmlZoomOf(want);
+      if (to === untrack(z)) return;
+      // The view's own room (`viz/HtmlView`), which pans, and the page's frame in it; never full screen's.
+      const room = box?.querySelector<HTMLElement>(".viz:not(.vfull)>.vpw");
+      const frame = room?.querySelector<HTMLElement>("iframe.vfr");
+      const was = frame?.getBoundingClientRect();
+      const r = room?.getBoundingClientRect();
+      setZ(to);
+      if (!room || !frame || !was || !r || !(was.width > 0)) return;
+      const x = clientX === undefined ? r.left + r.width / 2 : Math.min(r.right, Math.max(r.left, clientX));
+      const at = Math.min(1, Math.max(0, (x - was.left) / was.width));
+      // Drawn at its new width first, or the pan would be held to the old one.
+      flush();
+      const now = frame.getBoundingClientRect();
+      room.scrollLeft += now.left + at * now.width - x;
+    },
+    reset: () => void setZ(1),
+    box: (el, p) => {
+      box = el;
+      pinch = p ?? null;
+    },
+    keys,
+    setKeys: (on) => void setKeys(on),
+    gesturing: () => !!pinch?.gesturing(),
+  };
+}
+
+/** A page's zoom, one capsule as its other tools' tracks are: out, the figure (pressed, back to how the page fits), in. */
+function ZoomTool(props: { zoom: PageZoom; class?: string; disabled?: boolean }): JSX.Element {
+  const z = () => props.zoom.z();
+  return (
+    <ToolGroup label="Zoom" class={`dla-zoomer${props.class ? ` ${props.class}` : ""}${props.zoom.keys() ? " has-keys" : ""}`}>
+      <IconTool icon="i-zoom-out" label="Zoom out" disabled={props.disabled || z() <= HTML_ZOOM_LEAST} onClick={() => props.zoom.to(htmlZoomStep(z(), -1))} />
+      <button type="button" class="dla-zoomer-n" title="Reset to fit" disabled={props.disabled} onClick={() => props.zoom.to(1)}>
+        <bdi dir="ltr" aria-live="polite">{`${Math.round(z() * 100)}%`}</bdi>
+        <span class="dla-vh">, reset to fit</span>
+      </button>
+      <IconTool icon="i-zoom-in" label="Zoom in" disabled={props.disabled || z() >= HTML_ZOOM_MOST} onClick={() => props.zoom.to(htmlZoomStep(z(), 1))} />
+    </ToolGroup>
+  );
+}
+
 /**
  * A web page drawn in Preview as the app's interactive view: read only here (no note, no event sent), the page alone,
  * filling the surface (its tools are the surface's, `PageTools`); a card's glimpse has neither. `page`: the hub's page
@@ -1144,8 +1212,12 @@ function DiffView(props: DeliverableAdapterProps): JSX.Element {
  * this device (`persist`): it may be anyone's. Drawn
  * afresh when the surface is moved by a plain re-insert (`surfaceMoves.ts`, WebKit), which reloads its frame: its state
  * comes back from this device, and the reload is never taken for the page going elsewhere.
+ *
+ * It zooms by its frame being drawn larger or smaller (`viz/zoomFit.ts`), its page never told. Fingers and a wheel over
+ * the frame are the page's own, which this document never hears: the phone and iPad apps hand on a pinch there
+ * (`data-pinch-iframe`: MainViewController.swift, FramePinchBridge.kt).
  */
-function LivePage(props: { page: string; html: string; adapter: DeliverableAdapterProps; host: HtmlViewHost }): JSX.Element {
+function LivePage(props: { page: string; html: string; adapter: DeliverableAdapterProps; host: HtmlViewHost; zoom: PageZoom; gone: boolean }): JSX.Element {
   const d = () => props.adapter.deliverable;
   const name = () => props.page || d().id;
   const live = () => `${name()}:${surfaceReparentRev()}`;
@@ -1154,8 +1226,29 @@ function LivePage(props: { page: string; html: string; adapter: DeliverableAdapt
   const whole = () => props.adapter.placement !== "inline";
   // The same words make the same page: a file read again unchanged never draws its frame afresh.
   const html = createMemo(() => (props.page ? props.html : previewDoc(props.html)));
+  let box: HTMLDivElement | undefined;
+  onSettled(() => {
+    const el = box;
+    if (!el) return;
+    const pinch = attachPinch(el, { zoom: () => untrack(props.zoom.z), zoomAt: (z, x) => props.zoom.to(z, x), enabled: () => whole() && !props.gone });
+    props.zoom.box(el, pinch);
+    return () => {
+      pinch.detach();
+      props.zoom.box(null);
+      props.zoom.setKeys(false);
+    };
+  });
   return (
-    <div class="dla-html-live">
+    <div
+      class="dla-html-live"
+      data-pinch-iframe={whole() ? "" : undefined}
+      tabindex={whole() ? "0" : undefined}
+      role={whole() ? "group" : undefined}
+      aria-label={whole() ? "Page preview" : undefined}
+      onFocus={(e) => props.zoom.setKeys(e.currentTarget.matches(":focus-visible"))}
+      onBlur={() => props.zoom.setKeys(false)}
+      ref={(el) => (box = el)}
+    >
       <Show when={live()} keyed>
         {(_key) => (
           <InteractiveHtmlView
@@ -1175,8 +1268,13 @@ function LivePage(props: { page: string; html: string; adapter: DeliverableAdapt
             onStatus={props.host.onStatus}
             onReady={props.host.onReady}
             onLeaveFull={props.host.onLeaveFull}
+            zoom={whole() ? props.zoom.z() : 1}
           />
         )}
+      </Show>
+      {/* A narrow surface's one line of tools has no room for it: it stands over the page's foot there (adapters.css). */}
+      <Show when={whole() && !props.gone}>
+        <ZoomTool zoom={props.zoom} class="dla-zoom-over" />
       </Show>
     </div>
   );
@@ -1191,8 +1289,8 @@ const PAGE_VIEWS: readonly TrackChoice[] = [
 /**
  * A web page's tools, drawn where the surface keeps every file's (`ChromeTools`: its bar from 880px of surface,
  * the row under a narrower bar, a phone's bottom bar), never a bar of the page's own over it: Preview or Source, then
- * how the page is seen (a desktop's width or a phone's, Light or Dark: the view's own tracks, `viz/HtmlView`) and Full
- * screen at the end. In Source the page's own tools stay where they are, dimmed, so Preview and Source never move
+ * how the page is seen (a desktop's width or a phone's, Light or Dark: the view's own tracks, `viz/HtmlView`; its zoom)
+ * and Full screen at the end. In Source the page's own tools stay where they are, dimmed, so Preview and Source never move
  * under the pointer. `full`: beside a thread the surface's own Expand, in the bar just above, is the one way to more
  * room; Full screen stands here once Expanded, and on a phone.
  */
@@ -1209,14 +1307,17 @@ function PageTools(props: {
   onFull: () => void;
   fullRef: (el: HTMLButtonElement) => void;
   toolsRef: (el: HTMLElement) => void;
+  zoom: PageZoom;
+  onKey: (e: KeyboardEvent) => void;
 }): JSX.Element {
   return (
     <ChromeTools label="Page view">
-      <span class="dla-page-tools" ref={props.toolsRef}>
+      <span class="dla-page-tools" ref={props.toolsRef} onKeyDown={(e) => props.onKey(e)}>
         <ViewTrack label="View" words value={props.source ? "source" : "preview"} choices={PAGE_VIEWS} onPick={(v) => props.onView(v === "source" ? "source" : "preview")} />
         <span class="dla-page-seen" role="group" aria-label="Page">
           <HtmlViewTracks narrow={props.narrow} dark={props.dark} disabled={props.off} onWidth={props.onWidth} onTheme={props.onTheme} />
         </span>
+        <ZoomTool zoom={props.zoom} disabled={props.off} />
         <Show when={props.full}>
           <IconTool icon="i-full" label="Full screen" class="dla-page-full" disabled={props.off} ref={props.fullRef} onClick={props.onFull} />
         </Show>
@@ -1333,7 +1434,29 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
     // Full screen left: the keyboard back on the surface's own Full screen.
     onLeaveFull: () => fullTool?.focus({ preventScroll: true }),
   };
-  // Another file in this view: its width and theme start afresh, and nothing of the last one's view is said.
+  const zoom = usePageZoom();
+  /** The page is drawn, with tools of its own: never in a card's glimpse, in Source, nor once its view closed. */
+  const zooms = () => props.placement !== "inline" && !source() && html() !== null && !live()?.gone;
+  const onKey = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !zooms()) return;
+    const z = htmlZoomKey(e.key, zoom.z());
+    if (z === null) return;
+    e.preventDefault();
+    zoom.to(z);
+  };
+  /** A Ctrl+wheel (a trackpad's pinch) on the page's box or its tools zooms the page, never the app. */
+  const wheels = (el: HTMLElement) =>
+    el.addEventListener(
+      "wheel",
+      (e) => {
+        if ((!e.ctrlKey && !e.metaKey) || !untrack(zooms)) return;
+        e.preventDefault();
+        if (zoom.gesturing()) return;
+        zoom.to(untrack(zoom.z) * pinchWheelFactor(e.deltaY, e.deltaMode), e.clientX);
+      },
+      { passive: false },
+    );
+  // Another file in this view: its width, theme and zoom start afresh, and nothing of the last one's view is said.
   let lastId: string | undefined;
   createEffect(
     () => props.deliverable.id,
@@ -1343,6 +1466,7 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
         setTheme(null);
         setLive(null);
         full = null;
+        zoom.reset();
       }
       lastId = id;
     },
@@ -1350,7 +1474,7 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
   /** The page's tools are the surface's wherever it has a bar: never in a card's glimpse. */
   const pageTools = () => props.placement !== "inline";
   return (
-    <div class="dla dla-html" data-placement={props.placement}>
+    <div class="dla dla-html" data-placement={props.placement} ref={wheels} onKeyDown={onKey}>
       <Show when={t.text() !== null || t.size() !== null} fallback={<Unread t={t} adapter={props} opening="Opening the page" title="This page can’t be opened here" />}>
         <Show when={pageTools()}>
           <PageTools
@@ -1364,7 +1488,12 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
             full={props.placement !== "panel"}
             onFull={() => full?.enterFull()}
             fullRef={(el) => (fullTool = el)}
-            toolsRef={(el) => (pageBar = el)}
+            toolsRef={(el) => {
+              pageBar = el;
+              wheels(el);
+            }}
+            zoom={zoom}
+            onKey={onKey}
           />
         </Show>
         {/* Over the page, never among its tools: a phone's one line of them has no room for it. In a card too, whose
@@ -1379,7 +1508,7 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
               when={html() !== null}
               fallback={<PageGate size={t.size() ?? 0} whole={t.whole()} onLoad={load} download={wholeSaver(surface)} downloading={!!surface?.downloading?.()} inline={props.placement === "inline"} />}
             >
-              <LivePage page={pageId()} html={html()!} adapter={props} host={host} />
+              <LivePage page={pageId()} html={html()!} adapter={props} host={host} zoom={zoom} gone={!!live()?.gone} />
             </Show>
           }
         >

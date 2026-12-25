@@ -501,7 +501,12 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
    page scrolls in its own frame, at its own size or drawn smaller (a desktop's width in a narrower room), so no strip
    is kept for a bar beside it and its ground runs to both edges. Mobile with room to spare is the view's own phone on
    a stage (canvas.css). Its Full screen (`.vhv.vfull`, drawn over the app, outside this) keeps its own look. */
-.dla-html-live{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+.dla-html-live{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+/* Zoomed (viz/zoomFit.ts), the stage pans the page sideways and nothing else: down the page is its frame's own scroll.
+   Left to right in any app, as the page's own box is. A phone zoomed on its stage stays in its middle. */
+.dla-html-live>.viz.vhv:not(.vfull)>.vpw[data-zoomed]{overflow-x:auto;scrollbar-width:thin;direction:ltr}
+.dla-html-live>.viz.vhv:not(.vfull)>.vpw[data-zoomed][data-staged]>.vps{margin-inline:auto;border-radius:var(--u-r-panel,12px)}
+.dla-html-live>.viz.vhv:not(.vfull)>.vpw[data-zoomed][data-staged]>.vps>.vfr{margin:0;border-radius:0}
 /* What of the page Preview leaves out: a line over it, on the bar's own tone and gutter. */
 .dla-html>.dla-page-linked{flex:none;margin:0;padding:8px var(--u-gutter);background:var(--u-panel);font:var(--u-t-small)}
 /* In a card, in line with the file's name above it (the head's 12px, less the crop's own 4px). */
@@ -519,11 +524,15 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
    tracks, canvas.css `.vsg`: pills, as everywhere they are drawn), and Full screen. In the bar they are one group before
    the bar's own actions. Under a narrower bar, and in a phone's bottom bar, they are one line the surface's width: the
    tracks from its start, under the bar's own first mark (the file's name, Back's arrow or the sidebar's toggle), and
-   Full screen at its end, under the bar's last action. Never a second line: under 420px of surface Preview and Source
-   are their glyphs. */
+   Full screen at its end, under the bar's last action. Never a second line: where their words do not fit, Preview and
+   Source are their glyphs, and where the zoom does not fit either it leaves the line (`.dla-zoom-over`). Each width below
+   is what the line then needs: 496px and 414px for 32px targets, 568px and 504px for 44px ones (a finger, or the phone's
+   frame whatever points at it); 40px and 52px less without Full screen, which the panel has not. */
 .dla-page-tools{display:flex;flex:1 1 auto;align-items:center;gap:8px;min-width:0}
 .dla-page-seen{display:inline-flex;flex:none;align-items:center;gap:8px}
 .dla-page-tools>.dla-page-full{margin-inline-start:auto}
+/* The narrowest phones (360px): four 44px-a-part groups are 364px with 8px between them. */
+@container dlv (max-width:367.98px){.dlv:not([data-placement=panel]) :is(.dla-page-tools,.dla-page-seen){gap:6px}}
 .dla-page-tools>.dlv-readout{margin-inline:0 4px}
 /* Under a finger a track is painted 36px behind its 44px parts and the part in force is a 32px face, as every tool of
    the surface's is. Full screen's own face is a pill beside them. */
@@ -548,10 +557,86 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
   }
 }
 .dlv-tool-row .dlv-tools:has(>.dla-page-tools),.dlv-bottom>.dlv-tools:has(>.dla-page-tools){flex:1 1 auto;margin:0}
-@container dlv (max-width:419px){
+/* In the one bar of an iPad on its side the tools take the name's room: a word at rest (Pinned, Delivered) goes first,
+   as it does on a narrow surface (deliverables.css), still read out. */
+@container dlv (min-width:880px) and (max-width:1099.98px){
+  .dlv:has(>.dlv-bar .dla-page-tools) .dlv-save:not(.is-error,.is-conflict){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+}
+@container dlv (max-width:495.98px){
   .dla-page-tools>.vsg.vsg-w>[data-slot=segmented-control-item]{padding:0}
   .dla-page-tools>.vsg.vsg-w .ic{display:block}
   .dla-page-tools>.vsg.vsg-w .vtw{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
+@media (pointer:coarse){
+  @container dlv (max-width:567.98px){
+    .dla-page-tools>.vsg.vsg-w>[data-slot=segmented-control-item]{padding:0}
+    .dla-page-tools>.vsg.vsg-w .ic{display:block}
+    .dla-page-tools>.vsg.vsg-w .vtw{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  }
+}
+@container dlv (max-width:567.98px){
+  html[data-u-at="phone"] .dla-page-tools>.vsg.vsg-w>[data-slot=segmented-control-item]{padding:0}
+  html[data-u-at="phone"] .dla-page-tools>.vsg.vsg-w .ic{display:block}
+  html[data-u-at="phone"] .dla-page-tools>.vsg.vsg-w .vtw{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
+/* The page's zoom: one capsule on the tracks' own tone and height, its figure between its two steps and one width, so
+   neither step moves under the pointer. */
+.dla-zoomer{--_h:min(36px,var(--u-tap,32px));position:relative;isolation:isolate;display:inline-flex;flex:none;align-items:center;gap:0;height:var(--u-tap,32px)}
+.dla-zoomer::before{content:"";position:absolute;z-index:-1;inset:calc((var(--u-tap,32px) - var(--_h)) / 2) 0;border-radius:var(--u-r-pill,999px);background:var(--u-step)}
+.dlv .dla-zoomer>.dlv-tool.is-icon{width:var(--u-tap,32px);min-width:var(--u-tap,32px);height:var(--u-tap,32px);padding:calc((var(--u-tap,32px) - var(--_h)) / 2);background-clip:content-box;border-radius:var(--u-r-pill,999px);background-color:transparent;color:var(--u-text-2)}
+.dla-zoomer-n{min-width:44px;height:var(--u-tap,32px);margin:0;padding:calc((var(--u-tap,32px) - var(--_h)) / 2) 0;border:0;border-radius:var(--u-r-pill,999px);background:none content-box;color:var(--u-text);font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap;cursor:pointer}
+.dla-zoomer-n:disabled{cursor:default}
+.dla-zoomer-n:active:not(:disabled){background-color:var(--dlv-over)}
+.dlv .dla-zoomer>:disabled{opacity:var(--u-dim,.45)}
+/* Where the keys are is a tone, never a ring (no-focus-outline.css), as a press and a pointer are: a step off the track and
+   off the floating capsule both, which `--dlv-over` alone is not in Dark, nor enough of one in Light. */
+.dla-zoomer{--dlv-over:color-mix(in srgb,var(--u-text) 10%,var(--u-control))}
+html[data-mode="paper"] .dla-zoomer{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
+/* Over the page its ground is a step deeper in Light, so the keys' tone is too. */
+html[data-mode="paper"] .dla-zoom-over{--dlv-over:color-mix(in srgb,var(--u-text) 20%,var(--u-ground))}
+.dlv .dla-zoomer>:is(.dlv-tool.is-icon,.dla-zoomer-n):focus-visible:not(:disabled){background-color:var(--dlv-over);color:var(--u-text)}
+/* The keys on the page itself, which covers the box they are on: the capsule they work, whole. */
+.dlv .dla-zoomer.has-keys::before{background:var(--dlv-over)}
+@media (hover:hover){.dlv .dla-zoomer>.dlv-tool.is-icon:hover:not(:disabled){color:var(--u-text)}.dla-zoomer-n:hover:not(:disabled){background-color:var(--dlv-over)}}
+/* Where the line of tools has no room for it (a phone, a narrow Side Panel) the capsule stands over the page's foot
+   instead: flat, on the tone of what floats, painted as tall as the tracks and clear of the bar that pans a zoomed page. */
+.dla-zoomer.dla-zoom-over{display:none;position:absolute;z-index:1;inset-block-end:calc(20px - (var(--u-tap,32px) - var(--_h)) / 2);inset-inline-end:16px}
+.dla-zoomer.dla-zoom-over::before{background:var(--u-float)}
+@container dlv (max-width:413.98px){
+  .dlv:not([data-placement=panel]) .dla-page-tools>.dla-zoomer{display:none}
+  .dlv:not([data-placement=panel]) .dla-zoomer.dla-zoom-over{display:inline-flex}
+}
+@container dlv (max-width:373.98px){
+  .dlv .dla-page-tools>.dla-zoomer{display:none}
+  .dlv .dla-zoomer.dla-zoom-over{display:inline-flex}
+}
+@media (pointer:coarse){
+  @container dlv (max-width:503.98px){
+    .dlv:not([data-placement=panel]) .dla-page-tools>.dla-zoomer{display:none}
+    .dlv:not([data-placement=panel]) .dla-zoomer.dla-zoom-over{display:inline-flex}
+  }
+  @container dlv (max-width:451.98px){
+    .dlv .dla-page-tools>.dla-zoomer{display:none}
+    .dlv .dla-zoomer.dla-zoom-over{display:inline-flex}
+  }
+}
+@container dlv (max-width:503.98px){
+  html[data-u-at="phone"] .dlv:not([data-placement=panel]) .dla-page-tools>.dla-zoomer{display:none}
+  html[data-u-at="phone"] .dlv:not([data-placement=panel]) .dla-zoomer.dla-zoom-over{display:inline-flex}
+}
+@container dlv (max-width:451.98px){
+  html[data-u-at="phone"] .dlv .dla-page-tools>.dla-zoomer{display:none}
+  html[data-u-at="phone"] .dlv .dla-zoomer.dla-zoom-over{display:inline-flex}
+}
+/* A phone on its side (`data-short-wide`) has its tools in the one bar, beside the name and the file's own actions: the
+   zoom stands over the page there at any width, so Full screen is never scrolled out of the bar, and Preview and Source
+   are their glyphs until the bar holds their words too. */
+.dlv[data-placement=mobile][data-short-wide=true] .dla-page-tools>.dla-zoomer{display:none}
+.dlv[data-placement=mobile][data-short-wide=true] .dla-zoomer.dla-zoom-over{display:inline-flex}
+@container dlv (max-width:799.98px){
+  .dlv[data-placement=mobile][data-short-wide=true] .dla-page-tools>.vsg.vsg-w>[data-slot=segmented-control-item]{padding:0}
+  .dlv[data-placement=mobile][data-short-wide=true] .dla-page-tools>.vsg.vsg-w .ic{display:block}
+  .dlv[data-placement=mobile][data-short-wide=true] .dla-page-tools>.vsg.vsg-w .vtw{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 }
 /* Outside a surface (no bar to stand in), the tools are a row of the view's own, on the same gutter. */
 .dla>.dlv-tools:has(>.dla-page-tools){flex:none;box-sizing:border-box;min-height:calc(var(--u-tap,32px) + 12px);padding:6px var(--u-gutter)}

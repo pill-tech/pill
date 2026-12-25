@@ -118,6 +118,7 @@ export interface DeliverableViewProps
   extends Pick<
     DeliverableSurfaceProps,
     | "onClose"
+    | "onBack"
     | "context"
     | "backLabel"
     | "closeLabel"
@@ -1251,7 +1252,7 @@ export function DeliverableView(props: DeliverableViewProps) {
             <header class="dlv-bar">
               <div class="dlv-bar-slot" data-slot="left">
                 <Show when={props.placement !== "panel"}>
-                  <button type="button" class="dlv-icon-btn dlv-back" aria-label={props.backLabel ?? "Close"} title={props.backLabel ?? "Close"} onClick={() => props.onClose!()}>
+                  <button type="button" class="dlv-icon-btn dlv-back" aria-label={props.backLabel ?? "Close"} title={props.backLabel ?? "Close"} onClick={() => (props.onBack ?? props.onClose!)()}>
                     <Ic i="i-back" />
                   </button>
                 </Show>
@@ -1295,6 +1296,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         compare={before()}
         canCompare={isDeliverable() && hasCompare(revisions(), proposedCount())}
         onClose={props.onClose}
+        onBack={props.onBack}
         onSteer={thread() ? steer : undefined}
         onOpenThread={props.onOpenThread}
         remintFileUrl={remint}

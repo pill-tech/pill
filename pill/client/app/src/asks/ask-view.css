@@ -254,6 +254,9 @@ html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,
   .akp-file[data-placement="panel"] .dlv[data-notes=open] :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head)::after{background-size:var(--_well-r) 100%,0 0}
   .akp-file[data-placement="panel"] .dlv[data-notes=open]:is([dir=rtl],[dir=rtl] *) :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head)::after{background-size:0 0,var(--_well-r) 100%}
 }
+/* The file's place while it is over the window (PinFrame.tsx): as tall as the file in the column, here and for a sheet
+   below, so the page behind keeps its length and its scroll. */
+.akp-hold{height:clamp(360px,58vh,560px)}
 /* A large page's card and a file that did not open stand in the middle of the pin: its height stays the file's own, so
    Approve under it never moves as the file opens. */
 .akp-file[data-placement="panel"] .dla-html>.dla-page-gate{margin:auto}
@@ -265,7 +268,8 @@ html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,
    Notice Focus. 180px off the dynamic height leaves the app's top inset, the Dock and Notice Focus's sticky foot their
    room; the floor still leaves a short phone's grid rows (sheet.css keeps the tools to one row in a pin). It stands
    before the overlay rule below, of the same specificity, so Expanded and Compare (fixed, --app-h) win. */
-@media (max-width:600px),(pointer:coarse){.akp-file:has(.dlv-office-sheet){height:clamp(440px,calc(100dvh - 180px),620px)}}
+@media (max-width:600px),(pointer:coarse){.akp-file:has(.dlv-office-sheet){height:clamp(440px,calc(100dvh - 180px),620px)}
+  .akp-file:has(.dlv-office-sheet)+.akp-hold{height:clamp(440px,calc(100dvh - 180px),620px)}}
 .akp-file:is([data-placement="compare"],[data-placement="fullpage"]){position:fixed;inset:var(--vv-top,0px) 0 auto 0;z-index:30;height:var(--app-h,min(100%,100dvh));border:0;border-radius:0;background:var(--u-ground);
   box-sizing:border-box;padding:var(--u-safe-t,0px) var(--u-safe-r,0px) 0 var(--u-safe-l,0px)}
 /* Over the window the box is fixed, out of the app's safe-area padding: it keeps the file's bar clear of the status bar

@@ -360,7 +360,7 @@ function surfaceLeaves(next: Place, from: Place): boolean | Promise<boolean> {
   return check();
 }
 
-/** Mounts the shared file again (a move in place that ran its close steps, Back from Expanded in place). */
+/** Mounts the shared file again: a move in place that ran its close steps (Back from Compare), never Expand and back. */
 export function remountSurface(): void {
   loaded = null;
   phaseState = null;
@@ -408,6 +408,7 @@ export function SharedSurfaceHost(): JSX.Element {
               }}
               fallback={p().fallback}
               onClose={p().onClose}
+              onBack={p().onBack}
               context={p().context}
               backLabel={p().backLabel}
               closeLabel={p().closeLabel}

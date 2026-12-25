@@ -334,14 +334,24 @@ export function mountKey(adapterId: string, deliverableId: string, revisionId: s
   return `${adapterId}|${deliverableId}|${revisionId ?? ""}`;
 }
 
+/** The moves that show the same file, at the same revision, in the same mount: only its size and its bar change. */
+const SAME_MOUNT: readonly (readonly [DeliverablePlacement, DeliverablePlacement])[] = [
+  ["panel", "fullpage"],
+  ["panel", "mobile"],
+  ["fullpage", "mobile"],
+  ["fullpage", "compare"],
+];
+
 /**
- * Whether moving the surface from one placement to another runs its close steps first (`#13256` P2-7): every move but
- * Expanded and Compare turned into each other, which keep the same host and the same mount. A host that keeps the same
- * mount across such a move mounts the file again after it (`#14990` P2-N1).
+ * Whether moving the surface from one placement to another runs its close steps first (`#13256` P2-7). Expand and back
+ * (the panel, Expanded, a phone's Full screen), and Expanded and Compare turned into each other, never do: what was
+ * loaded stays as it is, its scroll, zoom and unsaved edits with it (`#59658`). Any other move does, and a host that
+ * keeps the same mount across one mounts the file again after it (`#14990` P2-N1). A move that takes the surface to
+ * another host is that host's to guard (`sharedSurface.tsx` `surfaceStays`).
  */
 export function placementCloses(from: DeliverablePlacement, to: DeliverablePlacement): boolean {
   if (from === to) return false;
-  return !((from === "fullpage" && to === "compare") || (from === "compare" && to === "fullpage"));
+  return !SAME_MOUNT.some(([a, b]) => (from === a && to === b) || (from === b && to === a));
 }
 
 export type MountStep = "keep" | "remount" | "hold";

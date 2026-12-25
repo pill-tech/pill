@@ -263,7 +263,7 @@ test("what a pull is told by its hosts: what is unsaved, its close steps, and on
   // Only a picture that holds the file's card stands in for the screen, and only as that screen is truly left.
   assert.match(page, /onLeave\(\(\) => \{[\s\S]{0,420}?if \(seen && cardIn\(seen\.el, props\.id\)\) coverUntilDrawn\([\s\S]{0,140}?markSwipeBackCommitted\(\);\s*landed\(\);\s*\}\);/);
   assert.match(src("deliverables/DeliverableOverlay.tsx"), /unsaved: [^\n]+\n\s*steps: [^\n]+\n\s*leave: \(landed\) => \{\s*closeDeliverableOverlay\(o, \{ landed \}\);/);
-  for (const host of ["asks/AskPin.tsx", "asks/NoticeView.tsx"]) assert.match(src(host), /<PinFrame [^\n]*unsaved=\{[^\n]*steps=\{/, host);
+  for (const host of ["asks/AskPin.tsx", "asks/NoticeView.tsx"]) assert.match(src(host), /<PinFrame [^\n]*unsaved=\{\(\) => !expanded\(\) && [^\n]*steps=\{async \(\) => expanded\(\) \|\| /, `${host}: from Expanded nothing is closed, so nothing is asked`);
 });
 
 test("the stylesheet: a pull lifts the page's pane alone, Compare turns round, its curve is the token", () => {
