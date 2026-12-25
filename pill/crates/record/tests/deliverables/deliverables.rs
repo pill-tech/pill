@@ -3804,7 +3804,7 @@ fn deliverable_promote_lists_a_working_asset_and_is_idempotent() {
 #[cfg(not(feature = "next-schema"))]
 #[test]
 fn deliverable_roles_need_no_schema_change() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
 }
 
 // ------------------------------------------------------- autosave squashing

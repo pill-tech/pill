@@ -527,13 +527,17 @@ async fn the_full_surface_lists_every_tool_and_no_tool_find_or_tool_run() {
     // Its tier's tools, and a sandbox's own (`sandbox_preview`,
     // `sandbox_destroy`), offered to every thread but a contact's.
     // But a pull request card's two, which this hub, of the Stable track,
-    // does not offer (`Config::withheld_tools`), and the card tools, for it
-    // does not say its cards are on (`WayIn::cards_enabled`).
+    // does not offer (`Config::withheld_tools`), the card tools, for it does
+    // not say its cards are on (`WayIn::cards_enabled`), and the snippet
+    // tools, for it does not offer synced snippets
+    // (`Catalog::without_synced_snippets`).
     let withheld = pill_hub::integrations::git_forge::TOOLS;
     assert!(withheld.iter().all(|tool| !names.contains(tool)), "{names:?}");
     let cards = pill_hub::cards::TOOLS;
     assert!(cards.iter().all(|card| pill_hub::tools::WORKER_TOOLS.contains(card) && !names.contains(card)), "{names:?}");
-    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - withheld.len() - cards.len() + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
+    let snippets = pill_hub::tools::SNIPPET_TOOLS;
+    assert!(snippets.iter().all(|snippet| pill_hub::tools::WORKER_TOOLS.contains(snippet) && !names.contains(snippet)), "{names:?}");
+    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - withheld.len() - cards.len() - snippets.len() + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
     for (n, tool) in [TOOL_FIND, TOOL_RUN].into_iter().enumerate() {
         let why = call(&mut w, &format!("meta-{n}"), &tid, tool, json!({ "query": "wiki", "name": "wiki_index" })).await.unwrap_err();
         assert!(why.contains("is not one of this thread's tools"), "{tool}: {why}");
