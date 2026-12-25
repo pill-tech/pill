@@ -5248,12 +5248,12 @@ impl<'a> Seer<'a> {
     /// gave, the `waiting_on` of a question asked of it, and each peer
     /// question it asked (its words with it). A path with its id as one of
     /// its segments (a folder of that thread's own) goes too: the row's
-    /// `folder`, an entry of `paths` or `node_paths`, a queued attachment's
-    /// `path`. Anywhere else a value that is exactly its id is dropped (in
-    /// `origin`, a queued message's `by`, `cut_for`, `waits_on_helpers`, and
-    /// any field to come), and what it says beside it stays, so `origin`
-    /// still says a thread started it, never which. Free text is not
-    /// scrubbed. A list left empty goes too.
+    /// `folder`, an entry of `paths`, `granted_paths` or `node_paths`, a
+    /// queued attachment's `path`. Anywhere else a value that is exactly its
+    /// id is dropped (in `origin`, a queued message's `by`, `cut_for`,
+    /// `waits_on_helpers`, and any field to come), and what it says beside it
+    /// stays, so `origin` still says a thread started it, never which. Free
+    /// text is not scrubbed. A list left empty goes too.
     fn hide_unseen_threads(&self, row: &mut Value) {
         let Some(fields) = row.as_object_mut() else { return };
         let own = fields.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -5278,6 +5278,9 @@ impl<'a> Seer<'a> {
         if let Some(Value::Array(paths)) = fields.get_mut("paths") {
             paths.retain(|path| !path_names_unseen(path));
         }
+        if let Some(Value::Array(granted_paths)) = fields.get_mut("granted_paths") {
+            granted_paths.retain(|path| !path_names_unseen(path));
+        }
         if let Some(Value::Array(grants)) = fields.get_mut("node_paths") {
             grants.retain(|grant| !grant.get("path").is_some_and(path_names_unseen));
         }
@@ -5292,7 +5295,7 @@ impl<'a> Seer<'a> {
         }
         drop_ids(row, &unseen);
         let Some(fields) = row.as_object_mut() else { return };
-        for list in ["peer_questions", "waits_on_helpers", "paths", "node_paths", "granted_threads"] {
+        for list in ["peer_questions", "waits_on_helpers", "paths", "granted_paths", "node_paths", "granted_threads"] {
             if fields.get(list).and_then(Value::as_array).is_some_and(|items| items.is_empty()) {
                 fields.remove(list);
             }
@@ -10062,6 +10065,7 @@ mod thread_refs {
             "origin": { "kind": "member", "member": "mem_01JD0000000000000000000001" },
             "folder": format!("/home/me/.pill/node/threads/{hidden}/wt"),
             "paths": [format!("~/.pill/node/threads/{hidden}/attachments/spec.pdf"), format!("~/.pill/node/threads/{seen}/notes.md"), "~/work/books"],
+            "granted_paths": [format!("~/.pill/node/threads/{hidden}/attachments/spec.pdf"), format!("~/.pill/node/threads/{seen}/notes.md"), "~/work/books"],
             "node_paths": [
                 { "node": "nod_01JD0000000000000000000001", "path": format!("C:\\pill\\threads\\{hidden}\\out") },
                 { "node": "nod_01JD0000000000000000000001", "path": format!("/srv/threads/{seen}") },
@@ -10081,6 +10085,7 @@ mod thread_refs {
         assert!(!row.to_string().contains(HIDDEN), "{row}");
         assert!(row.get("folder").is_none(), "{row}");
         assert_eq!(row["paths"], json!([format!("~/.pill/node/threads/{ME}/notes.md"), "~/work/books"]));
+        assert_eq!(row["granted_paths"], json!([format!("~/.pill/node/threads/{ME}/notes.md"), "~/work/books"]));
         assert_eq!(row["node_paths"], json!([{ "node": "nod_01JD0000000000000000000001", "path": format!("/srv/threads/{ME}") }]));
         assert_eq!(row["queued"][0]["attachments"][0], json!({ "id": "att_1", "name": "spec.pdf" }), "only the path goes");
         assert_eq!(row["queued"][0]["attachments"][1]["path"], format!("/home/me/.pill/node/threads/{ME}/plan.md"));
@@ -10089,9 +10094,10 @@ mod thread_refs {
         // Every path through it: the lists go whole.
         let mut only_hidden = pathed(HIDDEN, ME);
         only_hidden["paths"] = json!([format!("~/.pill/node/threads/{HIDDEN}/a"), format!("{HIDDEN}/b")]);
+        only_hidden["granted_paths"] = json!([format!("~/.pill/node/threads/{HIDDEN}/a")]);
         only_hidden["node_paths"] = json!([{ "node": "nod_01JD0000000000000000000001", "path": format!("/srv/{HIDDEN}") }]);
         let row = seer.see(RowCollection::Threads, only_hidden).expect("the peer is seen");
-        assert!(row.get("paths").is_none() && row.get("node_paths").is_none(), "{row}");
+        assert!(row.get("paths").is_none() && row.get("granted_paths").is_none() && row.get("node_paths").is_none(), "{row}");
 
         // A segment that only holds its id within it is not a folder of it.
         let mut near = pathed(HIDDEN, ME);

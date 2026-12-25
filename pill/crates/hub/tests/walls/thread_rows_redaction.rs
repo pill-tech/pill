@@ -219,6 +219,11 @@ async fn a_seen_threads_row_never_names_a_thread_its_reader_may_not_see() {
     let refused = as_mine.cmd("thread.create", json!({ "title": "Into Books", "project": books, "harness": "a-harness", "paths": [spec] })).expect_err("the assistant starts no thread in a project");
     assert_eq!(refused["ok"], false, "{refused}");
     let fetch = thread_of(&as_mine.created("thread.create", json!({ "title": "Fetch", "harness": "a-harness", "paths": [spec, "~/work/books"] })));
+    // One the member starts with paths of his own naming, each let read by
+    // his word (`granted_paths`): one through the assistant's folder, one
+    // through an open peer's, one through no thread's.
+    let (through_mine, through_ledger) = (format!("/srv/shared/{mine}/brief.md"), format!("/srv/shared/{ledger}/notes.md"));
+    let reading = thread_of(&member.created("thread.create", json!({ "title": "Reading", "project": books, "harness": "a-harness", "paths": [through_mine, through_ledger, "~/work/books"] })));
     // The assistant asks the open worker something: the question names it.
     let question = "Is the ledger closed for the quarter?";
     apply(&hub, "ask-ledger", Actor::Thread { thread: mine.clone() }, Command::ThreadAskPeer(ThreadAskPeer { thread: ledger.clone(), text: question.into(), blocking: false, wait: None })).await;
@@ -233,6 +238,8 @@ async fn a_seen_threads_row_never_names_a_thread_its_reader_may_not_see() {
     assert_eq!(row_of(&all, &errand)["parent"], json!({ "thread": mine, "as": "helper" }));
     assert_eq!(row_of(&all, &errand)["folder"], mine_folder.as_str());
     assert_eq!(row_of(&all, &fetch)["paths"][0], spec.as_str(), "the premise: the assistant's own thread holds its folder");
+    assert_eq!(row_of(&all, &fetch)["granted_paths"], json!([spec]), "the premise: only the assistant's own folder was its to give");
+    assert_eq!(row_of(&all, &reading)["granted_paths"], json!([through_mine, through_ledger, "~/work/books"]), "the premise: all the member named he gave");
     let asked_of = row_of(&all, &ledger);
     assert_eq!(asked_of["peer_questions"][0]["from"], mine.as_str(), "the premise: {asked_of}");
     assert_eq!(asked_of["peer_questions"][0]["text"], question);
@@ -241,12 +248,12 @@ async fn a_seen_threads_row_never_names_a_thread_its_reader_may_not_see() {
 
     // Each reader, what it must be given, and what it must never be named.
     let open_hidden = vec![mine.clone(), maya.clone(), audit.clone(), vaulted.clone(), vault_asked.clone()];
-    let open_given = vec![shipped.clone(), asked.clone(), digs.clone(), errand.clone(), ledger.clone(), fetch.clone()];
+    let open_given = vec![shipped.clone(), asked.clone(), digs.clone(), errand.clone(), ledger.clone(), fetch.clone(), reading.clone()];
     let readers: Vec<(&str, ThreadId, Vec<ThreadId>, Vec<ThreadId>)> = vec![
         ("an open worker", ledger.clone(), open_given.clone(), open_hidden.clone()),
         ("a Home thread", home.clone(), open_given.clone(), open_hidden.clone()),
         ("the open Hive", hive.clone(), open_given.clone(), open_hidden.clone()),
-        ("a sealed thread", audit.clone(), vec![vaulted.clone(), vault_asked.clone()], vec![mine.clone(), maya.clone(), ledger.clone(), home.clone(), hive.clone(), shipped.clone(), asked.clone(), straddler.clone(), errand.clone()]),
+        ("a sealed thread", audit.clone(), vec![vaulted.clone(), vault_asked.clone()], vec![mine.clone(), maya.clone(), ledger.clone(), home.clone(), hive.clone(), shipped.clone(), asked.clone(), straddler.clone(), errand.clone(), reading.clone()]),
         ("the straddler", straddler.clone(), vec![straddler.clone()], vec![mine.clone(), maya.clone(), audit.clone()]),
     ];
     for (who, reader, given, hidden) in &readers {
@@ -262,7 +269,7 @@ async fn a_seen_threads_row_never_names_a_thread_its_reader_may_not_see() {
         let mut answers = vec![
             ("full", full.clone()),
             ("brief", read_all(&mut client, json!({ "collection": "threads", "limit": 1000, "view": "brief" }))),
-            ("fields", read_all(&mut client, json!({ "collection": "threads", "limit": 1000, "view": "full", "fields": ["id", "parent", "origin", "queued", "turn_by", "cut_for", "waits_on_helpers", "peer_questions", "waiting_on", "folder", "paths", "node_paths"] }))),
+            ("fields", read_all(&mut client, json!({ "collection": "threads", "limit": 1000, "view": "full", "fields": ["id", "parent", "origin", "queued", "turn_by", "cut_for", "waits_on_helpers", "peer_questions", "waiting_on", "folder", "paths", "granted_paths", "node_paths"] }))),
             ("brief fields", read_all(&mut client, json!({ "collection": "threads", "limit": 1000, "view": "brief", "fields": ["id", "parent"] }))),
         ];
         for thread in given {
@@ -311,6 +318,17 @@ async fn a_seen_threads_row_never_names_a_thread_its_reader_may_not_see() {
             assert_eq!(row_of(&full, &fetch)["paths"], json!(["~/work/books"]), "{who}");
             let by_id = read(&mut client, json!({ "collection": "threads", "id": fetch, "fields": ["id", "paths"] }));
             assert_eq!(row_of(&by_id, &fetch)["paths"], json!(["~/work/books"]), "{who}: {by_id}");
+            // So with those the member let it read (`granted_paths`), whole
+            // or asked for by name: only the one through the assistant's
+            // folder goes, and a list of nothing else goes whole.
+            let named = json!({ "collection": "threads", "limit": 1000, "view": "full", "fields": ["id", "granted_paths"] });
+            for (how, rows) in [("full", full.clone()), ("fields", read_all(&mut client, named))] {
+                assert_eq!(row_of(&rows, &reading)["granted_paths"], json!([through_ledger, "~/work/books"]), "{who} ({how})");
+                let row = row_of(&rows, &fetch);
+                assert!(row.get("granted_paths").is_none(), "{who} is told no empty list ({how}): {row}");
+            }
+            let by_id = read(&mut client, json!({ "collection": "threads", "id": fetch, "fields": ["id", "granted_paths"] }));
+            assert_eq!(row_of(&by_id, &fetch), json!({ "id": fetch }), "{who}: {by_id}");
         }
         if reader == &straddler {
             for view in ["full", "brief"] {
@@ -337,6 +355,8 @@ async fn a_seen_threads_row_never_names_a_thread_its_reader_may_not_see() {
     assert_eq!(row_of(&full, &ledger)["peer_questions"][0]["from"], mine.as_str(), "{full}");
     let own = read(&mut assistant, json!({ "collection": "threads", "id": fetch, "fields": ["id", "paths"] }));
     assert_eq!(row_of(&own, &fetch)["paths"][0], spec.as_str(), "{own}");
+    assert_eq!(row_of(&full, &fetch)["granted_paths"], json!([spec]), "{full}");
+    assert_eq!(row_of(&full, &reading)["granted_paths"], json!([through_mine, through_ledger, "~/work/books"]), "{full}");
     // And the member, every row as it is, brief too.
     let brief = member.get("read", json!({ "name": "record.rows", "args": { "collection": "threads", "id": straddler, "view": "brief" } }));
     assert_eq!(row_of(&brief, &straddler)["parent"], audit.as_str(), "{brief}");
