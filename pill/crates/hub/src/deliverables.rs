@@ -1861,8 +1861,13 @@ fn text(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
 
+/// An id's field, with no `description` when it is empty.
 fn id_field(prefix: &str, description: &str) -> Value {
-    json!({ "type": "string", "pattern": format!("^{prefix}[0-9A-HJKMNP-TV-Z]{{26}}$"), "description": description })
+    let mut field = json!({ "type": "string", "pattern": format!("^{prefix}[0-9A-HJKMNP-TV-Z]{{26}}$") });
+    if !description.is_empty() {
+        field["description"] = json!(description);
+    }
+    field
 }
 
 /// The patches a thread may send. Two tools carry it, each held to 2 KB as
@@ -1874,20 +1879,20 @@ fn patches_field() -> Value {
         "type": "array",
         "minItems": 1,
         "maxItems": PATCHES_MOST,
-        "description": "All or none. `expect`/`expect_text` must match what is there. A wrong field is refused with those its `op` takes.",
+        "description": "All or none. `expect`/`expect_text` must match now. A refusal lists its `op`'s fields.",
         "items": {
             "type": "object",
             "required": ["op"],
             "properties": {
                 "op": {
                     "enum": PATCH_OPS,
-                    "description": "Word: text edits take `track_changes`, `author`; accept/reject `revision_ids`, `author` or `all`; comments `text`, `author`, `comment_id`; cells `row`, `col`.",
+                    "description": "Word: edits `track_changes`, `author`; accept/reject `revision_ids`, `author` or `all`; comments `text`, `author`, `comment_id`; cells `row`, `col`.",
                 },
-                "sheet": { "description": "Name, or 0-based index." },
+                "sheet": { "description": "Name or 0-based index." },
                 "cell": { "type": "string" },
                 "value": {},
                 "formula": text("Without `=`."),
-                "expect": { "type": "object", "description": "`xlsx_*`: `{value?, formula?}` held now." },
+                "expect": { "type": "object", "description": "`xlsx_*`: `{value?, formula?}` now." },
                 "new_name": { "type": "string" },
                 "block_index": { "type": "integer" },
                 "para_id": { "type": "string" },
@@ -1927,7 +1932,7 @@ const PATCH_OPS: [&str; 18] = [
 ];
 
 fn deliverable_field() -> Value {
-    id_field("del_", "The deliverable.")
+    id_field("del_", "")
 }
 
 /// The ten deliverable tools as a thread is offered them, compact: the six
@@ -1938,15 +1943,15 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: INSPECT.to_owned(),
-            description: "Read a deliverable's live file bytes/structure (sheets, blocks, slides, text preview, `head_revision`); requires file read access. For metadata/head/proposals without reading file bytes, use `deliverables_get`. `range` (A1) with `sheet` reads cells. A PNG, JPEG, GIF or WebP is shown; `deliverable_save` saves the full file.".to_owned(),
+            description: "Read a deliverable's live file (sheets, blocks, slides, text preview, `head_revision`); needs file read access. Metadata, head, proposals alone: `deliverables_get`. Shows PNG, JPEG, GIF, WebP. Full file: `deliverable_save`.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
                     "deliverable": deliverable_field(),
-                    "sheet": { "description": "Sheet name, or 0-based index; default the first." },
+                    "sheet": { "description": "Name or 0-based index; default first." },
                     "range": text("Cells to read, A1 (`B2:D10`)."),
-                    "max_items": { "type": "integer", "minimum": 1, "maximum": ITEMS_MOST, "description": "Most items per list. Default 50." },
-                    "max_px": { "type": "integer", "minimum": crate::visual_render::THUMB_PX_LEAST, "maximum": crate::visual_render::THUMB_PX_MOST, "description": "A smaller PNG: most pixels per side." },
+                    "max_items": { "type": "integer", "minimum": 1, "maximum": ITEMS_MOST, "description": "Per list; default 50." },
+                    "max_px": { "type": "integer", "minimum": crate::visual_render::THUMB_PX_LEAST, "maximum": crate::visual_render::THUMB_PX_MOST, "description": "A smaller PNG: most px per side." },
                 },
                 "required": ["deliverable"],
             })),
@@ -1955,12 +1960,12 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PATCH.to_owned(),
-            description: "Edit an Office deliverable with typed patches, verified before writing. `writable: false` in `deliverable_inspect`: MUST pass `propose_only: true` (else `write_refused`). Active human edits also propose. Moved head: `stale_revision`.".to_owned(),
+            description: "Edit an Office deliverable with typed patches, verified first. `writable: false` in `deliverable_inspect`: MUST pass `propose_only: true` (else `write_refused`). Active human edits also propose. Moved head: `stale_revision`.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
-                    "deliverable": id_field("del_", ""),
-                    "base_revision": id_field("rev_", "The head you read."),
+                    "deliverable": deliverable_field(),
+                    "base_revision": id_field("rev_", "Head you read."),
                     "patches": patches_field(),
                     "summary": text("One line."),
                     "propose_only": { "type": "boolean" },
@@ -1972,12 +1977,12 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROPOSE.to_owned(),
-            description: "Propose typed patches to an Office deliverable against `base_revision` (its head), verified, for a person to accept or reject; the file is never written.".to_owned(),
+            description: "Propose typed patches to an Office deliverable, verified, for a person to accept or reject; never writes the file.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
-                    "deliverable": id_field("del_", ""),
-                    "base_revision": id_field("rev_", "The head you read."),
+                    "deliverable": deliverable_field(),
+                    "base_revision": id_field("rev_", "Head you read."),
                     "patches": patches_field(),
                     "summary": text("One line."),
                 },
@@ -1988,14 +1993,14 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: DIFF.to_owned(),
-            description: "Compare two revisions of a deliverable (`from_revision`, `to_revision`; list revision ids and lineage with `deliverables_revisions` first): cells, paragraphs and slides (0-based) or lines, with a one-line summary.".to_owned(),
+            description: "Compare two deliverable revisions (ids and lineage: `deliverables_revisions`): cells, paragraphs, slides (0-based) or lines, and a summary.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
                     "deliverable": deliverable_field(),
-                    "from_revision": id_field("rev_", "The earlier revision."),
-                    "to_revision": id_field("rev_", "The later one; default the head."),
-                    "max_items": { "type": "integer", "minimum": 1, "maximum": ITEMS_MOST, "description": "Most changes listed. Default 50." },
+                    "from_revision": id_field("rev_", ""),
+                    "to_revision": id_field("rev_", "Default: head."),
+                    "max_items": { "type": "integer", "minimum": 1, "maximum": ITEMS_MOST, "description": "Default 50." },
                 },
                 "required": ["deliverable", "from_revision"],
             })),
