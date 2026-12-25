@@ -244,7 +244,12 @@ impl Setup {
         // its feature was taken back) may still say it after an install.
         if !self.more_sessions {
             frame.apps.clear();
-            frame.harnesses.iter_mut().for_each(|harness| harness.sessions_extra.clear());
+            for harness in frame.harnesses.iter_mut().chain(&mut frame.usage_only) {
+                harness.sessions_extra.clear();
+                if let Some(folder) = &mut harness.sessions {
+                    (folder.via, folder.label) = (None, None);
+                }
+            }
         }
         locked(&self.found).insert(node.clone(), frame.clone());
         self.changed.notify_one();
@@ -442,10 +447,21 @@ mod tests {
             assert_eq!(text.contains("more_sessions"), more, "{text}");
             let Ok(HubFrame::LookAround(order)) = serde_json::from_str::<HubFrame>(&text) else { panic!("{text}") };
             assert_eq!(order.more_sessions, more);
-            let harness = HarnessFound { harness: "codex".into(), sessions_extra: vec![FolderFound::default()], ..HarnessFound::default() };
-            setup.found(&node, FoundFrame { harnesses: vec![harness], apps: vec!["Orca".into()], ..answer(&order.id, 1) });
+            let harness = |name: &str| HarnessFound {
+                harness: name.into(),
+                sessions: Some(FolderFound { folder: "~/own".into(), count: 3, via: Some("Orca".into()), label: Some("archive".into()), ..FolderFound::default() }),
+                sessions_extra: vec![FolderFound::default()],
+                ..HarnessFound::default()
+            };
+            setup.found(&node, FoundFrame { harnesses: vec![harness("codex")], usage_only: vec![harness("hermes")], apps: vec!["Orca".into()], ..answer(&order.id, 1) });
             let found = look.await.unwrap().unwrap();
-            assert_eq!((found.harnesses[0].sessions_extra.len(), found.apps.len()), if more { (1, 1) } else { (0, 0) });
+            assert_eq!(found.apps.len(), usize::from(more));
+            for of in [&found.harnesses[0], &found.usage_only[0]] {
+                assert_eq!(of.sessions_extra.len(), usize::from(more), "{}", of.harness);
+                let own = of.sessions.as_ref().unwrap();
+                assert_eq!((own.via.is_some(), own.label.is_some()), (more, more), "{}", of.harness);
+                assert_eq!((own.folder.as_str(), own.count), ("~/own", 3), "its own folder is said as ever");
+            }
             assert_eq!(setup.last(&node), Some(found));
         }
     }

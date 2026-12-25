@@ -33,7 +33,7 @@ use pill_proto::wire::{FolderFound, SessionShape};
 use serde_json::Value;
 
 use crate::fs_probe;
-use crate::sessions::{ARCHIVE, Extra, Sessions, count_extra, expand, own_folders, own_here, shape_in};
+use crate::sessions::{ARCHIVE, Extra, Sessions, count_extra, expand, is_archive, own_folders, own_here, shape_in};
 
 /// How long one folder may take to open.
 const ROOT_WAIT: Duration = Duration::from_secs(2);
@@ -45,6 +45,8 @@ const FOLDERS_MOST: usize = 16;
 const HOMES_MOST: usize = 64;
 /// The most of T3 Code's settings that is read.
 const SETTINGS_MOST: u64 = 1 << 20;
+/// Why a folder is left out when it took too long.
+const LATE: &str = "it was not gone through in time";
 /// The most links followed to one folder.
 const LINKS_MOST: usize = 40;
 /// The longest a home's path is shown whole.
@@ -73,6 +75,9 @@ impl Os {
 /// Lists a folder, to see that it opens.
 type Opener = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 
+/// Whether an app's folder is there, not opened.
+type There = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
 /// Reads one of the node's own variables.
 type Vars = Box<dyn Fn(&str) -> Option<OsString> + Send>;
 
@@ -86,6 +91,7 @@ pub(crate) struct Machine {
     /// shell's, and no shell is started to ask.
     var: Vars,
     open: Opener,
+    there: There,
     root_wait: Duration,
     look_wait: Duration,
 }
@@ -98,6 +104,7 @@ impl Machine {
             data: data.to_owned(),
             var: Box::new(|name| std::env::var_os(name)),
             open: Arc::new(|folder| crate::folders::list(folder, &crate::folders::system).map(drop)),
+            there: Arc::new(Path::is_dir),
             root_wait: ROOT_WAIT,
             look_wait: LOOK_WAIT,
         }
@@ -125,7 +132,7 @@ impl Machine {
 
     /// The apps that run Claude Code and Codex, each with the folders any of
     /// which says it is here.
-    fn apps(&self) -> [(&'static str, Vec<PathBuf>); 5] {
+    fn apps(&self) -> [(&'static str, Vec<PathBuf>); 4] {
         let home = |folder: &str| self.home.join(folder);
         let conductor = (self.os == Os::Mac).then(|| home("Library/Application Support/com.conductor.app"));
         [
@@ -133,7 +140,6 @@ impl Machine {
             ("Orca", self.orca()),
             ("Paradev", vec![home(".paradev"), home(".superset")]),
             ("Conductor", conductor.into_iter().collect()),
-            ("Emdash", self.app_folder("emdash").into_iter().collect()),
         ]
     }
 }
@@ -202,8 +208,9 @@ impl Guard {
     /// Whether `path` is not to be looked at. `passing`: only on the way to
     /// another, as Library is to an app's folder in it.
     fn closed(&self, path: &Path, passing: bool) -> bool {
-        // The same disk by its other name.
-        let plain = path.strip_prefix("/System/Volumes/Data").map(|rest| Path::new("/").join(rest));
+        // The same disk by its other name, in any case.
+        let disk = Path::new("/System/Volumes/Data");
+        let plain = under(path, disk).then(|| Path::new("/").join(path.components().skip(disk.components().count()).collect::<PathBuf>()));
         let path = plain.as_deref().unwrap_or(path);
         self.homes.iter().any(|home| match fs_probe::tcc_scope(&cased(path, home), Some(home)) {
             None => false,
@@ -356,20 +363,14 @@ pub(crate) fn look(sessions: &Sessions, machine: &Machine, asked: &[(String, Ses
     }
     let until = Instant::now() + machine.look_wait;
     let (home, data) = (machine.home.clone(), machine.data.clone());
-    let (orca, apps) = (machine.orca(), machine.apps());
-    let Some((guard, apps, data)) = bounded(&machine.home, until, machine.root_wait, move || {
-        let shown: Vec<PathBuf> = apps.iter().flat_map(|(_, folders)| folders.clone()).collect();
-        let open = Guard::new(&home, &shown);
-        let here = |folder: &PathBuf| open.resolve(folder).is_some_and(|real| real.is_dir());
-        let apps = apps.iter().filter(|(_, folders)| folders.iter().any(here)).map(|(name, _)| (*name).to_owned()).collect();
-        (Guard::new(&home, &orca), apps, std::fs::canonicalize(&data).unwrap_or(data))
-    }) else {
-        return Found::default();
+    let orca = machine.orca();
+    let mut found = Found { apps: apps_here(machine, until), ..Found::default() };
+    let Some((guard, data)) = bounded(&machine.home, until, machine.root_wait, move || (Guard::new(&home, &orca), std::fs::canonicalize(&data).unwrap_or(data))) else {
+        return found;
     };
     let look = Look { machine, guard: Arc::new(guard), until };
     let harness = |name: &str| pill_proto::api::harness_id(name);
     let t3 = if asked.iter().any(|(name, _)| matches!(harness(name).as_str(), "claude-code" | "codex")) { look.t3_homes() } else { T3Homes::default() };
-    let mut found = Found { apps, ..Found::default() };
     for (name, shape) in asked.iter().filter(|(_, shape)| shape.commands.is_none()) {
         let own = own_folders(shape);
         let candidates = match harness(name).as_str() {
@@ -387,6 +388,31 @@ pub(crate) fn look(sessions: &Sessions, machine: &Machine, asked: &[(String, Ses
     found
 }
 
+/// The apps that are here, in their order. Each is looked for beside the
+/// others and waited for by itself, so one whose folder hangs costs the look
+/// one wait and itself alone.
+fn apps_here(machine: &Machine, until: Instant) -> Vec<String> {
+    let apps = machine.apps();
+    let shown: Arc<Vec<PathBuf>> = Arc::new(apps.iter().flat_map(|(_, folders)| folders.clone()).collect());
+    std::thread::scope(|scope| {
+        let looks: Vec<_> = apps
+            .into_iter()
+            .map(|(name, folders)| {
+                let (home, shown, there, wait) = (machine.home.clone(), shown.clone(), machine.there.clone(), machine.root_wait);
+                let here = move || {
+                    let first = folders.first()?.clone();
+                    bounded(&first, until, wait, move || {
+                        let guard = Guard::new(&home, &shown);
+                        folders.iter().any(|folder| guard.resolve(folder).is_some_and(|real| there(&real)))
+                    })
+                };
+                (name, scope.spawn(here))
+            })
+            .collect();
+        looks.into_iter().filter_map(|(name, here)| (here.join().ok()? == Some(true)).then(|| name.to_owned())).collect()
+    })
+}
+
 /// Runs `op`, a read of `path`, off this thread for at most `most` and never
 /// past `until`. Its key does not name the path, which may be from another
 /// app's settings and could else be logged.
@@ -396,6 +422,12 @@ fn bounded<T: Send + 'static>(path: &Path, until: Instant, most: Duration, op: i
     if wait.is_zero() {
         return None;
     }
+    // A test hears what is logged on the read's thread too.
+    #[cfg(test)]
+    let op = {
+        let log = tracing::dispatcher::get_default(Clone::clone);
+        move || tracing::dispatcher::with_default(&log, op)
+    };
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
     fs_probe::probe_bounded(format!("/pill-session-roots/{:016x}", hasher.finish()), wait, op).ok()
@@ -444,7 +476,7 @@ impl Look<'_> {
         let mut homes: Vec<(PathBuf, Option<String>)> = Vec::new();
         homes.extend(self.orca_homes(harness).into_iter().map(|home| (home, None)));
         homes.extend(self.beside(name).into_iter().map(|home| (home, None)));
-        homes.extend(t3.iter().filter_map(|text| named(text, &self.machine.home, self.machine.os == Os::Windows)).map(|home| (home, Some("T3 Code".to_owned()))));
+        homes.extend(t3.iter().filter_map(|text| named(text, &self.machine.home, self.machine.os == Os::Windows)).take(HOMES_MOST).map(|home| (home, Some("T3 Code".to_owned()))));
         homes.extend(self.machine.var(variable).map(|home| (home, None)));
         let orca = self.machine.orca();
         homes
@@ -520,25 +552,58 @@ impl Look<'_> {
         let mut kept = Vec::new();
         let folders = own.to_vec();
         let mut seen: HashSet<PathBuf> = own.first().and_then(|first| self.bounded(first, move |guard| guard.resolve(&own_here(&folders)))).flatten().into_iter().collect();
+        // Why one is left out, never which: its path may be from another
+        // app's settings.
+        let left_out = |why: &str| tracing::info!(harness, why, "a folder of past sessions is not offered");
         for candidate in candidates {
-            if kept.len() == FOLDERS_MOST || Instant::now() >= self.until {
+            if kept.len() == FOLDERS_MOST {
+                left_out("there are more than are offered");
+                break;
+            }
+            if Instant::now() >= self.until {
+                left_out("the look ran out of time before it and any after it");
                 break;
             }
             let Some(sent) = self.tilde(&candidate.folder) else { continue };
             let folder = candidate.folder.clone();
-            let real = self.bounded(&candidate.folder, move |guard| guard.resolve(&folder).filter(|real| real.is_dir())).flatten();
+            let Some(real) = self.bounded(&candidate.folder, move |guard| guard.resolve(&folder).filter(|real| real.is_dir())) else {
+                left_out(LATE);
+                continue;
+            };
             let Some(real) = real.filter(|real| !real.starts_with(data)) else { continue };
             if !seen.insert(real.clone()) {
                 continue;
             }
-            let open = self.machine.open.clone();
-            if !self.bounded(&candidate.folder, move |_| open(&real).is_ok()).unwrap_or(false) {
-                continue;
+            let (open, at) = (self.machine.open.clone(), real.clone());
+            match self.bounded(&candidate.folder, move |_| open(&at).is_ok()) {
+                Some(true) => {}
+                Some(false) => {
+                    left_out("it does not open");
+                    continue;
+                }
+                None => {
+                    left_out(LATE);
+                    continue;
+                }
             }
             // As the node reads it once it is a source.
             let root = expand(&sent);
-            let by_rules = sessions.takes_extra_rules(&root);
-            let Some((count, bytes, newest)) = self.count(sessions, harness, shape, own, &root, by_rules) else { continue };
+            let by_rules = match sessions.takes_extra_rules(&root) {
+                Ok(by_rules) => by_rules,
+                // Not known to be new: noted as new, one the person had
+                // already would lose sessions.
+                Err(err) => {
+                    tracing::warn!(harness, error = %err, "whether a folder of past sessions is a source already could not be read, so it is not offered");
+                    continue;
+                }
+            };
+            let (count, bytes, newest) = match self.count(sessions, harness, shape, own, &root, &real, by_rules) {
+                Ok(counted) => counted,
+                Err(why) => {
+                    left_out(why);
+                    continue;
+                }
+            };
             if count == 0 && !candidate.even_empty {
                 continue;
             }
@@ -553,17 +618,30 @@ impl Look<'_> {
         kept
     }
 
-    /// The sessions in `root`, counted as its source would read them, in what
-    /// is left of the look: `by_rules`, or as a source from before it.
-    fn count(&self, sessions: &Sessions, harness: &str, shape: &SessionShape, own: &[PathBuf], root: &Path, by_rules: bool) -> Option<(u64, u64, Option<i64>)> {
-        let (harness, own, at) = (harness.to_owned(), own.to_vec(), root.to_owned());
-        let shape = shape_in(&harness, shape.clone(), root);
-        let (placed, until, guard) = (sessions.placed(), self.until, self.guard.clone());
-        bounded(root, until, self.machine.look_wait, move || {
-            let extra = by_rules.then(|| Extra::new(&harness, &own, &at, (*guard).clone()));
+    /// The sessions in `root`, counted as its source would read them:
+    /// `by_rules`, or as a source from before it. Those in `real` are, where
+    /// `root` was found to lead: what its name leads to since is not followed.
+    /// Else why not, in words that name no path.
+    #[allow(clippy::too_many_arguments)]
+    fn count(&self, sessions: &Sessions, harness: &str, shape: &SessionShape, own: &[PathBuf], root: &Path, real: &Path, by_rules: bool) -> Result<(u64, u64, Option<i64>), &'static str> {
+        let (name, own, at) = (harness.to_owned(), own.to_vec(), real.to_owned());
+        // By the name it goes by, as its source is.
+        let (shape, archive) = (shape_in(harness, shape.clone(), root), is_archive(harness, root));
+        let placed = sessions.placed();
+        let until = self.until.min(Instant::now() + self.machine.root_wait);
+        let counted = self.bounded(root, move |guard| {
+            // Still itself: no step of it became a link meanwhile.
+            if guard.resolve(&at).as_ref() != Some(&at) {
+                return None;
+            }
+            let extra = by_rules.then(|| Extra::new(&name, &own, &at, archive, guard.clone()));
             count_extra(&shape, &at, &placed, extra.as_ref(), until).ok()
-        })
-        .flatten()
+        });
+        match counted {
+            Some(Some(counted)) => Ok(counted),
+            Some(None) if Instant::now() < until => Err("it could not be read"),
+            _ => Err(LATE),
+        }
     }
 
     /// The homes T3 Code's settings name.

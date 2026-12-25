@@ -965,21 +965,24 @@ impl Sessions {
     fn extra_of(&self, source: &str) -> anyhow::Result<Option<Extra>> {
         let Some(SourceFormat::Harness { harness }) = self.format_of(source)? else { return Ok(None) };
         let root = expand(source);
-        let Some(shape) = self.shape(&harness).filter(|_| self.is_offered(&root)) else { return Ok(None) };
-        Ok(Some(Extra::new(&harness, &own_folders(&shape), &root, crate::session_roots::Guard::here())))
+        if !self.is_offered(&root)? {
+            return Ok(None);
+        }
+        let Some(shape) = self.shape(&harness) else { return Ok(None) };
+        Ok(Some(Extra::new(&harness, &own_folders(&shape), &root, is_archive(&harness, &root), crate::session_roots::Guard::here())))
     }
 
     /// Whether a look offered this folder before ([`Sessions::offered`]).
-    fn is_offered(&self, root: &Path) -> bool {
-        self.db().query_row("SELECT 1 FROM extra_folders WHERE folder = ?1", [root.to_string_lossy()], |_| Ok(())).optional().ok().flatten().is_some()
+    fn is_offered(&self, root: &Path) -> rusqlite::Result<bool> {
+        Ok(self.db().query_row("SELECT 1 FROM extra_folders WHERE folder = ?1", [root.to_string_lossy()], |_| Ok(())).optional()?.is_some())
     }
 
     /// Whether a folder a look finds besides a harness's own is counted by
     /// [`Extra`]'s rules. Not one that was a source already when it was first
     /// found: that is read as it always was, so nothing the person has in
     /// Memory leaves it, and it is counted as it is read.
-    pub(crate) fn takes_extra_rules(&self, root: &Path) -> bool {
-        self.is_offered(root) || !self.sources().is_ok_and(|sources| sources.iter().any(|(source, _)| expand(source) == root))
+    pub(crate) fn takes_extra_rules(&self, root: &Path) -> anyhow::Result<bool> {
+        Ok(self.is_offered(root)? || !self.sources()?.iter().any(|(source, _)| expand(source) == root))
     }
 
     /// A look offers this folder, counted by [`Extra`]'s rules: as a source it
@@ -1418,7 +1421,7 @@ pub(crate) const ARCHIVE: &str = "archived_sessions";
 
 /// Whether `folder` is Codex's archive: it holds its files side by side, not
 /// by day as its sessions are.
-fn is_archive(harness: &str, folder: &Path) -> bool {
+pub(crate) fn is_archive(harness: &str, folder: &Path) -> bool {
     let harness = pill_proto::api::harness_id(harness);
     (harness == "codex" || harness == pill_proto::api::CODEX_SECURITY) && folder.file_name().is_some_and(|name| name == ARCHIVE)
 }
@@ -1473,15 +1476,36 @@ pub(crate) struct Extra {
 }
 
 impl Extra {
-    /// The rules for `harness`'s folder `root`, its own being the first of
-    /// `folders` that is here. Reads the disk.
-    pub(crate) fn new(harness: &str, folders: &[PathBuf], root: &Path, guard: crate::session_roots::Guard) -> Extra {
+    /// The rules for `harness`'s folder `root` (an `archive`, or not), its own
+    /// being the first of `folders` that is here. Reads the disk.
+    pub(crate) fn new(harness: &str, folders: &[PathBuf], root: &Path, archive: bool, guard: crate::session_roots::Guard) -> Extra {
         let own = own_here(folders);
-        let own = if is_archive(harness, root) { own.with_file_name(ARCHIVE) } else { own };
+        // Its own sessions are read wherever they lead, and always were. Its
+        // archive is not read but here: one behind a guard has no say.
+        let own = if archive { guard.resolve(&own.with_file_name(ARCHIVE)) } else { Some(own) };
         // The harness's own folder is no other than itself, by any name.
-        let same = own == root || std::fs::canonicalize(&own).is_ok_and(|own| std::fs::canonicalize(root).is_ok_and(|root| own == root));
+        let same = |own: &PathBuf| own == root || std::fs::canonicalize(own).is_ok_and(|own| std::fs::canonicalize(root).is_ok_and(|root| own == root));
         let uuid = matches!(pill_proto::api::harness_id(harness).as_str(), "claude-code" | "codex");
-        Extra { own: (!same).then_some(own), uuid, guard }
+        Extra { own: own.filter(|own| !same(own)), uuid, guard }
+    }
+
+    /// Whether the harness's own folder has a file at `relative` that is read
+    /// there: as its walk, through no link to a folder.
+    fn own_has(&self, relative: &str) -> bool {
+        let Some(own) = &self.own else { return false };
+        let mut at = own.clone();
+        let mut parts = relative.split('/').peekable();
+        while let Some(part) = parts.next() {
+            at.push(part);
+            let Ok(meta) = std::fs::symlink_metadata(&at) else { return false };
+            if parts.peek().is_none() {
+                return meta.is_file() || (meta.file_type().is_symlink() && self.guard.resolve(&at).is_some_and(|real| real.is_file()));
+            }
+            if !meta.is_dir() {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether the file at `path` under `root` is read here. A name that is
@@ -1492,7 +1516,7 @@ impl Extra {
         if self.uuid && !id.as_deref().is_some_and(|id| id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()) {
             return false;
         }
-        if self.own.as_ref().is_some_and(|own| std::fs::metadata(own.join(&relative)).is_ok_and(|meta| meta.is_file())) {
+        if self.own_has(&relative) {
             return false;
         }
         // A link is not followed where macOS would ask about what it names.
@@ -2961,10 +2985,10 @@ mod tests {
             at
         };
         std::fs::create_dir_all(&root).unwrap();
-        assert!(sessions.takes_extra_rules(&root));
+        assert!(sessions.takes_extra_rules(&root).unwrap());
         sessions.offered(&root).unwrap();
         sessions.add_source(source, &SourceFormat::Harness { harness: "claude-code".into() }).unwrap();
-        assert!(sessions.takes_extra_rules(&root), "a source, and offered before it was one");
+        assert!(sessions.takes_extra_rules(&root).unwrap(), "a source, and offered before it was one");
         let index = |paths: &[&PathBuf]| index_files(&sessions, source, Kind::Shape(&shape), &root, paths.iter().map(|path| (*path).clone()).collect()).unwrap();
         let ids = || -> Vec<String> { sessions.rows_after(source, 0, 10).unwrap().into_iter().filter(|row| !row.removed).map(|row| row.id).collect() };
         put("own", &id(1));

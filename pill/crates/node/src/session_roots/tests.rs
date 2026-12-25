@@ -205,12 +205,13 @@ fn orcas_folders_are_where_each_system_keeps_them() {
     mac.claude("Library/Application Support/orca/claude-profiles/a/home", 0..1);
     mac.claude(".config/orca/claude-profiles/b/home", 1..2);
     std::fs::create_dir_all(mac.home.join("Library/Application Support/com.conductor.app")).unwrap();
+    // Not named yet: no real install of it was looked at.
     std::fs::create_dir_all(mac.home.join("Library/Application Support/emdash")).unwrap();
     std::fs::create_dir_all(mac.home.join(".t3/userdata")).unwrap();
     std::fs::create_dir_all(mac.home.join(".superset")).unwrap();
     let found = mac.look();
     assert_eq!(said(&found, "claude-code"), ["~/Library/Application Support/orca/claude-profiles/a/home/projects [Orca] [-] 1"]);
-    assert_eq!(found.apps, ["T3 Code", "Orca", "Paradev", "Conductor", "Emdash"]);
+    assert_eq!(found.apps, ["T3 Code", "Orca", "Paradev", "Conductor"]);
     drop(mac);
 
     let linux = World::on("orca-xdg", Os::Linux, &[("XDG_CONFIG_HOME", "{home}/xdg")]);
@@ -221,6 +222,21 @@ fn orcas_folders_are_where_each_system_keeps_them() {
     let found = linux.look();
     assert_eq!(said(&found, "claude-code"), ["~/xdg/orca/claude-profiles/a/home/projects [Orca] [-] 1"]);
     assert_eq!(found.apps, ["Orca"]);
+    drop(linux);
+
+    // Windows' rules on this machine's disk, so said from `~/`: a drive's
+    // letter names nothing here.
+    let windows = World::on("orca-windows", Os::Windows, &[("APPDATA", "~/AppData/Roaming")]);
+    windows.claude("AppData/Roaming/orca/claude-profiles/a/home", 0..1);
+    windows.codex(&format!("AppData/Roaming/orca/codex-accounts/b/home/sessions/{}", by_its_day(1)), 1);
+    windows.claude(".config/orca/claude-profiles/c/home", 2..3);
+    let found = windows.look();
+    assert_eq!(said(&found, "claude-code"), ["~/AppData/Roaming/orca/claude-profiles/a/home/projects [Orca] [-] 1"]);
+    assert_eq!(said(&found, "codex"), ["~/AppData/Roaming/orca/codex-accounts/b/home/sessions [Orca] [-] 1"]);
+    assert_eq!(found.apps, ["Orca"]);
+    drop(windows);
+    let network = World::on("orca-network", Os::Windows, &[("APPDATA", r"\\server\share")]);
+    assert!(network.machine.orca().is_empty() && network.look().apps.is_empty());
 }
 
 // --- a folder once ------------------------------------------------------------
@@ -294,6 +310,28 @@ fn a_folder_that_was_a_source_already_is_read_and_counted_as_before() {
     assert_eq!(w.import("claude-code", "~/.claude-work/projects"), had);
 }
 
+/// Whether a folder is a source already is not known: it is not offered, and
+/// not noted as new, which would hold one the person had to the new rules.
+#[test]
+fn an_index_that_cannot_be_read_offers_nothing_and_notes_nothing() {
+    let w = World::new("index-fails");
+    w.claude(".claude", 0..2);
+    w.claude(".claude-work", 0..3);
+    let source = "~/.claude-work/projects";
+    let had = w.import("claude-code", source);
+    assert_eq!(had.len(), 3);
+    w.sessions.db().execute_batch("ALTER TABLE sources RENAME TO sources_away").unwrap();
+    assert!(w.said("claude-code").is_empty());
+    w.sessions.db().execute_batch("ALTER TABLE sources_away RENAME TO sources").unwrap();
+    assert_eq!(w.import("claude-code", source), had, "read as ever");
+    // Nor is a source read by the other rules when which are its is not known.
+    w.sessions.db().execute_batch("ALTER TABLE extra_folders RENAME TO extra_away").unwrap();
+    assert!(w.said("claude-code").is_empty());
+    assert!(w.sessions.index_now(source, &SourceFormat::Harness { harness: "claude-code".into() }).is_err());
+    w.sessions.db().execute_batch("ALTER TABLE extra_away RENAME TO extra_folders").unwrap();
+    assert_eq!(w.imported(source), had);
+}
+
 // --- the archive --------------------------------------------------------------
 
 #[test]
@@ -334,7 +372,7 @@ fn an_archived_session_goes_on_from_under_its_day() {
 
 // --- T3 Code's settings ---------------------------------------------------------
 
-/// What is logged on this thread meanwhile, every field of every event.
+/// What is logged meanwhile, every field of every event.
 fn logged(run: impl FnOnce()) -> String {
     use tracing::field::{Field, Visit};
     struct Log(Arc<Mutex<String>>);
@@ -360,11 +398,26 @@ fn logged(run: impl FnOnce()) -> String {
         fn exit(&self, _: &tracing::span::Id) {}
     }
     let log = Arc::new(Mutex::new(String::new()));
+    // And on the threads the disk is read on ([`bounded`]).
     tracing::subscriber::with_default(Log(log.clone()), run);
     log.lock().unwrap().clone()
 }
 
 const KEY: &str = "sk-planted-0123456789";
+
+/// The check below hears a read's own thread: a key logged there is caught.
+#[test]
+fn what_a_read_logs_on_its_own_thread_is_heard() {
+    let here = std::thread::current().id();
+    let log = logged(|| {
+        let there = bounded(Path::new("/heard"), Instant::now() + Duration::from_secs(20), Duration::from_secs(20), || {
+            tracing::info!(planted = KEY, "from the read");
+            std::thread::current().id()
+        });
+        assert_ne!(there, Some(here), "on a thread of its own");
+    });
+    assert!(log.contains(KEY), "{log}");
+}
 
 #[test]
 fn t3_codes_settings_are_read_for_the_homes_alone_and_never_said() {
@@ -394,6 +447,7 @@ fn t3_codes_settings_are_read_for_the_homes_alone_and_never_said() {
         ("by its variable", instance(r#"{"name":"CLAUDE_CONFIG_DIR","value":"~/t3-home"}"#), &whole),
         ("a sensitive one", instance(r#"{"name":"CLAUDE_CONFIG_DIR","value":"~/t3-home","sensitive":true}"#), &none),
         ("another harness's variable", instance(r#"{"name":"CODEX_HOME","value":"~/t3-home"}"#), &none),
+        ("more homes than are looked at", format!(r#"{{"providerInstances":{{{}"z":{{"driver":"claudeAgent","config":{{"homePath":"~/t3-home"}}}}}}}}"#, (0..HOMES_MOST).map(|n| format!(r#""a{n:03}":{{"driver":"claudeAgent","config":{{"homePath":"~/none/{n}"}}}},"#)).collect::<String>()), &none),
         ("another driver", r#"{"providerInstances":{"a":{"driver":"other","config":{"homePath":"~/t3-home"}}}}"#.to_owned(), &none),
     ];
     for (name, text, expect) in cases {
@@ -450,11 +504,15 @@ fn what_macos_guards_is_closed_in_any_case_and_library_but_for_orca() {
     let home = Path::new("/Users/me");
     let orca = home.join("Library/Application Support/orca");
     let guard = Guard { homes: vec![home.to_owned()], library: vec![orca.clone()] };
-    for closed in ["/Volumes/Disk/x", "/volumes/disk", "/System/Volumes/Data/Volumes/Disk", "/System/Volumes/Data/Users/me/Documents/x"] {
+    for closed in ["/Volumes/Disk/x", "/volumes/disk", "/System/Volumes/Data/Volumes/Disk", "/System/Volumes/Data/Users/me/Documents/x",
+        "/system/volumes/data/Users/me/Documents/claude", "/system/volumes/data/Volumes/Disk/claude", "/system/volumes/data/Users/me/Library/Mail", "/SYSTEM/Volumes/data/users/ME/documents/x"] {
         assert!(guard.closed(Path::new(closed), false) && guard.closed(Path::new(closed), true), "{closed}");
     }
     for closed in ["Documents", "Desktop/x", "Downloads/x/y", "documents/x", "Library", "Library/Mail", "Library/Application Support/other", "Library/Application Support/orca-2"] {
         assert!(guard.closed(&home.join(closed), false), "{closed}");
+    }
+    for open in ["/system/volumes/data/Users/me/.codex", "/system/volumes/data/Users/me/Library/Application Support/orca", "/System/Volumes/Database/Users/me/Documents"] {
+        assert!(!guard.closed(Path::new(open), false), "{open}");
     }
     for open in ["", ".codex", "Documents.old", "x/Documents", "Library/Application Support/orca", "Library/Application Support/Orca/codex-accounts"] {
         assert!(!guard.closed(&home.join(open), false), "{open}");
@@ -495,6 +553,73 @@ fn a_guarded_folder_is_left_alone_by_name_and_through_any_link() {
     assert_eq!(w.import("claude-code", "~/.claude-work/projects"), [id(10)]);
 }
 
+/// The harness's own archive behind a guard is not looked into to tell which
+/// sessions of another archive it has too.
+#[cfg(unix)]
+#[test]
+fn an_own_archive_behind_a_guard_has_no_say_in_what_another_holds() {
+    let w = World::on("own-archive", Os::Mac, &[]);
+    w.codex(&format!("Documents/archive/{}", rollout(1)), 1);
+    w.link(w.home.join("Documents/archive"), ".codex/archived_sessions");
+    w.codex(&format!(".codex-work/archived_sessions/{}", rollout(1)), 1);
+    let work = "~/.codex-work/archived_sessions";
+    // Were the link followed, the one session would be the harness's own.
+    assert_eq!(w.said("codex"), [format!("{work} [~/.codex-work] [archive] 1")]);
+    assert_eq!(w.import("codex", work), [id(1)]);
+    // Nor through a link in an archive that is open.
+    std::fs::remove_file(w.home.join(".codex/archived_sessions")).unwrap();
+    w.link(w.home.join("Documents/archive").join(rollout(1)), &format!(".codex/archived_sessions/{}", rollout(1)));
+    assert_eq!(w.look().sessions["codex"][1].count, 1);
+    // One it truly has is its own.
+    std::fs::remove_file(w.home.join(".codex/archived_sessions").join(rollout(1))).unwrap();
+    w.codex(&format!(".codex/archived_sessions/{}", rollout(1)), 1);
+    assert_eq!(w.said("codex"), ["~/.codex/archived_sessions [-] [archive] 1", &format!("{work} [~/.codex-work] [archive] 0")]);
+}
+
+/// The harness's own walk goes through no link to a folder, so what is behind
+/// one is not its own: left out of both, it would be in neither.
+#[cfg(unix)]
+#[test]
+fn a_session_behind_a_link_in_the_harnesss_own_folder_is_still_imported_from_the_other() {
+    let w = World::new("own-linked");
+    w.codex(&format!("elsewhere/11/18/{}", rollout(1)), 1);
+    w.link(w.home.join("elsewhere"), ".codex/sessions/2026");
+    w.codex(&format!(".codex-work/sessions/{}", by_its_day(1)), 1);
+    let work = "~/.codex-work/sessions";
+    assert!(w.import("codex", "~/.codex/sessions").is_empty(), "not read there");
+    assert_eq!(w.said("codex"), [format!("{work} [~/.codex-work] [-] 1")]);
+    assert_eq!(w.import("codex", work), [id(1)]);
+}
+
+/// A name found to lead somewhere open, then made to lead into a guarded
+/// folder before it is counted: what was found is counted, not what it leads
+/// to since.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_after_it_was_judged_is_not_followed() {
+    let mut w = World::on("swapped", Os::Mac, &[]);
+    w.claude("kept", 0..1);
+    w.claude("Documents/claude", 10..15);
+    w.link(w.home.join("kept"), ".claude-work");
+    let (link, guarded) = (w.home.join(".claude-work"), w.home.join("Documents/claude"));
+    let to = guarded.clone();
+    // It opens between the two.
+    w.machine.open = Arc::new(move |_| {
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&to, &link)
+    });
+    assert_eq!(w.said("claude-code"), ["~/.claude-work/projects [~/.claude-work] [-] 1"]);
+    // The folder itself swapped for a link: not counted at all.
+    std::fs::remove_file(w.home.join(".claude-work")).unwrap();
+    w.link(w.home.join("kept"), ".claude-work");
+    let kept = w.home.join("kept");
+    w.machine.open = Arc::new(move |_| {
+        std::fs::rename(&kept, kept.with_extension("away"))?;
+        std::os::unix::fs::symlink(&guarded, &kept)
+    });
+    assert!(w.said("claude-code").is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_home_in_the_nodes_own_folder_is_pills_and_never_offered() {
@@ -519,8 +644,9 @@ fn a_folder_that_never_opens_costs_its_wait_and_the_look_its_budget() {
     });
     w.machine.root_wait = Duration::from_millis(300);
     let began = Instant::now();
-    assert_eq!(w.look().sessions["claude-code"].len(), 3, "the others are still found");
+    let log = logged(|| assert_eq!(w.look().sessions["claude-code"].len(), 3, "the others are still found"));
     assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    assert!(log.contains("claude-code") && log.contains(LATE) && !log.contains(".claude-a"), "why one is not offered is said, never which: {log}");
     // None opens: the budget ends the look.
     w.machine.open = Arc::new(|_| {
         std::thread::sleep(Duration::from_secs(20));
@@ -533,6 +659,30 @@ fn a_folder_that_never_opens_costs_its_wait_and_the_look_its_budget() {
     let began = Instant::now();
     assert!(w.said("claude-code").is_empty());
     assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+}
+
+/// An app whose folder hangs is not named, and costs nothing else: not the
+/// other apps, not the sessions.
+#[test]
+fn an_app_whose_folder_hangs_takes_nothing_from_the_rest() {
+    let mut w = World::new("app-hangs");
+    std::fs::create_dir_all(w.home.join(".t3/userdata")).unwrap();
+    std::fs::create_dir_all(w.home.join(".paradev")).unwrap();
+    w.codex(&format!(".codex/archived_sessions/{}", rollout(1)), 1);
+    w.claude(".config/orca/claude-profiles/a/home", 0..1);
+    w.machine.there = Arc::new(|folder| {
+        if folder.ends_with(".t3/userdata") {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+        folder.is_dir()
+    });
+    w.machine.root_wait = Duration::from_millis(500);
+    let began = Instant::now();
+    let found = w.look();
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    assert_eq!(found.apps, ["Orca", "Paradev"]);
+    assert_eq!(said(&found, "codex"), ["~/.codex/archived_sessions [-] [archive] 1"]);
+    assert_eq!(found.sessions["claude-code"].len(), 1);
 }
 
 #[test]
