@@ -2586,3 +2586,33 @@ async fn an_upload_made_a_wiki_picture_stays_while_something_keeps_it() {
     assert!(recalled(&w, &asked).is_none(), "nothing open names it now");
     w.hub.stop().await;
 }
+
+/// What registering a new deliverable warned of (its project near the most
+/// it keeps) is in `deliverable_commit`'s answer. The registration's answer
+/// is given its warning in the record itself, not by 80,000 of them, and
+/// read back by the same call sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_tells_what_its_registration_warned_of() {
+    let w = world("dl-cap-warning").await;
+    let args = json!({ "name": "plan.md", "media_type": "text/markdown", "text": "# Plan\n", "summary": "First draft" });
+    let send = || async {
+        let (content, error) = Box::pin(w.hub.tools.call_as_thread(&w.writer, "near-cap", "deliverable_commit", args.clone())).await;
+        assert_eq!(error, None);
+        serde_json::from_str::<Value>(&content).unwrap()
+    };
+    let first = send().await;
+    assert!(first["created"] == true && first.get("warnings").is_none(), "far from the most, nothing is warned: {first}");
+
+    let warning = "project is at 80000/100000 active deliverables";
+    let record = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+    record.busy_timeout(Duration::from_secs(10)).unwrap();
+    let id = format!("deliverable-register:{}:near-cap", w.writer);
+    let kept: String = record.query_row("SELECT output FROM commands WHERE id = ?", [&id], |row| row.get(0)).unwrap();
+    let mut kept: Value = serde_json::from_str(&kept).unwrap();
+    kept["deliverable"]["warning"] = json!(warning);
+    assert_eq!(record.execute("UPDATE commands SET output = ? WHERE id = ?", [&kept.to_string(), &id]).unwrap(), 1);
+
+    let again = send().await;
+    assert_eq!((&again["deliverable"], &again["revision"]), (&first["deliverable"], &first["revision"]), "{again}");
+    assert_eq!(again["warnings"], json!([warning]), "{again}");
+}

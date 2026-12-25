@@ -3939,7 +3939,7 @@ impl Deliverables {
                 }
             },
         };
-        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable: id, .. } } = registered else {
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable: id, warning, .. } } = registered else {
             forget_kept(way, &kept).await;
             return Err(ToolError::new("internal", "the record answered the registration with something else"));
         };
@@ -3974,16 +3974,22 @@ impl Deliverables {
         let commit_id = command_id(thread, call, "commit");
         let output = match Box::pin(way.send(actor, Some(commit_id.clone()), "deliverable.commit_revision", args, Vec::new())).await {
             Ok(applied) => applied.output,
-            Err(refused) => {
-                if let Some(output) = replayed(&way.record, &refused, &commit_id).await {
-                    return Self::commit_answer(&way.record, &deliverable, created, &output, None).await;
+            Err(refused) => match replayed(&way.record, &refused, &commit_id).await {
+                Some(output) => output,
+                None => {
+                    return Err(rejected(refused)
+                        .with("deliverable", &deliverable.id)
+                        .with("hint", "the deliverable is registered with no revision yet: call `deliverable_commit` again naming it as `deliverable`"));
                 }
-                return Err(rejected(refused)
-                    .with("deliverable", &deliverable.id)
-                    .with("hint", "the deliverable is registered with no revision yet: call `deliverable_commit` again naming it as `deliverable`"));
-            }
+            },
         };
-        Self::commit_answer(&way.record, &deliverable, created, &output, None).await
+        let mut answer = Self::commit_answer(&way.record, &deliverable, created, &output, None).await?;
+        // What the registration warned of (its project near the most
+        // deliverables it keeps), told here: the caller sees no other answer.
+        if let Some(warning) = warning {
+            answer["warnings"] = json!([warning]);
+        }
+        Ok(answer)
     }
 
     /// The next revision of a deliverable the thread sees, built on
