@@ -52,7 +52,8 @@ test("every kind: a slow first install says it is setting up, and nothing of the
         await hold(app, SLOW);
         await press(app, k.press);
         const at = await sentAt(app);
-        await sleep(Math.max(0, at + 1300 - (await app.run("Date.now()"))));
+        // Looked for until the install is nearly over: a busy machine draws it later than the 650ms it is due at.
+        await until(() => app.run(`!!document.querySelector('.u-setup')`), Math.max(0, at + SLOW - 200 - (await app.run("Date.now()"))));
         assert.ok(await button(app, k.stops ? /^Stop waiting$/ : /^(Cancel|Back)$/), `it can be left while it installs: ${await words(app)}`);
         assert.equal(await app.run(`document.querySelectorAll('.u-setup').length`), 1, `said once: ${await words(app)}`);
         // The tool is there: what comes next is the sign-in's own.
