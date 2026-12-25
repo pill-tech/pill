@@ -71,7 +71,7 @@ test("the block sits on the unified tokens and is held to .plc2: never bare .plc
   assert.doesNotMatch(BLOCK, /margin(-inline-start|-left)\s*:\s*-/);
 });
 
-test("the cards, their contents and a switch that cannot be turned: one step off the ground, one further, half strength", () => {
+test("the cards, their contents and a switch that cannot be turned: one step off the ground, one further, dimmed", () => {
   const pcn = rule(".plc2 .pcn");
   assert.equal(pcn.display, "grid");
   assert.equal(pcn["list-style"], "none");
@@ -91,6 +91,11 @@ test("the cards, their contents and a switch that cannot be turned: one step off
   assert.equal(rule(".plc2 :is(.pcna,.pcnh,.rlyf) .btn.ton").background, "var(--u-control,var(--panel))");
   assert.equal(rule(".plc2 .pcnr .rlyf>.fld").background, "var(--u-control,var(--panel))");
   assert.match(rule(".plc2 .pcnh>.chip").background, /^var\(--u-control,var\(--panel\)\) padding-box$/);
+  // Its switches are the kit's (Wave N9d-2): one that cannot be turned is dimmed, with no pointer, by the kit's own rule
+  // (the library disables the button itself).
+  assert.match(CONN, /<Toggle class="u-switch"/);
+  assert.doesNotMatch(CONN, /class="sw"/, "no older switch beside them");
+  assert.match(source("design/unified.css"), /\.u-switch:disabled \{\s*opacity: var\(--u-dim\);\s*cursor: default;/);
   // A pairing link waiting, or Tailscale's setup line, inside a card: flat on it, or one step further, never the ground.
   assert.equal(rule(".plc2 .pcn :is(.ppa,.pwt)").background, "var(--u-control,var(--control))");
   // A waiting screen's Deny, on that row: one step back off it (the panel), as a control on a float.

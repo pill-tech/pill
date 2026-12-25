@@ -25,6 +25,10 @@ export const MOTION_ID = "n9d";
 export const HAND_MS = 900;
 /** A choice's fill on its way to the next choice. */
 export const GLIDE_MS = 260;
+/** The mark of the place open, on its way down a list, along the rail or across the dock. */
+export const MARK_MS = 240;
+/** That mark, where no row is open any more: out as a row's own fill goes (`motion.css`, a highlight). */
+export const MARK_OUT_MS = 140;
 /** What stands around a fold, moving to make or take its room. */
 export const FOLD_MS = 220;
 /** An icon turned to another in place. */
@@ -176,6 +180,9 @@ export function noteHand(el: Element | null, touch = false, at = now()): void {
   hand = { at, el, touch };
 }
 
+/** What the member's hand was last on. */
+export const handEl = (): Element | null => hand.el;
+
 /** What a press works: the hand on any part of it is on it. */
 const CONTROL = "button, [role=button], [role=switch], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=radio], [role=checkbox], [role=tab], a[href], summary, label";
 /** Whether the hand is in `el`, or on what holds it (a list that keeps the focus itself and moves its choice by the arrows). */
@@ -188,7 +195,7 @@ function handOn(el: Element): boolean {
 // ------------------------------------------------------------------------------------------------ a choice's fill, gliding
 
 /** The controls whose picked choice wears a fill. */
-const TRACKS = ".u-seg, .seg, .aseg, .u-mp-views, .lsp-sw, .skd";
+const TRACKS = ".u-seg, .seg, .aseg, .u-mp-views, .u-mp-spd, .lsp-sw, .skd, .atabs, .um-int-tabs, .ab-seg";
 /** The ones whose picked choice wears a line under it. */
 const LINES = ".mbi-tabs";
 /** Those whose own code already ticks under the finger as the choice changes. */
@@ -196,19 +203,41 @@ const OWN_TICK = ".u-mp-views, .mbi-tabs, .ags-seg";
 /** How far a line's layer stands out of its track, whose edge the line is drawn on; a fill's is the track's own size. */
 const LINE_OUT = 2;
 
-/** The painted box of a choice: its own, less a clear border kept for the finger (`background-clip: padding-box`). */
+/**
+ * A box as it is once its element's own `scale` (as computed) is let go of: a tile or a chip pressed under a finger is still
+ * springing back as what it opened is drawn, and what goes to it goes to the size it comes to rest at.
+ */
+export function unpressed(r: Box, scale: string | null | undefined): Box {
+  const [x = 1, y = x] = (scale ?? "").split(" ").map(parseFloat).filter((n) => n > 0);
+  if (x === 1 && y === 1) return { top: r.top, left: r.left, width: r.width, height: r.height };
+  const [width, height] = [r.width / x, r.height / y];
+  return { top: r2(r.top - (height - r.height) / 2), left: r2(r.left - (width - r.width) / 2), width: r2(width), height: r2(height) };
+}
+
+/**
+ * The painted box of a choice: its own, less a clear border or padding kept for the finger (`background-clip`: a segment's
+ * `padding-box`, a dock tab's `content-box`), and without its press.
+ */
 function painted(el: Element, cs: CSSStyleDeclaration): Box {
-  const r = el.getBoundingClientRect();
-  if (cs.backgroundClip !== "padding-box") return r;
-  const [t, e, b, s] = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth].map((v) => parseFloat(v) || 0) as Sides;
+  const r = unpressed(el.getBoundingClientRect(), cs.scale);
+  const content = cs.backgroundClip === "content-box";
+  if (!content && cs.backgroundClip !== "padding-box") return r;
+  const px = (v: string): number => parseFloat(v) || 0;
+  const [t, e, b, s] = [
+    px(cs.borderTopWidth) + (content ? px(cs.paddingTop) : 0),
+    px(cs.borderRightWidth) + (content ? px(cs.paddingRight) : 0),
+    px(cs.borderBottomWidth) + (content ? px(cs.paddingBottom) : 0),
+    px(cs.borderLeftWidth) + (content ? px(cs.paddingLeft) : 0),
+  ];
   return { top: r.top + t, left: r.left + s, width: r.width - s - e, height: r.height - t - b };
 }
 
-/** Transitions of `el`'s own on its fill, over: its computed colour is then the one it comes to. */
+/** Transitions of `el`'s own on its fill (and of the layer it may draw it on, `::before`), over: it reads as it comes to be. */
 function settleFill(el: Element): void {
-  for (const a of el.getAnimations?.() ?? []) {
+  for (const a of el.getAnimations?.({ subtree: true }) ?? []) {
     const p = (a as Partial<CSSTransition>).transitionProperty;
-    if (p && p.startsWith("background")) a.finish();
+    const on = a.effect as KeyframeEffect | null;
+    if (p && on?.target === el && (on.pseudoElement ? p === "opacity" : p.startsWith("background"))) a.finish();
   }
 }
 
@@ -221,9 +250,13 @@ function settleFill(el: Element): void {
  */
 export function glide(track: HTMLElement, from: Element, to: Element): void {
   if (still() || !animates(track)) return;
-  // A track scrolled sideways: the layer would scroll with it, cut at the first screenful.
-  if (track.scrollWidth > track.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(track).overflowX)) return;
   const line = track.matches(LINES);
+  // A track scrolled sideways: a layer its own size would scroll with it, cut at the first screenful. The fill crosses it
+  // as a list's mark does, on a layer the size of the choice.
+  if (track.scrollWidth > track.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(track).overflowX)) {
+    if (!line && to instanceof HTMLElement) glideMark(track, placeIn(track, from), to, { from });
+    return;
+  }
   const at = readInset(running.get(track)?.has("glide") ? getComputedStyle(track, "::before").clipPath : null);
   halt(track, "glide");
   // Its mark off first: under it the choice's own fill is stood aside, and would read as none.
@@ -257,6 +290,157 @@ export function glide(track: HTMLElement, from: Element, to: Element): void {
     delete track.dataset.uGlideAt;
   });
   if (!a) delete track.dataset.uGlide;
+}
+
+// ------------------------------------------------------------------------------------------------ the mark of the place open
+
+/** A mark on its way: what it is drawn on, whom it goes to, and from where to where (in its list's own content). */
+interface Flight {
+  parts: HTMLElement[];
+  to: HTMLElement;
+  start: Box;
+  end: Box;
+  anim: Animation | null;
+}
+const flights = new WeakMap<Element, Flight>();
+
+/** The box `p` of the way from `a` to `b`. */
+export const along = (a: Box, b: Box, p: number): Box => {
+  const at = (k: keyof Box): number => r2(a[k] + (b[k] - a[k]) * p);
+  return { top: at("top"), left: at("left"), width: at("width"), height: at("height") };
+};
+const alike = (a: Box, b: Box): boolean => (["top", "left", "width", "height"] as const).every((k) => Math.abs(a[k] - b[k]) < 0.5);
+
+/**
+ * Where a mark sets out from, when the row it leaves is scrolled out of sight: just past the edge it is beyond, so that it
+ * comes in over that edge, cut by the list's own scroller, and never crosses screens of rows no one sees.
+ */
+export function reined(from: Box, view: Box): Box {
+  const hold = (v: number, least: number, most: number): number => r2(Math.max(least, Math.min(most, v)));
+  return { ...from, top: hold(from.top, view.top - from.height, view.top + view.height), left: hold(from.left, view.left - from.width, view.left + view.width) };
+}
+
+/** How much of `row`'s end what stands over it covers whole, past the fade it begins with (px; `rtl`: its left end). */
+export const PLATE_FADE = 12;
+export function endUnder(row: Box, plate: Box, rtl: boolean): number {
+  return r2(Math.max(0, (rtl ? plate.left + plate.width - row.left : row.left + row.width - plate.left) - PLATE_FADE));
+}
+
+/** Where what `el` paints stands in `list`'s own content, whatever it is scrolled to. */
+export function placeIn(list: HTMLElement, el: Element): Box {
+  const r = painted(el, getComputedStyle(el));
+  const l = list.getBoundingClientRect();
+  return { top: r2(r.top - l.top - list.clientTop + list.scrollTop), left: r2(r.left - l.left - list.clientLeft + list.scrollLeft), width: r2(r.width), height: r2(r.height) };
+}
+
+/** Ends the mark on its way over `list`, if it is still `f`: its layers go, and its row wears its own fill again. */
+function land(list: HTMLElement, f = flights.get(list)): void {
+  if (!f || flights.get(list) !== f) return;
+  flights.delete(list);
+  for (const p of f.parts) p.remove();
+  delete list.dataset.uMarking;
+  delete f.to.dataset.uMarked;
+  for (const v of ["--_plate", "--_plate-h"]) f.to.style.removeProperty(v);
+  // At once, in the same colour and the same place: a fade in (the hover lift's, on a rail tile) would blink here.
+  settleFill(f.to);
+}
+
+/**
+ * No row of `list` is the place open any more: a mark still on its way to one stops where it is and goes as softly as a
+ * row's own fill does, never on to a row that is not open. That row is given back at once.
+ */
+export function dropMark(list: HTMLElement): void {
+  const f = flights.get(list);
+  if (!f) return;
+  f.anim?.pause();
+  delete f.to.dataset.uMarked;
+  for (const p of f.parts) play(p, "gone", [{ opacity: 1 }, { opacity: 0 }], { duration: MARK_OUT_MS, easing: "linear" }, () => land(list, f));
+}
+
+/**
+ * The mark of the place open (a row's fill in a list, the rail's tile with its bar, the dock's pill) goes from `was`
+ * to `to`, rather than jumping. A list is no track (`glide`, above): it scrolls, its rows come and go and differ in height,
+ * so the mark is a layer the size of a row, in the list's own content and under every row's words, moved by its
+ * `translate` (and cut by a `clip-path` only between two sizes). It scrolls with the rows, is cut where they are, and takes
+ * no press. The row gone to stands its own fill aside, and is back in it at the end. Asked again part way, it goes on from
+ * where it is.
+ *
+ * `from`: the row it leaves, whose fill goes with it. `under`: what the row gone to wore under the pointer, kept until
+ * the mark has come over it: a row pressed never goes bare first, nor dims while the mark is still rows away. `plate`: what
+ * stands over that row's end and hides its words there (a thread's actions), painted in the row's own tone. A plate of one
+ * tone would show against a mark half over it, so meanwhile it stands on nothing: the mark is seen passing under it, and
+ * the words are faded out where it was (motion.css, `data-u-marked="plate"`).
+ */
+export function glideMark(list: HTMLElement, was: Box, to: HTMLElement, how: { from?: Element | null; under?: string | null; plate?: HTMLElement | null } = {}): boolean {
+  if (still() || !animates(list) || !animates(to)) return false;
+  // Windows' High Contrast paints the place open itself: a layer of ours would be the page's own colour there.
+  if (typeof matchMedia === "function" && matchMedia("(forced-colors: active)").matches) return false;
+  const flying = flights.get(list);
+  const share = flying?.anim?.effect?.getComputedTiming().progress;
+  const at = flying ? (typeof share === "number" ? along(flying.start, flying.end, share) : flying.end) : was;
+  if (flying) {
+    halt(flying.parts[0]!, "mark");
+    land(list, flying);
+  }
+  if (how.from?.isConnected) settleFill(how.from);
+  settleFill(to);
+  const own = getComputedStyle(to);
+  // Some rows draw their fill on a layer of their own.
+  const cs = clear(own.backgroundColor) ? getComputedStyle(to, "::before") : own;
+  const ink = cs.backgroundColor;
+  if (clear(ink)) return false;
+  const end = placeIn(list, to);
+  const start = reined(at, { top: list.scrollTop, left: list.scrollLeft, width: list.clientWidth, height: list.clientHeight });
+  if (!end.width || !end.height || alike(start, end)) return false;
+  const corner = cs.borderTopLeftRadius;
+  const radius = r2(Math.min(corner.endsWith("%") ? (parseFloat(corner) / 100) * end.height : parseFloat(corner) || 0, end.height / 2));
+  const layer = (kind: string, size: Pick<Box, "width" | "height">, colour: string): HTMLElement => {
+    const el = document.createElement("span");
+    el.dataset.uMark = kind;
+    el.setAttribute("aria-hidden", "true");
+    el.style.cssText = `top:${end.top}px;left:${end.left}px;width:${size.width}px;height:${size.height}px;background-color:${colour}`;
+    list.append(el);
+    return el;
+  };
+  const one = Math.abs(start.width - end.width) < 0.5 && Math.abs(start.height - end.height) < 0.5;
+  const size = { width: Math.max(start.width, end.width), height: Math.max(start.height, end.height) };
+  const rest = !clear(how.under) ? layer("under", end, how.under!) : null;
+  if (rest) rest.style.borderRadius = `${radius}px`;
+  const mark = layer("mark", size, ink);
+  if (one) mark.style.borderRadius = `${radius}px`;
+  const f: Flight = { parts: rest ? [mark, rest] : [mark], to, start, end, anim: null };
+  flights.set(list, f);
+  list.dataset.uMarking = getComputedStyle(list).position === "static" ? "at" : "";
+  to.dataset.uMarked = "";
+  // (On a touch screen they are kept for a reader alone, a pixel wide.)
+  if (how.plate && how.plate.offsetWidth > PLATE_FADE) {
+    to.dataset.uMarked = "plate";
+    const [row, over] = [to.getBoundingClientRect(), how.plate.getBoundingClientRect()];
+    to.style.setProperty("--_plate", `${endUnder(row, over, own.direction === "rtl")}px`);
+    to.style.setProperty("--_plate-h", `${r2(over.bottom - row.top)}px`);
+  }
+  settleFill(to);
+  const cut = (b: Box): Keyframe => (one ? {} : { clipPath: insetOf([0, r2(size.width - b.width), r2(size.height - b.height), 0], radius) });
+  f.anim = play(mark, "mark", [{ translate: `${r2(start.left - end.left)}px ${r2(start.top - end.top)}px`, ...cut(start) }, { translate: "0px 0px", ...cut(end) }], { duration: MARK_MS, easing: token("--u-ease-settle", EASE_SETTLE) }, () => land(list, f));
+  if (!f.anim) land(list, f);
+  return !!f.anim;
+}
+
+// ------------------------------------------------------------------------------------------------ a screen come to
+
+/** A screen, or a part of one, just gone to: how long it takes to be whole, and to be in its place. */
+export const VIEW_MS = { seen: 110, still: 150 } as const;
+/** How much of it is there on its first frame: enough that two screens much alike never blink between them. */
+export const VIEW_FROM = 0.5;
+
+/**
+ * A screen just gone to comes up in its place, whole in a tenth of a second and live from the first frame. `from`: the
+ * few px it settles by, from the side its mark went to (none: it only comes up).
+ */
+export function arriveView(el: Element, from: { x: number; y: number } = { x: 0, y: 0 }): void {
+  if (still()) return;
+  play(el, "seen", [{ opacity: VIEW_FROM }, { opacity: 1 }], { duration: VIEW_MS.seen, easing: "linear" });
+  if (from.x || from.y) play(el, "place", [{ translate: `${from.x}px ${from.y}px` }, { translate: "0px 0px" }], { duration: VIEW_MS.still, easing: token("--u-ease-settle", EASE_SETTLE) });
 }
 
 // ------------------------------------------------------------------------------------------------ an icon, a mark
@@ -375,6 +559,8 @@ const FOLD_ITEMS = 60;
 const FOLD_ROWS = 400;
 /** What opens over the page (a menu, a list, a panel) makes no room: not a fold. */
 const FOLDS = "[aria-expanded]:not([aria-haspopup], [role=combobox], input), summary";
+/** Rows whose name opens them and whose chevron only folds them (a sub-wiki's): one fold, whichever of the two is pressed. */
+const NAMED_FOLDS = ".wk-nr, .wk-shr";
 
 interface FoldSeen {
   trigger: HTMLElement;
@@ -835,6 +1021,9 @@ export function leave(el: HTMLElement | null | undefined, how: LeaveHow, scrim?:
 
 const PICKED = ["aria-checked", "aria-selected"];
 
+/** Whether the hand is on another choice of `to`'s own group: the arrows are pressed on the one they leave. */
+const inGroup = (to: Element): boolean => !!hand.el && !!to.matches("[role=radio]") && !!to.closest("[role=radiogroup]")?.contains(hand.el);
+
 /** A choice's choice changed: its fill glides; a mark in it lands. A switch's knob is the stylesheet's (motion.css). */
 function picked(recs: MutationRecord[]): void {
   const on = recs.filter((r) => PICKED.includes(r.attributeName!) && r.oldValue !== "true" && (r.target as Element).getAttribute(r.attributeName!) === "true");
@@ -849,7 +1038,7 @@ function picked(recs: MutationRecord[]): void {
       if (!handIn(track)) continue;
       glide(track, from, to);
       if (hand.touch && !track.matches(OWN_TICK)) hapticTick();
-    } else if (!track && to.matches("[role=checkbox], [role=radio], [role=menuitemradio], [role=menuitemcheckbox]") && handOn(to)) pop(to.querySelector("svg"));
+    } else if (!track && to.matches("[role=checkbox], [role=radio], [role=menuitemradio], [role=menuitemcheckbox]") && (handOn(to) || inGroup(to))) pop(to.querySelector("svg"));
   }
   for (const { target, attributeName } of [...on, ...off]) {
     const sw = target as HTMLElement;
@@ -867,26 +1056,19 @@ export function startMotion(doc: Document = document): () => void {
   // A test that asked for no motion gets none from the stylesheet either (motion.css).
   const g = globalThis as { __PILL_TEST__?: unknown; __PILL_MOTION__?: unknown };
   if (g.__PILL_TEST__ === true && g.__PILL_MOTION__ !== true) root.dataset.uStill = "";
-  /** The radio picked in an older segmented control (inputs under their faces), read before the press changes it. */
-  let face: { seg: HTMLElement; was: Element | null } | null = null;
-  const note = (el: Element | null, touch: boolean) => {
-    noteHand(el, touch);
-    const seg = el?.closest<HTMLElement>(".seg") ?? null;
-    face = seg ? { seg, was: seg.querySelector("input:checked + span") } : null;
-  };
   const elOf = (e: Event) => (e.target instanceof Element ? e.target : null);
-  const down = (e: PointerEvent) => note(elOf(e), e.pointerType === "touch");
+  const down = (e: PointerEvent) => noteHand(elOf(e), e.pointerType === "touch");
   const key = (e: KeyboardEvent) => {
-    if (!e.isComposing) note(elOf(e), false);
+    if (!e.isComposing) noteHand(elOf(e), false);
   };
   const click = (e: Event) => {
     const el = elOf(e);
     // A click with no press of its own before it (a screen reader's, a voice's) is a hand's too, though none felt.
-    if (!handled()) note(el, false);
+    if (!handled()) noteHand(el, false);
     else if (el && !hand.el?.isConnected) hand.el = el;
-    else if (el && !handOn(el)) note(el, false);
+    else if (el && !handOn(el)) noteHand(el, false);
     if (still()) return;
-    const at = el?.closest<HTMLElement>(FOLDS);
+    const at = el?.closest<HTMLElement>(FOLDS) ?? el?.closest(NAMED_FOLDS)?.querySelector<HTMLElement>(FOLDS);
     fold = at ? seeFold(at) : null;
     const tick = el?.closest(".apr");
     if (tick) pop(tick.querySelector("svg"));
@@ -897,14 +1079,7 @@ export function startMotion(doc: Document = document): () => void {
     // Taken or let go of, it ticks as a native one does, under the finger that did it alone: a click a script made, or a
     // change it told of, is felt by no one.
     if (hand.touch && handled() && handOn(i)) hapticTick();
-    if (!i.checked) return;
-    const seg = i.closest<HTMLElement>(".seg");
-    const to = i.nextElementSibling;
-    if (seg && to) {
-      if (face?.seg === seg && face.was && face.was !== to) glide(seg, face.was, to);
-      return;
-    }
-    pop(i.closest("label")?.querySelector("svg, .adot, .cbx"));
+    if (i.checked) pop(i.closest("label")?.querySelector("svg, .adot, .cbx"));
   };
   const submit = (e: Event) => {
     if (e.target instanceof Element && !still()) launch(e.target);

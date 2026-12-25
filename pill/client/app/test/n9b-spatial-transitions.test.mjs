@@ -394,7 +394,8 @@ test("swipe back: marked committed right before its Back (cleared if it went now
 
 test("App and main: the phone's observer on the frame; the transitions' styles before no-focus-outline", () => {
   const app = source("App.tsx");
-  assert.match(app, /onSettled\(\(\) =>\s*onNavTransition\(\(dir, from, to\) =>\s*playPhoneTransition\(dir, frame, \{\s*under: from\.project === to\.project,\s*onPeek: \(on\) => setPeeking\(on, "push"\),\s*still: frameStill,\s*left: from\.screen\.kind === "thread" \? from\.screen\.id : null,\s*\}\),\s*\),\s*\);/);
+  // Told of every move: what comes up where nothing slides (Wave N9d-2), then the phone's slide.
+  assert.match(app, /onSettled\(\(\) =>\s*onNavTransition\(\(dir, from, to, _behind, carried\) => \{\s*arriving\.move\(dir, from, to, carried\);\s*playPhoneTransition\(dir, frame, \{\s*under: from\.project === to\.project,\s*onPeek: \(on\) => setPeeking\(on, "push"\),\s*still: frameStill,\s*left: from\.screen\.kind === "thread" \? from\.screen\.id : null,\s*\}\);\s*\}\),\s*\);/);
   assert.match(app, /onSettled\(\(\) => startPressTint\(\)\);/);
   assert.match(app, /data-screen=\{hashOf\(\{ project: shownProject\(\), screen: shown\(\) \}\)\}/, "RC2: the frame says which screen it draws");
   const m = source("main.tsx");

@@ -995,10 +995,11 @@ export function back(): boolean {
 /**
  * Which way each move goes, as a phone shows it (Wave N9b, `shell/spatialTransition.ts`): said at once, as the move is
  * made and before its screen is drawn, to whatever plays it (`App.tsx`), so the screen left can be read as it was. The
- * move itself never waits for it. A swipe back the finger carried (`swipeBack.ts` marks it) is not played again.
+ * move itself never waits for it. A swipe back the finger carried (`swipeBack.ts` marks it) is not played again: it is
+ * told as `carried`, as one the browser drew itself is, so that nothing else moves for it either.
  */
 /** `behind`: the entry behind the screen left, whichever way it is left (its Back, while it is still drawn). */
-type NavListener = (dir: NavDir, from: Place, to: Place, behind: Place | null) => void;
+type NavListener = (dir: NavDir, from: Place, to: Place, behind: Place | null, carried: boolean) => void;
 const navListeners = new Set<NavListener>();
 let lastNav: NavDir = "none";
 /** Hears which way each move goes; the returned function stops it. */
@@ -1069,7 +1070,7 @@ function navigated(from: Place, to: Place, { at = cursor, ...how }: { step?: num
   const behind = before === undefined ? null : parse(before);
   for (const fn of navListeners) {
     try {
-      fn(dir, from, to, behind);
+      fn(dir, from, to, behind, swiped || drawn);
     } catch {
       // A transition that could not play never keeps the move from being made.
     }

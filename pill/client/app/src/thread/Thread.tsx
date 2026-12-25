@@ -5508,7 +5508,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             const sentDictated = () => dictatedMessage(raw(), briefed(), pAttachable(), pDictatable());
             let bubble: HTMLElement | undefined;
             onSettled(() => {
-              if (bubble) arriveSent(bubble, p().id, p().at);
+              // The member's own words alone: a contact's or a channel's, handed to the turn while the member types, did not
+              // come from this composer.
+              if (bubble && pDictatable()) arriveSent(bubble, p().id, p().at);
             });
             return (
               <article class="me me-snt" data-bub="" data-pending={p().id} ref={(el: HTMLElement) => (bubble = el)}>

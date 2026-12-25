@@ -282,10 +282,11 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
 /* The rail's place (UX-17): beside a saturated project icon the tile alone did not say which button is open, Home
    least of all. The open one keeps its tile in full ink and gains a crisp bar: at the rail's own left edge on a desktop
    and an iPad (the rail is 52 wide, its button 36, or 44 under a finger), under the icon on a phone's row across. A
-   bar, never a dot. A drag's before-mark (sidebar-reorder.css `.dpb::before`) takes the pseudo-element while it shows. */
+   bar, never a dot. It goes with the tile's fill as the mark glides to another (kit/motion.ts `glideMark`), so the
+   mark on its way draws it by the same rule. A drag's before-mark (sidebar-reorder.css `.dpb::before`) takes the pseudo-element while it shows. */
 .bd .app.r27>.rail>button[aria-current]{color:var(--text);background:var(--control-g)}
-.bd .app.r27>.rail>button[aria-current]:not(.dpb)::before{content:"";position:absolute;top:50%;left:calc((100% - var(--u-rail,52px)) / 2);width:3px;height:20px;border-radius:0 3px 3px 0;background:var(--text);transform:translateY(-50%);pointer-events:none}
-.bd .app.r27.phn>.rail>button[aria-current]:not(.dpb)::before{top:auto;bottom:1px;left:50%;width:16px;height:3px;border-radius:3px;transform:translateX(-50%)}
+.bd .app.r27>.rail>:is(button[aria-current]:not(.dpb),[data-u-mark=mark])::before{content:"";position:absolute;top:50%;left:calc((100% - var(--u-rail,52px)) / 2);width:3px;height:20px;border-radius:0 3px 3px 0;background:var(--text);transform:translateY(-50%);pointer-events:none}
+.bd .app.r27.phn>.rail>:is(button[aria-current]:not(.dpb),[data-u-mark=mark])::before{top:auto;bottom:1px;left:50%;width:16px;height:3px;border-radius:3px;transform:translateX(-50%)}
 /* Windows' High Contrast paints every tone the page's colour, so the open tile and the open row looked like the rest: there
    each is the system's selection, and all it holds reads its colours from these tokens. Never by an outline
    (no-focus-outline.css takes those off whatever has the focus). */
