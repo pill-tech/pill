@@ -932,15 +932,8 @@ fn popover<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
         .focused(true)
         .disable_drag_drop_handler()
         // No node id: the popover never gets `__pillHere` or `__pillHostProof`.
-        .initialization_script(crate::script::init_script_in(port, token.as_ref().map(|token| token.as_str()), None, true))
-        .on_navigation(move |url| match crate::allow_navigation(url, port, cfg!(target_os = "linux")) {
-            crate::NavAction::Allow => true,
-            crate::NavAction::OpenOutside => {
-                crate::open_outside(url.as_str());
-                false
-            }
-            crate::NavAction::Block => false,
-        });
+        .initialization_script(crate::script::init_script_in(port, token.as_ref().map(|token| token.as_str()), None, true));
+    let builder = crate::attach_navigation(builder, port);
     let builder = crate::permissions::attach(builder, port);
     match crate::downloads::attach(builder, port).build() {
         Ok(w) => {

@@ -455,19 +455,12 @@ pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRe
         // As `main`: the page's own drag and drop.
         .disable_drag_drop_handler()
         // The seed and the bridge, with no machine id: Ruling 44's hooks are `main`'s alone.
-        .initialization_script(crate::script::init_script(port, token.as_ref().map(|token| token.as_str()), None))
-        .on_navigation(move |url| match crate::allow_navigation(url, port, cfg!(target_os = "linux")) {
-            crate::NavAction::Allow => true,
-            crate::NavAction::OpenOutside => {
-                crate::open_outside(url.as_str());
-                false
-            }
-            crate::NavAction::Block => false,
-        });
+        .initialization_script(crate::script::init_script(port, token.as_ref().map(|token| token.as_str()), None));
     if let Some(area) = work_area(&app) {
         let (x, y) = cascade_position(index, req.size, area);
         builder = builder.position(x, y);
     }
+    let builder = crate::attach_navigation(builder, port);
     let builder = crate::permissions::attach(builder, port);
     match crate::downloads::attach(builder, port).build() {
         Ok(popout) => {

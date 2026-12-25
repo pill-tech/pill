@@ -56,7 +56,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 struct Shell {
     data: PathBuf,
@@ -533,15 +534,8 @@ fn show_app(app: &AppHandle, port: u16, token: Option<&device_token::Token>, her
         // drop for itself otherwise.
         .disable_drag_drop_handler()
         .initialization_script(script::init_script(port, token.map(|token| token.as_str()), here_machine))
-        .on_navigation(move |url| match allow_navigation(url, port, cfg!(target_os = "linux")) {
-            NavAction::Allow => true,
-            NavAction::OpenOutside => {
-                open_outside(url.as_str());
-                false
-            }
-            NavAction::Block => false,
-        })
         .on_page_load(|window, load| oauth_capture::on_page_load(window.app_handle(), load.event()));
+    let builder = attach_navigation(builder, port);
     let builder = permissions::attach(builder, port);
     match downloads::attach(builder, port).build() {
         Ok(window) => {
@@ -596,6 +590,57 @@ fn allow_navigation(url: &Url, port: u16, allow_same_origin_blob: bool) -> NavAc
     }
 }
 
+/// What the window does with a page's ask for a window of its own (`window.open`, `<a target="_blank">`). Neither
+/// opens one here: it would have none of the handlers Pill's own windows have (`windows::pill_window_open`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewWindowAction {
+    /// A link off the hub's origin: the person's own browser.
+    OpenOutside,
+    /// The hub's own page, any `blob:` (on Linux too), anything else: nowhere.
+    Block,
+}
+
+/// Where an ask for a new window goes: what `allow_navigation` sends outside goes there, nothing else anywhere.
+fn allow_new_window(url: &Url, port: u16) -> NewWindowAction {
+    match allow_navigation(url, port, false) {
+        NavAction::OpenOutside => NewWindowAction::OpenOutside,
+        NavAction::Allow | NavAction::Block => NewWindowAction::Block,
+    }
+}
+
+/// The answer to one ask for a new window: always no, once `open` has had an address that goes outside.
+fn answer_new_window<R: Runtime>(url: &Url, port: u16, open: impl FnOnce(&str)) -> NewWindowResponse<R> {
+    match allow_new_window(url, port) {
+        NewWindowAction::OpenOutside => open(url.as_str()),
+        NewWindowAction::Block => {}
+    }
+    NewWindowResponse::Deny
+}
+
+/// Holds where a window on the hub's page may go, and the new windows it asks for, to the rules above. With no
+/// new-window handler wry drops every ask, and the link with it.
+///
+/// A link opens outside once, whichever handler hears of it. `window.open` reaches the new-window handler alone, on
+/// every system. So does a click on `<a target="_blank">`, but on macOS: WKWebView asks `on_navigation` first, and
+/// asks for the window only when that said yes (the hub's own page, refused here).
+fn attach_navigation<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>, port: u16) -> WebviewWindowBuilder<'a, R, M> {
+    builder
+        .on_navigation(move |url| match allow_navigation(url, port, cfg!(target_os = "linux")) {
+            NavAction::Allow => true,
+            NavAction::OpenOutside => {
+                open_outside(url.as_str());
+                false
+            }
+            NavAction::Block => false,
+        })
+        .on_new_window(move |url, _| answer_new_window(&url, port, open_outside))
+}
+
+/// Lets a window that shows no page of the hub's open no other, here or outside.
+fn refuse_new_windows<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>) -> WebviewWindowBuilder<'a, R, M> {
+    builder.on_new_window(|_, _| NewWindowResponse::Deny)
+}
+
 /// The page saying Pill could not start, opened, or brought back (hidden
 /// while "Try again" started the hub, or minimized) and focused.
 fn show_failure(app: &AppHandle) {
@@ -608,6 +653,7 @@ fn show_failure(app: &AppHandle) {
         return;
     }
     let failure = WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into())).title("Pill").inner_size(480.0, 320.0).resizable(false);
+    let failure = refuse_new_windows(failure);
     let failure = permissions::refuse_all(failure);
     if let Err(err) = downloads::refuse_all(failure).build() {
         hub::say(&app.state::<Shell>().data, &format!("the window: {err}"));
@@ -918,7 +964,8 @@ mod boot_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{allow_navigation, NavAction};
+    use super::{allow_navigation, allow_new_window, answer_new_window, NavAction, NewWindowAction};
+    use tauri::webview::NewWindowResponse;
     use tauri::Url;
 
     const PORT: u16 = 47821;
@@ -992,6 +1039,78 @@ mod tests {
     fn everything_else_goes_nowhere() {
         for url in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,<p>x</p>", "about:blank", "ftp://example.com/x"] {
             assert_eq!(both(url), NavAction::Block, "{url}");
+        }
+    }
+
+    /// Asks for a new window at `url`: never given one, and what was opened outside.
+    fn new_window(url: &str) -> Vec<String> {
+        let parsed = Url::parse(url).expect(url);
+        let mut opened = Vec::new();
+        let answer: NewWindowResponse<tauri::Wry> = answer_new_window(&parsed, PORT, |url| opened.push(url.to_owned()));
+        assert!(matches!(answer, NewWindowResponse::Deny), "{url}");
+        let action = if opened.is_empty() { NewWindowAction::Block } else { NewWindowAction::OpenOutside };
+        assert_eq!(allow_new_window(&parsed, PORT), action, "{url}");
+        opened
+    }
+
+    #[test]
+    fn a_new_window_off_the_hub_opens_outside_once() {
+        for url in [
+            "https://accounts.example.com/o/oauth2/auth?client_id=a&redirect_uri=http%3A%2F%2F127.0.0.1%3A47821%2Fcb&state=x#frag",
+            "https://pill.dev/docs",
+            "http://example.com/",
+            "mailto:someone@example.com",
+            // Not the hub's page, as `allow_navigation` reads it: a user or password, another scheme, host or port.
+            "http://user@127.0.0.1:47821/",
+            "http://user:pw@127.0.0.1:47821/",
+            "https://127.0.0.1:47821/",
+            "http://localhost:47821/",
+            "http://127.0.0.1:47822/",
+        ] {
+            assert_eq!(new_window(url), [url]);
+        }
+    }
+
+    #[test]
+    fn any_other_new_window_opens_nowhere() {
+        for url in [
+            "http://127.0.0.1:47821/",
+            "http://127.0.0.1:47821/?popout=1#/thread/a",
+            "http://127.0.0.1:47821/files/x.html",
+            // A `blob:` on Linux too, where `on_navigation` lets the hub's own stay.
+            OWN_BLOB,
+            "blob:https://evil.example/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "blob:null/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<p>x</p>",
+            "about:blank",
+            "ftp://example.com/x",
+            "tauri://localhost/index.html",
+            "ssh://example.com",
+            "tel:+15550100",
+            "ms-msdt:/id",
+            "search-ms:query=x",
+        ] {
+            assert!(new_window(url).is_empty(), "{url}");
+        }
+    }
+
+    /// The needles are put together here: other modules' tests count some of them in this whole file.
+    #[test]
+    fn every_window_has_a_navigation_and_new_window_handler() {
+        let count = |src: &str, what: &str| src.matches(what).count();
+        let main = include_str!("main.rs");
+        for (name, src, attached, refused) in [("main.rs", main, 1, 1), ("windows.rs", include_str!("windows.rs"), 1, 0), ("tray.rs", include_str!("tray.rs"), 1, 0)] {
+            assert_eq!(count(src, concat!("= attach_", "navigation(builder, port);")) + count(src, concat!("= crate::attach_", "navigation(builder, port);")), attached, "{name}");
+            assert_eq!(count(src, concat!("= refuse_", "new_windows(failure);")), refused, "{name}");
+            assert_eq!(count(src, concat!("WebviewWindow", "Builder::new(")), attached + refused, "{name}: a window with no handler");
+            // In the two shared functions alone, so no window has rules of its own.
+            assert_eq!(count(src, concat!(".on_", "navigation(")), attached * usize::from(name == "main.rs"), "{name}");
+            assert_eq!(count(src, concat!(".on_", "new_window(")), 2 * usize::from(name == "main.rs"), "{name}");
+            for given in [concat!("NewWindowResponse::", "Allow"), concat!("NewWindowResponse::", "Create")] {
+                assert_eq!(count(src, given), 0, "{name}: {given}");
+            }
         }
     }
 }
