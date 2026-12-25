@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{connect_thread, Client, Scratch, StandIn};
+use common::{connect_thread, demo_seats, Client, Scratch, StandIn};
 use pill_hub::attachments::{keep_bytes, keep_upload, remember, Sender, Stores};
 use pill_proto::wire::{FilePiece, HubFrame, NodeFrame, ReadFile};
 use pill_proto::{IdGen, NodeId};
@@ -401,6 +401,7 @@ async fn a_threads_file_with_no_machine_of_its_own_is_found_once_then_read_from_
 /// been given a link to is not found; one made after is read as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revoked_device_leaves_no_stream_ticket_behind() {
+    demo_seats();
     let (_scratch, hub, mut member, address) = a_hub("file-stream-revoked").await;
     let stores = Stores::under(&hub.config.data);
     let body = bytes(10_000);

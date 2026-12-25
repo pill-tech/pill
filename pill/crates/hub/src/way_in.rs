@@ -40,7 +40,7 @@ use pill_gateway::hub::Secret;
 use pill_gateway::trial::{Trial, Trier};
 use pill_proto::ask::ASSISTANT_THROUGH;
 use pill_proto::command::AccountAdd;
-use pill_proto::{Account, AccountKind, Actor, Applied, Caller, Command, Envelope, IdGen, Rejected, Revision, RowKind, RowRef, SignIn, SignInState, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{Account, AccountKind, Actor, Applied, Caller, Command, Envelope, IdGen, Rejected, Revision, RowKind, RowRef, Shown, SignIn, SignInState, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
@@ -693,20 +693,30 @@ impl WayIn {
 
     /// A command by its name and its arguments, as `actor`. With no id it
     /// is given one, and is then done once and never recognised again.
-    pub async fn send(&self, actor: Actor, id: Option<String>, name: &str, args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
+    pub fn send<'a>(&'a self, actor: Actor, id: Option<String>, name: &'a str, args: Value, expect: Vec<Expect>) -> impl std::future::Future<Output = Result<Applied, Rejected>> + 'a {
+        self.send_shown(Shown::Unsaid, actor, id, name, args, expect)
+    }
+
+    /// [`WayIn::send`], from a sender who showed the hub `shown`.
+    pub(crate) async fn send_shown(&self, shown: Shown, actor: Actor, id: Option<String>, name: &str, args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
         // The board's commands pass the hub's board first: shaped, their
         // claims filled in, waited on (`crate::board`).
         // On the heap: the board's future holds `send_now`'s and its own
         // claim's, and `send` is awaited for every command (`future_sizes`).
         if name.starts_with("board.") {
-            let board = built_on_heap(|| crate::board::send(self, actor, id, name, args, expect));
+            let board = built_on_heap(|| crate::board::send(self, shown, actor, id, name, args, expect));
             return board.await;
         }
-        self.send_now(actor, id, name, args, expect).await
+        self.send_now_shown(shown, actor, id, name, args, expect).await
     }
 
     /// A command as it is, with nothing of the board's added.
-    pub(crate) async fn send_now(&self, actor: Actor, id: Option<String>, name: &str, mut args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
+    pub(crate) fn send_now<'a>(&'a self, actor: Actor, id: Option<String>, name: &'a str, args: Value, expect: Vec<Expect>) -> impl std::future::Future<Output = Result<Applied, Rejected>> + 'a {
+        self.send_now_shown(Shown::Unsaid, actor, id, name, args, expect)
+    }
+
+    /// [`WayIn::send_now`], from a sender who showed the hub `shown`.
+    pub(crate) async fn send_now_shown(&self, shown: Shown, actor: Actor, id: Option<String>, name: &str, mut args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
         // An account added with its key: the key is not the record's.
         let key = match name {
             "account.add" => match args.as_object_mut().and_then(|map| map.remove("key")) {
@@ -782,6 +792,7 @@ impl WayIn {
         }
         let mut envelope = Envelope::new(id, actor, command);
         envelope.expect = expect;
+        envelope.shown = shown;
         match key {
             // On the heap: trying a key is large and rare (`account.add`
             // with its key alone), `apply` is large, and `send_now` is

@@ -773,6 +773,104 @@ start, so the key goes to `<data>/master.key`. Or keep the key elsewhere and pas
 
 `<data folder>` is the folder's full canonical path, as the hub's error messages show it.
 
+## The hub's local socket, and paired devices
+
+`pill-hub cmd` and the other subcommands talk to the hub on `<data>/hub.sock`, open to the hub's own
+user alone, and show it `<data>/local.key`. Any program that runs as that user can read that file, so
+it proves less than a paired device's token does. Once an owner has a device paired, the hub refuses
+these from a caller that shows the local key alone, and takes them only from a signed-in device:
+
+- pairing another device, making a pairing link, or letting a waiting screen in (`device.pair`,
+  `device.pair_link`, `device.approve_pairing`);
+- turning the relay on, or changing the relay's address or the hub's own (`workspace.set_connection`);
+- turning a machine's remote commands on (`node.remote_commands_configure`);
+- running a command on another machine, or reading or writing files there: `job.start` that names one,
+  or for a thread that lives on one or is pinned to one, and a job in a cloud sandbox that takes its
+  folder from there or brings files back. The hub checks this again when the job's turn comes. This
+  covers jobs and routines only: listing and reading files with no job is not held to a device yet (see
+  "What this does not do" below);
+- making or changing a routine whose watcher, gate or script could run on another machine
+  (`routine.create`, `routine.update`). It has to name the hub's own machine, because "any machine that
+  serves its work" may be another one, now or later;
+- anything that could make someone else's messages arrive as yours: adding a handle of yours
+  (`assistant.contact.add_owner_line`), changing your own contact (`contact.update`), adding a channel
+  (`channel.add`; your In-app channel is exempt), changing a channel's addresses, plugin, sign-in or
+  settings or turning your assistant on there (`channel.update`), pairing one (`channel.pair_start`),
+  updating the plugin a channel runs on (`plugin.update`), and undoing a past change to your contact or
+  to a channel (`assistant.audit.undo`);
+- leaving a note for a thread's next session (`thread.rotate` or `thread.compact` with a `handoff`),
+  which that session would read as yours or its own;
+- answering an ask (`ask.answer`, `ask.answer_many`, `thread.respond`);
+- making a standing approval, or changing what one covers (`rule.add`, `rule.edit`);
+- revoking the last paired device, which would open all of the above again.
+
+The hub weighs the job, routine, channel and last-device checks as it makes the change itself, so a device
+paired or a thread moved at the same moment is not missed, and two revokes at once cannot leave none.
+
+The local key can still send an agent a message, as you or as an outside caller (`--as-outside`), but that
+message does not count as yours. On a turn it starts or joins, and on later turns until you write there from a
+signed-in device or your own channel:
+
+- the thread applies no setting as you: each one is asked of you;
+- your assistant lets no device in, answers no ask, and undoes no change to your contact or a channel;
+- what it sets going is held the same way, however much later it speaks: a message to another thread, a
+  routine, a timer, a job, a helper, a board change that wakes a thread, a board schedule, or a task and
+  the worker the hub starts on it.
+
+A routine the local key made or rewrote stays held until you give it other words, or another script, from a
+signed-in device. Moving it to another time, thread or model is not enough. If it has a gate or a watcher
+too, replace both in one change: the hub does not record who wrote which, so either one left as it was
+keeps the routine held. Undoing a change puts back whose words they were.
+
+The same goes for a message typed into your In-app chat with the local key, and for one of yours that it
+rewrites while it waits.
+
+Whichever way a message came, an agent never turns the relay on, changes the relay's or the hub's
+address, or revokes the last paired device on the strength of it. You are asked, and your assistant
+cannot answer that ask for you.
+
+A hub with no paired device takes them, so a first launch and `install.sh --hub` pair the first one
+with no extra step.
+
+**All devices lost.** Stop the hub and run `pill-hub reset-devices --data <data folder>` on its machine. It revokes every
+paired device, and the hub is then as at its first launch. It refuses while anything answers on the
+socket, while `pill-watchdog` holds `<data>/watchdog.lock`, and while any other process has
+`record.db` open. The last is a lock the system holds, so deleting the socket's file does not get
+past it.
+
+**What this does not do.** It is a check in the hub, not a wall around its user. A program that runs
+unconfined as the hub's user can still stop the hub, change its files, or use the local key for what
+is not listed here, such as starting work on a thread. An agent also reads what the local key sends it,
+so treat what is in such a thread as you would any text from outside.
+
+In particular, the local key can still list, search and read files on your connected machines through the hub
+with the `files.` reads, such as `files.list_on_node` and `files.read_from_node`. No device is asked for yet.
+
+`PILL_HUB_DEMO_SEATS=1` in the hub's own environment turns the check off, along with letting the
+local key speak as any thread. It is for demos and tests. Nothing Pill ships sets it, the desktop app
+never passes it on to its hub, and a hub that has it set says so in its log as it starts.
+
+**The desktop app's own token.** The desktop app keeps its device token in the system's key store, one
+item per data folder. It hands the token to its own page in memory each time the page loads, and never
+writes it to the page's storage. What the store protects against differs by system:
+
+- **macOS:** an item in the login keychain (service `pill-desktop-device-token.app`), made by the app
+  itself, so macOS lets that signed app read it and asks you before any other program does,
+  `/usr/bin/security` included.
+- **Linux:** the Secret Service (service `pill-desktop-device-token`), through `secret-tool`.
+- **Windows:** a generic credential in the Credential Manager (`pill-desktop-device-token:<data folder>`).
+
+On Linux and Windows the store belongs to your whole session. It keeps the token from someone who reads
+your files or a backup, not from another program running as you.
+
+An earlier version kept the token in `<app data>/device-token` and in the page's storage. The app takes
+it out of the page's storage, and moves the file into the store, reads it back, then deletes the file.
+Where there is no store at all (no session bus, no `secret-tool`, `PILL_KEYCHAIN=0`) the token is kept in
+that file, readable by its owner only, and the log says so. A store that is there but locked, or that
+refuses, is different: the app writes no file, leaves one that is there already, does not pair, and
+opens at its sign-in page. The hub keeps running for your other devices. Unlock the store and open Pill
+again.
+
 ## The Vault password
 
 The master key lets the hub open every secret by itself. A Vault password takes that away for the

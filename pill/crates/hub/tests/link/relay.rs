@@ -108,7 +108,7 @@ async fn a_screen_pairs_and_works_through_the_relay_only_while_the_owner_keeps_i
     let unauth = UNAUTH_MS.to_string();
     let hub = HubProcess::start(
         &scratch.dir,
-        &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", "off"), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_RELAY_UNAUTH_MS", &unauth)],
+        &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", "off"), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_RELAY_UNAUTH_MS", &unauth), DEMO_SEATS],
     );
     let mut client = hub.client();
 
@@ -278,7 +278,7 @@ fn sealed_seed(db: &std::path::Path) -> Option<Vec<u8>> {
 /// A hub with the relay on and connected to `relay`, and its relay key.
 async fn hub_on(scratch: &Scratch, relay: &RunningRelay, more: &[(&str, &str)]) -> (HubProcess, Client, HubKey) {
     let unauth = UNAUTH_MS.to_string();
-    let mut env = vec![("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", "off"), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_RELAY_UNAUTH_MS", unauth.as_str())];
+    let mut env = vec![("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", "off"), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_RELAY_UNAUTH_MS", unauth.as_str()), DEMO_SEATS];
     env.extend_from_slice(more);
     let hub = HubProcess::start(&scratch.dir, &env);
     let mut client = hub.client();

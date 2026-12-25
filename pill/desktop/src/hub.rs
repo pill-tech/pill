@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::device_token::{Token, TokenStore};
+
 /// How long the hub gets to come up. Only a migration that keeps
 /// advancing (its step or its ticks moving on `/healthz`) pushes it back:
 /// a long migration is the watchdog's to judge, a hub that is silent,
@@ -71,7 +73,9 @@ impl Programs {
 
 pub struct Running {
     pub port: u16,
-    pub token: String,
+    /// This computer's device token; None when it has none it could read or
+    /// keep (`sign_in`), and the window opens at the app's sign-in page.
+    pub token: Option<Token>,
     /// What the hub said of itself once it was healthy (`hub_self`): None
     /// when it could not be read, and then nothing that needs this
     /// machine's node is offered (Ruling 44).
@@ -132,6 +136,11 @@ pub fn hub_self(port: u16) -> Option<HubSelf> {
     }
     read_hub_self(Some(status), &health, &ids)
 }
+
+/// A switch of a demo's or a test's hub, which turns off what asks for a
+/// paired device (`crates/hub/src/socket.rs`): never handed on to the hub
+/// this app starts, whatever the app itself was started with.
+const DEMO_SEATS: &str = "PILL_HUB_DEMO_SEATS";
 
 /// The environment the hub runs with, as `crates/hub/src/config.rs` reads it.
 pub fn hub_env(data: &Path, port: u16, programs: &Programs) -> Vec<(String, String)> {
@@ -252,14 +261,31 @@ fn run_once(program: &Path, args: &[&str], env: &[(String, String)], data: &Path
     let out = command
         .args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
+        .env_remove(DEMO_SEATS)
         .stdin(Stdio::null())
         .stderr(log_file(data)?)
         .output()
         .map_err(|e| format!("{}: {e}", program.display()))?;
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
-        return Err(format!("{} {} failed ({})", program.display(), args.first().unwrap_or(&""), out.status));
+        let why = refusal(&said).map(|why| format!(": {why}")).unwrap_or_default();
+        return Err(format!("{} {} failed ({}){why}", program.display(), args.first().unwrap_or(&""), out.status));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(said)
+}
+
+/// Why the hub refused, from the JSON line its program printed.
+fn refusal(out: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(out.lines().rev().find(|l| l.trim_start().starts_with('{'))?).ok()?;
+    v["error"].as_str().map(str::to_owned)
+}
+
+/// Whether no device has its access to the hub any more, from `pill-hub get
+/// rows` of its devices: the owner reset them (`pill-hub reset-devices`), so
+/// a token kept here is nobody's. False for an answer that is not one.
+fn none_paired(out: &str) -> bool {
+    let answer: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or_default();
+    answer["ok"] == true && answer["result"].as_array().is_some_and(|rows| rows.iter().all(|row| row["row"]["revoked"] == true))
 }
 
 /// The name this machine goes by.
@@ -284,21 +310,21 @@ fn owner_name() -> String {
 }
 
 /// The device token's JSON line from `pill-hub device`.
-pub fn read_token(out: &str) -> Option<String> {
+pub fn read_token(out: &str) -> Option<Token> {
     let line = out.lines().rev().find(|l| l.trim_start().starts_with('{'))?;
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
-    (v["ok"] == true).then(|| v["token"].as_str().map(str::to_owned)).flatten().filter(|t| !t.is_empty())
+    (v["ok"] == true).then(|| v["token"].as_str().map(|token| Token::new(token.to_owned()))).flatten().filter(|t| !t.is_empty())
 }
 
 /// Windows: owner-only from its first moment (`pill-platform`'s access
 /// list), flushed and put in place in one step (`ReplaceFileW`).
 #[cfg(windows)]
-fn write_secret(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_secret(path: &Path, text: &str) -> Result<(), String> {
     crate::win_os::write_private_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[cfg(not(windows))]
-fn write_secret(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_secret(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     {
         let mut opts = std::fs::OpenOptions::new();
@@ -309,6 +335,12 @@ fn write_secret(path: &Path, text: &str) -> Result<(), String> {
             opts.mode(0o600);
         }
         let mut file = opts.open(&tmp).map_err(|e| e.to_string())?;
+        // One a write cut off left there keeps the mode it had.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+        }
         file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
     }
@@ -349,6 +381,7 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
             let child = command
                 .args(&args)
                 .envs(env.iter().map(|(k, v)| (k, v)))
+                .env_remove(DEMO_SEATS)
                 .stdin(Stdio::null())
                 .stdout(log.try_clone().map_err(|e| e.to_string())?)
                 .stderr(log)
@@ -382,19 +415,13 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    let token_file = data.join("device-token");
-    let token = match std::fs::read_to_string(&token_file).ok().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) {
-        Some(token) => token,
-        None => {
-            let stop = |child: &mut Option<Child>| {
-                if let Some(child) = child.as_mut() {
-                    stop_child(child);
-                }
-            };
-            let out = run_once(&programs.hub, &["device", &machine_name()], &env, data).inspect_err(|_| stop(&mut child))?;
-            let token = read_token(&out).ok_or("pill-hub device printed no token").inspect_err(|_| stop(&mut child))?;
-            write_secret(&token_file, &token)?;
-            token
+    // Without it the hub stays up, for every other device it lets in, and
+    // the window opens at the app's sign-in page.
+    let token = match sign_in(data, programs, &env) {
+        Ok(token) => Some(token),
+        Err(why) => {
+            say(data, &format!("this computer is not signed in, and Pill opens at its sign-in page: {why}"));
+            None
         }
     };
     let at_start = hub_self(port);
@@ -409,6 +436,48 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
         Some(_) => {}
     }
     Ok(Running { port, token, at_start, child })
+}
+
+/// This computer's device token: the one kept (`device_token`), or a new
+/// one, for which the hub pairs this computer. The hub does that for the
+/// first device alone: once one is paired, the rest are let in by it. So
+/// none is made that could not be kept, nor while the store cannot say
+/// whether it holds one: unlocked, the next launch signs in by itself.
+fn sign_in(data: &Path, programs: &Programs, env: &[(String, String)]) -> Result<Token, String> {
+    let store = crate::device_token::native(data);
+    sign_in_with(data, store.as_deref(), programs, env)
+}
+
+fn sign_in_with(data: &Path, store: Option<&dyn TokenStore>, programs: &Programs, env: &[(String, String)]) -> Result<Token, String> {
+    let line = |line: &str| say(data, line);
+    let kept = crate::device_token::find(data, store, &line);
+    let reset = || run_once(&programs.hub, &["get", "rows", r#"{"kind":"device"}"#], env, data).is_ok_and(|out| none_paired(&out));
+    if let Some(token) = kept.token.as_ref().filter(|_| !reset()) {
+        return Ok(token.clone());
+    }
+    let unlock = |why: String| format!("{why}. Unlock it and open Pill again, or set PILL_KEYCHAIN=0 to keep the sign-in in a file of its owner's alone");
+    if let Some(unread) = kept.unread {
+        return Err(unlock(unread));
+    }
+    crate::device_token::ready(data, store).map_err(unlock)?;
+    let paired = run_once(&programs.hub, &["device", &machine_name()], env, data).and_then(|out| read_token(&out).ok_or_else(|| "pill-hub device printed no token".to_owned()));
+    match (paired, kept.token) {
+        (Ok(token), _) => {
+            // Tried just now, so this is rare (a full disk, a store locked
+            // since): the token still opens this window, and another device
+            // can be paired in it.
+            if let Err(why) = crate::device_token::keep(data, store, &token, &line) {
+                say(data, &format!("this computer's device token could not be kept, and is good until Pill quits. Pair another device before then, or stop the hub after and run `pill-hub reset-devices`: {why}"));
+            }
+            Ok(token)
+        }
+        // Not paired anew: the window opens with the one there is.
+        (Err(why), Some(token)) => {
+            say(data, &format!("this computer was not paired again: {why}"));
+            Ok(token)
+        }
+        (Err(why), None) => Err(format!("this computer's sign-in was not found. {why}")),
+    }
 }
 
 fn stop_child(child: &mut Child) {
@@ -811,9 +880,144 @@ mod tests {
 
     #[test]
     fn the_token_is_read_from_pill_hub_device() {
-        assert_eq!(read_token("{\"ok\":true,\"device\":\"d1\",\"token\":\"ab12\"}\n").as_deref(), Some("ab12"));
+        assert_eq!(read_token("{\"ok\":true,\"device\":\"d1\",\"token\":\"ab12\"}\n").as_ref().map(|token| token.as_str()), Some("ab12"));
         assert_eq!(read_token("{\"ok\":false,\"error\":\"x\"}"), None);
         assert_eq!(read_token("noise"), None);
+    }
+
+    #[test]
+    fn a_refusal_is_said_in_the_hubs_words() {
+        assert_eq!(refusal("{\"ok\":false,\"error\":\"a device is already paired\"}\n").as_deref(), Some("a device is already paired"));
+        assert_eq!(refusal("noise"), None);
+        assert_eq!(refusal("{\"ok\":true}"), None);
+    }
+
+    #[test]
+    fn a_kept_token_is_nobodys_only_once_every_device_was_reset() {
+        assert!(none_paired(r#"{"ok":true,"result":[]}"#));
+        assert!(none_paired(r#"{"ok":true,"result":[{"kind":"device","row":{"revoked":true}}]}"#));
+        assert!(!none_paired(r#"{"ok":true,"result":[{"kind":"device","row":{"revoked":true}},{"kind":"device","row":{"revoked":false}}]}"#));
+        // Not said to be revoked, not an answer: the token is kept.
+        for odd in [r#"{"ok":true,"result":[{"kind":"device","row":{}}]}"#, r#"{"ok":false,"error":"x"}"#, r#"{"ok":true}"#, "", "noise"] {
+            assert!(!none_paired(odd), "{odd}");
+        }
+    }
+
+    /// A stand-in `pill-hub` for [`sign_in`]: `get rows` answers `rows`,
+    /// `device` answers `device`, each run noted in `ran`.
+    #[cfg(unix)]
+    fn stand_in_hub(name: &str, rows: &str, device: &str) -> (PathBuf, Programs) {
+        let dir = std::env::temp_dir().join(format!("pill-desktop-sign-in-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = dir.join("pill-hub");
+        let script = format!("#!/bin/sh\necho \"$1\" >>'{}/ran'\ncase \"$1\" in get) echo '{rows}' ;; device) echo '{device}'; case '{device}' in *'\"ok\":false'*) exit 1 ;; esac ;; esac\n", dir.display());
+        crate::test_programs::write_program(&hub, &script);
+        (dir.clone(), Programs { hub, node: None, gateway: None, watchdog: None, app: None, plugins: None })
+    }
+
+    // A folder in the temporary directory is never given a system store
+    // (`device_token::native`), so these keep the token in its file.
+    #[cfg(unix)]
+    #[test]
+    fn this_computer_is_paired_once_and_again_only_after_a_reset() {
+        const PAIRED: &str = r#"{"ok":true,"result":[{"kind":"device","row":{"revoked":false}}]}"#;
+        const RESET: &str = r#"{"ok":true,"result":[{"kind":"device","row":{"revoked":true}}]}"#;
+        const NEW: &str = r#"{"ok":true,"device":"dev_1","token":"ab12"}"#;
+        const REFUSED: &str = r#"{"ok":false,"error":"a device is already paired with this hub"}"#;
+        let ran = |dir: &Path| std::fs::read_to_string(dir.join("ran")).unwrap_or_default();
+        // The first launch.
+        let (dir, programs) = stand_in_hub("first", PAIRED, NEW);
+        assert_eq!(sign_in(&dir, &programs, &[]).unwrap().as_str(), "ab12");
+        // The next: the same token, and nothing paired.
+        std::fs::remove_file(dir.join("ran")).unwrap();
+        assert_eq!(sign_in(&dir, &programs, &[]).unwrap().as_str(), "ab12");
+        assert_eq!(ran(&dir), "get\n");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Every device reset: the one kept is nobody's, a new one is made.
+        let (dir, programs) = stand_in_hub("reset", RESET, NEW);
+        std::fs::write(dir.join("device-token"), "cd34").unwrap();
+        assert_eq!(sign_in(&dir, &programs, &[]).unwrap().as_str(), "ab12");
+        assert_eq!(std::fs::read_to_string(dir.join("device-token")).unwrap(), "ab12");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Reset, and refused all the same: the one kept is used.
+        let (dir, programs) = stand_in_hub("reset-refused", RESET, REFUSED);
+        std::fs::write(dir.join("device-token"), "cd34").unwrap();
+        assert_eq!(sign_in(&dir, &programs, &[]).unwrap().as_str(), "cd34");
+        let _ = std::fs::remove_dir_all(&dir);
+        // None kept, and another device paired: why, in the hub's words.
+        let (dir, programs) = stand_in_hub("lost", PAIRED, REFUSED);
+        let why = sign_in(&dir, &programs, &[]).unwrap_err();
+        assert!(why.contains("sign-in was not found") && why.contains("a device is already paired with this hub"), "{why}");
+        assert!(!dir.join("device-token").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key store nobody unlocks: this computer is not paired with a token
+    /// that would be lost as Pill quits (the hub would pair it no second
+    /// time), and no file is written in the store's place.
+    #[cfg(unix)]
+    #[test]
+    fn with_its_store_locked_this_computer_is_not_paired_and_no_file_is_written() {
+        struct Locked {
+            reads: bool,
+        }
+        impl TokenStore for Locked {
+            fn name(&self) -> &'static str {
+                "test store"
+            }
+            fn read(&self, _data: &Path) -> Result<Option<Token>, crate::device_token::Fault> {
+                match self.reads {
+                    true => Ok(None),
+                    false => Err(crate::device_token::Fault::Refused("it is locked".into())),
+                }
+            }
+            fn store(&self, _data: &Path, _token: &str) -> Result<(), crate::device_token::Fault> {
+                Err(crate::device_token::Fault::Refused("it is locked".into()))
+            }
+        }
+        for reads in [false, true] {
+            let (dir, programs) = stand_in_hub(&format!("locked-{reads}"), r#"{"ok":true,"result":[]}"#, r#"{"ok":true,"device":"dev_1","token":"ab12"}"#);
+            let why = sign_in_with(&dir, Some(&Locked { reads }), &programs, &[]).unwrap_err();
+            assert!(why.contains("it is locked") && why.contains("Unlock it"), "{why}");
+            assert!(!std::fs::read_to_string(dir.join("ran")).unwrap_or_default().contains("device"), "paired all the same");
+            assert!(!dir.join("device-token").exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// `PILL_HUB_DEMO_SEATS` turns off what asks for a paired device: the
+    /// programs this app runs never get it from the app's own environment.
+    #[cfg(unix)]
+    #[test]
+    fn a_demos_switch_is_never_handed_to_the_hub() {
+        let dir = std::env::temp_dir().join(format!("pill-desktop-demo-seats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("says-its-env");
+        crate::test_programs::write_program(&program, "#!/bin/sh\necho \"seats=${PILL_HUB_DEMO_SEATS-unset} other=${OTHER-unset}\"\n");
+        let given = [(DEMO_SEATS.to_owned(), "1".to_owned()), ("OTHER".to_owned(), "2".to_owned())];
+        assert_eq!(run_once(&program, &[], &given, &dir).unwrap(), "seats=unset other=2\n");
+        // And where the hub itself is started.
+        let src = include_str!("hub.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
+        assert_eq!(code.matches(".envs(").count(), code.matches(".env_remove(DEMO_SEATS)").count());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_is_its_owners_alone_whatever_was_left_in_its_way() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-desktop-secret-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, left) = (dir.join("a-secret"), dir.join("a-secret.tmp"));
+        std::fs::write(&left, "cut off").unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o666)).unwrap();
+        write_secret(&path, "ab12").unwrap();
+        assert_eq!((std::fs::read_to_string(&path).unwrap().as_str(), std::fs::metadata(&path).unwrap().permissions().mode() & 0o777), ("ab12", 0o600));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

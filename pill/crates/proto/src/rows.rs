@@ -3383,6 +3383,12 @@ pub struct Item {
     /// for a person's or another agent's, and on a row an older hub wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<RoutineId>,
+    /// Its words, or what it was handed on with, came by the hub's local key
+    /// alone while a device was paired, or from a thread whose turns go back
+    /// to it ([`Thread::local_key`]): so do the turns of a worker the hub
+    /// starts on it. Kept once set, as its words are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// The structured handoff packet it was last handed on with
     /// (`item.hold`'s `handoff` or `handoff_post`): told to the worker
     /// started on it, and taken by a thread made to claim it that names
@@ -5788,6 +5794,10 @@ pub struct QueuedMessage {
     /// ([`Thread::directed_by`]); never one a routine's run sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directed_by: Option<DirectAuth>,
+    /// Sent with the hub's local key alone while a device was paired
+    /// ([`Thread::local_key`]): it carries no [`QueuedMessage::directed_by`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// The jobs whose end a hub's `job-ended:` message tells, one entry
     /// each: its `text` is rendered from them. Empty for any other.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -6553,6 +6563,16 @@ pub struct Thread {
     /// this says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub let_go_turn: Option<TurnId>,
+    /// The last the member said here was sent with the hub's local key
+    /// alone while a device was paired, or came through a thread of which
+    /// that is so. Any program of the same user can read that key, so it is
+    /// not taken for the owner's say: no turn applies a setting as him, and
+    /// his assistant neither answers an ask nor lets a device in. Kept
+    /// through the turns that follow (a timer's, a job's end), so none of
+    /// them does it for that message later, until a message of the
+    /// member's that a device or his own line sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// The assistant's conversations the member let this thread read by
     /// attaching them to a message of his (`thread.send_attached`), in the
     /// order given: only for a thread of work outside any project and any
@@ -7301,6 +7321,11 @@ pub struct Wake {
     /// (invariant 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<RoutineId>,
+    /// Made with the hub's local key alone while a device was paired, or by
+    /// a thread whose turns go back to it ([`Thread::local_key`]): the
+    /// thread it wakes is one too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -7802,6 +7827,12 @@ pub struct Routine {
     /// the run goes ahead, and what it is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<crate::routine_script::RoutineGate>,
+    /// Made with the hub's local key alone while a device was paired, or by
+    /// a thread whose turns go back to it ([`Thread::local_key`]): what
+    /// it says is no more than that key's word. Cleared once what it does is
+    /// said anew by a way that proves the member.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// How its watcher stands, for a routine that watches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<crate::routine_script::RoutineWatchHealth>,
@@ -9255,6 +9286,11 @@ pub struct Job {
     /// Who started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Actor>,
+    /// Made with the hub's local key alone while a device was paired, or by
+    /// a thread whose turns go back to it ([`Thread::local_key`]): the
+    /// thread told of its end is one too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// When it was asked for, started and ended.
     #[serde(default)]
     pub at: Millis,

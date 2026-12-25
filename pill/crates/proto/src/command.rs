@@ -4499,6 +4499,10 @@ pub struct SteerFolded {
     /// the turn's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<crate::RoutineId>,
+    /// Whether any of them was sent with the hub's local key alone while a
+    /// device was paired ([`crate::QueuedMessage::local_key`]).
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// Whether `thread.send_attached` wrote them all
     /// ([`crate::QueuedMessage::attached`]): `Some(true)` only when every
     /// steer folded was; None from an older hub.
@@ -4529,6 +4533,7 @@ impl SteerFolded {
             via_parts: Vec::new(),
             via_from_name: None,
             from_routine: None,
+            local_key: false,
             attached: None,
         }
     }
@@ -8565,6 +8570,26 @@ pub struct Envelope {
     /// command changes nothing and the current rows come back.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub expect: Vec<Expect>,
+    /// What its sender showed the hub: the hub's own word, set where the
+    /// command comes in. Never read from a line, nor written anywhere.
+    #[serde(skip)]
+    pub shown: Shown,
+}
+
+/// What a command's sender showed the hub to be let in ([`Envelope::shown`]).
+/// A member's commands say the same `Actor` however they came, and some
+/// ask for more than the hub's local key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Shown {
+    /// Nothing of note: the hub's own doing, a thread's, or a member's by a
+    /// way that proved them.
+    #[default]
+    Unsaid,
+    /// The hub's local key and nothing more, which any program of the same
+    /// user on the hub's machine can read.
+    LocalKey,
+    /// The token of one of the member's paired devices.
+    Device(DeviceId),
 }
 
 impl Envelope {
@@ -8574,6 +8599,7 @@ impl Envelope {
             actor,
             command,
             expect: Vec::new(),
+            shown: Shown::Unsaid,
         }
     }
 

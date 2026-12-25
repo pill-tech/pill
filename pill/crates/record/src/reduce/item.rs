@@ -449,6 +449,7 @@ fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>
             && kept.target == item.target
             && kept.auto_dispatch == item.auto_dispatch
             && kept.from_routine == item.from_routine
+            && kept.local_key == item.local_key
             // Tainted alike: a tainted retry never comes back as an
             // untainted item, so never drops what a purge takes.
             && kept.retention_sources == item.retention_sources
@@ -877,6 +878,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
         // Filed on a routine's run's doing: the worker the hub starts on it
         // is that run's too (invariant 9).
         from_routine: super::routine::routine_mark(ctx, &ctx.actor.clone())?,
+        local_key: super::direct::by_local_key(ctx)?,
         handoff: None,
         placing: None,
         cut_hold: false,
@@ -2251,6 +2253,9 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
     // Whose doing the next worker started on it is: whoever handed it on
     // last, a routine's run's or none (invariant 9); and whose work it is.
     item.from_routine = super::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    // The note and handoff are the caller's; the words it was filed with
+    // stay whose they were.
+    item.local_key |= super::direct::by_local_key(ctx)?;
     item_placed_by_caller(ctx, &mut item);
     item.handoff = handoff;
     if a.auto_dispatch == Some(true) {

@@ -506,6 +506,7 @@ fn queue_setup_opening(ctx: &mut Ctx, thread: &ThreadId, text: String) -> R<()> 
         job_ended: Vec::new(),
         execution_target: None,
         directed_by: None,
+        local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
     };
     row.queued.push(message.clone());

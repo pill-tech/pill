@@ -2011,8 +2011,9 @@ async fn members_turn(s: &Started, thread: &ThreadId) {
 
 /// The member's word opens a public link at once only in a turn that is his
 /// own still. One moved to where less is asked (it let go of his word), one
-/// a routine or another agent steered since, one that is over, and one of a
-/// member whose access was taken away each ask him first, however the agent
+/// a routine or another agent steered since, one that goes back to the hub's
+/// local key, one that is over, and one of a member whose access was taken
+/// away each ask him first, however the agent
 /// names his word. Told again by him, a turn that let go opens it.
 async fn his_word_opens_a_public_card(case: &str) {
     let s = start(&format!("cards-own-turn-{}", case.replace(' ', "-"))).await;
@@ -2072,6 +2073,15 @@ async fn his_word_opens_a_public_card(case: &str) {
             assert_eq!(changed, 1);
             assert_eq!(row(home.clone()).await.directed_by.map(|auth| auth.member), Some(gone), "the premise: his turn, his access gone");
         }
+        "local key" => {
+            // As his yes from a device leaves a turn the local key started
+            // (`pill-record`'s `local_key` tests): his word in it, marked.
+            let db = rusqlite::Connection::open(s.hub.config.record_path()).unwrap();
+            db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+            assert_eq!(db.execute("UPDATE r_thread SET body = json_set(body, '$.local_key', json('true')) WHERE id = ?1", [home.as_str()]).unwrap(), 1);
+            let now = row(home.clone()).await;
+            assert!(now.local_key && now.directed_by.is_some(), "the premise: his word in it, and the local key's");
+        }
         "his own" => {}
         other => panic!("no such case: {other}"),
     }
@@ -2101,6 +2111,11 @@ async fn his_word_opens_a_public_card_in_a_turn_of_his_own() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn his_word_opens_a_public_card_again_once_told_after_a_turn_let_go() {
     his_word_opens_a_public_card("let go").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_word_opens_a_public_card_never_in_a_turn_back_to_the_local_key() {
+    his_word_opens_a_public_card("local key").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

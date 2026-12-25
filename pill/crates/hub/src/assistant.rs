@@ -1042,6 +1042,7 @@ mod tests {
             routine_hold: None,
             granted_threads: Vec::new(),
             let_go_turn: None,
+            local_key: false,
             reply_on: None,
             turn_reply_on: None,
             peer_turn: false,

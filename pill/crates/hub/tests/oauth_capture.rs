@@ -616,6 +616,8 @@ fn add_bea(record: &std::path::Path, owner: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sign_in_is_caught_on_its_own_members_machines_and_told_to_their_devices_alone() {
     let _alone = alone().await;
+    // Two people's devices are paired by the local key, the second after the first.
+    demo_seats();
     let scratch = Scratch::new("oauth-capture-two");
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();

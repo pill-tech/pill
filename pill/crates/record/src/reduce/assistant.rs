@@ -1143,7 +1143,8 @@ fn policy_fields(kind: RowKind) -> Option<&'static [&'static str]> {
         RowKind::Channel => Some(&["line"]),
         RowKind::Workspace => Some(&["assistant.unknown"]),
         RowKind::AssistantRequest => Some(&["state", "held", "maybe", "not_them", "contact"]),
-        RowKind::Routine => Some(&["name", "when", "does", "state", "assistant", "settings"]),
+        // Whose words `does` holds goes back with them (`Routine::local_key`).
+        RowKind::Routine => Some(&["name", "when", "does", "state", "assistant", "settings", "gate", "local_key"]),
         RowKind::Thread => Some(&["assistant", "runs_at", "place", "pinned_place"]),
         _ => None,
     }
@@ -3160,6 +3161,7 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
                 job_ended: Vec::new(),
                 execution_target: None,
                 directed_by: None,
+                local_key: super::direct::by_local_key(ctx)?,
                 attached: Some(false),
             };
             // Its message was taken by a turn already: a turn that runs
@@ -3563,6 +3565,7 @@ pub(crate) fn routine_upsert(ctx: &mut Ctx, a: &RoutineUpsert) -> R<Output> {
             if row.running.is_some() {
                 return conflict("a run is going; change it after the run ends");
             }
+            let was_row = row.clone();
             let before = snap(&row);
             row.name = a.name.trim().to_owned();
             // A new `when` starts it afresh: no watcher's health (an
@@ -3579,6 +3582,7 @@ pub(crate) fn routine_upsert(ctx: &mut Ctx, a: &RoutineUpsert) -> R<Output> {
             let was = row.state;
             row.state = if a.on { RoutineState::On } else { RoutineState::Off };
             row.assistant = Some(owner);
+            row.local_key = super::direct::routine_marked(ctx, &was_row, &row)?;
             super::routine::check_changed(ctx, &did, &row)?;
             ctx.put(&mut row)?;
             audit(ctx, format!("Changed {owner_name}'s routine {}", row.name), AuditSubject { kind: "routine".into(), id: row.id.to_string(), name: row.name.clone() }, "assistant.routine.upsert", vec![before])?;
@@ -4340,7 +4344,8 @@ fn land(ctx: &mut Ctx, thread: &ThreadId, text: String, by: Actor) -> R<()> {
     if !waiting && row.turn_routine == from_routine && super::run::steer_running(ctx, &row, &id, &text, &by, json!({}))? {
         return Ok(());
     }
-    let message = QueuedMessage { id, text, by, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, attached: Some(false) };
+    let local_key = super::direct::by_local_key(ctx)?;
+    let message = QueuedMessage { id, text, by, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;
     ctx.emit(EventKind::ThreadMessageQueued, ctx::row_ref(&row), json!({ "message": message.id, "waiting": row.queued.len() }));

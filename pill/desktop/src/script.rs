@@ -1,41 +1,74 @@
 //! The script the window runs before each page: on the hub's own origin
-//! only, it tells the app which hub to talk to and with which token, once,
-//! when the app has not been told already, and gives the app
-//! `window.__PILL_DESKTOP__` for native notifications (see `notify`) and,
-//! when the hub's node is known, `window.__pillHere` and
-//! `window.__pillHostProof` (see `host_proof`). Anywhere else, a frame of the
-//! hub's own page included, it does nothing.
+//! only, it tells the app which hub to talk to, hands it this computer's
+//! device token in memory (`window.__pillTakeDeviceToken`), and gives the
+//! app `window.__PILL_DESKTOP__` for native notifications (see `notify`)
+//! and, when the hub's node is known, `window.__pillHere` and
+//! `window.__pillHostProof` (see `host_proof`). Anywhere else, a frame of
+//! the hub's own page included, it does nothing.
+//!
+//! The token is kept in the system's key store alone (`device_token`). The
+//! page's own storage is a file any program of the same user can read, so
+//! the token is never put there, and one an earlier Pill put there is taken
+//! out before the page runs. Handed over anew with each page, the page has
+//! the one there is now, whatever it was signed in with before (a device
+//! the owner has since reset).
 
 /// The hub's origin as the page sees it.
 pub fn origin(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// What the app keeps under `pill.hub`.
-pub fn hub_entry(port: u16, token: &str) -> String {
-    serde_json::json!({ "url": format!("ws://127.0.0.1:{port}/"), "token": token }).to_string()
+/// What the app keeps under `pill.hub`: the hub's address, never a token.
+pub fn hub_entry(port: u16) -> String {
+    serde_json::json!({ "url": format!("ws://127.0.0.1:{port}/") }).to_string()
 }
 
-/// `here_machine`: the id of this machine's node, when the hub has written
-/// one (`host_proof::read_local_node_id`). Without one, or with one that is
-/// not a node id, neither `__pillHere` nor `__pillHostProof` is offered.
-pub fn init_script(port: u16, token: &str, here_machine: Option<&str>) -> String {
+/// Forgets what the page keeps of its hub. For the version before, put back
+/// (`main.rs`, `put_back`): it reads its token from there, and writes it
+/// there only when nothing is.
+pub const FORGET_HUB: &str = r#"try { window.localStorage.removeItem("pill.hub"); } catch (e) {}"#;
+
+/// `token`: this computer's device token, or None while it has none, and the
+/// app opens at its sign-in page. `here_machine`: the id of this machine's
+/// node, when the hub has written one (`host_proof::read_local_node_id`).
+/// Without one, or with one that is not a node id, neither `__pillHere` nor
+/// `__pillHostProof` is offered.
+pub fn init_script(port: u16, token: Option<&str>, here_machine: Option<&str>) -> String {
     init_script_in(port, token, here_machine, false)
 }
 
 /// As `init_script`, for the main window (`tray` false) or the Menu Bar popover's (`tray` true): the bridge's
 /// `companion.isTray` says which, so the app draws the popover in its own window alone (`main.tsx`).
-pub fn init_script_in(port: u16, token: &str, here_machine: Option<&str>, tray: bool) -> String {
-    // Every value goes in as a JSON string literal: nothing in one can end
-    // the string or the script.
-    let origin = serde_json::to_string(&origin(port)).unwrap_or_default();
-    let entry = serde_json::to_string(&hub_entry(port, token)).unwrap_or_default();
+pub fn init_script_in(port: u16, token: Option<&str>, here_machine: Option<&str>, tray: bool) -> String {
+    // Every value goes in as a JSON string literal (or `null`): nothing in
+    // one can end the string or the script.
+    let literal = |text: &str| serde_json::to_string(text).unwrap_or_default();
+    let origin = literal(&origin(port));
+    let hub = HUB.replace("__PILL_HUB_ENTRY__", &literal(&hub_entry(port))).replace("__PILL_DEVICE_TOKEN__", &token.map_or_else(|| "null".to_owned(), literal));
     let bridge = BRIDGE.replace("__PILL_IS_TRAY__", if tray { "true" } else { "false" });
-    let here = here_machine.filter(|id| crate::host_proof::is_valid_node_id(id)).and_then(|id| serde_json::to_string(id).ok()).map(|id| HERE.replace("__PILL_HERE_ID__", &id)).unwrap_or_default();
-    format!(
-        "(function () {{\n  if (window.location.origin !== {origin}) return;\n  try {{ if (window.top !== window) return; }} catch (e) {{ return; }}\n  try {{\n    if (window.localStorage.getItem(\"pill.hub\") === null) window.localStorage.setItem(\"pill.hub\", {entry});\n  }} catch (e) {{}}\n{here}{bridge}}})();\n"
-    )
+    let here = here_machine.filter(|id| crate::host_proof::is_valid_node_id(id)).map(|id| HERE.replace("__PILL_HERE_ID__", &literal(id))).unwrap_or_default();
+    format!("(function () {{\n  if (window.location.origin !== {origin}) return;\n  try {{ if (window.top !== window) return; }} catch (e) {{ return; }}\n{hub}{here}{bridge}}})();\n")
 }
+
+/// The page's `pill.hub`, and its token. The entry is made when there is
+/// none (or one that does not read), and loses the token an earlier Pill
+/// wrote in it; what else the app keeps there stays. The token is handed
+/// over once, to the first who asks: the app, as it starts (`openHub`,
+/// `link.ts`). Null: this computer has none now.
+const HUB: &str = r#"  try {
+    var hubRaw = window.localStorage.getItem("pill.hub"), hubKept = null;
+    try { hubKept = JSON.parse(hubRaw); } catch (e) {}
+    if (!hubKept || typeof hubKept !== "object" || Array.isArray(hubKept)) window.localStorage.setItem("pill.hub", __PILL_HUB_ENTRY__);
+    else if ("token" in hubKept) {
+      delete hubKept.token;
+      window.localStorage.setItem("pill.hub", JSON.stringify(hubKept));
+    }
+  } catch (e) {}
+  var hubToken = __PILL_DEVICE_TOKEN__;
+  try {
+    Object.defineProperty(window, "__pillTakeDeviceToken", { value: function () { var token = hubToken; hubToken = null; return token; }, writable: false, configurable: false, enumerable: false });
+  } catch (e) {}
+"#;
 
 /// `window.__pillHere()` and `window.__pillHostProof()` (Ruling 44), read by
 /// the app's `hereMachine()` and `hostProof()`: which machine this is, and
@@ -328,18 +361,18 @@ mod tests {
 
     #[test]
     fn it_names_the_origin_the_hub_and_the_token() {
-        let s = init_script(7420, "abc123", None);
+        let s = init_script(7420, Some("abc123"), None);
         assert!(s.contains(r#"window.location.origin !== "http://127.0.0.1:7420""#), "{s}");
-        assert!(s.contains(r#"getItem("pill.hub") === null"#), "{s}");
-        let entry: serde_json::Value = serde_json::from_str(&hub_entry(7420, "abc123")).unwrap();
-        assert_eq!(entry["url"], "ws://127.0.0.1:7420/");
-        assert_eq!(entry["token"], "abc123");
-        assert!(s.contains(&serde_json::to_string(&hub_entry(7420, "abc123")).unwrap()));
+        let entry: serde_json::Value = serde_json::from_str(&hub_entry(7420)).unwrap();
+        assert_eq!(entry, serde_json::json!({ "url": "ws://127.0.0.1:7420/" }), "no token is kept");
+        assert!(s.contains(&serde_json::to_string(&hub_entry(7420)).unwrap()));
+        assert!(s.contains("var hubToken = \"abc123\";") && s.matches("abc123").count() == 1, "{s}");
+        assert!(init_script(7420, None, None).contains("var hubToken = null;"));
     }
 
     #[test]
     fn the_desktop_bridge_is_on_the_hubs_origin_alone() {
-        let s = init_script(7420, "abc123", None);
+        let s = init_script(7420, Some("abc123"), None);
         let guard = s.find("window.location.origin !== \"http://127.0.0.1:7420\") return;").unwrap();
         let bridge = s.find("__PILL_DESKTOP__").unwrap();
         assert!(guard < bridge, "the bridge comes after the origin check");
@@ -440,9 +473,9 @@ mod tests {
             assert!(companion.contains(&format!("listen(\"{event}\"")), "{event}");
         }
         // The popover's window alone says it is the popover.
-        assert!(init_script_in(7420, "abc123", None, true).contains("    isTray: true,"));
-        assert!(init_script(7420, "abc123", Some("nod_01M9WRB5Z3M5EAWVSR3GH9H04N")).contains("    isTray: false,"));
-        assert!(!init_script(7420, "abc123", None).contains("__PILL_IS_TRAY__"));
+        assert!(init_script_in(7420, Some("abc123"), None, true).contains("    isTray: true,"));
+        assert!(init_script(7420, Some("abc123"), Some("nod_01M9WRB5Z3M5EAWVSR3GH9H04N")).contains("    isTray: false,"));
+        assert!(!init_script(7420, Some("abc123"), None).contains("__PILL_IS_TRAY__"));
         // Never the host proof, a token or the hub's address.
         assert!(!companion.contains("host_proof") && !companion.contains("pill.hub") && !companion.contains("ws://"));
     }
@@ -471,21 +504,21 @@ mod tests {
     #[test]
     fn a_token_cannot_break_out_of_the_script() {
         let token = "\"); alert(1); (\"\\";
-        let s = init_script(7421, token, None);
-        // The setItem argument is one JSON string literal that reads back as the entry.
-        let start = s.find("setItem(\"pill.hub\", ").unwrap() + "setItem(\"pill.hub\", ".len();
-        let end = s[start..].find(");\n").unwrap() + start;
-        let literal: String = serde_json::from_str(&s[start..end]).unwrap();
-        assert_eq!(literal, hub_entry(7421, token));
-        let entry: serde_json::Value = serde_json::from_str(&literal).unwrap();
-        assert_eq!(entry["token"], token);
-        assert_eq!(s.matches("window.localStorage.setItem").count(), 1);
+        let s = init_script(7421, Some(token), None);
+        // One JSON string literal, which reads back as the token.
+        let start = s.find("var hubToken = ").unwrap() + "var hubToken = ".len();
+        let end = s[start..].find(";\n").unwrap() + start;
+        assert_eq!(serde_json::from_str::<String>(&s[start..end]).unwrap(), token);
+        // Nor is it in what is kept.
+        for line in s.lines().filter(|line| line.contains("setItem(")) {
+            assert!(!line.contains("alert(1)") && !line.contains("hubToken"), "{line}");
+        }
     }
     const ID: &str = "nod_01M9WRB5Z3M5EAWVSR3GH9H04N";
 
     #[test]
     fn the_hooks_come_after_both_guards_and_only_with_a_node_id() {
-        let s = init_script(7420, "abc123", Some(ID));
+        let s = init_script(7420, Some("abc123"), Some(ID));
         let origin = s.find("  if (window.location.origin !== \"http://127.0.0.1:7420\") return;\n").unwrap();
         let top = s.find("  try { if (window.top !== window) return; } catch (e) { return; }\n").unwrap();
         let seed = s.find("window.localStorage.getItem").unwrap();
@@ -511,7 +544,7 @@ mod tests {
         assert!(HERE.contains("hostSetTimeout.call(window, function () { resolve(undefined); }, hostWait)"));
         assert!(HERE.contains("hostClearTimeout.call(window, timer)"));
         // Everything else is as it is without an id.
-        let none = init_script(7420, "abc123", None);
+        let none = init_script(7420, Some("abc123"), None);
         assert!(!none.contains("__pillHere") && !none.contains("__pillHostProof") && !none.contains("host_proof") && !none.contains("hereId"));
         assert_eq!(s.replace(&HERE.replace("__PILL_HERE_ID__", &format!("\"{ID}\"")), ""), none);
         assert!(none.contains("  try { if (window.top !== window) return; } catch (e) { return; }\n"));
@@ -519,7 +552,7 @@ mod tests {
 
     #[test]
     fn an_id_that_is_not_a_node_id_offers_no_hooks() {
-        let none = init_script(7420, "abc123", None);
+        let none = init_script(7420, Some("abc123"), None);
         for bad in [
             "",
             "nod_",
@@ -530,13 +563,13 @@ mod tests {
             "thr_01M9WRB5Z3M5EAWVSR3GH9H04N",
             "nod_01M9WRB5Z3M5EAWVSR3GH9H04N\n",
         ] {
-            assert_eq!(init_script(7420, "abc123", Some(bad)), none, "{bad:?}");
+            assert_eq!(init_script(7420, Some("abc123"), Some(bad)), none, "{bad:?}");
         }
     }
 
     #[test]
     fn no_proof_is_ever_in_the_script() {
-        let s = init_script(7420, "abc123", Some(ID));
+        let s = init_script(7420, Some("abc123"), Some(ID));
         let mut run = 0;
         for b in s.bytes() {
             run = if b.is_ascii_hexdigit() { run + 1 } else { 0 };
@@ -560,9 +593,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let scripts = serde_json::json!({
             "id": ID,
-            "some": init_script(7420, "abc123", Some(ID)),
-            "none": init_script(7420, "abc123", None),
-            "entry": hub_entry(7420, "abc123"),
+            "some": init_script(7420, Some("abc123"), Some(ID)),
+            "none": init_script(7420, Some("abc123"), None),
+            "signedOut": init_script(7420, None, Some(ID)),
+            "entry": hub_entry(7420),
         });
         std::fs::write(dir.join("scripts.json"), scripts.to_string()).unwrap();
         std::fs::write(dir.join("page.js"), PAGE).unwrap();
@@ -618,6 +652,7 @@ const hooks = ["__pillHere", "__pillHostProof"];
 const none = (w, what) => {
   for (const h of hooks) check(!(h in w), what + ": no " + h);
   check(!("__PILL_DESKTOP__" in w), what + ": no bridge");
+  check(!("__pillTakeDeviceToken" in w), what + ": no token");
   check(w.store.size === 0, what + ": nothing kept");
 };
 const resolvesTo = async (w, want, what) => {
@@ -631,6 +666,25 @@ const resolvesTo = async (w, want, what) => {
   // The hub's own page, at the top.
   let w = run(s.some, page());
   check(w.store.get("pill.hub") === s.entry, "seeded");
+  const take = Object.getOwnPropertyDescriptor(w, "__pillTakeDeviceToken");
+  check(take && !take.enumerable && !take.writable && !take.configurable, "the token's descriptor");
+  check(w.__pillTakeDeviceToken() === "abc123" && w.__pillTakeDeviceToken() === null, "the token, once");
+  // Another page of the same window is handed it again; none is ever kept.
+  const kept = (was) => { const p = page(); p.store.set("pill.hub", was); return p; };
+  for (const [what, was, want] of [
+    ["an earlier Pill's", JSON.stringify({ url: "ws://127.0.0.1:7420/", token: "dead99", v: 2, routes: [1] }), JSON.stringify({ url: "ws://127.0.0.1:7420/", v: 2, routes: [1] })],
+    ["one with none", '{"url":"ws://127.0.0.1:7420/", "v":2}', '{"url":"ws://127.0.0.1:7420/", "v":2}'],
+    ["one cut short", '{"url":"ws://127.0.0.1:7420/","token":"dead9', s.entry],
+    ["no object", '["dead99"]', s.entry],
+  ]) {
+    w = run(s.some, kept(was));
+    check(w.store.get("pill.hub") === want, what + ": " + w.store.get("pill.hub"));
+    check(w.__pillTakeDeviceToken() === "abc123", what + ": the token there is now");
+    // With no token here now, the dead one goes all the same.
+    w = run(s.signedOut, kept(was));
+    check(w.store.get("pill.hub") === want && w.__pillTakeDeviceToken() === null, what + ": none now");
+  }
+  w = run(s.some, page());
   check(typeof w.__PILL_DESKTOP__ === "object", "bridge");
   check(typeof w.__pillHere === "function" && w.__pillHere() === s.id, "here");
   for (const h of hooks) {

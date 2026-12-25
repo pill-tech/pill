@@ -849,10 +849,13 @@ hub_provision() {
   echo "pill hub $version is running at http://$clients/"
   echo "  data:    $hub_data (back it up: record.db, and master.key when the hub keeps its key there)"
   echo "  status:  $(hub_status)"
-  said="$(hub_as env "PILL_HUB_DATA=$hub_data" "$install_dir/pill-hub" cmd device.pair_link '{}' 2>/dev/null)" || said=""
+  said="$(hub_as env "PILL_HUB_DATA=$hub_data" "$install_dir/pill-hub" cmd device.pair_link '{}' 2>/dev/null)" || :
   link="$(printf '%s\n' "$said" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p' | head -n 1)"
   if [ -n "$link" ]; then
     echo "  pair:    $link (once, for a little while)"
+  elif [[ "$said" == *"already paired"* ]]; then
+    # The hub pairs the first device from here; each later one is let in by a paired one.
+    echo "  pair:    a device is paired already: add another in Pill, Settings, Devices"
   else
     printf '  pair:    PILL_HUB_DATA=%q %q cmd device.pair_link %q\n' "$hub_data" "$install_dir/pill-hub" '{}'
   fi

@@ -1675,6 +1675,7 @@ fn make_in(ctx: &mut Ctx, a: &RoutineCreate, state: RoutineState, enforce_scope_
         &a.gate,
         enforce_scope_wall,
     )?;
+    super::direct::programs_held(ctx, &a.when, &a.does, a.gate.as_ref())?;
     let id: RoutineId = ctx.new_id(RowKind::Routine, &a.id)?;
     let mut row = Routine {
         id,
@@ -1703,6 +1704,7 @@ fn make_in(ctx: &mut Ctx, a: &RoutineCreate, state: RoutineState, enforce_scope_
         last_thread: None,
         last_item: None,
         next_at: None,
+        local_key: super::direct::by_local_key(ctx)?,
         gate: a.gate.clone(),
         watch: a.when.supervised().then(|| RoutineWatchHealth { updated_at: ctx.now, ..Default::default() }),
         skips_today: 0,
@@ -1993,6 +1995,8 @@ pub(crate) fn update(ctx: &mut Ctx, a: &RoutineUpdate) -> R<Output> {
     not_running(&was)?;
     assistant_may(&row)?;
     check_changed(ctx, &was.does, &row)?;
+    super::direct::programs_held(ctx, &row.when, &row.does, row.gate.as_ref())?;
+    row.local_key = super::direct::routine_marked(ctx, &was, &row)?;
     row.next_at = scheduled(ctx, &row, ctx.now)?;
     ctx.put(&mut row)?;
     ctx.emit(

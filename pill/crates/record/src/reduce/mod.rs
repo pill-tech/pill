@@ -127,6 +127,9 @@ pub(crate) fn named(text: &str, what: &str) -> R<()> {
 }
 
 pub(crate) fn run(ctx: &mut Ctx, command: &Command) -> R<Output> {
+    // What would let another speak as the owner is a paired device's to do,
+    // never the hub's local key's, whichever way it came.
+    direct::held_to_a_device(ctx, command)?;
     // A setting the hub finishes on the member's yes, sent again as him
     // (`setting-approved:<ask>:<part>`): done on the behalf of the routine's
     // run that asked for it or that the yes was given on (invariant 9),

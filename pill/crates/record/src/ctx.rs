@@ -846,6 +846,12 @@ pub(crate) struct Ctx<'a> {
     /// starts wakes that thread with its end, carrying that instruction
     /// back to it alone.
     pub directed: Option<(ThreadId, DirectAuth)>,
+    /// What the command's sender showed the hub ([`Envelope::shown`]).
+    pub shown: Shown,
+    /// The member who sent the command showed the hub's local key alone,
+    /// and a paired device stands for them (`pairing::device_holds`): it is
+    /// not taken for their own say (`direct::by_local_key`).
+    pub local_key: bool,
     /// The thread whose setting is applied now, as the member, on the turn
     /// he started himself (`setting::by_thread`'s `asked_by` path): never
     /// set beside `directed`, which carries his word to what it starts and

@@ -682,7 +682,8 @@ if [ "$e2e" = 1 ]; then
 echo "pill-hub \$* PILL_HUB_DATA=\$PILL_HUB_DATA" >>"$hlog"
 case "\$1" in
   init) [ ! -e "\$PILL_HUB_DATA/record.db" ] || exit 2; : >"\$PILL_HUB_DATA/record.db"; echo '{"ok":true,"owner":"mem_test"}' ;;
-  cmd) echo '{"ok":true,"output":{"kind":"enrollment","url":"https://hub.test/pair#one-time"}}' ;;
+  cmd) [ ! -e "$hs/st/paired" ] || { echo '{"ok":false,"error":"a device is already paired with this hub"}'; exit 1; }
+    echo '{"ok":true,"output":{"kind":"enrollment","url":"https://hub.test/pair#one-time"}}' ;;
 esac
 HUB
     for b in pill-watchdog pill-node pill-gateway; do printf '#!/bin/sh\nexit 0\n' >"$d/$b"; done
@@ -803,6 +804,12 @@ STUB
   exits "install.sh --hub (Linux): run again with a bare --hub" 0 hub_run "$h" --hub
   cmp -s "$unit" "$hs/unit.before" && ok "  ... keeps the unit's address ([::1]:7421), not the default" || bad "  ... the unit changed: $(grep CLIENTS "$unit")"
   logged "systemctl --user reload pill-hub.service" && ! logged "restart" && [ "$(inits)" = 0 ] && ok "  ... reload, no init" || bad "  ... $(cat "$hlog")"
+
+  : >"$hlog"
+  : >"$hs/st/paired"
+  exits "install.sh --hub (Linux): run again with a device paired" 0 hub_run "$h" --hub
+  grep -qF 'add another in Pill, Settings, Devices' "$tmp/out" && ! grep -qF 'device.pair_link' "$tmp/out" && ok "  ... says where the next is paired, no command the hub refuses" || bad "  ... $(cat "$tmp/out")"
+  rm -f "$hs/st/paired"
 
   : >"$hlog"
   rm -f "$hs/st/health"

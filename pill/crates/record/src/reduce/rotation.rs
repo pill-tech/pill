@@ -39,6 +39,7 @@ pub(crate) fn thread_rotate(ctx: &mut Ctx, a: &ThreadRotate) -> R<Output> {
     }
     let mut row: Thread = ctx.need(id.as_str())?;
     super::run::own_or_member(ctx, &row, "thread.rotate")?;
+    super::direct::note_held(ctx, a.handoff.as_deref())?;
     if row.state == ThreadState::Archived {
         return invalid("the thread is settled: bring it back before rotating its session");
     }

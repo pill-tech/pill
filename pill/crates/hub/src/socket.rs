@@ -21,6 +21,17 @@
 //! could. A demo's seat shows the hub's local key, which speaks as the
 //! member anyway: it is held to the record's rules, not to a tier.
 //!
+//! The local key is a file any program of the hub's user can read, so it
+//! says less than a paired device's token does. Once an owner has a device
+//! paired, a member shown by the local key alone may not do what would hand
+//! the workspace to whoever holds it: pair another device, open the hub to
+//! the outside, turn a machine's remote commands on or run a command on
+//! another machine, answer an ask or make a standing approval
+//! ([`asks_a_device`]), or make another's messages arrive as the owner's
+//! (`SqliteStore::speaks_for_the_owner`). Those are done from a signed-in
+//! device, whose commands come in by `clients` and never here. With no device paired yet
+//! (a first launch, or after `pill-hub reset-devices`) all of it is open.
+//!
 //! A query offered beside the commands (`pill_proto::reads`) is
 //! `{"do":"read","as":…,"name":"board.read","args":{…}}`.
 //!
@@ -51,16 +62,17 @@
 use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pill_proto::command::Expect;
+use pill_proto::places::HubConnection;
 use pill_proto::{
-    registry, Actor, AnyRow, Applied, Change, Command, Member, NodeId, Rejected, Revision, RowKind, RowRef,
-    SyncCollection, ThreadId,
+    registry, Actor, AnyRow, Applied, Change, Command, Device, Member, MemberId, NodeId, Rejected, Revision, RowKind,
+    RowRef, Shown, SyncCollection, ThreadId, Workspace, WORKSPACE_KEY,
 };
-use pill_record::RecordStore;
+use pill_record::{device_holds, RecordStore, DEVICE_ONLY};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -108,9 +120,76 @@ enum As {
 }
 
 /// Whether the socket takes a thread's seat by its id and the local key.
+///
+/// The same switch lets a demo or a test do over the socket what asks for a
+/// paired device ([`asks_a_device`], [`Shown::LocalKey`]): a caller that may take any thread's
+/// seat is held back by nothing there. It is read from the hub's own
+/// environment, never from a request, nothing Pill ships sets it, and a hub
+/// that has it set says so in its log as it starts to listen.
 fn seats_open() -> bool {
     std::env::var("PILL_HUB_DEMO_SEATS").is_ok_and(|v| v == "1")
 }
+
+/// Why the local key alone is not enough, and what is. `data` is the hub's
+/// folder, which the way back in is told.
+fn paired_refused(data: &Path) -> String {
+    format!("a device is already paired with this hub, so this is done in Pill on a signed-in device, not from this machine's command line. If every paired device is lost, stop the hub and run `pill-hub reset-devices --data \"{}\"`", data.display())
+}
+
+/// Whether `command`, from a member shown by the local key alone, is one
+/// that asks for a paired device while an owner has one: it would let its
+/// sender in for good, open the hub to the outside, let another machine's
+/// commands run, or say yes in the member's name, now or from then on. What
+/// closes a way in, or changes nothing (`connection` is how the hub is
+/// reached now), is not.
+///
+/// What the record weighs itself, as it makes the change, is not here
+/// (`reduce::direct`): what would let another speak as the owner (asked
+/// here first all the same, before a pasted key is kept:
+/// [`WEIGHED`]), a job, watcher, gate or script that may run on another
+/// machine, the revoke of the last device
+/// (`reduce::pairing::device_revoke`), and what a message sent with the
+/// local key may have an agent do (`by_local_key`).
+fn asks_a_device(command: &Command, connection: &HubConnection) -> bool {
+    // An address as the record keeps it; an empty one clears it.
+    let moves = |given: &Option<String>, now: &Option<String>| given.as_deref().is_some_and(|given| given.trim().trim_end_matches('/') != now.as_deref().unwrap_or_default());
+    match command {
+        Command::DevicePair(_) | Command::DevicePairLink(_) | Command::DeviceApprovePairing(_) => true,
+        // `ask.answer`, and the two other commands that answer an ask.
+        Command::AskAnswer(_) | Command::AskAnswerMany(_) | Command::ThreadRespond(_) => true,
+        Command::NodeRemoteCommandsConfigure(set) => set.enabled,
+        // A standing approval answers asks before they are raised.
+        Command::RuleAdd(_) | Command::RuleEdit(_) => pill_proto::sets_standing_rule(command),
+        Command::WorkspaceSetConnection(set) => {
+            (set.relay == Some(true) && !connection.relay.on) || moves(&set.relay_url, &connection.relay.url) || moves(&set.custom, &connection.custom)
+        }
+        _ => false,
+    }
+}
+
+/// The commands [`asks_a_device`] is about, and those the record holds to a
+/// device itself that are asked here first too
+/// ([`SqliteStore::speaks_for_the_owner`]), by name: any other is sent on
+/// without a look at the record.
+const WEIGHED: &[&str] = &[
+    "device.pair",
+    "device.pair_link",
+    "device.approve_pairing",
+    "ask.answer",
+    "ask.answer_many",
+    "thread.respond",
+    "node.remote_commands_configure",
+    "workspace.set_connection",
+    "rule.add",
+    "rule.edit",
+    "assistant.contact.add_owner_line",
+    "assistant.audit.undo",
+    "contact.update",
+    "channel.add",
+    "channel.update",
+    "channel.pair_start",
+    "plugin.update",
+];
 
 pub(crate) struct Socket {
     pub clock: Arc<dyn Clock>,
@@ -139,6 +218,8 @@ pub(crate) struct Socket {
     pub sweeps: crate::Sweeps,
     /// Routines' programs on nodes, settled with the rest.
     pub routines: Arc<crate::routines::Routines>,
+    /// The hub's folder, as a refusal names it ([`paired_refused`]).
+    pub data: PathBuf,
 }
 
 /// All a thread asks of the hub's socket: its commands, the reads kept to
@@ -178,6 +259,9 @@ impl Socket {
     /// dropped.
     #[cfg(unix)]
     pub(crate) fn listen(self, path: &Path) -> Result<tokio::task::JoinHandle<()>, String> {
+        if seats_open() {
+            eprintln!("pill-hub: PILL_HUB_DEMO_SEATS=1 is set, for a demo or a test alone: whoever holds this hub's local key speaks as any thread, and is held to no paired device");
+        }
         // A socket file left by a hub that is gone.
         if path.exists() {
             if std::os::unix::net::UnixStream::connect(path).is_ok() {
@@ -214,6 +298,9 @@ impl Socket {
     /// file away. The pipe's DACL is what the peer's uid is on Unix.
     #[cfg(windows)]
     pub(crate) fn listen(self, path: &Path) -> Result<tokio::task::JoinHandle<()>, String> {
+        if seats_open() {
+            eprintln!("pill-hub: PILL_HUB_DEMO_SEATS=1 is set, for a demo or a test alone: whoever holds this hub's local key speaks as any thread, and is held to no paired device");
+        }
         let mut listener = crate::win_os::PipeListener::bind(path).map_err(|err| format!("{}: {err}", path.display()))?;
         let socket = Arc::new(self);
         Ok(tokio::spawn(async move {
@@ -989,7 +1076,44 @@ impl Socket {
         if !expect.is_empty() && !matches!(actor, Actor::Member { .. } | Actor::Hub) {
             return Err(Rejected::not_allowed(EXPECT_REFUSED));
         }
-        self.way.send(actor, id, name, args, expect).await
+        // A member here showed the local key and nothing more: a paired
+        // device's commands come in by `clients`. So did an outside caller,
+        // whose words are no better than a member's sent the same way.
+        let shown = match &actor {
+            Actor::Member { .. } | Actor::Outside { .. } if !seats_open() => Shown::LocalKey,
+            _ => Shown::Unsaid,
+        };
+        if let (Actor::Member { member }, Shown::LocalKey, true) = (&actor, &shown, WEIGHED.contains(&name)) {
+            self.held_to_a_device(member, name, &args).await?;
+        }
+        // The record's own refusal, with the way back in for this hub.
+        self.way.send_shown(shown, actor, id, name, args, expect).await.map_err(|refused| match refused {
+            Rejected::NotAllowed { reason } if reason == DEVICE_ONLY => Rejected::not_allowed(paired_refused(&self.data)),
+            other => other,
+        })
+    }
+
+    /// Refuses `name` with `args`, from `member` by the local key alone,
+    /// when it asks for a paired device and one holds them to it. What the
+    /// record cannot say now is refused too.
+    async fn held_to_a_device(&self, member: &MemberId, name: &str, args: &Value) -> Result<(), Rejected> {
+        // Read as the way in reads it: one it cannot read, it refuses itself.
+        let Ok(command) = crate::tool_args::command(name, args.clone()) else { return Ok(()) };
+        let member = member.clone();
+        let refused = self
+            .record
+            .read(move |store| {
+                if !device_holds(&store.all::<Device>()?, &store.all::<Member>()?, Some(&member)) {
+                    return Ok(false);
+                }
+                Ok(store.speaks_for_the_owner(&command)? || asks_a_device(&command, &store.find::<Workspace>(WORKSPACE_KEY)?.map(|row| row.connection).unwrap_or_default()))
+            })
+            .await
+            .map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        if refused {
+            return Err(Rejected::not_allowed(paired_refused(&self.data)));
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------------- feed
@@ -1244,6 +1368,78 @@ fn dashboard_of(request: &Value, now: pill_proto::Millis) -> Result<Option<crate
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read(name: &str, args: Value) -> Command {
+        assert!(WEIGHED.contains(&name), "`{name}` is never weighed");
+        crate::tool_args::command(name, args).unwrap_or_else(|why| panic!("`{name}`: {why}"))
+    }
+
+    const NODE: &str = "nod_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+    const ASK: &str = "ask_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+    const THREAD: &str = "thr_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+    const RULE: &str = "rul_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+
+    #[test]
+    fn what_lets_its_sender_in_asks_for_a_device_and_what_closes_a_way_in_does_not() {
+        let mut now = HubConnection::default();
+        now.relay.url = Some("https://relay.example.com".into());
+        now.custom = Some("https://hub.example.com".into());
+        let yes = json!({ "kind": "yes" });
+        let standing = json!({ "kind": "standing", "standing": { "gate": "deploy" } });
+        let connection = |args: Value| read("workspace.set_connection", args);
+        for command in [
+            read("device.pair", json!({ "name": "x", "public_key": "sha256:0" })),
+            read("device.pair_link", json!({})),
+            read("device.approve_pairing", json!({ "request": "prq_01M9A5T4XQ0S44Q5BAK8ENDVZC" })),
+            read("ask.answer", json!({ "ask": ASK, "part": "p1", "value": yes })),
+            read("ask.answer_many", json!({ "answers": [{ "ask": ASK, "part": "p1", "value": yes }] })),
+            read("thread.respond", json!({ "thread": THREAD, "request": ASK, "response": yes })),
+            read("node.remote_commands_configure", json!({ "node": NODE, "enabled": true })),
+            connection(json!({ "relay": true })),
+            connection(json!({ "relay_url": "https://other.example.com" })),
+            connection(json!({ "relay_url": "" })),
+            connection(json!({ "custom": "https://other.example.com" })),
+            connection(json!({ "custom": " " })),
+            connection(json!({ "relay": false, "custom": "https://other.example.com" })),
+            read("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Go on", "kind": standing })),
+            read("rule.edit", json!({ "rule": RULE, "standing": standing["standing"] })),
+        ] {
+            assert!(asks_a_device(&command, &now), "{command:?}");
+        }
+        let same = connection(json!({ "relay_url": " https://relay.example.com/ ", "custom": "https://hub.example.com" }));
+        for command in [
+            read("node.remote_commands_configure", json!({ "node": NODE, "enabled": false })),
+            connection(json!({ "relay": false })),
+            connection(json!({ "tailscale": true, "lan": false, "prefer_tailnet": true })),
+            same.clone(),
+            read("rule.add", json!({ "scope": { "kind": "workspace" }, "text": "Write short commits" })),
+            read("rule.edit", json!({ "rule": RULE, "text": "Write shorter commits" })),
+        ] {
+            assert!(!asks_a_device(&command, &now), "{command:?}");
+        }
+        assert!(asks_a_device(&same, &HubConnection::default()), "new here");
+        now.relay.on = true;
+        assert!(!asks_a_device(&connection(json!({ "relay": true })), &now), "on already");
+    }
+
+    #[test]
+    fn an_owners_device_holds_every_member_and_a_reviewers_only_them() {
+        let member = |id: &str, role: &str, revoked: bool| -> Member {
+            serde_json::from_value(json!({ "id": format!("mem_01M9A5T4XQ0S44Q5BAK8ENDVZ{id}"), "name": id, "role": role, "revoked": revoked, "rev": 1, "created_rev": 1 })).unwrap()
+        };
+        let members = [member("A", "owner", false), member("B", "member", false), member("C", "owner", true)];
+        let device = |of: Option<&Member>, revoked: bool| -> Device {
+            serde_json::from_value(json!({ "id": "dev_01M9A5T4XQ0S44Q5BAK8ENDVZC", "name": "x", "public_key": "sha256:0", "member": of.map(|row| &row.id), "revoked": revoked, "rev": 1, "created_rev": 1 })).unwrap()
+        };
+        let [owner, reviewer, gone] = &members;
+        let holds = |device: &Device, caller: &Member| device_holds(std::slice::from_ref(device), &members, Some(&caller.id));
+        assert!(!device_holds(&[], &members, Some(&owner.id)), "a first launch");
+        assert!(holds(&device(Some(owner), false), owner) && holds(&device(Some(owner), false), reviewer), "whoever the key says it is");
+        assert!(holds(&device(Some(reviewer), false), reviewer) && !holds(&device(Some(reviewer), false), owner));
+        assert!(holds(&device(None, false), owner), "nobody's: from before devices were a member's");
+        assert!(!holds(&device(Some(gone), false), owner), "a removed owner's lets nobody in");
+        assert!(!holds(&device(Some(owner), true), owner) && !holds(&device(None, true), owner), "revoked");
+    }
 
     #[test]
     fn a_limit_is_a_whole_number_the_hub_can_hold() {

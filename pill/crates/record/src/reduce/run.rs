@@ -966,6 +966,7 @@ fn create_thread_minted(
         routine_hold: spawned_hold,
         granted_threads: Vec::new(),
         let_go_turn: None,
+        local_key: false,
         reply_on: None,
         turn_reply_on: None,
         peer_turn: false,
@@ -1539,7 +1540,7 @@ pub(crate) fn thread_send_carrying(
     // acts on, one deeper. A routine's run's carries none.
     let directed_by = match (&from_routine, &ctx.actor) {
         (Some(_), _) => None,
-        (None, Actor::Member { .. }) => super::direct::of_message(&row, &ctx.actor),
+        (None, Actor::Member { .. }) => super::direct::of_message(&row, &ctx.actor, ctx.local_key),
         (None, Actor::Thread { thread }) if row.parent.as_ref().is_some_and(|p| &p.thread == thread) => match ctx.get::<Thread>(thread.as_str())? {
             Some(parent) => super::direct::down(ctx, &parent, &row)?,
             None => None,
@@ -1566,6 +1567,7 @@ pub(crate) fn thread_send_carrying(
         job_ended: Vec::new(),
         execution_target,
         directed_by,
+        local_key: super::direct::by_local_key(ctx)?,
         attached: Some(attached),
     };
     // A thread's blind retry (its call timed out while the record kept the
@@ -1722,6 +1724,7 @@ fn sent_again(ctx: &Ctx, row: &Thread, message: &QueuedMessage) -> bool {
             && m.execution_target == message.execution_target
             && m.from_routine == message.from_routine
             && m.directed_by == message.directed_by
+            && m.local_key == message.local_key
             && m.attached == message.attached
     })
 }
@@ -3892,18 +3895,27 @@ pub(crate) fn queued_edit(ctx: &mut Ctx, a: &QueuedEdit) -> R<Output> {
     if reworded {
         row.queued[at].attached = Some(false);
     }
+    // Edited with the hub's local key alone, it is that key's from here,
+    // whoever sent it: his message carries his word no more.
+    let by_local_key = super::direct::by_local_key(ctx)?;
+    if by_local_key {
+        row.queued[at].local_key = true;
+        row.queued[at].directed_by = None;
+    }
     // Reworded by the member who sent it, a message put back with none of
     // his word (`direct::taken_let_go`) says it anew, where the thread runs
-    // now. Another member's words in it are not his.
+    // now. Another member's words in it are not his, nor is one that is the
+    // local key's.
     let message = &row.queued[at];
     let by_its_sender = matches!((&ctx.actor, &message.by), (Actor::Member { member: editor }, Actor::Member { member: by }) if editor == by);
-    let says_anew = reworded && by_its_sender && message.directed_by.is_none() && message.from_routine.is_none();
+    let says_anew = reworded && by_its_sender && !message.local_key && message.directed_by.is_none() && message.from_routine.is_none();
     if says_anew {
-        row.queued[at].directed_by = super::direct::of_message(&row, &ctx.actor);
+        row.queued[at].directed_by = super::direct::of_message(&row, &ctx.actor, by_local_key);
     }
     // New tags on what heads the queue grant the turn that waits for it, and
-    // his word said anew makes it his.
-    if at == 0 && (a.mentions.is_some() || says_anew) {
+    // his word said anew makes it his, as the local key's edit makes it that
+    // key's.
+    if at == 0 && (a.mentions.is_some() || by_local_key || says_anew) {
         sync_queued_turn(ctx, &mut row)?;
     }
     ctx.put(&mut row)?;
@@ -4078,6 +4090,9 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         (None, Actor::Hub) => row.turn_routine.clone(),
         (None, by) => super::routine::routine_mark(ctx, by)?,
     };
+    // So does one sent with the hub's local key alone. A member's the hub
+    // says nothing of is taken for what the last of his here was.
+    let local_key = a.local_key || (row.local_key && matches!(a.by, Actor::Member { .. }));
     // One put back from a turn that let go of his word brings none back: that
     // turn had taken it ([`head_turn`]). Nor is it joined with another, which
     // may carry it.
@@ -4097,11 +4112,12 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         via_reply_to_text: via_reply_to.as_ref().and(a.via_reply_to_text.as_deref()).and_then(pill_proto::preview_of),
         via_reply_to,
         via_parts: Vec::new(),
-        directed_by: if folded_mark.is_none() && !put_back_let_go { super::direct::of_message(&row, &a.by) } else { None },
+        directed_by: if folded_mark.is_none() && !put_back_let_go { super::direct::of_message(&row, &a.by, local_key) } else { None },
         from_routine: folded_mark,
         via_from_name: a.via_from_name.as_deref().map(|n| untrusted(n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty()),
         job_ended: Vec::new(),
         execution_target: None,
+        local_key,
         attached: a.attached,
     };
     // Parts as the hub sent them are cleaned as any are: previews, trimmed
@@ -6976,7 +6992,8 @@ pub(crate) fn turn_routine_of(ctx: &Ctx, row: &Thread, turn: &TurnId) -> R<Optio
 /// (`direct::goes_on`), a member's cut turn's carry-on is used up, a watch's
 /// wake that waited hours for it says it is stale ([`mark_stale_wake`]),
 /// whether it lets go of the member's word is said by what it takes
-/// (`direct::starts_with_head`), and the thread's workspace routine hold
+/// (`direct::starts_with_head`), as is whether it goes back to the hub's
+/// local key alone (`direct::heard`), and the thread's workspace routine hold
 /// follows the turn that takes it ([`keep_routine_hold`]).
 ///
 /// [`keep_routine_hold`]: super::assistant::keep_routine_hold
@@ -6987,6 +7004,9 @@ pub(crate) fn on_turn_starting(ctx: &Ctx, row: &mut Thread, carried: bool) -> R<
     }
     if !carried {
         super::direct::starts_with_head(row);
+        if let Some((by, local_key)) = row.queued.first().map(|head| (head.by.clone(), head.local_key)) {
+            super::direct::heard(row, &by, local_key);
+        }
         consume_cut_carried_on(row);
         super::board::mark_stale_wake(ctx, row)?;
     }
@@ -7240,6 +7260,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         routine_hold: helper_hold,
         granted_threads: Vec::new(),
         let_go_turn: None,
+        local_key: parent.local_key,
         reply_on: None,
         // It answers where its parent answers now: on the channel its
         // parent's turn answers, if it does. Its asks reach Needs you.
@@ -7472,6 +7493,13 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
     let tracked = parent.waits_on_helpers.contains(&helper.id);
     if !tracked && !(as_helper && parent.helper_wait_indefinite) {
         return Ok(());
+    }
+    // What it tells its parent is no better than what set it to work
+    // ([`Thread::local_key`]), though the member has written to the parent
+    // since.
+    if helper.local_key && !parent.local_key {
+        parent.local_key = true;
+        ctx.put(&mut parent)?;
     }
     // A thread it started, or a helper that runs on its own (one its
     // parent started, or named in its wait: no [`Thread::helper_of_turn`]),
@@ -9322,18 +9350,23 @@ pub(crate) fn thread_steer_carrying(ctx: &mut Ctx, a: &ThreadText, attachments: 
     // (`direct::may_carry`: a routine's run's turn, a thread a routine
     // holds), as `direct::effective_direct_auth` would read it.
     let directed = match &ctx.actor {
-        Actor::Member { .. } => super::direct::of_message(&row, &ctx.actor).filter(|_| super::direct::may_carry(&row)),
+        Actor::Member { .. } => super::direct::of_message(&row, &ctx.actor, ctx.local_key).filter(|_| super::direct::may_carry(&row)),
         Actor::Thread { thread } if row.parent.as_ref().is_some_and(|p| &p.thread == thread) => match ctx.get::<Thread>(thread.as_str())? {
             Some(parent) => super::direct::down(ctx, &parent, &row)?,
             None => None,
         },
         _ => None,
     };
-    if super::direct::steered(&mut row, directed) {
+    let local_key = super::direct::by_local_key(ctx)?;
+    let heard = super::direct::heard(&mut row, &ctx.actor, local_key);
+    if super::direct::steered(&mut row, directed) || heard {
         ctx.put(&mut row)?;
     }
     let message = ctx.ids.ulid(ctx.now).to_string();
     let mut detail = json!({ "turn": turn, "message": message, "text": a.text, "by": ctx.actor, "ephemeral": false, "attached": attached });
+    if local_key {
+        detail["local_key"] = json!(true);
+    }
     if !mentions.is_empty() {
         detail["mentions"] = json!(mentions);
     }
@@ -9408,15 +9441,20 @@ pub(crate) fn steer_running(ctx: &mut Ctx, row: &Thread, message: &str, text: &s
     // routine holds), as `direct::effective_direct_auth` would read it.
     let directed = match (marked, by) {
         (true, _) => Some(None),
-        (false, Actor::Member { .. }) => Some(super::direct::of_message(row, by).filter(|_| super::direct::may_carry(row))),
+        (false, Actor::Member { .. }) => Some(super::direct::of_message(row, by, ctx.local_key).filter(|_| super::direct::may_carry(row))),
         (false, Actor::Hub) => None,
         (false, _) => Some(None),
     };
-    if let Some(directed) = directed {
-        if let Some(mut fresh) = ctx.get::<Thread>(row.id.as_str())? {
-            if super::direct::steered(&mut fresh, directed) {
-                ctx.put(&mut fresh)?;
-            }
+    // Or what made it speak was (a wake it set: `extra` says so).
+    let local_key = super::direct::by_local_key(ctx)? || detail.get("local_key").and_then(serde_json::Value::as_bool) == Some(true);
+    if local_key {
+        detail["local_key"] = json!(true);
+    }
+    if let Some(mut fresh) = ctx.get::<Thread>(row.id.as_str())? {
+        let heard = super::direct::heard(&mut fresh, by, local_key);
+        let steered = directed.is_some_and(|directed| super::direct::steered(&mut fresh, directed));
+        if heard || steered {
+            ctx.put(&mut fresh)?;
         }
     }
     // Steered by a workspace routine itself (the doer, or the sender
@@ -10255,6 +10293,7 @@ pub(crate) fn thread_compact(ctx: &mut Ctx, a: &ThreadCompact) -> R<Output> {
     let row: Thread = ctx.need(a.thread.as_str())?;
     // Whose it is to ask comes first: nobody else learns what it takes.
     own_or_member(ctx, &row, "thread.compact")?;
+    super::direct::note_held(ctx, a.handoff.as_deref())?;
     // What the compaction must keep: said in a line or a checklist, never
     // more than a summary's own prompt should carry.
     let handoff = a.handoff.as_deref().map(str::trim).filter(|said| !said.is_empty());
@@ -10412,7 +10451,8 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,
-        directed_by: super::direct::of_message(&row, &ctx.actor),
+        directed_by: super::direct::of_message(&row, &ctx.actor, ctx.local_key),
+        local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
     };
     row.versions.push(ThreadVersion {
@@ -10442,7 +10482,8 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
     // now.
     if row.state != ThreadState::Running {
         row.turn_by = Some(ctx.actor.clone());
-        row.directed_by = super::direct::of_message(&row, &ctx.actor);
+        row.directed_by = super::direct::of_message(&row, &ctx.actor, ctx.local_key);
+        super::direct::heard(&mut row, &ctx.actor, message.local_key);
         row.turn_routine = None;
         row.turn_routine_run = None;
         super::assistant::keep_routine_hold(ctx.conn, &mut row)?;
@@ -10878,6 +10919,7 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         directed_by: None,
         granted_threads: Vec::new(),
         let_go_turn: None,
+        local_key: source.local_key,
         reply_on: None,
         turn_reply_on: None,
         peer_turn: false,
@@ -11124,6 +11166,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
     // (the thread asked is never given the asker's, `asker_directed_by`).
     if turn.is_some() {
         row.directed_by = None;
+        super::direct::heard(&mut row, &ctx.actor, asker.local_key);
     }
     if turn.is_none() {
         row.queued.push(QueuedMessage {
@@ -11146,6 +11189,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
             job_ended: Vec::new(),
             execution_target: None,
             directed_by: None,
+            local_key: asker.local_key,
             attached: Some(false),
         });
     }
@@ -11319,6 +11363,10 @@ fn back_to_asker(
     if let Some(routine) = &into_turn_mark {
         asker.turn_routine = Some(routine.clone());
     }
+    // So is an answer from a thread whose turns go back to the hub's local
+    // key alone.
+    let by_local_key = ctx.get::<Thread>(by.as_str())?.is_some_and(|row| row.local_key);
+    let heard = into_turn && super::direct::heard(&mut asker, &Actor::Thread { thread: by.clone() }, by_local_key);
     // What the asker's turn carried of the member's word comes back with
     // it, never on a routine's run's doing.
     let directed = if mark.is_none() { super::direct::back_to_asker(ctx, &asker, question.asker_directed_by.as_ref())? } else { None };
@@ -11351,6 +11399,7 @@ fn back_to_asker(
             job_ended: Vec::new(),
             execution_target: None,
             directed_by: directed,
+            local_key: by_local_key,
             attached: Some(false),
         });
     }
@@ -11358,7 +11407,7 @@ fn back_to_asker(
         // Queued into an asker whose turn waits with nothing queued, the
         // answer heads the queue: that turn is for it.
         put_queue_changed(ctx, &mut asker)?;
-    } else if waited || into_turn_mark.is_some() {
+    } else if waited || heard || into_turn_mark.is_some() {
         ctx.put(&mut asker)?;
     }
     let mut detail = json!({ "question": question.id, "by": by, "text": text, "turn": question.turn.clone().filter(|_| into_turn), "queued": !into_turn, "waited": waited });

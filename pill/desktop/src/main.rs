@@ -31,6 +31,7 @@
 
 #[cfg(any(windows, test))]
 mod console_peers;
+mod device_token;
 mod downloads;
 mod files_native;
 mod host_proof;
@@ -43,6 +44,8 @@ mod permissions;
 mod port;
 mod script;
 mod single_instance;
+#[cfg(all(unix, test))]
+mod test_programs;
 mod tray;
 mod update;
 mod windows;
@@ -269,7 +272,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
                     *hub = Some(running);
                 }
                 let _ = app.run_on_main_thread(move || {
-                    show_app(&handle, port, &token, here.as_deref());
+                    show_app(&handle, port, token.as_ref(), here.as_deref());
                     drop(finish);
                 });
                 match probation {
@@ -336,6 +339,11 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
         return;
     }
     let relaunched = update::settle(target, false).and_then(|()| {
+        // The version before keeps its token with the page, and writes it
+        // there only when nothing is: this one's entry has none to give it.
+        if let Some(window) = app.get_webview_window(notify::MAIN) {
+            let _ = window.eval(script::FORGET_HUB);
+        }
         begin_shutdown(&shell);
         stop_hub(&shell);
         release_instance(&shell);
@@ -472,7 +480,7 @@ fn close_failure(app: &AppHandle) {
     }
 }
 
-fn show_app(app: &AppHandle, port: u16, token: &str, here_machine: Option<&str>) {
+fn show_app(app: &AppHandle, port: u16, token: Option<&device_token::Token>, here_machine: Option<&str>) {
     if let Some(window) = app.get_webview_window(notify::MAIN) {
         let _ = window.show();
         let _ = window.set_focus();
@@ -524,7 +532,7 @@ fn show_app(app: &AppHandle, port: u16, token: &str, here_machine: Option<&str>)
         // The page's own drag and drop (references, putting rows in order): on Windows the webview would take every
         // drop for itself otherwise.
         .disable_drag_drop_handler()
-        .initialization_script(script::init_script(port, token, here_machine))
+        .initialization_script(script::init_script(port, token.map(|token| token.as_str()), here_machine))
         .on_navigation(move |url| match allow_navigation(url, port, cfg!(target_os = "linux")) {
             NavAction::Allow => true,
             NavAction::OpenOutside => {

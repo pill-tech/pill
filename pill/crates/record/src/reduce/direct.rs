@@ -7,7 +7,8 @@
 //! continuation of one ([`DirectAuth`] on the message). It is carried to
 //! the thread's own job's end, to its helpers and children and back up, to
 //! a peer's answer to what it asked, and to his answer to its ask. A
-//! routine, a timer, a watch, a contact's conversation or an unsolicited
+//! message sent with the hub's local key alone while a device is paired
+//! ([`by_local_key`]), a routine, a timer, a watch, a contact's conversation or an unsolicited
 //! peer never carries it, and a turn one of them starts has none.
 //!
 //! It acts only while the thread's approvals ask nothing first
@@ -17,12 +18,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use pill_proto::command::JobStart;
+use pill_proto::command::{ChannelUpdate, JobStart};
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
 
-use crate::ctx::{self, Ctx, R};
+use crate::ctx::{self, not_allowed, Ctx, R};
 
 /// Whether `row` may carry a member's direct instruction at all: never a
 /// contact's conversation, nor a thread a routine opened, began or holds,
@@ -39,9 +40,12 @@ pub(crate) fn may_carry(row: &Thread) -> bool {
 /// ([`Thread::directed_by`]), stamped from his own message
 /// (`of_message`, through `head_turn`) or a same-request continuation of
 /// one. The sole source: a turn the row says nothing of carries nothing,
-/// whoever's it is (a row written before it was kept fails closed).
+/// whoever's it is (a row written before it was kept fails closed), and so
+/// does one that goes back to the hub's local key ([`Thread::local_key`]),
+/// though the member had started it himself: what it does now may be what
+/// came by that key.
 fn carried(row: &Thread) -> Option<DirectAuth> {
-    row.directed_by.clone()
+    row.directed_by.clone().filter(|_| !row.local_key)
 }
 
 /// Whether the member `auth` names is still one, with access.
@@ -63,11 +67,14 @@ fn live_member_on(conn: &Connection, auth: &DirectAuth) -> R<bool> {
 /// or he steers into it: a helper's answer, a job's end and a peer's answer
 /// bring his word back as his own there ([`DirectAuth::up`]). None for the rest
 /// of a turn that let go of his word ([`let_go`]), or that a routine, a peer
-/// or a parent steered since, until he says it again; nor for one that waits
+/// or a parent steered since, until he says it again; nor for one that goes
+/// back to the hub's local key alone ([`Thread::local_key`]), though his word
+/// came into it too (his yes to its ask, or a turn he started that a wake of
+/// that key's was steered into); nor for one that waits
 /// or is over. The approvals it runs under are not weighed here
 /// ([`effective_direct_auth`] does).
 pub(crate) fn members_own_turn_on(conn: &Connection, row: &Thread) -> R<Option<MemberId>> {
-    if row.state != ThreadState::Running || row.turn.is_none() || !may_carry(row) || !own_word(row) {
+    if row.state != ThreadState::Running || row.turn.is_none() || row.local_key || !may_carry(row) || !own_word(row) {
         return Ok(None);
     }
     match (&row.turn_by, &row.directed_by) {
@@ -135,11 +142,225 @@ fn reads_only(ctx: &Ctx, row: &Thread) -> R<bool> {
     super::ask::reads_only(ctx, &row.id)
 }
 
+/// Why the owner's assistant thread is refused the owner's say on a turn
+/// that goes back to the hub's local key ([`Thread::local_key`]).
+pub const LOCAL_KEY_REFUSED: &str = "the last message here was sent with this machine's local key, not from one of the owner's signed-in devices, so this is the owner's own to do: in the app, or by asking here again from a device or their channel";
+
+/// Whether what the caller says now goes back to the hub's local key alone
+/// while a device is paired: the member's own command shown by nothing
+/// more, or a thread's whose turns such a message set off
+/// ([`Thread::local_key`]), or a routine's it made, so a word passed on
+/// through another thread, or said later, is no better than it was. What
+/// such a caller makes that speaks later (a wake, a job) keeps the mark.
+pub(crate) fn by_local_key(ctx: &Ctx) -> R<bool> {
+    // The command itself came by it, or goes on with what did (a marked
+    // task's worker, a marked schedule), whoever it is done as.
+    if ctx.local_key {
+        return Ok(true);
+    }
+    match &ctx.actor {
+        Actor::Thread { thread } => Ok(ctx.get::<Thread>(thread.as_str())?.is_some_and(|row| row.local_key)),
+        Actor::Routine { routine } => Ok(ctx.get::<Routine>(routine.as_str())?.is_some_and(|row| row.local_key)),
+        _ => Ok(false),
+    }
+}
+
+/// Why a change that would let the local key speak as the owner, or run
+/// something on another machine, is refused it ([`held_to_a_device`]).
+pub const DEVICE_ONLY: &str = "a device is already paired with this hub, so this is done in Pill on a signed-in device, not with this machine's local key. If every paired device is lost, stop the hub and run `pill-hub reset-devices` on its machine";
+
+/// Refuses a command that [`speaks_for_him`] where it goes back to the
+/// hub's local key alone while a device is paired ([`by_local_key`]),
+/// weighed in the change itself (`reduce::run`) so no way in, and no device
+/// paired meanwhile, gets past it. With no device paired
+/// nothing is held: a first launch is set up from the command line.
+pub(crate) fn held_to_a_device(ctx: &Ctx, command: &Command) -> R<()> {
+    if !by_local_key(ctx)? || !speaks_for_him(ctx.conn, command)? {
+        return Ok(());
+    }
+    // His assistant, on a turn that goes back to that key, is told so.
+    match &ctx.actor {
+        Actor::Thread { .. } => not_allowed(LOCAL_KEY_REFUSED),
+        _ => not_allowed(DEVICE_ONLY),
+    }
+}
+
+/// Refuses a note left for a thread's next session (`thread.rotate` and
+/// `thread.compact`'s `handoff`) by the hub's local key while a device is
+/// paired: the hub hands it on as the member's own, or the session's, and
+/// the turn that reads it may be the owner's. Only the command's own sender
+/// counts, never what set a thread's turn off ([`by_local_key`]): a thread
+/// still leaves its own session a note.
+pub(crate) fn note_held(ctx: &Ctx, note: Option<&str>) -> R<()> {
+    if ctx.local_key && note.is_some_and(|note| !note.trim().is_empty()) {
+        return not_allowed(DEVICE_ONLY);
+    }
+    Ok(())
+}
+
+/// Whether `command` could make what someone else sends arrive as the
+/// owner's own word from then on: a handle or an address made his, a line
+/// added, or an existing one moved to another account, sign-in, plugin or
+/// plugin's code, or a past change of either put back. His In-app channel
+/// is none: it takes only what he sends inside Pill. The hub's socket asks
+/// the same before it reads a pasted key
+/// (`SqliteStore::speaks_for_the_owner`).
+pub(crate) fn speaks_for_him(conn: &rusqlite::Connection, command: &Command) -> R<bool> {
+    let owners = |contact: &Contact| contact.tier() == Tier::Owner;
+    Ok(match command {
+        Command::AssistantContactAddOwnerLine(_) | Command::ChannelPairStart(_) => true,
+        Command::ContactUpdate(a) => ctx::get::<Contact>(conn, a.contact.as_str())?.as_ref().is_some_and(owners),
+        Command::ChannelAdd(a) => !a.plugin.as_deref().is_some_and(is_in_app_plugin),
+        Command::ChannelUpdate(a) => match ctx::get::<Channel>(conn, &a.channel)? {
+            Some(row) => !row.is_in_app() && moves_line(&row, a),
+            None => false,
+        },
+        Command::PluginUpdate(a) => ctx::list::<Channel>(conn, "1", &[])?.iter().any(|row| row.plugin.as_deref() == Some(a.plugin.as_str())),
+        Command::AssistantAuditUndo(a) => match ctx::get::<AuditEntry>(conn, a.entry.as_str())?.and_then(|entry| entry.undo) {
+            Some(undo) => {
+                let mut his = false;
+                for row in &undo.rows {
+                    his |= match row.row.kind {
+                        RowKind::Channel => true,
+                        // As it was, as the change left it, or as it is now;
+                        // one that cannot be read is taken for his.
+                        RowKind::Contact => {
+                            let kept = |side: &Option<serde_json::Value>| side.as_ref().is_some_and(|side| serde_json::from_value::<Contact>(side.clone()).map_or(true, |contact| owners(&contact)));
+                            kept(&row.before) || kept(&row.after) || ctx::get::<Contact>(conn, &row.row.id)?.as_ref().is_some_and(owners)
+                        }
+                        _ => false,
+                    };
+                }
+                his
+            }
+            None => false,
+        },
+        _ => false,
+    })
+}
+
+/// Whether a change of a line moves who is heard on it: its addresses, the
+/// account behind it (its sign-ins, its plugin, its settings), or whether
+/// his assistant answers there. Any sign-in given counts: the hub keeps a
+/// value pasted again under the name it had. What it is already changes
+/// nothing, nor does turning his assistant off there.
+fn moves_line(row: &Channel, a: &ChannelUpdate) -> bool {
+    let moved = |given: &Option<ChannelAddress>, now: &Option<ChannelAddress>| given.as_ref().is_some_and(|given| now.as_ref().is_none_or(|now| !super::channel::same_address(given, now)));
+    a.secrets.is_some()
+        || a.plugin.as_deref().is_some_and(|id| Some(id.trim()) != row.plugin.as_deref())
+        || a.settings.as_ref().is_some_and(|settings| settings != &row.settings)
+        || moved(&a.member_address, &row.member_address)
+        || moved(&a.own_address, &row.own_address)
+        || (a.assistant == Some(true) && !row.assistant)
+}
+
+/// Whether `node` is the hub's own machine. One not known is not, nor is
+/// any for a hub that runs no node beside it.
+fn on_hubs_machine(ctx: &Ctx, node: Option<&NodeId>) -> R<bool> {
+    let own = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|workspace| workspace.local_node);
+    Ok(node.is_some() && node == own.as_ref())
+}
+
+/// Refuses a job the member starts with the hub's local key alone while a
+/// device is paired, where it would run on another machine than the hub's,
+/// or read or write files there: the machine it names, else its thread's,
+/// by the node the thread is on and the place it is pinned to (else at).
+/// Each one known must be the hub's own, and one must be. A job in a cloud
+/// sandbox that sends no folder and brings none back is on no machine of
+/// the member's. Weighed as the job is taken, by the place it is kept with
+/// (`job::start_with`), and again by the hub as it finds the machine
+/// (`hub::jobs::held_to_hub`), since a job may wait and its thread move. A
+/// thread's own job is held by its walls (`remote::exec_walls`).
+pub(crate) fn job_held(ctx: &Ctx, a: &JobStart, thread: &Thread) -> R<()> {
+    if !ctx.local_key || matches!(ctx.actor, Actor::Thread { .. }) || a.sandbox.as_ref().is_some_and(|sandbox| !sandbox.on_machine()) {
+        return Ok(());
+    }
+    let mut on: Vec<NodeId> = Vec::new();
+    if let Some(node) = &a.node {
+        on.push(node.clone());
+    } else {
+        on.extend(thread.node.clone());
+        if let Some(place) = a.place.as_ref().or(thread.pinned_place.as_ref()).or(thread.place.as_ref()) {
+            on.extend(ctx.get::<Place>(place.as_str())?.and_then(|place| place.node));
+        }
+    }
+    for node in &on {
+        if !on_hubs_machine(ctx, Some(node))? {
+            return not_allowed(DEVICE_ONLY);
+        }
+    }
+    if on.is_empty() {
+        return not_allowed(DEVICE_ONLY);
+    }
+    Ok(())
+}
+
+/// Refuses a routine made or changed with the hub's local key alone while a
+/// device is paired, where its watcher, gate or script may run on another
+/// machine than the hub's: only one named as the hub's own (its node, or a
+/// place on it) is let through. Any machine of a kind, or any that serves
+/// its work, may be another's, now or once one more is paired.
+pub(crate) fn programs_held(ctx: &Ctx, when: &RoutineWhen, does: &RoutineDoes, gate: Option<&RoutineGate>) -> R<()> {
+    if !ctx.local_key {
+        return Ok(());
+    }
+    let mut programs: Vec<&RoutineRunsOn> = Vec::new();
+    if let RoutineWhen::Watch(watch) = when {
+        programs.push(&watch.runs_on);
+    }
+    if let RoutineDoes::Script { runs_on, .. } = does {
+        programs.push(runs_on);
+    }
+    programs.extend(gate.map(|gate| &gate.runs_on));
+    for runs_on in programs {
+        let node = match runs_on {
+            RoutineRunsOn::Node { node } => Some(node.clone()),
+            RoutineRunsOn::Place { place } => ctx.get::<Place>(place.as_str())?.and_then(|place| place.node),
+            RoutineRunsOn::Kind { .. } | RoutineRunsOn::ProjectDefault => None,
+        };
+        if !on_hubs_machine(ctx, node.as_ref())? {
+            return not_allowed(DEVICE_ONLY);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a routine changed from `was` to `now` still goes back to the
+/// hub's local key ([`Routine::local_key`]): the change does, or one from a
+/// device left something said by it. Its words, or its script, given again as
+/// they were (moved to another time, thread or model) are still the key's. A
+/// gate or a watcher it kept as it was still runs, and what it prints is
+/// told to the turn, so it keeps the mark too. Whose each part is, is not
+/// kept: the mark goes with a change that leaves none of them as it was.
+pub(crate) fn routine_marked(ctx: &Ctx, was: &Routine, now: &Routine) -> R<bool> {
+    let same = match (&was.does, &now.does) {
+        (RoutineDoes::Turn { text: was, .. }, RoutineDoes::Turn { text: now, .. }) => was.trim() == now.trim(),
+        // What it wakes a thread with when it fails is told to a turn too.
+        (RoutineDoes::Script { script: was, on_error: told, .. }, RoutineDoes::Script { script: now, on_error: tells, .. }) => {
+            was == now || told.as_ref().zip(tells.as_ref()).is_some_and(|(told, tells)| told.prompt.trim() == tells.prompt.trim())
+        }
+        (was, now) => was == now,
+    };
+    let kept = same || (now.gate.is_some() && now.gate == was.gate) || (now.when.supervised() && now.when == was.when);
+    Ok(by_local_key(ctx)? || (was.local_key && kept))
+}
+
+/// `row` as `by`'s message, sent with the local key alone or not
+/// (`local_key`), leaves it as a turn takes it ([`Thread::local_key`]): a
+/// member's says which it is now, anyone else's only ever sets it. Whether
+/// that changed it.
+pub(crate) fn heard(row: &mut Thread, by: &Actor, local_key: bool) -> bool {
+    let was = row.local_key;
+    row.local_key = local_key || (was && !matches!(by, Actor::Member { .. }));
+    row.local_key != was
+}
+
 /// What a message `by` sends to `row` carries of its own: the member's word,
-/// on a thread that may carry one. Nothing for anyone else's.
-pub(crate) fn of_message(row: &Thread, by: &Actor) -> Option<DirectAuth> {
+/// on a thread that may carry one. Nothing for anyone else's, nor for one
+/// sent with the hub's local key alone (`local_key`, [`by_local_key`]).
+pub(crate) fn of_message(row: &Thread, by: &Actor, local_key: bool) -> Option<DirectAuth> {
     match by {
-        Actor::Member { member } if !row.contact_conversation() && !matches!(row.origin, ThreadOrigin::Routine { .. }) => Some(DirectAuth::of(member.clone(), &row.id)),
+        Actor::Member { member } if !local_key && !row.contact_conversation() && !matches!(row.origin, ThreadOrigin::Routine { .. }) => Some(DirectAuth::of(member.clone(), &row.id)),
         _ => None,
     }
 }
@@ -175,7 +396,7 @@ pub(crate) fn of_approved_job(ctx: &Ctx, approved: &AskId, job: &JobStart, asker
     if !may_carry(&row) {
         return Ok(None);
     }
-    Ok(of_message(&row, &Actor::Member { member }))
+    Ok(of_message(&row, &Actor::Member { member }, ctx.local_key))
 }
 
 /// The member who said yes himself to the part of `ask` that asks for this
@@ -435,7 +656,7 @@ pub(crate) fn goes_on(row: &mut Thread) {
 /// comes later joins it (`channel::joinable`).
 pub(crate) fn taken_let_go(row: &Thread, message: &QueuedMessage) -> bool {
     let put_back = message.id.starts_with(super::run::FAILED) || message.id.starts_with(super::run::FOLDED);
-    put_back && message.directed_by.is_none() && message.from_routine.is_none() && of_message(row, &message.by).is_some()
+    put_back && message.directed_by.is_none() && message.from_routine.is_none() && of_message(row, &message.by, message.local_key).is_some()
 }
 
 /// `row`'s running turn acts from here on what a steer brought (`directed`,
@@ -748,7 +969,7 @@ mod tests {
                 });
                 assert!(contacts.contact_conversation());
                 assert_eq!(super::effective_direct_auth(ctx, &contacts)?, None);
-                assert_eq!(super::of_message(&contacts, &Actor::Member { member: owner.clone() }), None);
+                assert_eq!(super::of_message(&contacts, &Actor::Member { member: owner.clone() }, false), None);
 
                 // His access gone: the word he gave no longer holds.
                 let mut him: Member = ctx.need(owner.as_str())?;
@@ -787,6 +1008,7 @@ mod tests {
                     ("steered by a routine", Box::new(|row| row.turn_routine = Some(routine.clone()))),
                     ("begun on a routine's turn", Box::new(|row| row.from_routine_turn = Some(routine.clone()))),
                     ("held by a routine", Box::new(|row| row.routine_hold = Some(routine.clone()))),
+                    ("back to the local key", Box::new(|row| row.local_key = true)),
                     ("a member never known", Box::new(|row| row.directed_by.as_mut().unwrap().member = "mem_01JD0000000000000000000000".parse().unwrap())),
                 ];
                 for (what, change) in &not_his {

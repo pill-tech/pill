@@ -85,7 +85,7 @@ test("a phone whose vault lost its token (a backup restored elsewhere) reads as 
   keepHub(null);
 });
 
-test("the web and the desktop keep pill.hub as it is: nothing moves to a vault", async () => {
+test("the web keeps pill.hub as it is: nothing moves to a vault", async () => {
   const kept = new Map([[HUB_KEY, JSON.stringify(PAIRED)]]);
   const d = deviceOf({ connectOnly: false });
   assert.deepEqual(JSON.parse(await openHub(d.device, storeOf(kept))), PAIRED);
@@ -94,6 +94,73 @@ test("the web and the desktop keep pill.hub as it is: nothing moves to a vault",
   assert.deepEqual(d.calls, []);
   assert.deepEqual(JSON.parse(await openHub(null, storeOf(kept))), PAIRED);
   keepHub(null);
+});
+
+/** `run` in the desktop app's window, whose shell hands `token` over once, as `pill/desktop/src/script.rs` does. */
+async function inDeskWindow(token, run) {
+  let given = token;
+  globalThis.__pillTakeDeviceToken = () => {
+    const now = given;
+    given = null;
+    return now;
+  };
+  globalThis.location = { origin: "http://127.0.0.1:7420" };
+  try {
+    return await run();
+  } finally {
+    delete globalThis.__pillTakeDeviceToken;
+    delete globalThis.location;
+    resetHubForTest();
+  }
+}
+const DESK_URL = "ws://127.0.0.1:7420/";
+const web = deviceOf({ connectOnly: false }).device;
+
+test("the desktop: the token its shell hands over is used, and never written to pill.hub", async () => {
+  const kept = new Map([[HUB_KEY, JSON.stringify({ url: DESK_URL })]]);
+  const store = storeOf(kept);
+  const everWritten = [];
+  store.setItem = (k, v) => (everWritten.push(v), kept.set(k, v));
+  await inDeskWindow("tok-desk", async () => {
+    assert.deepEqual(JSON.parse(await openHub(web, store)), { url: DESK_URL, token: "tok-desk" });
+    // What `main.tsx` and `sync.ts` write after: the upgrade to version 2, and a change of the ways.
+    const v2 = { v: 2, url: DESK_URL, token: "tok-desk", cacheName: DESK_URL, routes: [], pinned: null, keys: {} };
+    holdHub(v2, store);
+    holdHub({ ...v2, pinned: "relay" }, store);
+    // Read back, it is this device's still.
+    assert.equal(unsealed(JSON.parse(kept.get(HUB_KEY))).token, "tok-desk");
+    // A pairing link opened in this window: its token is not written either.
+    holdHub({ ...PAIRED, token: "tok-link" }, store);
+    assert.equal(unsealed(JSON.parse(kept.get(HUB_KEY))).token, "tok-link");
+  });
+  assert.equal(everWritten.length, 3);
+  for (const raw of everWritten) assert.doesNotMatch(raw, /token|tok-/);
+});
+
+test("the desktop after `reset-devices`: a relaunch signs in with the new token, whatever the page had kept", async () => {
+  const ways = { v: 2, url: DESK_URL, cacheName: DESK_URL, routes: [{ id: "a" }], pinned: null, keys: {} };
+  for (const [what, was, want] of [
+    ["what an earlier Pill kept, its token dead now", { ...ways, token: "tok-dead", device: "dev_dead" }, ways],
+    ["what this one keeps", ways, ways],
+    // Its token is for the hub that serves the page, never sent to another one.
+    ["another hub's, from a pairing link", { ...ways, url: "wss://elsewhere.example/" }, { url: DESK_URL }],
+    ["the same hub's, through a relay", { ...ways, mode: "relay", relayUrl: "https://pill.link" }, { url: DESK_URL }],
+    ["nothing", null, { url: DESK_URL }],
+  ]) {
+    const kept = new Map(was ? [[HUB_KEY, JSON.stringify(was)]] : []);
+    await inDeskWindow("tok-new", async () => {
+      assert.deepEqual(JSON.parse(await openHub(web, storeOf(kept))), { ...want, token: "tok-new" }, what);
+      assert.equal(sealedHubToken(), "tok-new", what);
+    });
+  }
+});
+
+test("the desktop with no token (a locked key store): the sign-in page, never a kept token", async () => {
+  const kept = new Map([[HUB_KEY, JSON.stringify({ url: DESK_URL, token: "tok-dead" })]]);
+  await inDeskWindow(null, async () => {
+    assert.equal(await openHub(web, storeOf(kept)), null);
+    assert.equal(sealedHubToken(), null);
+  });
 });
 
 test("a sign-in on the phone: kept whole first, then sealed, and what Sign in again forgets follows it", async () => {

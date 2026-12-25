@@ -768,6 +768,8 @@ async fn a_threads_7d_usage_names_a_models_provider_from_the_rhythm_it_sees() {
 /// about nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_members_own_turn_outside_projects_applies_his_word_but_asks_the_hard_floor() {
+    // Two devices are paired from the command line.
+    demo_seats();
     let (_scratch, hub, mut member, t0) = started("agent-parity-turn").await;
     let client_a = member.created("project.create", json!({ "name": "Client A" }));
     let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
@@ -778,6 +780,8 @@ async fn a_members_own_turn_outside_projects_applies_his_word_but_asks_the_hard_
     let setup = member.created("thread.create", json!({ "title": "Setting up", "harness": "a-harness" }));
     let node = member.created("node.pair", json!({ "name": "Office", "public_key": format!("sha256:{}", "7c".repeat(32)) }));
     let device = member.created("device.pair", json!({ "name": "A tablet", "public_key": format!("sha256:{}", "5d".repeat(32)) }));
+    // Another keeps its access: the last one is never revoked on his word.
+    member.created("device.pair", json!({ "name": "A phone", "public_key": format!("sha256:{}", "5e".repeat(32)) }));
     // A setting on a row is asked only about a row that is there.
     member.done("account.add", json!({ "name": "Claude", "provider": "google-antigravity", "kind": "sign_in", "format": "", "address": "", "models": { "gemini-2.5-pro": "gemini-2.5-pro" } }));
 

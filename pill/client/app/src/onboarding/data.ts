@@ -245,10 +245,7 @@ export function agentPrompt(name: string, cli?: HubCli | null): string {
     `   For pill-router, connect it once (it listens on http://127.0.0.1:8317 when it runs here): \`${hub} cmd pill_router.connect ${args({ url: "<url>" })}\``,
     `   Then put each harness on it: \`${hub} cmd harness.set_auth ${args({ harness: "<harness>", mode: "pill_router" })}\``,
     "   If one needs me to sign in or give a key, tell me and wait.",
-    `4. Turn on pill.link: \`${hub} cmd workspace.set_connection ${args({ relay: true })}\``,
-    `5. Make a pairing link for my phone: \`${hub} cmd device.pair_link ${args({ via: "relay" })}\``,
-    "   Show me the link. It works once and expires after 15 minutes. I approve my phone in Pill.",
-    "6. Ask me before anything that costs money or changes settings outside Pill.",
+    "4. Ask me before anything that costs money or changes settings outside Pill.",
     "",
     "When you are done, tell me what you set up and what you skipped.",
   ].join("\n");

@@ -1105,6 +1105,11 @@ pub struct BoardSchedule {
     /// doing too (invariant 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<crate::RoutineId>,
+    /// Set by a thread whose turns go back to the hub's local key alone
+    /// while a device was paired ([`crate::Thread::local_key`]): so does
+    /// what it posts and wakes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// Integrations whose data its words came from (hub-stamped, never a
     /// caller's): carried onto every post it sends, and purged with them,
     /// by `hub.retention_purge`.

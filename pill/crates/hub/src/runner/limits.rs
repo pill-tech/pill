@@ -2837,7 +2837,7 @@ impl Runner {
         if self.again.contains_key(thread) || !row.queued.is_empty() {
             eprintln!("pill-hub: resuming thread {thread} after its limit with what waits in its queue (resume {attempt})");
         } else {
-            let carry_on = QueuedMessage { id: String::new(), text: self.config.retry_text.clone(), by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, attached: Some(false) };
+            let carry_on = QueuedMessage { id: String::new(), text: self.config.retry_text.clone(), by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false) };
             let seq = self.transcripts.view(thread).map_or(0, |view| view.ended_seq);
             if self.requeue(thread, format!("{WATCH_RESUME}{thread}:{seq}:{attempt}"), &carry_on, true, false).await.is_none() {
                 return;

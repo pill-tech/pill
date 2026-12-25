@@ -1250,6 +1250,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
             alone = alone || super::folder_access::lets_folder_out(ctx, ask.asked_by(), command)?;
         }
     }
+    alone = alone || revokes_last_device(ctx, ask)?;
     if mints || skills_mcp || setup || installs || members_own || alone {
         let why = if mints {
             "It creates a one-time secret link or token"
@@ -3895,6 +3896,16 @@ fn changes_standing_rule(ctx: &Ctx, part: &Part) -> R<bool> {
     }
 }
 
+/// Whether a yes to the ask would revoke the last paired device
+/// (`pairing::revokes_last_device`), all its parts taken together.
+fn revokes_last_device(ctx: &Ctx, ask: &Ask) -> R<bool> {
+    let commands = ask.parts.iter().filter_map(|part| match &part.spec {
+        PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => Some(command.as_ref()),
+        _ => None,
+    });
+    super::pairing::revokes_last_device(ctx, commands, None)
+}
+
 /// What the owner's assistant thread never answers for him: a setting that
 /// mints a one-time secret (`pill_proto::mints_once`: a pairing link, a
 /// join token, a move of the hub), which only the member makes himself; and
@@ -3906,8 +3917,12 @@ fn changes_standing_rule(ctx: &Ctx, part: &Part) -> R<bool> {
 /// credential moved, a provider's, pill-router's, or dictation's key,
 /// provider or address, a sandbox provider's kept key, or a custom sandbox
 /// plugin added), what may interrupt him, or a View deleted for good
-/// (`pill_proto::members_own_change`).
+/// (`pill_proto::members_own_change`). Nor anything on a turn that goes back
+/// to the hub's local key alone (`direct::by_local_key`).
 fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
+    if super::direct::by_local_key(ctx)? {
+        return not_allowed(super::direct::LOCAL_KEY_REFUSED);
+    }
     if let Some(part) = ask.part(part) {
         if changes_standing_rule(ctx, part)? {
             return not_allowed(STANDING_RULE_MEMBERS_OWN);
@@ -3931,6 +3946,9 @@ fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     }
     if setting.is_some_and(pill_proto::members_own_change) {
         return not_allowed(KEY_SETUP_MEMBERS_OWN);
+    }
+    if setting.is_some_and(|command| matches!(command, Command::DeviceRevoke(_))) && revokes_last_device(ctx, ask)? {
+        return not_allowed("removing the last paired device is the owner's own to approve: the owner answers this himself, in the app");
     }
     // The files of a machine of his, one use at a time.
     if ask.part(part).is_some_and(host_file_part) {

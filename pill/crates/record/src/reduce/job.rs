@@ -1509,6 +1509,11 @@ pub(crate) fn start(ctx: &mut Ctx, a: &JobStart) -> R<Output> {
 /// the job and said on its `job.asked`, never read again from the turn the
 /// thread it is started as is on now.
 pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, approved: Option<AskId>, from_routine: Option<RoutineId>) -> R<Output> {
+    // Weighed first: the walls below would tell the hub's local key to turn a
+    // machine's remote commands on, which is a paired device's to do too.
+    if let Some(thread) = ctx.get::<Thread>(a.thread.as_str())? {
+        super::direct::job_held(ctx, a, &thread)?;
+    }
     let (thread, remote) = check_as(ctx, a, approved.as_ref())?;
     let command = a.command.trim();
     // A sandbox a job kept, named with no provider, is pinned to the one it
@@ -1597,7 +1602,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         },
         (None, None, Actor::Member { member }, _) => match directing {
             Some((_, auth)) => Some(auth),
-            None => super::direct::of_message(&thread, &Actor::Member { member: member.clone() }),
+            None => super::direct::of_message(&thread, &Actor::Member { member: member.clone() }, ctx.local_key),
         },
         _ => None,
     };
@@ -1617,6 +1622,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         log: None,
         produced: Vec::new(),
         by: Some(ctx.actor.clone()),
+        local_key: super::direct::by_local_key(ctx)?,
         at: ctx.now,
         started: None,
         ended: None,

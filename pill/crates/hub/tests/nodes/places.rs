@@ -222,7 +222,7 @@ impl Feed {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pairing_link_goes_over_the_tailnet_and_pairs_one_screen_once() {
     let scratch = Scratch::new("places-pair");
-    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off")]);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off"), DEMO_SEATS]);
     let mut client = hub.client();
     let address = client.get("status", json!({}))["clients_address"].as_str().unwrap().to_owned();
 
@@ -340,7 +340,7 @@ async fn a_pairing_screen_waits_for_a_member_to_approve_or_deny_it() {
     let scratch = Scratch::new("places-approve");
     let hub = HubProcess::start(
         &scratch.dir,
-        &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_PAIRING_WAIT_MS", "4000")],
+        &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_PAIRING_WAIT_MS", "4000"), DEMO_SEATS],
     );
     let mut client = hub.client();
     let address = client.get("status", json!({}))["clients_address"].as_str().unwrap().to_owned();

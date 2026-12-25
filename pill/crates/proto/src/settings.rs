@@ -1449,7 +1449,8 @@ pub fn mints_once(command: &crate::Command) -> bool {
 /// added, or a rule made or changed as one ([`sets_standing_rule`]): it
 /// would answer for him from then on. Each is always asked of the
 /// member, in the record (`setting::by_thread`) and at the hub's door
-/// (`way_in`). A server an integration profile lets attach unasked still
+/// (`way_in`). So is opening the hub to the outside, or moving where it is
+/// reached ([`opens_or_moves_hub`]). A server an integration profile lets attach unasked still
 /// does (`places::agent_node_unasked`): that is the profile's word, not a
 /// turn's. And a new project (`project.create`): a thread always proposes
 /// one, for the member to see its name and what its team runs on before
@@ -1461,6 +1462,7 @@ pub fn hard_floor_always_asked(command: &crate::Command) -> bool {
         C::AccountUpdate(update) => return account_update_moves_key_or_destination(update),
         C::SandboxProviderAdd(_) | C::SandboxProviderUpdate(_) | C::PluginAttach(_) => return sandbox_plugin_or_credential(command),
         C::RuleAdd(_) | C::RuleEdit(_) => return sets_standing_rule(command),
+        C::WorkspaceSetConnection(_) => return opens_or_moves_hub(command),
         _ => {}
     }
     matches!(
@@ -1490,6 +1492,15 @@ pub fn hard_floor_always_asked(command: &crate::Command) -> bool {
             | C::NodeSetFolderAccess(_)
             | C::ProjectSetFolderAccess(_)
     )
+}
+
+/// Whether a change to how the hub is reached turns its relay on, or names
+/// a relay or an address of the owner's for it: each opens the hub to the
+/// outside, or sends its devices elsewhere. Turning a way off, or clearing
+/// an address, does neither.
+pub fn opens_or_moves_hub(command: &crate::Command) -> bool {
+    let named = |f: &Option<String>| f.as_deref().is_some_and(|v| !v.trim().is_empty());
+    matches!(command, crate::Command::WorkspaceSetConnection(set) if set.relay == Some(true) || named(&set.relay_url) || named(&set.custom))
 }
 
 /// Whether a rule's change adds a standing approval, or sets what one
@@ -1614,8 +1625,9 @@ fn sandbox_plugin_or_credential(command: &crate::Command) -> bool {
 /// (`node.remote_commands_configure`: whether threads elsewhere run
 /// commands on it is the owner's own yes), makes or changes a standing
 /// approval ([`sets_standing_rule`], as his `always` on a remote command is
-/// his alone to give), gives a thread or a project folders to use
-/// ([`gives_folders`]), or sets up a key or deletes a View
+/// his alone to give), opens the hub to the outside or moves where it is
+/// reached ([`opens_or_moves_hub`]), gives a thread or a project folders to
+/// use ([`gives_folders`]), or sets up a key or deletes a View
 /// ([`members_own_change`]).
 pub fn member_answers_alone(command: &crate::Command) -> bool {
     mints_once(command)
@@ -1623,6 +1635,7 @@ pub fn member_answers_alone(command: &crate::Command) -> bool {
         || changes_integration_setup(command)
         || matches!(command, crate::Command::HarnessUpdate(_) | crate::Command::NodeRemoteCommandsConfigure(_))
         || sets_standing_rule(command)
+        || opens_or_moves_hub(command)
         || gives_folders(command)
         || members_own_change(command)
 }

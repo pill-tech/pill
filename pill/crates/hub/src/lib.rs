@@ -159,6 +159,7 @@ pub mod setup;
 pub mod memory_import;
 pub mod git_setup;
 pub mod record;
+pub mod reset_devices;
 pub mod recall;
 pub mod recall_backfill;
 pub mod recall_budget;
@@ -2220,6 +2221,7 @@ impl Hub {
             usage: usage_store.clone(),
             sweeps: sweeps.clone(),
             routines: routines.clone(),
+            data: config.data.clone(),
         };
         if !shadow {
             tasks.push(socket.listen(&config.socket)?);

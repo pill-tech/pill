@@ -49,6 +49,7 @@ fn numbers(pieces: &[EntryFrame]) -> Vec<u64> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_the_feed_is_given_comes_from_the_record_and_the_transcripts() {
+    demo_seats();
     let scratch = Scratch::new("needs");
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -267,7 +268,7 @@ impl FeedClient {
 async fn a_client_is_let_in_by_its_devices_token_and_sees_a_piece_before_it_is_written() {
     let scratch = Scratch::new("clients");
     // Two writes of pieces are never closer than this.
-    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_GROUP_MS", "600")]);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_GROUP_MS", "600"), DEMO_SEATS]);
     let mut client = hub.client();
     client.harness("a-harness");
     let (node_id, node_key) = hub.pair("the machine");

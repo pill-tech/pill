@@ -4392,6 +4392,15 @@ fn directed_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
     if !super::containment::allows(ctx, row, command)? {
         return Ok(false);
     }
+    // Nor is the hub opened to the outside on it, or moved.
+    if pill_proto::opens_or_moves_hub(command) {
+        return Ok(false);
+    }
+    // Nor is the last paired device revoked on it: he is asked, and answers
+    // from that device.
+    if super::pairing::revokes_last_device(ctx, std::iter::once(command), None)? {
+        return Ok(false);
+    }
     match command {
         Command::JobStart(a) => {
             if super::job::check(ctx, a).is_err() {
@@ -5031,7 +5040,8 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         || uncovered
         || each_command;
     // On the member's own turn alone: not one that let go of his word, nor
-    // one a routine, a peer or a parent steered since.
+    // one a routine, a peer or a parent steered since, nor one that goes back
+    // to the hub's local key alone.
     let asked_by = super::direct::members_own_turn(ctx, &row)?;
     let in_scope = match (&project, &row.project) {
         (Some(project), Some(own)) => project == own,
@@ -6879,6 +6889,7 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         job_ended: Vec::new(),
         execution_target: None,
         directed_by: None,
+        local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
     };
     row.queued.push(message.clone());

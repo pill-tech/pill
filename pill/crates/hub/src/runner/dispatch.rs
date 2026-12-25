@@ -1770,6 +1770,9 @@ impl Runner {
         // cut turn: the carry-on says no one.
         self.turn_default_reply.remove(thread);
         let mut attachments = Vec::new();
+        // Whether any of what is folded in was sent with the hub's local key
+        // alone ([`Runner::on_retry`] keeps it the same).
+        let mut local_key = false;
         // Someone outside's words folded in already are never the hub's: they
         // wait right behind the carry-on as their own message, with who sent
         // them and where ([`Runner::on_retry`] does the same).
@@ -1791,6 +1794,7 @@ impl Runner {
                 if !coalesced {
                     text = format!("{text}\n\n{}", folded.text);
                 }
+                local_key |= folded.local_key;
                 merge_tags(&mut mentions, &folded.mentions);
                 via = via.or(folded.via);
                 attachments = folded.attachments;
@@ -1806,12 +1810,13 @@ impl Runner {
             steered |= !matches!(steer.by, Actor::Hub);
             senders.join(&steer.by);
             text = format!("{text}\n\n{}", steer.text);
+            local_key |= steer.channel.local_key;
             merge_tags(&mut mentions, &steer.mentions);
             // A member's files sent from the app go with his words.
             attachments.extend(steer.channel.attachments);
         }
         self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
-        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, attached: Some(false) };
+        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
         self.again.insert(thread.clone(), message);
         let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
         let reason_kept = reason.clone();

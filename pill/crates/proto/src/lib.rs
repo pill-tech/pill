@@ -148,7 +148,7 @@ pub use when::*;
 pub use board::*;
 pub use capability::PlatformCapability;
 pub use dictation::{Dictation, DictationCleanup, DictationMode, DictationTranscription, SttWireFormat, VocabEntry, DICTATION_KEY};
-pub use command::{registry, Caller, Command, CommandSpec, Core, Envelope, Expect, ReadArgs, COMMAND_NAMES};
+pub use command::{registry, Caller, Command, CommandSpec, Core, Envelope, Expect, ReadArgs, Shown, COMMAND_NAMES};
 pub use event::*;
 pub use ids::*;
 pub use session_format::{ImportFile, ImportedFile, MemoryDetectArgs, MemoryImportArgs, OPEN_SESSION_EXAMPLE, OPEN_SESSION_SCHEMA, OPEN_SESSION_SUFFIX, OPEN_SESSION_VERSION};
@@ -181,5 +181,5 @@ pub use agent_browser::*;
 pub use integration_sessions::*;
 pub use settings::{
     is_setting, offered_to_threads, settings, settings_json, thread_may_send, Setting,
-    SettingScope, MEMBERS_HANDS, NOT_COMMANDS, SECRET_FIELDS, HUMAN_ONLY_COMMANDS, OWNER_ASSISTANT_COMMANDS, owner_assistant_command, members_own_change, SENT_THROUGH_HUB_TOOLS, human_only, sent_through_hub_tool, hub_acts_first, hard_floor_always_asked, hub_finishes, hub_filled, mints_once, changes_skills_or_mcp, changes_integration_setup, hub_runs_integration_setup, INTEGRATION_SETUP_ASKED, member_answers_alone, sets_standing_rule, turn_applies_at_workspace, TURN_APPLIES_AT_WORKSPACE,
+    SettingScope, MEMBERS_HANDS, NOT_COMMANDS, SECRET_FIELDS, HUMAN_ONLY_COMMANDS, OWNER_ASSISTANT_COMMANDS, owner_assistant_command, members_own_change, SENT_THROUGH_HUB_TOOLS, human_only, sent_through_hub_tool, hub_acts_first, hard_floor_always_asked, hub_finishes, hub_filled, mints_once, changes_skills_or_mcp, changes_integration_setup, hub_runs_integration_setup, INTEGRATION_SETUP_ASKED, member_answers_alone, sets_standing_rule, opens_or_moves_hub, turn_applies_at_workspace, TURN_APPLIES_AT_WORKSPACE,
 };
