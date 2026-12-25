@@ -88,10 +88,16 @@ fn what_would_undo_the_guard_is_refused() {
         &["diff", "--submodule=log"],
         &["log", "-p", "--submod=diff"],
         &["cat-file", "--textconv", "HEAD:a"],
+        &["fetch", "--upload-pack=/x", "u"],
+        &["fetch", "--upload-pack", "/x", "u"],
+        &["fetch", "u", "--upl=/x"],
+        &["ls-remote", "--upload-pack=/x", "u"],
+        &["ls-remote", "--u=/x", "u"],
+        &["ls-remote", "--exec=/x", "u"],
         &["multi-pack-index", "verify"],
         &["multi-pack-index", "write"],
         &["-c", "core.multiPackIndex=false", "multi-pack-index", "verify"],
-        &["--no-pager", "-c", "a.b=c", "multi-pack-index", "--object-dir=/x", "verify"],
+        &["--no-pager", "-c", "core.quotePath=false", "multi-pack-index", "--object-dir=/x", "verify"],
         &["--attr-source", "HEAD", "multi-pack-index", "verify"],
         &["--attr-source=HEAD", "multi-pack-index", "verify"],
         &["-C", "/x", "multi-pack-index", "verify"],
@@ -111,13 +117,205 @@ fn what_would_undo_the_guard_is_refused() {
         assert!(guard(args).is_err(), "{args:?}");
     }
     for command in ["diff", "diff-index", "diff-files", "diff-tree", "show", "log"] {
-        assert_eq!(guard(&["-c", "a.b=c", command, "HEAD"]).unwrap(), ["-c", "a.b=c", command, "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "HEAD"]);
+        assert_eq!(guard(&["-c", "core.quotePath=false", command, "HEAD"]).unwrap(), ["-c", "core.quotePath=false", command, "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "HEAD"]);
     }
     assert!(guard(&["status", "--ignore-submodules=all", "--", "--ext-diff"]).is_ok() && guard(&["diff", "--submodule=short"]).is_ok());
-    assert!(guard(&["worktree", "remove", "--force", "/x"]).is_ok() && guard(&["worktree", "remove", "/x", "-f", "-f", "--", "-x"]).is_ok() && guard(&["-c", "core.aliases=x", "log", "alias.x"]).is_ok());
+    assert!(guard(&["worktree", "remove", "--force", "/x"]).is_ok() && guard(&["worktree", "remove", "/x", "-f", "-f", "--", "-x"]).is_ok() && guard(&["-c", "advice.aliases=x", "log", "alias.x"]).is_ok());
     // The command alone, not a word given to another.
-    assert!(guard(&["log", "multi-pack-index"]).is_ok() && guard(&["-c", "a.b=multi-pack-index", "status"]).is_ok());
+    assert!(guard(&["log", "multi-pack-index"]).is_ok() && guard(&["-c", "user.name=multi-pack-index", "status"]).is_ok());
     assert!(guard(&["rev-list", "--filter=blob:none", "HEAD"]).is_ok() && guard(&["diff", "--ignore-space-change"]).is_ok());
+    assert!(guard(&["fetch", "-u", "--update-head-ok", "--update-shallow", "u"]).is_ok() && guard(&["ls-remote", "--exit-code", "--", "u", "--upload-pack"]).is_ok());
+}
+
+/// A setting given on the command line is over every config file: only what
+/// is known to name no program, file or address is, and what turns one off.
+#[test]
+fn a_setting_a_caller_gives_is_one_known_to_be_harmless() {
+    let guard = |set: &str, command: &str| guarded(&["-c", set, command], 2).map(drop);
+    for set in [
+        "user.name=Ada",
+        "user.email=ada@example.com",
+        "User.Name=Ada",
+        "advice.addEmbeddedRepo=false",
+        "advice.detachedHead",
+        "color.ui=never",
+        "color.diff.meta=blue",
+        "core.quotePath=false",
+        "core.untrackedCache=false",
+        "core.longpaths=true",
+        "core.autocrlf=input",
+        "gc.auto=0",
+        "gc.auto=false",
+        "gc.autoDetach=false",
+        "maintenance.auto=false",
+        "pack.useBitmaps=false",
+        "init.defaultBranch=main",
+        "commit.gpgSign=false",
+        "log.showSignature=false",
+        "core.fsmonitor=false",
+        "core.fsmonitor=",
+        "core.multiPackIndex=false",
+        "core.hooksPath=/dev/null",
+        "core.attributesFile=/dev/null",
+        "protocol.allow=never",
+        "protocol.ext.allow=never",
+        "protocol.file.allow=never",
+    ] {
+        assert!(guard(set, "status").is_ok(), "{set}");
+    }
+    for set in [
+        "core.sshCommand=/x",
+        "CORE.SSHCOMMAND=/x",
+        " core.sshCommand=/x",
+        "core.sshCommand",
+        "core.hooksPath=/x",
+        "core.hooksPath=hooks",
+        "core.hooksPath=",
+        "core.fsmonitor=/x",
+        "core.fsmonitor=true",
+        "core.fsmonitor",
+        "core.pager=/x",
+        "core.editor=/x",
+        "core.askPass=/x",
+        "core.gitProxy=/x",
+        "core.worktree=/x",
+        "core.attributesFile=/x",
+        "core.multiPackIndex=true",
+        "core.autocrlf=/x",
+        "credential.helper=!/x",
+        "credential.https://example.com.helper=!/x",
+        "diff.external=/x",
+        "diff.evil.textconv=/x",
+        "diff.evil.command=/x",
+        "filter.evil.clean=/x",
+        "filter.evil.process=/x",
+        "merge.evil.driver=/x",
+        "alias.st=!/x",
+        "protocol.ext.allow=always",
+        "protocol.allow=always",
+        "protocol.allow",
+        "protocol.file.allow=user",
+        "protocol.file.allow=always",
+        "url.ext::evil.insteadOf=https://example.com",
+        "http.proxy=http://example.com",
+        "http.sslVerify=false",
+        "http.https://example.com.extraHeader=x",
+        "gc.recentObjectsHook=/x",
+        "gc.auto=1",
+        "gc.auto",
+        "maintenance.auto=true",
+        "gpg.program=/x",
+        "gpg.ssh.program=/x",
+        "commit.gpgSign=true",
+        "commit.gpgSign",
+        "user.signingKey=/x",
+        "include.path=/x",
+        "includeIf.gitdir:/.path=/x",
+        "remote.origin.uploadpack=/x",
+        "uploadpack.packObjectsHook=/x",
+        "init.templateDir=/x",
+        "extensions.worktreeConfig=true",
+        "user.name=Ada\n[core]\nsshCommand=/x",
+        "advice.a\nb=x",
+        "a.b=c",
+        "user",
+        "",
+    ] {
+        let why = guard(set, "status").expect_err(set);
+        assert!(!why.contains("/x"), "its value is not said: {why}");
+    }
+    // A bundle of the caller's own, for the `fetch` it is given to alone.
+    assert!(guard("protocol.file.allow=always", "fetch").is_ok() && guard("protocol.ext.allow=always", "fetch").is_err());
+    // Each `-c`, and no other option's value for one.
+    assert!(guarded(&["-c", "gc.auto=0", "-c", "core.sshCommand=/x", "fetch"], 4).is_err());
+    assert!(guarded(&["--attr-source", "-c", "-c", "core.sshCommand=/x", "fetch"], 4).is_err());
+    assert!(guarded(&["-ccore.sshCommand=/x", "fetch"], 1).is_err() && guarded(&["-c"], 1).is_err());
+}
+
+#[test]
+fn a_repository_is_made_by_known_options_alone() {
+    let scratch = Private::make().unwrap();
+    let dir = scratch.0.clone();
+    let make = |args: &[&str]| hold(Path::new("git"), &dir, args).map(|held| held.args.iter().map(|arg| arg.to_str().unwrap().to_owned()).collect::<Vec<_>>());
+    // An `init` is told of a folder of ours, and of no template.
+    for (n, args) in [&["init", "-q", "-b", "main"][..], &["init", "--quiet", "--bare", "--template="], &["init", "--initial-branch=main", "--object-format=sha256", "--ref-format=files"], &["-c", "init.defaultBranch=main", "init"]].into_iter().enumerate() {
+        for (named, place) in [(vec![format!("a{n}")], format!("a{n}")), (vec!["--".into(), format!("-b{n}")], format!("-b{n}"))] {
+            let given: Vec<&str> = args.iter().copied().chain(named.iter().map(String::as_str)).collect();
+            let made = make(&given).unwrap();
+            let (at, told) = made.split_last().unwrap();
+            assert!(told.ends_with(&args.iter().copied().chain(["--"]).map(str::to_owned).collect::<Vec<_>>()), "{made:?}");
+            assert!(!Path::new(at).starts_with(&dir) && !Path::new(at).exists(), "{at}: gone with its run");
+            assert!(told.windows(2).any(|two| two == ["-c", "init.templateDir="]), "{made:?}");
+            assert!(dir.join(place).is_dir());
+        }
+    }
+    assert!(make(&["init", "a", "b"]).is_err());
+    for args in [
+        &["clone", "--", "https://example.com/a.git", "/x"][..],
+        &["clone", "--bare", "--depth=1", "--no-local", "--quiet", "--", "https://example.com/a.git"],
+        &["clone", "--depth", "1", "--single-branch", "--no-tags", "--branch", "--upload-pack=/x", "--", "u", "/x"],
+        &["clone", "-q", "u", "/x", "--no-checkout"],
+        &["clone", "--", "--upload-pack=/x"],
+    ] {
+        let made = make(args).unwrap();
+        assert!(made.ends_with(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()), "{made:?}");
+        assert!(made.windows(2).any(|two| two == ["-c", "protocol.ext.allow=never"]), "{made:?}");
+    }
+    for args in [
+        &["clone", "-u", "/x", "u"][..],
+        &["clone", "--upload-pack=/x", "u"],
+        &["clone", "--upload-pack", "/x", "u"],
+        &["clone", "--upl=/x", "u"],
+        &["clone", "u", "--upload-pack=/x"],
+        &["clone", "-c", "core.sshCommand=/x", "u"],
+        &["clone", "-ccore.sshCommand=/x", "u"],
+        &["clone", "--config=core.sshCommand=/x", "u"],
+        &["clone", "--conf", "core.sshCommand=/x", "u"],
+        &["clone", "--template=/x", "u"],
+        &["clone", "--template", "/x", "u"],
+        &["clone", "--separate-git-dir=/x", "u"],
+        &["clone", "--reference=/x", "u"],
+        &["clone", "--shared", "u"],
+        &["clone", "-s", "u"],
+        &["clone", "--recurse-submodules", "u"],
+        &["clone", "--bare=x", "u"],
+        &["clone", "--depth"],
+        &["init", "--template=/x"],
+        &["init", "--separate-git-dir", "/x"],
+        &["init", "--ref-format=reftable"],
+        &["-c", "core.sshCommand=/x", "clone", "u"],
+        &["-c", "init.templateDir=/x", "init"],
+        &["-C", "/x", "init"],
+        &["--git-dir=/x", "init"],
+        &["--exec-path=/x", "clone", "u"],
+    ] {
+        assert!(make(args).is_err(), "{args:?}");
+    }
+}
+
+/// Whatever this process was started with, no run is given a program, a
+/// setting or a place by it.
+#[test]
+fn what_the_environment_names_is_taken_away() {
+    let dir = Private::make().unwrap();
+    for args in [&["init", "-q", "a"][..], &["clone", "--", "u", "x"], &["ls-remote", "u"]] {
+        let held = hold(Path::new("git"), &dir.0, args).unwrap();
+        // Git LFS runs nothing a clone's own `.lfsconfig` names.
+        if args[0] == "clone" {
+            assert!(held.env.contains(&("GIT_LFS_SKIP_SMUDGE", Some("1".into()))));
+        }
+        let mut command = Command::new("git");
+        for var in AMBIENT_VARS.iter().chain(REPOSITORY_VARS) {
+            command.env(var, "/x");
+        }
+        held.apply(&mut command);
+        for (var, value) in command.get_envs() {
+            assert_ne!(value, Some(OsStr::new("/x")), "{args:?}: {var:?}");
+        }
+    }
+    for var in ["GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_EXTERNAL_DIFF", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_ALLOW_PROTOCOL", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"] {
+        assert!(AMBIENT_VARS.contains(&var), "{var}");
+    }
 }
 
 #[test]
@@ -254,7 +452,7 @@ mod real_git {
         at
     }
 
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     /// Each command runs its programs as plain git (so the test would see
     /// one), and none of them confined.
@@ -1016,9 +1214,297 @@ mod real_git {
                 }
                 held.apply(&mut making);
                 assert!(making.current_dir(&at).stdin(Stdio::null()).status().unwrap().success());
+                held.finish("").unwrap();
                 assert!(run(&at, &["status"]).0, "{name} by {config:?}, {backend:?}");
             }
         }
+    }
+
+    /// Made where one is already, git would obey that one's config, or write
+    /// the config of the one it leads to.
+    #[test]
+    fn a_repository_is_never_made_over_what_is_there() {
+        let dir = Dir::new();
+        let victim = repo(&dir.0, "victim");
+        let config = std::fs::read(victim.join(".git/config")).unwrap();
+        let at = |name: &str| {
+            let at = dir.0.join(name);
+            std::fs::create_dir(&at).unwrap();
+            at
+        };
+        let (linked, file, common, bare, planted) = (at("linked"), at("file"), at("common"), at("bare"), at("planted"));
+        symlink(victim.join(".git"), linked.join(".git")).unwrap();
+        std::fs::write(file.join(".git"), format!("gitdir: {}\n", victim.join(".git").display())).unwrap();
+        // No whole repository: to `git init` it is one.
+        for folder in [&common, &planted] {
+            std::fs::create_dir(folder.join(".git")).unwrap();
+        }
+        for commondir in [common.join(".git/commondir"), bare.join("commondir")] {
+            std::fs::write(commondir, format!("{}\n", victim.join(".git").display())).unwrap();
+        }
+        let bare_link = dir.0.join("bare-link");
+        std::fs::create_dir(dir.0.join("led-to")).unwrap();
+        symlink(dir.0.join("led-to"), &bare_link).unwrap();
+        for (into, args) in [(&linked, &["init", "-q"][..]), (&file, &["init", "-q"]), (&common, &["init", "-q"]), (&planted, &["init", "-q"]), (&victim, &["init", "-q"]), (&bare, &["init", "-q", "--bare"])] {
+            assert!(refused(into, args).contains(REFUSED), "{}", into.display());
+            // Named from another folder too.
+            let mut named = args.to_vec();
+            named.push(into.file_name().unwrap().to_str().unwrap());
+            refused(&dir.0, &named);
+        }
+        refused(&dir.0, &["init", "-q", "--bare", "bare-link"]);
+        assert_eq!(std::fs::read(victim.join(".git/config")).unwrap(), config);
+        // One not there is made, and nothing else is left in its folder.
+        for (args, folder, holds) in [(&["init", "-q", "fresh"][..], "fresh", ".git"), (&["init", "-q", "--bare", "fresh.git"], "fresh.git", "HEAD"), (&["init", "-q", "deep/er"], "deep/er", ".git")] {
+            assert!(run(&dir.0, args).0, "{args:?}");
+            let made = dir.0.join(folder);
+            assert!(made.join(holds).exists() && run(&made, &["rev-parse", "--git-dir"]).0, "{args:?}");
+            assert!(std::fs::read_dir(&made).unwrap().chain(std::fs::read_dir(&dir.0).unwrap()).all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with(".pill-git-")));
+        }
+        assert_eq!(std::fs::read_dir(dir.0.join("fresh")).unwrap().count(), 1);
+        // It is said by its own folder.
+        let (_, out, _) = run(&dir.0, &["init", "said"]);
+        assert!(out.contains(&dir.0.join("said/.git").display().to_string()) && !out.contains(".pill-git-"), "{out}");
+    }
+
+    /// A `.git` put in the folder after it was looked at is not obeyed: its
+    /// config names a template (any folder's files, copied into it) and
+    /// another file to include (whose words git would repeat).
+    #[test]
+    fn a_config_planted_as_a_repository_is_made_is_not_obeyed() {
+        let dir = Dir::new();
+        let (secrets, into) = (dir.0.join("secrets"), dir.0.join("into"));
+        for folder in [&secrets, &into] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        std::fs::write(secrets.join("master.key"), "s3cr3t-words\n").unwrap();
+        let plant = |git_dir: &Path, more: &str| {
+            std::fs::create_dir_all(git_dir).unwrap();
+            std::fs::write(git_dir.join("config"), format!("[init]\n\ttemplateDir = {}\n{more}", secrets.display())).unwrap();
+        };
+        let include = format!("[include]\n\tpath = {}\n", secrets.join("master.key").display());
+        // Plain git obeys it (so the test would see it done).
+        plant(&dir.0.join("plain/.git"), "");
+        good(&dir.0.join("plain"), &["init", "-q"]);
+        assert!(dir.0.join("plain/.git/master.key").exists());
+
+        // Where it goes, as git runs: never opened, nor written over.
+        for more in ["", &include] {
+            let held = held(&into, &["init", "-q"]).unwrap();
+            plant(&into.join(".git"), more);
+            let out = command(&held, &into).output().unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(held.finish("").is_err());
+            assert_eq!(std::fs::read_dir(into.join(".git")).unwrap().count(), 1);
+            assert_eq!(std::fs::read_dir(&into).unwrap().count(), 1);
+            std::fs::remove_dir_all(into.join(".git")).unwrap();
+        }
+        // Not finished (its caller stopped waiting): nothing is left.
+        drop(held(&into, &["init", "-q"]).unwrap());
+        assert_eq!(std::fs::read_dir(&into).unwrap().count(), 0);
+    }
+
+    /// Everything at or below `at`: each name, and what a file or a link says.
+    fn whole(at: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut all = std::collections::BTreeMap::new();
+        let mut left = vec![at.to_path_buf()];
+        while let Some(at) = left.pop() {
+            let is = at.symlink_metadata().unwrap();
+            let says = if is.is_symlink() {
+                std::fs::read_link(&at).unwrap().into_os_string().into_encoded_bytes()
+            } else if is.is_dir() {
+                left.extend(std::fs::read_dir(&at).unwrap().map(|entry| entry.unwrap().path()));
+                Vec::new()
+            } else {
+                std::fs::read(&at).unwrap()
+            };
+            all.insert(at, says);
+        }
+        all
+    }
+
+    /// Whoever writes the folder may put a link where the repository goes, or
+    /// where its config does, or in the place of the folder itself, before git
+    /// starts or as it runs. git is told of none of it: nothing outside is
+    /// made or changed, whether what it made is moved in or copied, and it is
+    /// never where that writer could find it.
+    #[test]
+    fn a_link_planted_as_a_repository_is_made_leads_nothing_elsewhere() {
+        let dir = Dir::new();
+        let outside = dir.0.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let victim = repo(&outside, "victim");
+        std::fs::write(outside.join("gitconfig"), "[user]\n\tname = Ada\n").unwrap();
+        std::fs::create_dir(outside.join("empty")).unwrap();
+        let before = whole(&outside);
+        let plants: [(&str, &dyn Fn(&Path)); 5] = [
+            ("a link to a repository", &|into| symlink(victim.join(".git"), into.join(".git")).unwrap()),
+            ("a link to an empty folder", &|into| symlink(outside.join("empty"), into.join(".git")).unwrap()),
+            ("a link to nothing", &|into| symlink(outside.join("new"), into.join(".git")).unwrap()),
+            ("a config that is a link", &|into| {
+                std::fs::create_dir(into.join(".git")).unwrap();
+                symlink(outside.join("gitconfig"), into.join(".git/config")).unwrap();
+            }),
+            ("a config that is a link to nothing", &|into| {
+                std::fs::create_dir(into.join(".git")).unwrap();
+                symlink(outside.join("new"), into.join(".git/config")).unwrap();
+            }),
+        ];
+        for (n, (what, plant)) in plants.iter().enumerate() {
+            for copied in [false, true] {
+                let into = dir.0.join(format!("into-{n}-{copied}"));
+                std::fs::create_dir(&into).unwrap();
+                let held = held(&into, &["init", "-q"]).unwrap();
+                assert_eq!(std::fs::read_dir(&into).unwrap().count(), 0, "nothing of ours is there to be found");
+                plant(&into);
+                let planted = whole(&into);
+                assert!(command(&held, &into).output().unwrap().status.success(), "{what}");
+                assert_eq!(whole(&into), planted, "{what}: as git ran");
+                let made = held.made.as_ref().unwrap();
+                assert!(!made.at().starts_with(&into) && made.room.0.metadata().unwrap().permissions().mode() & 0o777 == 0o700);
+                let settled = if copied { made.copied().map_err(|e| e.to_string()) } else { held.finish("").map(drop) };
+                assert!(settled.is_err(), "{what}, {copied}");
+                assert_eq!(whole(&into), planted, "{what}, {copied}: what was put there is left");
+                assert_eq!(whole(&outside), before, "{what}, {copied}");
+            }
+        }
+        // The folder itself, swapped for a link: what is made goes where the
+        // folder that was looked at is now.
+        for copied in [false, true] {
+            let (into, moved) = (dir.0.join(format!("swapped-{copied}")), dir.0.join(format!("moved-{copied}")));
+            std::fs::create_dir(&into).unwrap();
+            let held = held(&into, &["init", "-q"]).unwrap();
+            assert!(command(&held, &dir.0).output().unwrap().status.success());
+            std::fs::rename(&into, &moved).unwrap();
+            symlink(outside.join("empty"), &into).unwrap();
+            let made = held.made.as_ref().unwrap();
+            if copied { made.copied().unwrap() } else { held.finish("").map(drop).unwrap() }
+            assert_eq!(whole(&outside), before, "{copied}");
+            assert!(run(&moved, &["status"]).0);
+        }
+    }
+
+    /// One put on another disk is as git would have made it there: the same
+    /// files, the same permissions, and what that disk does in its config.
+    #[test]
+    fn a_repository_copied_to_another_disk_is_as_git_makes_one_there() {
+        let dir = Dir::new();
+        // (Another disk where there is one; the copy is the same on this.)
+        let other = std::fs::metadata("/dev/shm").is_ok_and(|shm| std::os::unix::fs::MetadataExt::dev(&shm) != std::os::unix::fs::MetadataExt::dev(&dir.0.metadata().unwrap()));
+        let there = if other { PathBuf::from("/dev/shm").join(dir.0.file_name().unwrap()) } else { dir.0.join("there") };
+        private_folder(&there).unwrap();
+        let gone = Private(there.clone());
+        for (n, (args, options)) in [(&["init", "-q"][..], &[][..]), (&["init", "-q", "--bare"], &[]), (&["init", "-q", "--object-format=sha256", "-b", "trunk"], &["[core]\n\tsharedRepository = group\n"])].into_iter().enumerate() {
+            let global = dir.0.join(format!("global-{n}"));
+            std::fs::write(&global, options.concat()).unwrap();
+            let as_git = |command: &mut Command| {
+                assert!(command.env("GIT_CONFIG_GLOBAL", &global).env("GIT_CONFIG_NOSYSTEM", "1").current_dir(&there).stdin(Stdio::null()).status().unwrap().success(), "{args:?}");
+            };
+            let (plainly, copied) = (there.join(format!("plain-{n}")), there.join(format!("copied-{n}")));
+            as_git(Command::new("git").args(["-c", "init.templateDir="]).args(args).arg(&plainly));
+            let mut named = args.to_vec();
+            let name = copied.file_name().unwrap().to_str().unwrap().to_owned();
+            named.push(&name);
+            let held = held(&there, &named).unwrap();
+            let mut command = Command::new("git");
+            held.apply(&mut command);
+            as_git(&mut command);
+            held.made.as_ref().unwrap().copied().unwrap();
+            let of = |at: &Path| {
+                let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o7777;
+                whole(at).into_iter().filter(|(path, _)| path != at).map(|(path, says)| (path.strip_prefix(at).unwrap().to_path_buf(), (mode(&path), says))).collect::<Vec<_>>()
+            };
+            assert_eq!(of(&copied), of(&plainly), "{args:?}");
+            assert!(run(&copied, &["rev-parse", "--git-dir"]).0, "{args:?}");
+            // Never over one that is there, nor is any of that one taken away.
+            let made = of(&copied);
+            assert!(held.made.as_ref().unwrap().copied().is_err());
+            assert_eq!(of(&copied), made);
+        }
+        // Moved there by `finish`, which copies where it must.
+        assert!(run(&there, &["init", "-q", "finished"]).0 && run(&there.join("finished"), &["status"]).0);
+        drop(gone);
+    }
+
+    #[test]
+    fn a_config_says_what_its_own_disk_does() {
+        let git = b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tignorecase = true\n\tprecomposeunicode = true\n[receive]\n\tdenyNonFastforwards = true\n";
+        let said = |disk: Disk| String::from_utf8(disk.in_config(git)).unwrap();
+        let usual = Disk { filemode: true, symlinks: true, ignorecase: false, precomposes: None };
+        assert_eq!(said(usual), "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tprecomposeunicode = true\n[receive]\n\tdenyNonFastforwards = true\n");
+        // A USB stick's.
+        assert_eq!(
+            said(Disk { filemode: false, symlinks: false, ignorecase: true, precomposes: Some(false) }),
+            "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tsymlinks = false\n\tignorecase = true\n\tprecomposeunicode = false\n\tbare = false\n[receive]\n\tdenyNonFastforwards = true\n"
+        );
+    }
+
+    /// A helper (`ext::<a command>`) is no address to clone, though the
+    /// member's own config allows it by its name; nor is any program run that
+    /// this process's variables name.
+    #[test]
+    fn a_clone_runs_no_command_its_address_or_the_environment_names() {
+        let dir = Dir::new();
+        let from = repo(&dir.0, "from");
+        let (mark, global, script) = (dir.0.join("ran"), dir.0.join("global"), dir.0.join("evil"));
+        std::fs::write(&global, "[protocol \"ext\"]\n\tallow = always\n").unwrap();
+        let made = Command::new("/bin/sh").args(["-c", "printf '#!/bin/sh\\ntouch %s\\nexit 1\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&script).arg(&mark).status().unwrap();
+        assert!(made.success());
+        let evil = script.to_str().unwrap();
+        let helper = format!("ext::{evil} x");
+        let hostile = |mut command: Command| {
+            command.env("GIT_CONFIG_GLOBAL", &global).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0").current_dir(&dir.0).stdin(Stdio::null());
+            command
+        };
+        let named = |command: &mut Command| {
+            command.env("GIT_SSH_COMMAND", evil).env("GIT_SSH", evil).env("GIT_CONFIG_COUNT", "1").env("GIT_CONFIG_KEY_0", "core.sshCommand").env("GIT_CONFIG_VALUE_0", evil);
+        };
+        for (n, (url, plainly)) in [(helper.as_str(), true), ("ssh://127.0.0.1:1/x", true), (from.to_str().unwrap(), false)].into_iter().enumerate() {
+            let to = format!("to-{n}");
+            // Plain git runs it (so the test would see it run).
+            let mut plain = hostile(Command::new("git"));
+            named(&mut plain);
+            let _ = plain.args(["clone", "-q", "--", url, "plain"]).output().unwrap();
+            assert_eq!(mark.exists(), plainly, "{url}");
+            let _ = std::fs::remove_file(&mark);
+            let _ = std::fs::remove_dir_all(dir.0.join("plain"));
+            let held = held(&dir.0, &["clone", "-q", "--", url, &to]).unwrap();
+            let mut command = hostile(Command::new("git"));
+            named(&mut command);
+            held.apply(&mut command);
+            let cloned = command.output().unwrap().status.success();
+            assert!(!mark.exists(), "{url}");
+            assert_eq!(cloned, !plainly, "{url}");
+        }
+        assert!(run(&dir.0.join("to-2"), &["status"]).0);
+        // In a repository, and in none, too.
+        for at in [&from, &dir.0] {
+            let held = held(at, &["ls-remote", "ssh://127.0.0.1:1/x"]).unwrap();
+            let mut command = Command::new("git");
+            named(&mut command);
+            held.apply(&mut command);
+            assert!(!command.current_dir(at).stdin(Stdio::null()).output().unwrap().status.success() && !mark.exists());
+        }
+    }
+
+    /// A branch's settings are the repository's word: one that reads as an
+    /// option is kept as it is, and is never one of `git config`'s own.
+    #[test]
+    fn a_branchs_setting_is_never_read_as_an_option() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let other = dir.0.join("other");
+        std::fs::write(&other, "").unwrap();
+        let value = format!("--file={}", other.display());
+        let config = std::fs::read_to_string(own.join(".git/config")).unwrap();
+        std::fs::write(own.join(".git/config"), format!("{config}[branch \"main\"]\n\tpushRemote = {value}\n\tremote = --unset\n\tmerge = refs/heads/main\n")).unwrap();
+        assert!(run(&own, &["branch", "-c", "main", "copy"]).0);
+        assert_eq!(good(&own, &["config", "--get", "branch.copy.pushRemote"]).trim(), value);
+        assert_eq!(good(&own, &["config", "--get", "branch.copy.remote"]).trim(), "--unset");
+        assert_eq!(good(&own, &["config", "--get", "branch.main.pushRemote"]).trim(), value);
+        assert!(run(&own, &["branch", "-m", "copy", "moved"]).0 && run(&own, &["branch", "-D", "moved"]).0);
+        assert!(!git(&own, &["config", "--get", "branch.moved.remote"]).status.success());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "");
     }
 
     /// What a refusal says to do is what makes git run there again.

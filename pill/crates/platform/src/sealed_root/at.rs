@@ -394,6 +394,34 @@ mod unix {
     /// a home folder others may only pass through (`0711`) is still reached
     /// (#1852 Minor 2). The folder itself is opened to be read.
     pub fn open_root(path: &Path) -> io::Result<OwnedFd> {
+        match walk_to(path)? {
+            (above, Some(last)) => open_dir(&above, last),
+            (_, None) => open_path(Path::new("/")),
+        }
+    }
+
+    /// [`open_root`], the folder itself opened only to go through it too: for
+    /// what is done to names in it, which takes no right to list it. (Not to
+    /// be read or synced.)
+    pub fn open_root_through(path: &Path) -> io::Result<OwnedFd> {
+        match walk_to(path)? {
+            (above, Some(last)) => pass_dir(&above, last),
+            (root, None) => Ok(root),
+        }
+    }
+
+    /// The folder `name` in `dir`, opened only to go through it, never
+    /// through a link.
+    pub fn pass_dir(dir: &OwnedFd, name: &OsStr) -> io::Result<OwnedFd> {
+        let name = one(name)?;
+        // SAFETY: a NUL-terminated name relative to a descriptor held open.
+        fd(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) })
+    }
+
+    /// The folder above the absolute `path`, reached from `/` a part at a
+    /// time and never through a link, and `path`'s last part in it (none for
+    /// `/` itself).
+    fn walk_to(path: &Path) -> io::Result<(OwnedFd, Option<&OsStr>)> {
         let rest = path.strip_prefix("/").map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a full path", path.display())))?;
         let parts: Vec<&OsStr> = rest
             .components()
@@ -402,16 +430,14 @@ mod unix {
                 _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a plain full path", path.display()))),
             })
             .collect::<io::Result<_>>()?;
-        let Some((last, up)) = parts.split_last() else { return open_path(Path::new("/")) };
         let slash = c(OsStr::new("/"))?;
         // SAFETY: a NUL-terminated path; the flags open nothing to read or write.
         let mut here = fd(unsafe { libc::open(slash.as_ptr(), SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC) })?;
+        let Some((last, up)) = parts.split_last() else { return Ok((here, None)) };
         for part in up {
-            let name = one(part)?;
-            // SAFETY: a NUL-terminated name relative to a descriptor held open.
-            here = fd(unsafe { libc::openat(here.as_raw_fd(), name.as_ptr(), SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
+            here = pass_dir(&here, part)?;
         }
-        open_dir(&here, last)
+        Ok((here, Some(last)))
     }
 
     /// Where the link `name` in `dir` leads, as it says.
@@ -507,6 +533,49 @@ mod unix {
     pub(in crate::sealed_root) use self::remove_file as remove_any_file;
     pub(in crate::sealed_root) use self::rename_between as move_dir;
 
+    /// Another name, `to` in `to_dir`, for the file `from` in `from_dir` (a
+    /// link there is given another name itself, never what it leads to):
+    /// never over what is there.
+    pub fn link_between(from_dir: &OwnedFd, from: &OsStr, to_dir: &OwnedFd, to: &OsStr) -> io::Result<()> {
+        let (from, to) = (one(from)?, one(to)?);
+        // SAFETY: NUL-terminated names, each relative to a descriptor held
+        // open.
+        done(unsafe { libc::linkat(from_dir.as_raw_fd(), from.as_ptr(), to_dir.as_raw_fd(), to.as_ptr(), 0) })
+    }
+
+    /// [`rename_between`] at once and only while nothing is at `to` (else
+    /// [`io::ErrorKind::AlreadyExists`]): Linux's
+    /// `renameat2(RENAME_NOREPLACE)`, macOS's `renameatx_np(RENAME_EXCL)`.
+    /// None where the system has neither; a drive that has not says so
+    /// (`EINVAL`, `ENOTSUP`).
+    pub fn rename_new_between(from_dir: &OwnedFd, from: &OsStr, to_dir: &OwnedFd, to: &OsStr) -> Option<io::Result<()>> {
+        let (from, to) = match (one(from), one(to)) {
+            (Ok(from), Ok(to)) => (from, to),
+            (Err(err), _) | (_, Err(err)) => return Some(Err(err)),
+        };
+        #[cfg(target_os = "linux")]
+        {
+            const RENAME_NOREPLACE: libc::c_uint = 1;
+            // SAFETY: NUL-terminated names, each relative to a descriptor
+            // held open, and a flag.
+            let moved = unsafe { libc::syscall(libc::SYS_renameat2, from_dir.as_raw_fd(), from.as_ptr(), to_dir.as_raw_fd(), to.as_ptr(), RENAME_NOREPLACE) };
+            Some(if moved == 0 { Ok(()) } else { Err(io::Error::last_os_error()) })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            const RENAME_EXCL: libc::c_uint = 0x0000_0004;
+            extern "C" {
+                fn renameatx_np(from_dir: libc::c_int, from: *const libc::c_char, to_dir: libc::c_int, to: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
+            }
+            // SAFETY: as above.
+            Some(done(unsafe { renameatx_np(from_dir.as_raw_fd(), from.as_ptr(), to_dir.as_raw_fd(), to.as_ptr(), RENAME_EXCL) }))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (from_dir, from, to_dir, to);
+            None
+        }
+    }
     /// The names in `dir`, `.` and `..` aside: at most [`super::MAX_NAMES`].
     pub fn names(dir: &OwnedFd) -> io::Result<Vec<OsString>> {
         super::every_name(some_names(dir, super::MAX_NAMES)?)
@@ -555,7 +624,8 @@ mod unix {
     pub fn clone_file(source: &std::fs::File, dir: &OwnedFd, name: &OsStr) -> bool {
         #[cfg(target_vendor = "apple")]
         {
-            let Ok(cname) = std::ffi::CString::new(name.as_bytes()) else { return false };
+            // One name in `dir`, as `open_file` holds it to elsewhere.
+            let Ok(cname) = one(name) else { return false };
             // SAFETY: descriptors held open by the caller; a NUL-terminated name.
             unsafe { libc::fclonefileat(source.as_raw_fd(), dir.as_raw_fd(), cname.as_ptr(), 0) == 0 }
         }
@@ -774,5 +844,53 @@ mod tests {
         junction(w.tree());
         remove_tree(&w.tree()).unwrap();
         w.only_the_tree_went();
+    }
+
+    /// A copy is made under one name in the folder it is given, never where a
+    /// path in that name leads, on every system.
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_is_named_in_its_folder_alone() {
+        let root = std::env::temp_dir().join(format!("pill-clone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        std::fs::write(root.join("source"), "bytes").unwrap();
+        let (source, dir) = (std::fs::File::open(root.join("source")).unwrap(), open_path(&root.join("in")).unwrap());
+        let outside = root.join("absolute");
+        for name in ["../out", "..", ".", "", "a/b", outside.to_str().unwrap()] {
+            assert!(!clone_file(&source, &dir, OsStr::new(name)), "{name:?}");
+        }
+        assert!(!root.join("out").exists() && !outside.exists());
+        // One name is, where the disk can.
+        if clone_file(&source, &dir, OsStr::new("copy")) {
+            assert_eq!(std::fs::read_to_string(root.join("in/copy")).unwrap(), "bytes");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_passed_through_is_reached_by_no_link_and_renames_over_nothing() {
+        let root = std::env::temp_dir().join(format!("pill-pass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        let root = root.canonicalize().unwrap();
+        std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
+        assert!(open_root_through(&root.join("link/b")).is_err_and(|err| crate::sealed_root::is_link_or_not_dir(&err)));
+        assert!(open_root_through(&root.join("link")).is_err() && open_root_through(Path::new("a")).is_err());
+        assert!(stat(&open_root_through(Path::new("/")).unwrap(), OsStr::new("..")).is_err());
+        let dir = open_root_through(&root.join("a/b")).unwrap();
+        for name in ["one", "two"] {
+            drop(open_file(&dir, OsStr::new(name), OpenFile::create_new(0o600)).unwrap());
+        }
+        let (one, two, three) = (OsStr::new("one"), OsStr::new("two"), OsStr::new("three"));
+        assert_eq!(link_between(&dir, one, &dir, two).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        if let Some(Err(err)) = rename_new_between(&dir, one, &dir, two) {
+            assert!(err.kind() == io::ErrorKind::AlreadyExists || matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS)), "{err}");
+        }
+        link_between(&dir, one, &dir, three).unwrap();
+        assert_eq!(stat(&dir, three).unwrap().links, 2);
+        assert!(link_between(&dir, OsStr::new("../b/one"), &dir, OsStr::new("four")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

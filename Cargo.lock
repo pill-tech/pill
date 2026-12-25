@@ -3275,6 +3275,9 @@ dependencies = [
 [[package]]
 name = "pill-git-confine"
 version = "1.0.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "pin-project-lite"

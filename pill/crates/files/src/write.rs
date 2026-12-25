@@ -33,6 +33,12 @@
 //! - Bounded: saves staged at once ([`StageLimits`]), the size of a version
 //!   kept and the bytes kept per file, and the size of a file a stat hashes.
 //!
+//! A file is reached by its name in its folder held open ([`Within`]), the
+//! very folder that was checked: a link put on the way to it meanwhile leads
+//! nothing here elsewhere. And it is told by what it is as well as by its
+//! path: one of Pill's own records or keys under another name (a hard link)
+//! is neither read, kept, changed nor moved ([`WriteTarget::walled`]).
+//!
 //! What may be written is what may be read ([`Places`]), and less: never a
 //! path that holds keys, logins or Pill's own state ([`crate::denied`]),
 //! never through a link (the file itself a link is refused; its folder is
@@ -43,7 +49,7 @@
 //! ([`target_unrestricted`]) is held to the same folders never read.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -61,7 +67,11 @@ pub use pill_proto::node_files::{
     STAGES_PER_ACTOR, STAGES_PER_TARGET, STAGE_CHUNK_MOST, STAGE_SIZE_MOST, STAT_HASH_MOST,
 };
 
-use crate::{denied, expand, now_millis, Places};
+use crate::{denied, expand, now_millis, Kept, Places, Walls};
+
+mod within;
+
+use within::{Kind, Within};
 
 /// A staged save's name: this, a random name, then [`STAGE_SUFFIX`].
 pub const STAGE_PREFIX: &str = ".pill-stage-";
@@ -156,14 +166,74 @@ fn io(shown: impl std::fmt::Display, err: std::io::Error) -> WriteError {
 /// when it is there, spelled as its drive spells it (so `Report.xlsx` and
 /// `report.xlsx` on a drive that does not tell case apart are one file, with
 /// one lock, one lease and one history).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct WriteTarget {
     path: PathBuf,
     parent: PathBuf,
     shown: String,
+    /// What it is held to by what the file really is ([`WriteTarget::walled`]).
+    walls: Option<Arc<Walls>>,
 }
 
+/// The same file, named the same way: the walls it is held to are its
+/// caller's, not its own.
+impl PartialEq for WriteTarget {
+    fn eq(&self, other: &WriteTarget) -> bool {
+        (&self.path, &self.parent, &self.shown) == (&other.path, &other.parent, &other.shown)
+    }
+}
+
+impl Eq for WriteTarget {}
+
 impl WriteTarget {
+    /// This target, held to `walls` by what the file there really is, each
+    /// time it is opened: one they keep ([`Walls::keeps`]) under another name
+    /// is refused, whatever its path.
+    #[must_use]
+    pub fn walled(mut self, walls: Arc<Walls>) -> WriteTarget {
+        self.walls = Some(walls);
+        self
+    }
+
+    /// Refused when the file there now is one its walls keep. For what is
+    /// said of a file without opening it (its history).
+    pub fn check_walls(&self) -> Result<(), WriteError> {
+        let Some(walls) = &self.walls else { return Ok(()) };
+        let within = self.folder()?;
+        match within.kept(self.name(), walls) {
+            Ok(None) => Ok(()),
+            Ok(Some(kept)) => Err(kept_off(&self.shown, kept)),
+            Err(err) => Err(io(&self.shown, err)),
+        }
+    }
+
+    /// Its name in its folder.
+    fn name(&self) -> &OsStr {
+        self.path.file_name().unwrap_or_default()
+    }
+
+    /// Its folder, held open.
+    fn folder(&self) -> Result<Within, WriteError> {
+        open_folder(&self.parent, &self.shown)
+    }
+
+    /// The file, in its folder held open, opened to read: none when nothing
+    /// is there; refused when it is no plain file, or one its walls keep.
+    fn open(&self, within: &Within) -> Result<Option<File>, WriteError> {
+        let file = match within.read(self.name()) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(io(&self.shown, err)),
+        };
+        if !file.metadata().map_err(|err| io(&self.shown, err))?.is_file() {
+            return Err(WriteError::Refused(format!("{} is not a file", self.shown)));
+        }
+        if let Some(kept) = self.walls.as_ref().and_then(|walls| walls.keeps(&file)) {
+            return Err(kept_off(&self.shown, kept));
+        }
+        Ok(Some(file))
+    }
+
     /// The file, in its resolved folder.
     pub fn path(&self) -> &Path {
         &self.path
@@ -212,10 +282,29 @@ pub fn target_unrestricted(path: &str) -> Result<WriteTarget, WriteError> {
     finish_target(parent, &name, path, denied)
 }
 
+/// The folder `folder` (resolved) held open, for the file `shown`: refused
+/// when a link has been put on the way to it since.
+fn open_folder(folder: &Path, shown: &str) -> Result<Within, WriteError> {
+    Within::open(folder).map_err(|err| match pill_platform::sealed_root::is_link_or_not_dir(&err) {
+        true => WriteError::Refused(format!("{shown}: its folder now leads elsewhere")),
+        false => io(shown, err),
+    })
+}
+
 fn never_written(path: &str) -> WriteError {
     WriteError::Refused(format!(
         "{path} holds keys, logins or Pill's own state, and is never written"
     ))
+}
+
+/// Why the file `path` is not touched, for what it really is.
+fn kept_off(path: &str, kept: Kept) -> WriteError {
+    match kept {
+        Kept::Known => never_written(path),
+        Kept::Unsure => WriteError::Refused(format!(
+            "{path} has another name (a hard link), and there are too many keys and logins on this machine to tell that it is none of them: replace it with a copy of its own, then try again"
+        )),
+    }
 }
 
 /// `path`'s folder (as named, `~` put in) and its last part: a name, never
@@ -286,9 +375,10 @@ fn finish_target(
         path: named,
         parent,
         shown: shown.to_owned(),
+        walls: None,
     };
-    check_existing(&target)?;
-    if std::fs::symlink_metadata(&target.path).is_ok() {
+    let within = target.folder()?;
+    if check_existing(&target, &within)? {
         // There, and no link: resolving it gives the drive's own spelling.
         let spelled = std::fs::canonicalize(&target.path).map_err(|err| io(shown, err))?;
         if spelled.parent() != Some(target.parent.as_path()) {
@@ -304,40 +394,48 @@ fn finish_target(
             return Err(never_written(shown));
         }
         target.path = spelled;
-        check_existing(&target)?;
+        check_existing(&target, &within)?;
     }
     Ok(target)
 }
 
-/// What is at the target now is a plain file, or nothing: never a link
-/// (written through), a folder, a pipe or a device.
-fn check_existing(target: &WriteTarget) -> Result<(), WriteError> {
-    match std::fs::symlink_metadata(&target.path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(WriteError::Refused(format!(
+/// What is at the target now is a plain file (true), or nothing: never a
+/// link (written through), a folder, a pipe or a device.
+fn check_existing(target: &WriteTarget, within: &Within) -> Result<bool, WriteError> {
+    match within.look(target.name()).map(|now| now.kind) {
+        Ok(Kind::Link) => Err(WriteError::Refused(format!(
             "{} is a link, never written through",
             target.shown
         ))),
-        Ok(meta) if !meta.is_file() => Err(WriteError::Refused(format!(
+        Ok(Kind::Entry(EntryKind::File)) => Ok(true),
+        Ok(_) => Err(WriteError::Refused(format!(
             "{} is not a file",
             target.shown
         ))),
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(io(&target.shown, err)),
     }
 }
 
-/// The target looked at again, just before bytes are put there: its folder
-/// still resolves where it did (no link swapped in along the way), and what
-/// is there is still a plain file or nothing.
-fn recheck(target: &WriteTarget) -> Result<(), WriteError> {
-    match std::fs::canonicalize(&target.parent) {
-        Ok(now) if now == target.parent => check_existing(target),
+/// The target looked at again, before bytes are put there: its folder still
+/// resolves where it did (no link swapped in along the way), and what is
+/// there is still a plain file or nothing. Its folder is given held open:
+/// what is done next is done in that one, wherever its path leads by then.
+fn recheck(target: &WriteTarget) -> Result<Within, WriteError> {
+    still_there(&target.parent, &target.shown)?;
+    let within = target.folder()?;
+    check_existing(target, &within)?;
+    Ok(within)
+}
+
+/// Whether `parent`, a folder as it resolved, still resolves there.
+fn still_there(parent: &Path, shown: &str) -> Result<(), WriteError> {
+    match std::fs::canonicalize(parent) {
+        Ok(now) if now == parent => Ok(()),
         Ok(_) => Err(WriteError::Refused(format!(
-            "{}: its folder now leads elsewhere",
-            target.shown
+            "{shown}: its folder now leads elsewhere"
         ))),
-        Err(err) => Err(io(&target.shown, err)),
+        Err(err) => Err(io(shown, err)),
     }
 }
 
@@ -393,7 +491,7 @@ pub fn stat_target_with(
     target: &WriteTarget,
     max_hash_bytes: u64,
 ) -> Result<FileStatInfo, WriteError> {
-    let read = read_version(&target.path, &target.shown, max_hash_bytes)?;
+    let read = read_version(target, max_hash_bytes)?;
     let media_type = read.as_ref().map(|(_, head)| {
         crate::sniff::sniff(head, target.path.file_name().and_then(|name| name.to_str())).to_owned()
     });
@@ -409,22 +507,17 @@ pub fn stat_target_with(
     })
 }
 
-/// The version at `path` and its first bytes, or none when nothing is
-/// there; hashed only when it holds at most `max_hash_bytes`.
+/// The target's version and its first bytes, or none when nothing is there;
+/// hashed only when it holds at most `max_hash_bytes`.
 fn read_version(
-    path: &Path,
-    shown: &str,
+    target: &WriteTarget,
     max_hash_bytes: u64,
 ) -> Result<Option<(FileVersion, Vec<u8>)>, WriteError> {
-    let file = match open_read(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(io(shown, err)),
+    let shown = target.shown.as_str();
+    let Some(file) = target.open(&target.folder()?)? else {
+        return Ok(None);
     };
     let meta = file.metadata().map_err(|err| io(shown, err))?;
-    if !meta.is_file() {
-        return Err(WriteError::Refused(format!("{shown} is not a file")));
-    }
     let mut head = Vec::new();
     if meta.len() > max_hash_bytes {
         file.take(SNIFF_HEAD as u64)
@@ -442,10 +535,10 @@ fn read_version(
     }
     // Never read past the cap, however the file grows meanwhile: one that
     // grew past it while it was read is as one too large to hash.
-    let (sha256, size) = copy_hashed(file.take(max_hash_bytes.saturating_add(1)), None, Some(&mut head))
+    let (sha256, size) = copy_hashed((&file).take(max_hash_bytes.saturating_add(1)), None, Some(&mut head))
         .map_err(|err| io(shown, err))?;
     if size > max_hash_bytes {
-        let now = std::fs::symlink_metadata(path).map_err(|err| io(shown, err))?;
+        let now = file.metadata().map_err(|err| io(shown, err))?;
         return Ok(Some((
             FileVersion {
                 sha256: String::new(),
@@ -498,9 +591,10 @@ fn copy_hashed(
     Ok((hex(&hasher.finalize()), size))
 }
 
-/// Opens a file to read it, never through a link (on Windows any reparse
-/// point) and never waiting (a pipe put in its place opens at once, and is
-/// refused as no file).
+/// Opens a file by its path to read it (a version the node keeps; a file
+/// saved is opened in its folder, [`WriteTarget::open`]), never through a
+/// link (on Windows any reparse point) and never waiting (a pipe put in its
+/// place opens at once, and is refused as no file).
 fn open_read(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -560,13 +654,13 @@ fn sync_dir(path: &Path) -> std::io::Result<()> {
 }
 
 fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
-    match meta
-        .modified()
-        .map(|at| at.duration_since(SystemTime::UNIX_EPOCH))
-    {
-        Ok(Ok(since)) => i64::try_from(since.as_nanos()).unwrap_or(i64::MAX),
-        Ok(Err(before)) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |ns| -ns),
-        Err(_) => 0,
+    meta.modified().map_or(0, time_ns)
+}
+
+fn time_ns(at: SystemTime) -> i64 {
+    match at.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since) => i64::try_from(since.as_nanos()).unwrap_or(i64::MAX),
+        Err(before) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |ns| -ns),
     }
 }
 
@@ -621,21 +715,17 @@ impl Fingerprint {
         })
     }
 
-    /// What is at `path` now, never through a link: a plain file's, or none.
+    /// The file looked at in its folder held open ([`Within::seen`]).
     #[cfg(unix)]
-    fn at(path: &Path) -> Option<Fingerprint> {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::symlink_metadata(path)
-            .ok()
-            .filter(|meta| meta.file_type().is_file())
-            .map(|meta| Fingerprint {
-                ident: Ident {
-                    volume: meta.dev(),
-                    file: u128::from(meta.ino()),
-                },
-                len: meta.len(),
-                mtime_ns: mtime_ns(&meta),
-            })
+    fn of_stat(now: &pill_platform::sealed_root::at::Stat) -> Fingerprint {
+        Fingerprint {
+            ident: Ident {
+                volume: now.identity.volume,
+                file: now.identity.file,
+            },
+            len: now.len,
+            mtime_ns: now.modified.map_or(0, time_ns),
+        }
     }
 
     /// What is at `path` now, never through a reparse point: a plain
@@ -759,6 +849,13 @@ struct Stage {
     received: u64,
     /// Its SHA-256 once it is all staged and synced.
     finished: Option<String>,
+}
+
+impl Stage {
+    /// Its file's name, in its target's folder.
+    fn name(&self) -> &OsStr {
+        self.path.file_name().unwrap_or_default()
+    }
 }
 
 /// A stage, as the store lists it: whose it is and for which file, read
@@ -901,8 +998,9 @@ impl StageStore {
     /// is still the one made for it.
     fn remove_file_of(held: Held) {
         let stage = locked(&held.stage);
-        if Fingerprint::at(&stage.path).is_some_and(|now| now.ident == stage.ident) {
-            let _ = std::fs::remove_file(&stage.path);
+        let Ok(within) = Within::open(&stage.target.parent) else { return };
+        if within.seen(stage.name()).is_some_and(|now| now.ident == stage.ident) {
+            let _ = within.remove_file(stage.name());
         }
     }
 
@@ -930,7 +1028,7 @@ impl StageStore {
     /// is refused.
     pub fn begin(&self, target: &WriteTarget, actor: &str) -> Result<String, WriteError> {
         check_actor(actor)?;
-        recheck(target)?;
+        let within = recheck(target)?;
         let _ = prune_stale_stages_in(&target.parent, STALE_STAGE_AGE);
         let mut stages = locked(&self.stages);
         let limits = self.limits;
@@ -978,7 +1076,7 @@ impl StageStore {
             gone.into_iter().for_each(StageStore::remove_file_of);
             return Err(WriteError::TooManyStages { most: limits.total });
         }
-        let made = StageStore::make_stage(&mut stages, target, actor);
+        let made = StageStore::make_stage(&mut stages, target, &within, actor);
         drop(stages);
         gone.into_iter().for_each(StageStore::remove_file_of);
         made
@@ -988,6 +1086,7 @@ impl StageStore {
     fn make_stage(
         stages: &mut HashMap<String, Held>,
         target: &WriteTarget,
+        within: &Within,
         actor: &str,
     ) -> Result<String, WriteError> {
         for _ in 0..8 {
@@ -995,10 +1094,9 @@ impl StageStore {
             if stages.contains_key(&token) {
                 continue;
             }
-            let path = target
-                .parent
-                .join(format!("{STAGE_PREFIX}{}{STAGE_SUFFIX}", new_token()));
-            match create_private(&path).and_then(|file| {
+            let name = OsString::from(format!("{STAGE_PREFIX}{}{STAGE_SUFFIX}", new_token()));
+            let path = target.parent.join(&name);
+            match within.create_private(&name).and_then(|file| {
                 let meta = file.metadata()?;
                 Ident::of(&file, &meta)
             }) {
@@ -1165,18 +1263,9 @@ impl StageStore {
 /// A stage's file opened to write, never through a link: only while it is
 /// still the file made for it, holding what was staged.
 fn open_stage(stage: &Stage) -> Result<File, WriteError> {
-    let mut options = OpenOptions::new();
-    options.write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-    }
-    #[cfg(unix)]
-    let opened = options.open(&stage.path);
-    #[cfg(not(unix))]
-    let opened = pill_platform::sealed_root::open_no_follow(&mut options, &stage.path, false);
-    let file = opened.map_err(|_| WriteError::StageChanged)?;
+    let file = Within::open(&stage.target.parent)
+        .and_then(|within| within.write(stage.name()))
+        .map_err(|_| WriteError::StageChanged)?;
     let meta = file.metadata().map_err(|_| WriteError::StageChanged)?;
     if !meta.is_file() || Ident::of(&file, &meta).ok() != Some(stage.ident) || meta.len() != stage.received {
         return Err(WriteError::StageChanged);
@@ -1186,8 +1275,10 @@ fn open_stage(stage: &Stage) -> Result<File, WriteError> {
 
 /// Whether a stage's file is still the one made for it, holding what was
 /// staged, looked at by its name (never through a link).
-fn stage_intact(path: &Path, ident: Ident, received: u64) -> bool {
-    Fingerprint::at(path).is_some_and(|now| now.ident == ident && now.len == received)
+fn stage_intact(within: &Within, staged: &StagedFile) -> bool {
+    within
+        .seen(staged.name())
+        .is_some_and(|now| now.ident == staged.ident && now.len == staged.received)
 }
 
 /// A stage's bytes synced, once: its SHA-256.
@@ -1582,20 +1673,23 @@ fn settle(journal: &mut Journal, dir: &Path, target: &WriteTarget) -> Result<(),
     let Some(pending) = journal.pending.take() else {
         return Ok(());
     };
-    let holds_it = read_version(&target.path, &target.shown, STAT_HASH_MOST)
+    let holds_it = read_version(target, STAT_HASH_MOST)
         .ok()
         .flatten()
         .is_some_and(|(version, _)| version.sha256 == pending.sha256);
-    let stage = is_stage_name(&pending.stage).then(|| target.parent.join(&pending.stage));
-    let staged_still = stage.as_deref().is_some_and(|stage| {
-        std::fs::symlink_metadata(stage).is_ok_and(|meta| meta.file_type().is_file())
-    });
+    let stage = is_stage_name(&pending.stage)
+        .then(|| Within::open(&target.parent).ok())
+        .flatten()
+        .map(|within| (within, OsString::from(&pending.stage)));
+    let staged_still = stage
+        .as_ref()
+        .is_some_and(|(within, stage)| within.seen(stage).is_some());
     if !holds_it && staged_still {
         if let Some(id) = &pending.snapshot {
             journal.snapshots.retain(|snap| &snap.snapshot_id != id);
         }
-        if let Some(stage) = &stage {
-            let _ = std::fs::remove_file(stage);
+        if let Some((within, stage)) = &stage {
+            let _ = within.remove_file(stage);
         }
     }
     journal.save(dir)?;
@@ -1682,6 +1776,13 @@ struct StagedFile {
     ident: Ident,
     received: u64,
     sha256: String,
+}
+
+impl StagedFile {
+    /// Its name, in its target's folder.
+    fn name(&self) -> &OsStr {
+        self.path.file_name().unwrap_or_default()
+    }
 }
 
 /// The file as it was when a commit read it: its version, the copy kept of
@@ -1775,21 +1876,23 @@ fn commit_locked(
             current_epoch: opened.journal.epoch,
         });
     }
-    recheck(target)?;
-    if !stage_intact(&staged.path, staged.ident, staged.received) {
+    // Held open to the end of the commit: what is checked here is in the
+    // folder the save is put in.
+    let within = recheck(target)?;
+    if !stage_intact(&within, staged) {
         return Err(WriteError::StageChanged);
     }
     // What is there now, without reading it, against what the saver saw: a
     // file come or gone, or another size, is a conflict at once.
-    let quick = match std::fs::symlink_metadata(&target.path) {
-        Ok(meta) => Some(meta),
+    let quick = match within.look(target.name()) {
+        Ok(now) => Some(now),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(io(&target.shown, err)),
     };
     if let Some(expected) = &request.expected_version {
         let differs = match &quick {
             None => expected.exists,
-            Some(meta) => !expected.exists || expected.size != meta.len(),
+            Some(now) => !expected.exists || expected.size != now.len,
         };
         if differs {
             return Ok(CommitOutcome::Conflict {
@@ -1797,16 +1900,16 @@ fn commit_locked(
             });
         }
     }
-    if let Some(meta) = &quick {
-        if meta.permissions().readonly() || !may_write(&target.path) {
+    if let Some(now) = &quick {
+        if now.readonly || !may_write(&target.path) {
             return Err(WriteError::Refused(format!(
                 "{} is read-only",
                 target.shown
             )));
         }
-        if !request.without_snapshot && meta.len() > request.max_snapshot_bytes {
+        if !request.without_snapshot && now.len > request.max_snapshot_bytes {
             return Err(WriteError::SnapshotTooLarge {
-                size: meta.len(),
+                size: now.len,
                 most: request.max_snapshot_bytes,
             });
         }
@@ -1816,9 +1919,9 @@ fn commit_locked(
     // replaced without a copy, and only when the saver said so: a small one
     // is always kept, `without_snapshot` or not.
     let captured = match &quick {
-        Some(meta) => {
-            let keep = !(request.without_snapshot && meta.len() > request.max_snapshot_bytes);
-            Some(capture(&opened.dir, target, keep, request.max_snapshot_bytes)?)
+        Some(now) => {
+            let keep = !(request.without_snapshot && now.len > request.max_snapshot_bytes);
+            Some(capture(&opened.dir, target, &within, keep, request.max_snapshot_bytes)?)
         }
         None => None,
     };
@@ -1843,7 +1946,7 @@ fn commit_locked(
     // nothing kept or written.
     if captured
         .as_ref()
-        .is_some_and(|captured| Fingerprint::at(&target.path) != Some(captured.seen))
+        .is_some_and(|captured| within.seen(target.name()) != Some(captured.seen))
     {
         drop_aside();
         return Ok(CommitOutcome::Conflict {
@@ -1876,11 +1979,7 @@ fn commit_locked(
             note: request.note.clone(),
         });
     }
-    let stage_name = staged
-        .path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let stage_name = staged.name().to_string_lossy().into_owned();
     opened.journal.pending = Some(Pending {
         stage: stage_name,
         sha256: staged.sha256.clone(),
@@ -1898,6 +1997,7 @@ fn commit_locked(
     }
     // In place: the commit point.
     let replaced = replace(
+        &within,
         staged,
         target,
         captured.as_ref().map(|captured| captured.seen),
@@ -1923,9 +2023,7 @@ fn commit_locked(
     // Committed. What follows only tidies: a failure is settled the next
     // time the history is opened, never said as a failed save.
     let _ = sync_dir(&target.parent);
-    let mtime = std::fs::symlink_metadata(&target.path)
-        .map(|meta| mtime_ns(&meta))
-        .unwrap_or(0);
+    let mtime = within.seen(target.name()).map_or(0, |now| now.mtime_ns);
     let new_version = FileVersion {
         sha256: staged.sha256.clone(),
         size: staged.received,
@@ -1956,7 +2054,7 @@ fn commit_locked(
 
 /// What is at the target now, read whole (up to [`STAT_HASH_MOST`]).
 fn current_version(target: &WriteTarget) -> Result<FileVersion, WriteError> {
-    Ok(read_version(&target.path, &target.shown, STAT_HASH_MOST)?
+    Ok(read_version(target, STAT_HASH_MOST)?
         .map_or_else(FileVersion::absent, |(version, _)| version))
 }
 
@@ -1971,17 +2069,14 @@ fn current_version(target: &WriteTarget) -> Result<FileVersion, WriteError> {
 fn capture(
     dir: &Path,
     target: &WriteTarget,
+    within: &Within,
     keep: bool,
     max_snapshot_bytes: u64,
 ) -> Result<Captured, WriteError> {
-    let file = open_read(&target.path).map_err(|err| io(&target.shown, err))?;
+    let file = target
+        .open(within)?
+        .ok_or_else(|| io(&target.shown, std::io::Error::from(std::io::ErrorKind::NotFound)))?;
     let meta = file.metadata().map_err(|err| io(&target.shown, err))?;
-    if !meta.is_file() {
-        return Err(WriteError::Refused(format!(
-            "{} is not a file",
-            target.shown
-        )));
-    }
     let seen = Fingerprint::of(&file, &meta).map_err(|err| io(&target.shown, err))?;
     if !keep {
         let unhashed = || Captured {
@@ -2103,61 +2198,77 @@ fn no_links_here(err: &std::io::Error) -> bool {
     }
 }
 
-/// Sets a staged file's permissions. On Windows only what it has of them:
-/// the read-only attribute, through a handle opened never through a
+/// Sets the permissions of the file `name` in `within`, a staged one held
+/// open as `file`: on Unix through that alone. On Windows only what it has of
+/// them: the read-only attribute, through a handle opened never through a
 /// reparse point ([`pill_platform::sealed_root::set_mode`]); who else may
 /// read it is its folder's access list.
-fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+fn set_mode(within: &Within, name: &OsStr, file: Option<&File>, mode: u32) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        match file {
+            Some(file) => pill_platform::sealed_root::at::chmod(file, mode),
+            None => pill_platform::sealed_root::at::chmod(&within.write(name)?, mode),
+        }
     }
     #[cfg(not(unix))]
     {
-        let mut options = OpenOptions::new();
-        options.read(true);
-        let file = pill_platform::sealed_root::open_no_follow(&mut options, path, false)?;
+        let _ = file;
+        let file = within.read(name)?;
         pill_platform::sealed_root::set_mode(&file, mode)
     }
 }
 
-/// Puts the staged save in the target's place. Over the file there (its
-/// permissions kept) by a rename, only while it is still the file the
-/// commit read (`replacing`: its drive, inode, size and last change),
-/// looked at last thing before the rename. Where none was, only if none
-/// came since: a hard link, which never replaces (a rename, after a look,
-/// only where the drive makes no links). False when another file is there;
-/// a staged save that stays is kept private. An `InvalidData` error: the
-/// staged file is not the one staged.
+/// Puts the staged save in the target's place, both in the folder held open
+/// as `within`. Over the file there (its permissions kept) by a rename, only
+/// while it is still the file the commit read (`replacing`: its drive, inode,
+/// size and last change), looked at last thing before the rename. Where none
+/// was, only if none came since: a hard link, which never replaces (a rename,
+/// after a look, only where the drive makes no links). False when another
+/// file is there; a staged save that stays is kept private. An `InvalidData`
+/// error: the staged file is not the one staged.
 fn replace(
+    within: &Within,
     staged: &StagedFile,
     target: &WriteTarget,
     replacing: Option<Fingerprint>,
 ) -> std::io::Result<bool> {
-    recheck(target).map_err(|err| std::io::Error::other(err.to_string()))?;
-    if !stage_intact(&staged.path, staged.ident, staged.received) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "the staged save was changed",
-        ));
+    let refused = |err: WriteError| std::io::Error::other(err.to_string());
+    still_there(&target.parent, &target.shown).map_err(refused)?;
+    check_existing(target, within).map_err(refused)?;
+    let changed = || std::io::Error::new(std::io::ErrorKind::InvalidData, "the staged save was changed");
+    let (stage, name) = (staged.name(), target.name());
+    if !stage_intact(within, staged) {
+        return Err(changed());
     }
-    let stage = staged.path.as_path();
+    // Held open, the very file staged: its permissions are set by that, and
+    // once they are another's it may not be opened again. (Windows has none
+    // of those, and a file held open there may not be moved.)
+    #[cfg(unix)]
+    let held = {
+        let held = within.write(stage).map_err(|_| changed())?;
+        let ident = held.metadata().and_then(|meta| Ident::of(&held, &meta))?;
+        if ident != staged.ident {
+            return Err(changed());
+        }
+        Some(held)
+    };
+    #[cfg(not(unix))]
+    let held: Option<File> = None;
     let private = || {
-        let _ = set_mode(stage, 0o600);
+        let _ = set_mode(within, stage, held.as_ref(), 0o600);
     };
     match replacing {
         Some(seen) => {
             #[cfg(unix)]
-            if let Ok(meta) = std::fs::symlink_metadata(&target.path) {
-                use std::os::unix::fs::PermissionsExt;
-                set_mode(stage, meta.permissions().mode() & 0o777)?;
+            if let Ok(now) = within.look(name) {
+                set_mode(within, stage, held.as_ref(), now.mode)?;
             }
-            if Fingerprint::at(&target.path) != Some(seen) {
+            if within.seen(name) != Some(seen) {
                 private();
                 return Ok(false);
             }
-            if let Err(err) = std::fs::rename(stage, &target.path) {
+            if let Err(err) = within.rename(stage, within, name) {
                 private();
                 return Err(err);
             }
@@ -2165,10 +2276,10 @@ fn replace(
         }
         None => {
             #[cfg(unix)]
-            set_mode(stage, new_file_mode())?;
-            match std::fs::hard_link(stage, &target.path) {
+            set_mode(within, stage, held.as_ref(), new_file_mode())?;
+            match within.link(stage, within, name) {
                 Ok(()) => {
-                    let _ = std::fs::remove_file(stage);
+                    let _ = within.remove_file(stage);
                     Ok(true)
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -2176,11 +2287,11 @@ fn replace(
                     Ok(false)
                 }
                 Err(err) if no_links_here(&err) => {
-                    if std::fs::symlink_metadata(&target.path).is_ok() {
+                    if within.look(name).is_ok() {
                         private();
                         return Ok(false);
                     }
-                    std::fs::rename(stage, &target.path).inspect_err(|_| private())?;
+                    within.rename(stage, within, name).inspect_err(|_| private())?;
                     Ok(true)
                 }
                 Err(err) => {
@@ -2528,17 +2639,10 @@ pub fn edit_file(store: &StageStore, request: EditRequest) -> Result<EditDone, W
     }
     let target = &request.target;
     let shown = target.shown.clone();
-    let file = match open_read(&target.path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(WriteError::Refused(format!("{shown} is not there: write it whole first")))
-        }
-        Err(err) => return Err(io(&shown, err)),
+    let Some(file) = target.open(&target.folder()?)? else {
+        return Err(WriteError::Refused(format!("{shown} is not there: write it whole first")));
     };
     let meta = file.metadata().map_err(|err| io(&shown, err))?;
-    if !meta.is_file() {
-        return Err(WriteError::Refused(format!("{shown} is not a file")));
-    }
     if meta.len() > request.max_bytes {
         return Err(WriteError::TooLarge { most: request.max_bytes });
     }
@@ -2623,13 +2727,15 @@ pub fn edit_file(store: &StageStore, request: EditRequest) -> Result<EditDone, W
 
 /// A path an agent names to make, move or delete: its folder resolved
 /// (links followed), its own name never a link.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct Entry {
     path: PathBuf,
     parent: PathBuf,
     shown: String,
     /// What is there now: none when nothing is.
     kind: Option<EntryKind>,
+    /// What it is held to by what it really is ([`WriteTarget::walled`]).
+    walls: Option<Arc<Walls>>,
 }
 
 /// Whether `path` is a whole machine, volume, home or system folder.
@@ -2642,7 +2748,7 @@ fn whole(path: &Path) -> bool {
 /// `refused` with it, and what is there: never a link, never a name that
 /// could be a staged save's, never a whole machine, volume, home or system
 /// folder.
-fn entry_at(path: &str, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Result<Entry, WriteError> {
+fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Result<Entry, WriteError> {
     let named = path.trim();
     let bare = named.trim_end_matches(['/', '\\']);
     if bare.is_empty() {
@@ -2695,17 +2801,8 @@ fn entry_at(path: &str, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Resu
             return Err(WriteError::Refused(format!("{path} is never changed: {why}")));
         }
     }
-    let kind = match std::fs::symlink_metadata(&full) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(WriteError::Refused(format!("{path} is a link, never changed through")))
-        }
-        Ok(meta) if meta.is_file() => Some(EntryKind::File),
-        Ok(meta) if meta.is_dir() => Some(EntryKind::Folder),
-        Ok(_) => return Err(WriteError::Refused(format!("{path} is not a file or folder"))),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(io(path, err)),
-    };
-    let mut entry = Entry { path: full, parent, shown: path.to_owned(), kind };
+    let mut entry = Entry { path: full, parent, shown: path.to_owned(), kind: None, walls: walls.cloned() };
+    entry.kind = entry.look(&open_folder(&entry.parent, path)?, "is a link, never changed through")?;
     // There: named as its drive names it, checked again under that name.
     if entry.kind.is_some() {
         let spelled = std::fs::canonicalize(&entry.path).map_err(|err| io(path, err))?;
@@ -2723,28 +2820,46 @@ fn entry_at(path: &str, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Resu
 impl Entry {
     /// As a file's write target, for its history.
     fn as_target(&self) -> WriteTarget {
-        WriteTarget { path: self.path.clone(), parent: self.parent.clone(), shown: self.shown.clone() }
+        WriteTarget { path: self.path.clone(), parent: self.parent.clone(), shown: self.shown.clone(), walls: self.walls.clone() }
+    }
+
+    /// Its name in its folder.
+    fn name(&self) -> &OsStr {
+        self.path.file_name().unwrap_or_default()
+    }
+
+    /// What is there now, in its folder held open: refused, `linked` said of
+    /// it, when it is a link, when it is neither a file nor a folder, or when
+    /// it is a file its walls keep.
+    fn look(&self, within: &Within, linked: &str) -> Result<Option<EntryKind>, WriteError> {
+        let kind = match within.look(self.name()).map(|now| now.kind) {
+            Ok(Kind::Entry(kind)) => kind,
+            Ok(Kind::Link) => return Err(WriteError::Refused(format!("{} {linked}", self.shown))),
+            Ok(Kind::Other) => return Err(WriteError::Refused(format!("{} is not a file or folder", self.shown))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(io(&self.shown, err)),
+        };
+        if let (EntryKind::File, Some(walls)) = (kind, &self.walls) {
+            if let Some(kept) = within.kept(self.name(), walls).map_err(|err| io(&self.shown, err))? {
+                return Err(kept_off(&self.shown, kept));
+            }
+        }
+        Ok(Some(kind))
     }
 
     /// Still where it was resolved: its folder no link swapped in, and the
-    /// same kind of thing there.
-    fn recheck(&self) -> Result<(), WriteError> {
-        match std::fs::canonicalize(&self.parent) {
-            Ok(now) if now == self.parent => {}
-            Ok(_) => return Err(WriteError::Refused(format!("{}: its folder now leads elsewhere", self.shown))),
-            Err(err) => return Err(io(&self.shown, err)),
-        }
-        let now = match std::fs::symlink_metadata(&self.path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(WriteError::Refused(format!("{} is a link now, never changed through", self.shown)))
-            }
-            Ok(meta) if meta.is_file() => Some(EntryKind::File),
-            Ok(meta) if meta.is_dir() => Some(EntryKind::Folder),
-            Ok(_) => return Err(WriteError::Refused(format!("{} is not a file or folder", self.shown))),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(err) => return Err(io(&self.shown, err)),
-        };
-        if now != self.kind {
+    /// same kind of thing there. Its folder is given held open, for what is
+    /// done next.
+    fn recheck(&self) -> Result<Within, WriteError> {
+        still_there(&self.parent, &self.shown)?;
+        let within = open_folder(&self.parent, &self.shown)?;
+        self.recheck_in(&within)?;
+        Ok(within)
+    }
+
+    /// [`Entry::recheck`], in its folder held open already.
+    fn recheck_in(&self, within: &Within) -> Result<(), WriteError> {
+        if self.look(within, "is a link now, never changed through")? != self.kind {
             return Err(WriteError::Refused(format!("{} changed meanwhile: look again", self.shown)));
         }
         Ok(())
@@ -2767,12 +2882,13 @@ struct KeptBefore {
 fn keep_before_removing(
     history_dir: &Path,
     target: &WriteTarget,
+    within: &Within,
     actor: &str,
     note: Option<&str>,
     expected_sha256: Option<&str>,
 ) -> Result<KeptBefore, WriteError> {
     let mut opened = open_history(history_dir, target)?;
-    let captured = capture(&opened.dir, target, true, SNAPSHOT_BYTES_MOST)?;
+    let captured = capture(&opened.dir, target, within, true, SNAPSHOT_BYTES_MOST)?;
     let Some(aside) = captured.aside.clone() else {
         return Err(WriteError::Io(format!("{} could not be kept", target.shown)));
     };
@@ -2881,6 +2997,7 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
         return Err(WriteError::Refused(format!("{path}: its folder is not there; say `parents` to make it too")));
     }
     let mut at = resolved;
+    let mut within = open_folder(&at, path)?;
     for name in &missing {
         if looks_like_stage(&name.to_string_lossy()) {
             return Err(WriteError::Refused(format!("{path} could be a staged save, and is never made")));
@@ -2889,14 +3006,14 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
         if let Some(why) = refused(&next, true) {
             return Err(WriteError::Refused(format!("{path} is never written: {why}")));
         }
-        match std::fs::create_dir(&next) {
+        match within.make_dir(name) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(io(path, err)),
         }
         // Made, or made meanwhile: a plain folder, where it was asked.
-        let meta = std::fs::symlink_metadata(&next).map_err(|err| io(path, err))?;
-        if !meta.is_dir() {
+        let made = within.look(name).map_err(|err| io(path, err))?;
+        if made.kind != Kind::Entry(EntryKind::Folder) {
             return Err(WriteError::Refused(format!("{}: is not a folder", next.display())));
         }
         let spelled = std::fs::canonicalize(&next).map_err(|err| io(path, err))?;
@@ -2904,9 +3021,11 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
             return Err(WriteError::Refused(format!("{path}: its name leads elsewhere")));
         }
         if let Some(why) = refused(&spelled, true) {
-            let _ = std::fs::remove_dir(&spelled);
+            let _ = within.remove_dir(name);
             return Err(WriteError::Refused(format!("{path} is never written: {why}")));
         }
+        // Refused when it is a link by now.
+        within = open_folder(&spelled, path)?;
         at = spelled;
     }
     let _ = sync_dir(at.parent().unwrap_or(&at));
@@ -2917,18 +3036,20 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
 /// `expected_sha256` when named, and only while it is still the file kept)
 /// or an empty folder. Never a folder that holds anything, never a link,
 /// never a whole machine, volume, home or system folder, nothing `refused`
-/// names.
+/// names, nor a file `walls` keep, by any name ([`WriteTarget::walled`]).
+#[allow(clippy::too_many_arguments)]
 pub fn delete_entry(
     path: &str,
     history_dir: &Path,
     actor: &str,
     note: Option<&str>,
     expected_sha256: Option<&str>,
+    walls: Option<&Arc<Walls>>,
     refused: &dyn Fn(&Path, bool) -> Option<String>,
 ) -> Result<EntryDone, WriteError> {
     check_actor(actor)?;
     check_note_of(note)?;
-    let entry = entry_at(path, refused)?;
+    let entry = entry_at(path, walls, refused)?;
     match entry.kind {
         None => Err(WriteError::Refused(format!("{path} is not there"))),
         Some(EntryKind::Folder) => {
@@ -2939,19 +3060,21 @@ pub fn delete_entry(
             if holds {
                 return Err(WriteError::Refused(format!("{path} is not empty: delete its files first")));
             }
-            entry.recheck()?;
-            std::fs::remove_dir(&entry.path).map_err(|err| io(path, err))?;
+            entry.recheck()?.remove_dir(entry.name()).map_err(|err| io(path, err))?;
             let _ = sync_dir(&entry.parent);
             Ok(EntryDone { path: entry.path, from: None, kind: EntryKind::Folder, created: false, snapshot_id: None })
         }
         Some(EntryKind::File) => {
             let target = entry.as_target();
-            let kept = keep_before_removing(history_dir, &target, actor, note, expected_sha256)?;
-            entry.recheck()?;
-            if Fingerprint::at(&entry.path) != Some(kept.seen) {
+            // One folder, held open, for the copy kept and what is removed.
+            let within = entry.recheck()?;
+            let kept = keep_before_removing(history_dir, &target, &within, actor, note, expected_sha256)?;
+            still_there(&entry.parent, path)?;
+            entry.recheck_in(&within)?;
+            if within.seen(entry.name()) != Some(kept.seen) {
                 return Err(WriteError::Refused(format!("{path} changed while it was kept: read it again")));
             }
-            std::fs::remove_file(&entry.path).map_err(|err| io(path, err))?;
+            within.remove_file(entry.name()).map_err(|err| io(path, err))?;
             let _ = sync_dir(&entry.parent);
             Ok(EntryDone { path: entry.path, from: None, kind: EntryKind::File, created: false, snapshot_id: Some(kept.snapshot_id) })
         }
@@ -2961,10 +3084,12 @@ pub fn delete_entry(
 /// What a node holds a move to ([`move_entry`]), beside this module's
 /// own rules: what it never writes (`refused`, as [`make_folder`] and
 /// [`delete_entry`] take it), what it never moves as a folder, which takes
-/// what it holds with it (`folder_refused`), and where a copy across
+/// what it holds with it (`folder_refused`), where a copy across
 /// drives is staged, named first so a sweep finds one a crash left
-/// (`note_folder`).
+/// (`note_folder`), and the files never moved nor replaced by any name
+/// (`walls`, [`WriteTarget::walled`]).
 pub struct MoveRules<'a> {
+    pub walls: Option<&'a Arc<Walls>>,
     pub refused: &'a dyn Fn(&Path, bool) -> Option<String>,
     pub folder_refused: &'a dyn Fn(&Path, bool) -> Option<String>,
     pub note_folder: &'a dyn Fn(&Path),
@@ -2993,7 +3118,7 @@ pub fn move_entry(
 ) -> Result<EntryDone, WriteError> {
     check_actor(actor)?;
     check_note_of(note)?;
-    let source = entry_at(from, rules.refused)?;
+    let source = entry_at(from, rules.walls, rules.refused)?;
     let Some(kind) = source.kind else {
         return Err(WriteError::Refused(format!("{from} is not there")));
     };
@@ -3010,13 +3135,15 @@ pub fn move_entry(
             make_folder(&folder.to_string_lossy(), true, rules.refused)?;
         }
     }
-    let dest = entry_at(to, refused)?;
+    let dest = entry_at(to, rules.walls, refused)?;
     if dest.path == source.path {
         return Err(WriteError::Refused(format!("{from} and {to} are the same")));
     }
     if kind == EntryKind::Folder && (dest.parent.starts_with(&source.path) || dest.path.starts_with(&source.path)) {
         return Err(WriteError::Refused(format!("{from} cannot move into itself")));
     }
+    // Each folder held open to the end: what is checked is what is moved.
+    let (from_in, to_in) = (source.recheck()?, dest.recheck()?);
     let mut kept: Option<KeptBefore> = None;
     match (dest.kind, kind) {
         (None, _) => {}
@@ -3024,7 +3151,7 @@ pub fn move_entry(
             return Err(WriteError::Refused(format!("{to} is there already: say `overwrite` to replace it")))
         }
         (Some(EntryKind::File), EntryKind::File) => {
-            kept = Some(keep_before_removing(history_dir, &dest.as_target(), actor, note, None)?);
+            kept = Some(keep_before_removing(history_dir, &dest.as_target(), &to_in, actor, note, None)?);
         }
         (Some(EntryKind::Folder), EntryKind::Folder) => {
             let holds = std::fs::read_dir(&dest.path).map_err(|err| io(to, err))?.next().is_some();
@@ -3034,10 +3161,13 @@ pub fn move_entry(
         }
         (Some(_), _) => return Err(WriteError::Refused(format!("{to} is not a {}: never replaced by one", if kind == EntryKind::File { "file" } else { "folder" }))),
     }
-    source.recheck()?;
-    dest.recheck()?;
+    for (entry, within) in [(&source, &from_in), (&dest, &to_in)] {
+        still_there(&entry.parent, &entry.shown)?;
+        entry.recheck_in(within)?;
+    }
+    let (from_name, to_name) = (source.name(), dest.name());
     if let Some(kept) = &kept {
-        if Fingerprint::at(&dest.path) != Some(kept.seen) {
+        if to_in.seen(to_name) != Some(kept.seen) {
             return Err(WriteError::Refused(format!("{to} changed while it was kept: look again")));
         }
     }
@@ -3045,13 +3175,13 @@ pub fn move_entry(
         // Nothing there: put in place only while nothing is (a hard link
         // never replaces), else, where the drive makes no links, renamed
         // after a look.
-        (EntryKind::File, None) => match std::fs::hard_link(&source.path, &dest.path) {
-            Ok(()) => std::fs::remove_file(&source.path),
+        (EntryKind::File, None) => match from_in.link(from_name, &to_in, to_name) {
+            Ok(()) => from_in.remove_file(from_name),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(WriteError::Refused(format!("{to} is there already: say `overwrite` to replace it")))
             }
-            Err(err) if is_cross_device(&err) => copy_across(&source, &dest, false, rules.note_folder),
-            Err(err) if no_links_here(&err) => match rename_no_replace(&source.path, &dest.path) {
+            Err(err) if is_cross_device(&err) => copy_across(&source, &from_in, &dest, &to_in, false, rules.note_folder),
+            Err(err) if no_links_here(&err) => match rename_no_replace(&from_in, from_name, &to_in, to_name) {
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     return Err(WriteError::Refused(format!("{to} is there already: say `overwrite` to replace it")))
                 }
@@ -3059,13 +3189,13 @@ pub fn move_entry(
             },
             Err(err) => Err(err),
         },
-        (EntryKind::File, Some(_)) => match std::fs::rename(&source.path, &dest.path) {
-            Err(err) if is_cross_device(&err) => copy_across(&source, &dest, true, rules.note_folder),
+        (EntryKind::File, Some(_)) => match from_in.rename(from_name, &to_in, to_name) {
+            Err(err) if is_cross_device(&err) => copy_across(&source, &from_in, &dest, &to_in, true, rules.note_folder),
             other => other,
         },
         (EntryKind::Folder, _) => {
             // Nothing there: put in place only while nothing is.
-            let renamed = if dest.kind.is_none() { rename_no_replace(&source.path, &dest.path) } else { std::fs::rename(&source.path, &dest.path) };
+            let renamed = if dest.kind.is_none() { rename_no_replace(&from_in, from_name, &to_in, to_name) } else { from_in.rename(from_name, &to_in, to_name) };
             match renamed {
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     return Err(WriteError::Refused(format!("{to} is there already: say `overwrite` to replace it")))
@@ -3091,20 +3221,20 @@ pub fn move_entry(
     })
 }
 
-/// Renames `from` to `to` only while nothing is at `to`, at once: Linux's
-/// `renameat2(RENAME_NOREPLACE)`, macOS's `renamex_np(RENAME_EXCL)`. Where
-/// the drive or system has neither, a look and then a rename. Something
-/// there is [`std::io::ErrorKind::AlreadyExists`].
-fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    match atomic_rename_no_replace(from, to) {
+/// Renames `from` in `from_in` to `to` in `to_in` only while nothing is there,
+/// at once: Linux's `renameat2(RENAME_NOREPLACE)`, macOS's
+/// `renameatx_np(RENAME_EXCL)`. Where the drive or system has neither, a look
+/// and then a rename. Something there is [`std::io::ErrorKind::AlreadyExists`].
+fn rename_no_replace(from_in: &Within, from: &OsStr, to_in: &Within, to: &OsStr) -> std::io::Result<()> {
+    match from_in.rename_new(from, to_in, to) {
         Some(Err(err)) if unsupported_rename(&err) => {}
         Some(done) => return done,
         None => {}
     }
-    if std::fs::symlink_metadata(to).is_ok() {
+    if to_in.look(to).is_ok() {
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
     }
-    std::fs::rename(from, to)
+    from_in.rename(from, to_in, to)
 }
 
 /// Whether an atomic no-replace rename is not had here (the system, or
@@ -3119,48 +3249,6 @@ fn unsupported_rename(err: &std::io::Error) -> bool {
         let _ = err;
         true
     }
-}
-
-/// Only for the two systems whose atomic no-replace rename is called here.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn c_path(path: &Path) -> std::io::Result<std::ffi::CString> {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
-}
-
-/// `renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE)`.
-#[cfg(target_os = "linux")]
-fn atomic_rename_no_replace(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
-    const RENAME_NOREPLACE: libc::c_uint = 1;
-    let (from, to) = match (c_path(from), c_path(to)) {
-        (Ok(from), Ok(to)) => (from, to),
-        (Err(err), _) | (_, Err(err)) => return Some(Err(err)),
-    };
-    // SAFETY: two live C strings, the current folder's descriptor, a flag.
-    let done = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), RENAME_NOREPLACE) };
-    Some(if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) })
-}
-
-/// `renamex_np(from, to, RENAME_EXCL)`.
-#[cfg(target_os = "macos")]
-fn atomic_rename_no_replace(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
-    const RENAME_EXCL: libc::c_uint = 0x0000_0004;
-    extern "C" {
-        fn renamex_np(from: *const libc::c_char, to: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
-    }
-    let (from, to) = match (c_path(from), c_path(to)) {
-        (Ok(from), Ok(to)) => (from, to),
-        (Err(err), _) | (_, Err(err)) => return Some(Err(err)),
-    };
-    // SAFETY: two live C strings and a flag.
-    let done = unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_EXCL) };
-    Some(if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) })
-}
-
-/// Elsewhere: none, a look and then a rename.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn atomic_rename_no_replace(_from: &Path, _to: &Path) -> Option<std::io::Result<()>> {
-    None
 }
 
 /// Whether a link or rename failed for crossing drives.
@@ -3183,39 +3271,43 @@ fn is_cross_device(err: &std::io::Error) -> bool {
 /// user may read the copy), synced, its permissions kept, put in place
 /// (over what is there only when `replace`, else only while nothing is),
 /// then removed from where it was.
-fn copy_across(source: &Entry, dest: &Entry, replace: bool, note_folder: &dyn Fn(&Path)) -> std::io::Result<()> {
+fn copy_across(source: &Entry, from_in: &Within, dest: &Entry, to_in: &Within, replace: bool, note_folder: &dyn Fn(&Path)) -> std::io::Result<()> {
     // Named first, so a crash mid-copy leaves no staged file the sweep
     // does not know of.
     note_folder(&dest.parent);
-    let aside = dest.parent.join(format!("{STAGE_PREFIX}{}{STAGE_SUFFIX}", new_token()));
+    let aside = OsString::from(format!("{STAGE_PREFIX}{}{STAGE_SUFFIX}", new_token()));
     let copied = (|| -> std::io::Result<()> {
-        let from = open_read(&source.path)?;
+        // (One its walls keep, put there since it was looked at, is not
+        // copied out.)
+        let from = source.as_target().open(from_in).map_err(|err| std::io::Error::other(err.to_string()))?;
+        let from = from.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
         let meta = from.metadata()?;
-        let mut copy = create_private(&aside)?;
+        let mut copy = to_in.create_private(&aside)?;
         copy_hashed(from, Some(&mut copy), None)?;
         copy.sync_all()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            set_mode(&aside, meta.permissions().mode() & 0o777)?;
+            set_mode(to_in, &aside, Some(&copy), meta.permissions().mode() & 0o777)?;
         }
         #[cfg(not(unix))]
         let _ = meta;
+        drop(copy);
         if replace {
-            std::fs::rename(&aside, &dest.path)
+            to_in.rename(&aside, to_in, dest.name())
         } else {
-            match std::fs::hard_link(&aside, &dest.path) {
-                Ok(()) => std::fs::remove_file(&aside),
-                Err(err) if no_links_here(&err) => rename_no_replace(&aside, &dest.path),
+            match to_in.link(&aside, to_in, dest.name()) {
+                Ok(()) => to_in.remove_file(&aside),
+                Err(err) if no_links_here(&err) => rename_no_replace(to_in, &aside, to_in, dest.name()),
                 Err(err) => Err(err),
             }
         }
     })();
     if let Err(err) = copied {
-        let _ = std::fs::remove_file(&aside);
+        let _ = to_in.remove_file(&aside);
         return Err(err);
     }
-    std::fs::remove_file(&source.path)
+    from_in.remove_file(source.name())
 }
 
 #[cfg(test)]
@@ -4576,22 +4668,23 @@ mod tests {
         let (root, work, history) = scratch("r3");
         let path = work.join("grow.bin");
         std::fs::write(&path, vec![1u8; 64]).unwrap();
-        let read = read_version(&path, "grow.bin", 63).unwrap().unwrap().0;
+        let target = target_in(&places(&work), &text(&path)).unwrap();
+        let read = read_version(&target, 63).unwrap().unwrap().0;
         assert!(read.sha256.is_empty() && read.size == 64, "{read:?}");
-        let read = read_version(&path, "grow.bin", 64).unwrap().unwrap().0;
+        let read = read_version(&target, 64).unwrap().unwrap().0;
         assert_eq!(read.sha256, sha_of(&[1u8; 64]));
 
-        let target = target_in(&places(&work), &text(&path)).unwrap();
+        let within = target.folder().unwrap();
         let dir = history.join("cap");
         std::fs::create_dir_all(dir.join(SNAPSHOTS)).unwrap();
         assert_eq!(
-            capture(&dir, &target, true, 63).err(),
+            capture(&dir, &target, &within, true, 63).err(),
             Some(WriteError::SnapshotTooLarge { size: 64, most: 63 })
         );
-        let kept = capture(&dir, &target, true, 64).unwrap();
+        let kept = capture(&dir, &target, &within, true, 64).unwrap();
         assert_eq!(kept.version.sha256, sha_of(&[1u8; 64]));
         assert_eq!(std::fs::metadata(kept.aside.as_ref().unwrap()).unwrap().len(), 64);
-        let unkept = capture(&dir, &target, false, 1).unwrap();
+        let unkept = capture(&dir, &target, &within, false, 1).unwrap();
         assert!(unkept.aside.is_none() && unkept.version.sha256 == sha_of(&[1u8; 64]));
         assert_eq!(
             std::fs::read_dir(dir.join(SNAPSHOTS))
@@ -4672,7 +4765,7 @@ mod tests {
 
     /// A move held to nothing more than this module's own rules.
     fn rules() -> MoveRules<'static> {
-        MoveRules { refused: &none, folder_refused: &none, note_folder: &noted }
+        MoveRules { walls: None, refused: &none, folder_refused: &none, note_folder: &noted }
     }
 
     fn edit_request(target: &WriteTarget, old: &str, new: &str, all: bool, history: &Path) -> EditRequest {
@@ -4688,6 +4781,101 @@ mod tests {
             history_dir: history.to_path_buf(),
             max_bytes: 1 << 20,
         }
+    }
+
+    /// A folder on the way swapped for a link to another, after a file in it
+    /// was checked: nothing is read, staged, put, removed or moved in the
+    /// folder the link leads to.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_on_the_way_leads_no_change_elsewhere() {
+        use std::os::unix::fs::symlink;
+        let (root, work, history) = scratch("swapped");
+        let (dir, moved, vault) = (work.join("a").join("dir"), work.join("moved"), root.join("vault"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(vault.join("dir")).unwrap();
+        for name in ["f.txt", "gone.txt"] {
+            std::fs::write(dir.join(name), "mine").unwrap();
+            std::fs::write(vault.join("dir").join(name), "secret").unwrap();
+        }
+        let swap = {
+            let (a, moved, vault) = (work.join("a"), moved.clone(), vault.clone());
+            move || {
+                std::fs::rename(&a, &moved).unwrap();
+                symlink(&vault, &a).unwrap();
+            }
+        };
+        let back = || {
+            std::fs::remove_file(work.join("a")).unwrap();
+            std::fs::rename(&moved, work.join("a")).unwrap();
+        };
+        let listed = |dir: &Path| {
+            let mut all: Vec<(String, String)> = std::fs::read_dir(dir).unwrap().flatten().map(|entry| (entry.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(entry.path()).unwrap())).collect();
+            all.sort();
+            all
+        };
+        let vaulted = listed(&vault.join("dir"));
+        let store = StageStore::default();
+        let target = target_in(&places(&work), &text(&dir.join("f.txt"))).unwrap();
+        let entry = entry_at(&text(&dir.join("gone.txt")), None, &none).unwrap();
+        let token = staged(&store, &target, b"new", 3);
+
+        // Swapped before each is done.
+        swap();
+        assert!(matches!(stat_target(&target), Err(WriteError::Refused(_))));
+        assert!(matches!(store.begin(&target, ACTOR), Err(WriteError::Refused(_))));
+        assert_eq!(store.chunk(&token, ACTOR, 3, b"more").err(), Some(WriteError::StageChanged));
+        assert!(edit_file(&store, edit_request(&target, "secret", "x", false, &history)).is_err());
+        assert!(entry.recheck().is_err());
+        assert_eq!(listed(&vault.join("dir")), vaulted);
+        back();
+
+        // Swapped just before a commit puts its save in place.
+        let token = staged(&store, &target, b"new", 3);
+        hooks::BEFORE_REPLACE.with(|hook| *hook.borrow_mut() = Some(Box::new(swap.clone())));
+        assert!(commit_staged(&store, request(&target, &token, None, 1, &history)).is_err());
+        assert_eq!(listed(&vault.join("dir")), vaulted);
+        assert_eq!(std::fs::read_to_string(moved.join("dir").join("f.txt")).unwrap(), "mine");
+        back();
+
+        // Swapped after the last look: what is done is done in the folder
+        // that was looked at, wherever that is now.
+        let within = recheck(&target).unwrap();
+        swap();
+        within.create_private(OsStr::new("made.txt")).unwrap();
+        within.link(OsStr::new("f.txt"), &within, OsStr::new("linked.txt")).unwrap();
+        within.rename(OsStr::new("linked.txt"), &within, OsStr::new("named.txt")).unwrap();
+        within.remove_file(OsStr::new("gone.txt")).unwrap();
+        within.make_dir(OsStr::new("sub")).unwrap();
+        within.remove_dir(OsStr::new("sub")).unwrap();
+        assert_eq!(within.look(OsStr::new("f.txt")).unwrap().len, 4);
+        assert_eq!(listed(&vault.join("dir")), vaulted);
+        assert!(moved.join("dir").join("made.txt").exists() && moved.join("dir").join("named.txt").exists() && !moved.join("dir").join("gone.txt").exists());
+        // One name of that folder, never a path.
+        for name in ["../f.txt", "..", ".", "", "a/b", "/etc/passwd"] {
+            assert!(within.read(OsStr::new(name)).is_err() && within.remove_file(OsStr::new(name)).is_err(), "{name:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A folder that may be passed through but not listed is saved in, as
+    /// any program's file is there.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_in_a_folder_not_to_be_listed_is_saved_all_the_same() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, work, history) = scratch("unlisted");
+        let dir = work.join("drop");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("f.txt"), "one").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let target = target_in(&places(&work), &text(&dir.join("f.txt"))).unwrap();
+        let store = StageStore::default();
+        assert_eq!(stat_target(&target).unwrap().version.size, 3);
+        committed(save(&store, &target, b"two", None, 1, &history));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// An agent writes anywhere its user may, but never a file whose name
@@ -4812,10 +5000,10 @@ mod tests {
         let (root, work, history) = scratch("agent-delete");
         let file = work.join("old.log");
         std::fs::write(&file, b"logged").unwrap();
-        let stale = delete_entry(&text(&file), &history, ACTOR, None, Some("0".repeat(64).as_str()), &none).unwrap_err();
+        let stale = delete_entry(&text(&file), &history, ACTOR, None, Some("0".repeat(64).as_str()), None, &none).unwrap_err();
         assert!(format!("{stale}").contains("no longer"), "{stale}");
         assert!(file.exists());
-        let done = delete_entry(&text(&file), &history, ACTOR, Some("tidy"), Some(sha_of(b"logged").as_str()), &none).unwrap();
+        let done = delete_entry(&text(&file), &history, ACTOR, Some("tidy"), Some(sha_of(b"logged").as_str()), None, &none).unwrap();
         assert_eq!((done.kind, done.path.clone()), (EntryKind::File, file.clone()));
         assert!(!file.exists());
         let kept = list_history(&target_agent_unrestricted(&text(&file)).unwrap(), &history).unwrap();
@@ -4825,17 +5013,17 @@ mod tests {
         let full = work.join("full");
         std::fs::create_dir_all(&full).unwrap();
         std::fs::write(full.join("a"), b"a").unwrap();
-        assert!(format!("{}", delete_entry(&text(&full), &history, ACTOR, None, None, &none).unwrap_err()).contains("not empty"));
+        assert!(format!("{}", delete_entry(&text(&full), &history, ACTOR, None, None, None, &none).unwrap_err()).contains("not empty"));
         assert!(full.join("a").exists());
         let empty = work.join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        assert_eq!(delete_entry(&text(&empty), &history, ACTOR, None, None, &none).unwrap().kind, EntryKind::Folder);
+        assert_eq!(delete_entry(&text(&empty), &history, ACTOR, None, None, None, &none).unwrap().kind, EntryKind::Folder);
         assert!(!empty.exists());
-        assert!(delete_entry(&text(&work.join("gone")), &history, ACTOR, None, None, &none).is_err());
+        assert!(delete_entry(&text(&work.join("gone")), &history, ACTOR, None, None, None, &none).is_err());
         // Refused by the name alone, before anything on disk is looked at:
         // no home's `Library`, this machine's included, is made or touched.
         for named in ["/", "~", "/Users/ana", "/home/ana", "~/Library", "/Users/ana/Library", "/home/ana/Library", "/root/Library"] {
-            let why = delete_entry(named, &history, ACTOR, None, None, &none).unwrap_err();
+            let why = delete_entry(named, &history, ACTOR, None, None, None, &none).unwrap_err();
             assert!(format!("{why}").contains("whole"), "{named}: {why}");
             let why = move_entry(named, &text(&work.join("L2")), false, false, &history, ACTOR, None, &rules()).unwrap_err();
             assert!(format!("{why}").contains("whole"), "{named}: {why}");
@@ -4845,12 +5033,12 @@ mod tests {
         {
             std::fs::write(root.join("target.txt"), b"t").unwrap();
             std::os::unix::fs::symlink(root.join("target.txt"), work.join("link")).unwrap();
-            assert!(format!("{}", delete_entry(&text(&work.join("link")), &history, ACTOR, None, None, &none).unwrap_err()).contains("link"));
+            assert!(format!("{}", delete_entry(&text(&work.join("link")), &history, ACTOR, None, None, None, &none).unwrap_err()).contains("link"));
             assert!(root.join("target.txt").exists() && work.join("link").exists());
         }
         std::fs::write(work.join("kept.txt"), b"k").unwrap();
         let refuse = |path: &Path, itself: bool| (itself && path.ends_with("kept.txt")).then(|| "no".to_owned());
-        assert!(delete_entry(&text(&work.join("kept.txt")), &history, ACTOR, None, None, &refuse).is_err());
+        assert!(delete_entry(&text(&work.join("kept.txt")), &history, ACTOR, None, None, None, &refuse).is_err());
         assert!(work.join("kept.txt").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -4904,7 +5092,7 @@ mod tests {
             assert!(move_entry(&text(&work.join("link")), &text(&work.join("moved")), false, false, &history, ACTOR, None, &rules()).is_err());
         }
         let refuse = |path: &Path, _: bool| path.ends_with("secret").then(|| "no".to_owned());
-        assert!(move_entry(&text(&a), &text(&work.join("secret")), false, false, &history, ACTOR, None, &MoveRules { refused: &refuse, folder_refused: &refuse, note_folder: &noted }).is_err());
+        assert!(move_entry(&text(&a), &text(&work.join("secret")), false, false, &history, ACTOR, None, &MoveRules { walls: None, refused: &refuse, folder_refused: &refuse, note_folder: &noted }).is_err());
         assert!(a.exists());
         let _ = std::fs::remove_dir_all(&root);
     }

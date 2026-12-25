@@ -50,6 +50,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+mod at;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 
@@ -580,7 +582,7 @@ fn written(key: &str, value: &str) -> Option<String> {
 fn config_command(git: &Path, at: &Path) -> Command {
     let mut command = Command::new(git);
     quiet(&mut command);
-    for var in REPOSITORY_VARS {
+    for (var, _) in scrubbed() {
         command.env_remove(var);
     }
     command.arg("config").current_dir(at).env("GIT_CEILING_DIRECTORIES", plain(at.parent().unwrap_or(at)));
@@ -667,6 +669,43 @@ fn own_config(read: &[(String, Option<String>)], of_worktree: &[(String, Option<
     text
 }
 
+/// Variables of this process's own that name a program git runs, or give it a
+/// setting over any config file (ours, [`FIXED`], too), or say where its
+/// objects are: taken away from every run made here, `init` and `clone` too.
+/// (A caller that means one, an askpass of its own say, sets it after
+/// [`Held::env`].) Which files the member's own config is in
+/// (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`) is left: that config applies.
+pub const AMBIENT_VARS: &[&str] = &[
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
+    "GIT_PROXY_COMMAND",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    // (With no count, no `GIT_CONFIG_KEY_<n>` is read.)
+    "GIT_CONFIG_COUNT",
+    "GIT_ALLOW_PROTOCOL",
+    "GIT_PROTOCOL_FROM_USER",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+];
+
+/// [`AMBIENT_VARS`] and [`REPOSITORY_VARS`], each taken away.
+fn scrubbed() -> Vec<(&'static str, Option<OsString>)> {
+    AMBIENT_VARS.iter().chain(REPOSITORY_VARS).map(|var| (*var, None)).collect()
+}
+
 /// What says which repository git is in, and where its refs are: never the
 /// caller's own.
 const REPOSITORY_VARS: &[&str] = &["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_REFERENCE_BACKEND"];
@@ -710,19 +749,23 @@ impl Private {
         let base = std::env::temp_dir();
         let base = base.canonicalize().map_err(|e| format!("{}: {e}", base.display()))?;
         let at = base.join(format!("pill-git-{}", unguessed()));
-        #[cfg(unix)]
-        let builder = {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut builder = std::fs::DirBuilder::new();
-            builder.mode(0o700);
-            builder
-        };
-        #[cfg(not(unix))]
-        let builder = std::fs::DirBuilder::new();
-        // Made anew, never one already there.
-        builder.create(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+        private_folder(&at)?;
         Ok(Private(at))
     }
+}
+
+/// Makes the folder `at` anew, never one already there, for this user alone.
+fn private_folder(at: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
+    builder.create(at).map_err(|e| format!("{}: {e}", at.display()))
 }
 
 impl Drop for Private {
@@ -1048,7 +1091,7 @@ impl Confined {
     }
 
     fn env(&self) -> Vec<(&'static str, Option<OsString>)> {
-        let mut env: Vec<(&'static str, Option<OsString>)> = REPOSITORY_VARS.iter().map(|var| (*var, None)).collect();
+        let mut env = scrubbed();
         // In no working tree (a bare one, or a repository's own `.git`), git
         // takes the folder it is run in for one unless told otherwise: it
         // reads `core.bare` in no config a `GIT_COMMON_DIR` is given for.
@@ -1141,14 +1184,17 @@ impl Confined {
         let edit = |args: &[&str]| {
             let _ = config_command(&self.git, &self.outer.0).arg("--file").arg(plain(&theirs)).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
         };
+        // (`--`: what follows is a name or a value, some the repository's own
+        // word. git reads no option after the first of them either; said all
+        // the same, so none ever is.)
         if let ([gone], [(now, _)]) = (&gone[..], &changed[..]) {
-            edit(&["--rename-section", &format!("branch.{gone}"), &format!("branch.{now}")]);
+            edit(&["--rename-section", "--", &format!("branch.{gone}"), &format!("branch.{now}")]);
         } else {
             for gone in &gone {
-                edit(&["--remove-section", &format!("branch.{gone}")]);
+                edit(&["--remove-section", "--", &format!("branch.{gone}")]);
             }
             for (key, value) in changed.iter().flat_map(|(_, of)| of) {
-                edit(&["--replace-all", key, value.as_deref().unwrap_or("true")]);
+                edit(&["--replace-all", "--", key, value.as_deref().unwrap_or("true")]);
             }
         }
         let edited = std::fs::read(&theirs).map_err(|e| format!("{}: {e}", theirs.display()))?;
@@ -1239,25 +1285,484 @@ pub fn command_at<S: AsRef<OsStr>>(args: &[S]) -> Option<usize> {
     None
 }
 
+/// Whether a caller may give git `set` (`key=value`) by `-c`, for `command`:
+/// it is said over every config file, ours too, so it is held to what is
+/// known to name no program, file or address. Some names are taken with the
+/// one value that turns them off, as callers say to be sure of it. Any other
+/// is refused, new ones of a later git among them (`gc.recentObjectsHook` is
+/// a program, for all that the rest of `gc` is numbers).
+fn may_set(set: &str, command: &str) -> bool {
+    let (key, value) = set.split_once('=').map_or((set, None), |(key, value)| (key, Some(value)));
+    // As git reads it: the space around a key is nothing, and a section and
+    // a name are the same in any case.
+    let key = key.trim();
+    let (Some(first), Some(last)) = (key.find('.'), key.rfind('.')) else { return false };
+    let (section, name) = (key[..first].to_ascii_lowercase(), key[last + 1..].to_ascii_lowercase());
+    // What is between them, if anything: `file` in `protocol.file.allow`.
+    let named = key.get(first + 1..last);
+    // (Git LFS takes each line of a value for a setting of its own:
+    // [`written`].)
+    if key.chars().chain(value.unwrap_or_default().chars()).any(char::is_control) {
+        return false;
+    }
+    let off = !is_true(Some(value.unwrap_or("true")));
+    let nowhere = matches!(value, Some("/dev/null")) || (cfg!(windows) && matches!(value, Some("NUL")));
+    match (section.as_str(), named, name.as_str()) {
+        ("user", None, "name" | "email" | "useconfigonly") | ("init", None, "defaultbranch") => true,
+        ("advice", None, _) | ("color", _, _) => true,
+        ("core", None, "quotepath" | "untrackedcache" | "abbrev") => true,
+        ("core", None, "fsmonitor" | "multipackindex") | ("gc" | "maintenance", None, "auto") => off,
+        ("core", None, "hookspath" | "attributesfile" | "excludesfile") => nowhere,
+        ("gc", None, "autodetach" | "autopacklimit" | "packrefs" | "pruneexpire" | "worktreepruneexpire" | "reflogexpire" | "reflogexpireunreachable") => true,
+        ("pack", None, "usebitmaps") => true,
+        ("commit" | "tag", None, "gpgsign") | ("log", None, "showsignature") => off,
+        // A bundle of the caller's own is a file ([`FIXED`]). Only by a
+        // `fetch`, which is given it, and never a helper's (`ext::`).
+        ("protocol", Some("file"), "allow") if value == Some("always") => command == "fetch",
+        ("protocol", _, "allow") => value == Some("never"),
+        // One that is carried over from a repository's own config is no
+        // worse said by a caller.
+        ("core" | "index", None, _) => carried(&format!("{section}.{name}"), value).is_some(),
+        _ => false,
+    }
+}
+
+fn not_with(arg: &str) -> String {
+    format!("git is not run with {arg} there")
+}
+
+/// Refuses git's own options (all before the command, which is at `at`) that
+/// say which repository to be in or where its programs are, or set what
+/// [`may_set`] does not let a caller set.
+fn own_options<S: AsRef<OsStr>>(args: &[S], at: usize) -> Result<(), String> {
+    let word = |at: usize| args.get(at).map(|arg| arg.as_ref().to_string_lossy().into_owned());
+    let command = word(at).unwrap_or_default();
+    let mut next = 0;
+    while next < at {
+        let arg = word(next).unwrap_or_default();
+        let name = arg.split('=').next().unwrap_or_default();
+        next += 1;
+        match name {
+            // An alias is another name for a command, which is then not told
+            // by its own. (The member's own config may have some: no caller
+            // runs a command it does not name.)
+            "-c" if arg == "-c" => {
+                let set = word(next).unwrap_or_default();
+                next += 1;
+                if !may_set(&set, &command) {
+                    // Its name alone: a value may be a secret.
+                    return Err(not_with(&format!("-c {}", set.split('=').next().unwrap_or_default().trim())));
+                }
+            }
+            // (git takes no `-calias.…` in one word today.)
+            _ if arg.starts_with("-c") || arg.starts_with("-C") => return Err(not_with(name)),
+            "--git-dir" | "--work-tree" | "--namespace" | "--exec-path" | "--bare" | "--config-env" => return Err(not_with(&arg)),
+            // Each with a value of its own.
+            "--shallow-file" | "--attr-source" if arg == name => next += 1,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The protocols a repository is cloned by, said over the member's own
+/// config, which may allow a helper (`ext::<a command>`) by its name: those
+/// [`FIXED`] allows, and a folder of this machine, which a caller names. (A
+/// caller's own `-c protocol.<name>.allow=never` is said after, and holds.)
+const CLONED_BY: [&str; 9] = [
+    "protocol.allow=never",
+    "protocol.ext.allow=never",
+    "protocol.fd.allow=never",
+    "protocol.https.allow=always",
+    "protocol.http.allow=always",
+    "protocol.ssh.allow=always",
+    "protocol.git.allow=always",
+    "protocol.file.allow=always",
+    // Nothing is watched, nor any hook run, for one made in the background.
+    "core.fsmonitor=false",
+];
+
+/// The options `init` and `clone` are run with here, each with whether it
+/// has a value, in full (git takes any beginning of one that is its alone:
+/// another is refused, `--upl` with `--upload-pack`). None names a program
+/// (`--upload-pack`), a setting (`--config`), another repository to borrow
+/// from (`--reference`, `--shared`) or to follow (`--recurse-submodules`), or
+/// a place for the repository that is not where it is made
+/// (`--separate-git-dir`).
+const MAKES: [(&str, bool); 28] = [
+    ("-q", false),
+    ("--quiet", false),
+    ("-v", false),
+    ("--verbose", false),
+    ("--progress", false),
+    ("--no-progress", false),
+    ("--bare", false),
+    ("--mirror", false),
+    ("-n", false),
+    ("--no-checkout", false),
+    ("--no-tags", false),
+    ("--single-branch", false),
+    ("--no-single-branch", false),
+    ("--no-local", false),
+    ("--no-hardlinks", false),
+    ("--no-recurse-submodules", false),
+    ("--sparse", false),
+    ("-b", true),
+    ("--branch", true),
+    ("--initial-branch", true),
+    ("-o", true),
+    ("--origin", true),
+    ("--depth", true),
+    ("--shallow-since", true),
+    ("--filter", true),
+    ("--object-format", true),
+    ("--ref-format", true),
+    // None at all: `--template=`.
+    ("--template", true),
+];
+
+/// A repository `git init` makes: in a folder of ours, out of reach of
+/// whoever writes the one it is asked for, and put there once git has ended
+/// ([`Made::settle`]). So git never opens anything that writer put in its way:
+/// a `.git` with a config of its own (`init.templateDir`, an `[include]`), or a
+/// link in the place of one, by which git would write another repository's
+/// config or any file of this user's.
+#[derive(Debug)]
+struct Made {
+    /// The folder of ours, gone with this.
+    room: Private,
+    /// The repository in it.
+    from: PathBuf,
+    /// Where it goes: `name` in `folder`, held open since it was looked at.
+    to: PathBuf,
+    #[cfg(unix)]
+    folder: std::os::fd::OwnedFd,
+    #[cfg(unix)]
+    name: OsString,
+    bare: bool,
+    /// The folder it is asked for, as it is said.
+    into: PathBuf,
+}
+
+impl Made {
+    /// For a repository in `into`, or (`bare`) that is that folder itself,
+    /// made when it is not there. Refused when anything is where it goes.
+    fn begin(into: &Path, bare: bool) -> Result<Made, String> {
+        let said = |e: &dyn std::fmt::Display| not_told(into, e);
+        if bare {
+            match into.symlink_metadata() {
+                Err(e) if is_gone(&e) => {}
+                Err(e) => return Err(said(&e)),
+                Ok(is) if !is.is_dir() => return Err(said(&"is a link, or no folder")),
+                Ok(_) => {
+                    if std::fs::read_dir(into).map_err(|e| said(&e))?.next().is_some() {
+                        return Err(said(&"is not empty"));
+                    }
+                }
+            }
+        }
+        std::fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
+        let real = into.canonicalize().map_err(|e| said(&e))?;
+        let to = if bare { real.clone() } else { real.join(".git") };
+        if !bare && !to.symlink_metadata().is_err_and(|e| is_gone(&e)) {
+            return Err(not_told(&to, &"is there already"));
+        }
+        let room = Private::make()?;
+        // (As in [`Confined::open`].)
+        if room.0.starts_with(&real) {
+            return Err(format!("git makes no repository in {}: this machine's temporary folder is inside it", into.display()));
+        }
+        let from = room.0.join(if bare { "bare" } else { ".git" });
+        #[cfg(unix)]
+        let (folder, name) = {
+            let (Some(above), Some(name)) = (to.parent(), to.file_name()) else { return Err(said(&"is no folder in another")) };
+            (at::folder(above).map_err(|e| said(&e))?, name.to_owned())
+        };
+        Ok(Made {
+            room,
+            from,
+            to,
+            #[cfg(unix)]
+            folder,
+            #[cfg(unix)]
+            name,
+            bare,
+            into: into.to_path_buf(),
+        })
+    }
+
+    /// Where git is told to make it.
+    fn at(&self) -> &Path {
+        if self.bare { &self.from } else { &self.room.0 }
+    }
+
+    /// What git made, put in its place: never over what has come there, nor
+    /// where a link there leads. (An empty folder is nothing.)
+    fn settle(&self) -> Result<(), String> {
+        if !is_git_dir(&self.from) {
+            return Err(format!("git made no repository in {}", self.into.display()));
+        }
+        let placed = match self.moved() {
+            Err(e) if is_other_disk(&e) => self.copied(),
+            moved => moved,
+        };
+        placed.map_err(|e| format!("{}: {e}", self.to.display()))
+    }
+
+    /// Moved whole, on one disk: what git learned of that disk holds.
+    #[cfg(unix)]
+    fn moved(&self) -> std::io::Result<()> {
+        at::move_folder(&self.from, &self.folder, &self.name)
+    }
+
+    #[cfg(not(unix))]
+    fn moved(&self) -> std::io::Result<()> {
+        // (Windows moves no folder onto another, an empty one too.)
+        let _ = std::fs::remove_dir(&self.to);
+        std::fs::rename(&self.from, &self.to)
+    }
+
+    /// Copied to another disk, each file made anew there, its config with what
+    /// that disk does ([`Disk`]). `HEAD` last: until it is there, it is no
+    /// repository. What was made of one that fails is taken away.
+    #[cfg(unix)]
+    fn copied(&self) -> std::io::Result<()> {
+        use std::rc::Rc;
+        let mut made: Vec<(Rc<std::os::fd::OwnedFd>, OsString, bool)> = Vec::new();
+        let above = Rc::new(self.folder.try_clone()?);
+        let copied = (|| {
+            if !self.bare {
+                at::make_folder(&above, &self.name)?;
+                made.push((above.clone(), self.name.clone(), true));
+            }
+            // (As git gave each folder of it: a group's, where it is shared.)
+            let git_dir = std::fs::File::from(at::inner(&above, &self.name)?);
+            let _ = git_dir.set_permissions(self.from.metadata()?.permissions());
+            let git_dir = Rc::new(std::os::fd::OwnedFd::from(git_dir));
+            let mut folders = vec![(self.from.clone(), git_dir.clone())];
+            while let Some((from, to)) = folders.pop() {
+                for entry in std::fs::read_dir(&from)? {
+                    let entry = entry?;
+                    let (name, meta) = (entry.file_name(), entry.metadata()?);
+                    if meta.is_dir() {
+                        at::make_folder(&to, &name)?;
+                        made.push((to.clone(), name.clone(), true));
+                        let folder = std::fs::File::from(at::inner(&to, &name)?);
+                        let _ = folder.set_permissions(meta.permissions());
+                        folders.push((entry.path(), Rc::new(folder.into())));
+                    } else if !(from == self.from && (name == "HEAD" || name == "config")) {
+                        copy_file(&entry.path(), &to, &name, &mut made)?;
+                    }
+                }
+            }
+            let mut config = at::make_file(&git_dir, OsStr::new("config"))?;
+            made.push((git_dir.clone(), "config".into(), false));
+            let _ = config.set_permissions(self.from.join("config").metadata()?.permissions());
+            let said = std::fs::read(self.from.join("config"))?;
+            config.write_all(&Disk::of(&git_dir, &config).in_config(&said))?;
+            copy_file(&self.from.join("HEAD"), &git_dir, OsStr::new("HEAD"), &mut made)
+        })();
+        if copied.is_err() {
+            for (folder, name, is_folder) in made.iter().rev() {
+                let _ = at::remove(folder, name, *is_folder);
+            }
+        }
+        copied
+    }
+
+    /// (What git writes of a disk on Windows is of the system, not the disk.)
+    #[cfg(not(unix))]
+    fn copied(&self) -> std::io::Result<()> {
+        if !self.bare || self.to.symlink_metadata().is_err() {
+            std::fs::create_dir(&self.to)?;
+        }
+        let mut folders = vec![(self.from.clone(), self.to.clone())];
+        while let Some((from, to)) = folders.pop() {
+            for entry in std::fs::read_dir(&from)? {
+                let entry = entry?;
+                let to = to.join(entry.file_name());
+                if entry.file_type()?.is_dir() {
+                    std::fs::create_dir(&to)?;
+                    folders.push((entry.path(), to));
+                } else {
+                    let bytes = std::fs::read(entry.path())?;
+                    std::fs::OpenOptions::new().write(true).create_new(true).open(&to)?.write_all(&bytes)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What git wrote out, its folder the one it was asked for.
+    fn named(&self, text: &[u8]) -> Vec<u8> {
+        let (from, room) = (plain(&self.from), plain(&self.room.0));
+        let text = replaced(text, from.as_os_str().as_encoded_bytes(), plain(&self.to).as_os_str().as_encoded_bytes());
+        replaced(&text, room.as_os_str().as_encoded_bytes(), plain(&self.into).as_os_str().as_encoded_bytes())
+    }
+}
+
+/// Whether a folder was not moved for being on another disk than where it
+/// goes.
+fn is_other_disk(e: &std::io::Error) -> bool {
+    // (`ERROR_NOT_SAME_DEVICE`.)
+    e.kind() == std::io::ErrorKind::CrossesDevices || (cfg!(windows) && e.raw_os_error() == Some(17))
+}
+
+/// The file at `from`, one of ours, made anew as `name` in `to`, and noted in
+/// `made`.
+#[cfg(unix)]
+fn copy_file(from: &Path, to: &std::rc::Rc<std::os::fd::OwnedFd>, name: &OsStr, made: &mut Vec<(std::rc::Rc<std::os::fd::OwnedFd>, OsString, bool)>) -> std::io::Result<()> {
+    let mut file = at::make_file(to, name)?;
+    made.push((to.clone(), name.to_owned(), false));
+    let _ = file.set_permissions(from.metadata()?.permissions());
+    file.write_all(&std::fs::read(from)?)
+}
+
+/// What a disk does, as `git init` asks it for the config of a repository
+/// there.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Disk {
+    /// It keeps whether a file is a program.
+    filemode: bool,
+    symlinks: bool,
+    ignorecase: bool,
+    /// It takes a letter and its accent for the one letter they make (a Mac
+    /// alone is asked).
+    precomposes: Option<bool>,
+}
+
+#[cfg(unix)]
+impl Disk {
+    /// Asked in `git_dir`, which holds `config`, held open, and no more names
+    /// than git makes.
+    fn of(git_dir: &std::os::fd::OwnedFd, config: &std::fs::File) -> Disk {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = || config.metadata().map(|meta| meta.permissions().mode());
+        let filemode = mode().is_ok_and(|before| {
+            let set = |mode| config.set_permissions(std::fs::Permissions::from_mode(mode)).is_ok();
+            // (One that is a program as it is made: they all are, there.)
+            let kept = before & 0o100 == 0 && set(before ^ 0o100) && mode().is_ok_and(|now| now & 0o100 != before & 0o100);
+            set(before);
+            kept
+        });
+        let probe = OsString::from(format!("t{}", unguessed()));
+        let symlinks = at::make_link(OsStr::new("testing"), git_dir, &probe).is_ok();
+        if symlinks {
+            let _ = at::remove(git_dir, &probe, false);
+        }
+        let precomposes = if cfg!(target_vendor = "apple") {
+            let (one, two) = (OsStr::new("\u{e4}"), OsStr::new("a\u{308}"));
+            at::make_file(git_dir, one).ok().map(|_| {
+                let same = at::is_there(git_dir, two);
+                let _ = at::remove(git_dir, one, false);
+                same
+            })
+        } else {
+            None
+        };
+        Disk { filemode, symlinks, ignorecase: at::is_there(git_dir, OsStr::new("CoNfIg")), precomposes }
+    }
+
+    /// `config`, as git wrote it on another disk, for one on this: each
+    /// setting said as git says it, once, and not where git does not.
+    fn in_config(self, config: &[u8]) -> Vec<u8> {
+        let says = |line: &[u8], name: &str| line.trim_ascii_start().get(..name.len()).is_some_and(|is| is.eq_ignore_ascii_case(name.as_bytes())) && line.trim_ascii_start()[name.len()..].trim_ascii_start().starts_with(b"=");
+        let mut own = vec![("filemode", Some(self.filemode)), ("symlinks", (!self.symlinks).then_some(false)), ("ignorecase", self.ignorecase.then_some(true))];
+        if self.precomposes.is_some() {
+            own.push(("precomposeunicode", self.precomposes));
+        }
+        let said: Vec<u8> = own.iter().filter_map(|(name, value)| value.map(|value| format!("\t{name} = {value}\n"))).collect::<String>().into_bytes();
+        let mut out = Vec::new();
+        for line in config.split_inclusive(|b| *b == b'\n') {
+            // (git always says the first of them.)
+            if says(line, "filemode") {
+                out.extend_from_slice(&said);
+            } else if !own.iter().any(|(name, _)| says(line, name)) {
+                out.extend_from_slice(line);
+            }
+        }
+        out
+    }
+}
+
+/// `git init` or `git clone` (the command at `at`) in `dir`, held as any
+/// other run is: no setting, program or variable of anyone's but the
+/// member's own config, by none but the known protocols, and never over a
+/// repository that is there already ([`Made`]).
+fn making<S: AsRef<OsStr>>(dir: &Path, args: &[S], at: usize) -> Result<Held, String> {
+    own_options(args, at)?;
+    let word = |arg: &S| arg.as_ref().to_string_lossy().into_owned();
+    let command = word(&args[at]);
+    let mut places: Vec<&OsStr> = Vec::new();
+    let mut options: Vec<OsString> = Vec::new();
+    let mut rest = args[at + 1..].iter();
+    while let Some(arg) = rest.next() {
+        let text = word(arg);
+        if text == "--" {
+            places.extend(rest.by_ref().map(|place| place.as_ref()));
+        } else if !text.starts_with('-') || text == "-" {
+            places.push(arg.as_ref());
+        } else {
+            let (name, value) = text.split_once('=').map_or((text.as_str(), None), |(name, value)| (name, Some(value)));
+            options.push(arg.as_ref().to_owned());
+            let Some((name, valued)) = MAKES.iter().find(|(known, _)| *known == name) else { return Err(not_with(&format!("{command} {name}"))) };
+            // `--name value` is one word after it, whatever it looks like;
+            // `--name=value` is this one.
+            let value = match (valued, value) {
+                (true, None) => {
+                    let value = rest.next().ok_or_else(|| not_with(&format!("{command} {name}, which names nothing,")))?;
+                    options.push(value.as_ref().to_owned());
+                    Some(word(value))
+                }
+                (_, value) => value.map(str::to_owned),
+            };
+            let fine = match *name {
+                "--template" => value.as_deref() == Some(""),
+                "--ref-format" => value.as_deref() == Some("files"),
+                _ => *valued || value.is_none(),
+            };
+            if !fine {
+                return Err(not_with(&text));
+            }
+        }
+    }
+    let mut own: Vec<OsString> = CLONED_BY.iter().flat_map(|set| ["-c", set]).map(OsString::from).collect();
+    own.extend(["-c", if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" }].map(OsString::from));
+    let mut made = None;
+    if command == "init" {
+        let into = match &places[..] {
+            [] => dir.to_path_buf(),
+            [into] => dir.join(into),
+            _ => return Err(not_with("init of more than one folder")),
+        };
+        let bare = options.iter().any(|option| option == "--bare");
+        let begun = Made::begin(&into, bare)?;
+        // No template, whoever names one: git copies all that is in it.
+        own.extend(["-c", "init.templateDir="].map(OsString::from));
+        own.extend(args[..=at].iter().map(|arg| arg.as_ref().to_owned()));
+        own.extend(options);
+        own.extend([OsString::from("--"), plain(begun.at()).into()]);
+        made = Some(begun);
+    } else {
+        own.extend(args.iter().map(|arg| arg.as_ref().to_owned()));
+    }
+    let mut env = scrubbed();
+    env.extend([("GIT_TERMINAL_PROMPT", Some("0".into())), ("GIT_EDITOR", Some("true".into())), ("GIT_PAGER", Some("cat".into()))]);
+    // A clone checks its files out: Git LFS leaves each the pointer it is, and
+    // runs nothing `.lfsconfig` names ([`Confined::env`]).
+    env.push(("GIT_LFS_SKIP_SMUDGE", Some("1".into())));
+    env.extend(MADE_WITH.iter().map(|(var, value)| (*var, value.map(OsString::from))));
+    Ok(Held { args: own, env, confined: None, made, says_where: false, finished: AtomicBool::new(false) })
+}
+
 /// `args` with the options that keep git from what a submodule's config and
 /// the member's own diff programs name; refused where they say which
 /// repository to be in, or take one of those options back.
 fn guarded<S: AsRef<OsStr>>(args: &[S], at: usize) -> Result<Vec<OsString>, String> {
     let word = |arg: &S| arg.as_ref().to_string_lossy().into_owned();
-    let refused = |arg: &str| Err(format!("git is not run with {arg} there"));
-    for arg in args[..at].iter().map(word) {
-        let name = arg.split('=').next().unwrap_or_default();
-        if arg.starts_with("-C") || ["--git-dir", "--work-tree", "--namespace", "--exec-path", "--bare", "--config-env"].contains(&name) {
-            return refused(&arg);
-        }
-        // Another name for a command, which is then not told by its own.
-        // (git takes no `-calias.…` in one word today. The member's own
-        // config may have some: no caller runs a command it does not name.)
-        let set = arg.strip_prefix("-c").unwrap_or(&arg).trim_start();
-        if set.get(..6).is_some_and(|section| section.eq_ignore_ascii_case("alias.")) {
-            return refused(&arg);
-        }
-    }
+    let refused = |arg: &str| Err(not_with(arg));
+    own_options(args, at)?;
     let command = args.get(at).map(word).unwrap_or_default();
     // Its `verify` reads that file whatever `core.multiPackIndex` says
     // ([`FIXED`]).
@@ -1276,6 +1781,12 @@ fn guarded<S: AsRef<OsStr>>(args: &[S], at: usize) -> Result<Vec<OsString>, Stri
         let (name, value) = arg.split_once('=').map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
         // git takes a long option by any beginning of it that is its alone.
         let short_for = |option: &str, least: usize| name.len() >= least && option.starts_with(name);
+        // What to run at the other end, which for a folder of this machine is
+        // here.
+        let runs = matches!(command.as_str(), "fetch" | "ls-remote") && (short_for("--upload-pack", "--u".len()) || short_for("--exec", "--exe".len()));
+        if runs {
+            return refused(name);
+        }
         let takes_back = short_for("--ext-diff", "--ext".len()) || short_for("--textconv", "--textc".len()) || (short_for("--ignore-submodules", "--ignore-su".len()) && !matches!(value, None | Some("all" | "dirty"))) || (short_for("--submodule", "--sub".len()) && value != Some("short")) || (command == "cat-file" && name.starts_with("--filt"));
         if takes_back {
             return refused(&arg);
@@ -1358,6 +1869,8 @@ pub struct Held {
     /// after them.
     pub env: Vec<(&'static str, Option<OsString>)>,
     confined: Option<Confined>,
+    /// The repository an `init` makes.
+    made: Option<Made>,
     /// Its answer names folders.
     says_where: bool,
     finished: AtomicBool,
@@ -1385,11 +1898,11 @@ pub fn hold_with<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(Os
     let word = |at: usize| args.get(at).and_then(|arg| arg.as_ref().to_str());
     let at = command_at(args).unwrap_or(args.len());
     let command = word(at).unwrap_or_default();
-    let held = |args: Vec<OsString>, env, confined| Held { args, env, confined, says_where: ["rev-parse", "worktree"].contains(&command), finished: AtomicBool::new(false) };
+    let held = |args: Vec<OsString>, env, confined| Held { args, env, confined, made: None, says_where: ["rev-parse", "worktree"].contains(&command), finished: AtomicBool::new(false) };
     // (These two make a repository, by the member's own config: but one git
     // can then be run in, [`refs_elsewhere`].)
     if ["init", "clone"].contains(&command) {
-        return Ok(held(args.iter().map(|arg| arg.as_ref().to_owned()).collect(), MADE_WITH.iter().map(|(var, value)| (*var, value.map(OsString::from))).collect(), None));
+        return making(dir, args, at);
     }
     let args = &guarded(args, at)?[..];
     let word = |at: usize| args.get(at).and_then(|arg| arg.to_str());
@@ -1423,7 +1936,11 @@ pub fn hold_with<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(Os
             held(args.to_vec(), confined.env(), Some(confined))
         }
         // In none: said by git, which finds none made since either.
-        None => held(args.to_vec(), vec![("GIT_DIR", Some("/dev/null/none".into()))], None),
+        None => {
+            let mut env = scrubbed();
+            env.push(("GIT_DIR", Some("/dev/null/none".into())));
+            held(args.to_vec(), env, None)
+        }
     })
 }
 
@@ -1441,7 +1958,17 @@ impl Held {
 
     /// Once git has ended: what it wrote is put in its place. Its words,
     /// about the repository again.
+    ///
+    /// An `init`'s repository is there only from now on, or this says why not.
+    /// git's own words of it are not passed on, made or not: it is not where
+    /// they say.
     pub fn finish(&self, said: &str) -> Result<String, String> {
+        if let Some(made) = &self.made {
+            if !self.finished.swap(true, Ordering::AcqRel) {
+                made.settle()?;
+            }
+            return Ok(String::new());
+        }
         let Some(confined) = &self.confined else { return Ok(said.to_owned()) };
         if !self.finished.swap(true, Ordering::AcqRel) {
             confined.settle()?;
@@ -1451,6 +1978,9 @@ impl Held {
 
     /// Its answer, about the repository again where it is asked of a folder.
     pub fn answer(&self, out: Vec<u8>) -> Vec<u8> {
+        if let Some(made) = &self.made {
+            return made.named(&out);
+        }
         match &self.confined {
             Some(confined) if self.says_where => confined.named(&out),
             _ => out,
@@ -1461,7 +1991,8 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         // git was ended, or its caller stopped waiting: a worktree it made
-        // must not be left naming a folder that goes now.
+        // must not be left naming a folder that goes now. (A repository half
+        // made goes with its folder.)
         if let (Some(confined), false) = (&self.confined, *self.finished.get_mut()) {
             let _ = confined.settle();
         }
