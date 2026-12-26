@@ -3122,6 +3122,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
     let mut usage_seen: Option<Value> = None;
     // What is read and not merged yet.
     let mut unmerged = Unmerged::default();
+    let mut spoken = crate::tool_keys::Spoken::default();
     // Opened before the transcript is read, and read only after it: what
     // the journal already holds unread is looked at with the list as it
     // stood before the message the transcript brings is waiting.
@@ -3476,10 +3477,12 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
             // Where the turn ended: its end's own piece, never a later turn's
             // that the same batch holds.
             let ended_at = batch.pieces.iter().find(|piece| matches!(piece.turn, Some(pill_proto::wire::TurnMark::Ended { .. }))).map(|piece| piece.seq).or_else(|| serde_json::from_str::<crate::entries::MergeState>(&batch.state).ok().map(|state| state.seq));
+            // Never with the thread's own tools key in them.
+            let scrub = node.store().tools_key_scrub(&thread);
             let mut pieces = Vec::with_capacity(batch.pieces.len());
             for piece in batch.pieces {
                 let (seq, at) = (piece.seq, piece.at);
-                pieces.push((seq, at, serde_json::to_string(&NodeFrame::Entry(piece))?));
+                pieces.push((seq, at, crate::tool_keys::entry_json(piece, scrub.as_deref(), &mut spoken)?));
             }
             node.store().append_following(&thread, Some(&chat), &pieces, &batch.seen, &batch.arrived, &batch.answered, &batch.state)?;
             // A turn cut under its harness is run again when the hub asks for

@@ -2000,6 +2000,32 @@ pub fn tool_server_of(node: &NodeProcess, thread: &ThreadId) -> Option<(String, 
     Some((at, key))
 }
 
+/// One message to the node's tool server over HTTP, showing `key`: its
+/// status, and the session it opened, if it opened one.
+pub async fn http_tool_request(at: &str, key: &str, session: Option<&str>, method: &str) -> (u16, Option<String>) {
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": {} }).to_string();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut request = client.post(format!("http://{at}/mcp")).bearer_auth(key).header("accept", "application/json").header("content-type", "application/json").body(body);
+    if let Some(session) = session {
+        request = request.header("mcp-session-id", session);
+    }
+    let answer = request.send().await.expect("the node's tool server answers");
+    let opened = answer.headers().get("mcp-session-id").and_then(|id| id.to_str().ok()).map(str::to_owned);
+    (answer.status().as_u16(), opened)
+}
+
+/// That `old`, a thread's tools key before, is retired: a session it had
+/// opened over HTTP is refused with it (401), no relay opens with it, and
+/// the thread's last run was given another.
+pub async fn tools_key_retired(node: &NodeProcess, thread: &ThreadId, old: &str, session: &str) {
+    let (at, new) = tool_server_of(node, thread).expect("another key");
+    assert_ne!(new, old, "the last run was given another");
+    assert_eq!(http_tool_request(&at, old, Some(session), "tools/list").await.0, 401);
+    assert_eq!(http_tool_request(&at, old, None, "initialize").await.0, 401);
+    assert!(ToolClient::start_with(&at, old).await.is_err(), "no relay opens with it");
+    ToolClient::start_with(&at, &new).await.expect("the new one serves");
+}
+
 /// A stand-in for a harness's side of the tool protocol. It starts
 /// the node's tool server as a harness does, the node's own executable with
 /// `tools`, and speaks to it over its input and output.

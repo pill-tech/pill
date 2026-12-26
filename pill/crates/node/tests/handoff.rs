@@ -265,6 +265,30 @@ async fn holding(name: &str) -> (Scratch, Hub, NodeProcess, ThreadId, std::path:
     (scratch, hub, node, thread, done)
 }
 
+/// A handoff to a fresh session in the same harness retires the thread's
+/// tools key with the session before it, as a rotation does: the hub counts
+/// such a turn as the rotation, if one was due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_same_harness_fresh_session_retires_the_tools_key() {
+    let scratch = Scratch::new("handoff-same-key");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_DELAY_MS", "5")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Starts afresh where it is", STAND_IN).await;
+    assert!(turn(&hub, &thread, "Here first", STAND_IN, None, None).await.ok);
+    hub.turns_ended(&thread, 1, SOON).await;
+    let (at, old) = tool_server_of(&node, &thread).expect("its key");
+    let mut relay = ToolClient::start_with(&at, &old).await.unwrap();
+    let session = http_tool_request(&at, &old, None, "initialize").await.1.expect("a session");
+
+    let applied = turn(&hub, &thread, "Fresh session now", STAND_IN, Some(payload(5, STAND_IN, STAND_IN, "Member: x")), None).await;
+    assert!(applied.ok, "{:?}", applied.error);
+    assert_eq!(hub.turns_ended(&thread, 2, SOON).await, [TurnOutcome::Completed, TurnOutcome::Completed]);
+    until("the relay it had open ended", SOON, || relay.ended()).await;
+    tools_key_retired(&node, &thread, &old, &session).await;
+    node.stop();
+}
+
 /// NH-2 R1 minor #10: a same-harness handoff (Tier 0, a fresh session)
 /// never ends background work still running under it: refused cleanly,
 /// the work and its slot untouched, and taken once the work is done.
@@ -305,6 +329,7 @@ async fn a_drainable_slot_drains_in_its_own_chat_and_says_when_it_is_done() {
     assert_eq!((drained.slot_id.as_str(), drained.harness.as_str(), drained.lost, drained.kept), ("fg:mock", STAND_IN, false, false));
     assert!(!drained.tasks.is_empty(), "what it drained: {drained:?}");
     assert_eq!(state_of(&node, &thread, "fg:mock").as_deref(), Some("idle"));
+    until("the connection its key held open, ended with it", SOON, || stale.ended()).await;
     hub.wait("its note in the transcript", SOON, |seen| {
         seen.list(&thread).iter().any(|piece| matches!(&piece.entry, Some(EntryBody::Note { text, .. }) if text.starts_with(pill_proto::wire::DRAINED_NOTE_HEAD))).then_some(())
     })

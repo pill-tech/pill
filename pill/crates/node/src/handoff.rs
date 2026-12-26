@@ -438,6 +438,9 @@ pub async fn end_drain(node: &Arc<Node>, thread: &ThreadId, slot_id: &str, chat:
     crate::grants::forget_started(chat);
     node.engine.set_draining(chat, false);
     if let Some(key) = key {
+        // Whatever still holds its key open goes before the key is refused
+        // as a draining one no longer.
+        node.shared.tools.revoke_key(&key);
         node.shared.tools.forget_draining(&key);
     }
     // Its subagents shown on the thread are said ended with it, then what

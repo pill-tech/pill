@@ -107,6 +107,9 @@ pub struct Store {
     /// Whether [`Store::line_down_at`] is written to `meta` already: the
     /// line's loss is written once per outage, not at every reconnect.
     line_down_kept: std::sync::atomic::AtomicBool,
+    /// The tools keys each thread holds or held this run
+    /// ([`Store::tools_key`]), to be kept out of what the node says of it.
+    held_keys: crate::tool_keys::HeldKeys,
 }
 
 /// The `meta` key the time the node's line to the hub was lost is kept
@@ -1078,6 +1081,7 @@ impl Store {
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
             spool_rev: std::sync::atomic::AtomicU64::new(1),
+            held_keys: Default::default(),
             verified: Mutex::new(HashSet::new()),
             contract: (Mutex::new(false), std::sync::Condvar::new()),
             unserved: Mutex::new(HashSet::new()),
@@ -1107,6 +1111,7 @@ impl Store {
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
             spool_rev: std::sync::atomic::AtomicU64::new(1),
+            held_keys: Default::default(),
             verified: Mutex::new(HashSet::new()),
             contract: (Mutex::new(false), std::sync::Condvar::new()),
             unserved: Mutex::new(HashSet::new()),
@@ -2461,6 +2466,7 @@ impl Store {
         tx.commit()?;
         // Still under `db`: no look at the row can put the folder back.
         self.folders_mut().remove(thread);
+        self.held_keys.forget(thread);
         drop(db);
         // Nor is it said again, should a thread of the same id come.
         self.unserved.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(of, _)| of != thread.as_str());
@@ -2595,22 +2601,34 @@ impl Store {
 
     /// The key the thread's own tool server shows the node, made the first
     /// time it is wanted. It is kept like the thread's token, in this file
-    /// and nowhere else, and it stays the same for the rest of the node's
-    /// run, so a harness that is warm is not started anew for it. Every
-    /// start of the node forgets it ([`Self::clear_tools_keys`]), so the
-    /// next run makes another.
+    /// and in memory to be looked for ([`Self::tools_key_scrub`]), and it
+    /// stays the same from turn to turn, so a harness that is warm is not
+    /// started anew for it. A turn that starts the thread's session afresh,
+    /// or moves it to another harness, retires it
+    /// ([`Self::retire_tools_key`]), and every start of the node forgets it
+    /// ([`Self::clear_tools_keys`]): the next run makes another.
     pub fn tools_key(&self, thread: &ThreadId) -> anyhow::Result<String> {
         let db = self.db();
         let kept: Option<Option<String>> = db.query_row("SELECT tools_key FROM threads WHERE thread = ?1", [thread.as_str()], |row| row.get(0)).optional()?;
-        match kept {
-            Some(Some(key)) => Ok(key),
+        let key = match kept {
+            Some(Some(key)) => key,
             Some(None) => {
                 let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
                 db.execute("UPDATE threads SET tools_key = ?2 WHERE thread = ?1", params![thread.as_str(), key])?;
-                Ok(key)
+                key
             }
             None => anyhow::bail!("this node has no thread {thread}"),
-        }
+        };
+        // Before anything is given it, so nothing can say it unscrubbed.
+        self.held_keys.note(thread, &key);
+        Ok(key)
+    }
+
+    /// What scrubs the tools keys `thread` holds or held this run out of
+    /// what the node says of it; `None` when it never had one. Read from
+    /// memory alone.
+    pub fn tools_key_scrub(&self, thread: &ThreadId) -> Option<std::sync::Arc<crate::tool_keys::KeyScrub>> {
+        self.held_keys.scrub_of(thread)
     }
 
     /// Every thread's tool server key forgotten, so each is made anew the
@@ -2770,6 +2788,9 @@ impl Store {
             tx.execute("UPDATE threads SET tools_key = ?2 WHERE thread = ?1", params![thread.as_str(), key])?;
         }
         tx.commit()?;
+        if let Some(key) = &key {
+            self.held_keys.note(thread, key);
+        }
         Ok(Some(key.unwrap_or_default()))
     }
 
@@ -2799,9 +2820,12 @@ impl Store {
         Ok(())
     }
 
-    /// The thread's own tool key retired (NH-3): its slot left draining keeps
-    /// the old one, which reaches the thread no longer; the next run is made
-    /// another ([`Store::tools_key`]). The old key, if it had one.
+    /// The thread's own tool key retired: it reaches the thread no longer,
+    /// and the next run is made another ([`Store::tools_key`]). Its session
+    /// is started afresh or it moved to another harness, and what the key
+    /// opened ends with it ([`crate::tools::Tools::revoke_key_of`]); or its
+    /// slot is left draining (NH-3), which keeps the old one, its calls
+    /// refused. The old key, if it had one.
     pub fn retire_tools_key(&self, thread: &ThreadId) -> anyhow::Result<Option<String>> {
         let mut db = self.db();
         let tx = db.transaction()?;

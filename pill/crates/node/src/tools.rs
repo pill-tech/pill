@@ -90,16 +90,19 @@
 //! Node's `readline` does would cut the message there and lose it.
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use pill_proto::ThreadId;
 use pill_proto::board::{CLAIM_WAIT_MOST, READ_WAIT_MOST};
 use pill_proto::wire::{CancelToolCall, NodeFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::engine::{CALL_AWAIT_BACKGROUND, ToolServer};
 use crate::node::{Node, now_ms};
@@ -395,6 +398,55 @@ pub struct Tools {
     /// its thread moved to: a call on a connection that showed one is
     /// refused, whenever it was opened.
     draining: Mutex<HashMap<String, String>>,
+    /// Said once a key is revoked ([`Tools::revoke_key`]), by the key: held
+    /// by the connections and sessions it opened, and gone with the last.
+    revoked: Mutex<HashMap<String, Weak<watch::Sender<bool>>>>,
+}
+
+/// What a connection or session a revoked key opened ends with.
+const REVOKED: &str = "the key this connection showed is its thread's no longer";
+
+/// What a connection or session reads, until the key that opened it is
+/// revoked ([`Tools::revoke_key`]): from then on every read fails, one
+/// already waiting too, and with it the server ends as it does when its
+/// harness goes, its calls with it.
+pub struct UntilRevoked<R> {
+    read: R,
+    said: Arc<watch::Sender<bool>>,
+    /// Ends once `said` is: what wakes a read that waits.
+    revoked: BoxFuture<'static, ()>,
+}
+
+impl<R> UntilRevoked<R> {
+    /// Whether the key is revoked by now; wakes `cx` when it is, if not.
+    /// Read off `said` itself first: `revoked` may put off its word to a
+    /// task that has run for long, and is never asked again once it ended.
+    fn over(&mut self, cx: &mut Context<'_>) -> bool {
+        *self.said.borrow() || self.revoked.as_mut().poll(cx).is_ready()
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for UntilRevoked<R> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        if self.over(cx) {
+            return Poll::Ready(Err(std::io::Error::other(REVOKED)));
+        }
+        Pin::new(&mut self.read).poll_read(cx, buf)
+    }
+}
+
+impl<R: AsyncBufRead + Unpin> AsyncBufRead for UntilRevoked<R> {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<&[u8]>> {
+        let this = self.get_mut();
+        if this.over(cx) {
+            return Poll::Ready(Err(std::io::Error::other(REVOKED)));
+        }
+        Pin::new(&mut this.read).poll_fill_buf(cx)
+    }
+
+    fn consume(mut self: Pin<&mut Self>, amount: usize) {
+        Pin::new(&mut self.read).consume(amount);
+    }
 }
 
 /// What a call from a slot left draining is told (NH-3): the stale main
@@ -495,6 +547,7 @@ impl Tools {
             link: AtomicU8::new(LinkPhase::Disconnected as u8),
             http: http::Sessions::default(),
             draining: Mutex::new(HashMap::new()),
+            revoked: Mutex::new(HashMap::new()),
         })
     }
 
@@ -512,6 +565,53 @@ impl Tools {
     /// Where the thread whose draining slot shows `key` moved to, if it is one.
     pub fn draining_to(&self, key: &str) -> Option<String> {
         self.draining.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key).cloned()
+    }
+
+    /// `read`, until `key` is revoked. Made before the key is looked up
+    /// (whose it is), so one revoked between the two is seen by the one or
+    /// the other.
+    pub fn until_revoked<R>(&self, key: &str, read: R) -> UntilRevoked<R> {
+        let said = {
+            let mut revoked = self.revoked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match revoked.get(key).and_then(Weak::upgrade) {
+                Some(said) => said,
+                None => {
+                    revoked.retain(|_, said| said.strong_count() > 0);
+                    let said = Arc::new(watch::channel(false).0);
+                    revoked.insert(key.to_owned(), Arc::downgrade(&said));
+                    said
+                }
+            }
+        };
+        let mut heard = said.subscribe();
+        let revoked = Box::pin(async move {
+            // `said` is held beside this, so its word always comes.
+            let _ = heard.wait_for(|revoked| *revoked).await;
+        });
+        UntilRevoked { read, said, revoked }
+    }
+
+    /// `key` is no thread's any longer, and never will be again: whatever it
+    /// opened and is still open ends now, a relay's connection or a session
+    /// over HTTP. The store forgets it first ([`Store::retire_tools_key`]),
+    /// so nothing new opens with it. A slot left draining keeps its key
+    /// ([`Tools::mark_draining`]) until it ends.
+    pub fn revoke_key(&self, key: &str) {
+        let said = self.revoked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(key);
+        if let Some(said) = said.and_then(|said| said.upgrade()) {
+            said.send_replace(true);
+        }
+        self.http.end_key(key);
+    }
+
+    /// `thread`'s own key reaches it no longer, wherever it was copied to:
+    /// its harness's process is ended, and its next run is given another.
+    /// What the key opened ends with it.
+    pub fn revoke_key_of(&self, store: &Store, thread: &ThreadId) -> anyhow::Result<()> {
+        if let Some(key) = store.retire_tools_key(thread)? {
+            self.revoke_key(&key);
+        }
+        Ok(())
     }
 
     /// Where the line to the hub stands now: set by the link.
@@ -858,6 +958,7 @@ async fn session(node: &Arc<Node>, stream: tokio::net::TcpStream) -> anyhow::Res
     let first = tokio::time::timeout(KEY_WAIT, lines.next_line()).await??.unwrap_or_default();
     let first = serde_json::from_str::<Value>(&first).ok();
     let key = first.as_ref().and_then(|line| line.get("key").and_then(Value::as_str).map(str::to_owned));
+    let read = node.shared.tools.until_revoked(key.as_deref().unwrap_or_default(), lines.into_inner());
     // A slot left draining (NH-3) shows a key that is its thread's no
     // longer: refused with why.
     if let Some(moved_to) = key.as_deref().and_then(|key| node.shared.tools.draining_to(key).or_else(|| node.store().draining_of_tools_key(key).ok().flatten().map(|(_, to)| to))) {
@@ -875,14 +976,14 @@ async fn session(node: &Arc<Node>, stream: tokio::net::TcpStream) -> anyhow::Res
     // is refused above.
     let draining = draining_check(node, key.as_deref().unwrap_or_default());
     if named == Some(crate::cua::RELAY_SERVER) {
-        return node.shared.cua.clone().session_checked(thread, draining, lines.into_inner(), write).await;
+        return node.shared.cua.clone().session_checked(thread, draining, read, write).await;
     }
     // A hub MCP server: the same key, so the same thread, reached through
     // the node's side of the hub's MCP servers.
     if let Some(server) = named.and_then(pill_proto::mcp_relay_server_of) {
-        return node.shared.mcp.clone().session_checked(thread, server, draining, lines.into_inner(), write).await;
+        return node.shared.mcp.clone().session_checked(thread, server, draining, read, write).await;
     }
-    serve(node, thread, key.unwrap_or_default(), lines.into_inner(), write).await
+    serve(node, thread, key.unwrap_or_default(), read, write).await
 }
 
 /// The hub's tools for `thread`'s harness, a JSON-RPC message a line each
@@ -2248,6 +2349,31 @@ mod tests {
         for text in [WAIT_ON_BACKGROUND_DESCRIPTION, WAITS_INSTRUCTIONS] {
             assert!(!text.contains("Zeron") && !text.contains("chat"), "{text}");
         }
+    }
+
+    /// A key revoked ends what it opened at once, a read already waiting
+    /// and lines already buffered with it, and leaves another key's open.
+    #[tokio::test]
+    async fn a_revoked_key_ends_every_read_it_opened_and_no_other() {
+        let tools = Tools::open().unwrap();
+        let (mut ours, theirs) = tokio::io::duplex(1024);
+        let (_kept, others) = tokio::io::duplex(1024);
+        let mut lines = tools.until_revoked("tk_old", BufReader::new(theirs)).lines();
+        let mut buffered = tools.until_revoked("tk_old", BufReader::new(&b"one\ntwo\n"[..])).lines();
+        let mut other = tools.until_revoked("tk_new", BufReader::new(others)).lines();
+        ours.write_all(b"first\nsecond, unfinished").await.unwrap();
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("first"));
+        assert_eq!(buffered.next_line().await.unwrap().as_deref(), Some("one"));
+        let waiting = tokio::spawn(async move { lines.next_line().await });
+        tokio::task::yield_now().await;
+        tools.revoke_key("tk_old");
+        let ended = tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("woken").unwrap();
+        assert_eq!(ended.unwrap_err().to_string(), REVOKED);
+        assert!(buffered.next_line().await.is_err(), "a line it sent before is not taken after");
+        assert!(tokio::time::timeout(Duration::from_millis(50), other.next_line()).await.is_err(), "another key's is still open");
+        drop((buffered, other));
+        tools.until_revoked("tk_third", tokio::io::empty());
+        assert!(!tools.revoked.lock().unwrap().contains_key("tk_new"), "a key nothing holds open is let go");
     }
 
     /// A call of `wait_on_background` is made of the engine in this

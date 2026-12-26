@@ -150,8 +150,9 @@ pub trait Backend: Send + Sync + 'static {
     /// The thread whose tools key `key` is, if any.
     fn thread_of(&self, key: &str) -> Option<ThreadId>;
     /// `server` for `thread`, a line each way over `read` and `write` until
-    /// `read` ends: what a relay of that thread is served.
-    fn serve(&self, thread: ThreadId, server: Server, read: SessionRead, write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>>;
+    /// `read` ends, or `key`, which opened it, is the thread's no longer:
+    /// what a relay of that thread is served.
+    fn serve(&self, thread: ThreadId, key: &str, server: Server, read: SessionRead, write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>>;
     /// The sessions open now.
     fn sessions(&self) -> &Sessions;
 }
@@ -164,13 +165,19 @@ impl Backend for NodeBackend {
         self.0.store().thread_of_tools_key(key).ok().flatten()
     }
 
-    fn serve(&self, thread: ThreadId, server: Server, read: SessionRead, write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>> {
+    fn serve(&self, thread: ThreadId, key: &str, server: Server, read: SessionRead, write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>> {
         let node = self.0.clone();
-        match server {
-            Server::Pill => Box::pin(async move { super::serve(&node, thread, String::new(), read, write).await }),
-            Server::Cua => Box::pin(async move { node.shared.cua.clone().session(thread, read, write).await }),
-            Server::Mcp(server) => Box::pin(async move { node.shared.mcp.clone().session(thread, server, read, write).await }),
-        }
+        let read = node.shared.tools.until_revoked(key, read);
+        let key = key.to_owned();
+        Box::pin(async move {
+            // Retired since the request showed it: nothing is served.
+            anyhow::ensure!(node.store().thread_of_tools_key(&key)?.as_ref() == Some(&thread), super::REVOKED);
+            match server {
+                Server::Pill => super::serve(&node, thread, key, read, write).await,
+                Server::Cua => node.shared.cua.clone().session(thread, read, write).await,
+                Server::Mcp(server) => node.shared.mcp.clone().session(thread, server, read, write).await,
+            }
+        })
     }
 
     fn sessions(&self) -> &Sessions {
@@ -215,6 +222,12 @@ impl Sessions {
     /// and stays. Says how many ended.
     pub fn end_thread(&self, thread: &ThreadId, opened_before: Instant) -> usize {
         self.end_where(|session| session.thread == *thread && session.opened < opened_before)
+    }
+
+    /// Ends every session `key` opened: it is its thread's no longer
+    /// ([`super::Tools::revoke_key`]). Says how many ended.
+    pub fn end_key(&self, key: &str) -> usize {
+        self.end_where(|session| session.key == key)
     }
 
     /// How many sessions `thread` has open, with either server.
@@ -374,6 +387,8 @@ impl Reaped {
 /// to the session's event stream.
 pub struct Session {
     thread: ThreadId,
+    /// The thread's key that opened it. Never said.
+    key: String,
     server: Server,
     /// The pipe's end the harness's messages are written into; `None` once
     /// the session is ended, which ends the server's reading.
@@ -415,13 +430,14 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts `server` for `thread` over a new pipe.
-    pub fn start(backend: &dyn Backend, thread: ThreadId, server: Server) -> Arc<Session> {
+    /// Starts `server` for `thread`, which showed `key`, over a new pipe.
+    pub fn start(backend: &dyn Backend, thread: ThreadId, key: &str, server: Server) -> Arc<Session> {
         let (ours, theirs) = tokio::io::duplex(PIPE);
         let (their_read, their_write) = tokio::io::split(theirs);
         let (our_read, our_write) = tokio::io::split(ours);
         let session = Arc::new(Session {
             thread: thread.clone(),
+            key: key.to_owned(),
             server: server.clone(),
             input: tokio::sync::Mutex::new(Some(our_write)),
             waiting: Mutex::default(),
@@ -436,7 +452,7 @@ impl Session {
             over: std::sync::atomic::AtomicBool::new(false),
             streamed: std::sync::atomic::AtomicBool::new(false),
         });
-        let serving = backend.serve(thread.clone(), server, BufReader::new(their_read), their_write);
+        let serving = backend.serve(thread.clone(), key, server, BufReader::new(their_read), their_write);
         tokio::spawn(async move {
             if let Err(err) = serving.await {
                 tracing::debug!(%thread, error = %err, "a tool session over HTTP ended");
@@ -908,6 +924,13 @@ fn refuse(status: StatusCode, why: &str) -> Response<Body> {
     whole(status, Some(("application/json", body)))
 }
 
+/// The refusal of a request that shows no thread's key.
+fn no_key() -> Response<Body> {
+    let mut refused = refuse(StatusCode::UNAUTHORIZED, "show the thread's tools key as a bearer token");
+    refused.headers_mut().insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    refused
+}
+
 fn event(message: &Value) -> Bytes {
     let json = serde_json::to_string(message).unwrap_or_default();
     Bytes::from(format!("event: message\ndata: {json}\n\n"))
@@ -968,14 +991,12 @@ pub async fn answer<B: Backend>(backend: &B, request: Request<Incoming>) -> Resp
     let Some(server) = Server::at(request.uri().path()) else {
         return refuse(StatusCode::NOT_FOUND, "no tool server here: /mcp, /mcp/cua or /mcp/hub/<id>");
     };
-    let Some(thread) = bearer(&request).and_then(|key| backend.thread_of(key)) else {
-        let mut refused = refuse(StatusCode::UNAUTHORIZED, "show the thread's tools key as a bearer token");
-        refused.headers_mut().insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        return refused;
+    let Some((key, thread)) = bearer(&request).and_then(|key| Some((key.to_owned(), backend.thread_of(key)?))) else {
+        return no_key();
     };
     let named = session_id(&request);
     match *request.method() {
-        Method::POST => post(backend, thread, server, named, request).await,
+        Method::POST => post(backend, thread, &key, server, named, request).await,
         Method::GET => {
             let Some(id) = named else { return refuse(StatusCode::BAD_REQUEST, "a stream of notices needs a session: initialize first") };
             if !takes_events(&request) {
@@ -1000,12 +1021,16 @@ pub async fn answer<B: Backend>(backend: &B, request: Request<Incoming>) -> Resp
     }
 }
 
-async fn post<B: Backend>(backend: &B, thread: ThreadId, server: Server, named: Option<String>, request: Request<Incoming>) -> Response<Body> {
+async fn post<B: Backend>(backend: &B, thread: ThreadId, key: &str, server: Server, named: Option<String>, request: Request<Incoming>) -> Response<Body> {
     let events = takes_events(&request);
     let body = match read_body(request.into_body()).await {
         Ok(body) => body,
         Err(refused) => return *refused,
     };
+    // The body may be long in coming: the key may have been retired since.
+    if backend.thread_of(key).as_ref() != Some(&thread) {
+        return no_key();
+    }
     let (messages, batch) = match serde_json::from_slice::<Value>(&body) {
         Ok(Value::Array(many)) if !many.is_empty() => (many, true),
         Ok(one @ Value::Object(_)) => (vec![one], false),
@@ -1020,7 +1045,7 @@ async fn post<B: Backend>(backend: &B, thread: ThreadId, server: Server, named: 
             Some(session) => (session, None),
             None => return refuse(StatusCode::NOT_FOUND, "no such session: initialize again"),
         },
-        None if initializes => match backend.sessions().admit(&thread, &server, || Session::start(backend, thread.clone(), server.clone())) {
+        None if initializes => match backend.sessions().admit(&thread, &server, || Session::start(backend, thread.clone(), key, server.clone())) {
             Ok((id, session)) => (session, Some(id)),
             Err((status, why)) => return refuse(status, why),
         },
@@ -1259,7 +1284,7 @@ mod tests {
             }
         }
 
-        fn serve(&self, _thread: ThreadId, server: Server, read: SessionRead, mut write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>> {
+        fn serve(&self, _thread: ThreadId, _key: &str, server: Server, read: SessionRead, mut write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>> {
             self.served.fetch_add(1, Ordering::SeqCst);
             let release = self.release.subscribe();
             let ended = EndedOnDrop(self.ended.clone());
@@ -1697,13 +1722,38 @@ mod tests {
         assert_eq!(listed(pill.clone(), OTHER_KEY, theirs).await, 200, "another thread's stays");
     }
 
+    /// A key revoked ends every session it opened, with either server, and
+    /// no session another key opened.
+    #[tokio::test]
+    async fn a_revoked_key_ends_the_sessions_it_opened_and_no_other() {
+        let fake = Fake::new();
+        let base = listening(fake.clone()).await;
+        let (pill, cua) = (format!("{base}{PILL_PATH}"), format!("{base}{CUA_PATH}"));
+        let client = client();
+        let open = async |url: &str, key: &str| {
+            let said = post(&client, url, Some(key), None, json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {} })).send().await.unwrap();
+            said.headers().get(SESSION_HEADER).unwrap().to_str().unwrap().to_owned()
+        };
+        let (mine, _cua, theirs) = (open(&pill, KEY).await, open(&cua, KEY).await, open(&pill, OTHER_KEY).await);
+        let slow = post(&client, &pill, Some(KEY), Some(&mine), json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "slow" } })).send().await.unwrap();
+
+        assert_eq!(fake.sessions.end_key(KEY), 2);
+        fake.servers_ended(2).await;
+        assert_eq!((fake.sessions.of_thread(&fake.thread), fake.sessions.of_thread(&fake.other)), (0, 1));
+        let said = tokio::time::timeout(Duration::from_secs(5), slow.text()).await.expect("the call's response ends").unwrap();
+        assert!(said.contains("the tool session ended"), "{said}");
+        let status = async |key: &str, session: &str| post(&client, &pill, Some(key), Some(session), json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" })).send().await.unwrap().status();
+        assert_eq!(status(KEY, &mine).await, 404);
+        assert_eq!(status(OTHER_KEY, &theirs).await, 200);
+    }
+
     /// Review 2 P2: a request that comes as its session ends (a DELETE, a
     /// reap or an eviction just after the request found it) is refused or
     /// answered, never left waiting on a router that is gone.
     #[tokio::test]
     async fn a_request_sent_as_its_session_ends_is_refused_not_left_waiting() {
         let fake = Fake::new();
-        let session = Session::start(fake.as_ref(), fake.thread.clone(), Server::Pill);
+        let session = Session::start(fake.as_ref(), fake.thread.clone(), KEY, Server::Pill);
         session.end(); // DELETE / reap / eviction, just after a POST's get()
         if let Ok((asked, _)) = session.send(&[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })], false).await {
             let Asked { id, answered, .. } = asked.into_iter().next().unwrap();
@@ -1718,7 +1768,7 @@ mod tests {
     #[tokio::test]
     async fn a_stream_asked_of_an_ended_session_is_refused() {
         let fake = Fake::new();
-        let session = Session::start(fake.as_ref(), fake.thread.clone(), Server::Pill);
+        let session = Session::start(fake.as_ref(), fake.thread.clone(), KEY, Server::Pill);
         assert!(session.listen().is_some(), "a live session takes a stream");
         session.end();
         assert!(session.listen().is_none(), "an ended one never does");
@@ -1956,7 +2006,7 @@ mod tests {
     #[tokio::test]
     async fn an_id_used_again_after_its_answer_keeps_its_waiter_when_the_first_response_goes() {
         let fake = Fake::new();
-        let session = Session::start(fake.as_ref(), fake.thread.clone(), Server::Pill);
+        let session = Session::start(fake.as_ref(), fake.thread.clone(), KEY, Server::Pill);
         let (first, _) = session.send(&[json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" })], false).await.unwrap();
         let first_open = Open::new(session.clone(), Asked::waiting(&first));
         let Asked { id, answered, .. } = first.into_iter().next().unwrap();
@@ -2238,7 +2288,7 @@ mod tests {
             fn thread_of(&self, _key: &str) -> Option<ThreadId> {
                 Some("thr_01M9ECNYV31QHP2887N7N10837".parse().unwrap())
             }
-            fn serve(&self, _: ThreadId, _: Server, read: SessionRead, _write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>> {
+            fn serve(&self, _: ThreadId, _: &str, _: Server, read: SessionRead, _write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>> {
                 // Reads one line, then ends without answering it.
                 Box::pin(async move {
                     let _ = read.lines().next_line().await;
@@ -2250,7 +2300,7 @@ mod tests {
             }
         }
         let backend = Arc::new(Ends(Sessions::default()));
-        let session = Session::start(backend.as_ref(), backend.thread_of("").unwrap(), Server::Pill);
+        let session = Session::start(backend.as_ref(), backend.thread_of("").unwrap(), "", Server::Pill);
         let (asked, _) = session.send(&[json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" })], false).await.unwrap();
         let Asked { id, answered, .. } = asked.into_iter().next().unwrap();
         let said = tokio::time::timeout(Duration::from_secs(5), next_answer(id, answered)).await.unwrap().expect("an answer, not a cancel");

@@ -3980,6 +3980,84 @@ async fn a_turn_that_begins_a_version_starts_one_fresh_session_once() {
     node.stop();
 }
 
+/// A version begun from an edited message starts a session afresh, so the
+/// thread's tools key goes with the one before it, as in a rotation: the hub
+/// counts such a turn as the rotation, if one was due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_begins_a_version_retires_the_tools_key() {
+    let scratch = Scratch::new("fork-key");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_DELAY_MS", "5")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Runs again from an edit", STAND_IN).await;
+    hub.start_turn(&thread, "First question").await;
+    hub.turns_ended(&thread, 1, SOON).await;
+    let (at, old) = tool_server_of(&node, &thread).expect("its key");
+    let mut relay = ToolClient::start_with(&at, &old).await.unwrap();
+    let session = http_tool_request(&at, &old, None, "initialize").await.1.expect("a session");
+
+    let (id, mut frame) = hub.turn_frame(&thread, "First question, edited", None);
+    if let HubFrame::StartTurn(turn) = &mut frame {
+        turn.fork = Some(Fork { earlier: "member: First question".into(), carryover: false });
+    }
+    let applied = hub.order(&id, &frame).await;
+    assert!(applied.ok, "{:?}", applied.error);
+    hub.turns_ended(&thread, 2, SOON).await;
+    until("the relay it had open ended", SOON, || relay.ended()).await;
+    tools_key_retired(&node, &thread, &old, &session).await;
+    node.stop();
+}
+
+/// A rotation takes the thread's tools key away, wherever it was copied to:
+/// what it had opened (a relay, a session over HTTP) ends, nothing opens
+/// with it again, and the fresh session's run is given another. Neither key
+/// is ever said in the thread's list, the one retired included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rotation_retires_the_tools_key_and_no_key_is_said_in_the_list() {
+    let scratch = Scratch::new("rotate-key");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_DELAY_MS", "5")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Rotates its key", STAND_IN).await;
+    hub.start_turn(&thread, "First question").await;
+    hub.turns_ended(&thread, 1, SOON).await;
+    let (at, old) = tool_server_of(&node, &thread).expect("its key");
+    hub.start_turn(&thread, &format!("I was told PILL_TOOLS_KEY={old} today")).await;
+    hub.turns_ended(&thread, 2, SOON).await;
+    assert_eq!(tool_server_of(&node, &thread).unwrap().1, old, "steady while its session is");
+
+    // Held by something that is not the harness's own process.
+    let mut relay = ToolClient::start_with(&at, &old).await.unwrap();
+    relay.request("tools/list", json!({})).await.unwrap();
+    let (status, session) = http_tool_request(&at, &old, None, "initialize").await;
+    let session = session.expect("a session");
+    assert_eq!((status, http_tool_request(&at, &old, Some(&session), "tools/list").await.0), (200, 200));
+
+    let (id, mut frame) = hub.turn_frame(&thread, &format!("Now rotated, from {old}"), None);
+    if let HubFrame::StartTurn(turn) = &mut frame {
+        turn.fresh_session = true;
+    }
+    let applied = hub.order(&id, &frame).await;
+    assert!(applied.ok && applied.rotated, "{:?}", applied.error);
+    hub.turns_ended(&thread, 3, SOON).await;
+
+    let (at, new) = tool_server_of(&node, &thread).expect("another key");
+    assert_ne!(new, old);
+    until("the relay it had open ended", SOON, || relay.ended()).await;
+    assert!(ToolClient::start_with(&at, &old).await.is_err(), "no relay opens with it");
+    assert_eq!(http_tool_request(&at, &old, Some(&session), "tools/list").await.0, 401);
+    assert_eq!(http_tool_request(&at, &old, None, "initialize").await.0, 401);
+    assert_eq!(http_tool_request(&at, &new, Some(&session), "tools/list").await.0, 404, "the old key's session is gone, not the new key's");
+    ToolClient::start_with(&at, &new).await.unwrap().request("tools/list", json!({})).await.unwrap();
+
+    hub.start_turn(&thread, &format!("And the new one is {new}, was {old}.")).await;
+    hub.turns_ended(&thread, 4, SOON).await;
+    let list = hub.seen(|seen| serde_json::to_string(seen.list(&thread)).unwrap());
+    assert!(!list.contains(&old) && !list.contains(&new), "{list}");
+    assert!(list.contains("I was told PILL_TOOLS_KEY=[REDACTED] today") && list.contains("And the new one is [REDACTED], was [REDACTED]."), "{list}");
+    node.stop();
+}
+
 /// A session rotated in place (`fresh_session`): the same thread's next
 /// turn runs on a fresh harness session, given the hub's continuity brief
 /// (`rotation_brief`) before its context and words, with a divider in its
@@ -7018,6 +7096,10 @@ async fn a_tool_dropped_by_a_resumed_turns_order_stays_listed_and_a_fresh_sessio
     assert!(applied.ok, "{:?}", applied.error);
     hub.turns_ended(&thread, 3, SOON).await;
     assert!(runs_logged(&log)[2]["resume"].is_null(), "the version begins in a fresh session");
+    // The last session's tool server ended with its key: the fresh session's
+    // process starts its own.
+    until("the last session's tool server ended", SOON, || harness.ended()).await;
+    let mut harness = ToolClient::start(&node, &thread).await;
     assert_eq!(harness.list().await, ["keep_it"], "a fresh session is listed no stub");
     let why = harness.call("drop_by_hash", "x").await.expect_err("never offered to this session");
     assert!(why.contains("no tool named drop_by_hash"), "{why}");
