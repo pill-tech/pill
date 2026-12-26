@@ -576,6 +576,7 @@ test("pending closes are cleared (M2): closed there already, refused for good, c
   await named.owed.back({ node: "n", id: "a" });
   await named.owed.back({ node: "n", id: "a" });
   assert.equal(named.asked.length, 1, "a list names it: closed at once, once");
+  assert.deepEqual([named.owed.size(), named.waits()], [0, false], "and no clock is left running for it (M4)");
   const o = owing(() => "This machine is offline");
   o.owed.add({ node: "n", id: "a" });
   o.owed.done({ node: "n", id: "a" });
@@ -626,6 +627,16 @@ test("a node no machine has (R5): a cloud sandbox once the machines are known, t
   s.setNodeNames({ mac: "Studio" }, true);
   await settle();
   assert.deepEqual([s.nodeName("box"), s.isSandboxNode("mac"), s.nodeName("mac")], ["Fix the login page", false, "Studio"]);
+  // Opened again (M1): its rows come in once more, none at first, then some, then all. What was known holds till then.
+  s.setNodeNames({}, false);
+  await settle();
+  assert.deepEqual([s.isSandboxNode("mac"), s.nodeName("mac")], [false, "Studio"], "never a cloud sandbox for a moment");
+  s.setNodeNames({ nas: "Home server" }, false);
+  await settle();
+  assert.deepEqual([s.nodeName("mac"), s.nodeName("nas")], ["Studio", "Home server"]);
+  s.setNodeNames({ nas: "Home server" }, true);
+  await settle();
+  assert.deepEqual([s.isNamed("mac"), s.nodeName("nas")], [false, "Home server"], "one removed meanwhile is gone");
 });
 
 test("input: numbered from 1, never 0, strictly up; a new viewer numbers from 1 again under a new id", () => {
@@ -876,6 +887,25 @@ test("registry (M2): watched again after the line or its machine was away, what 
   assert.deepEqual(seen, ["resubscribing", "data", "resubscribed"], "each screen is told where it starts and ends");
   assert.equal(reg.hold("n", "t", () => {}).resuming, false);
   reg.drop("n", "t");
+});
+
+test("registry (M3): put back while its machine is away, a screen is told so, till that is back or it is watched again", () => {
+  for (const back of [{ kind: "node_state", online: true }, { kind: "resubscribed", session: {} }]) {
+    const c = fakeClient();
+    const reg = createRegistry(c);
+    const h = reg.hold("n", "t", () => {});
+    assert.equal(h.waiting, false);
+    c.say("n", "t", { kind: "node_state", online: false });
+    h.release();
+    const again = reg.hold("n", "t", () => {});
+    assert.deepEqual([again.first, again.waiting], [false, true], "Reconnecting, as on a screen that stayed");
+    c.say("n", "t", back);
+    assert.equal(reg.hold("n", "t", () => {}).waiting, false, back.kind);
+    // Ended and let go of, there is nothing to wait for.
+    c.say("n", "t", { kind: "node_state", online: false });
+    c.say("n", "t", { kind: "exit", seq: 1, exit_code: 0 });
+    reg.drop("n", "t");
+  }
 });
 
 test("registry (M4): one that ended on a screen keeps its output, tab to tab and once its machine has let go of it, until it is dropped", async () => {

@@ -159,7 +159,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     redpill("views_ux_v2", "Views: another View from the open one's name, how old its data is, an earlier version previewed, and shapes a new one starts from"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
-    hidden("terminal", "Terminal: a screen of its own, and its launchers"),
+    // The hub and its nodes open terminals whatever is said here: unsaid, a
+    // thread's own drawer is the one way to one.
+    redpill("terminal", "Terminal: a screen of its own, and its launchers"),
     redpill("vault_sync_ui", "Password manager sync in Settings, Vault"),
     // The hub waits for it too: where it is unsaid, Dashlane is neither found,
     // added nor synced (`pill-hub`'s `vault_sync::DASHLANE_FEATURE`).
@@ -519,6 +521,18 @@ mod tests {
         for public in ["0.1.1", "1.0.0", "1.0.1", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None, "vault_sync_ui") && offers(public, Some("vault_sync_ui"), "vault_sync_ui"), "{public}");
             assert!(!offers(public, Some("vault_sync_ui"), "vault_sync_dashlane"), "{public}");
+        }
+    }
+
+    /// Lived with on Redpill first: a public build keeps a thread's drawer
+    /// and has no Terminal of its own, unless told to.
+    #[test]
+    fn the_terminal_is_offered_by_a_redpill_build_and_no_public_one() {
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "terminal").map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:terminal");
+        assert!(offers("1.0.2-redpill.2", None) && !offers("1.0.2-redpill.2", Some("-terminal")));
+        for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("terminal")), "{public}");
         }
     }
 

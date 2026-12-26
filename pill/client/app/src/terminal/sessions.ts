@@ -65,12 +65,16 @@ export const sessionsNow = (): readonly TerminalSessionInfo[] => list.now;
 /** The machines of the terminals held that a list may still speak of (not of those that ended here, kept to read). */
 export const nodesHeld = (): string[] => list.nodes();
 
-/** The machines' names, by node id, for the tabs' words. `whole`: they are all there are, though there be none. */
+/**
+ * The machines' names, by node id, for the tabs' words. `whole`: they are all there are, though there be none; until
+ * then (the screen opened again, its rows still to come) those known before stay beside them.
+ */
 export function setNodeNames(m: Record<string, string>, whole: boolean): void {
   if (whole) setMachinesKnown(true);
   const was = names();
-  if (Object.keys(m).length === Object.keys(was).length && Object.entries(m).every(([k, v]) => was[k] === v)) return;
-  setNames(m);
+  const now = whole ? m : { ...was, ...m };
+  if (Object.keys(now).length === Object.keys(was).length && Object.entries(now).every(([k, v]) => was[k] === v)) return;
+  setNames(now);
 }
 
 /** Cloud sandboxes' names, by their links' ids: added to as they are read, and kept once one is gone (its tab may not be). */

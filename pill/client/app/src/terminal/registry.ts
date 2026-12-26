@@ -55,6 +55,8 @@ interface Entry {
   catchingUp: boolean;
   /** Being watched again by the client (`resubscribing` until `resubscribed`): output that comes is what was missed. */
   resuming: boolean;
+  /** Its machine is away (`node_state`), until that is back or it is watched again. */
+  away: boolean;
   /** It ended while a screen had it: kept to read, whatever becomes of it on its machine, until it is closed here. */
   ended: boolean;
   /** All an ended one said has come (its exit, or nothing more in `graceMs`). */
@@ -76,7 +78,7 @@ export interface Hold {
   first: boolean;
   /** Whether it was lagging when this screen took it: its screen shows Catching up until `resubscribed`. */
   catchingUp: boolean;
-  /** Whether it was refused for now when this screen took it: Reconnecting until `resubscribed`. */
+  /** Whether it was refused for now, or its machine was away, when this screen took it: Reconnecting until that is back or `resubscribed`. */
   waiting: boolean;
   /** Whether it was being watched again when this screen took it: what comes was said before, until `resubscribed`. */
   resuming: boolean;
@@ -129,11 +131,14 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
         e.catchingUp = true;
       } else if (k.kind === "status") {
         e.ended ||= k.exited && e.refs > 0;
+      } else if (k.kind === "node_state") {
+        e.away = !k.online;
       } else if (k.kind === "resubscribing") {
         e.resuming = true;
       } else if (k.kind === "resubscribed") {
         e.catchingUp = false;
         e.resuming = false;
+        e.away = false;
         e.ended ||= k.session.exited && e.refs > 0;
         if (e.settle) e.settle.yes(k.session);
         else e.ready = Promise.resolve(k.session);
@@ -170,6 +175,7 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
     e.over = true;
     e.catchingUp = false;
     e.resuming = false;
+    e.away = false;
     const exit = e.kept.at(-1)?.exit;
     e.ready = Promise.resolve({ id: e.id, node: e.node, exited: true, ...(exit ? { exit_code: exit.exit_code } : {}) } as TerminalSessionInfo);
     void client.terminalUnsubscribe({ node: e.node, terminalId: e.id }).catch(() => undefined);
@@ -215,7 +221,7 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
         give(e, onEvent);
       } else {
         // Listened to before it is subscribed: the window comes as events ahead of the subscribe's answer.
-        const made: Entry = { node, id, refs: 0, listeners: new Set(), kept: [], keptB64: 0, lastSeq: 0, catchingUp: false, resuming: false, ended: false, whole: false, answered: false, over: false, ready: Promise.resolve(null as unknown as TerminalSessionInfo) };
+        const made: Entry = { node, id, refs: 0, listeners: new Set(), kept: [], keptB64: 0, lastSeq: 0, catchingUp: false, resuming: false, away: false, ended: false, whole: false, answered: false, over: false, ready: Promise.resolve(null as unknown as TerminalSessionInfo) };
         entries.set(key, made);
         const asked = client.terminalSubscribe({ node, terminalId: id });
         made.ready = asked;
@@ -244,7 +250,7 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
         ready: entry.ready,
         first,
         catchingUp: entry.catchingUp,
-        waiting: !!entry.settle,
+        waiting: !!entry.settle || entry.away,
         resuming: entry.resuming,
         again: () => give(entry, onEvent),
         release() {

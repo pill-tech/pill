@@ -70,6 +70,7 @@ async fn a_stable_hub_offers_only_what_is_stable_even_to_a_client_that_names_mor
     assert!(offered(&welcome).contains(&"feat:integration_code_sign_in".to_owned()), "{:?}", welcome.features);
     assert!(!welcome.features.iter().any(|f| f == "feat:pill_link_cards"), "cards are Redpill's alone");
     assert!(!welcome.features.iter().any(|f| f == "feat:outward_email_cal_drafts"), "no draft's card, and no send held for one");
+    assert!(!welcome.features.iter().any(|f| f == "feat:terminal"), "named by the client, and Redpill's alone all the same");
     assert!(CLIENT_FEATURES.iter().all(|wire| welcome.features.iter().any(|f| f == wire)), "what both have is still said: {:?}", welcome.features);
     assert!(!log.contains("PILL_FEATURES"), "{log}");
     for graduated in GRADUATED {
@@ -110,6 +111,7 @@ async fn a_redpill_hub_offers_what_is_soaking_and_never_what_is_unfinished() {
         assert!(welcome.features.iter().any(|f| f == "feat:pill_link_cards"), "{name}: cards are lived with on Redpill");
         // Lived with on Redpill alone until real accounts have used it.
         assert!(welcome.features.iter().any(|f| f == "feat:outward_email_cal_drafts"), "{name}");
+        assert!(welcome.features.iter().any(|f| f == "feat:terminal"), "{name}");
         for unfinished in at(&[FeatureStage::Hidden]) {
             assert!(!welcome.features.contains(&unfinished), "{name} offers {unfinished}");
         }
@@ -118,9 +120,9 @@ async fn a_redpill_hub_offers_what_is_soaking_and_never_what_is_unfinished() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_told_by_name_offers_unfinished_parts_and_logs_a_name_it_does_not_know() {
-    let env = [("PILL_APP_VERSION", "0.1.1+abc123"), ("PILL_FEATURES", "none,inbox_history,feat:terminal,no_such_part")];
+    let env = [("PILL_APP_VERSION", "0.1.1+abc123"), ("PILL_FEATURES", "none,inbox_history,feat:synced_drafts,no_such_part")];
     let (welcome, log) = welcomed("gates-told", &env, &[]).await;
-    assert_eq!(welcome.features, ["feat:inbox_history", "feat:terminal"]);
+    assert_eq!(welcome.features, ["feat:inbox_history", "feat:synced_drafts"]);
     let warned: Vec<&str> = log.lines().filter(|line| line.contains("PILL_FEATURES")).collect();
     assert_eq!(warned.len(), 1, "said once: {log}");
     assert!(warned[0].contains("no_such_part") && !warned[0].contains("inbox_history"), "{}", warned[0]);

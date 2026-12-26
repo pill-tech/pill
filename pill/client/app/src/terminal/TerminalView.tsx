@@ -379,9 +379,10 @@ export function TerminalView(props: {
     };
     const hold = terminals().hold(node, id, heard);
     resuming ||= hold.resuming;
-    // Put back while what it missed is still to come: that is waited for, as any output from before is, but not for as
-    // long as its machine may be away. Fitted then as a pane that stayed is; it is drawn as from before all the same.
-    const late = hold.resuming || hold.catchingUp || hold.waiting ? setTimeout(() => !mayFit && write("", () => ((mayFit = true), fitNow())), MISSED_MS) : undefined;
+    // Put back, what it missed may be still to come, or be asked for again before what was kept is drawn: that is waited
+    // for, as any output from before is, but not for as long as its machine may be away. Fitted then as a pane that
+    // stayed is; it is drawn as from before all the same.
+    const late = !hold.first ? setTimeout(() => !mayFit && write("", () => ((mayFit = true), fitNow())), MISSED_MS) : undefined;
     if (hold.catchingUp || hold.waiting) stand({ ...now, catching: hold.catchingUp, offline: hold.waiting });
     const caughtUp = t.onWriteParsed(() => {
       if (!missed) return;

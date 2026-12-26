@@ -124,6 +124,34 @@ test("a cloud sandbox: opened from Settings and the picker by its link alone, Di
     const k3 = `${third.node}/${third.id}`;
     assert.ok(await until(async () => (await textOf(app, k3)) !== null, 20_000), "drawn");
 
+    step("put back, and asked for again before what was kept is drawn: fitted all the same (M2)");
+    const cols3 = () => app.run(`globalThis.__pillTerminals?.[${J(k3)}]?.size().cols ?? 0`);
+    const wide3 = await until(cols3, 10_000);
+    await go({ kind: "terminal", node: first.node, session: first.id });
+    assert.ok(await until(async () => (await activeKey(app)) === k1, 1_000, 20), "another tab");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 900, deviceScaleFactor: 0, mobile: false });
+    // As its pane has it (the test hook is set in that same step), it is asked for again, and its machine does not answer.
+    await app.run(`(() => {
+      const p = __pill.the(), real = p.terminalAsk, all = globalThis.__pillTerminals;
+      let it;
+      globalThis.__unanswered = 0;
+      globalThis.__answer = () => { p.terminalAsk = real; p.resubscribeTerminals(); };
+      Object.defineProperty(all, ${J(k3)}, { configurable: true, enumerable: true, get: () => it, set: (v) => {
+        it = v;
+        p.terminalAsk = () => (globalThis.__unanswered++, new Promise(() => {}));
+        p.resubscribeTerminals();
+      } });
+      __pill.go({ project: null, screen: ${J({ kind: "terminal", node: third.node, session: third.id })} });
+      return true;
+    })()`);
+    assert.ok(await until(async () => ((n) => n > 1 && n < wide3 - 20)(await cols3()), 10_000), `fitted with no answer yet: ${wide3} then ${await cols3()}`);
+    assert.ok((await app.run("globalThis.__unanswered")) > 0, "it was asked for again");
+    assert.equal(await app.run(`globalThis.__pillTerminals[${J(k3)}].replaying()`), true, "and what it missed is still to come");
+    await app.run("(globalThis.__answer(), true)");
+    assert.ok(await until(() => app.run(`globalThis.__pillTerminals[${J(k3)}].replaying() === false`), 10_000), "answered: live again");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
+    assert.ok(await until(async () => (await cols3()) === wide3, 10_000), `and to the wider one: ${await cols3()}`);
+
     step("its link dropped: Reconnecting, its tabs kept past the lists; Disconnected in Settings; off the picker");
     await app.run(`(() => { globalThis.__copied = []; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => "", writeText: async (t) => void globalThis.__copied.push(t) } }); return true; })()`);
     const osc = (w) => `printf '\\033]52;c;${Buffer.from(w).toString("base64")}\\007'`;
@@ -139,15 +167,14 @@ test("a cloud sandbox: opened from Settings and the picker by its link alone, Di
     assert.equal((await tabs()).length, 3, `its tabs stay: ${J(await tabs())}`);
     assert.doesNotMatch((await textOf(app, k3)) ?? "", /MISSED_42/);
 
-    step("put back at once while it is being asked for again, in a narrower window: fitted all the same (R4)");
-    const cols3 = () => app.run(`globalThis.__pillTerminals?.[${J(k3)}]?.size().cols ?? 0`);
-    const wide3 = await until(cols3, 10_000);
+    step("put back at once while it is being asked for again, in a narrower window: fitted all the same (R4), and Reconnecting (M3)");
     await app.run("(__pill.the().resubscribeTerminals(), true)");
     await go({ kind: "terminal", node: first.node, session: first.id });
     assert.ok(await until(async () => (await activeKey(app)) === k1, 1_000, 20), "another tab");
     await app.send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 900, deviceScaleFactor: 0, mobile: false });
     await go({ kind: "terminal", node: third.node, session: third.id });
     assert.ok(await until(async () => ((n) => n > 1 && n < wide3 - 20)(await cols3()), 10_000), `fitted while its machine is away: ${wide3} then ${await cols3()}`);
+    assert.equal(await strip(), "Reconnecting", "it says its machine is away, as it did before it was put back");
     assert.equal(await app.run(`globalThis.__pillTerminals[${J(k3)}].replaying()`), true, "what it missed is still to come, as output from before");
     await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
     assert.ok(await until(async () => (await cols3()) === wide3, 10_000), `and to the wider one: ${await cols3()}`);

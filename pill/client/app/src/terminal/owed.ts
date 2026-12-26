@@ -29,21 +29,26 @@ export function createOwed({ close, closed, now = Date.now, later = (fn, ms) => 
   const keyOf = (t: OwedTerminal) => `${t.node}/${t.id}`;
   let undo: (() => void) | null = null;
   let wait = OWED_FIRST_MS;
+  /** Owed no more; with nothing left, the clock stops. */
+  const settle = (key: string) => {
+    owed.delete(key);
+    if (owed.size === 0) (undo?.(), (undo = null));
+  };
 
   const ask = async (key: string) => {
     const o = owed.get(key);
     if (!o || o.asking) return;
-    if (now() >= o.until) return void owed.delete(key);
+    if (now() >= o.until) return settle(key);
     o.asking = true;
     try {
       await close(o.t);
-      owed.delete(key);
+      settle(key);
       closed?.(o.t);
     } catch (err) {
       // Closed there already, or refused for good: nothing is owed. Away still, it is asked again.
       const reason = reasonOf(err);
       if (isAway(reason)) return void (o.asking = false);
-      owed.delete(key);
+      settle(key);
       if (reason.includes(NOT_FOUND)) closed?.(o.t);
     }
   };
@@ -71,9 +76,6 @@ export function createOwed({ close, closed, now = Date.now, later = (fn, ms) => 
     /** It is there now (a list named it): closed at once. */
     back: (t: OwedTerminal): Promise<void> => ask(keyOf(t)),
     /** Closed, by whichever way: nothing is owed. */
-    done(t: OwedTerminal): void {
-      owed.delete(keyOf(t));
-      if (owed.size === 0) (undo?.(), (undo = null));
-    },
+    done: (t: OwedTerminal): void => settle(keyOf(t)),
   };
 }
