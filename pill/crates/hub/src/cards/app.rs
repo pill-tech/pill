@@ -268,9 +268,9 @@ pub async fn read(way: &WayIn, actor: &Actor, name: &str, args: Value) -> Result
             let card = cards.blocking(move |_| found(&c, &id)).await??;
             let to = drawn_in(drawn.as_ref().map(|(t, p)| (t, p.as_ref())), &card)?;
             if !cards.hears(to.as_ref().or(card.thread.as_ref())).await? {
-                return Err("Not sent: this card's thread is archived. Restore it first".into());
+                return Err("Not sent: this card's thread is settled. Restore it first".into());
             }
-            action(&cards, &card, a.payload, now, to)?;
+            action(&cards, &card, a.payload, now, to).await?;
             Ok(json!({ "ok": true }))
         }
         APPROVAL_READ => {
@@ -523,13 +523,21 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
 /// strings, keys and depth within theirs, the actions the card declares (a
 /// card kept in Pill need declare none) and its schema, the same
 /// per-card minute and day limits) and handed to the card's thread, so the
-/// app's frame can never do more than a pill.link page.
-pub(crate) fn action(cards: &Cards, card: &Card, payload: Value, now: Millis, to: Option<ThreadId>) -> Result<(), String> {
+/// app's frame can never do more than a pill.link page. As there, the rate
+/// is taken before anything of the payload is checked, so one that does not
+/// fit counts too, and the schema check (one compile, one validation) runs
+/// off the runtime.
+pub(crate) async fn action(cards: &Cards, card: &Card, payload: Value, now: Millis, to: Option<ThreadId>) -> Result<(), String> {
     let CardPayload::InteractiveHtml { action_schema, actions, .. } = &card.payload else {
         return Err(super::schema::NO_ACTIONS.into());
     };
     if card.status(now) == CardStatus::Revoked {
         return Err("this card was revoked".into());
+    }
+    match cards.limiter.take(&card.id, now) {
+        Ok(()) => {}
+        Err(http::Limited::Minute) => return Err("too many actions: try again in a minute".into()),
+        Err(http::Limited::Day) => return Err("this card took all its actions for today".into()),
     }
     if serde_json::to_vec(&payload).map(|b| b.len()).unwrap_or(usize::MAX) > http::ACTION_BODY_MOST {
         return Err(format!("an action is at most {} KiB", http::ACTION_BODY_MOST / 1024));
@@ -539,12 +547,8 @@ pub(crate) fn action(cards: &Cards, card: &Card, payload: Value, now: Millis, to
     }
     http::action_shape_ok(&payload, 0)?;
     super::schema::declared(&payload, actions, card.visibility)?;
-    http::action_fits(&payload, action_schema.as_ref())?;
-    match cards.limiter.take(&card.id, now) {
-        Ok(()) => {}
-        Err(http::Limited::Minute) => return Err("too many actions: try again in a minute".into()),
-        Err(http::Limited::Day) => return Err("this card took all its actions for today".into()),
-    }
+    let schema = action_schema.clone();
+    let payload = cards.blocking(move |_| http::action_fits(&payload, schema.as_ref()).map(|()| payload)).await??;
     match to {
         Some(thread) => cards.deliver_action_to(card, thread, payload),
         None => cards.deliver_action(card, payload),

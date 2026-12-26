@@ -27,10 +27,20 @@
 //!   `unevaluatedProperties` or `unevaluatedItems` the validator walks the
 //!   parts beside it again, so one within another is walked 2.6^n times:
 //!   at most [`SCHEMA_UNEVALUATED_MOST`] within one another, and
-//!   [`SCHEMA_WORK_MOST`] with every walk counted. It reads the
-//!   `properties` beside one for their names alone, so an object closed
-//!   within a property of a closed object adds no walk, and is not counted
-//!   as within it.
+//!   [`SCHEMA_WORK_MOST`] with every walk counted. The `properties` beside
+//!   an `unevaluatedProperties` are walked once all the same, so an object
+//!   closed within a property of a closed object adds no walk, and is not
+//!   counted as within it.
+//! - **That once is the crate's doing, so look again when it is upgraded.**
+//!   As read in `jsonschema` 0.66.1: where `unevaluatedProperties` checks
+//!   the `properties` beside it (`checked_by_unevaluated`,
+//!   `keywords/properties.rs`), `properties` itself says yes without
+//!   looking (`CheckedBySiblingValidator`, `keywords/required.rs`); where
+//!   it does not, it takes their names alone. Both compile those schemas,
+//!   but a compiled one is reused by where it is (`find_compiled`,
+//!   `compiler.rs`), so compiling does not double at each level either. A
+//!   version that walks or compiles them twice makes the count here too
+//!   low.
 //! - **That is the yes or no** (`is_valid`). Saying why (`iter_errors`,
 //!   `validate`) walks the branches of an `anyOf` or `oneOf` that failed
 //!   once more at each level of them: up to `work` times how deep they
@@ -43,10 +53,11 @@
 //!   when the card is made.
 //! - **Bounded bodies.** What is checked is already held to
 //!   `ACTION_BODY_MOST`, its depth and its strings (`http.rs`).
-//! - **Paid for first, off the runtime.** A public `POST /action` takes its
-//!   card's rate limit before anything is checked, and the check (one
-//!   compile, one validation) runs on a blocking thread (`Cards::blocking`),
-//!   as do the checks when a card is made or changed.
+//! - **Paid for first, off the runtime.** An action, by a public `POST
+//!   /action` or from the app's frame, takes its card's rate limit before
+//!   its body is checked, and the schema check (one compile, one validation)
+//!   runs on a blocking thread (`Cards::blocking`), as do the checks when a
+//!   card is made or changed.
 
 use std::collections::{HashMap, HashSet};
 
@@ -253,9 +264,11 @@ impl<'a> Expansion<'a> {
             match keyword.as_str() {
                 "unevaluatedProperties" | "unevaluatedItems" => unevaluated += 1,
                 "if" => condition = within.work,
-                // An `unevaluated*` beside these takes their names and walks
-                // none of them again, so one in here is not within it: only
-                // as deep as it is itself. What does walk them again (an
+                // Beside an `unevaluatedProperties` these are walked once,
+                // never by two keywords (as of `jsonschema` 0.66.1: see the
+                // module's words, and look again when it is upgraded), so
+                // one in here is not within it: only as deep as it is
+                // itself. What does walk them again (an
                 // `unevaluated*` further out, over an `anyOf` say) counts
                 // that depth and its own.
                 "properties" => {
