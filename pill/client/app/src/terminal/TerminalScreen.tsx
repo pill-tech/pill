@@ -6,7 +6,8 @@
 //   terminal already open there, else where they are turned on; `#/terminal/<node>/<session>` shows that one.
 // - Tabs: every terminal open on any machine, as tokens (machine, program, folder). Closing one that runs a program
 //   asks first, naming the program (`terminalStatus`); an idle or ended one closes at once. `+` opens a new one on any
-//   machine, cloud node or sandbox online.
+//   machine, cloud node or cloud sandbox online. A thread's sandbox is no machine of the workspace: it is read off the
+//   hub's `sandboxes.list` and opened by its link's own id (`sandboxes.ts`), its thread's title its name.
 // - Tools, all pills: Find (⌘F on an Apple device, Ctrl+Shift+F elsewhere, so the shell keeps Ctrl+F), Split
 //   (two side by side, 960px wide or more), Clear and type size (− / 100% / +, kept on this device).
 // - A finger (phone and tablet): the session is a pill that opens a sheet of them, with the tools its bar has no room for; the touch keys (Esc, Tab, Ctrl
@@ -22,10 +23,12 @@ import type { Row, TerminalSessionInfo } from "@pill/sync";
 import { Confirm, Sheet } from "../kit/Sheet";
 import { Empty } from "../kit/States";
 import { Menu } from "../kit/Menu";
-import type { MenuLine } from "../kit/Menu";
+import type { MenuChoice } from "../kit/Menu";
 import { toast } from "../kit/Toast";
+import type { ToastAction } from "../kit/Toast";
 import { go, goBack, phone, place, replacePlace, settingsAt } from "../route";
-import { the, useHealth, useRowsLoaded } from "../sync";
+import { useModel } from "../model";
+import { read, the, useHealth, useRowsLoaded } from "../sync";
 import { mode } from "../theme";
 import { Ic, str } from "../ui";
 import { nodeOnline } from "../files/explorer";
@@ -34,10 +37,13 @@ import { SyncChromeStatus } from "../shell/InitialSync";
 import { setSearching } from "../search/Search";
 import { TerminalView } from "./TerminalView";
 import type { ViewApi } from "./TerminalView";
-import { NODE_TOO_OLD, NOT_FOUND, REMOTE_OFF, reasonOf, wordOf } from "./reasons";
-import { createCloser, createSlots } from "./screen";
+import { NODE_TOO_OLD, NOT_FOUND, REMOTE_OFF, isAway, reasonOf, wordOf } from "./reasons";
+import { LostSandboxes, nodesAway, readSandboxes } from "./sandboxes";
+import type { TerminalSandbox } from "./sandboxes";
+import { exitOf } from "./pane";
+import { createCloser, createSlots, doneWithin } from "./screen";
 import type { CloseAsk } from "./screen";
-import { dropSession, listAsked, listed, nodeName, programOf, putSession, sessionLabel, sessionWords, sessionsNow, setNodeNames, terminalNotes, terminalSessions } from "./sessions";
+import { dropLater, dropSession, isNamed, isSandboxNode, listAsked, listed, nameSandboxes, nodeName, nodesHeld, programOf, putSession, sessionLabel, sessionWords, sessionsNow, setNodeNames, terminalNotes, terminalSessions } from "./sessions";
 import { fontStep, keepFontPct, keptFontPct } from "./theme";
 import { withModifiers } from "./input";
 import { terminals } from "./live";
@@ -56,16 +62,24 @@ export interface Target {
   tooOld?: boolean;
   /** What stands in the way of one there, as a token; none, and it is ready. */
   note?: string;
+  /** What tells it from another of its name, as tokens (a sandbox's project, its provider). */
+  facts?: string[];
 }
 
-const KIND_WORD: Record<Target["kind"], string> = { machine: "Machine", cloud: "Cloud node", sandbox: "Sandbox" };
+const KIND_WORD: Record<Target["kind"], string> = { machine: "Machine", cloud: "Cloud node", sandbox: "Cloud sandbox" };
+/** Over the places of each kind, where more than one kind is listed. */
+const KIND_HEAD: Record<Target["kind"], string> = { machine: "Machines", cloud: "Cloud nodes", sandbox: "Cloud sandboxes" };
 const KIND_ICON: Record<Target["kind"], string> = { machine: "i-laptop", cloud: "i-server", sandbox: "i-cloud" };
 
-/** Every place a terminal can start, from the node rows and what Health says is online, in the picker's order. */
-export function targetsOf(nodes: readonly Row[], online: (n: Row) => boolean): Target[] {
-  const out: Target[] = [];
+/**
+ * Every place a terminal can start, in the picker's order: the node rows Health says are online, and the threads'
+ * sandboxes a terminal can be opened in now, each by its link's own id (one with a node row too is listed once).
+ */
+export function targetsOf(nodes: readonly Row[], online: (n: Row) => boolean, sandboxes: readonly TerminalSandbox[] = []): Target[] {
+  const out: Target[] = sandboxes.filter((s) => s.open).map((s) => ({ node: s.node, name: s.name, kind: "sandbox", watchOnly: false, facts: s.facts }));
+  const listed = new Set(sandboxes.map((s) => s.node));
   for (const n of nodes) {
-    if (n.revoked || !online(n)) continue;
+    if (n.revoked || !online(n) || listed.has(str(n.id))) continue;
     const kind: Target["kind"] = isMachine(n) ? "machine" : n.agent_managed ? "cloud" : str(n.sandbox) ? "sandbox" : "machine";
     out.push({ node: str(n.id), name: str(n.name) || KIND_WORD[kind], kind, watchOnly: kind === "machine" && !n.remote_commands });
   }
@@ -84,8 +98,28 @@ export function targetsNoted(targets: readonly Target[], notes: readonly { node:
   return [...out.filter((t) => !t.note), ...out.filter((t) => t.note)];
 }
 
+/** The places of each kind, under its name (`head`: none over machines alone). */
+export function targetGroups(targets: readonly Target[]): { kind: Target["kind"]; head: string; targets: Target[] }[] {
+  const kinds = (["machine", "cloud", "sandbox"] as const).filter((k) => targets.some((t) => t.kind === k));
+  return kinds.map((kind) => ({ kind, head: kinds.length > 1 || kind !== "machine" ? KIND_HEAD[kind] : "", targets: targets.filter((t) => t.kind === kind) }));
+}
+
+/** The first `most` places, half of them at least left to the sandboxes where there are both: many machines never hide every sandbox. */
+export function startsShown(targets: readonly Target[], most: number): Target[] {
+  if (targets.length <= most) return [...targets];
+  const boxes = targets.filter((t) => t.kind === "sandbox");
+  const rest = targets.filter((t) => t.kind !== "sandbox");
+  const room = Math.max(most - rest.length, Math.min(boxes.length, Math.floor(most / 2)));
+  return [...rest.slice(0, most - room), ...boxes.slice(0, room)];
+}
+
 /** How long a list of terminals is kept before it is asked for again while the screen shows. */
 const LIST_EVERY_MS = 15_000;
+/** The same of the cloud sandboxes, whose list asks each provider: read again sooner as a picker is reached for (`SANDBOXES_FRESH_MS`). */
+const SANDBOXES_EVERY_MS = 60_000;
+const SANDBOXES_FRESH_MS = 10_000;
+/** The most a refusal waits for the name of the sandbox it is about. */
+const NAME_WAIT_MS = 1_500;
 /** The last terminal shown, on this device, for `#/terminal`. */
 const KEPT_ACTIVE = "pill.terminal.active";
 /** The most places to start one that the page with none open shows. */
@@ -145,7 +179,11 @@ export function TerminalScreen(): JSX.Element {
   const { rows: nodeRows, loaded: nodesLoaded } = useRowsLoaded("node", () => ({ kind: "node", order: [{ field: "name" }] }));
   const health = useHealth();
   const online = (n: Row) => nodeOnline(n, health()?.places as Row[] | undefined);
-  const targets = createMemo(() => targetsNoted(targetsOf(nodeRows(), online), terminalNotes()));
+  const m = useModel();
+  // The threads' cloud sandboxes, as the hub last listed them; `null` until it first has (or could not).
+  const [sandboxes, setSandboxes] = createSignal<TerminalSandbox[] | null>(null, { ownedWrite: true });
+  const hasProviders = () => ((m.workspace()?.sandbox_providers as Row[] | undefined) ?? []).length > 0;
+  const targets = createMemo(() => targetsNoted(targetsOf(nodeRows(), online, sandboxes() ?? []), terminalNotes()));
   const nodeOf = (id: string) => nodeRows().find((n) => str(n.id) === id);
   createEffect(
     () => nodeRows().map((n) => `${str(n.id)}=${str(n.name)}`).join("\u0000"),
@@ -169,21 +207,56 @@ export function TerminalScreen(): JSX.Element {
       if (!alive) return;
       // A machine offline now is no part of the hub's list: its terminals run on, and come back with it.
       const away = untrack(() => nodeRows().filter((n) => !n.revoked && !online(n)).map((n) => str(n.id)));
-      listed(got, asked, away);
+      // Nor is a sandbox whose link is down, which no row here says as it happens: each one with a tab is asked about.
+      const named = new Set([...got.sessions, ...got.notes].map((x) => x.node));
+      const unsaid = nodesHeld().filter((n) => !named.has(n) && untrack(() => isSandboxNode(n)));
+      const unreached = unsaid.length ? await nodesAway(unsaid, the()) : [];
+      if (!alive) return;
+      // One destroyed is refused as one away is: told apart by the sandboxes' own list, and let go of.
+      const { away: still, ask } = lost.sort(unreached, Date.now());
+      if (ask) void listSandboxes(SANDBOXES_FRESH_MS);
+      listed(got, asked, [...away, ...still]);
       setListFailed(false);
     } catch {
       if (alive) setListFailed(true);
     }
     if (alive) setListedOnce(true);
   };
+  const lost = new LostSandboxes();
+  let sandboxesAt = 0;
+  let sandboxesRead = 0;
+  /** The cloud sandboxes read again, unless they were `fresh` ms ago or less. A read that fails keeps what was read before. */
+  const listSandboxes = async (fresh = 0) => {
+    if (Date.now() - sandboxesAt < fresh) return;
+    const at = Date.now();
+    // No provider left: no sandbox either.
+    if (!untrack(hasProviders)) return void (untrack(m.workspace) && lost.read(at, new Set()));
+    sandboxesAt = at;
+    const mine = ++sandboxesRead;
+    try {
+      const got = await readSandboxes((args) => read<Row>("sandboxes.list", args), (id) => str(untrack(m.projects).find((p) => p.id === id)?.name), lost.any);
+      if (!alive || mine !== sandboxesRead) return;
+      if (got.whole) lost.read(at, got.nodes);
+      nameSandboxes(Object.fromEntries(got.sandboxes.map((s) => [s.node, s.name])));
+      setSandboxes(got.sandboxes);
+    } catch {
+      if (alive && mine === sandboxesRead) setSandboxes((was) => was ?? []);
+    }
+  };
+  /** A picker is reached for: what it lists is as it is now. */
+  const reach = () => void listSandboxes(SANDBOXES_FRESH_MS);
   onSettled(() => {
     void list();
     const t = setInterval(() => document.visibilityState === "visible" && void list(), LIST_EVERY_MS);
+    const s = setInterval(() => document.visibilityState === "visible" && void listSandboxes(), SANDBOXES_EVERY_MS);
     return () => {
       alive = false;
       clearInterval(t);
+      clearInterval(s);
     };
   });
+  // Read once the workspace says it has a provider of any.
+  createEffect(hasProviders, (has) => void (has && listSandboxes()));
   const sessions = createMemo(() => terminalSessions());
 
   // ------------------------------------------------------------------ the address
@@ -209,6 +282,11 @@ export function TerminalScreen(): JSX.Element {
   // A machine named with no session: a new shell there, once per address; the address becomes the shell's own.
   const [opening, setOpening] = createSignal("", { ownedWrite: true });
   let opened = "";
+  /** What a machine or sandbox refused: its name over the word for why, as its row in the picker reads. Never the word alone, which the terminal on screen would seem to say. */
+  const refused = (node: string, reason: string, action?: ToastAction): void => {
+    const [name, word] = [nodeName(node), wordOf(reason, reason)];
+    toast({ text: name, subtitle: word, heard: `${name}, ${word}`, tone: "fault", ...(action ? { action } : {}) });
+  };
   /**
    * A new shell on `node`, then shown: its address in place of the one it was asked at (`replace`), or after it
    * (`push`); `beside`, the address is left (Split's second pane). A machine may take a while to answer: whoever has
@@ -227,14 +305,19 @@ export function TerminalScreen(): JSX.Element {
       return { info, stayed: here };
     } catch (err) {
       const reason = reasonOf(err);
+      // A sandbox that fell asleep, or lost its link, since it was listed. One opened by its address may have no name here
+      // yet: its refusal waits for the list that has it, but never long on a provider slow to answer.
+      if (isAway(reason) && isSandboxNode(node)) {
+        const listing = listSandboxes();
+        if (!untrack(() => isNamed(node))) await doneWithin(listing, NAME_WAIT_MS);
+      }
       // An address that names no terminal has nothing to show once none could start there: it is left behind.
       const bare = stayed() && !untrack(screen).session && !!untrack(screen).node;
       if (!reason.includes(REMOTE_OFF)) {
-        const old = reason.includes(NODE_TOO_OLD);
-        toast({ text: wordOf(reason, reason), tone: "fault", ...(old ? { action: { label: "Updates", run: updates } } : {}) });
+        refused(node, reason, reason.includes(NODE_TOO_OLD) ? { label: "Updates", run: updates } : undefined);
         if (bare) replacePlace({ project: null, screen: { kind: "terminal" } });
       } else if (stayed() && how !== "beside") remoteSettings(node, bare);
-      else toast({ text: wordOf(reason, reason), tone: "fault", action: { label: "Turn on", run: () => remoteSettings(node) } });
+      else refused(node, reason, { label: "Turn on", run: () => remoteSettings(node) });
       return null;
     } finally {
       setOpening("");
@@ -476,21 +559,27 @@ export function TerminalScreen(): JSX.Element {
       await the().terminalClose({ node: t.node, terminalId: t.id });
     } catch (err) {
       const reason = reasonOf(err);
+      // Its machine is away: the tab goes all the same, and it is closed there once that is back (`listed`).
+      if (isAway(reason)) {
+        setClosing(false);
+        closer.closed(t);
+        return forget(t, true);
+      }
       if (!reason.includes(NOT_FOUND)) {
         setClosing(false);
-        return void toast({ text: wordOf(reason, reason), tone: "fault" });
+        return refused(t.node, reason);
       }
     }
     setClosing(false);
     closer.closed(t);
     forget(t);
   };
-  /** A terminal gone from this screen: its tab, its subscription, and the address moved to a neighbour. */
-  const forget = (t: TerminalSessionInfo) => {
+  /** A terminal gone from this screen: its tab, its subscription, and the address moved to a neighbour. `later`: still to be closed on its machine. */
+  const forget = (t: TerminalSessionInfo, later = false) => {
     const all = sessionsNow();
     const at = all.findIndex((s) => keyOf(s) === keyOf(t));
     terminals().drop(t.node, t.id);
-    dropSession(t.node, t.id);
+    (later ? dropLater : dropSession)(t.node, t.id);
     if (secondKey() === keyOf(t)) setSecondKey("");
     if (activeKey() !== keyOf(t)) return;
     const next = all[at + 1] ?? all[at - 1];
@@ -511,7 +600,7 @@ export function TerminalScreen(): JSX.Element {
       ["Program", programOf(a.t)],
       ["Status", a.running ? "Running" : "Unknown"],
       ["Folder", a.t.cwd || "~"],
-      ["Machine", nodeName(a.t.node)],
+      [isSandboxNode(a.t.node) ? "Sandbox" : "Machine", nodeName(a.t.node)],
     ];
   };
   /** A new shell in the same folder, in the same pane, in place of one that ended. */
@@ -530,18 +619,14 @@ export function TerminalScreen(): JSX.Element {
 
   // ------------------------------------------------------------------ what can be opened
   const [sessionSheet, setSessionSheet] = createSignal(false, { ownedWrite: true });
-  const pickItems = (): MenuLine[] => {
-    const out: MenuLine[] = [];
-    // The ready ones by kind, then those something stands in the way of.
-    let was = "";
-    for (const t of targets()) {
-      const of = t.note ? "noted" : t.kind;
-      if (was && was !== of) out.push("-");
-      was = of;
-      out.push({ value: t.node, label: t.name, sub: t.note ?? KIND_WORD[t.kind], icon: KIND_ICON[t.kind], disabled: !!opening() });
-    }
-    return out;
-  };
+  /** What tells a place from another of its name, and what stands in the way there, on one line of tokens. */
+  const factsOf = (t: Target) => [...(t.facts ?? []), t.note ?? ""].filter(Boolean).join(" \u00b7 ");
+  /** The picker's choices, under their kinds' names as in the sheet and on the page with none open. */
+  const pickGroups = () =>
+    targetGroups(targets()).map((g) => ({
+      head: g.head,
+      items: g.targets.map((t): MenuChoice => ({ value: t.node, label: t.name, sub: factsOf(t) || undefined, icon: KIND_ICON[t.kind], disabled: !!opening() })),
+    }));
   const pick = (node: string) => {
     const t = targets().find((x) => x.node === node);
     if (t?.tooOld) return updates();
@@ -553,7 +638,7 @@ export function TerminalScreen(): JSX.Element {
   /** Where a machine's Pill Node is updated. */
   const updates = () => go(settingsAt("updates"));
   const tabLabel = (t: TerminalSessionInfo) => sessionLabel(t);
-  /** Its words on one line, a gap between them, cut together where they do not fit. */
+  /** Its words on one line: its machine, then what runs there and where, a dot between those two. */
   const tabWords = (t: () => TerminalSessionInfo) => (
     <span class="tm-words">
       <For each={sessionWords(t())} keyed={false}>
@@ -561,15 +646,45 @@ export function TerminalScreen(): JSX.Element {
       </For>
     </span>
   );
-  /** A place to start one, as a pill: its name, and what stands in the way there. */
-  const startB = (t: Target, press: () => void) => (
-    <button type="button" class="tm-pill tm-start" data-kind={t.kind} data-note={t.note ? "" : undefined} aria-label={[`New terminal on ${t.name}`, t.note].filter(Boolean).join(", ")} onClick={press}>
-      <Ic i={KIND_ICON[t.kind]} class="u-ic" />
-      <span class="one">{t.name}</span>
-      <Show when={t.note}>
-        <span class="tm-start-q">{t.note}</span>
-      </Show>
-    </button>
+  /** A place to start one, as a pill: its name, what tells it from another, and what stands in the way there. */
+  const startB = (t: () => Target, press: () => void) => {
+    const words = () => [...(t().facts ?? []), t().note ?? ""].filter(Boolean);
+    return (
+      <button
+        type="button"
+        class="tm-pill tm-start"
+        data-kind={t().kind}
+        data-node={t().node}
+        data-note={t().note ? "" : undefined}
+        aria-label={[t().kind === "sandbox" ? `New terminal in ${t().name}, ${KIND_WORD.sandbox}` : `New terminal on ${t().name}`, ...words()].join(", ")}
+        onClick={press}
+      >
+        <Ic i={KIND_ICON[t().kind]} class="u-ic" />
+        <span class="one">{t().name}</span>
+        <Show when={factsOf(t())}>{(w) => <span class="tm-start-q">{w()}</span>}</Show>
+      </button>
+    );
+  };
+  /** The places to start one, under their kinds' names. Each by its own id, so a list read again keeps the pill the focus is on. */
+  const starts = (list: () => readonly Target[], press: (t: Target) => void) => (
+    <div class="tm-groups">
+      <For each={targetGroups(list())} keyed={(g) => g.kind}>
+        {(g) => (
+          <div class="tm-group" role="group" aria-label={KIND_HEAD[g().kind]}>
+            <Show when={g().head}>
+              <span class="tm-group-h" aria-hidden="true">
+                {g().head}
+              </span>
+            </Show>
+            <div class="tm-starts">
+              <For each={g().targets} keyed={(t) => t.node}>
+                {(t) => startB(t, () => press(t()))}
+              </For>
+            </div>
+          </div>
+        )}
+      </For>
+    </div>
   );
 
   // The palette's own key over the terminal (Ctrl+Shift+K off Apple devices; ⌘K reaches it unasked on one).
@@ -629,8 +744,11 @@ export function TerminalScreen(): JSX.Element {
           >
             <div class="u-bar-who tm-who">
               <h1 class="sr">Terminal</h1>
-              <button type="button" class="tm-sess" aria-haspopup="dialog" onClick={() => setSessionSheet(true)}>
-                <Ic i="i-term" class="u-ic" />
+              <button type="button" class="tm-sess" aria-haspopup="dialog" onClick={() => (reach(), setSessionSheet(true))}>
+                {/* On a phone a terminal's words stand alone: the mark only took the folder's room. */}
+                <Show when={!phone() || !active()}>
+                  <Ic i="i-term" class="u-ic" />
+                </Show>
                 <Show when={active()} fallback={<span class="one">Terminal</span>}>
                   {(t) => tabWords(t)}
                 </Show>
@@ -698,13 +816,16 @@ export function TerminalScreen(): JSX.Element {
               </For>
             </div>
             <Show when={targets().length > 0}>
-              <Menu label="New terminal" triggerClass="tm-new" trigger={<><Ic i="i-plus" class="u-ic" /><span>New terminal</span></>} items={pickItems()} onSelect={pick} align="end" />
+              <span class="tm-new-w" onPointerEnter={reach} onFocusIn={reach}>
+                <Menu label="New terminal" triggerClass="tm-new" trigger={<><Ic i="i-plus" class="u-ic" /><span>New terminal</span></>} groups={pickGroups()} onSelect={pick} align="end" />
+              </span>
             </Show>
           </nav>
         </Show>
         <div class="tm-body">
           <Switch>
-            <Match when={!nodesLoaded() || (!listedOnce() && !listFailed())}>
+            {/* With no machine to show, whether there is a sandbox is waited for: never "none online" while it is asked. */}
+            <Match when={!nodesLoaded() || (!listedOnce() && !listFailed()) || (!active() && targets().length === 0 && hasProviders() && sandboxes() === null)}>
               <div class="tm-wait" aria-busy="true" />
             </Match>
             <Match when={opening() && !active()}>
@@ -736,11 +857,7 @@ export function TerminalScreen(): JSX.Element {
               <Empty
                 icon="i-term"
                 title="No terminal open"
-                actions={
-                  <div class="tm-starts">
-                    <For each={targets().slice(0, STARTS_MOST)}>{(t) => startB(t, () => pick(t.node))}</For>
-                  </div>
-                }
+                actions={starts(() => startsShown(targets(), STARTS_MOST), (t) => pick(t.node))}
               />
             </Match>
             <Match when={active()}>
@@ -780,7 +897,7 @@ export function TerminalScreen(): JSX.Element {
                   <Ic i={t().busy && !t().exited ? "i-play" : "i-term"} class="u-ic" />
                   {tabWords(t)}
                   <Show when={t().exited}>
-                    <span class="tm-chip num">Exited {t().exit_code ?? 0}</span>
+                    <span class="tm-chip num">{exitOf({ code: t().exit_code ?? null }).word}</span>
                   </Show>
                 </button>
                 <button type="button" class="tm-tab-x" aria-label={`Close ${tabLabel(t())}`} onClick={() => void closer.want(t())}>
@@ -792,9 +909,7 @@ export function TerminalScreen(): JSX.Element {
         </ul>
         <Show when={targets().length > 0}>
           <h3 class="tm-sheet-h">New terminal</h3>
-          <div class="tm-starts">
-            <For each={targets()}>{(t) => startB(t, () => (setSessionSheet(false), pick(t.node)))}</For>
-          </div>
+          {starts(targets, (t) => (setSessionSheet(false), pick(t.node)))}
         </Show>
         <Show when={active() && !toolsInBar()}>
           <h3 class="tm-sheet-h">Screen</h3>

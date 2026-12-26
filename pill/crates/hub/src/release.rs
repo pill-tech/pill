@@ -120,8 +120,7 @@ pub struct Releases {
     trust: Mutex<TrustState>,
     client: OnceCell<Result<crate::decisions::Https, String>>,
     /// One fetch of each release file at a time, shared by every asker.
-    #[allow(clippy::type_complexity)]
-    files: Mutex<HashMap<String, Arc<OnceCell<Result<PathBuf, (FailureCode, String)>>>>>,
+    files: Mutex<HashMap<String, Arc<FileFetch>>>,
     /// How many times each file was fetched from where it is published.
     fetches: Mutex<HashMap<String, u64>>,
     /// The last look: when, and what went wrong if it did.
@@ -140,6 +139,20 @@ pub struct Releases {
     /// The app's own feeds as last read, by file: read again only when the
     /// file changed (its time or size), so a request never parses one anew.
     bundled: Mutex<HashMap<PathBuf, BundledFeed>>,
+}
+
+/// One release file being fetched, or on the hub's disk.
+struct FileFetch {
+    got: OnceCell<Result<PathBuf, (FailureCode, String)>>,
+    /// How its fetch goes, for those who wait on another's: None before it
+    /// begins and once it is over.
+    said: tokio::sync::watch::Sender<Option<UpdateProgress>>,
+}
+
+impl Default for FileFetch {
+    fn default() -> FileFetch {
+        FileFetch { got: OnceCell::new(), said: tokio::sync::watch::channel(None).0 }
+    }
 }
 
 /// An app's feed file as last read: what it was, and what it held (none
@@ -218,6 +231,12 @@ impl Releases {
         };
         releases.load_feeds();
         releases
+    }
+
+    /// Reads plain http too, as a test's server on this computer speaks.
+    #[cfg(test)]
+    pub(crate) fn over_http(&mut self) {
+        self.allow_http = true;
     }
 
     /// Looks on `base` alone (a `file://` mirror in a test), never GitHub.
@@ -850,9 +869,9 @@ impl Releases {
 
     /// [`Releases::artifact`], telling `progress` how its fetch goes: the
     /// bytes as they come (of the length the answer said, else the
-    /// manifest's), then its check. Said only by the asker that fetches it:
-    /// one that finds the file on disk, or waits on another's fetch, hears
-    /// nothing.
+    /// manifest's), then its check. One that waits on another's fetch hears
+    /// where that is, from where it has come; one that finds the file on
+    /// disk hears nothing.
     pub async fn artifact_saying(&self, release: &Release, name: &str, progress: &(dyn Fn(UpdateProgress) + Sync)) -> Result<PathBuf, String> {
         self.artifact_coded(release, name, progress).await.map_err(|(_, err)| err)
     }
@@ -865,10 +884,24 @@ impl Releases {
     pub async fn artifact_coded(&self, release: &Release, name: &str, progress: &(dyn Fn(UpdateProgress) + Sync)) -> Result<PathBuf, (FailureCode, String)> {
         let artifact = release.manifest.artifacts.iter().find(|a| a.name == name).cloned().ok_or((FailureCode::NoArtifact, format!("{name} is not in v{}", release.manifest.version)))?;
         let key = format!("{}/{name}", release.manifest.version);
-        let cell = self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.clone()).or_default().clone();
+        let file = self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.clone()).or_default().clone();
+        let mut heard = file.said.subscribe();
+        // Where a fetch under way has come is heard at once.
+        heard.mark_changed();
+        // Whether this asker fetches it: then it is told directly, every
+        // word, and not again by `said`.
+        let mine = std::sync::atomic::AtomicBool::new(false);
+        let told = |now: UpdateProgress| {
+            file.said.send_replace(Some(now.clone()));
+            progress(now);
+        };
         let dir = self.dir(&release.manifest.version);
-        let got = cell
+        let fetch = file
+            .got
             .get_or_init(|| async {
+                mine.store(true, std::sync::atomic::Ordering::Relaxed);
+                // What a fetch cut short said last is no word of this one.
+                file.said.send_replace(None);
                 let path = dir.join(&artifact.name);
                 if pill_release::verify_file(&path, &artifact).is_ok() {
                     return Ok(path);
@@ -877,10 +910,10 @@ impl Releases {
                 let mut unchecked = false;
                 for url in std::iter::once(artifact.url.clone()).chain(artifact.mirrors.iter().cloned()) {
                     *self.fetches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(artifact.name.clone()).or_default() += 1;
-                    let bytes = |done: u64, total: Option<u64>| progress(UpdateProgress::downloading(done, total));
+                    let bytes = |done: u64, total: Option<u64>| told(UpdateProgress::downloading(done, total));
                     let fetched = self.fetch_saying(&url, artifact.size.min(ARTIFACT_MOST), ARTIFACT_WITHIN, Some(artifact.size), &bytes).await;
                     if fetched.is_ok() {
-                        progress(UpdateProgress::at(UpdateStage::Verifying));
+                        told(UpdateProgress::at(UpdateStage::Verifying));
                     }
                     match fetched {
                         Ok(bytes) => match pill_release::verify_bytes(&bytes, &artifact) {
@@ -898,9 +931,21 @@ impl Releases {
                 }
                 let code = if unchecked { FailureCode::VerifyFailed } else { FailureCode::FetchFailed };
                 Err((code, format!("{name} could not be fetched: {}", errors.join("; "))))
-            })
-            .await
-            .clone();
+            });
+        tokio::pin!(fetch);
+        let got = loop {
+            tokio::select! {
+                biased;
+                got = &mut fetch => break got.clone(),
+                Ok(()) = heard.changed() => {
+                    let now = heard.borrow_and_update().clone();
+                    if let Some(now) = now.filter(|_| !mine.load(std::sync::atomic::Ordering::Relaxed)) {
+                        progress(now);
+                    }
+                }
+            }
+        };
+        file.said.send_replace(None);
         // A failure is not kept: the next asker tries again.
         if got.is_err() {
             self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
@@ -917,6 +962,44 @@ impl Releases {
             let path = self.dir(&release.manifest.version).join(name);
             pill_release::verify_file(&path, artifact).ok().map(|()| (path, artifact.clone()))
         })
+    }
+
+    /// Whether a release file is on the hub's disk, by its name alone (its
+    /// bytes are checked as it is asked for: [`Releases::artifact_coded`]).
+    pub fn has_file(&self, version: &str, name: &str) -> bool {
+        self.dir(version).join(name).is_file()
+    }
+
+    /// Lets go of the release files (never the manifests) of the versions
+    /// between the one that runs and `newest`, downloaded ahead of an update
+    /// that `newest` took the place of. Not those of `keep`. One wanted
+    /// again is fetched again.
+    pub fn drop_superseded(&self, newest: &str, keep: &[String]) {
+        let (Ok(from), Ok(to)) = (Version::parse(&self.running), Version::parse(newest)) else { return };
+        let kept: Vec<Version> = keep.iter().filter_map(|v| Version::parse(v).ok()).collect();
+        let Ok(folders) = std::fs::read_dir(self.data.join("releases")) else { return };
+        for folder in folders.flatten() {
+            let name = folder.file_name();
+            let Some(said) = name.to_str().and_then(|n| n.strip_prefix('v')) else { continue };
+            let Ok(version) = Version::parse(said) else { continue };
+            if version <= from || version >= to || kept.contains(&version) || !folder.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let Some(manifest) = std::fs::read(folder.path().join("manifest.json")).ok().and_then(|b| Manifest::parse(&b).ok()) else { continue };
+            for artifact in &manifest.artifacts {
+                // A plain name of this folder alone, whatever the manifest says.
+                if Path::new(&artifact.name).file_name().is_none_or(|n| n != artifact.name.as_str()) {
+                    continue;
+                }
+                // Nor ever the manifest or its signature.
+                if matches!(artifact.name.as_str(), "manifest.json" | "manifest.json.sig") {
+                    continue;
+                }
+                let key = format!("{}/{}", manifest.version, artifact.name);
+                self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
+                let _ = std::fs::remove_file(folder.path().join(&artifact.name));
+            }
+        }
     }
 
     /// How many times each release file was fetched from where it is published.
@@ -1052,6 +1135,39 @@ fn origin_of(url: &str) -> String {
     let rest = &url[scheme_end..];
     let host_end = rest.find('/').unwrap_or(rest.len());
     url[..scheme_end + host_end].to_owned()
+}
+
+/// `bytes` served to each asker over plain http, in `pieces` with a `gap`
+/// between: its address, and the server's task.
+#[cfg(test)]
+pub(crate) async fn slow_file(bytes: Vec<u8>, pieces: usize, gap: Duration) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let body = bytes.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await;
+                for piece in body.chunks((body.len() / pieces).max(1)) {
+                    if socket.write_all(piece).await.is_err() {
+                        return;
+                    }
+                    let _ = socket.flush().await;
+                    tokio::time::sleep(gap).await;
+                }
+            });
+        }
+    });
+    (format!("http://127.0.0.1:{port}/file"), server)
 }
 
 #[cfg(test)]
@@ -1712,6 +1828,60 @@ mod tests {
         assert!(got.len() <= 24, "throttled: {got:?}");
         assert_eq!(said.last(), Some(&UpdateProgress::at(UpdateStage::Verifying)), "{said:?}");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// One who asks for a file another is fetching hears that fetch: where it
+    /// has come at once, then its bytes to the end. The fetch cut short, the
+    /// one who waits takes it over and still hears it.
+    #[tokio::test]
+    async fn one_who_waits_on_anothers_fetch_hears_it_and_takes_it_over_if_it_is_cut_short() {
+        for cut in [false, true] {
+            let bytes: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
+            let size = bytes.len() as u64;
+            let name = "pill-v0.9.0-linux-x86_64.tar.gz";
+            let (url, server) = slow_file(bytes.clone(), 20, Duration::from_millis(20)).await;
+            let data = scratch(if cut { "joined-cut" } else { "joined" });
+            let release = release_of_file("0.9.0", name, &bytes, url);
+            let mut releases = Releases::new(&data, "0.1.0");
+            releases.over_http();
+            let releases = Arc::new(releases);
+            let halfway = Arc::new(tokio::sync::Notify::new());
+            let first = {
+                let (releases, release, halfway) = (releases.clone(), release.clone(), halfway.clone());
+                tokio::spawn(async move {
+                    let said = |p: UpdateProgress| {
+                        if p.bytes_done.is_some_and(|done| done >= size / 4) {
+                            halfway.notify_one();
+                        }
+                    };
+                    releases.artifact_saying(&release, name, &said).await
+                })
+            };
+            halfway.notified().await;
+            let said = Mutex::new(Vec::new());
+            let hear = |p: UpdateProgress| {
+                said.lock().unwrap().push(p);
+                if cut {
+                    first.abort();
+                }
+            };
+            let path = releases.artifact_saying(&release, name, &hear).await.unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let said = said.into_inner().unwrap();
+            let got = downloads(&said);
+            assert!(got.first().is_some_and(|(done, total)| *done >= size / 4 && *total == Some(size)), "heard at once, from where it had come: {got:?}");
+            assert!(got.len() >= 3, "and on: {got:?}");
+            if cut {
+                assert_eq!(got.last(), Some(&(size, Some(size))), "its own fetch, to the end: {got:?}");
+                assert_eq!(releases.fetches()[name], 2);
+            } else {
+                assert!(got.windows(2).all(|w| w[0].0 < w[1].0), "rising: {got:?}");
+                assert_eq!(releases.fetches()[name], 1, "one fetch for both");
+                assert!(first.await.unwrap().is_ok());
+            }
+            server.abort();
+            let _ = std::fs::remove_dir_all(&data);
+        }
     }
 
     /// L-6: only a hub given a mirror on disk reads a release from it: a

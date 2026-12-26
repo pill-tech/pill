@@ -2038,6 +2038,12 @@ async fn a_refresh_trigger_runs_while_a_lease_reads_it_and_tells_its_leases_to_l
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
+    // Two Views and another machine, before a device is paired: the command
+    // line publishes no View and lets no machine in after.
+    let one = publish(&mut w, Some(&launch), "work", "read_only");
+    let two = publish(&mut w, Some(&launch), "work-two", "read_only");
+    let other = "nod_01JD0000000000000000000032";
+    w.ana.done("node.pair", json!({ "id": other, "name": "Other", "public_key": pill_hub::keys::digest("the-key-of-the-other") }));
     let token = "a-token-for-anas-laptop";
     w.ana.created("device.pair", json!({ "name": "Ana's laptop", "public_key": pill_hub::keys::digest(token) }));
     let feed = w.hub.clients.as_ref().expect("listening for clients").address();
@@ -2045,8 +2051,6 @@ async fn a_refresh_trigger_runs_while_a_lease_reads_it_and_tells_its_leases_to_l
 
     // Two Views read GitHub's profile: one watch of `issues.created` on the
     // studio, held in its sandbox.
-    let one = publish(&mut w, Some(&launch), "work", "read_only");
-    let two = publish(&mut w, Some(&launch), "work-two", "read_only");
     let first = bound(&mut w, &one, "GitHub", "read_only").await;
     let second = bound(&mut w, &two, "GitHub", "read_only").await;
     let (routine, fingerprint) = studio.until("the refresh watch", |f| if let HubFrame::RoutineWatchSync(sync) = f { refresh_watch(sync, "issues.created") } else { None }).await;
@@ -2081,8 +2085,6 @@ async fn a_refresh_trigger_runs_while_a_lease_reads_it_and_tells_its_leases_to_l
     let event = |fingerprint: &str, seq: u64| NodeFrame::RoutineWatchEvent(RoutineWatchEventFrame { routine: routine.parse().unwrap(), fingerprint: fingerprint.to_owned(), instance: 1, seq, at: 1_900_000_000_000, payloads: vec![], dropped: 0 });
     studio.send(&event(&fingerprint, 1)).await;
     studio.send(&event("another-fingerprint", 2)).await;
-    let other = "nod_01JD0000000000000000000032";
-    w.ana.done("node.pair", json!({ "id": other, "name": "Other", "public_key": pill_hub::keys::digest("the-key-of-the-other") }));
     let mut stranger = match StandIn::hello_full(&address, other, "the-key-of-the-other", None, false, &features).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
@@ -2122,6 +2124,7 @@ async fn a_view_and_a_subscription_share_one_watcher_and_each_goes_on_without_th
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
+    let page = publish(&mut w, Some(&launch), "work", "read_only");
     let token = "a-token-for-anas-laptop";
     w.ana.created("device.pair", json!({ "name": "Ana's laptop", "public_key": pill_hub::keys::digest(token) }));
     let feed = w.hub.clients.as_ref().expect("listening for clients").address();
@@ -2145,7 +2148,6 @@ async fn a_view_and_a_subscription_share_one_watcher_and_each_goes_on_without_th
     let shared = |spec: &RoutineWatchSpec| spec.integration.as_ref().unwrap().shared;
     let from = |spec: &RoutineWatchSpec| spec.integration.as_ref().unwrap().adopt.iter().map(|from| from.routine.clone()).collect::<Vec<_>>();
 
-    let page = publish(&mut w, Some(&launch), "work", "read_only");
     let lease = bound(&mut w, &page, "GitHub", "read_only").await;
     let view = watch(&mut studio, "the View's own", |_| true).await;
     assert!(!shared(&view));

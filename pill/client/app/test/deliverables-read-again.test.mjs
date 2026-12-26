@@ -1,6 +1,6 @@
 // A deliverable read by range over pill.link whose line drops part way (Review 1 #57422 P2-1): the read says it broke off
-// (`Bytes` `dropped`), Try again reads on from the blocks it has, and a new line does it by itself; a file too large, or
-// refused, is never tried again. A ticket's address is minted afresh first, once, and a reader that follows its address
+// (`Bytes` `dropped`), Try again reads on from the blocks it has, and a new line does it by itself; one refused is never
+// tried again. A ticket's address is minted afresh first, once, and a reader that follows its address
 // is not told twice. With no page: `useBytes`, `useBytesAgain` and `useReread` (`adapters/shared.tsx`) over the real
 // `RelayRangeSource`; each adapter's own Try again is pinned by its source.
 
@@ -74,10 +74,10 @@ test("a range read dropped part way says so; Try again reads on from the blocks 
   held.dropLocalFile(w.url);
 });
 
-test("a file too large, or one refused, is no dropped read", async () => {
+test("a file past its caller's most, or one refused, is no dropped read", async () => {
   const w = world(4, null);
   const big = root(() => shared.useBytesAgain(() => w.url, BLOCK));
-  await until(() => big.bytes().s === "big", "too large");
+  await until(() => big.bytes().s === "big", "past the most");
   assert.equal(big.dropped(), false);
   held.dropLocalFile(w.url);
   globalThis.fetch = async () => new Response("no", { status: 403 });
@@ -139,7 +139,7 @@ test("a ticket's address is minted afresh first, one mint at a time; a reader th
   assert.deepEqual(told, ["https://hub.tail/files/stream/newer"], "one that reads once is handed it");
 });
 
-test("each adapter offers Try again for a read that broke off, never in a card, never for a file too large", () => {
+test("each adapter offers Try again for a read that broke off, never in a card", () => {
   const of = (p) => readFileSync(resolve(SRC, "deliverables", p), "utf8");
   const text = of("adapters/CodeAndDocsAdapter.tsx");
   assert.match(text, /<Show when=\{props\.t\.dropped\(\)\}[^]*?action=\{inline\(\) \? undefined : \{ label: "Try again", run: \(\) => props\.t\.reread\(\) \}\}/);
@@ -152,11 +152,9 @@ test("each adapter offers Try again for a read that broke off, never in a card, 
   assert.match(office, /<Match when=\{phase\(\) === "dropped"\}>\s*<FallbackCard [^\n]*action: \{ label: OFFICE_WORDS\.tryAgain, run: reread \}/);
   // The surface hands every adapter the hub's line count, and says when a Download is reading over it.
   assert.match(of("DeliverableView.tsx"), /downloading=\{downloading\(\)\}\s*line=\{link\(\)\}/);
-  assert.match(of("DeliverableView.tsx"), /if \(!r \|\| readingOver\) return;/);
+  assert.match(of("DeliverableView.tsx"), /if \(readingOver\) return readingOver\.raise\(\);\s*if \(!r\) return;/);
 });
 
-test("a page's own auto-load most is not the text's", () => {
-  const safety = readFileSync(resolve(SRC, "deliverables/adapters/safety.ts"), "utf8");
-  assert.match(safety, /export const HTML_PREVIEW_AUTO_MOST = 4 << 20;/);
-  assert.match(readFileSync(resolve(SRC, "deliverables/adapters/CodeAndDocsAdapter.tsx"), "utf8"), /props\.placement !== "inline" && \(t\.size\(\) \?\? Infinity\) <= HTML_PREVIEW_AUTO_MOST/);
+test("a page of any size loads its Preview unasked, never in a card, never over the reader's Cancel", () => {
+  assert.match(readFileSync(resolve(SRC, "deliverables/adapters/CodeAndDocsAdapter.tsx"), "utf8"), /const unasked = \(\) => props\.placement !== "inline" && t\.size\(\) !== null && !source\(\) && t\.whole\(\) === null;/);
 });

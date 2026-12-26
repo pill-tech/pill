@@ -1029,6 +1029,7 @@ fn a_contacts_turn_begun_on_another_node_is_kept_out_and_let_in_where_they_run()
             name: Some("Ana".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));

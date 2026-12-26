@@ -749,7 +749,7 @@ test("beside a sidebar Inbox's pane and its list are no query containers: every 
     }
   }
   assert.equal(blocks, 6, "the 6 um-needs blocks: the rows' and the notices' at 900 and 639.98px, a request row's 640-899px, and a finger's Dismiss on a wide notice row (900px, in its pointer's @media, #41263)");
-  assert.equal(sels, 22, "and their 22 selectors (what waits on an ask stands in its title: no step of its own)");
+  assert.equal(sels, 23, "and their 23 selectors, a right-to-left notice's preview <bdi> among them (what waits on an ask stands in its title: no step of its own)");
   assert.deepEqual([...where].sort(), ["design/asks-focus.css", "design/integrations.css"]);
   // No token rule of any sheet puts its step after a pseudo-element, where it would void the rule.
   for (const sheet of allSheets())

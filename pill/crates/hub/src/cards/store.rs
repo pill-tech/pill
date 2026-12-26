@@ -113,13 +113,7 @@ pub struct AskedTerms {
     pub keeps_expiry: bool,
 }
 
-/// Who set a link's password.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PasswordBy {
-    Member,
-    Agent,
-}
+pub use pill_proto::cards::PasswordBy;
 
 /// A password the member set while approving a link (`cards.approve`), as
 /// kept beside the approval until it is spent.

@@ -7,6 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod card_approve_link;
 mod channel_actions;
 mod channel_cards;
 mod channel_check;

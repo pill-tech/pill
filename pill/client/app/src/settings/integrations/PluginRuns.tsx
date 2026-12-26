@@ -2,8 +2,8 @@
 // the manifest the hub checked or keeps. In full under Add custom plugin's check and on the plugin's page: its command
 // line, variables, install, triggers, its sign-in and check steps (run outside the limits agents are held to), what its
 // browser sign-ins set (their addresses, the parameters added, scopes, a hosted server's client), what each profile adds,
-// the variables its secrets reach it in (names alone), whether other machines may call it and the hosts they reach, and
-// its manifest's hash. Approve's confirm keeps what decides it.
+// the variables its secrets reach it in (names alone), whether other machines may call it, the hosts and extra ports they
+// reach and the helper programs they may start, and its manifest's hash. Approve's confirm keeps what decides it.
 //
 // The words are pure (`runLine`, `installSays`, `everySays`, `setupSays`, `otherMachinesSays`, `runsFacts`) so the
 // tests read them without a page; `PluginRunsSection` lays them out as Facts, each value that is code on a line of its
@@ -16,7 +16,7 @@ import { Facts } from "../../kit";
 import type { Fact } from "../../kit";
 import { LSection } from "../DetailParts";
 import { LEVEL_WORD } from "./catalog";
-import type { PluginRuns, PluginSignIn } from "./types";
+import type { PluginEgressPort, PluginRuns, PluginSignIn } from "./types";
 
 /**
  * Text with every C0 or C1 control, every format character (bidi marks, zero-width ones), the line and paragraph
@@ -121,11 +121,12 @@ export const HOSTED_EVERYWHERE = "Hosted server, all machines";
 
 /**
  * Whether other machines may call it, as a fact: a hosted server's is the hub's own call for every machine (r1); one
- * kept to its own machine (`local_host_only`) as an MCP server runs there unconfined, and says so.
+ * kept to its own machine (`local_host_only`) as an MCP server runs there unconfined, and says so. `pending`: it waits
+ * for Approve, which is what lets them.
  */
-export function otherMachinesSays(allowed: boolean, machine: string, r?: Pick<PluginRuns, "mode" | "local_host_only">): string {
+export function otherMachinesSays(allowed: boolean, machine: string, r?: Pick<PluginRuns, "mode" | "local_host_only">, pending = false): string {
   if (r?.mode === "remote_mcp") return HOSTED_EVERYWHERE;
-  if (!allowed) return "Cannot call it";
+  if (!allowed) return pending ? "Cannot call it until approved" : "Cannot call it";
   return r?.local_host_only && r.mode === "stdio_mcp" ? `Can call it through ${machine}, not sandboxed` : `Can call it through ${machine}`;
 }
 
@@ -147,6 +148,12 @@ export const SECRETS_HELP = "Names only. Values stay in the keystore.";
 /** What the hosts' fact says under them. */
 export const NETWORK_HELP = "What a call from another machine may reach, plus the site or server a profile names.";
 
+/** What the helper programs' fact says under them. */
+export const HELPERS_HELP = "What else a call from another machine may start.";
+
+/** What the extra ports' fact says under them. */
+export const PORTS_HELP = "Besides 443, for calls from other machines.";
+
 /** What the sign-in parameters' fact says under them. */
 export const PARAMS_HELP = "Added to the address the sign-in opens.";
 
@@ -159,6 +166,18 @@ const fromField = (v: string): boolean => /^\{[^{}]+\}$/.test(v);
 /** A word of the manifest's as a member reads it; one with no words here, as it is written. */
 function wordOf<T>(words: Readonly<Record<string, T>>, k: string): T | string {
   return Object.hasOwn(words, k) ? words[k]! : visible(k);
+}
+
+/** How an extra port is held to TLS, as a member reads it. */
+export const EGRESS_SECURITY_WORDS: Readonly<Record<string, string>> = { tls: "TLS", smtp_starttls: "SMTP STARTTLS" };
+
+/** An extra port, in its parts: the port or the setup field that gives it, what fills that field in, and how it is held. */
+export function portSays(p: PluginEgressPort): { port: string; from?: string; held: string } {
+  const held = wordOf(EGRESS_SECURITY_WORDS, p.security);
+  if (p.port !== undefined) return { port: String(p.port), held };
+  const ports = p.default_ports;
+  const from = ports.length === 0 ? "from setup" : ports.length === 1 ? `default ${ports[0]}` : `defaults ${ports.join(", ")}`;
+  return { port: visible(p.port_field ?? ""), from, held };
 }
 
 /** How a hosted server's client is got, as a member reads it. */
@@ -258,6 +277,18 @@ function signInFacts(signIns: readonly PluginSignIn[], brief?: boolean): Fact[] 
   return facts;
 }
 
+/** An extra port on one line: the port or its field, what fills the field in, and how it is held as a tag. */
+function portLine(p: PluginEgressPort): JSX.Element {
+  const x = portSays(p);
+  return (
+    <span class="um-int-runs-port">
+      <code>{x.port}</code>{" "}
+      {x.from ? <span class="um-int-runs-meta">{x.from}</span> : null}{" "}
+      <span class="um-int-runs-tag">{x.held}</span>
+    </span>
+  );
+}
+
 /** What a way in's own variables' fact says under them. */
 export const WAY_HELP = "Only when signed in this way.";
 
@@ -276,25 +307,45 @@ export function moreVariables(r: Pick<PluginRuns, "extra_envs" | "provider_env_o
 }
 
 /**
- * The facts: Runs, Variables (every run's, then each way in's), Installs, Triggers, Sign-in and checks, what its browser sign-ins set (Sign-in addresses,
- * Sign-in parameters, Scopes, Sign-in client, Redirect URI, Read-only limits, Accepts tokens for), Profile files, More
- * variables, Secret variables, Other machines, Network and Manifest. `brief` (Approve's confirm) keeps what decides it:
- * Runs, Installs, how many setup steps, the sign-in addresses and parameters in full, how many scopes each level asks
- * for, Other machines and the hash's first 12 characters; the page and the check show it all. `proxyAllowed`: what holds on its page (the owner's switch, where its machine lets a call in), over the
- * hub's default on.
+ * The facts: Runs, Variables (every run's, then each way in's), Installs, Triggers, Sign-in and checks, what its browser
+ * sign-ins set (Sign-in addresses, Sign-in parameters, Scopes, Sign-in client, Redirect URI, Read-only limits, Accepts
+ * tokens for), Profile files, More variables, Secret variables, what calls from other machines are allowed (Other
+ * machines, Helper programs, Network, Extra ports: always together, in that order) and Manifest. `brief` (Approve's
+ * confirm) keeps what decides it: Runs, Installs, Other machines, Helper programs, Extra ports, how many setup steps, the
+ * sign-in addresses and parameters in full, how many scopes each level asks for and the hash's first 12 characters; the
+ * page and the check show it all. `proxyAllowed`: what holds on its page (the owner's switch, where its machine lets a
+ * call in), over the hub's default on. `pending`: it can be approved now, so Network says the hosts approving opens. The
+ * helper programs and extra ports are said whatever either is: read before Approve, and before turning it back on.
  */
-export function runsFacts(r: PluginRuns, opts: { machine: string; hash?: string; brief?: boolean; hashHelp?: string; proxyAllowed?: boolean }): Fact[] {
+export function runsFacts(r: PluginRuns, opts: { machine: string; hash?: string; brief?: boolean; hashHelp?: string; proxyAllowed?: boolean; pending?: boolean }): Fact[] {
   const code = (s: string) => <code>{visible(s)}</code>;
   const set = setLines(r.env_overrides);
   const more = moreVariables(r);
   const i = r.install;
   const others = opts.proxyAllowed ?? r.proxy_allowed;
+  const helpers = r.mode === "remote_mcp" ? [] : (r.exec_helpers ?? []);
+  const ports = r.mode === "remote_mcp" ? [] : (r.egress_ports ?? []);
+  // What a call from another machine is allowed, kept together.
+  const elsewhere: Fact[] = [{ k: "Other machines", v: otherMachinesSays(others, opts.machine, r, opts.pending) }];
+  if (helpers.length) {
+    const words = (
+      <span class="um-int-runs-w">
+        <For each={helpers}>{(h) => <>{code(h)}{" "}</>}</For>
+      </span>
+    );
+    elsewhere.push({ k: "Helper programs", v: words, long: true, ...(opts.brief ? {} : { help: HELPERS_HELP }) });
+  }
+  if ((others || opts.pending) && r.mode !== "remote_mcp" && !opts.brief) {
+    elsewhere.push(r.network_hosts.length ? { k: "Network", v: <Lines lines={r.network_hosts.map(code)} />, long: true, help: NETWORK_HELP } : { k: "Network", v: "None", help: NETWORK_HELP });
+  }
+  if (ports.length) elsewhere.push({ k: "Extra ports", v: <Lines lines={ports.map(portLine)} />, long: true, ...(opts.brief ? {} : { help: PORTS_HELP }) });
   const facts: Fact[] = [{ k: r.mode === "remote_mcp" ? "Server" : "Runs", v: code(runLine(r)), long: true }];
   if (set.length && !opts.brief) facts.push({ k: "Variables", v: <Lines lines={set.map(code)} />, long: true });
   if (!opts.brief) facts.push(...wayVariables(r).map((w): Fact => ({ k: w.k, v: <Lines lines={w.lines.map(code)} />, long: true, help: WAY_HELP })));
   const downloads = opts.brief ? [] : (i?.downloads ?? []).map((d) => <>{`${PLATFORM_WORDS[d.platform] ?? visible(d.platform)}: `}{code(d.url)}</>);
   const bounds = opts.brief ? [] : (i?.constraints ?? []).map(code);
   facts.push({ k: "Installs", v: downloads.length || bounds.length ? <Lines lines={[installSays(i, r.command), ...downloads, ...bounds]} /> : installSays(i, r.command), long: downloads.length > 0 || bounds.length > 0 });
+  if (opts.brief) facts.push(...elsewhere);
   if (r.triggers.length && !opts.brief) {
     facts.push({
       k: "Triggers",
@@ -310,21 +361,18 @@ export function runsFacts(r: PluginRuns, opts: { machine: string; hash?: string;
   if (r.seed_files.length && !opts.brief) facts.push({ k: "Profile files", v: <Lines lines={r.seed_files.map(code)} />, long: true });
   if (more.length && !opts.brief) facts.push({ k: "More variables", v: <Lines lines={more.map(code)} />, long: true });
   if (r.secret_envs.length && !opts.brief) facts.push({ k: "Secret variables", v: <Lines lines={r.secret_envs.map(code)} />, long: true, help: SECRETS_HELP });
-  facts.push({ k: "Other machines", v: otherMachinesSays(others, opts.machine, r) });
-  if (others && r.mode !== "remote_mcp" && !opts.brief) {
-    facts.push(r.network_hosts.length ? { k: "Network", v: <Lines lines={r.network_hosts.map(code)} />, long: true, help: NETWORK_HELP } : { k: "Network", v: "None", help: NETWORK_HELP });
-  }
+  if (!opts.brief) facts.push(...elsewhere);
   if (opts.hash) facts.push({ k: "Manifest", v: code(opts.brief ? `${opts.hash.slice(0, 19)}…` : opts.hash), long: !opts.brief, ...(opts.hashHelp ? { help: opts.hashHelp } : {}) });
   return facts;
 }
 
 /** The section, where the hub said what it runs. */
-export function PluginRunsSection(props: { runs?: PluginRuns; machine: string; hash?: string; hashHelp?: string; proxyAllowed?: boolean; id?: string }): JSX.Element {
+export function PluginRunsSection(props: { runs?: PluginRuns; machine: string; hash?: string; hashHelp?: string; proxyAllowed?: boolean; pending?: boolean; id?: string }): JSX.Element {
   return (
     <Show when={props.runs}>
       {(r) => (
         <LSection name="What it runs" id={props.id} class="um-int-runs-sec">
-          <Facts label="What it runs" facts={runsFacts(r(), { machine: props.machine, hash: props.hash, hashHelp: props.hashHelp, proxyAllowed: props.proxyAllowed })} />
+          <Facts label="What it runs" facts={runsFacts(r(), { machine: props.machine, hash: props.hash, hashHelp: props.hashHelp, proxyAllowed: props.proxyAllowed, pending: props.pending })} />
         </LSection>
       )}
     </Show>

@@ -295,6 +295,8 @@ pub enum FailureCode {
     NoArtifact,
     /// The release could not be downloaded.
     FetchFailed,
+    /// Too little free disk space to download the release.
+    NoSpace,
     /// The release's signature or a file's SHA-256 did not check.
     VerifyFailed,
     /// The release is not for this machine: its protocol range or minimum
@@ -492,10 +494,168 @@ impl AutoUpdate {
     }
 }
 
-/// `workspace.set_auto_update`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+// When in the day auto-update may start a rollout
+// ([`AutoUpdateSchedule::window`]). A plain comment: a doc one is sent to
+// every agent that may set it, beside the schedule's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoUpdateTiming {
+    // As soon as a release is found.
+    #[default]
+    Immediately,
+    // 02:00 to 05:00.
+    Night,
+    // 05:00 to 07:00.
+    Morning,
+    // 20:00 to 23:00.
+    Evening,
+    // From `start_minute` to `end_minute`.
+    Custom,
+}
+
+/// When auto-update may start: `night` 02:00-05:00, `morning` 05:00-07:00,
+/// `evening` 20:00-23:00.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AutoUpdateSchedule {
+    pub timing: AutoUpdateTiming,
+    /// `custom` alone, minutes after midnight.
+    // Below 1440. An end before the start is the next day's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_minute: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_minute: Option<u16>,
+    /// IANA; none, the workspace's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+}
+
+impl AutoUpdateSchedule {
+    /// Nothing chosen: worth no field in the row.
+    pub fn is_default(&self) -> bool {
+        *self == AutoUpdateSchedule::default()
+    }
+
+    /// The minutes after midnight a rollout may start from and until (the
+    /// end left out), local. None at any time (`immediately`), and for a
+    /// `custom` one that does not say both: [`Self::allows_now`] tells them
+    /// apart.
+    pub fn window(&self) -> Option<(u16, u16)> {
+        match self.timing {
+            AutoUpdateTiming::Immediately => None,
+            AutoUpdateTiming::Night => Some((2 * 60, 5 * 60)),
+            AutoUpdateTiming::Morning => Some((5 * 60, 7 * 60)),
+            AutoUpdateTiming::Evening => Some((20 * 60, 23 * 60)),
+            AutoUpdateTiming::Custom => self.start_minute.zip(self.end_minute),
+        }
+    }
+
+    /// Whether auto-update may start a rollout at `local_minute` (after
+    /// midnight, in the schedule's zone). A window whose end is before its
+    /// start runs past midnight. A `custom` one that names no span (the
+    /// record keeps none) never does.
+    pub fn allows_now(&self, local_minute: u16) -> bool {
+        if self.timing == AutoUpdateTiming::Immediately {
+            return true;
+        }
+        let Some((start, end)) = self.window() else { return false };
+        match start.cmp(&end) {
+            std::cmp::Ordering::Less => (start..end).contains(&local_minute),
+            std::cmp::Ordering::Greater => local_minute >= start || local_minute < end,
+            std::cmp::Ordering::Equal => false,
+        }
+    }
+
+    /// The schedule as it is kept, or why it is refused: a `custom` one
+    /// names two different minutes of the day; any other drops the minutes
+    /// it was sent with, and `immediately` its zone too. Whether the zone is
+    /// one the time zone database knows is the record's to check.
+    pub fn checked(&self) -> Result<AutoUpdateSchedule, String> {
+        use crate::notifications::{MINUTES_IN_DAY, TIMEZONE_MAX};
+        if self.timing == AutoUpdateTiming::Immediately {
+            return Ok(AutoUpdateSchedule::default());
+        }
+        let timezone = self.timezone.as_deref().map(str::trim).filter(|z| !z.is_empty()).map(str::to_owned);
+        if timezone.as_deref().is_some_and(|z| z.chars().count() > TIMEZONE_MAX) {
+            return Err(format!("the schedule's `timezone` is an IANA zone name of at most {TIMEZONE_MAX} characters"));
+        }
+        if self.timing != AutoUpdateTiming::Custom {
+            return Ok(AutoUpdateSchedule { timing: self.timing, start_minute: None, end_minute: None, timezone });
+        }
+        let (Some(start), Some(end)) = (self.start_minute, self.end_minute) else {
+            return Err("a `custom` schedule names its `start_minute` and `end_minute`".into());
+        };
+        if start >= MINUTES_IN_DAY || end >= MINUTES_IN_DAY {
+            return Err(format!("the schedule's `start_minute` and `end_minute` are below {MINUTES_IN_DAY}"));
+        }
+        if start == end {
+            return Err("the schedule's `start_minute` and `end_minute` are not the same".into());
+        }
+        Ok(AutoUpdateSchedule { timing: self.timing, start_minute: Some(start), end_minute: Some(end), timezone })
+    }
+}
+
+/// `workspace.set_auto_update`: a patch. A field left out stays as it was.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SetAutoUpdate {
-    pub auto_update: AutoUpdate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<AutoUpdate>,
+    // When auto-update may start, whole: the type says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<AutoUpdateSchedule>,
+    /// Installs nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_download: Option<bool>,
+}
+
+impl SetAutoUpdate {
+    /// Auto-update's mode alone.
+    pub fn mode(auto_update: AutoUpdate) -> SetAutoUpdate {
+        SetAutoUpdate { auto_update: Some(auto_update), ..SetAutoUpdate::default() }
+    }
+
+    /// Whether it changes nothing: every field left out.
+    pub fn is_empty(&self) -> bool {
+        self.auto_update.is_none() && self.schedule.is_none() && self.auto_download.is_none()
+    }
+}
+
+/// How the release offered stands on the hub's disk, while the workspace
+/// downloads releases ahead of time (`Workspace::auto_update_download`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadState {
+    Downloading,
+    /// Every file is on the hub's disk, checked. Nothing is installed.
+    Ready,
+    /// Tried again later by itself.
+    Failed,
+    /// Nothing of the release is downloaded for this hub or a machine it
+    /// updates: the desktop app updates the hub, or nothing runs it to
+    /// swap it, and no machine takes a file.
+    NotNeeded,
+    /// A state a newer hub says that this one does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The release offered, downloaded ahead of time (`fleet.status`'s
+/// `download`): the hub's own file and one for each system of the machines
+/// it updates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UpdateDownload {
+    /// The release offered.
+    pub version: String,
+    pub state: DownloadState,
+    /// Files on disk and checked, of `total`.
+    pub ready: u32,
+    pub total: u32,
+    #[serde(default)]
+    pub bytes_done: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_total: Option<u64>,
+    /// Why it failed: never the server's own words, which stay in the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<FailureCode>,
 }
 
 /// `hub.fleet_auto_start`: the hub starts a rollout of the update the
@@ -641,6 +801,50 @@ mod tests {
         assert_eq!(serde_json::to_string(&FailureCode::NoWatchdog).unwrap(), "\"no_watchdog\"");
         assert_eq!(serde_json::to_string(&FailureCode::DifferentChannel).unwrap(), "\"different_channel\"");
         assert_eq!(serde_json::to_string(&FailureCode::Sandbox).unwrap(), "\"sandbox\"");
+    }
+
+    #[test]
+    fn a_schedule_opens_and_closes_on_its_minutes_and_runs_past_midnight() {
+        let of = |timing| AutoUpdateSchedule { timing, ..AutoUpdateSchedule::default() };
+        let custom = |start, end| AutoUpdateSchedule { timing: AutoUpdateTiming::Custom, start_minute: Some(start), end_minute: Some(end), timezone: None };
+        assert!((0..1440).all(|m| AutoUpdateSchedule::default().allows_now(m)), "immediately: at any minute");
+        for (schedule, from, until) in [(of(AutoUpdateTiming::Night), 120, 300), (of(AutoUpdateTiming::Morning), 300, 420), (of(AutoUpdateTiming::Evening), 1200, 1380), (custom(600, 630), 600, 630)] {
+            assert_eq!(schedule.window(), Some((from, until)));
+            let open: Vec<u16> = (0..1440).filter(|m| schedule.allows_now(*m)).collect();
+            assert_eq!(open, (from..until).collect::<Vec<_>>(), "{schedule:?}");
+        }
+        // 23:00 to 01:00.
+        let late = custom(1380, 60);
+        assert!([1380, 1439, 0, 59].into_iter().all(|m| late.allows_now(m)));
+        assert!([60, 720, 1379].into_iter().all(|m| !late.allows_now(m)));
+        // One that names no span is never open: nothing starts by a guess.
+        assert!((0..1440).all(|m| !of(AutoUpdateTiming::Custom).allows_now(m) && !custom(60, 60).allows_now(m)));
+    }
+
+    #[test]
+    fn a_schedule_is_checked_and_keeps_only_what_its_timing_uses() {
+        let sent = |timing, start_minute, end_minute, zone: Option<&str>| AutoUpdateSchedule { timing, start_minute, end_minute, timezone: zone.map(str::to_owned) };
+        use AutoUpdateTiming::{Custom, Immediately, Night};
+        assert!(sent(Immediately, Some(1), Some(2), Some("Asia/Dubai")).checked().unwrap().is_default());
+        assert_eq!(sent(Night, Some(1), Some(2), Some(" Asia/Dubai ")).checked().unwrap(), sent(Night, None, None, Some("Asia/Dubai")));
+        assert_eq!(sent(Custom, Some(1380), Some(0), Some("  ")).checked().unwrap(), sent(Custom, Some(1380), Some(0), None));
+        for bad in [sent(Custom, None, Some(1), None), sent(Custom, Some(1), None, None), sent(Custom, Some(1440), Some(1), None), sent(Custom, Some(1), Some(1440), None), sent(Custom, Some(5), Some(5), None), sent(Night, None, None, Some(&"z".repeat(65)))] {
+            assert!(bad.checked().is_err(), "{bad:?}");
+        }
+        // Its timing is always said: minutes alone are never read as `immediately`.
+        assert!(serde_json::from_str::<AutoUpdateSchedule>(r#"{"start_minute":1,"end_minute":2}"#).is_err());
+    }
+
+    /// The patch reads and writes what an older app and hub say of the mode
+    /// alone.
+    #[test]
+    fn auto_updates_patch_reads_the_mode_alone_as_before() {
+        let old: SetAutoUpdate = serde_json::from_str(r#"{"auto_update":"all"}"#).unwrap();
+        assert_eq!(old, SetAutoUpdate::mode(AutoUpdate::All));
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"auto_update":"all"}"#);
+        assert!(serde_json::from_str::<SetAutoUpdate>("{}").unwrap().is_empty());
+        let both: SetAutoUpdate = serde_json::from_str(r#"{"schedule":{"timing":"custom","start_minute":60,"end_minute":90},"auto_download":true}"#).unwrap();
+        assert!(both.auto_update.is_none() && both.auto_download == Some(true) && both.schedule.unwrap().window() == Some((60, 90)));
     }
 
     #[test]

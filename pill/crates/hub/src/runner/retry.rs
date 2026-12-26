@@ -609,8 +609,11 @@ pub(super) const PASSING: &[&str] = &[
 /// only in the error's first line, the harness's own headline: what follows
 /// may be an agent's or a tool's (`curl: … error: 404` under a usage limit
 /// is no refusal of the turn). A context too long whose compaction failed is
-/// read by why it did ([`compaction_failure`]).
+/// read by why it did ([`compaction_failure`]). A reply stream answered with
+/// an HTTP failure is read by its status line alone
+/// ([`stream_chunk_headline`]).
 pub(super) fn failure_class(error: &str) -> FailureClass {
+    let error = stream_chunk_headline(error).unwrap_or(error);
     match compaction_failure(error) {
         Some(CompactionFailure::Passing(cause)) => return failure_class(cause),
         Some(CompactionFailure::Permanent) => return FailureClass::Permanent,
@@ -663,6 +666,23 @@ pub(super) fn failure_class(error: &str) -> FailureClass {
         return FailureClass::Transient;
     }
     FailureClass::Unknown
+}
+
+/// How agy's words for a model reply stream answered with an HTTP failure
+/// name it, lowercase: that answer's status line, whose lines after it are
+/// its headers (zeron-proto's `bare_invalid_stream_chunk`).
+const INVALID_STREAM_CHUNK: &str = "iterateresponsestream: invalid stream chunk: http/";
+
+/// The first line of a turn's error when it is a model reply stream answered
+/// with an HTTP failure ([`INVALID_STREAM_CHUNK`]), as its harness says it
+/// ([`streamed_error`]): the status is there, and the lines after it are the
+/// gateway's headers, never a cause (`Content-Length: 404`,
+/// `Permissions-Policy: payment=()`, `X-RateLimit-Remaining: 5`). `None` for
+/// any other error. Any wait those headers name (`Retry-After`) is read from
+/// the whole error ([`retry_after`]).
+pub(crate) fn stream_chunk_headline(error: &str) -> Option<&str> {
+    let first = error.lines().next().unwrap_or_default();
+    streamed_error(first)?.to_ascii_lowercase().contains(INVALID_STREAM_CHUNK).then_some(first)
 }
 
 /// Whether a failed turn's error is one to wait out and try again: a usage
@@ -733,10 +753,11 @@ pub(super) fn gateway_no_room(error: &str) -> Option<NoRoom> {
 
 /// The hub's own prompts for a turn run again, as `config` says them
 /// ([`Runner::run_again_prompts`]): after a limit, a passing fault, a
-/// refused sign-in, a cut, and a file its provider could not decode
-/// ([`FILE_DECODE_AGAIN`]).
-pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 5] {
-    [config.retry_text.as_str(), config.transient_again.as_str(), config.signin_again.as_str(), config.carry_on.as_str(), FILE_DECODE_AGAIN]
+/// refused sign-in, a cut, a file its provider could not decode
+/// ([`FILE_DECODE_AGAIN`]), and a reply its content safety filters blocked
+/// ([`CONTENT_BLOCKED_AGAIN`]).
+pub(crate) fn run_again_prompts_of(config: &crate::config::Config) -> [&str; 6] {
+    [config.retry_text.as_str(), config.transient_again.as_str(), config.signin_again.as_str(), config.carry_on.as_str(), FILE_DECODE_AGAIN, CONTENT_BLOCKED_AGAIN]
 }
 
 /// Whether `text`, trimmed, is one of `prompts` (the hub's own prompts for
@@ -1024,8 +1045,10 @@ pub(super) fn held_retry_wait(model: String, on_pill_router: bool, pill_router: 
 /// agent or a tool wrote after the harness's headline (its last message,
 /// a command's stderr), and a 401 from some other service there is no
 /// refusal of the harness's sign-in. One refused to a compaction is the
-/// harness's own ([`compaction_failure`]).
+/// harness's own ([`compaction_failure`]). Nor do a gateway's headers say so
+/// ([`stream_chunk_headline`]).
 pub(crate) fn signin_refused(error: &str) -> bool {
+    let error = stream_chunk_headline(error).unwrap_or(error);
     match compaction_failure(error) {
         Some(CompactionFailure::Passing(cause)) => return signin_refused(cause),
         Some(_) => return false,
@@ -1271,6 +1294,23 @@ pub(super) const FILE_DECODE_SIGNIN: &[&str] = &["oauth token", "refresh token",
 /// transcript sums it up as a thread resumed after an error.
 pub(crate) const FILE_DECODE_AGAIN: &str = "Your last turn failed before it finished: its model's provider could not decode a file or image it opened (it may be malformed, corrupted, or misnamed), and it now runs on a fresh session without that file. Check the file's format or bytes, or convert it to a valid image before reopening it; otherwise skip it and carry on from where you stopped.";
 
+/// What a turn run again after its model's content safety filters blocked
+/// its reply is told ([`ResumeKind::ContentBlocked`]), when its harness read
+/// its message already: the same reply would most likely be blocked again.
+/// Opens as [`FILE_DECODE_AGAIN`] does, for the same summary.
+pub(crate) const CONTENT_BLOCKED_AGAIN: &str = "Your last turn failed before it finished: its model's content safety filters blocked its last reply (often a false positive), and it now runs on a fresh process. Carry on from where it stopped, but do not send the same reply again: word it differently, and sum up raw output or quoted text rather than repeat it. If you cannot help with the request, say so briefly. If you were waiting on background work, check how it ended; what you had already done is in your history, so do not do it again.";
+
+/// What a turn run again for `kind` is told, when its harness read its
+/// message already: a file or a blocked reply as what it was, anything else
+/// as a passing error ([`crate::config::Config::transient_again`]).
+pub(super) fn run_again_words(kind: ResumeKind, config: &crate::config::Config) -> &str {
+    match kind {
+        ResumeKind::FileDecode => FILE_DECODE_AGAIN,
+        ResumeKind::ContentBlocked => CONTENT_BLOCKED_AGAIN,
+        _ => &config.transient_again,
+    }
+}
+
 /// Whether a failed turn's error is its model's provider refusing a file or
 /// image part it could not decode (any of [`FILE_DECODE_PHRASES`], any
 /// case, B96 follow-up 9) and nothing that makes it permanent or another
@@ -1335,17 +1375,31 @@ pub(crate) fn content_blocked(error: &str) -> bool {
     error.trim_start().to_lowercase().strip_prefix(CONTENT_BLOCKED_CODE).is_some_and(|rest| rest.starts_with(':'))
 }
 
+/// Words, lowercase, of a content block that say the prompt itself was
+/// blocked, not the reply to it.
+const PROMPT_BLOCKED: &[&str] = &["the prompt is blocked", "the prompt was blocked"];
+
+/// Whether a blocked turn ([`content_blocked`]) says, in its headline, that
+/// its prompt was what the filters blocked (`… content safety filters: The
+/// prompt is blocked due to safety.`): another sampling sends the same
+/// prompt, so it never runs again by itself.
+pub(super) fn prompt_blocked(error: &str) -> bool {
+    let first = error.trim_start().lines().next().unwrap_or_default().to_lowercase();
+    content_blocked(&first) && PROMPT_BLOCKED.iter().any(|said| first.contains(said))
+}
+
 /// Why a turn that failed with `error` runs again on Antigravity alone,
 /// where no passing cause of every harness's ([`transient_resume`]) takes
 /// it up first: a file its provider could not decode
 /// ([`file_decode_runs_again`]) or a reply its content safety filters
-/// blocked ([`content_blocked`]). Its harness is read as there.
+/// blocked ([`content_blocked`]), never a prompt they blocked
+/// ([`prompt_blocked`]). Its harness is read as there.
 pub(crate) fn antigravity_runs_again(row_harness: Option<&str>, default_harness: Option<&str>, error: &str) -> Option<ResumeKind> {
     if file_decode_runs_again(row_harness, default_harness, error) {
         return Some(ResumeKind::FileDecode);
     }
     let antigravity = row_harness.or(default_harness).is_some_and(|harness| pill_proto::api::harness_id(harness) == "antigravity");
-    (antigravity && content_blocked(error)).then_some(ResumeKind::ContentBlocked)
+    (antigravity && content_blocked(error) && !prompt_blocked(error)).then_some(ResumeKind::ContentBlocked)
 }
 
 /// Whether a failed turn's error is a passing fault of its provider or of
@@ -1415,8 +1469,10 @@ pub(crate) fn transient_resume(error: &str) -> bool {
 /// ([`ResumeKind::Provider`]), and last a refused history said lower down
 /// with nothing else passing beside it ([`ResumeKind::PoisonedHistory`]).
 /// Before all of them, a context too long whose compaction failed is read by
-/// why it did ([`compaction_failure`]).
+/// why it did ([`compaction_failure`]); a reply stream answered with an HTTP
+/// failure, by its status line alone ([`stream_chunk_headline`]).
 pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
+    let error = stream_chunk_headline(error).unwrap_or(error);
     match compaction_failure(error) {
         Some(CompactionFailure::Passing(cause)) => return transient_resume_kind(cause),
         Some(_) => return None,
@@ -1731,6 +1787,19 @@ pub(super) const MCP_INIT_TRANSIENT: &[&str] = &[
     "context cancelled",
     "rejected by transport",
     "client connection lost",
+    // Pill's own proxy to the server away or busy for a moment (`pill-node`'s
+    // and this crate's `mcp_proxy`), its machine gone mid-call, or a profile
+    // being signed out (`pill-node`'s `mcp_host`).
+    "the hub cannot be reached now",
+    "this mcp server took too long to answer",
+    "this mcp server's machine is busy",
+    "this mcp server's session ended",
+    "this mcp server gave no answer",
+    "too many mcp calls are under way",
+    "this hosted mcp server could not be reached",
+    "this mcp server's machine went away",
+    "the hub could not check this call just now",
+    "this integration's profile is being signed out",
 ];
 
 /// A cut `initialize` context ([`MCP_INIT_TRANSIENT`]): a passing cause of
@@ -1738,6 +1807,11 @@ pub(super) const MCP_INIT_TRANSIENT: &[&str] = &[
 /// [`PERMANENT`]'s `canceled` and `cancelled` stand for. zeron-proto's
 /// `MCP_INIT_CONTEXT_CUT` holds the same ones.
 pub(super) const MCP_INIT_CONTEXT_CUT: &[&str] = &["context canceled", "context cancelled"];
+
+/// Pill's own words for an MCP server that did not answer in time
+/// ([`MCP_INIT_TRANSIENT`]), whose `too long` is never the overlong context
+/// [`PERMANENT`]'s stands for. zeron-proto's `MCP_INIT_NO_ANSWER` is the same.
+pub(super) const MCP_INIT_NO_ANSWER: &str = "this mcp server took too long to answer";
 
 /// Whether an error (lowercase) says an MCP server failed to start:
 /// Antigravity's `The MCP server '<name>' failed to initialize: …`, or
@@ -1871,9 +1945,9 @@ pub(super) fn transient_mcp_init(error: &str) -> bool {
         return false;
     }
     let error = mask_mcp_names(error);
-    // A cut `initialize` context is no stop asked for: its `canceled` is
-    // read as no permanent word.
-    let uncut = MCP_INIT_CONTEXT_CUT.iter().fold(error.clone(), |error, cut| error.replace(cut, " "));
+    // A cut `initialize` context is no stop asked for, nor a server slow to
+    // answer a context too long: neither is read as a permanent word.
+    let uncut = MCP_INIT_CONTEXT_CUT.iter().chain([&MCP_INIT_NO_ANSWER]).fold(error.clone(), |error, cut| error.replace(cut, " "));
     !permanent(&uncut)
         && !MCP_INIT_PERMANENT.iter().any(|said| uncut.contains(said))
         && (bare_eof(&error) || MCP_INIT_TRANSIENT.iter().any(|said| error.contains(said)) || MCP_INIT_TRANSIENT_STATUSES.iter().any(|code| status_code(&error, code)))
@@ -2017,7 +2091,8 @@ pub(super) fn local_gateway_relay_fault(error: &str) -> bool {
 /// Antigravity's blocked reply, [`content_blocked`]).
 /// Sending the same context again gets the same answer, so such a turn is
 /// never held ([`retryable`]) nor run again by itself ([`transient_resume`]),
-/// but for Antigravity's blocked reply, once ([`antigravity_runs_again`]);
+/// but for Antigravity's blocked reply (never a blocked prompt), once
+/// ([`antigravity_runs_again`]);
 /// its error says how to get past it instead ([`ContextRejections`]).
 ///
 /// The router's words are its own and count wherever they are. Refusal
@@ -2046,7 +2121,8 @@ pub(super) fn is_context_poison_or_refusal(error: &str) -> bool {
         "can't help with this. start a new session",
     ];
     let error = error.to_lowercase().replace('\u{2019}', "'");
-    let first = error.lines().next().unwrap_or_default();
+    // Its first line past any blank ones, as `content_blocked` reads it.
+    let first = error.trim_start().lines().next().unwrap_or_default();
     content_blocked(first) || ROUTER.iter().any(|said| error.contains(said)) || LEADING.iter().any(|said| first.contains(said))
 }
 
@@ -2456,6 +2532,7 @@ pub(super) fn wait_said(text: &str) -> Option<f64> {
 /// limit, a quota), as against the provider being overloaded or down for
 /// everyone.
 pub(crate) fn limit_of_account(error: &str) -> bool {
+    let error = stream_chunk_headline(error).unwrap_or(error);
     match compaction_failure(error) {
         Some(CompactionFailure::Passing(cause)) => return limit_of_account(cause),
         Some(_) => return false,
@@ -2484,6 +2561,7 @@ pub(crate) fn limit_of_account(error: &str) -> bool {
 /// Google turning an account away, money, an overload of the provider's for
 /// everyone, or anything else.
 pub(crate) fn limit_stop(error: &str) -> bool {
+    let error = stream_chunk_headline(error).unwrap_or(error);
     match compaction_failure(error) {
         Some(CompactionFailure::Passing(cause)) => return limit_stop(cause),
         Some(_) => return false,
@@ -2525,6 +2603,7 @@ pub(super) fn turned_away(lower: &str) -> bool {
 /// run again as that fault ([`ResumeKind::Provider`]), and are watched as
 /// its outage too once its runs again are spent.
 pub(crate) fn outage_stop(error: &str) -> bool {
+    let error = stream_chunk_headline(error).unwrap_or(error);
     match compaction_failure(error) {
         Some(CompactionFailure::Passing(cause)) => return outage_stop(cause),
         Some(_) => return false,
@@ -2575,6 +2654,14 @@ pub(super) const FAILED_RUNS_AGAIN: &str = "It carries on once it can run again.
 /// (and its reset) after a restart ([`limit_stop`], [`retry_after`]).
 pub(super) fn every_account_limited(reason: &str) -> String {
     format!("every Antigravity account it could lease is at a usage limit, so it waits until one is free; the last one said: {}", reason.trim())
+}
+
+/// Why a turn on Antigravity's leased accounts fails once no account is left
+/// to lease and it stopped at no limit, but at an account that does not offer
+/// its model: said for the member, with what the last such account said, as
+/// it said it. No limit ([`limit_stop`]): nothing waits for it to pass.
+pub(super) fn every_account_unadvertised(reason: &str) -> String {
+    format!("every Antigravity account it could lease does not advertise the requested model; the last one said: {}", reason.trim())
 }
 
 impl Runner {
@@ -2997,8 +3084,8 @@ impl Runner {
         let id = format!("{AGAIN}retry-{turn}-{seq}-{attempts}");
         self.mark_steered(&thread, &id, steered, senders);
         let mut message = match &unread {
-            Some(said) => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached },
-            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached },
+            Some(said) => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_unproven: said.via_unproven, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached },
+            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached },
         };
         // Words added to a joined message: its parts no longer tell them.
         if !message.via_parts.is_empty() && unread.as_ref().is_some_and(|said| said.text != message.text) {
@@ -3017,9 +3104,10 @@ impl Runner {
     /// The hub's own prompts for a turn run again, as its settings say
     /// them: after a limit ([`Config::retry_text`]), a passing fault
     /// ([`Config::transient_again`]), a refused sign-in
-    /// ([`Config::signin_again`]), a cut ([`Config::carry_on`]), and a file
-    /// its provider could not decode ([`FILE_DECODE_AGAIN`]).
-    pub(super) fn run_again_prompts(&self) -> [&str; 5] {
+    /// ([`Config::signin_again`]), a cut ([`Config::carry_on`]), a file
+    /// its provider could not decode ([`FILE_DECODE_AGAIN`]), and a reply
+    /// its content safety filters blocked ([`CONTENT_BLOCKED_AGAIN`]).
+    pub(super) fn run_again_prompts(&self) -> [&str; 6] {
         run_again_prompts_of(&self.config)
     }
 

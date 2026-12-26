@@ -186,10 +186,24 @@ export async function readWikiAsset(read: (name: string, args: Record<string, un
   return { bytes, filename: said(got!.filename), alt: said(got!.alt), caption: said(got!.caption) };
 }
 
-/** At most this many bytes are read for a picture drawn in place; a larger one is a link to open. */
+/**
+ * A picture in a reply past this many bytes is read with its progress said in its place, and shared by no other read:
+ * never a most for what is drawn.
+ */
 export const INLINE_MOST = 16 << 20;
-/** An SVG is drawn from a `data:` address, never a `blob:` one (see `svgUrl`): at most this many bytes of it. */
+/**
+ * A picture in a reply read by itself as it is scrolled to, at most: past it, it says what it is and how large, and a tap
+ * opens it, where it is read whole.
+ */
+export const INLINE_AUTO_MOST = 64 << 20;
+/**
+ * An SVG read unasked beside other things (a reply's, an ask's picture, a card's glimpse over the line) is at most this
+ * many bytes: a browser draws all of one again at every size. One opened is drawn at any size: always from a `data:`
+ * address, never a `blob:` one (see `svgUrl`).
+ */
 export const SVG_MOST = 4 << 20;
+/** The most a file a reply shows is read by itself, by its name: a drawing's is less than a photograph's. */
+export const inlineAutoMost = (path: string): number => (extOf(path) === "svg" ? SVG_MOST : INLINE_AUTO_MOST);
 export const SVG = "image/svg+xml";
 
 /** How much of a file's start is read to tell an SVG: its declaration, comments and doctype come before `<svg`. */
@@ -278,11 +292,17 @@ export function pictureType(ref: ImageRef, bytes: Uint8Array, filename = ""): st
   return mime;
 }
 
-/** Bytes as base64, a piece at a time (a whole file spread into one call would overflow the stack). */
+/** Whole groups of three bytes, so each piece's base64 ends with no padding and the pieces join as one. */
+const B64_PIECE = 0x8000 - (0x8000 % 3);
+
+/**
+ * Bytes as base64, a piece at a time: a whole file spread into one call would overflow the stack, and one held as a
+ * second string first would double what a large drawing takes.
+ */
 export function base64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
+  const out: string[] = [];
+  for (let i = 0; i < bytes.length; i += B64_PIECE) out.push(btoa(String.fromCharCode(...bytes.subarray(i, i + B64_PIECE))));
+  return out.join("");
 }
 
 /**
@@ -294,10 +314,6 @@ export function svgUrl(bytes: Uint8Array): string {
   return `data:${SVG};base64,${base64(bytes)}`;
 }
 
-/**
- * A file's address on this device, from its bytes: an SVG's is `data:` (`svgUrl`), of at most `SVG_MOST` bytes, never
- * `blob:`; any other's a `blob:` of its own, let go with `dropUrl`.
- */
 /**
  * The Blob behind each `blob:` address made here (`fileUrl`, `blobUrl`), until `dropUrl` lets it go: a Download saves
  * those bytes (`files/download.ts` `blobOf`), as the app's `connect-src` allows no `blob:` fetch.
@@ -316,11 +332,12 @@ export function blobOf(url: string | null | undefined): Blob | null {
   return (url && blobs.get(url)) || null;
 }
 
+/**
+ * A file's address on this device, from its bytes: an SVG's is `data:` (`svgUrl`), of any size, never `blob:`; any
+ * other's a `blob:` of its own, let go with `dropUrl`.
+ */
 export function fileUrl(bytes: Uint8Array, mime: string): string {
-  if (mime === SVG) {
-    if (bytes.length > SVG_MOST) throw new Error("Too large to show");
-    return svgUrl(bytes);
-  }
+  if (mime === SVG) return svgUrl(bytes);
   return held(new Blob([bytes as BlobPart], { type: mime }));
 }
 

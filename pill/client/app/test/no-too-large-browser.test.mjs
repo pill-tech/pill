@@ -1,0 +1,306 @@
+// What Review 1 found of files of any size (waves/active #69251), in the running app: a card's small `.svgz` that opens to
+// 40 MB is said by its kind and size, never unpacked past what a card reads; a video's card where the hub is on another
+// origin says the same, never that the browser can't play it; one long table, list or fenced log is drawn a part at a
+// time, so the page answers all the while; a Download that fails once its view is closed still says so, and one whose
+// toast was put away brings it back when it is pressed again. And notes on a long document's words, marked as its parts
+// arrive: none is said to be missing before the whole of it is drawn, and a picked one is reached wherever it is.
+
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { gzipSync } from "node:zlib";
+import { openApp } from "./browser.mjs";
+import { cmd, hubRead, registerKept, rows } from "./deliverables-seed.mjs";
+import { MiB, linesOf, recording } from "./large-files.mjs";
+
+const J = JSON.stringify;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const DLV = "section.dlv:not([data-placement=inline])";
+
+const nights = (half, mib = 1.5) => linesOf(mib * MiB, (i) => (i % 40 ? `Round ${half}.${i} passed the yard and found all well.\n` : `## Hour ${half}.${i / 40}\n`));
+const FILES = {
+  bomb: { name: "Badge.svgz", mime: "image/svg+xml", bytes: gzipSync(Buffer.concat([Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">'), Buffer.alloc(40 * MiB, " "), Buffer.from('<rect width="40" height="40"/></svg>')])) },
+  clip: { name: "Walkthrough.mp4", mime: "video/mp4", bytes: recording(9 * MiB) },
+  call: { name: "Stand-up.m4a", mime: "audio/mp4", bytes: recording(9 * MiB) },
+  archive: { name: "Backup.zip", mime: "application/zip", bytes: Buffer.concat([Buffer.from("504b0304", "hex"), Buffer.alloc(9 * MiB, 0x5a)]) },
+  // 4 MB, not 6 as the others: each cell's words stand in an element of their own (`md-own`, #d8f8568), which nearly
+  // doubles its drawing. 6 again with itm_01MAQGFRVVNVCESQMJQDT784AX.
+  table: { name: "One table.md", mime: "text/markdown", bytes: Buffer.from(`# Orders\n\n| id | region | note |\n|---|---|---|\n${linesOf(4 * MiB, (i) => `| ${i} | Region ${i % 9} | paid |`)}\n\nThe end.\n`) },
+  list: { name: "One list.md", mime: "text/markdown", bytes: Buffer.from(`# Steps\n\n${linesOf(6 * MiB, (i) => `- step ${i}, done by the night run`)}\n\nThe end.\n`) },
+  log: { name: "One log.md", mime: "text/markdown", bytes: Buffer.from(`# Log\n\n\`\`\`log\n${linesOf(6 * MiB, (i) => `02:00:00 check ${i} passed`)}\n\`\`\`\n\nThe end.\n`) },
+  notes: { name: "Night log.md", mime: "text/markdown", bytes: Buffer.from(`# Night log\n\nThe first watch opens the gate.\n\n${nights(0)}\n\nThe middle watch counts the lamps.\n\n${nights(1)}\n\nThe last watch shuts the gate.\n`) },
+  // Two headings whose words stand earlier too: one in the contents, in view as the file opens; one a third of the way in.
+  orders: { name: "Standing orders.md", mime: "text/markdown", bytes: Buffer.from(`# Standing orders\n\n- Orders for the keeper\n- Orders for the boat\n\n${nights(2, 0.7)}\n\nSee also: Signals at dusk, below.\n\n${nights(3, 0.7)}\n\nThe yard was quiet.\n\n## Orders for the keeper\n\nLight the lamp first.\n\n${nights(4, 0.4)}\n\nThe tide had turned.\n\n## Signals at dusk\n\nTwo short, one long.\n\n${nights(5, 0.4)}\n\nThe end.\n`) },
+  headings: { name: "Many headings.md", mime: "text/markdown", bytes: Buffer.from(`# Index\n\n${linesOf(2.2 * MiB, (i) => `## Entry ${i}\n\n${"Words of the entry, and a few more. ".repeat(7)}\n`)}\n`) },
+  page: { name: "Report.html", mime: "text/html", bytes: Buffer.from(`<h1>Report</h1>${"<p>Words of the report.</p>".repeat(400_000)}`) },
+};
+
+let app, project, thread;
+const stop = new AbortController();
+before(async () => {
+  app = await openApp({ width: 1440, height: 900, hover: true, signal: stop.signal });
+  project = rows(app.hub, "project")[0]?.id ?? null;
+  const title = "Files of any size";
+  cmd(app.hub, "thread.create", { project, title, harness: "claude-code" });
+  thread = rows(app.hub, "thread").find((t) => t.title === title).id;
+  for (const f of Object.values(FILES)) f.id = registerKept(app.hub, { project, thread, name: f.name, mime: f.mime, bytes: f.bytes });
+});
+after(async () => {
+  await app?.close();
+  stop.abort();
+});
+
+const go = (screen) => app.run(`__pill.go({ project: ${J(project)}, screen: ${J(screen)} })`);
+/** A fresh page whose line says it goes `way`: through a relay, or straight to a hub on another origin. */
+async function open(way) {
+  await go({ kind: "none" });
+  await sleep(200);
+  await app.send("Page.reload", { ignoreCache: false });
+  await sleep(500);
+  await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
+  await go({ kind: "none" });
+  await app.run(`(() => {
+    const P = __pill.the();
+    const ways = {
+      relay: (s) => ({ ...s, directHttpOrigin: null, routes: [{ id: "r_relay", kind: "relay", url: "relay:line", state: "ok" }], activeRouteKind: "relay", activeRouteId: "r_relay", sync: { ...(s.sync ?? {}), viaRelay: true } }),
+      elsewhere: (s) => ({ ...s, directHttpOrigin: location.origin.replace("127.0.0.1", "localhost"), routes: [], activeRouteKind: null, activeRouteId: null }),
+    };
+    const fns = [...P.statusListeners];
+    P.statusListeners.clear();
+    for (const fn of fns) { P.statusListeners.add((s) => fn(ways[${J(way)}](s))); fn(ways[${J(way)}](P.status)); }
+    globalThis.__lg = { holdAt: 0, dropAt: 0 };
+    const read = P.read.bind(P);
+    P.read = async (name, args) => {
+      if (name !== "attachment.file") return read(name, args);
+      while (__lg.holdAt && args.offset >= __lg.holdAt) await new Promise((r) => setTimeout(r, 30));
+      if (__lg.dropAt && args.offset >= __lg.dropAt) throw new Error("the line dropped");
+      return read(name, args);
+    };
+    return true;
+  })()`);
+  await sleep(300);
+}
+const toasts = `[...document.querySelectorAll(".u-toast-item:not([data-leaving]) .u-toast-t")].map((t) => t.textContent)`;
+const card = (f) => `.dlc[data-deliverable=${J(f.id)}]`;
+/** A thread's card once it says what its file is: its words, and how tall its crop stands. */
+async function carded(f) {
+  await app.until(`(document.querySelector(${J(card(f))})?.scrollIntoView({ block: "center" }), !!document.querySelector(${J(`${card(f)} .dla-tile`)}))`, 30_000);
+  await sleep(300);
+  return app.run(`(() => { const c = document.querySelector(${J(card(f))}); return { words: c.querySelector(".dla-tile").innerText.replace(/\\s+/g, " ").trim(), all: c.innerText, crop: Math.round(c.querySelector(".dlc-crop").getBoundingClientRect().height), drawn: !!c.querySelector("img, video, audio") }; })()`);
+}
+
+test("P2-1: a card never unpacks an .svgz past what a card reads; opened, it is drawn", async () => {
+  assert.ok(FILES.bomb.bytes.length < 128 << 10, "small as it stands");
+  await open("relay");
+  await go({ kind: "thread", id: thread });
+  const c = await carded(FILES.bomb);
+  assert.match(c.words, /^SVG \d+ KB$/);
+  assert.equal(c.drawn, false, J(c));
+  await go({ kind: "deliverable", id: FILES.bomb.id });
+  await app.until(`document.querySelector(${J(`${DLV} .dla-image img`)})?.naturalWidth > 0`, 60_000);
+});
+
+test("P2-2: a video's or a recording's card where the hub is on another origin says its kind and size, never a fault of its format", async () => {
+  await open("elsewhere");
+  await go({ kind: "thread", id: thread });
+  for (const [f, words] of [[FILES.clip, "MP4 9 MB"], [FILES.call, "M4A 9 MB"]]) {
+    const c = await carded(f);
+    assert.equal(c.words, words);
+    assert.equal(c.drawn, false, "no player mounted to fail");
+    assert.doesNotMatch(c.all, /can.t be played|format|browser/i);
+    assert.equal(c.crop, 72, "a strip as tall as its words");
+  }
+});
+
+test("P2-3: one table of 4 MB, or list or fenced log of 6, is drawn a part at a time: the page answers all the while", async () => {
+  for (const [f, block] of [[FILES.table, "table tr"], [FILES.list, "li"], [FILES.log, ".dla-md-code"]]) {
+    await open("relay");
+    await go({ kind: "deliverable", id: f.id });
+    const tool = `[...document.querySelectorAll(${J(`${DLV} .dla-tools .dla-seg button`)})].find((b) => b.textContent.trim() === "Preview")`;
+    await app.until(`!!${tool}`, 30_000);
+    // The longest the page's own thread was held, from the press on.
+    await app.run(`(() => { globalThis.__held = 0; let last = performance.now(); const tick = () => { const now = performance.now(); __held = Math.max(__held, now - last); last = now; setTimeout(tick, 0); }; tick(); ${tool}.click(); return true; })()`);
+    await app.until(`(document.querySelector(${J(`${DLV} .dla-md-body`)})?.textContent ?? "").includes("The end.")`, 150_000);
+    await sleep(500);
+    const got = await app.run(`({ held: Math.round(__held), parts: document.querySelectorAll(${J(`${DLV} .dla-md-part`)}).length, there: document.querySelectorAll(${J(`${DLV} .dla-md-body ${block}`)}).length })`);
+    console.log(`drawn whole: ${f.name} ${J(got)}`);
+    assert.ok(got.parts > 60 && got.there > 60, J(got));
+    // It was 25 s for the log and past 60 s for the table drawn as one; a shared runner is given room.
+    assert.ok(got.held < 5000, `${f.name} held the page ${got.held} ms`);
+    // Its middle is there to be read.
+    await app.run(`(() => { const b = document.querySelector(${J(`${DLV} .dla-md`)}); b.scrollTop = b.scrollHeight / 2; return true; })()`);
+    await sleep(800);
+    assert.ok(await app.run(`(() => { const r = document.querySelector(${J(`${DLV} .dla-md`)}).getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!at?.closest(".dla-md-part"); })()`));
+  }
+});
+
+const MD = `${DLV} .dla-md`;
+/** What a long document says of its notes: its numbers, what it lists as not shown, and the picked passage's place in the page. */
+const NOTED = `(() => {
+  const box = document.querySelector(${J(MD)}), v = box?.getBoundingClientRect();
+  const on = [...(CSS.highlights.get("dlv-note-on") ?? [])].filter((r) => r.startContainer.isConnected)[0], r = on?.getBoundingClientRect();
+  const mark = document.querySelector(${J(`${DLV} .dla-mk[data-selected]`)})?.getBoundingClientRect();
+  return {
+    parts: document.querySelectorAll(${J(`${DLV} .dla-md-part`)}).length,
+    marks: [...document.querySelectorAll(${J(`${DLV} .dla-mk`)})].map((b) => b.textContent.trim()).join(),
+    listed: [...document.querySelectorAll(${J(`${DLV} .dla-quote`)})].map((b) => b.querySelector(".dla-pin-n").textContent).join(),
+    whole: (document.querySelector(${J(`${DLV} .dla-md-body`)})?.textContent ?? "").includes("The last watch"),
+    top: Math.round(box?.scrollTop ?? -1), picked: on?.toString() ?? null, inView: !!r && r.top >= v.top && r.bottom <= v.bottom,
+    // Its words are what is drawn there, never a part laid over where they would be.
+    met: !!r && !!on.startContainer.parentElement.closest(".dla-md-part").contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)),
+    beside: !!r && !!mark && Math.abs(mark.top + mark.height / 2 - (r.top + r.height / 2)) < 4,
+  };
+})()`;
+
+test("notes on a long document are marked as its parts arrive, and a picked one is reached wherever it is", async () => {
+  const f = FILES.notes;
+  const revision = rows(app.hub, "deliverable").find((d) => d.id === f.id).head_revision;
+  const said = ["The first watch opens the gate.", "The middle watch counts the lamps.", "The last watch shuts the gate.", "Words this log never had."];
+  for (const exact of said) cmd(app.hub, "deliverable.note_add", { deliverable: f.id, revision, selector: { kind: "text", exact }, body: `On: ${exact}`, send: true }, thread);
+  const notes = hubRead(app.hub, "deliverables.notes", { deliverable: f.id }).notes;
+  const [first, middle, last] = said.map((exact) => notes.find((n) => n.body === `On: ${exact}`).id);
+  await sleep(400);
+
+  /** Opened afresh by a note's own link, and what it said of its notes all the while it was drawn. */
+  const opened = async (note) => {
+    await open("relay");
+    await app.run(`(() => { globalThis.__seen = []; globalThis.__held = 0; let was = performance.now(); clearInterval(globalThis.__look); __look = setInterval(() => { const now = performance.now(); __held = Math.max(__held, now - was); was = now; if (document.querySelector(${J(MD)})) __seen.push(${NOTED}); }, 60); return true; })()`);
+    await go({ kind: "deliverable", id: f.id, note });
+    await app.until(`document.querySelectorAll(${J(`${DLV} .dla-md-part`)}).length > 2`, 60_000);
+  };
+  const done = async () => {
+    await app.until(`(() => { const n = ${NOTED}; return n.whole && n.marks === "1,2,3" && n.listed === "4"; })()`, 90_000);
+    await sleep(1500);
+    return app.run(`(clearInterval(__look), { ...${NOTED}, held: Math.round(__held), seen: __seen })`);
+  };
+
+  // The last one's link: its words arrive last, and are reached then. Until the end nothing is said to be missing.
+  await opened(last);
+  const end = await done();
+  const during = end.seen.filter((s) => !s.whole);
+  console.log(`notes on a long document: ${J({ ...end, seen: during.length, ways: [...new Set(during.map((s) => `${s.marks}|${s.listed}`))] })}`);
+  assert.ok(end.parts > 40, J(end.parts));
+  assert.ok(during.some((s) => s.marks === "1"), "the first is marked while the rest is still coming");
+  // The middle one as its part lands, or a moment on: its words are looked for again only so often. Never out of turn.
+  const ways = [...new Set(end.seen.map((s) => s.marks))];
+  assert.deepEqual(ways, ["", "1", "1,2", "1,2,3"].filter((w) => ways.includes(w)), "each in its turn, and none taken back");
+  assert.deepEqual([...new Set(during.map((s) => s.listed))], [""], "none is said to be missing before the whole is drawn");
+  assert.deepEqual([end.picked, end.inView, end.met, end.beside], [said[2], true, true, true], J({ ...end, seen: 0 }));
+  assert.ok(end.held < 5000, `held the page ${end.held} ms`);
+
+  // Picked in Notes once it is all there: up to the middle, then the top, each in view with its number beside it.
+  for (const [id, words] of [[middle, said[1]], [first, said[0]], [middle, said[1]]]) {
+    await go({ kind: "deliverable", id: f.id, note: id });
+    await app.until(`(() => { const n = ${NOTED}; return n.picked === ${J(words)} && n.inView; })()`, 10_000).catch(() => {});
+    await sleep(1500);
+    const at = await app.run(NOTED);
+    assert.deepEqual([at.picked, at.inView, at.met, at.beside], [words, true, true, true], J(at));
+  }
+  // Picked while its words are under the Preview and Source row, which stands over the page's top: brought out from it.
+  await app.run(`(() => { const b = document.querySelector(${J(MD)}), r = [...CSS.highlights.get("dlv-note")].find((r) => r.toString() === ${J(said[0])}).getBoundingClientRect(); b.scrollTop += r.top - b.getBoundingClientRect().top - 10; return true; })()`);
+  await sleep(500);
+  await go({ kind: "deliverable", id: f.id, note: first });
+  await app.until(`(${NOTED}).picked === ${J(said[0])}`, 10_000);
+  await sleep(1500);
+  const under = await app.run(NOTED);
+  assert.deepEqual([under.picked, under.inView, under.met], [said[0], true, true], J(under));
+  // The reader's own scrolling is theirs: a new size of the window never takes them back.
+  await app.run(`(document.querySelector(${J(MD)}).scrollTop = 0, true)`);
+  await sleep(500);
+  await app.send("Emulation.setDeviceMetricsOverride", { width: 1300, height: 860, deviceScaleFactor: 0, mobile: false });
+  await sleep(1500);
+  assert.equal((await app.run(NOTED)).top, 0);
+  await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
+
+  // Opened by the last one's link again, and scrolled on before its words arrive: they stay where they are reading.
+  await opened(last);
+  const v = await app.run(`(() => { const r = document.querySelector(${J(MD)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: v.x, y: v.y, deltaX: 0, deltaY: 400 });
+  await app.until(`(${NOTED}).top > 100`, 5_000);
+  assert.equal((await app.run(NOTED)).whole, false, "scrolled while it was still coming");
+  const left = await done();
+  assert.ok(left.top < 2000 && !left.inView, J({ ...left, seen: 0 }));
+  assert.equal(left.picked, said[2], "its words are tinted all the same");
+});
+
+test("P2-8: a note's link goes to its own copy of its words, though an earlier one arrives first", async () => {
+  const f = FILES.orders;
+  const revision = rows(app.hub, "deliverable").find((d) => d.id === f.id).head_revision;
+  for (const [exact, prefix, suffix] of [["Orders for the keeper", "The yard was quiet.\n", "\nLight the lamp first."], ["Signals at dusk", "The tide had turned.\n", "\nTwo short, one long."]]) {
+    cmd(app.hub, "deliverable.note_add", { deliverable: f.id, revision, selector: { kind: "text", exact, prefix, suffix }, body: `On: ${exact}`, send: true }, thread);
+    const note = hubRead(app.hub, "deliverables.notes", { deliverable: f.id }).notes.find((n) => n.body === `On: ${exact}`).id;
+    await sleep(400);
+    await open("relay");
+    await app.run(`(() => { globalThis.__tops = []; clearInterval(globalThis.__look); __look = setInterval(() => { const b = document.querySelector(${J(MD)}); if (b) __tops.push(Math.round(b.scrollTop)); }, 30); return true; })()`);
+    await go({ kind: "deliverable", id: f.id, note });
+    await app.until(`(document.querySelector(${J(`${DLV} .dla-md-body`)})?.textContent ?? "").includes("The end.")`, 90_000);
+    await app.until(`(() => { const n = ${NOTED}; return n.picked === ${J(exact)} && n.inView && n.top > 5000; })()`, 15_000).catch(() => {});
+    await sleep(1500);
+    const at = await app.run(`(clearInterval(__look), { ...${NOTED}, heading: [...CSS.highlights.get("dlv-note-on")][0]?.startContainer.parentElement.closest("h2, [data-markdown=h2]") !== null, stops: [...new Set(__tops)] })`);
+    assert.deepEqual([at.picked, at.inView, at.met, at.heading], [exact, true, true, true], J(at));
+    assert.ok(at.top > 5000, J(at));
+    // Never by way of the other copy: from the top, once, to where it stands (and on, as the parts round it settle).
+    assert.ok(at.stops.every((y) => y === 0 || Math.abs(y - at.top) < 40_000), J(at.stops));
+  }
+});
+
+test("P2-9: a long document of thousands of headings opens at once: no outline of it is built", async () => {
+  await open("relay");
+  await app.run(`(() => { globalThis.__held = 0; let was = performance.now(); clearInterval(globalThis.__look); __look = setInterval(() => { const now = performance.now(); __held = Math.max(__held, now - was); was = now; }, 10); return true; })()`);
+  await go({ kind: "deliverable", id: FILES.headings.id });
+  await app.until(`(document.querySelector(${J(MD)})?.textContent ?? "").includes("Entry 1")`, 60_000);
+  await sleep(1500);
+  const held = await app.run("(clearInterval(__look), Math.round(__held))");
+  console.log(`many headings: held ${held} ms`);
+  // It was 8 s with its outline built; a shared runner is given room.
+  assert.ok(held < 3000, `held the page ${held} ms`);
+});
+
+test("a file still coming in before its surface can mount has its name and its way back, and Cancel leaves both", async () => {
+  await open("relay");
+  await app.run(`(__lg.holdAt = 5 * 1048576, true)`);
+  await go({ kind: "deliverable", id: FILES.archive.id });
+  const SHELL = ".dlv-state-shell";
+  await app.until(`!!document.querySelector(${J(`${SHELL} .u-stream-track`)})`, 30_000);
+  const said = `({ title: document.querySelector(${J(`${SHELL} .dlv-title`)})?.textContent.trim(), back: !!document.querySelector(${J(`${SHELL} .dlv-back`)})?.getClientRects().length })`;
+  assert.deepEqual(await app.run(said), { title: "Backup.zip", back: true });
+  await app.run(`(document.querySelector(${J(`${SHELL} [data-cancel]`)}).click(), true)`);
+  await app.until(`document.querySelector(${J(`${SHELL} .dla-tile`)})?.innerText.replace(/\\s+/g, " ").includes("ZIP 9 MB")`, 5_000);
+  assert.deepEqual(await app.run(said), { title: "Backup.zip", back: true });
+  await app.run(`(__lg.holdAt = 0, true)`);
+});
+
+const press = `document.querySelector(${J(`${DLV} .dlv-download-btn`)})`;
+const BAR = ".u-toast-item:not([data-leaving]) .u-toast-stream";
+
+test("P2-4: a Download that fails once its view is closed says so", async () => {
+  await open("relay");
+  await go({ kind: "deliverable", id: FILES.page.id });
+  await app.until(`!!${press}`, 30_000);
+  await app.run(`(__lg.holdAt = 5 * 1048576, ${press}.click(), true)`);
+  await app.until(`!!document.querySelector(${J(BAR)})`, 15_000);
+  await go({ kind: "none" });
+  await app.until(`!document.querySelector(${J(DLV)})`, 10_000);
+  assert.ok(await app.run(`!!document.querySelector(${J(BAR)})`), "it reads on");
+  await app.run(`(Object.assign(__lg, { dropAt: 5 * 1048576, holdAt: 0 }), true)`);
+  await app.until(`${toasts}.some((t) => t.startsWith("Report.html did not download."))`, 15_000);
+  assert.equal(await app.run(`!!document.querySelector(${J(BAR)})`), false, "its bar goes");
+});
+
+test("a Download whose toast was put away brings it back when pressed again; its own Cancel says nothing went wrong", async () => {
+  await open("relay");
+  await go({ kind: "deliverable", id: FILES.page.id });
+  await app.until(`!!${press}`, 30_000);
+  await app.run(`(__lg.holdAt = 5 * 1048576, ${press}.click(), true)`);
+  await app.until(`!!document.querySelector(${J(BAR)})`, 15_000);
+  await app.run(`(document.querySelector(${J(BAR)}).closest(".u-toast-item").querySelector(".u-toast-x").click(), true)`);
+  await app.until(`!document.querySelector(${J(BAR)})`, 5_000);
+  await sleep(400);
+  assert.equal(await app.run(`${press}.getAttribute("aria-disabled")`), "true", "still coming in");
+  await app.run(`(${press}.click(), true)`);
+  await app.until(`!!document.querySelector(${J(BAR)})`, 5_000);
+  await app.run(`(document.querySelector(${J(`${BAR} [data-cancel]`)}).click(), true)`);
+  await app.until(`!document.querySelector(${J(BAR)}) && ${press}.getAttribute("aria-disabled") === null`, 5_000);
+  await app.run(`(__lg.holdAt = 0, true)`);
+  await sleep(1000);
+  assert.deepEqual((await app.run(toasts)).filter((t) => /did not|Couldn/.test(t)), []);
+});

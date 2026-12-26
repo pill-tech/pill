@@ -613,8 +613,9 @@ test("Minor 8: a large Markdown document that edits keeps Preview or Source, and
   assert.match(md, /<Show when=\{large\(\) && !editing\(\)\}>\s*<DocTools label="Document view"/);
   assert.match(md, /if \(!large\(\)\) setAsked\("preview"\);/);
   assert.doesNotMatch(md, /large\(\) && !e\.editable\(\) && !e\.dirty\(\)/);
-  // The outline is parsed again only outside Edit, never on each pause in typing.
-  assert.match(md, /createEffect\(\s*\(\) => \(editing\(\) \? null : e\.text\(\)\),/);
+  // The outline is parsed again only outside Edit, never on each pause in typing; and never of a long document.
+  assert.match(md, /const words = createMemo\(\(\) => \(editing\(\) \? null : doc\(\)\)\);/);
+  assert.match(md, /createEffect\(\s*words,\s*\(src\) => \{\s*if \(src !== null && highlightable\(src\) && props\.onOutlineChange\) props\.onOutlineChange\(markdownOutline\(src\)\);/);
 });
 
 // ------------------------------------------------------------------------------------------- instant auto-save (#43660)

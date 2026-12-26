@@ -20,12 +20,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let app;
 let w;
 
-/** The app on a demo hub started with `env` more, seeded, and every read and command it sends kept by name. */
-async function start(env) {
+/** The app on a demo hub started with `env` more, seeded, and every read and command it sends kept by name; `signal` stops it. */
+async function start(env, signal) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J(env);
   try {
-    app = await openApp({ width: 1440, height: 900 });
+    app = await openApp({ width: 1440, height: 900, signal });
   } finally {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -202,6 +202,9 @@ function everywhere() {
     await press("All", ".vw-find");
     await type(".vw-find input", "nothing by this name");
     await app.until("document.querySelector('#vw-groups .vw-quiet')?.textContent === 'No views found'", 5000);
+    // Quiet outside a sheet too: the second ink, not the page's own.
+    const [words, second, ink] = await app.run(`(() => { const p = document.querySelector("#vw-groups .vw-quiet"); const t = document.createElement("i"); t.style.color = "var(--u-text-2)"; p.after(t); const got = [p, t, p.parentElement].map((e) => getComputedStyle(e).color); t.remove(); return got; })()`);
+    assert.ok(words === second && words !== ink, J({ words, second, ink }));
     await type(".vw-find input", "times build");
     await app.until("document.querySelectorAll('.vw-index .vw-open').length === 1", 5000);
     await app.run("(document.querySelector('.vw-find input').focus(), true)");
@@ -363,8 +366,12 @@ function everywhere() {
 // ---- Redpill: the four gated parts drawn
 
 describe("a hub that offers views_ux_v2 (Redpill)", { skip: !process.env.CHROME && "CHROME is not set", timeout: 600_000 }, () => {
-  before(() => start({ PILL_HUB_REDPILL: "1", PILL_HUB_FEATURES: "stock_view_updates" }));
-  after(() => app?.close());
+  const stop = new AbortController();
+  before(() => start({ PILL_HUB_REDPILL: "1", PILL_HUB_FEATURES: "stock_view_updates" }, stop.signal));
+  after(async () => {
+    await app?.close();
+    stop.abort();
+  });
 
   test("an earlier version is looked at with nothing changed, left, then reverted to", async () => {
     assert.equal(row("open-bugs").version, 2, "seeded at v2");
@@ -620,7 +627,7 @@ describe("a hub that offers views_ux_v2 (Redpill)", { skip: !process.env.CHROME 
     assert.match(await text(".vw-data"), /^Refresh failed ?Data /);
     await app.run("(document.querySelector('.vw-data').click(), true)");
     await app.until("!!document.querySelector('.vw-about ul[aria-label=Data] li')", 10_000);
-    assert.match(await text(".vw-about ul[aria-label=Data] li"), /^builds ?Refresh failed/);
+    assert.match(await text(".vw-about ul[aria-label=Data] li"), /^builds ?Updated just now ?Refresh failed$/);
     await key("Escape");
   });
 
@@ -775,8 +782,12 @@ describe("a hub that offers views_ux_v2 (Redpill)", { skip: !process.env.CHROME 
 // ---- Stable: none of the four, and nothing asked for them
 
 describe("a hub that does not offer views_ux_v2 (Stable)", { skip: !process.env.CHROME && "CHROME is not set", timeout: 600_000 }, () => {
-  before(() => start({}));
-  after(() => app?.close());
+  const stop = new AbortController();
+  before(() => start({}, stop.signal));
+  after(async () => {
+    await app?.close();
+    stop.abort();
+  });
 
   test("no switcher, no data age, no preview, no shapes; and no read of a View's datasets", async () => {
     assert.equal(await app.run("(__pill.the().status.features ?? []).includes('feat:views_ux_v2')"), false);

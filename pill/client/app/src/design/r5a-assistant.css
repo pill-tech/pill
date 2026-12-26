@@ -159,6 +159,7 @@
 /* One column the foot's width: the kit's foot sits its row at the end (`justify-content`), which would shrink a grid. */
 .u-phone-foot.arqf{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;gap:8px}
 .u-phone-foot.arqf>.btn{width:100%;min-height:44px}
+.u-phone-foot.arqf>.aq{margin:0;text-wrap:pretty}
 .asx.aphn .acmt{display:none}
 .apd .awir,.apd .aacc{width:100%}
 

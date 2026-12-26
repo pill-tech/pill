@@ -1,8 +1,10 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { status } from "../sync";
+import { hasFeature } from "../features";
+import { status, useRow } from "../sync";
 import { useModel } from "../model";
 import { live, updateFields } from "../fleet/data";
+import { prefsOf } from "../settings/notificationsModel";
 import { plainVersion } from "../fleet/words";
 import { go, phone, place, settingsAt } from "../route";
 import { phase as dictation } from "../dictation/record";
@@ -154,6 +156,8 @@ export const UPDATE_TOAST = "app-update";
  * Short of that, a newer release the hub found and verified, not yet rolled
  * out: "0.3.0 is available", the release's headline under it, whose "View update" opens `#/settings/updates`
  * (UNIFIED_SPEC 7.1, 7.12). "Update ready" says the version it reloads into under it (a chunk-only reload names none).
+ * The release found is said only while the member's In-app alerts for updates are on (Settings, Notifications);
+ * "Update ready" always is: the page runs behind its hub until it reloads.
  * Each offer is said once by the app's announcer as it appears; the toast holds no live region (`silent`).
  *
  * Where it stands: a toast in the app's one stack, top right (the phone's top), that stays until it is pressed or
@@ -181,8 +185,13 @@ export function UpdateBanner(): JSX.Element {
     const v = ready();
     return v !== null && v !== dismissed();
   };
+  // The member's In-app alerts for updates, on unless turned off. Until the row has come, not known: nothing is said
+  // yet, rather than put up for a moment and taken away.
+  const me = useRow("member", () => status()?.member ?? null);
+  const alerts = () => !hasFeature("update_controls_v2") || (me() !== undefined && prefsOf(me()).updatesInApp);
   // A release found, and no rollout of it under way: the fleet's update, offered once per version.
   const found = () => {
+    if (!alerts()) return null;
     const f = updateFields(m.workspace());
     const v = f.available?.version ?? null;
     if (!v || v === waved() || v === viewed()) return null;

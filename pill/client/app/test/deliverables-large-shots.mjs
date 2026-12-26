@@ -1,42 +1,45 @@
-// A file past what is read whole over pill.link, in the running app (demo/run.mjs: a real hub, a stand-in node, the built
-// app), and pictures of it for looking at by eye (the 4-layer UI gate's layer 3): bugs/triage #55051, a 14.8 MB HTML page
-// pinned on an ask that said only that it was too large, with Try again, on an iPhone. Held here, on a desktop (1440 by 900),
-// a tablet (834 by 1194, a finger), a phone (390 by 844, a finger) and a narrower one (375 by 812, its ask alone), in Dark
-// and Light:
+// Files of any size in the running app (demo/run.mjs: a real hub, a stand-in node, the built app), and pictures of them for
+// looking at by eye (the 4-layer UI gate's layer 3): bugs/triage #55051 and itm_01MAN19P89T5XTHP4CXS61JARD, where a 13 MB page
+// said "Too large to preview here" on an iPad. Held here on a desktop (1440 by 900), a tablet each way up (834 by 1194,
+// 1194 by 834, a finger) and a phone (390 by 844, a finger), in Dark and Light, through a relay unless said:
 //
-//   - the page pinned on its ask, through a relay: the surface with its name and Download, one press to load its Preview
-//     (`Load preview (14 MB)`), nothing but its first blocks read until then, the page's pictures drawn after;
-//   - the same page on its own screen read straight from the hub, beside its thread (a desktop), and a page past `HTML_MOST` with Download alone, its Preview
-//     there to go back to from Source;
-//   - its load seen going (`Loading 14 MB…`), dropped part way (Try again, which reads on from what is in), and a Download
-//     over the line: one at a time, said while it reads;
-//   - a file its hub refuses for its size: its name, its size and a Download that saves it, and no Try again;
-//   - a 9 MB table, never read whole: its size and Download; and a video past 32 MiB pinned to the sidebar where no stream
-//     opens: its size, Download and Unpin;
+//   - a 14.8 MB page: how far it has got with Cancel, then drawn; cancelled, its kind and size with Load preview; dropped
+//     part way, Try again; a page of 34 MB drawn too, and its Source a window at a time;
+//   - a 6 MB Markdown document: its Source, its Preview read whole, then drawn a part at a time, its tools kept as it is
+//     read on; one of a single 5 MB fenced log, the page never held;
+//   - a 40 MB table: its first rows at once, its whole size and Download; a small one that edits; a 5 MB log, past 4 MiB
+//     with Load more to its end; a 3 MB code file, plain;
+//   - a 9 MB picture, a 6 MB SVG, a 10 MB model and a 9 MB workbook read whole, their bars seen, then drawn; the workbook
+//     cancelled, its kind and size where its bar stood; one past the engine's limits, which opens in Excel;
+//   - a Download over the line: its toast's bar, its figures and Cancel, which stops it, clear of the file's own tools;
+//   - a reply's picture of 17 MB coming in, and its drawing of 6 MB, which says its size, with Open;
+//   - the page pinned on its ask, and in its thread's card: its kind and size, never read whole; a video's card where the
+//     hub is on another origin;
+//   - a file an older hub refuses for its size: its name, its size and Download, no Try again;
+//   - straight from the hub, the page drawn with one read of its address;
 //   - a picture whose line drops part way: the workbook's card, Try again (which draws it) and Download;
 //   - the page pinned on a notice, and each pin's box: no line round it, a tone of its own, the file a well inside it;
 //   - a picture, a PDF, a workbook, a table and a Word file pinned, the picture with its Notes open, and Find open in a
 //     document: the well's corners under each file's own tools, Find's field and the step a control the keys are on takes;
 //   - the pin's place while its file is read, and once that read failed: the same panel, Try again a step on it;
-//   - the focus, handed on from Load preview to the Preview tool;
-//   - once, on the phone through a relay: a 2 MB page drawn unasked, a 5 MB log a window at a time, a 9 MB picture, a
-//     9 MB workbook, and the large page in its thread's card (Dark and Light), read no further than its first block.
+//   - the ask's own screen on the narrowest iPhone (375 by 812) too.
 //
-// The relay is stood in on the app's own status alone (`viaRelay` below): the way it says it is on. Every byte is then
-// read over the line as through pill.link (`attachment.file`), from the real hub.
+// No screen says a file is too large. The relay is stood in on the app's own status alone (`viaRelay` below): the way it
+// says it is on. Every byte is then read over the line as through pill.link (`attachment.file`), from the real hub.
 //
-//   CHROME=… node test/deliverables-large-shots.mjs <folder> [desktop|tablet|phone|phone375] [dark|light]
+//   CHROME=… node test/deliverables-large-shots.mjs <folder> [desktop|tablet|landscape|phone|phone375] [dark|light] [<state>,…]
 //
-// One device (and mode) named: that one alone, on a demo of its own, so they run side by side. Writes
+// One device (and mode) named: that one alone, on a demo of its own, so they run side by side. States named (`PICTURES`
+// below, `office-streaming,html-preview`): their pictures alone, with every check of the steps that take them. Writes
 // <state>-<device>-<mode>.png and manifest.json, or manifest-<device>-<mode>.json (with `checks`). Exits 1 when a check failed.
 
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { crc32, deflateSync } from "node:zlib";
+import { dirname, join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { VERSIONS, cmd, registerKept, rows, workbook } from "./deliverables-seed.mjs";
 import { docxOf, para, section, words } from "./docx-fixture.mjs";
-import { padded } from "./office-unopened-files.mjs";
+import { forest, generated, knot, lake, linesOf, recording, screenshot } from "./large-files.mjs";
+import * as Unopened from "./office-unopened-files.mjs";
 import { mixedPdf } from "./pdf-fixtures.mjs";
 
 const J = JSON.stringify;
@@ -48,6 +51,7 @@ const only = process.argv[3] ?? "";
 const DEVICES = [
   { name: "desktop", width: 1440, height: 900, touch: false, mobile: false },
   { name: "tablet", width: 834, height: 1194, touch: true, mobile: false },
+  { name: "landscape", width: 1194, height: 834, touch: true, mobile: false },
   { name: "phone", width: 390, height: 844, touch: true, mobile: true },
   // The narrowest iPhone still sold: the ask alone, where the card has the least room.
   { name: "phone375", width: 375, height: 812, touch: true, mobile: true, askAlone: true },
@@ -55,6 +59,22 @@ const DEVICES = [
 if (!DEVICES.length) throw new Error(`no device called ${only}`);
 const onlyMode = process.argv[4] ?? "";
 const MODES = ["dark", "light"].filter((m) => !onlyMode || m === onlyMode);
+/** The pictures each step takes, so a run asked for a few (the fifth argument, `office-streaming,html-preview`) takes its steps alone. */
+const PICTURES = {
+  page: ["html-streaming", "html-cancelled", "html-preview"],
+  download: ["download-progress"],
+  document: ["md-source", "md-streaming", "md-preview", "md-preview-far", "md-fenced-log"],
+  table: ["csv-first-rows", "csv-editable", "log-window", "log-end", "code-plain"],
+  pictures: ["picture-streaming", "picture-drawn", "svg-large", "picture-dropped"],
+  office: ["office-streaming", "office-cancelled", "office-drawn", "office-opens-in"],
+  model: ["model-streaming", "model-drawn"],
+  reply: ["reply-streaming", "reply-tile"],
+  ask: ["ask-streaming", "ask-preview", "older-hub"],
+  pins: ["notice-pin", "pin-picture", "pin-pdf", "pin-workbook", "pin-table", "pin-word", "pin-notes", "pin-notes-open", "pin-find", "pin-loading", "pin-failed"],
+  thread: ["card", "card-document", "card-row", "card-video", "side-panel-streaming"],
+};
+const asked = (process.argv[5] ?? "").split(",").filter(Boolean);
+for (const a of asked) if (!Object.values(PICTURES).flat().includes(a)) throw new Error(`no picture called ${a}`);
 
 const manifest = [];
 const checks = [];
@@ -65,61 +85,37 @@ const check = (name, ok, detail = "") => {
 
 // ------------------------------------------------------------------------------------------------ the files
 
-/** A settings screen drawn as a PNG, stored rather than squeezed so it weighs what a real screenshot does. */
-function screenshot(w, h, seed) {
-  const row = w * 3 + 1;
-  const px = Buffer.alloc(row * h);
-  const hues = [[86, 124, 141], [122, 140, 92], [150, 108, 120], [104, 112, 156]];
-  const [r, g, b] = hues[seed % hues.length];
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      const at = y * row + 1 + x * 3;
-      const side = x < w * 0.28;
-      const line = !side && y > 40 && (y - 40) % 46 < 34 && x > w * 0.34 && x < w * 0.94;
-      const mark = line && x < w * 0.34 + 26 && (y - 40) % 46 > 6 && (y - 40) % 46 < 28;
-      const c = mark ? [r, g, b] : line ? [255, 255, 255] : side ? [232, 230, 224] : [244, 242, 237];
-      px[at] = c[0]; px[at + 1] = c[1]; px[at + 2] = c[2];
-    }
-  const chunk = (type, data) => {
-    const body = Buffer.concat([Buffer.from(type), data]);
-    const len = Buffer.alloc(4), crc = Buffer.alloc(4);
-    len.writeUInt32BE(data.length);
-    crc.writeUInt32BE(crc32(body) >>> 0);
-    return Buffer.concat([len, body, crc]);
-  };
-  const head = Buffer.alloc(13);
-  head.writeUInt32BE(w, 0);
-  head.writeUInt32BE(h, 4);
-  head.set([8, 2, 0, 0, 0], 8);
-  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", head), chunk("IDAT", deflateSync(px, { level: 0 })), chunk("IEND", Buffer.alloc(0))]);
-}
-/** A review page of `n` screenshots written in it, as an agent hands one over; `lead`, what it says before the first. */
-const page = (title, n, w, h, lead = "") =>
-  Buffer.from(`<html><head><title>${title}</title><style>body{font:16px/1.5 system-ui;margin:32px;color:#222;background:#fff}h1{font-size:26px}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:24px}figure{margin:0}img{width:100%;border-radius:12px;display:block}figcaption{margin-top:8px;color:#555}</style></head><body><h1>${title}</h1>${lead}<main>
+/** A review page of `n` screenshots written in it, as an agent hands one over. */
+const page = (title, n, w, h) =>
+  Buffer.from(`<html><head><title>${title}</title><style>body{font:16px/1.5 Inter,"DejaVu Sans","Liberation Sans",Arial,sans-serif;margin:32px;color:#222;background:#fff}h1{font-size:26px}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:24px}figure{margin:0}img{width:100%;border-radius:12px;display:block}figcaption{margin-top:8px;color:#555}</style></head><body><h1>${title}</h1><main>
 ${Array.from({ length: n }, (_, i) => `<figure><img alt="Setup step ${i + 1}" src="data:image/png;base64,${screenshot(w, h, i).toString("base64")}"><figcaption>Setup step ${i + 1}</figcaption></figure>`).join("\n")}
 </main></body></html>\n`);
 
-/** The archive's index, a line a screen: longer than Source's first window, so what shows there is lines, not one cut picture. */
-const INDEX = `
-<section id="index">
-  <h2>Every screen, by step</h2>
-  <table>
-    <thead><tr><th>Step</th><th>Screen</th><th>Link label</th><th>Checked</th></tr></thead>
-    <tbody>
-${Array.from({ length: 4200 }, (_, i) => `      <tr><td>${i + 1}</td><td>${["Account", "Workspace", "Permissions", "Review"][i % 4]}</td><td>${["Open settings", "Choose a workspace", "Read the scopes", "Finish setup"][i % 4]}</td><td>Yes</td></tr>`).join("\n")}
-    </tbody>
-  </table>
-</section>
-`;
 const LARGE = page("Integration setup, link labels", 42, 332, 265);
 const FILES = {
   large: { name: "int-setup-link-labels.html", mime: "text/html", bytes: LARGE },
-  huge: { name: "Full screen archive.html", mime: "text/html", bytes: page("Full screen archive", 42, 520, 390, INDEX) },
-  small: { name: "Setup labels, first pass.html", mime: "text/html", bytes: page("Setup labels, first pass", 6, 332, 265) },
+  // Nothing here draws it, whatever its size: its card is one row, beside the large page's strip.
+  bundle: { name: "Launch assets.zip", mime: "application/zip", bytes: Buffer.concat([Buffer.from("504b0304", "hex"), Buffer.alloc(9 << 20, 0x5a)]) },
+  huge: { name: "Full screen archive.html", mime: "text/html", bytes: page("Full screen archive", 42, 520, 390) },
+  guide: {
+    name: "Operations handbook.md",
+    mime: "text/markdown",
+    bytes: Buffer.from(
+      `# Operations handbook\n\nHow the service is run, week by week.\n\n${Array.from({ length: 32_000 }, (_, i) => `## Week ${i + 1}\n\nThe on-call engineer checks **${(i * 37) % 90} alerts**, writes up what changed, and hands over with [the rota](https://example.com/rota/${i}).\n\n- Restarted ${(i * 7) % 12} workers\n- Closed ${(i * 13) % 40} tickets\n\n`).join("")}The last week ends here.\n`,
+    ),
+  },
+  drawing: { name: "Forest at dusk.svg", mime: "image/svg+xml", bytes: forest(6.2 * (1 << 20)) },
   log: { name: "release-build.log", mime: "text/plain", bytes: Buffer.from(Array.from({ length: 72_000 }, (_, i) => `09:${String(i % 60).padStart(2, "0")} step ${i} — compiled one more unit of the release build\n`).join("")) },
-  picture: { name: "Settings, full size.png", mime: "image/png", bytes: screenshot(2000, 1550, 1) },
-  table: { name: "Orders export.csv", mime: "text/csv", bytes: Buffer.from(`order,region,total\n${Array.from({ length: 400_000 }, (_, i) => `${100_000 + i},Region ${i % 9},${(i * 37) % 9973}.50`).join("\n")}\n`) },
-  book: { name: "Orders with photos.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes: padded(workbook(VERSIONS[0]), 9 << 20) },
+  picture: { name: "Lake, full size.png", mime: "image/png", bytes: lake(2000, 1550) },
+  table: { name: "Orders export.csv", mime: "text/csv", bytes: Buffer.from(`order,region,total\n${Array.from({ length: 1_600_000 }, (_, i) => `${100_000 + i},Region ${i % 9},${(i * 37) % 9973}.50`).join("\n")}\n`) },
+  book: { name: "Orders with photos.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes: Unopened.padded(workbook(VERSIONS[0]), 9 << 20) },
+  // Nothing wrong with it, past what the engine unpacks: it opens in its own program.
+  ledger: { name: "Sales ledger 2026.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes: Unopened.large(workbook(VERSIONS[0])) },
+  code: { name: "routes.gen.ts", mime: "text/typescript", bytes: generated(3 << 20) },
+  model: { name: "Knot, print quality.stl", mime: "model/stl", bytes: knot(10 << 20) },
+  small: { name: "Regions.csv", mime: "text/csv", bytes: Buffer.from(`region,lead,orders,total\n${Array.from({ length: 60 }, (_, i) => `Region ${i + 1},Team ${(i % 7) + 1},${(i * 37) % 400},${(i * 991) % 9973}.50`).join("\n")}\n`) },
+  runlog: { name: "Nightly run.md", mime: "text/markdown", bytes: Buffer.from(`# Nightly run\n\nEvery check of the night, as it was printed.\n\n\`\`\`log\n${linesOf(5 << 20, (i) => `02:${String(Math.floor(i / 60) % 60).padStart(2, "0")}:${String(i % 60).padStart(2, "0")} check ${i} passed in ${(i * 37) % 900} ms`)}\n\`\`\`\n`) },
+  clip: { name: "Walkthrough.mp4", mime: "video/mp4", bytes: recording(12 << 20) },
 };
 /** Small files, each pinned on an ask of its own: what the pin looks like round each kind. `drawn`: once it shows; `band`: its own tools. */
 const PINS = {
@@ -131,13 +127,13 @@ const PINS = {
   notes: { name: "Setup notes.md", mime: "text/markdown", bytes: Buffer.from(`# Setup notes\n\n${["Every link now says where it goes.", "The setup sheet opens on the first step.", "Each step names the screen it leads to."].join("\n\n")}\n`), drawn: ".dla-md-body" },
 };
 const MiB = 1 << 20;
-/** Never played: where no stream opens it is too large to read whole (`OVER_LINE_MEDIA_MOST`). On a thread of its own. */
-const VIDEO = { name: "Setup walkthrough.mp4", mime: "video/mp4", bytes: Buffer.concat([Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex"), Buffer.alloc(33 * MiB)]) };
 /** The hub's own refusal of a kept file asked for whole (`visual_render.rs` `kept_bytes`), word for word. */
 const REFUSED = "that file is over 8 MiB: read it in pieces, with `offset` and `length`";
 const mb = (n) => `${Math.round(n / MiB)} MB`;
-/** The app's own words for a size: one decimal under 10. */
+/** The app's own words for a size that stands still: one decimal under 10. */
 const mbWords = (n) => (n < 10 * MiB ? `${Math.round((n / MiB) * 10) / 10} MB` : mb(n));
+/** A bar's: its decimal always there under 10, so the figures keep their width. */
+const barWords = (n) => (n < 10 * MiB ? `${(Math.round((n / MiB) * 10) / 10).toFixed(1)} MB` : mb(n));
 /** How far two opaque `rgb()` colours stand apart (WCAG 2). */
 const contrast = (a, b) => {
   const lum = (c) => c.match(/[\d.]+/g).slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
@@ -147,7 +143,7 @@ const contrast = (a, b) => {
 
 // -------------------------------------------------------------------------------------------------- the run
 
-const app = await openApp({ width: 1440, height: 900, quiet: true });
+const app = await openApp({ width: 1440, height: 900, quiet: true, webgl: true });
 await app.listen();
 try {
   const project = rows(app.hub, "project")[0]?.id ?? null;
@@ -158,17 +154,32 @@ try {
     f.id = registerKept(app.hub, { project, thread, name: f.name, mime: f.mime, bytes: f.bytes });
     console.log(`seeded ${f.name} ${f.bytes.length} bytes ${f.id}`);
   }
-  cmd(app.hub, "thread.create", { ...(project ? { project } : { project: null }), title: "Setup walkthrough", harness: "claude-code" });
-  VIDEO.id = registerKept(app.hub, { project, thread: rows(app.hub, "thread").find((t) => t.title === "Setup walkthrough").id, name: VIDEO.name, mime: VIDEO.mime, bytes: VIDEO.bytes });
-  cmd(app.hub, "sidebar_page.upsert", { deliverable: VIDEO.id, ...(project ? { project } : {}), slug: "setup-walkthrough", title: "Setup walkthrough" });
   check("the seeded page is the size of the one reported", LARGE.length > 14 * MiB && LARGE.length < 16 * MiB, LARGE.length);
-  check("the table is past what a table is read whole over the line", FILES.table.bytes.length > 8 * MiB, FILES.table.bytes.length);
-  check("the archive is past HTML_MOST", FILES.huge.bytes.length > 32 * MiB, FILES.huge.bytes.length);
+  check("the table is past what a table is read whole", FILES.table.bytes.length > 32 * MiB, FILES.table.bytes.length);
+  check("the archive is past what a page once was read to", FILES.huge.bytes.length > 32 * MiB, FILES.huge.bytes.length);
+  check("the document and the drawing are past 4 MiB", FILES.guide.bytes.length > 5 * MiB && FILES.drawing.bytes.length > 5 * MiB, J([FILES.guide.bytes.length, FILES.drawing.bytes.length]));
   const askTitle = "Sign off the new setup link labels";
   cmd(app.hub, "ask.raise", { thread, title: askTitle, context: "The setup sheet's links now say where they go. Every step is in the page.", parts: [{ id: "ok", kind: "approve", action: "Approve the new labels", does: "Merges the change.", where: FILES.large.name, undo: "Ask for changes before the next release." }] }, thread);
   const ask = rows(app.hub, "ask").find((a) => a.title === askTitle).id;
   const head = rows(app.hub, "deliverable").find((d) => d.id === FILES.large.id).head_revision;
   cmd(app.hub, "deliverable.pin", { ask, deliverables: [{ deliverable: FILES.large.id, revision: head }] });
+
+  // A reply with a picture too large to come in one read, and a drawing too large to be read unasked.
+  const film = join(dirname(app.hub), "files", "Film", "Lamp");
+  mkdirSync(film, { recursive: true });
+  const poster = join(film, "Lake poster.png");
+  const plan = join(film, "Forest at dusk.svg");
+  writeFileSync(poster, lake(2700, 2200));
+  writeFileSync(plan, FILES.drawing.bytes);
+  const chat = "Posters for the lake house";
+  cmd(app.hub, "thread.create", { project: null, title: chat, harness: "claude-code" });
+  const talk = rows(app.hub, "thread").find((t) => t.title === chat).id;
+  const member = rows(app.hub, "member")[0]?.id;
+  const told = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, {
+    method: "POST",
+    body: J({ thread: talk, entries: [{ kind: "message", from: { kind: "member", member }, text: "Show me both posters at full size." }, { kind: "text", text: `Both are ready to print.\n\n![Lake poster](${encodeURI(poster)})\n\n![Forest at dusk](${encodeURI(plan)})\n\nThe lake is the one for the hall.` }] }),
+  }).then((r) => r.json());
+  check("the reply with its pictures is told", told.ok, J(told));
 
   const posted = cmd(app.hub, "notice.post", { text: "The setup link labels are ready.", key: "large-setup-labels", ...(project ? { project } : {}), thread }, thread);
   const notice = J(posted).match(/ntc_[0-9A-HJKMNP-TV-Z]{26}/)?.[0] ?? rows(app.hub, "notice").find((n) => n.key === "large-setup-labels")?.id;
@@ -191,10 +202,9 @@ try {
   const wait = (expr, ms = 30_000) => app.until(expr, ms).then(() => true, () => false);
   /**
    * A fresh page, its line on a relay (`relay`), every `attachment.file` read of it counted, and `refuse`: the hub's own
-   * refusal of a large kept file, given to each of those reads while it is on. `streams: false`: a browser with no
-   * service worker, so no stream address opens.
+   * refusal of a large kept file, given to each of those reads while it is on.
    */
-  const reload = async (relay, { streams = true } = {}) => {
+  const reload = async (relay, elsewhere = false) => {
     // Off the file first: a page that loads on it asks for its address before anything here is counted.
     await go({ kind: "none" });
     await sleep(200);
@@ -202,17 +212,23 @@ try {
     await sleep(500);
     await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
     await go({ kind: "none" });
-    if (!streams) await app.run(`(Object.defineProperty(navigator, "serviceWorker", { value: undefined, configurable: true }), true)`);
     await app.run(`(() => {
       const P = __pill.the();
       const as = (s) => ({ ...s, directHttpOrigin: null, routes: [{ id: "r_relay", kind: "relay", url: "relay:line", state: "ok" }], activeRouteKind: "relay", activeRouteId: "r_relay", sync: { ...(s.sync ?? {}), viaRelay: true } });
-      if (${J(!!relay)}) {
+      const other = (s) => ({ ...s, directHttpOrigin: location.origin.replace("127.0.0.1", "localhost"), routes: [], activeRouteKind: null, activeRouteId: null });
+      if (${J(!!relay || elsewhere)}) {
         const fns = [...P.statusListeners];
         P.statusListeners.clear();
-        for (const fn of fns) { P.statusListeners.add((s) => fn(as(s))); fn(as(P.status)); }
+        for (const fn of fns) { const to = ${J(elsewhere)} ? other : as; P.statusListeners.add((s) => fn(to(s))); fn(to(P.status)); }
       }
-      // \`hold\`: every read past the first block waits while it is on; \`dropAt\`: a read from there on fails as a dropped line does.
-      globalThis.__lg = { bytes: 0, tickets: 0, refuse: "", hold: false, dropAt: 0, pins: "" };
+      // A machine's file read over the line, held the same way (\`filesAt\`).
+      const files = P.files.bind(P);
+      P.files = async (args) => {
+        while (args?.what === "file" && __lg.filesAt && args.offset >= __lg.filesAt) await new Promise((r) => setTimeout(r, 50));
+        return files(args);
+      };
+      // \`holdAt\`: a read from there on waits while it is set; \`dropAt\`: a read from there on fails as a dropped line does.
+      globalThis.__lg = { bytes: 0, tickets: 0, refuse: "", holdAt: 0, dropAt: 0, filesAt: 0, pins: "" };
       const read = P.read.bind(P);
       P.read = async (name, args) => {
         if (name === "files.stream_ticket") __lg.tickets++;
@@ -222,7 +238,7 @@ try {
         }
         if (name !== "attachment.file") return read(name, args);
         if (__lg.refuse) throw new Error(__lg.refuse);
-        while (__lg.hold && args.offset > 0) await new Promise((r) => setTimeout(r, 50));
+        while (__lg.holdAt && args.offset >= __lg.holdAt) await new Promise((r) => setTimeout(r, 50));
         if (__lg.dropAt && args.offset >= __lg.dropAt) throw new Error("the line dropped");
         const got = await read(name, args);
         __lg.bytes += got?.bytes?.length ?? Math.floor(((got?.bytes_b64?.length ?? 0) * 3) / 4);
@@ -242,7 +258,7 @@ try {
       if (!box) return null;
       const btns = [...box.querySelectorAll("button")].filter((b) => b.getClientRects().length).map((b) => {
         const r = b.getBoundingClientRect(), s = getComputedStyle(b);
-        return { label: b.textContent.trim(), l: Math.round(r.left), r: Math.round(r.right), h: Math.round(r.height), pill: parseFloat(s.borderTopLeftRadius) >= Math.floor(r.height / 2), border: s.borderTopStyle === "none" ? 0 : parseFloat(s.borderTopWidth), shadow: s.boxShadow };
+        return { label: b.textContent.trim(), l: Math.round(r.left), r: Math.round(r.right), h: Math.round(r.height), pill: parseFloat(s.borderTopLeftRadius) >= Math.floor(r.height / 2), border: s.borderTopStyle === "none" || /, 0\\)$|transparent/.test(s.borderTopColor) ? 0 : parseFloat(s.borderTopWidth), shadow: s.boxShadow };
       });
       const r = box.getBoundingClientRect();
       return { words: box.innerText.replace(/\\s+/g, " ").trim(), btns, l: Math.round(r.left), r: Math.round(r.right), vw: innerWidth, sideways: document.documentElement.scrollWidth > innerWidth };
@@ -253,33 +269,69 @@ try {
     if (touch) check(`${tag}: a finger's height (44px)`, m?.btns.every((b) => b.h >= 44), J(m));
   };
   const shoot = async (state, device, mode, facts) => {
+    if (!Object.values(PICTURES).flat().includes(state)) throw new Error(`${state} is in no step's list`);
+    const said = await app.run(`[...document.querySelectorAll("body *")].filter((e) => !e.children.length && e.getClientRects().length && /too (large|big)|draws it all at once|a part at a time/i.test(e.textContent)).map((e) => e.textContent.trim().slice(0, 120))`);
+    check(`${state}/${device.name}/${mode}: nothing says too large`, said.length === 0, J(said));
     if (!device.touch) await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: device.width - 4, y: device.height - 4 });
     await sleep(500);
+    if (asked.length && !asked.includes(state)) return;
     const f = `${state}-${device.name}-${mode}.png`;
     await app.shot(join(out, f));
     manifest.push({ file: f, state, device: device.name, mode, facts });
     console.log(`SHOT ${f}`);
   };
-  /** How far the middle of \`inner\`'s words and buttons is from the middle of \`outer\`, up and down. */
-  const CENTRE = `(outer, inner) => { const o = document.querySelector(outer)?.getBoundingClientRect(), i = document.querySelector(inner)?.getBoundingClientRect(); return o && i ? Math.round((i.top + i.height / 2) - (o.top + o.height / 2)) : null; }`;
-  const centred = async (outer, inner, by) => {
-    const off = await app.run(`(${CENTRE})(${J(outer)}, ${J(inner)})`);
-    return off !== null && Math.abs(off) <= by;
+  /** The middle of what is drawn at `sel`, and how wide it is. */
+  const middle = (sel) => app.run(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; })()`);
+  /** Every Download on screen in the file's own surface, by where it is. */
+  const downloads = () => app.run(`[...document.querySelectorAll(${J(`${DLV} button`)})].filter((b) => b.getClientRects().length && /^Download/.test(b.getAttribute("aria-label") ?? b.textContent.trim())).map((b) => (b.closest(".dlv-bar") ? "bar" : "body"))`);
+  const once = async (tag) => {
+    const at = await downloads();
+    check(`${tag}: Download once`, at.length === 1, J(at));
   };
-  const GATE = `${DLV} .dla-page-gate`;
+  /** How many lines the tools at `sel` stand on. */
+  const lines = (sel) => app.run(`(() => { const tops = []; for (const e of document.querySelector(${J(sel)})?.children ?? []) { const r = e.getBoundingClientRect(); if (r.height && !tops.some((t) => Math.abs(t - (r.top + r.height / 2)) < 12)) tops.push(r.top + r.height / 2); } return tops.length; })()`);
   /** The page once loaded: the app's interactive view's frame (`__pillFrameDoc`: what it was handed). */
   const PAGE = `${DLV} .dla-html-live iframe.vfr`;
+  const TILE = `${DLV} .dla-tile`;
   const TROUBLE = "[data-reader-trouble]";
-  const NOTICE = `${DLV} .dla-notice`;
-  /** Download at `sel` (the first button there): dimmed while it reads over the line, the whole file read, then itself again. */
-  const downloads = async (tag, sel, size) => {
-    const busy = `document.querySelector(${J(sel)})?.getAttribute("aria-disabled") === "true"`;
-    await app.run(`(__lg.refuse = "", __lg.bytes = 0, __lg.hold = true)`);
-    await press(sel);
-    check(`${tag}: Download says it is reading`, await wait(`${busy} && document.body.innerText.includes("Preparing ")`), J(await measure(DLV)));
-    await app.run("(__lg.hold = false, true)");
-    check(`${tag}: Download reads the whole file`, await wait(`__lg.bytes >= ${size} && !(${busy})`, 90_000), J(await counted()));
+  const BAR = `${DLV} .dla-stream`;
+  const TOAST = ".u-toast-item:not([data-leaving]) .u-toast-stream";
+  const inView = (sel) => app.run(`(document.querySelector(${J(sel)})?.scrollIntoView({ block: "center" }), true)`);
+  const lg = (words) => app.run(`(Object.assign(__lg, ${J(words)}), true)`);
+  const drawn = (f) => `(__pillFrameDoc(document.querySelector(${J(PAGE)})) ?? "").length > ${f.bytes.length}`;
+  /** A bar as drawn: its figures, how full, its shape, and its pills. */
+  const barAt = (sel) =>
+    app.run(`(() => {
+      const box = document.querySelector(${J(sel)});
+      if (!box) return null;
+      const track = box.querySelector(".u-stream-track"), fill = box.querySelector(".u-stream-fill");
+      const t = track.getBoundingClientRect(), f = fill.getBoundingClientRect(), s = getComputedStyle(track), n = getComputedStyle(box.querySelector(".u-stream-n")), page = getComputedStyle(document.body);
+      const ground = (e) => { for (let at = e; at; at = at.parentElement) { const c = getComputedStyle(at).backgroundColor; if (!/, 0\\)$|transparent/.test(c)) return c; } return page.backgroundColor; };
+      return {
+        words: box.querySelector(".u-stream-n").textContent.trim(),
+        now: Number(track.getAttribute("aria-valuenow")),
+        named: track.getAttribute("aria-label"),
+        full: Math.round((f.width / t.width) * 100),
+        pill: parseFloat(s.borderTopLeftRadius) >= t.height / 2,
+        flat: s.boxShadow === "none" && (s.borderTopStyle === "none" || parseFloat(s.borderTopWidth) === 0) && s.outlineStyle === "none",
+        tabular: n.fontVariantNumeric.includes("tabular-nums"),
+        // As it looks: a see-through track laid over what it stands on.
+        track: (() => { const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true }); for (const v of [ground(box), s.backgroundColor]) { c.fillStyle = v; c.fillRect(0, 0, 1, 1); } const [r, g, b] = c.getImageData(0, 0, 1, 1).data; return "rgb(" + [r, g, b].join(", ") + ")"; })(),
+        fill: getComputedStyle(fill).backgroundColor,
+        ground: ground(box),
+        l: Math.round(t.left), r: Math.round(t.right), vw: innerWidth,
+        btns: [...box.querySelectorAll("button")].map((b) => b.textContent.trim()),
+      };
+    })()`);
+  /** The bar is what it should be: `N / total`, part full, a capsule that shows on what it stands on, with no outline. */
+  const barOk = (tag, b, size) => {
+    check(`${tag}: how much of how much`, b && new RegExp(`^[\\d.]+ (KB|MB) / ${barWords(size).replace(".", "\\.")}$`).test(b.words), J(b));
+    check(`${tag}: part full, as it says`, b && b.now > 0 && b.now < 100 && Math.abs(b.full - b.now) <= 3, J(b));
+    check(`${tag}: a flat capsule, its figures in line`, b?.pill && b.flat && b.tabular, J(b));
+    check(`${tag}: its track shows on its ground, its fill on the track`, b && b.track !== b.ground && contrast(b.fill, b.track) >= 3, J(b));
+    check(`${tag}: inside the screen`, b && b.l >= 8 && b.r <= b.vw - 8, J(b));
   };
+
   /**
    * The ask round its pin: Approve's place from the pin's top and left, the pin's height, where the pin, Why and the row
    * Approve is in start, and how far the middle of each line of that row's buttons is from the pin's (one line, or more
@@ -352,99 +404,340 @@ try {
     await app.run("(document.activeElement?.blur(), true)");
     return steps;
   };
-  /** Pressed as a keyboard does: focused, then clicked. Load preview hands the focus on to Preview as the page takes its place. */
-  const pressFocused = (sel) => app.run(`(() => { const b = document.querySelector(${J(sel)}); if (!b) return false; b.focus(); const held = document.activeElement === b; b.click(); return held; })()`);
-  const onPreview = async (tag) => {
-    const at = `(() => { const e = document.activeElement; return e?.textContent.trim() === "Preview" && e.getAttribute("aria-checked") === "true" && !!e.closest(".dla-page-tools"); })()`;
-    check(`${tag}: the focus goes on to Preview, never dropped on the page`, await wait(at, 5_000), await app.run(`document.activeElement?.outerHTML.slice(0, 200)`));
-  };
-  const inView = (sel) => app.run(`(document.querySelector(${J(sel)})?.scrollIntoView({ block: "center" }), true)`);
 
   for (const device of DEVICES) {
     await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 0, mobile: device.mobile });
     await app.send("Emulation.setTouchEmulationEnabled", device.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
     for (const mode of MODES) {
       const at = `${device.name}/${mode}`;
-      try {
-        await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), true)`);
+      const step = async (name, run) => {
+        if (asked.length && !PICTURES[name]?.some((p) => asked.includes(p))) return;
+        if (device.askAlone && name !== "ask") return;
+        try {
+          await run();
+        } catch (e) {
+          check(`${name}, ${at}: ran`, false, String(e?.stack ?? e));
+        }
+      };
+      await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), true)`);
 
-        // The report: the page pinned on its ask, through a relay.
+      await step("page", async () => {
         await reload(true);
+        await lg({ holdAt: 6 * MiB });
+        await go({ kind: "deliverable", id: FILES.large.id });
+        check(`page/${at}: its bar comes up by itself`, await wait(`(document.querySelector(${J(`${BAR} .u-stream-track`)})?.getAttribute("aria-valuenow") ?? 0) > 20`), J(await measure(DLV)));
+        await sleep(300);
+        const bar = await barAt(BAR);
+        barOk(`page/${at}`, bar, LARGE.length);
+        check(`page/${at}: Cancel beside it`, J(bar?.btns) === J(["Cancel"]), J(bar));
+        craft(`page streaming/${at}`, await measure(BAR), device.touch);
+        await shoot("html-streaming", device, mode, bar);
+        const stood = await middle(BAR);
+        await press(`${BAR} [data-cancel]`);
+        check(`page/${at}: cancelled, its kind, its size and Load preview`, await wait(`document.querySelector(${J(TILE)})?.innerText.replace(/\\s+/g, " ").includes(${J(`HTML ${mb(LARGE.length)}`)})`), J(await measure(DLV)));
+        const tile = await measure(TILE);
+        // Download beside Load preview only where the bar above has none.
+        const barHas = (await downloads()).includes("bar");
+        check(`page/${at}: Load preview${barHas ? "" : ", then Download"}`, J(tile?.btns.map((b) => b.label)) === J(barHas ? ["Load preview"] : ["Load preview", "Download"]), J(tile));
+        await once(`page cancelled/${at}`);
+        const stands = await middle(TILE);
+        check(`page/${at}: the tile stands where the bar stood, as wide`, stood && stands && Math.abs(stood.x - stands.x) <= 1 && Math.abs(stood.y - stands.y) <= 2 && Math.abs(stood.w - stands.w) <= 1, J({ stood, stands }));
+        craft(`page cancelled/${at}`, tile, device.touch);
+        await shoot("html-cancelled", device, mode, tile);
+        await lg({ holdAt: 0, dropAt: 9 * MiB });
+        await press(`${TILE} [data-load]`);
+        check(`page/${at}: a load that drops says so, with Try again`, await wait(`(() => { const g = document.querySelector(${J(TILE)}); return g?.innerText.includes("The preview didn’t load") && g.querySelector("[data-load]")?.textContent.trim() === "Try again"; })()`), J(await measure(DLV)));
+        await lg({ dropAt: 0 });
+        await press(`${TILE} [data-load]`);
+        check(`page/${at}: drawn whole`, await wait(drawn(FILES.large), 90_000), J(await counted()));
+        await sleep(1500);
+        await shoot("html-preview", device, mode, await counted());
+      });
+
+      // A Download over the line, on the page it is of: its toast's bar, then Cancel.
+      await step("download", async () => {
+        await lg({ holdAt: 5 * MiB, bytes: 0 });
+        const bar = `document.querySelector(${J(`${DLV} .dlv-download-btn`)})`;
+        if (await app.run(`!!${bar} && ${bar}.getClientRects().length > 0`)) await app.run(`(${bar}.click(), true)`);
+        else {
+          await app.run(`([...document.querySelectorAll(${J(`${DLV} .dlv-bar button`)})].find((b) => /^More/.test(b.getAttribute("aria-label") ?? b.title ?? ""))?.click(), true)`);
+          await wait(`[...document.querySelectorAll("[role=menuitem]")].some((m) => m.textContent.trim() === "Download")`, 10_000);
+          await app.run(`([...document.querySelectorAll("[role=menuitem]")].find((m) => m.textContent.trim() === "Download")?.click(), true)`);
+        }
+        check(`download/${at}: its bar comes up`, await wait(`(document.querySelector(${J(`${TOAST} .u-stream-track`)})?.getAttribute("aria-valuenow") ?? 0) > 15`), J(await app.run("document.querySelector('.u-toasts')?.innerText ?? null")));
+        await sleep(600);
+        const got = await barAt(TOAST);
+        barOk(`download/${at}`, got, LARGE.length);
+        const card = await app.run(`(() => { const c = document.querySelector(${J(TOAST)})?.closest(".u-toast-item"); return c ? { words: c.querySelector(".u-toast-t").textContent, btns: [...c.querySelectorAll(".u-toast-a, .u-stream-b")].map((b) => b.textContent.trim()), foot: !!c.querySelector(".u-toast-foot") } : null; })()`);
+        check(`download/${at}: Downloading its name, with Cancel`, J(card) === J({ words: `Downloading ${FILES.large.name}`, btns: ["Cancel"], foot: false }), J(card));
+        const under = await app.run(`(() => { const c = document.querySelector(${J(TOAST)})?.closest(".u-toast-item")?.getBoundingClientRect(), row = document.querySelector(${J(`${DLV} .dlv-tool-row`)})?.getBoundingClientRect(); return { toast: c?.top ?? null, row: row?.height ? row.bottom : 0 }; })()`);
+        check(`download/${at}: clear of the file's own tools`, under.toast !== null && under.toast >= under.row, J(under));
+        await shoot("download-progress", device, mode, { ...got, card });
+        await app.run(`(() => { globalThis.__saved = 0; const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) __saved++; else click.call(this); }; document.querySelector(${J(TOAST)}).querySelector("[data-cancel]").click(); return true; })()`);
+        // Its pieces still held on the line: Download is the person's again at once.
+        await sleep(400);
+        const free = await app.run(`({ busy: document.querySelector(${J(`${DLV} .dlv-download-btn`)})?.getAttribute("aria-disabled") ?? null, up: !!document.querySelector(${J(TOAST)}) })`);
+        check(`download/${at}: Cancel ends it at once`, free.busy === null && !free.up, J(free));
+        await lg({ holdAt: 0 });
+        await sleep(1500);
+        const after = await app.run(`({ saved: __saved, toasts: [...document.querySelectorAll(".u-toast-item:not([data-leaving]) .u-toast-t")].map((t) => t.textContent) })`);
+        check(`download/${at}: nothing is saved, and nothing said to have failed`, after.saved === 0 && !after.toasts.some((t) => /Downloading|did not|Couldn/.test(t)), J(after));
+      });
+
+      await step("document", async () => {
+        await reload(true);
+        await go({ kind: "deliverable", id: FILES.guide.id });
+        check(`document/${at}: opens on its Source`, await wait(`document.querySelector(${J(`${DLV} .dla-long pre`)})?.textContent.startsWith("# Operations handbook")`), J(await measure(DLV)));
+        const TOOL = (name) => `[...document.querySelectorAll(${J(`${DLV} .dla-tools .dla-seg button`)})].find((b) => b.textContent.trim() === ${J(name)})`;
+        check(`document/${at}: Preview there to press`, await app.run(`${TOOL("Preview")}?.disabled === false`));
+        const said = await app.run(`document.querySelector(${J(DLV)}).innerText.match(/[\\d.]+ (KB|MB)/g)`);
+        check(`document/${at}: its size said once`, said?.length === 3 && said[1] === mbWords(FILES.guide.bytes.length) && /^\+?256 KB$/.test(said[2]), J(said));
+        const edges = await app.run(`(() => { const l = (s) => document.querySelector(${J(DLV)} + " " + s)?.getBoundingClientRect().left, pre = document.querySelector(${J(`${DLV} .dla-long pre`)}); return [l(".dla-seg"), pre.getBoundingClientRect().left + parseFloat(getComputedStyle(pre).paddingLeft), l(".dla-more-t")].map(Math.round); })()`);
+        check(`document/${at}: one left edge`, Math.max(...edges) - Math.min(...edges) <= 1, J(edges));
+        await once(`document/${at}`);
+        await shoot("md-source", device, mode, await measure(`${DLV} .dla-more`));
+        await lg({ holdAt: 3 * MiB });
+        await app.run(`(${TOOL("Preview")}.click(), true)`);
+        check(`document/${at}: its Preview's bar`, await wait(`(document.querySelector(${J(`${BAR} .u-stream-track`)})?.getAttribute("aria-valuenow") ?? 0) > 20`), J(await measure(DLV)));
+        await sleep(300);
+        barOk(`document/${at}`, await barAt(BAR), FILES.guide.bytes.length);
+        await shoot("md-streaming", device, mode, await barAt(BAR));
+        await lg({ holdAt: 0 });
+        check(`document/${at}: drawn`, await wait(`!!document.querySelector(${J(`${DLV} .dla-md-body h1`)})`, 60_000), J(await measure(DLV)));
+        await sleep(600);
+        await shoot("md-preview", device, mode, null);
+        const quick = await app.run(`(async () => { const t = performance.now(); await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))); return Math.round(performance.now() - t); })()`);
+        check(`document/${at}: the page answers while the rest is drawn`, quick < 1500, quick);
+        // Far down it, Preview and Source are still there to press.
+        const BODY = `document.querySelector(${J(`${DLV} .dla-md`)})`;
+        const rowTop = `document.querySelector(${J(`${DLV} .dla-md > .dla-tools`)}).getBoundingClientRect().top`;
+        const was = await app.run(rowTop);
+        await app.run(`(${BODY}.scrollTop = 60000, true)`);
+        await sleep(900);
+        check(`document/${at}: its tools stay as it is read on`, Math.abs((await app.run(rowTop)) - was) <= 1 && (await app.run(`${BODY}.scrollTop`)) > 20000, J([was, await app.run(rowTop)]));
+        await shoot("md-preview-far", device, mode, null);
+        // One fenced log of 5 MB: drawn as plain windows, the page never held.
+        await reload(true);
+        await go({ kind: "deliverable", id: FILES.runlog.id });
+        await wait(`!!${TOOL("Preview")}`);
+        await app.run(`(() => { globalThis.__held = 0; let last = performance.now(); const tick = () => { const now = performance.now(); __held = Math.max(__held, now - last); last = now; setTimeout(tick, 0); }; tick(); return true; })()`);
+        await app.run(`(${TOOL("Preview")}.click(), true)`);
+        check(`fenced log/${at}: drawn`, await wait(`document.querySelectorAll(${J(`${DLV} .dla-md-code`)}).length > 60`, 60_000), J(await measure(DLV)));
+        const held = Math.round(await app.run("__held"));
+        check(`fenced log/${at}: the page is never held 3 s`, held < 3000, held);
+        await shoot("md-fenced-log", device, mode, { held });
+      });
+
+      await step("table", async () => {
+        await reload(true);
+        await go({ kind: "deliverable", id: FILES.table.id });
+        const FACTS = `${DLV} .dla-data .dla-facts`;
+        check(`table/${at}: its first rows, its columns and its size`, await wait(`/^First [\\d,]+ rows3 columns${mb(FILES.table.bytes.length)}$/.test(document.querySelector(${J(FACTS)})?.textContent.trim() ?? "")`), J(await app.run(`document.querySelector(${J(DLV)})?.innerText.slice(0, 300)`)));
+        const read = await counted();
+        check(`table/${at}: no more of it read than is drawn`, read.bytes < 12 * MiB, J(read));
+        await sleep(400);
+        const badge = await app.run(`document.querySelector(${J(`${DLV} .dla-badge`)})?.textContent.trim() ?? null`);
+        check(`table/${at}: View only, with no word of its size`, badge === null || badge === "View only", J(badge));
+        await once(`table/${at}`);
+        if (device.name === "phone") check(`table/${at}: the filter and the tools on one line, the facts under them`, (await lines(`${DLV} .dla-tools`)) === 2, J(await lines(`${DLV} .dla-tools`)));
+        await shoot("csv-first-rows", device, mode, await app.run(`document.querySelector(${J(FACTS)})?.textContent`));
+        await go({ kind: "deliverable", id: FILES.small.id });
+        check(`editable table/${at}: its tools`, await wait(`!!document.querySelector(${J(`${DLV} [aria-label="Add row"]`)})`), J(await measure(DLV)));
+        await sleep(400);
+        craft(`editable table/${at}`, await measure(`${DLV} .dla-data .dla-tools`), device.touch);
+        if (device.name === "phone") check(`editable table/${at}: the filter and the facts on one line, the tools under them`, (await lines(`${DLV} .dla-tools`)) === 2, J(await lines(`${DLV} .dla-tools`)));
+        await shoot("csv-editable", device, mode, await lines(`${DLV} .dla-tools`));
+        await go({ kind: "deliverable", id: FILES.log.id });
+        const LONG = `${DLV} .dla-long pre`;
+        check(`log/${at}: its first window`, await wait(`document.querySelector(${J(LONG)})?.textContent.startsWith("09:00 step 0 ")`), J(await measure(DLV)));
+        const words = await app.run(`document.querySelector(${J(`${DLV} .dla-more-t`)}).textContent`);
+        check(`log/${at}: how much is shown, in figures`, words === `256 KB / ${mbWords(FILES.log.bytes.length)}Plain text`, words);
+        craft(`log/${at}`, await measure(`${DLV} .dla-more`), device.touch);
+        await once(`log/${at}`);
+        await shoot("log-window", device, mode, words);
+        const LEN = `document.querySelector(${J(LONG)}).textContent.length`;
+        for (let i = 0; i < 40 && (await app.run(`!!document.querySelector(${J(`${DLV} [data-more]`)})`)); i++) {
+          const n = await app.run(LEN);
+          await press(`${DLV} [data-more]`);
+          await wait(`${LEN} > ${n}`);
+          await sleep(60);
+        }
+        check(`log/${at}: loaded past 4 MiB to its end`, FILES.log.bytes.length > 4 * MiB && (await app.run(`${LEN} === ${FILES.log.bytes.toString("utf8").length}`)), await app.run(LEN));
+        await app.run(`(() => { const b = document.querySelector(${J(`${DLV} .dla-long-scroll`)}); b.scrollTop = b.scrollHeight; return true; })()`);
+        await sleep(300);
+        check(`log/${at}: its end, its whole size and no more to load`, await app.run(`document.querySelector(${J(`${DLV} .dla-more-t`)}).textContent === ${J(`${mbWords(FILES.log.bytes.length)}Plain text`)} && !document.querySelector(${J(`${DLV} [data-more]`)})`));
+        await shoot("log-end", device, mode, await app.run(`document.querySelector(${J(`${DLV} .dla-more-t`)}).textContent`));
+        await go({ kind: "deliverable", id: FILES.code.id });
+        const PLAIN = `${DLV} .dla-code-a .dla-facts`;
+        check(`code/${at}: a 3 MB file plain, its size said in a token`, await wait(`document.querySelector(${J(PLAIN)})?.textContent === ${J(`${mbWords(FILES.code.bytes.length)}Plain text`)}`), J(await measure(DLV)));
+        await sleep(400);
+        await shoot("code-plain", device, mode, await app.run(`document.querySelector(${J(PLAIN)})?.textContent`));
+      });
+
+      await step("pictures", async () => {
+        await reload(true);
+        await lg({ holdAt: 4 * MiB });
+        await go({ kind: "deliverable", id: FILES.picture.id });
+        check(`picture/${at}: its bar`, await wait(`(document.querySelector(${J(`${BAR} .u-stream-track`)})?.getAttribute("aria-valuenow") ?? 0) > 20`), J(await measure(DLV)));
+        await sleep(300);
+        barOk(`picture/${at}`, await barAt(BAR), FILES.picture.bytes.length);
+        const tools = `[...document.querySelectorAll(${J(`${DLV} .dla-image > .dla-tools button`)})]`;
+        const idle = await app.run(`({ live: ${tools}.filter((b) => !b.disabled).length, all: ${tools}.length, zoom: document.querySelector(${J(`${DLV} .dla-zoom`)}).textContent })`);
+        check(`picture/${at}: its tools wait for it`, idle.live === 0 && idle.all === 5 && idle.zoom === "—", J(idle));
+        await shoot("picture-streaming", device, mode, await barAt(BAR));
+        await lg({ holdAt: 0 });
+        check(`picture/${at}: drawn`, await wait(`document.querySelector(${J(`${DLV} .dla-image img`)})?.naturalWidth === 2000`), J(await measure(DLV)));
+        await sleep(600);
+        const ready = await app.run(`({ live: ${tools}.filter((b) => !b.disabled).length, zoom: document.querySelector(${J(`${DLV} .dla-zoom`)}).textContent })`);
+        check(`picture/${at}: its tools are there with it`, ready.live === 5 && /^\d+%$/.test(ready.zoom), J(ready));
+        await shoot("picture-drawn", device, mode, ready);
+        await go({ kind: "deliverable", id: FILES.drawing.id });
+        check(`drawing/${at}: a 6 MB SVG drawn, from its data: address`, await wait(`(() => { const i = document.querySelector(${J(`${DLV} .dla-image img`)}); return i?.naturalWidth === 1200 && i.src.startsWith("data:image/svg+xml;base64,"); })()`, 60_000), J(await measure(DLV)));
+        await sleep(400);
+        await shoot("svg-large", device, mode, null);
+        // A picture whose line drops part way: the workbook's own card, Download, and Try again, which reads on and draws it.
+        await reload(true);
+        await lg({ dropAt: 5e6 });
+        await go({ kind: "deliverable", id: FILES.picture.id });
+        const LOST = `${DLV} .dla-image .dlv-fallback`;
+        check(`picture, relay/${at}: one that drops says it didn't load`, await wait(`document.querySelector(${J(LOST)})?.innerText.includes("This picture didn’t load")`), J(await measure(DLV)));
+        const dropped = await measure(LOST);
+        check(`picture, relay/${at}: Try again, then Download`, J(dropped?.btns.map((b) => b.label)) === J(["Try again", "Download"]), J(dropped));
+        const faces = await app.run(`[...document.querySelectorAll(${J(`${LOST} button`)})].map((b) => getComputedStyle(b).backgroundColor)`);
+        check(`picture, relay/${at}: Try again is the filled one`, faces.length === 2 && faces[0] !== faces[1] && (await app.run(`document.querySelector(${J(`${LOST} button`)}).matches(".is-primary")`)), J(faces));
+        craft(`picture, relay/${at}`, dropped, device.touch);
+        await shoot("picture-dropped", device, mode, dropped);
+        await lg({ dropAt: 0 });
+        const had = (await counted()).bytes;
+        await press(`${LOST} .is-primary`);
+        check(`picture, relay/${at}: Try again draws the picture`, await wait(`document.querySelector(${J(`${DLV} .dla-image img`)})?.naturalWidth === 2000`), J(await measure(DLV)));
+        const now = (await counted()).bytes;
+        check(`picture, relay/${at}: read on from the blocks it had`, now - had < FILES.picture.bytes.length, J({ had, now }));
+      });
+
+      await step("office", async () => {
+        await reload(true);
+        await lg({ holdAt: 4 * MiB });
+        await go({ kind: "deliverable", id: FILES.book.id });
+        check(`workbook/${at}: its bar`, await wait(`(document.querySelector(${J(`${BAR} .u-stream-track`)})?.getAttribute("aria-valuenow") ?? 0) > 20`), J(await measure(DLV)));
+        await sleep(300);
+        barOk(`workbook/${at}`, await barAt(BAR), FILES.book.bytes.length);
+        const stage = await middle(`${DLV} .dlv-office`);
+        const stood = await middle(BAR);
+        check(`workbook/${at}: the bar in the middle of the page`, stage && stood && stage.h > 3 * stood.h && Math.abs(stage.x - stood.x) <= 2 && Math.abs(stage.y - stood.y) <= 2, J({ stage, stood }));
+        await shoot("office-streaming", device, mode, await barAt(BAR));
+        await press(`${BAR} [data-cancel]`);
+        check(`workbook/${at}: cancelled, its kind, its size and Load file`, await wait(`(() => { const t = document.querySelector(${J(TILE)}); return t?.innerText.replace(/\\s+/g, " ").includes(${J(`XLSX ${mbWords(FILES.book.bytes.length)}`)}) && t.querySelector("[data-load]")?.textContent.trim() === "Load file"; })()`), J(await measure(DLV)));
+        await once(`workbook cancelled/${at}`);
+        const stands = await middle(TILE);
+        check(`workbook/${at}: the tile stands where the bar stood, as wide`, stood && stands && Math.abs(stood.x - stands.x) <= 1 && Math.abs(stood.y - stands.y) <= 2 && Math.abs(stood.w - stands.w) <= 1, J({ stood, stands }));
+        craft(`workbook cancelled/${at}`, await measure(TILE), device.touch);
+        await shoot("office-cancelled", device, mode, await measure(TILE));
+        await lg({ holdAt: 0 });
+        await press(`${TILE} [data-load]`);
+        check(`workbook/${at}: drawn`, await wait(`!!document.querySelector(${J(`${DLV} .dlv-grid`)})`, 60_000), J(await measure(DLV)));
+        await sleep(900);
+        await shoot("office-drawn", device, mode, null);
+        await go({ kind: "deliverable", id: FILES.ledger.id });
+        const SAID = `${DLV} .dlv-office > .dlv-fallback`;
+        check(`ledger/${at}: Opens in Excel, its kind and its size`, await wait(`(() => { const c = document.querySelector(${J(SAID)}); return c?.querySelector(".dlv-fallback-why")?.textContent === "Opens in Excel" && c.querySelector(".dlv-fallback-meta")?.textContent === ${J(`XLSX${mbWords(FILES.ledger.bytes.length)}`)} && !c.querySelector(".dlv-fallback-next"); })()`, 60_000), J(await measure(DLV)));
+        await sleep(400);
+        await shoot("office-opens-in", device, mode, await measure(SAID));
+      });
+
+      await step("model", async () => {
+        await reload(true);
+        await lg({ holdAt: 5 * MiB });
+        await go({ kind: "deliverable", id: FILES.model.id });
+        check(`model/${at}: its bar`, await wait(`(document.querySelector(${J(`${BAR} .u-stream-track`)})?.getAttribute("aria-valuenow") ?? 0) > 20`), J(await measure(DLV)));
+        await sleep(300);
+        barOk(`model/${at}`, await barAt(BAR), FILES.model.bytes.length);
+        const turns = `[...document.querySelectorAll(${J(`${DLV} .dla-3d > .dla-tools button`)})].map((b) => b.disabled)`;
+        check(`model/${at}: its tools wait for it`, J(await app.run(turns)) === "[true,true]", J(await app.run(turns)));
+        await shoot("model-streaming", device, mode, await barAt(BAR));
+        await lg({ holdAt: 0 });
+        check(`model/${at}: drawn`, await wait(`!!document.querySelector(${J(`${DLV} canvas.dla-3d-canvas`)}) && !!document.querySelector(${J(`${DLV} .dla-3d .dla-tools-end`)})`, 90_000), J(await measure(DLV)));
+        await sleep(2500);
+        check(`model/${at}: its tools are there with it`, J(await app.run(turns)) === "[false,false]", J(await app.run(turns)));
+        await shoot("model-drawn", device, mode, null);
+      });
+
+      await step("reply", async () => {
+        await reload(true);
+        await lg({ filesAt: 7 * MiB });
+        await go({ kind: "thread", id: talk });
+        const COMING = ".th .limg-w-bar";
+        check(`reply/${at}: its picture's bar, in its place`, await wait(`(document.querySelector(${J(`${COMING} .u-stream-track`)})?.getAttribute("aria-valuenow") ?? 0) > 20`, 45_000), J(await app.run("document.querySelector('.th')?.innerText.slice(0, 300) ?? null")));
+        const inside = await app.run(`!!document.querySelector(${J(COMING)})?.closest("[role=img]")`);
+        check(`reply/${at}: the bar is no part of the picture a screen reader is told of`, !inside);
+        const tile = ".th .limg-err[data-why=large]";
+        check(`reply/${at}: a drawing past what is read unasked says its size, with Open`, await wait(`document.querySelector(${J(`${tile} .limg-err-s`)})?.textContent === ${J(mbWords(FILES.drawing.bytes.length))} && document.querySelector(${J(`${tile} button`)})?.textContent.trim() === "Open"`), J(await measure(tile)));
+        craft(`reply tile/${at}`, await measure(tile), device.touch);
+        const flat = await app.run(`(() => { const s = getComputedStyle(document.querySelector(${J(tile)})), b = getComputedStyle(document.querySelector(${J(`${tile} button`)})); return { edge: s.borderTopWidth, shadow: s.boxShadow, tile: s.backgroundColor, button: b.backgroundColor }; })()`);
+        check(`reply tile/${at}: flat, its button a step up`, flat.edge === "0px" && flat.shadow === "none" && flat.tile !== flat.button, J(flat));
+        await inView(COMING);
+        const coming = await barAt(COMING);
+        check(`reply/${at}: its bar's track shows on its frame`, coming && contrast(coming.track, coming.ground) >= 1.2, J({ ...coming, contrast: coming && contrast(coming.track, coming.ground) }));
+        await shoot("reply-streaming", device, mode, coming);
+        await lg({ filesAt: 0 });
+        check(`reply/${at}: drawn`, await wait(`document.querySelector(".th .limg-i")?.naturalWidth === 2700`, 60_000));
+        await sleep(400);
+        await inView(tile);
+        await shoot("reply-tile", device, mode, await measure(tile));
+      });
+
+      await step("ask", async () => {
+        await reload(true);
+        await lg({ holdAt: 6 * MiB });
         await go({ kind: "needs", ask });
-        check(`ask, relay/${at}: the page mounts with Load preview`, await wait(`!!document.querySelector(${J(`${GATE} [data-load]`)})`), J(await measure(TROUBLE)));
-        await inView(GATE);
-        const gate = await measure(GATE);
-        check(`ask, relay/${at}: Load preview says the size, beside Download`, J(gate?.btns.map((b) => b.label)) === J([`Load preview (${mb(LARGE.length)})`, "Download"]), J(gate));
-        const named = await app.run(`document.querySelector(${J(`${DLV} .dlv-title`)})?.textContent.replace(/\\s+/g, "") === ${J(FILES.large.name)}`);
-        check(`ask, relay/${at}: the bar names the file`, named);
-        const before = await counted();
-        check(`ask, relay/${at}: read over the line, its first blocks alone`, before.tickets === 0 && before.streamed === 0 && before.bytes > 0 && before.bytes <= 2 * MiB, J(before));
-        craft(`ask, relay/${at}`, gate, device.touch);
-        await pinTones(`ask, relay/${at}`);
-        await shoot("ask-load-preview", device, mode, gate);
-        if (device.touch) check(`ask, relay/${at}: both presses on one line`, new Set(await app.run(`[...document.querySelectorAll(${J(`${GATE} button`)})].map((b) => Math.round(b.getBoundingClientRect().top))`)).size === 1, J(gate));
-        check(`ask, relay/${at}: the card is in the middle of the pin`, await centred(`${DLV} .dla-html`, GATE, 60), J(await app.run(`(${CENTRE})(${J(`${DLV} .dla-html`)}, ${J(GATE)})`)));
+        check(`ask/${at}: the page pinned streams in its place`, await wait(`(document.querySelector(${J(`${BAR} .u-stream-track`)})?.getAttribute("aria-valuenow") ?? 0) > 20`), J(await measure(DLV)));
+        await inView(BAR);
+        craft(`ask/${at}`, await measure(BAR), device.touch);
+        await pinTones(`ask/${at}`);
         const lines = [await askLines()];
-        check(`ask, relay/${at}: the pin starts where Why and the answers' row do`, lines[0] && Math.max(...lines[0].left) - Math.min(...lines[0].left) <= 1, J(lines[0]));
-        check(`ask, relay/${at}: Approve and the answers beside it are in the middle of the pin`, lines[0] && lines[0].off.every((v) => Math.abs(v) <= 1), J(lines[0]));
-        await app.run("(__lg.hold = true)");
-        await press(`${GATE} [data-load]`);
-        check(`ask, relay/${at}: its load is seen`, await wait(`(() => { const b = document.querySelector(${J(`${GATE} [data-load]`)}); return b?.textContent.trim() === ${J(`Loading ${mb(LARGE.length)}…`)} && b.getAttribute("aria-disabled") === "true"; })()`), J(await measure(GATE)));
-        const [ink, fill, faint] = await app.run(`(() => { const s = getComputedStyle(document.querySelector(${J(`${GATE} [data-load]`)})); return [s.color, s.backgroundColor, s.opacity]; })()`);
-        check(`ask, relay/${at}: its words are legible while it loads (4.5 to 1)`, faint === "1" && contrast(ink, fill) >= 4.5, J({ ink, fill, faint, ratio: contrast(ink, fill) }));
-        const loadingCard = await measure(GATE);
-        lines.push(await askLines());
-        await shoot("ask-loading", device, mode, loadingCard);
-        await app.run("(__lg.dropAt = 6e6, __lg.hold = false, true)");
-        check(`ask, relay/${at}: a load that drops says so, with Try again`, await wait(`(() => { const g = document.querySelector(${J(GATE)}); return g?.innerText.includes("The preview didn’t load") && g.querySelector("[data-load]")?.textContent.trim() === "Try again"; })()`), J(await measure(GATE)));
-        const droppedCard = await measure(GATE);
-        lines.push(await askLines());
-        const widths = [gate, loadingCard, droppedCard].map((m) => m && m.r - m.l);
-        check(`ask, relay/${at}: the card keeps its width through load, loading and didn't load`, Math.max(...widths) - Math.min(...widths) <= (device.touch ? 2 : 1), J(widths));
-        await shoot("ask-load-dropped", device, mode, droppedCard);
-        await app.run("(__lg.dropAt = 0, true)");
-        check(`ask, relay/${at}: Try again holds the focus`, await pressFocused(`${GATE} [data-load]`));
-        const drawn = await wait(`__pillFrameDoc(document.querySelector(${J(PAGE)})).length > ${LARGE.length}`, 90_000);
-        const after = await counted();
-        check(`ask, relay/${at}: Try again loads the whole page`, drawn && after.bytes >= LARGE.length, J(after));
-        await onPreview(`ask, relay/${at}`);
+        check(`ask/${at}: the pin starts where Why and the answers' row do`, lines[0] && Math.max(...lines[0].left) - Math.min(...lines[0].left) <= 1, J(lines[0]));
+        check(`ask/${at}: Approve and the answers beside it are in the middle of the pin`, lines[0] && lines[0].off.every((v) => Math.abs(v) <= 1), J(lines[0]));
+        await shoot("ask-streaming", device, mode, await barAt(BAR));
+        await lg({ holdAt: 0 });
+        check(`ask/${at}: drawn`, await wait(drawn(FILES.large), 90_000), J(await counted()));
         await sleep(1500);
         await inView(PAGE);
         lines.push(await askLines());
-        check(`ask, relay/${at}: Approve never moves from load to loaded`, lines.every((l) => l && l.approve === lines[0].approve && l.across === lines[0].across && l.height === lines[0].height), J(lines));
-        await shoot("ask-preview", device, mode, after);
+        check(`ask/${at}: Approve never moves from coming in to drawn`, lines.every((l) => l && l.approve === lines[0].approve && l.across === lines[0].across && l.height === lines[0].height), J(lines));
+        await shoot("ask-preview", device, mode, null);
 
         // Refused by its hub for its size: the pin still says what it is, and Download.
         await reload(true);
-        await app.run(`(__lg.refuse = ${J(REFUSED)}, true)`);
+        await lg({ refuse: REFUSED });
         await go({ kind: "needs", ask });
         check(`ask refused/${at}: said`, await wait(`!!document.querySelector(${J(TROUBLE)})`));
         await inView(TROUBLE);
         const refused = await measure(TROUBLE);
         check(`ask refused/${at}: its name, its size, Download and no Try again`, refused?.words.includes(FILES.large.name) && refused.words.includes(mb(LARGE.length)) && J(refused.btns.map((b) => b.label)) === J(["Download"]), J(refused));
         craft(`ask refused/${at}`, refused, device.touch);
-        await shoot("ask-size-limit", device, mode, refused);
-        check(`ask refused/${at}: in the middle of the pin`, await centred(".akp-file", TROUBLE, 60), J(await app.run(`(${CENTRE})(".akp-file", ${J(TROUBLE)})`)));
-        await app.run(`(__lg.refuse = "", __lg.bytes = 0, __lg.hold = true)`);
-        await press(`${TROUBLE} button`);
-        check(`ask refused/${at}: Download says it is reading`, await wait(`document.querySelector(${J(`${TROUBLE} button`)})?.getAttribute("aria-disabled") === "true" && document.body.innerText.includes(${J(`Preparing ${FILES.large.name}`)})`), J(await measure(TROUBLE)));
-        await shoot("ask-downloading", device, mode, await measure(TROUBLE));
-        await press(`${TROUBLE} button`);
-        await press(`${TROUBLE} button`);
-        await app.run("(__lg.hold = false, true)");
-        check(`ask refused/${at}: Download reads the whole file`, await wait(`__lg.bytes >= ${LARGE.length} && document.querySelector(${J(`${TROUBLE} button`)})?.getAttribute("aria-disabled") !== "true"`, 90_000), J(await counted()));
-        await sleep(1500);
-        const once = await counted();
-        check(`ask refused/${at}: pressed three times, read once`, once.bytes < LARGE.length * 1.5, J(once));
-        if (device.askAlone) continue;
+        const [frame, card] = [await middle(".akp-file"), await middle(TROUBLE)];
+        check(`ask refused/${at}: in the middle of the pin`, frame && card && Math.abs(frame.y - card.y) <= 60, J({ frame, card }));
 
+        await reload(true);
+        await lg({ refuse: REFUSED });
+        await go({ kind: "deliverable", id: FILES.large.id });
+        check(`older hub/${at}: said`, await wait(`!!document.querySelector(${J(TROUBLE)})`));
+        const own = await measure(TROUBLE);
+        check(`older hub/${at}: nothing is wrong with the file`, !own?.words.includes("No preview") && (await app.run(`document.querySelector(${J(`${TROUBLE} use`)})?.getAttribute("href")`)) === "#i-doc", J(own));
+        check(`older hub/${at}: its name, its size, Download and no Try again`, own?.words.includes(FILES.large.name) && own.words.includes(mb(LARGE.length)) && own.btns[0]?.label === "Download" && !own.words.includes("Try again"), J(own));
+        await shoot("older-hub", device, mode, own);
+      });
+
+      await step("pins", async () => {
         // The same page pinned on a notice: Notice Focus draws the ask's own pin.
         await reload(true);
+        await lg({ holdAt: 6 * MiB });
         await go({ kind: "needs", notice });
-        check(`notice, relay/${at}: the page mounts with Load preview`, await wait(`!!document.querySelector(${J(`.akn-focus ${GATE} [data-load]`)})`), J(await measure(TROUBLE)));
-        await inView(GATE);
+        check(`notice, relay/${at}: the page streams in its pin`, await wait(`(document.querySelector(${J(`.akn-focus ${BAR} .u-stream-track`)})?.getAttribute("aria-valuenow") ?? 0) > 20`), J(await measure(DLV)));
+        await inView(BAR);
         await pinTones(`notice, relay/${at}`);
-        await shoot("notice-pin", device, mode, await measure(GATE));
+        await shoot("notice-pin", device, mode, await barAt(BAR));
+        await lg({ holdAt: 0 });
 
         // The pin round every other kind of file, each with tools of its own at the well's top.
         for (const [kind, f] of Object.entries(PINS)) {
@@ -474,7 +767,12 @@ try {
             await press(`${PIN} .dlv-notes-btn`);
             check(`${kind} pin/${at}: Notes opens in it`, await wait(`!!document.querySelector(${J(`${PIN} .dlv-notes`)})`));
             await sleep(900);
-            if (device.touch) {
+            // From 720px of pin the notes stand beside the file, a rail; under it, under a finger, a sheet over its foot.
+            const rail = await app.run(`document.querySelector(${J(PIN)}).getBoundingClientRect().width >= 720`);
+            if (rail) {
+              const at2 = await app.run(`(() => { const n = document.querySelector(${J(`${PIN} .dlv-notes`)}).getBoundingClientRect(), f = document.querySelector(${J(`${PIN} .dla`)}).getBoundingClientRect(); return { notes: [n.left, n.top, n.bottom].map(Math.round), file: [f.right, f.top, f.bottom].map(Math.round) }; })()`);
+              check(`notes over a pin/${at}: they stand beside the file, as tall, never over it`, at2.notes[0] >= at2.file[0] - 1 && Math.abs(at2.notes[2] - at2.file[2]) <= 1, J(at2));
+            } else if (device.touch) {
               // A sheet over the file's foot: what shows outside its round corners is the well, never the sheet's own tone.
               const s = await app.run(`(() => { const e = document.querySelector(${J(`${PIN} .dlv-notes`)}), r = e.getBoundingClientRect(), c = getComputedStyle(e), n = document.createElement("i"); n.style.cssText = "position:absolute;background:var(--u-ground)"; document.querySelector(${J(PIN)}).append(n); const ground = getComputedStyle(n).backgroundColor; n.remove(); return { at: [{ x: r.left + 1.5, y: r.top + 1.5 }, { x: r.right - 1.5, y: r.top + 1.5 }], sheet: c.backgroundColor, ground, radius: c.borderTopLeftRadius }; })()`);
               const got = await painted(s.at);
@@ -486,7 +784,8 @@ try {
             await app.run(`(() => { const t = document.querySelector(${J(`${PIN} .dlv-more, ${PIN} .dlv-bar button`)}); t.focus(); const mac = /Mac/.test(navigator.platform); t.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true })); return true; })()`);
             const field = `document.querySelector(${J(`${PIN} .dlv-find-input`)})`;
             check(`find in a pin/${at}: opens`, await wait(`!!${field}`), J(await measure(PIN)));
-            const by = await fills(field, `document.querySelector(${J(`${PIN} .dlv-bar`)})`);
+            // Where the bar itself holds Find, its well draws the field's shape (`.dlv-find-well`), the field inside it none.
+            const by = await fills(`(${field}.closest(".dlv-find-well") ?? ${field})`, `document.querySelector(${J(`${PIN} .dlv-bar`)})`);
             check(`find in a pin/${at}: its field has a shape of its own over the bar`, by >= 1.1, by);
             await shoot("pin-find", device, mode, { field: by });
             const steps = await focusSteps();
@@ -515,139 +814,82 @@ try {
         await app.run(`(__lg.pins = "", true)`);
         await press(".akp-fail button");
         check(`failed pin/${at}: Try again brings the file`, await wait(`!!document.querySelector(${J(`${PIN} .dla-viewport`)})`));
+      });
 
-        // The same trouble on the file's own screen, with its way back.
+      await step("thread", async () => {
         await reload(true);
-        await app.run(`(__lg.refuse = ${J(REFUSED)}, true)`);
-        await go({ kind: "deliverable", id: FILES.large.id });
-        await wait(`!!document.querySelector(${J(TROUBLE)})`);
-        const own = await measure(TROUBLE);
-        check(`page refused/${at}: its name, its size, Download, Back and no Try again`, own?.words.includes(FILES.large.name) && own.words.includes(mb(LARGE.length)) && own.btns.length === 2 && own.btns[0].label === "Download" && /^Back/.test(own.btns[1].label), J(own));
-        craft(`page refused/${at}`, own, device.touch);
-        await shoot("page-size-limit", device, mode, own);
-        await downloads(`page refused/${at}`, `${TROUBLE} button`, FILES.large.bytes.length);
-
-        // A table past what is read whole over the line: its size and Download, and no button that does nothing.
+        await go({ kind: "thread", id: thread });
+        const card = `.dlc[data-deliverable=${J(FILES.large.id)}]`;
+        check(`card/${at}: its kind and size`, await wait(`(document.querySelector(${J(card)})?.scrollIntoView({ block: "center" }), document.querySelector(${J(`${card} .dla-tile`)})?.innerText.replace(/\\s+/g, " ").includes(${J(`HTML ${mb(LARGE.length)}`)}))`), J(await measure(card)));
+        await sleep(600);
+        const inCard = await counted();
+        check(`card/${at}: the thread's cards read no large file whole`, inCard.bytes < 30 * MiB, J(inCard));
+        const tall = `Math.round(document.querySelector(${J(`${card} .dlc-crop`)}).getBoundingClientRect().height)`;
+        check(`card/${at}: a strip as tall as its words`, (await app.run(tall)) === 72, await app.run(tall));
+        await inView(card);
+        await shoot("card", device, mode, await measure(card));
+        // Every card that says its size alone, on the one tone step.
+        const steps = await app.run(`[...document.querySelectorAll(".dlc .dla-tile")].map((t) => { for (let e = t; e && !e.matches(".dlc"); e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!/, 0\\)$|transparent/.test(c)) return c; } return "none"; })`);
+        check(`card/${at}: each such card on one step`, steps.length > 1 && new Set(steps).size === 1 && steps[0] !== "none", J(steps));
+        // A document's card is its first part drawn, never its marks.
+        const doc = `.dlc[data-deliverable=${J(FILES.guide.id)}]`;
+        check(`card/${at}: a large document's first part drawn`, await wait(`(document.querySelector(${J(doc)})?.scrollIntoView({ block: "center" }), !!document.querySelector(${J(`${doc} .dla-md-body h1`)}))`), J(await measure(doc)));
+        await sleep(400);
+        await shoot("card-document", device, mode, null);
+        // A file nothing here draws, as large: one row and no crop, never the strip.
+        const row = `.dlc[data-deliverable=${J(FILES.bundle.id)}]`;
+        const rowed = await app.run(`(() => { const c = document.querySelector(${J(row)}); c?.scrollIntoView({ block: "center" }); return { compact: c?.dataset.compact ?? null, bare: c?.dataset.bare ?? null, crop: !!c?.querySelector(".dlc-crop"), tall: Math.round(c?.getBoundingClientRect().height ?? 0), name: c?.querySelector(".dlc-name")?.textContent ?? null }; })()`);
+        check(`row card/${at}: one row, no crop`, rowed.compact === "true" && rowed.bare === null && !rowed.crop && rowed.tall > 0 && rowed.tall <= 64 && rowed.name === FILES.bundle.name, J(rowed));
+        await sleep(400);
+        await shoot("card-row", device, mode, null);
+        // The hub on another origin, whose video no player here takes: its kind and size, never a fault of its format.
+        await reload(false, true);
+        await go({ kind: "thread", id: thread });
+        const clip = `.dlc[data-deliverable=${J(FILES.clip.id)}]`;
+        check(`video card/${at}: its kind and size`, await wait(`(document.querySelector(${J(clip)})?.scrollIntoView({ block: "center" }), document.querySelector(${J(`${clip} .dla-tile`)})?.innerText.replace(/\\s+/g, " ").includes("MP4 12 MB"))`), J(await measure(clip)));
+        const words = await app.run(`document.querySelector(${J(clip)}).innerText`);
+        check(`video card/${at}: nothing said of its format`, !/played|format|browser/i.test(words), words);
+        check(`video card/${at}: as tall as its words`, (await app.run(tall.replace(card, clip))) === 72, await app.run(tall.replace(card, clip)));
+        await shoot("card-video", device, mode, await measure(clip));
         await reload(true);
-        await go({ kind: "deliverable", id: FILES.table.id });
-        check(`table, relay/${at}: too large to open here`, await wait(`document.querySelector(${J(NOTICE)})?.innerText.includes("Too large to open here")`), J(await measure(DLV)));
-        const table = await measure(NOTICE);
-        check(`table, relay/${at}: its size and Download alone`, table?.words === `Too large to open here ${mbWords(FILES.table.bytes.length)} Download` && J(table.btns.map((b) => b.label)) === J(["Download"]), J(table));
-        const unread = await counted();
-        check(`table, relay/${at}: never read whole`, unread.bytes < 2 * MiB, J(unread));
-        craft(`table, relay/${at}`, table, device.touch);
-        await shoot("table-too-large", device, mode, table);
-        await downloads(`table, relay/${at}`, `${NOTICE} button`, FILES.table.bytes.length);
+        await go({ kind: "thread", id: thread });
+        await wait(`(document.querySelector(${J(card)})?.scrollIntoView({ block: "center" }), !!document.querySelector(${J(`${card} .dla-tile`)}))`);
+        if (device.name !== "desktop") return;
+        await lg({ holdAt: 6 * MiB });
+        await app.run(`(() => { const c = document.querySelector(${J(card)}); (c.querySelector(".dlc-crop") ?? c.querySelector(".dlc-act") ?? c).click(); return true; })()`);
+        check(`side panel/${at}: streams beside the thread`, await wait(`(document.querySelector("section.dlv[data-placement=panel] .dla-stream .u-stream-track")?.getAttribute("aria-valuenow") ?? 0) > 20`), J(await measure(DLV)));
+        await sleep(500);
+        await shoot("side-panel-streaming", device, mode, await barAt(BAR));
+      });
 
-        // Pinned to the sidebar, where no stream opens: the pin's own screen says the size, with Download and Unpin.
-        await reload(true, { streams: false });
-        await go({ kind: "view", slug: "setup-walkthrough" });
-        const PINNED = ".vw-unavail";
-        check(`pinned, relay/${at}: too large to open here`, await wait(`document.querySelector(${J(PINNED)})?.innerText.includes("Too large to open here")`), J(await measure(DLV)));
-        const pinned = await measure(PINNED);
-        check(`pinned, relay/${at}: its size, Download, Unpin and no Try again`, pinned?.words.includes(mb(VIDEO.bytes.length)) && J(pinned.btns.map((b) => b.label)) === J(["Download", "Unpin from sidebar"]), J(pinned));
-        craft(`pinned, relay/${at}`, pinned, device.touch);
-        await shoot("pinned-size-limit", device, mode, pinned);
-        await downloads(`pinned, relay/${at}`, `${PINNED} button`, VIDEO.bytes.length);
-
-        // A picture whose line drops part way: the workbook's own card, Download, and Try again, which reads on and draws it.
+      if (device.name !== "phone" || mode !== "dark") continue;
+      await step("the rest", async () => {
         await reload(true);
-        await app.run("(__lg.dropAt = 5e6, true)");
-        await go({ kind: "deliverable", id: FILES.picture.id });
-        const DROPPED = `${DLV} .dla-image .dlv-fallback`;
-        check(`picture, relay/${at}: one that drops says it didn't load`, await wait(`document.querySelector(${J(DROPPED)})?.innerText.includes("This picture didn’t load")`), J(await measure(DLV)));
-        const dropped = await measure(DROPPED);
-        check(`picture, relay/${at}: Try again, then Download`, J(dropped?.btns.map((b) => b.label)) === J(["Try again", "Download"]), J(dropped));
-        const faces = await app.run(`[...document.querySelectorAll(${J(`${DROPPED} button`)})].map((b) => getComputedStyle(b).backgroundColor)`);
-        check(`picture, relay/${at}: Try again is the filled one`, faces.length === 2 && faces[0] !== faces[1] && (await app.run(`document.querySelector(${J(`${DROPPED} button`)}).matches(".is-primary")`)), J(faces));
-        craft(`picture, relay/${at}`, dropped, device.touch);
-        await shoot("picture-dropped", device, mode, dropped);
-        await app.run("(__lg.dropAt = 0, true)");
-        await downloads(`picture, relay/${at}`, `${DROPPED} button:not(.is-primary)`, FILES.picture.bytes.length);
-        const had = (await counted()).bytes;
-        await press(`${DROPPED} .is-primary`);
-        check(`picture, relay/${at}: Try again draws the picture`, await wait(`document.querySelector(${J(`${DLV} .dla-image img`)})?.naturalWidth === 2000`), J(await measure(DLV)));
-        const now = (await counted()).bytes;
-        check(`picture, relay/${at}: read on from the blocks it had`, now - had < FILES.picture.bytes.length, J({ had, now }));
-
-        // Straight from the hub: the same page and one past HTML_MOST.
-        await reload(false);
-        await go({ kind: "deliverable", id: FILES.large.id });
-        check(`page, direct/${at}: Load preview`, await wait(`!!document.querySelector(${J(`${GATE} [data-load]`)})`), J(await measure(TROUBLE)));
-        const direct = await counted();
-        check(`page, direct/${at}: read from its stream address, not the line`, direct.tickets > 0 && direct.streamed > 0 && direct.bytes === 0, J(direct));
-        craft(`page, direct/${at}`, await measure(GATE), device.touch);
-        await shoot("page-load-preview", device, mode, await measure(GATE));
-        check(`page, direct/${at}: Load preview holds the focus`, await pressFocused(`${GATE} [data-load]`));
-        check(`page, direct/${at}: one press loads the whole page`, await wait(`__pillFrameDoc(document.querySelector(${J(PAGE)})).length > ${LARGE.length}`, 90_000));
-        await onPreview(`page, direct/${at}`);
-        await sleep(1500);
-        await shoot("page-preview", device, mode, null);
-        await go({ kind: "deliverable", id: FILES.huge.id });
-        check(`page past the most, direct/${at}: Download alone`, await wait(`document.querySelector(${J(GATE)})?.innerText.includes("Too large to preview here")`));
-        const huge = await measure(GATE);
-        check(`page past the most, direct/${at}: its kind and size`, huge?.words.includes(`HTML ${mb(FILES.huge.bytes.length)}`) && J(huge.btns.map((b) => b.label)) === J(["Download"]), J(huge));
-        await shoot("page-past-most", device, mode, huge);
-        const TOOL = (name) => `[...document.querySelectorAll(${J(`${DLV} .dla-page-tools button`)})].find((b) => b.textContent.trim() === ${J(name)})`;
-        await app.run(`(${TOOL("Source")}.click(), true)`);
-        check(`page past the most, direct/${at}: Source shows its first window, Preview still there`, await wait(`!!document.querySelector(${J(`${DLV} .dla-long pre`)}) && !${TOOL("Preview")}.disabled`));
-        check(`page past the most, direct/${at}: its size said once, by the bar under it`, await app.run(`(() => { const l = document.querySelector(${J(`${DLV} .dla-long`)}); return l.firstElementChild.matches(".dla-long-scroll") && !/plain text|too large/i.test(l.innerText.slice(-400)) && /^Showing .* of /.test(l.querySelector(".dla-more-t").textContent.trim()); })()`));
-        const edges = await app.run(`(() => { const l = document.querySelector(${J(`${DLV} .dla-long`)}), left = (e) => { const g = document.createRange(); g.selectNodeContents(e); return Math.round(g.getClientRects()[0].left - l.getBoundingClientRect().left); }; return { code: left(l.querySelector("pre")), said: left(l.querySelector(".dla-more-t")), lines: l.querySelector("pre").textContent.split("\\n").length }; })()`);
-        check(`page past the most, direct/${at}: its text and the words under it start on the gutter`, edges.code === 16 && edges.said === 16 && edges.lines > 40, J(edges));
-        await shoot("page-past-most-source", device, mode, null);
-        await app.run(`(${TOOL("Preview")}.click(), true)`);
-        check(`page past the most, direct/${at}: and back to why`, await wait(`document.querySelector(${J(GATE)})?.innerText.includes("Too large to preview here")`));
-
-        if (device.name === "desktop") {
-          await reload(true);
-          await go({ kind: "thread", id: thread });
-          const card = `.dlc[data-deliverable=${J(FILES.large.id)}]`;
-          await wait(`(document.querySelector(${J(card)})?.scrollIntoView({ block: "center" }), !!document.querySelector(${J(`${card} .dla-page-gate`)}))`);
-          await app.run(`(() => { const c = document.querySelector(${J(card)}); (c.querySelector(".dlc-crop") ?? c.querySelector(".dlc-act") ?? c).click(); return true; })()`);
-          check(`side panel, relay/${at}: Load preview beside the thread`, await wait(`!!document.querySelector(${J(`section.dlv[data-placement=panel] .dla-page-gate [data-load]`)})`), J(await measure(DLV)));
-          await sleep(600);
-          craft(`side panel, relay/${at}`, await measure(GATE), false);
-          await shoot("side-panel", device, mode, await measure(GATE));
-        }
-        if (device.name === "phone") {
-          await reload(true);
-          await go({ kind: "thread", id: thread });
-          const card = `.dlc[data-deliverable=${J(FILES.large.id)}]`;
-          check(`relay/${at}: in its thread's card the page says its kind and size`, await wait(`(document.querySelector(${J(card)})?.scrollIntoView({ block: "center" }), document.querySelector(${J(`${card} .dla-page-gate`)})?.innerText.replace(/\\s+/g, " ").includes(${J(`HTML ${mb(LARGE.length)}`)}))`), J(await measure(card)));
-          const inCard = await counted();
-          check(`relay/${at}: the thread's cards read no large file whole`, inCard.bytes < 8 * MiB, J(inCard));
-          await inView(card);
-          await shoot("card", device, mode, await measure(card));
-        }
-        if (device.name !== "phone" || mode !== "dark") continue;
-        await reload(true);
-        await go({ kind: "deliverable", id: FILES.small.id });
-        check("relay: a 2 MB page is drawn unasked", await wait(`__pillFrameDoc(document.querySelector(${J(PAGE)})).length > ${FILES.small.bytes.length}`) && !(await measure(GATE)));
-        await go({ kind: "deliverable", id: FILES.log.id });
-        const LONG = `${DLV} .dla-long pre`;
-        check("relay: a 5 MB log shows its first window", await wait(`document.querySelector(${J(LONG)})?.textContent.startsWith("09:00 step 0 ")`), J(await measure(TROUBLE)));
-        const first = await app.run(`document.querySelector(${J(LONG)})?.textContent.length ?? 0`);
-        await press(`${DLV} [data-more]`);
-        check("relay: Load more adds the next", await wait(`document.querySelector(${J(LONG)}).textContent.length > ${Math.round(first * 1.8)}`));
-        await go({ kind: "deliverable", id: FILES.picture.id });
-        check("relay: a 9 MB picture is drawn", await wait(`document.querySelector(${J(`${DLV} .dla-image img`)})?.naturalWidth === 2000`), J(await measure(DLV)));
         await go({ kind: "deliverable", id: FILES.book.id });
         check("relay: a 9 MB workbook opens", await wait(`!!document.querySelector(${J(`${DLV} .dlv-grid`)})`), J(await measure(DLV)));
+        await go({ kind: "deliverable", id: FILES.huge.id });
+        check("relay: a 34 MB page is drawn", await wait(drawn(FILES.huge), 120_000), J(await counted()));
+        const SOURCE = `[...document.querySelectorAll(${J(`${DLV} .dla-page-tools button`)})].find((b) => b.textContent.trim() === "Source" || b.getAttribute("aria-label") === "Source")`;
+        await app.run(`(${SOURCE}?.click(), true)`);
+        check("relay: its Source a window at a time", await wait(`!!document.querySelector(${J(`${DLV} .dla-long pre`)})`), J(await measure(DLV)));
         const lined = await counted();
         check("relay: none of them read a stream address", lined.tickets === 0 && lined.streamed === 0 && lined.bytes > 0, J(lined));
-        // An Office file the same: its card, and the sheet once it is read on.
+        // An Office file whose line drops part way: Try again reads on, as a picture's does.
         await reload(true);
-        await app.run("(__lg.dropAt = 5e6, true)");
+        await lg({ dropAt: 5e6 });
         await go({ kind: "deliverable", id: FILES.book.id });
         const CARD = `${DLV} .dlv-office > .dlv-fallback`;
         check("relay: a workbook that drops says it didn't load, with Try again", await wait(`document.querySelector(${J(CARD)})?.innerText.includes("didn’t load") && document.querySelector(${J(`${CARD} button`)})?.textContent.trim() === "Try again"`), J(await measure(DLV)));
-        await shoot("office-dropped", device, mode, await measure(CARD));
-        await app.run("(__lg.dropAt = 0, true)");
+        await lg({ dropAt: 0 });
         await press(`${CARD} button`);
         check("relay: Try again opens the workbook", await wait(`!!document.querySelector(${J(`${DLV} .dlv-grid`)})`), J(await measure(DLV)));
-      } catch (e) {
-        check(`${at}: ran`, false, String(e?.stack ?? e));
-      }
+        // Straight from the hub.
+        await reload(false);
+        await go({ kind: "deliverable", id: FILES.large.id });
+        check("direct: the page is drawn unasked, from its stream address", await wait(drawn(FILES.large), 60_000), J(await counted()));
+        const direct = await counted();
+        check("direct: nothing of it over the line", direct.tickets > 0 && direct.streamed > 0 && direct.bytes === 0, J(direct));
+      });
     }
   }
   const errors = app.said.filter((s) => s.level === "error" && !/Failed to load resource/.test(s.text));

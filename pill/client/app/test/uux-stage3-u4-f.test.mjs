@@ -550,7 +550,8 @@ test("P2-4 and P2-5: the sheet takes the shell's keyboard height; nothing is hov
 
 test("minors: the reader's audio, one history entry when a file closes, Check again's timer let go", () => {
   const files = code(read("files/Files.tsx"));
-  for (const x of ["mp3", "m4a", "wav", "ogg", "flac"]) assert.match(files, new RegExp(`${x}: \\{ kind: "audio"`), x);
+  const links = code(read("files/fileLinks.ts"));
+  for (const x of ["mp3", "m4a", "wav", "ogg", "flac"]) assert.match(links, new RegExp(`${x}: \\{ kind: "audio"`), x);
   assert.match(files, /if \(back\?\.screen\.kind === "files" && back\.screen\.node === nodeId\(\) && plainPath\(back\.screen\.path \?\? ""\) === plainPath\(dir \?\? ""\)\) goBack\(back\);/);
   assert.match(files, /onSettled\(\(\) => \(\) => clearTimeout\(againTimer\)\);/);
   assert.match(files, /const forced = forceNext && /, "Check again forces one read, not every read after it");

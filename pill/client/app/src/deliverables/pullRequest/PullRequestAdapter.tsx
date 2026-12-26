@@ -35,7 +35,8 @@ function useSnapshot(url: () => string): () => Read {
   return createMemo<Read>(() => {
     const b = bytes();
     if (b.s === "wait") return { s: "wait" };
-    if (b.s === "big") return { s: "no", why: "This pull request's details are larger than Pill reads" };
+    // As a build's details are (`ReleaseAdapter`): anything this long was never made as one.
+    if (b.s === "big" || b.s === "stopped") return { s: "no", why: "This pull request's details couldn't be read" };
     if (b.s === "no") return { s: "no", why: b.why };
     const snap = parsePullRequestSnapshot(b.bytes);
     return snap ? { s: "ok", snap } : { s: "no", why: "This pull request's details couldn't be read" };

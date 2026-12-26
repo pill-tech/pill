@@ -33,6 +33,12 @@ import { sendSaid } from "../shell/sendSaid";
 import { ASSISTANT_NAME, Ic, Pg, Span, Stamp, ago, cap, clock, dur, fullTime, isoDuration, isoTime, now, spanTitle, str } from "../ui";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
 import { known as knownAt } from "../times";
+import { PromptCacheItems } from "./PromptCacheItems";
+import { CACHE_HARNESS, pickOf, runsOnHarness, setPromptCacheSaid } from "./promptCache";
+import { usePickerData } from "./pickerData";
+import { useStartModel } from "./startModel";
+import { hasFeature } from "../features";
+import "../design/advanced.css";
 import { presets, restore, setAutoSettleSaid, settleSaid, snooze, snoozeSaid, snoozedUntil, wakeLabel } from "../shell/settle";
 import { threadTitle } from "../shell/threadOrder";
 import { runsNow } from "../shell/grouping";
@@ -3505,6 +3511,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     if (str(ws.assistant_thread) === props.id) return false;
     return !f.project || f.hive || movedIn(f.origin, r.outcomes, str((role()?.scope as Row | null | undefined)?.kind) === "workspace");
   };
+  // Its own prompt cache (`thread.set_prompt_cache_ttl`), over its role's: offered while it runs on Claude Code, by its
+  // own harness, its role's, or what new work starts on.
+  const cacheOffered = () => hasFeature("token_efficiency_settings_ui") && !settled();
+  const pickerData = usePickerData(m);
+  const starts = useStartModel(m, () => cacheOffered() && !!row() && ![row(), role()].some((r) => !!str(r?.harness) || !!str(r?.model)));
+  const caches = createMemo(() => cacheOffered() && !!row() && runsOnHarness(pickerData.index(), pickOf(row()), pickOf(role()), starts.model()) === CACHE_HARNESS);
   // ── The lineage (T6, T7, T9), a run opened as a thread (T8), and computer use (C3 to C8) ──────────────────────────
   // The address inside this thread: a run it started (`…/in/<run>`), and the lineage open for this visit (`…/lineage`).
   // Read from the screen shown, so a run or the phone's Lineage stays open while a move away waits on its thread.
@@ -5433,6 +5445,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
               <MenuItem class="mi" value="fork" disabled={forking()}>
                 Fork thread
               </MenuItem>
+            </Show>
+            <Show when={caches()}>
+              <PromptCacheItems ttl={str(row()?.prompt_cache_ttl)} roleTtl={str(role()?.prompt_cache_ttl)} onPick={(ttl, name) => setPromptCacheSaid(props.id, ttl, name)} />
             </Show>
             {/* One item however many projects there are; a sub-agent's run is part of its thread and has none. */}
             <MenuItem class="mi sep" value="move">

@@ -927,16 +927,3 @@ export function sameVersion(a: FileVersion, b: FileVersion): boolean | null {
   return null;
 }
 
-/** A byte count a person reads: `12 KB`, `3.4 MB`. Refuses unsafe integers rather than showing a rounded size. */
-export function formatBytes(n: number): string {
-  if (!isUint(n)) return "";
-  if (n < 1000) return `${n} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let v = n / 1000;
-  let i = 0;
-  while (v >= 1000 && i < units.length - 1) {
-    v /= 1000;
-    i++;
-  }
-  return `${v >= 10 ? Math.round(v) : Math.round(v * 10) / 10} ${units[i]}`;
-}

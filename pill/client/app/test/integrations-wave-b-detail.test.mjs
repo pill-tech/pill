@@ -484,7 +484,7 @@ test("#24889: a move off a machine that is gone never says it is removed from it
 test("#25097 m3: the kit's Confirm draws no lead, and is described by none, where the lead is empty", () => {
   const kit = readFileSync(resolve(SRC, "kit/Sheet.tsx"), "utf8");
   const cf = kit.slice(kit.indexOf("export function Confirm("), kit.indexOf("\n}\n", kit.indexOf("export function Confirm(")));
-  assert.match(cf, /aria-describedby=\{props\.lead \? `\$\{tid\}-d` : undefined\}/);
+  assert.match(cf, /aria-describedby=\{props\.lead \? `\$\{tid\}-d` : props\.describedBy\}/);
   assert.match(cf, /<Show when=\{props\.lead\}>\s*<AlertDialogDescription class="u-sheet-d" id=\{`\$\{tid\}-d`\}>\s*\{props\.lead\}/);
   // The empty-lead contract is documented on ConfirmProps.lead itself, not only in the JSX (#38746 m-b).
   const props = kit.slice(kit.indexOf("export interface ConfirmProps"), kit.indexOf("export function Confirm("));
@@ -1028,7 +1028,7 @@ test("N1: what a plugin runs, on its page and in Approve's confirm, read from th
   assert.ok(!W.runsFacts({ ...runs, network_hosts: [] }, { machine: "Mac mini", brief: true }).some((f) => f.k === "Network"), "the confirm leaves it out");
   // Approve's confirm: what decides it, how many setup steps, the hash cut to its first 12 characters.
   const brief = W.runsFacts(runs, { machine: "Mac mini", hash, brief: true });
-  assert.deepEqual(brief.map((f) => f.k), ["Runs", "Installs", "Sign-in and checks", "Other machines", "Manifest"]);
+  assert.deepEqual(brief.map((f) => f.k), ["Runs", "Installs", "Other machines", "Sign-in and checks", "Manifest"]);
   assert.equal(brief.find((f) => f.k === "Sign-in and checks").v, "3 steps");
   // Hosts only where other machines may call it.
   assert.ok(!W.runsFacts({ ...runs, proxy_allowed: false }, { machine: "Mac mini" }).some((f) => f.k === "Network"));
@@ -1081,12 +1081,122 @@ test("N1: what a plugin runs, on its page and in Approve's confirm, read from th
   assert.ok(src.includes("Object.entries(s.extra_params).map(([k, v]) => code(`${k}=${v}`))"), "drawn through visible()");
   assert.ok(src.includes("(url ? [...named(k, way(s)), slashed(url)] : [])") && src.includes('["Client ID from setup", ...fills(s, s.client_id)]'), "addresses through visible(), a setup field never called the member's own");
   // The page and the confirm read it; the old Program row only for a hub that says nothing of what it runs.
-  assert.ok(plugin.includes('<PluginRunsSection runs={p().runs} machine={here()} hash={p().manifest_sha256} proxyAllowed={usable() && pluginHosted(p()) && proxyOn() && gate().open} id="plg-runs" />'));
+  assert.ok(plugin.includes('<PluginRunsSection runs={p().runs} machine={here()} hash={p().manifest_sha256} proxyAllowed={usable() && pluginHosted(p()) && proxyOn() && gate().open} pending={approvable()} id="plg-runs" />'));
   assert.ok(plugin.includes("runsFacts(r(), { machine: here(), hash: p().manifest_sha256, brief: true })"));
   assert.match(plugin, /<Confirm open=\{approving\(\)\}[^\n]*>\s*\{\/\*[^*]*\*\/\}\s*<Show when=\{p\(\)\.runs\}>/);
   assert.ok(plugin.includes("<Show when={!p().runs && p().program}>"));
   const W2 = W2src();
   assert.doesNotMatch(W2, /\u00b7/, "no mid-dot");
+});
+
+test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports, on its page and in Approve's confirm", async () => {
+  // Its JSX drawn as a tree here, so what a fact shows is read, not only that it is there.
+  const W = await loadTsx(
+    "settings/integrations/PluginRuns",
+    { "./catalog": C, "solid-js": { For: (p) => p.each.map(p.children) } },
+    { h: "(t, p, ...c) => (t === __F ? c : typeof t === 'function' ? t({ ...p, children: c.length > 1 ? c : c[0] }) : { t, cls: p?.class, c })" },
+  );
+  const text = (n) => (Array.isArray(n) ? n.map(text).join("") : n && typeof n === "object" ? text(n.c) : n === null || n === undefined ? "" : String(n));
+  const all = (n, cls) => (Array.isArray(n) ? n.flatMap((x) => all(x, cls)) : n && typeof n === "object" ? [...(n.cls === cls || n.t === cls ? [n] : []), ...all(n.c, cls)] : []);
+  const says = (n) => text(n).replace(/\s+/g, " ").trim();
+  const base = { mode: "cli", command: "mailroom", args: [], env_overrides: { A: "1" }, proxy_allowed: true, network_hosts: ["imap.example.com"], triggers: [], setup: [{ step: "test", args: [] }], seed_files: [], extra_envs: [], secret_envs: ["T"] };
+  const own = (port, security) => ({ port, default_ports: [], security });
+  const field = (port_field, default_ports, security) => ({ port_field, default_ports, security });
+  const mail = { ...base, exec_helpers: ["printenv", "trivy"], egress_ports: [own(993, "tls"), own(587, "smtp_starttls"), field("imap_port", [993], "tls"), field("smtp_port", [587, 2587], "smtp_starttls"), field("alt_port", [], "tls")] };
+  const hash = `sha256:${"ab".repeat(32)}`;
+  const facts = (r, o = {}) => W.runsFacts(r, { machine: "Mac mini", hash, ...o });
+  const keys = (r, o) => facts(r, o).map((f) => f.k);
+  const fact = (r, k, o) => facts(r, o).find((f) => f.k === k);
+  const LINES = ["993 TLS", "587 SMTP STARTTLS", "imap_port default 993 TLS", "smtp_port defaults 587, 2587 SMTP STARTTLS", "alt_port from setup TLS"];
+
+  // In full: with Other machines and Network, in one group before the manifest, each with its help.
+  const FULL = ["Runs", "Variables", "Installs", "Sign-in and checks", "Secret variables", "Other machines", "Helper programs", "Network", "Extra ports", "Manifest"];
+  assert.deepEqual(keys(mail), FULL);
+  assert.deepEqual([fact(mail, "Helper programs").long, fact(mail, "Helper programs").help], [true, "What else a call from another machine may start."]);
+  assert.deepEqual([fact(mail, "Extra ports").long, fact(mail, "Extra ports").help], [true, "Besides 443, for calls from other machines."]);
+  // In test: what approving opens, its hosts with the ports they apply to.
+  const inTest = { proxyAllowed: false, pending: true };
+  assert.deepEqual([keys(mail, inTest), fact(mail, "Other machines", inTest).v], [FULL, "Cannot call it until approved"]);
+  assert.equal(says(fact(mail, "Network", inTest).v), "imap.example.com");
+  assert.equal(fact({ ...mail, network_hosts: [] }, "Network", inTest).v, "None");
+  // Approved and off: no hosts, but the helpers and ports are still there to read before it is turned on again.
+  const off = { proxyAllowed: false };
+  assert.deepEqual([keys(mail, off), fact(mail, "Other machines", off).v], [FULL.filter((k) => k !== "Network"), "Cannot call it"]);
+  // Pending changes nothing where they may call it, nor for a hosted server, which is the hub's own call.
+  assert.equal(fact(mail, "Other machines", { pending: true }).v, "Can call it through Mac mini");
+  const hosted = { ...mail, mode: "remote_mcp", remote_mcp_url: "https://mcp.example.com" };
+  assert.deepEqual([keys(hosted, inTest).filter((k) => FULL.slice(5, 9).includes(k)), fact(hosted, "Other machines", inTest).v], [["Other machines"], W.HOSTED_EVERYWHERE]);
+  assert.deepEqual([W.otherMachinesSays(false, "Mac mini", undefined, true), W.otherMachinesSays(true, "Mac mini", undefined, true)], ["Cannot call it until approved", "Can call it through Mac mini"]);
+  // The confirm: the group right after Installs, before the sign-ins however long they are, with no hosts and no help.
+  const signIn = { hosted: false, authorize_url: "https://id.example.com/authorize", setup_values: [], extra_params: { prompt: "consent" }, scopes: [{ scopes: ["mail.read"] }], require_granted_scope: false, token_audiences: [] };
+  assert.deepEqual(keys({ ...mail, sign_ins: [signIn] }, { brief: true }), ["Runs", "Installs", "Other machines", "Helper programs", "Extra ports", "Sign-in and checks", "Sign-in addresses", "Sign-in parameters", "Scopes", "Manifest"]);
+  assert.ok(!keys(mail, { brief: true, pending: true }).includes("Network"));
+  for (const k of ["Helper programs", "Extra ports"]) assert.deepEqual([fact(mail, k, { brief: true }).long, "help" in fact(mail, k, { brief: true })], [true, false]);
+  // What each says, the same everywhere it is said.
+  for (const o of [{}, inTest, off, { brief: true }]) {
+    const helpers = fact(mail, "Helper programs", o).v;
+    assert.equal(helpers.cls, "um-int-runs-w");
+    assert.deepEqual(all(helpers, "code").map(text), ["printenv", "trivy"]);
+    const ports = all(fact(mail, "Extra ports", o).v, "um-int-runs-port");
+    assert.deepEqual(ports.map(says), LINES);
+    assert.deepEqual(ports.map((p) => all(p, "code").map(text)), [["993"], ["587"], ["imap_port"], ["smtp_port"], ["alt_port"]]);
+    assert.deepEqual(ports.map((p) => all(p, "um-int-runs-tag").map(text)), [["TLS"], ["SMTP STARTTLS"], ["TLS"], ["SMTP STARTTLS"], ["TLS"]]);
+    assert.deepEqual(ports.map((p) => all(p, "um-int-runs-meta").map(text)), [[], [], ["default 993"], ["defaults 587, 2587"], ["from setup"]]);
+  }
+
+  // Either alone; none declared, or a hub that says neither: nothing said.
+  assert.ok(keys({ ...base, exec_helpers: ["node"] }).includes("Helper programs") && !keys({ ...base, exec_helpers: ["node"] }).includes("Extra ports"));
+  assert.ok(keys({ ...base, egress_ports: [own(993, "tls")] }).includes("Extra ports") && !keys({ ...base, egress_ports: [own(993, "tls")] }).includes("Helper programs"));
+  for (const o of [{}, { brief: true }]) {
+    assert.deepEqual(keys({ ...base, exec_helpers: [], egress_ports: [] }, o), keys(base, o));
+    assert.ok(!keys(base, o).some((k) => k === "Helper programs" || k === "Extra ports"));
+    // A hosted server is the hub's own call: neither is its to have.
+    assert.ok(!keys({ ...mail, mode: "remote_mcp", remote_mcp_url: "https://mcp.example.com" }, o).some((k) => k === "Helper programs" || k === "Extra ports"));
+  }
+
+  // The manifest's own text is escaped wherever it is drawn, a word with none here as it is written.
+  const odd = { ...base, exec_helpers: ["a\u202eb"], egress_ports: [field("p\u200bq", [993], "t\u202els"), field("x", [], "constructor")] };
+  assert.equal(says(fact(odd, "Helper programs").v), "a\\u{202e}b");
+  assert.deepEqual(all(fact(odd, "Extra ports").v, "um-int-runs-port").map(says), ["p\\u{200b}q default 993 t\\u{202e}ls", "x from setup constructor"]);
+  assert.deepEqual(W.portSays(own(465, "tls")), { port: "465", held: "TLS" });
+  assert.deepEqual([[], [993], [993, 995]].map((d) => W.portSays(field("p", d, "tls")).from), ["from setup", "default 993", "defaults 993, 995"]);
+
+  // The tag: a pill on the tone its surface takes, no line round it and no shadow.
+  const css = source("design/integrations.css");
+  const tag = css.match(/\n\.um-int-runs-tag \{([^}]*)\}/)[1];
+  assert.ok(tag.includes("border-radius: var(--u-r-pill);") && tag.includes("background: var(--u-step);"));
+  assert.doesNotMatch(tag, /\bborder:|shadow|outline/);
+});
+
+test("a plugin's helper programs and extra ports as the hub says them: left out when it does not, malformed ones dropped", async () => {
+  const API = await load("settings/integrations/api", {
+    "solid-js": "const createSignal = (v) => { let x = v; return [() => x, (n) => (x = n)]; }; const createEffect = () => {};",
+    "@pill/sync": "const keptOffDevice = () => true;",
+    ...FEATURES_STUB,
+    "../../sync": "const read = async () => ({}); const send = () => ({ answer: Promise.resolve({ ok: true }) }); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });",
+    "../areaPage": "const shared = (f) => f;",
+  });
+  const older = API.readRuns({ mode: "cli" });
+  assert.ok(!("egress_ports" in older) && !("exec_helpers" in older), "a hub from before says neither");
+  assert.deepEqual(API.readRuns({ exec_helpers: ["printenv", "", "trivy"] }).exec_helpers, ["printenv", "trivy"]);
+  for (const odd of ["x", { 0: "x" }, null]) assert.ok(!("exec_helpers" in API.readRuns({ exec_helpers: odd })) && !("egress_ports" in API.readRuns({ egress_ports: odd })));
+  const ports = (egress_ports) => API.readRuns({ egress_ports }).egress_ports;
+  assert.deepEqual(ports([{ port: 993, security: "tls" }, { port_field: "smtp_port", default_ports: [587, 2587], security: "smtp_starttls" }, { port_field: "alt_port", security: "later" }]), [
+    { port: 993, default_ports: [], security: "tls" },
+    { port_field: "smtp_port", default_ports: [587, 2587], security: "smtp_starttls" },
+    { port_field: "alt_port", default_ports: [], security: "later" },
+  ]);
+  // A port from 1 to 65535, whole, and a number.
+  assert.deepEqual(ports([1, 65535].map((port) => ({ port, security: "tls" }))).map((p) => p.port), [1, 65535]);
+  assert.deepEqual(ports([0, -1, 65536, 993.5, "993", null, NaN].map((port) => ({ port, security: "tls" }))), []);
+  assert.deepEqual(ports([{ port_field: "p", default_ports: [0, 993, 65536, "587", 1.5], security: "tls" }])[0].default_ports, [993]);
+  // Neither a port nor a field, or not how it is held: not said.
+  assert.deepEqual(ports([{ security: "tls" }, { port_field: "", security: "tls" }, { port: 993 }, { port_field: "p", security: "" }, "x", null]), []);
+  // Nor is a number, a flag, a list or an object in a word's place read as one.
+  for (const odd of [1, true, ["tls"], { a: 1 }]) {
+    assert.deepEqual(ports([{ port: 993, security: odd }, { port_field: "p", security: odd }, { port_field: odd, security: "tls" }]), []);
+    assert.deepEqual(ports([{ port: 993, port_field: odd, security: "tls" }]), [{ port: 993, default_ports: [], security: "tls" }]);
+  }
 });
 
 test("#25724: a plugin's own switch for other machines and sandboxes, as an integration's Runs on draws it", async () => {

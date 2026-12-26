@@ -365,7 +365,7 @@ async fn both_cloud_formats_write_speech_down_with_the_vocabulary_and_the_key_st
     let events = h.hub.record.read(|store| store.events_since(pill_proto::Revision::ZERO)).await.unwrap();
     assert!(!serde_json::to_string(&events).unwrap().contains(KEY), "a key in the events");
     assert!(!serde_json::to_string(&h.row().await).unwrap().contains(KEY));
-    let with = pill_hub::registry::ReadWith { now: 0, transcripts: None, past: None, places: Some(&h.hub.places), way: None, stores: None, decider: None, outbox: None };
+    let with = pill_hub::registry::ReadWith { now: 0, transcripts: None, past: None, places: Some(&h.hub.places), way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let read = Box::pin(pill_hub::board::read(&h.hub.record, &with, &Actor::Member { member: h.owner.clone() }, "dictation.status", json!({}))).await.unwrap();
     assert_eq!(read["key_present"], true);
     assert!(!read.to_string().contains(KEY));
@@ -1228,7 +1228,7 @@ async fn project_names_seen_from_where_it_is_spoken_join_the_vocabulary_and_no_w
     assert_eq!(own_after.vocab, own_before.vocab);
     assert_eq!(own_after.vocab.len(), 1);
     assert_eq!(dictation.status_of(&own_after).vocab_count, 1);
-    let with = pill_hub::registry::ReadWith { now: 0, transcripts: None, past: None, places: Some(&h.hub.places), way: None, stores: None, decider: None, outbox: None };
+    let with = pill_hub::registry::ReadWith { now: 0, transcripts: None, past: None, places: Some(&h.hub.places), way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let vocab = Box::pin(pill_hub::board::read(&h.hub.record, &with, &Actor::Member { member: h.owner.clone() }, "dictation.vocab", json!({}))).await.unwrap();
     assert_eq!(vocab["total"], 1);
     h.hub.stop().await;

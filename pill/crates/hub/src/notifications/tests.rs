@@ -303,9 +303,10 @@ fn a_pings_arguments_are_checked() {
     assert!(read_ping(&json!({ "title": "t", "urgency": "critical" })).is_err());
     assert!(read_ping(&json!({ "title": "t", "dedupe_key": "x".repeat(DEDUPE_KEY_MOST + 1) })).is_err());
     assert!(read_ping(&json!({ "title": "t", "dedupe_key": "a b" })).is_err());
-    for bad in ["https://evil.example", "javascript:alert(1)", "pill://pair?relay=x", "pill://inbox/../x", "pill://settings/x"] {
+    for bad in ["https://evil.example", "javascript:alert(1)", "pill://pair?relay=x", "pill://inbox/../x", "pill://settings/x", "pill://settings/updates/", "pill://settings/updates/whats-new", "pill://settings", "PILL://settings/updates"] {
         assert!(read_ping(&json!({ "title": "t", "deep_link": bad })).is_err(), "{bad}");
     }
+    assert_eq!(read_ping(&json!({ "title": "t", "deep_link": UPDATES_LINK })).unwrap().deep_link.as_deref(), Some("pill://settings/updates"));
     assert!(read_ping(&json!(["not", "an", "object"])).is_err());
     assert_eq!(spec().name, TOOL);
 }
@@ -863,6 +864,85 @@ async fn a_withdrawn_or_superseded_notice_takes_its_notification_away() {
     let posts = w.posts(5).await;
     assert_eq!(posts.iter().filter(|(_, body)| body["priority"] == "silent").count(), 2, "{posts:?}");
     assert!(!w.notifications.take_pushed(&w.owner, &format!("notice:{second}")), "forgotten once superseded");
+}
+
+/// A release found is pushed only where the member turned Updates on, once
+/// per release, opening Settings' Updates; a newer one takes its place, and
+/// its update beginning, or the offer going, takes it away.
+#[tokio::test]
+async fn a_release_found_is_pushed_once_where_updates_are_on_and_leaves_as_its_update_begins() {
+    let w = World::new("updates").await;
+    w.register().await;
+    let _watching = w.notifications.start();
+    let n = AtomicUsize::new(0);
+    let look = |version: Option<&str>, updates_hub: bool, notes: &str| {
+        let available = version.map(|v| pill_proto::fleet::UpdateAvailable {
+            version: v.into(), manifest_seq: 1, published_at: 1, notes: notes.into(), checked_at: 1, interrupts_threads: false, updates_nodes: true, updates_hub,
+        });
+        let checked = pill_proto::fleet::UpdateChecked { available, running: "0.1.0".into(), channel: Some("stable".into()) };
+        let id = format!("look-{}", n.fetch_add(1, Ordering::SeqCst));
+        let record = w.record.clone();
+        async move { record.hub(id, Command::HubUpdateChecked(checked)).await.unwrap() }
+    };
+    // Off by default.
+    look(Some("0.2.0"), true, "").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(w.relay.posts().is_empty(), "{:?}", w.relay.posts());
+
+    w.member("member.set_notification_prefs", json!({ "categories": { "updates": true } })).await;
+    look(Some("0.3.0+1a2b3c"), true, "## Calmer **mornings**\n\n- One thing\n").await;
+    let posts = w.posts(1).await;
+    let said = opened(&posts[0].1, &w.hub_id());
+    assert_eq!((said.kind.as_str(), said.title.as_str(), said.body.as_str()), ("update_available", "Pill 0.3.0 available", "Calmer mornings"));
+    assert_eq!((said.deep_link.as_deref(), said.collapse_id.as_deref(), said.project_id), (Some(UPDATES_LINK), Some(UPDATE_COLLAPSE_ID), None));
+    assert_eq!(posts[0].1["priority"], "normal");
+    assert!(said.badge.is_none(), "the badge counts what waits for an answer");
+
+    // The update begins: taken away, silently.
+    w.member("fleet.update_start", json!({})).await;
+    assert_eq!(w.posts(2).await[1].1["priority"], "silent");
+    w.member("fleet.update_cancel", json!({})).await;
+
+    // One withdrawn is taken away too.
+    look(Some("0.4.0"), true, "no headline here").await;
+    let said = opened(&w.posts(3).await[2].1, &w.hub_id());
+    assert_eq!((said.title.as_str(), said.body.as_str()), ("Pill 0.4.0 available", "Open Updates to review and install."));
+    look(None, true, "").await;
+    assert_eq!(w.posts(4).await[3].1["priority"], "silent");
+
+    // For the machines alone: said once, though a machine comes and goes.
+    look(Some("0.1.0"), false, "").await;
+    assert_eq!(opened(&w.posts(5).await[4].1, &w.hub_id()).title, "Pill 0.1.0 for machines");
+    look(None, true, "").await;
+    w.posts(6).await;
+    look(Some("0.1.0"), false, "").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(w.relay.posts().len(), 6, "not said again");
+}
+
+/// In-app alerts off and the push on, a window in front elsewhere: nothing
+/// there would say the release, so the phone is pushed to all the same.
+/// With the alerts on, the window says it and the phone keeps quiet.
+#[tokio::test]
+async fn a_release_is_pushed_past_a_window_in_front_that_would_not_say_it() {
+    let updates = |updates_in_app| MemberNotificationPrefs { updates_in_app, categories: BTreeMap::from([(NotificationCategory::Updates, true), (NotificationCategory::TaskDone, true)]), ..Default::default() };
+    assert_eq!(evaluate_notification(&updates(false), &candidate(NotificationCategory::Updates), Some(&dev()), true), Ok(()));
+    assert_eq!(evaluate_notification(&updates(true), &candidate(NotificationCategory::Updates), Some(&dev()), true), Err(Suppressed::FocusedElsewhere));
+    assert_eq!(evaluate_notification(&updates(false), &candidate(NotificationCategory::TaskDone), Some(&dev()), true), Err(Suppressed::FocusedElsewhere), "only of a release");
+
+    for (in_app, pushes) in [(false, 1), (true, 0)] {
+        let w = World::new(if in_app { "updates-said" } else { "updates-unsaid" }).await;
+        w.register().await;
+        let _watching = w.notifications.start();
+        w.member("member.set_notification_prefs", json!({ "categories": { "updates": true }, "updates_in_app": in_app })).await;
+        w.notifications.device_notice(w.owner.clone(), Some(OTHER_DEV.into()), 7, pill_sync::DeviceNotice::Focus(Focus { focused: true, surface: None })).await;
+        let available = pill_proto::fleet::UpdateAvailable { version: "0.3.0".into(), manifest_seq: 1, published_at: 1, notes: String::new(), checked_at: 1, interrupts_threads: false, updates_nodes: true, updates_hub: true };
+        let checked = pill_proto::fleet::UpdateChecked { available: Some(available), running: "0.1.0".into(), channel: Some("stable".into()) };
+        w.record.hub("look", Command::HubUpdateChecked(checked)).await.unwrap();
+        w.posts(pushes).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(w.relay.posts().len(), pushes, "in-app alerts {in_app}");
+    }
 }
 
 #[tokio::test]

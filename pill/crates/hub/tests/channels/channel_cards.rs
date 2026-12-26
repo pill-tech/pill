@@ -35,12 +35,12 @@ use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult
 use pill_proto::{PluginSource, ThreadId};
 use serde_json::{json, Value};
 
-const SECRET: &str = "a-webhook-secret";
-const LINE: &str = "Example line";
-const ORIGIN: &str = "https://cards.example";
+pub(crate) const SECRET: &str = "a-webhook-secret";
+pub(crate) const LINE: &str = "Example line";
+pub(crate) const ORIGIN: &str = "https://cards.example";
 
 /// The fixture, copied, as a line that sends app cards.
-fn package(dir: &Path) -> PathBuf {
+pub(crate) fn package(dir: &Path) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin/tests/fixtures/webhook-channel");
     let to = dir.join("card-channel");
     std::fs::create_dir_all(&to).unwrap();
@@ -80,7 +80,7 @@ fn package(dir: &Path) -> PathBuf {
     to
 }
 
-fn post(address: &str, path: &str, secret: &str, body: &Value) -> u16 {
+pub(crate) fn post(address: &str, path: &str, secret: &str, body: &Value) -> u16 {
     let body = body.to_string();
     let mut stream = std::net::TcpStream::connect(address).unwrap();
     let request = format!(
@@ -95,14 +95,14 @@ fn post(address: &str, path: &str, secret: &str, body: &Value) -> u16 {
 
 /// One part that went out: to whom, the part, and the id it was answered with.
 #[derive(Clone, Debug)]
-struct Went {
-    to: String,
-    part: Value,
-    id: String,
-    key: Value,
+pub(crate) struct Went {
+    pub(crate) to: String,
+    pub(crate) part: Value,
+    pub(crate) id: String,
+    pub(crate) key: Value,
 }
 
-fn went(data: &Path) -> Vec<Went> {
+pub(crate) fn went(data: &Path) -> Vec<Went> {
     let Ok(folders) = std::fs::read_dir(data.join("channels")) else { return Vec::new() };
     let mut out = Vec::new();
     for folder in folders.flatten() {
@@ -134,18 +134,18 @@ fn cards_to(data: &Path, to: &str) -> Vec<Went> {
     went(data).into_iter().filter(|one| one.to == to && one.part["kind"] == "card").collect()
 }
 
-fn texts_to(data: &Path, to: &str) -> Vec<String> {
+pub(crate) fn texts_to(data: &Path, to: &str) -> Vec<String> {
     went(data).into_iter().filter(|one| one.to == to && one.part["kind"] == "text").map(|one| one.part["text"].as_str().unwrap_or_default().to_owned()).collect()
 }
 
-fn turn_of(frame: &HubFrame) -> Option<StartTurn> {
+pub(crate) fn turn_of(frame: &HubFrame) -> Option<StartTurn> {
     match frame {
         HubFrame::StartTurn(turn) => Some(turn.clone()),
         _ => None,
     }
 }
 
-fn result_of(frame: &HubFrame) -> Option<ToolResult> {
+pub(crate) fn result_of(frame: &HubFrame) -> Option<ToolResult> {
     match frame {
         HubFrame::ToolResult(result) => Some(result.clone()),
         _ => None,
@@ -153,7 +153,7 @@ fn result_of(frame: &HubFrame) -> Option<ToolResult> {
 }
 
 /// A tool call as the thread's harness makes it, and its result.
-async fn tool(node: &mut StandIn, call: &str, thread: &ThreadId, name: &str, arguments: Value) -> ToolResult {
+pub(crate) async fn tool(node: &mut StandIn, call: &str, thread: &ThreadId, name: &str, arguments: Value) -> ToolResult {
     node.send(&NodeFrame::ToolCall(ToolCallFrame { call: call.into(), thread: thread.clone(), tool: name.into(), arguments, at: now_ms() })).await;
     node.until("the tool's result", result_of).await
 }
@@ -172,7 +172,7 @@ fn page(title: &str, caption: &str) -> Value {
 
 /// A send to a contact from the owner's assistant: asked of him the first
 /// time, `always` for that contact after.
-async fn to_contact(node: &mut StandIn, client: &mut Client, call: &str, thread: &ThreadId, args: Value) -> ToolResult {
+pub(crate) async fn to_contact(node: &mut StandIn, client: &mut Client, call: &str, thread: &ThreadId, args: Value) -> ToolResult {
     let first = tool(node, call, thread, "channel_send", args.clone()).await;
     let content: Value = serde_json::from_str(&first.content).unwrap_or_default();
     if content["output"]["kind"] != "raised" {

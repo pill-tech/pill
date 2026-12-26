@@ -151,7 +151,7 @@ final class PushCryptoTests: XCTestCase {
         let file = try loadVectors()
         XCTAssertEqual(file.vectors.count, 6)
         XCTAssertEqual(file.invalid.count, 22)
-        XCTAssertEqual(file.payloads.count, 55)
+        XCTAssertEqual(file.payloads.count, 57)
         XCTAssertEqual(file.vectors.filter { !$0.reseal }.map(\.name), ["eph_pk_msb_set", "max_envelope_3072"])
     }
 
@@ -280,7 +280,7 @@ final class PushPayloadTests: XCTestCase {
     func testEveryKindTheHubSendsIsKept() throws {
         XCTAssertEqual(
             Set(PushPayloadV1.Kind.allCases.map(\.rawValue)),
-            ["inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant", "dismiss"]
+            ["inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant", "update_available", "dismiss"]
         )
         let quiet = try XCTUnwrap(PushPayloadV1.parse(#"{"v":1,"id":"ntf_g","kind":"agent_activity","collapse_id":"thread:thr_g","sound":"none"}"#))
         XCTAssertEqual(quiet.kind, .agentActivity)
@@ -533,6 +533,8 @@ final class DeepLinkTests: XCTestCase {
             "pill://inbox/ask_1??project=prj_1",
             "pill://inbox/ask_1?&project=prj_1&",
             "pill://inbox/ask_1?pro%6Aect=prj_1",
+            "pill://settings/updates",
+            "PILL://Settings/Updates/",
         ] {
             XCTAssertTrue(DeepLink.isNotificationLink(link), link)
         }
@@ -559,6 +561,11 @@ final class DeepLinkTests: XCTestCase {
             "pill://inbox/ask_1?project=a%2Fb",
             "pill://inbox/ask_1?x=1",
             "pill://share",
+            "pill://settings",
+            "pill://settings/vault",
+            "pill://settings/updates/whats-new",
+            "pill://settings/updates?project=prj_1",
+            "pill://settings/updates#",
             "pill://pair?relay=https%3A%2F%2Fevil.example&hub=abc#k=x&t=y",
             "pill:inbox/ask_1",
             "pills://inbox/ask_1",

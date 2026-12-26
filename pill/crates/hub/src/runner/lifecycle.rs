@@ -1436,7 +1436,7 @@ impl Runner {
                 // again on a fresh process, silently, with no one asked,
                 // a bounded number of times in a row with no progress. A
                 // turn someone stopped stays stopped.
-                if let Some(crash) = error.as_deref().filter(|error| !gateway_auth && !probe_failed && outcome == TurnOutcome::Failed && how != Some(wire::TurnEnd::Stopped) && !transient_resume(error) && !file_decode_refusal(error) && is_unplanned_crash(error)) {
+                if let Some(crash) = error.as_deref().filter(|error| !gateway_auth && !probe_failed && outcome == TurnOutcome::Failed && how != Some(wire::TurnEnd::Stopped) && !transient_resume(error) && !file_decode_refusal(error) && !content_blocked(error) && is_unplanned_crash(error)) {
                     if self.resume_crash(&thread, seq, crash, unanswered.as_ref()).await {
                         // A run once more after a refused sign-in stays
                         // that, as after a passing provider fault.
@@ -1919,6 +1919,7 @@ impl Runner {
             via_reply_to: message.via_reply_to.clone(),
             via_reply_to_text: message.via_reply_to_text.clone(),
             via_parts: message.via_parts.clone(),
+            via_unproven: message.via_unproven,
             via_from_name: message.via_from_name.clone(),
             // Whose run it was stays so (invariant 9), whatever turn the
             // thread runs by the time it is put back.
@@ -2345,8 +2346,8 @@ impl Runner {
             None => {
                 // A file its provider could not decode is told as that: the
                 // fresh session never saw it, and should not reopen it as
-                // it is.
-                let text = if kind == ResumeKind::FileDecode { FILE_DECODE_AGAIN.to_owned() } else { self.config.transient_again.clone() };
+                // it is. So is a blocked reply, to be worded differently.
+                let text = run_again_words(kind, &self.config).to_owned();
                 self.cut_as(thread, seq, Some(reason), text).await
             }
         };
@@ -2505,6 +2506,7 @@ impl Runner {
             via_reply_to: carry.via_reply_to.clone(),
             via_reply_to_text: carry.via_reply_to_text.clone(),
             via_parts: carry.via_parts.clone(),
+            via_unproven: carry.via_unproven,
             via_from_name: carry.via_from_name.clone(),
             from_routine: carry.from_routine.clone(),
             local_key: carry.local_key,
@@ -4092,16 +4094,14 @@ impl Runner {
                     self.clear_steered(&row.id, &format!("{AGAIN}{}", view.ended_seq));
                     // Taken up after a crash or a cut (HC-R2), it is
                     // told to pick up as it was.
-                    let crashed = view.outcome == Some(TurnOutcome::Interrupted) || view.error.as_deref().is_some_and(|error| !transient_resume(error) && !file_decode_refusal(error) && is_unplanned_crash(error));
-                    let file_decode = !crashed && view.error.as_deref().is_some_and(|error| !transient_resume(error) && file_decode_refusal(error));
-                    let text = if crashed {
-                        self.config.carry_on.clone()
-                    } else if file_decode {
-                        FILE_DECODE_AGAIN.to_owned()
-                    } else {
-                        self.config.transient_again.clone()
+                    let crashed = view.outcome == Some(TurnOutcome::Interrupted) || view.error.as_deref().is_some_and(|error| !transient_resume(error) && !file_decode_refusal(error) && !content_blocked(error) && is_unplanned_crash(error));
+                    let kind = match view.error.as_deref().filter(|error| !transient_resume(error)) {
+                        Some(error) if file_decode_refusal(error) => ResumeKind::FileDecode,
+                        Some(error) if content_blocked(error) => ResumeKind::ContentBlocked,
+                        _ => ResumeKind::Provider,
                     };
-                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false) };
+                    let text = if crashed { self.config.carry_on.clone() } else { run_again_words(kind, &self.config).to_owned() };
+                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false) };
                     self.again.insert(row.id.clone(), message);
                 }
                 // An end its node wrote that the record was never told

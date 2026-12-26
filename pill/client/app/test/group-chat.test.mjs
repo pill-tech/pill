@@ -289,6 +289,20 @@ test("a group's people as its row keeps them: whole entries only", () => {
   assert.deepEqual(G.membersOfRow(null), []);
 });
 
+test("an SMS in a group that nothing proves is no one's: not You, a contact, or a run of what they did send", () => {
+  const line = { name: LINE, member_address: phone("+15550100") };
+  const group = { id: GROUP, name: "Weekend", addresses: [{ channel: LINE, address: "grp-1", kind: "group_id" }], members: [{ channel: LINE, address: "+15550188", kind: "phone", name: "Coach" }] };
+  const sms = (address) => G.senderLabel(group, [group], line, LINE, { via_from: { kind: G.UNPROVEN_SENDER_KIND, address } });
+  assert.equal(G.senderLabel(group, [group], line, LINE, { via_from: phone("+15550100") }).is_owner, true);
+  const mine = sms("+15550100");
+  assert.deepEqual([mine.shown, mine.is_owner, mine.source], ["+15550100 (SMS, unverified)", false, "sms"]);
+  assert.equal(sms("+15550188").shown, "Coach (SMS, unverified)");
+  // Drawn in two, so a long name is cut and never the mark; a sender the line vouches for has none.
+  assert.deepEqual(G.senderParts(sms("+15550188")), ["Coach", "(SMS, unverified)"]);
+  assert.deepEqual(G.senderParts(G.senderLabel(group, [group], line, LINE, { via_from: phone("+15550199"), sender_name: "Rami (SMS, unverified)" })), ["~Rami (SMS, unverified)", ""]);
+  assert.notEqual(mine.key, G.senderKey(phone("+15550100")));
+});
+
 test("one sender's key is the same however their handle is written, as the hub matches handles", () => {
   assert.equal(G.senderKey(phone("+1 (555) 017-7")), G.senderKey(phone("+15550177")));
   assert.equal(G.senderKey({ kind: "email", address: "Maya@Example.com" }), G.senderKey({ kind: "email", address: "maya@example.com" }));

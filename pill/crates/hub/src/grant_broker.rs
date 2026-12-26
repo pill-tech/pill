@@ -34,6 +34,11 @@
 //! with the lease's token), so the account is set aside, and the turn tried
 //! again names the accounts it already failed on (`exclude_accounts`).
 //!
+//! A turn whose account no longer offers its model
+//! ([`model_not_advertised`]) is tried again on another account too, on the
+//! same model, but the router is told nothing: it has no word for it, and
+//! the account still serves its other models.
+//!
 //! A turn Google refused with a passing `400 INVALID_ARGUMENT` (B96
 //! follow-up 9), wherever in the turn it came (on its first chunk or
 //! mid-turn, after tool calls), is told to the router as
@@ -438,13 +443,19 @@ pub struct Outcome {
 /// error's headline ([`is_local_lease_expired`]): the account is healthy,
 /// so pill-router is never told it was refused and it is never set aside.
 /// Google's validation and bans are read first, wherever they are.
+///
+/// A model reply stream a gateway answered with an HTTP failure is read by
+/// its status line alone ([`crate::runner::stream_chunk_headline`]): what its
+/// headers hold (`X-Quota-Project`, `X-Error: invalid_grant`) is no word on
+/// the account. How long to wait is still read from them (`Retry-After`).
 pub fn outcome_of(error: &str) -> Option<Outcome> {
-    let lower = error.to_lowercase();
+    let said = crate::runner::stream_chunk_headline(error).unwrap_or(error);
+    let lower = said.to_lowercase();
     let first_line = lower.lines().next().unwrap_or_default();
     if crate::runner::mcp_init_failure(first_line) {
         return None;
     }
-    if validation_required(error) {
+    if validation_required(said) {
         return Some(Outcome { outcome: "validation_required", retry_after_secs: None, banned: true });
     }
     // A file's "permission denied" (with a space) is not Google's.
@@ -479,6 +490,53 @@ pub fn outcome_of(error: &str) -> Option<Outcome> {
         return Some(Outcome { outcome, retry_after_secs: wait, banned: false });
     }
     None
+}
+
+/// What the harness says of a model its session does not offer, before the
+/// model's name, lowercase (`zeron_harness`'s ACP client).
+const NOT_ADVERTISED: &str = "agent does not advertise requested model ";
+/// What it says between that name and the models the session does offer.
+const ADVERTISED_ARE: &str = "; available models:";
+
+/// Whether a failed turn's `error` says the account it ran on does not offer
+/// its model at all, at any effort: `agent does not advertise requested model
+/// <model>; available models: <list>` in the error's first line, the
+/// harness's own headline, with at least one model listed and none of them
+/// the one asked for, nor another effort of it. Another account may still
+/// offer it, so the turn is tried again on one
+/// ([`crate::grants::Grants::report_failed_turn_with`]).
+///
+/// Never where the list has the model at another effort, or by its base
+/// name: the account offers it, and only the name the hub asked by is wrong,
+/// as it would be on every account. Never where the session listed no model
+/// (B129's `: the session advertised no models`, or an empty list): agy
+/// itself failed to start, which says nothing of the account. Never an MCP
+/// server that failed to start ([`crate::runner::mcp_init_failure`]).
+///
+/// No [`Outcome`] ([`outcome_of`] stays None for it): the router is never
+/// told, as the account is healthy for every other model.
+pub(crate) fn model_not_advertised(error: &str) -> bool {
+    let first = error.lines().next().unwrap_or_default().trim().to_ascii_lowercase();
+    if crate::runner::mcp_init_failure(&first) {
+        return false;
+    }
+    let Some((requested, listed)) = first.split_once(NOT_ADVERTISED).and_then(|(_, rest)| rest.split_once(ADVERTISED_ARE)) else { return false };
+    let requested = base_model(requested);
+    let mut listed = listed.split(',').map(base_model).filter(|model| !model.is_empty()).peekable();
+    !requested.is_empty() && listed.peek().is_some() && listed.all(|model| model != requested)
+}
+
+/// A model's name with no effort: neither Cloud Code's in brackets
+/// (`gemini-4-neon-high(high)`) nor the slug's own after its last dash, as
+/// `harness_route::antigravity_slug` reads them.
+fn base_model(name: &str) -> &str {
+    let name = name.trim();
+    let bare = name
+        .strip_suffix(')')
+        .and_then(|name| name.split_once('('))
+        .filter(|(base, effort)| !base.trim().is_empty() && pill_proto::catalog::effort_rank(effort).is_some())
+        .map_or(name, |(base, _)| base.trim());
+    pill_proto::catalog::split_effort(bare).0
 }
 
 /// The words of the node's Cloud Code proxy refusing a call on a lease that
@@ -1767,6 +1825,54 @@ pub(crate) mod tests {
         assert_eq!(outcome_of("HTTP 401 Unauthorized\nThe MCP server 'docs' failed to initialize: EOF"), refused);
         let limited = Some(Outcome { outcome: "rate_limited", retry_after_secs: None, banned: false });
         assert_eq!(outcome_of("Error 429: RESOURCE_EXHAUSTED"), limited);
+    }
+
+    /// The account a turn ran on does not offer its model, at any effort:
+    /// read from the harness's own headline alone. The router is told
+    /// nothing of it, whatever its shape.
+    #[test]
+    fn a_model_the_account_does_not_offer_is_read_from_the_headline() {
+        let said = |requested: &str, listed: &str| format!("harness protocol error: agent does not advertise requested model {requested}; available models: {listed}");
+        for missing in [
+            said("gemini-4-neon-high", "gemini-helium, gemini-4-hydrogen"),
+            said("gemini-4-neon", "gemini-helium, gemini-4-hydrogen"),
+            said("gemini-4-neon-high", "gemini-helium-high, gemini-4-hydrogen-medium"),
+            said("gemini-4-neon-high(high)", "gemini-helium(high)"),
+            said("Gemini-4-Neon-High", " , gemini-helium,"),
+            // A longer name is another model, not an effort of this one.
+            said("gemini-4-neon-high", "gemini-4-neon-lite"),
+            said("gemini-4-neon-high", "gemini-helium").to_uppercase(),
+            // Lower lines are not the harness's own.
+            format!("{}\nThe MCP server 'docs' failed to initialize: EOF\navailable models: gemini-4-neon-high", said("gemini-4-neon-high", "gemini-helium")),
+        ] {
+            assert!(model_not_advertised(&missing), "{missing}");
+            assert_eq!(outcome_of(&missing), None, "{missing}");
+            assert!(!invalid_argument(&missing), "{missing}");
+        }
+        for other in [
+            // The model is there, by its base name or at another effort.
+            said("gemini-4-neon-high", "gemini-4-neon, gemini-helium"),
+            said("gemini-4-neon-xhigh", "gemini-4-neon-high, gemini-4-neon-low"),
+            said("gemini-4-neon", "gemini-helium, gemini-4-neon-high"),
+            said("gemini-4-neon-high", "GEMINI-4-NEON(low)"),
+            said("gemini-4-neon-high", "gemini-helium, gemini-4-neon-high"),
+            // No model listed, or none asked for.
+            said("gemini-4-neon-high", ""),
+            said("gemini-4-neon-high", " , ,"),
+            said("", "gemini-helium"),
+            "harness protocol error: agent does not advertise requested model gemini-4-neon-high".into(),
+            "harness protocol error: agent does not advertise requested model gemini-4-neon-high: the session advertised no models".into(),
+            "harness protocol error: agent does not advertise requested model gemini-4-neon-high: the session advertised no models; stderr: failed to construct executor".into(),
+            // Quoted below the headline.
+            format!("the tool failed\n{}", said("gemini-4-neon-high", "gemini-helium")),
+            format!("\n{}", said("gemini-4-neon-high", "gemini-helium")),
+            // An MCP server's failure to start.
+            format!("The MCP server 'docs' failed to initialize: {}", said("gemini-4-neon-high", "gemini-helium")),
+            String::new(),
+        ] {
+            assert!(!model_not_advertised(&other), "{other}");
+            assert_eq!(outcome_of(&other), None, "{other}");
+        }
     }
 
     /// Antigravity's account-verification banner, cut of its link's query

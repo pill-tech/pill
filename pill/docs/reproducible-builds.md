@@ -170,11 +170,15 @@ with the same `gh attestation verify`, each time a release moves on:
 
 - **Signing.** `pill-release sign` checks every artifact before the YubiKey is asked for; with `--commit`,
   `SHA256SUMS` too, and that all of it was built from that commit.
-- **Publishing.** `pill-release publish` checks every artifact of a stable release again, against the commit
-  its signed manifest names, before anything is made public.
-- **Mirroring.** [`mirror.yml`](../../.github/workflows/mirror.yml) checks every artifact and `SHA256SUMS`
-  against the tag's commit, and refuses provenance from a self-hosted runner, before a file is copied to
-  `releases.pill.dev`.
+- **Publishing.** `pill-release publish` checks every artifact of a stable release again, and `SHA256SUMS`
+  where it is beside them, against the commit its signed manifest names, before anything is made public or
+  uploaded to `releases.pill.dev`.
+- **The signing console.** `pill-release-sign`, which signs and publishes in a browser, runs both of those
+  with `--deny-self-hosted-runners`, so provenance from a self-hosted runner is refused each time. By hand,
+  they refuse it when given that option.
+- **Mirroring again.** [`mirror.yml`](../../.github/workflows/mirror.yml) is a backup, run by hand alone, that
+  copies a published release to `releases.pill.dev` again. It checks every artifact and `SHA256SUMS` against
+  the tag's commit first, and refuses provenance from a self-hosted runner too.
 - **The bundled Cua Driver.** Pill does not build it: it is fetched and checked by its pinned SHA-256, and
   every release build also requires its Sigstore bundle to verify as made by Cua's own release workflow
   (`PILL_CUA_SIGSTORE=require`, with the cosign pinned in

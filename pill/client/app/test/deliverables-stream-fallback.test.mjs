@@ -257,8 +257,71 @@ describe("canStreamCrossOriginMedia: only the phone's app plays another origin's
   });
   test("DeliverableView asks it before reading media into this device; a download is always read in", () => {
     const src = readFileSync(resolve(SRC, "deliverables/DeliverableView.tsx"), "utf8");
-    assert.match(src, /a\.crossOrigin && disposition !== "attachment" && !canStreamCrossOriginMedia\(r\.media_type, a\.url\) && !canStreamCrossOriginPdf\(r\.media_type, a\.url\) \? localCopy\(a\.url, r\.media_type\) : a/);
+    assert.match(src, /a\.crossOrigin && disposition !== "attachment" && !unread && !canStreamCrossOriginMedia\(r\.media_type, a\.url\) && !canStreamCrossOriginPdf\(r\.media_type, a\.url\) \? localCopy\(a\.url, r\.media_type, following\) : a/);
   });
+});
+
+describe("a thread's card past what a card reads", () => {
+  const MiB = 1 << 20;
+  const away = { url: "https://hub.example.ts.net/files/stream/abc", crossOrigin: true };
+  const file = (name, media_type) => ({ name, media_type });
+  test("a video or a recording on another origin has no player here: its kind and size are said, never a fault of its format", () => {
+    globalThis.location = { origin: "https://app.pill.link", protocol: "https:" };
+    assert.equal(bridge.cardCannotPlay(away, file("clip.mp4", "video/mp4")), true);
+    assert.equal(bridge.cardCannotPlay(away, file("clip.mov", "application/octet-stream")), true, "as its viewer is chosen: by its name");
+    assert.equal(bridge.cardCannotPlay(away, file("call.m4a", "audio/mp4")), true);
+    assert.equal(bridge.cardCannotPlay({ ...away, crossOrigin: false }, file("clip.mp4", "video/mp4")), false, "the page's own origin plays");
+    assert.equal(bridge.cardCannotPlay(away, file("shot.png", "image/png")), false, "a picture says so itself");
+    globalThis.location = { origin: PAGE, protocol: "capacitor:" };
+    assert.equal(bridge.cardCannotPlay(away, file("clip.mp4", "video/mp4")), false, "the phone's app plays from the address");
+  });
+  test("DeliverableView says so before any player is mounted, as a card's file refused for its size is, and never of a download", () => {
+    const src = readFileSync(resolve(SRC, "deliverables/DeliverableView.tsx"), "utf8");
+    assert.match(src, /return at\.then\(\(a\) => \{\s*if \(unread && disposition !== "attachment" && cardCannotPlay\(a, r\)\) throw new Error\(TOO_LARGE_TO_SHOW\);/);
+    assert.match(src, /\) : tooLargeHere\(why\(\)\) \? \([^]{0,200}?<FileTile kind=\{stateKind\(\)\} icon=\{stateIcon\(\)\} size=\{wanted\(\)\?\.byte_size \?\? null\} inline \/>/);
+  });
+  test("cardSaysSize: which cards say a size alone, told before the file is opened", () => {
+    const at = (name, mb, reach, mime = "") => bridge.cardSaysSize(file(name, mime), mb * MiB, reach);
+    // The page's own origin: what each viewer says for itself in a card.
+    for (const [name, mb, said] of [["a.html", 14, true], ["a.html", 5, true], ["a.html", 3, false], ["a.svg", 9, true], ["a.svg", 6, false], ["a.json", 9, true], ["a.csv", 40, false], ["a.ndjson", 40, false], ["a.glb", 9, true], ["a.xlsx", 9, true], ["a.xlsx", 7, false], ["a.png", 40, false], ["a.mp4", 400, false], ["a.md", 40, false], ["a.log", 40, false], ["a.pdf", 40, false]]) assert.equal(at(name, mb, "page"), said, `${name} ${mb} MB`);
+    // Another origin's: no picture or player here loads it.
+    for (const [name, mb, said] of [["a.png", 9, true], ["a.png", 7, false], ["a.mp4", 9, true], ["a.m4a", 9, true], ["a.mp4", 7, false], ["a.csv", 40, false], ["a.pdf", 40, false]]) assert.equal(at(name, mb, "elsewhere"), said, `${name} ${mb} MB, elsewhere`);
+    // Over the line a card is read less of.
+    for (const [name, mb, said] of [["a.html", 2, true], ["a.html", 0.5, false], ["a.svg", 3, true], ["a.png", 9, true], ["a.mp4", 40, false], ["a.md", 40, false]]) assert.equal(at(name, mb, "line"), said, `${name} ${mb} MB, over the line`);
+    for (const none of [null, undefined, 0]) assert.equal(bridge.cardSaysSize(file("a.html"), none, "page"), false, "not known yet: as any file's card");
+  });
+  test("fileReach: the page's own origin, another, or the line alone", () => {
+    globalThis.location = { origin: "https://app.pill.link", protocol: "https:" };
+    assert.equal(bridge.fileReach(on("r_custom"), "https://app.pill.link"), "elsewhere");
+    assert.equal(bridge.fileReach(on("r_relay"), "https://app.pill.link"), "line");
+    globalThis.location = { origin: "https://hub.tail", protocol: "https:" };
+    assert.equal(bridge.fileReach(on("r_custom"), "https://hub.tail"), "page");
+    globalThis.location = { origin: PAGE, protocol: "capacitor:" };
+    assert.equal(bridge.fileReach(on("r_custom"), PAGE), "page", "the phone's app loads from the hub's address as from its own");
+    assert.equal(bridge.fileReach(on("r_lan"), PAGE), "page", "on home Wi-Fi, from the tailnet address its files stream from");
+    assert.equal(bridge.fileReach(on("r_relay"), PAGE), "line");
+    assert.equal(bridge.fileReach(on("r_lan", ROUTES.filter((r) => r.id === "r_lan")), PAGE), "line", "no other way to stream from");
+  });
+  test("the phone's app on home Wi-Fi: a large video's or picture's card is a full crop, as it is on the tailnet", () => {
+    globalThis.location = { origin: PAGE, protocol: "capacitor:" };
+    for (const way of ["r_lan", "r_custom"]) {
+      const reach = bridge.fileReach(on(way), PAGE);
+      assert.equal(bridge.cardSaysSize(file("clip.mp4", "video/mp4"), 9 * MiB, reach), false, `the video, ${way}`);
+      assert.equal(bridge.cardSaysSize(file("shot.png", "image/png"), 9 * MiB, reach), false, `the picture, ${way}`);
+      assert.equal(bridge.cardSaysSize(file("a.html", "text/html"), 14 * MiB, reach), true, `a page still says its size, ${way}`);
+    }
+  });
+});
+
+test("a copy whose request stalls is let go of at once, before its first piece", async () => {
+  world();
+  let asked = null;
+  globalThis.fetch = (url, init = {}) => ((asked = init.signal), new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))));
+  const ctl = new AbortController();
+  const read = bridge.localCopy("https://hub.tail/files/stream/abc", "text/html", { stopped: () => ctl.signal.aborted, signal: ctl.signal });
+  ctl.abort();
+  await assert.rejects(read, (e) => e.name === "AbortError");
+  assert.equal(asked, ctl.signal);
 });
 
 describe("a read over the line is given its view's stop (addendum, #22036)", () => {

@@ -208,6 +208,34 @@ export async function vaultRead(opts: { passive?: boolean } = {}): Promise<{ shu
   return g !== gen && !held ? { shut: true, answer: null } : { shut: false, answer };
 }
 
+const WAS_SHUT = "the vault was shut meanwhile";
+
+/**
+ * A read about one item of the vault (`secret.history`), with this screen's unlock: kept open by it, and shut where the
+ * hub says it ended. It fails as `read` does. `passive` as for `vaultRead`.
+ */
+export async function vaultReadOne(name: string, args: Record<string, unknown>, opts: { passive?: boolean } = {}): Promise<unknown> {
+  // Its time over already: it is ended, and nothing is asked.
+  if (lapsed()) {
+    lockVault();
+    throw new Error(WAS_SHUT);
+  }
+  const by = held;
+  const g = gen;
+  const h = hubs;
+  try {
+    const answer = await read(name, withToken(args));
+    lapseVault();
+    // Another hub's by now, or locked while it was on its way: what it brings is let go.
+    if (h !== hubs || (g !== gen && !held)) throw new Error(WAS_SHUT);
+    if (!opts.passive) used(by);
+    return answer;
+  } catch (e) {
+    if (h === hubs && SHUT.test(e instanceof Error ? e.message : String(e))) ended(by);
+    throw e;
+  }
+}
+
 // ---- The password's own commands ----
 
 export type Did<T = object> = ({ ok: true } & T) | { ok: false; why: string; wrong: boolean };

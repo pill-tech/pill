@@ -76,6 +76,7 @@ fn setup_on(mut w: World) -> Setup {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));

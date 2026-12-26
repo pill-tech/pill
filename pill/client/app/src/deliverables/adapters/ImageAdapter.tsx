@@ -1,6 +1,6 @@
 // Pictures (`kind: "image"`): raster images streamed straight from their address, and SVG shown only as a picture:
-// read (at most `SVG_MOST`, the app's own 4 MiB; an `.svgz` un-gzipped within the same bound), told to be an SVG by its
-// own bytes, and drawn by `<img>` from a `data:` address made by the app's own `md/imageRef` `fileUrl`. Never a
+// read whole, of any size (an `.svgz` un-gzipped within `svgzMost`, so a gzip bomb never fills memory), told to be an SVG
+// by its own bytes, and drawn by `<img>` from a `data:` address made by the app's own `md/imageRef` `fileUrl`. Never a
 // `blob:` address (whose origin is the app's: an SVG opened from one in a tab of its own would run as the app), and
 // never put into the page as markup. Zoom (with Ctrl or Cmd held, or freely full page, so an inline card never traps
 // the page's scroll) and pan (drag), fit to view, 1:1, and an optional checkerboard behind transparency. With the
@@ -23,18 +23,23 @@
 //
 // An SVG's bytes are read by the app itself, so its read says why it failed: one refused as a ticket the hub no longer
 // has or broken off with no answer (`readRanOut`) is minted again the same way, quietly, under the same guard,
-// and one that still fails says the picture didn't load, with Try again (`#38144` Minor 6). Too large, not an SVG, or
-// refused for anything else, it can't be shown.
+// and one that still fails says the picture didn't load, with Try again (`#38144` Minor 6). Not an SVG, or refused for
+// anything else, it can't be shown.
+//
+// Bytes read here (an SVG's; a raster's over pill.link, which has no address an `<img>` loads) say how far they have got
+// once the read has run a moment, with Cancel; cancelled, the picture's kind and size stand in its place, with Load. A
+// card's glimpse reads at most `CARD_MOST` of them: past it, the kind and size alone.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { DeliverableAdapter, DeliverableAdapterProps } from "./types";
 import { capabilitiesFor, handles } from "./routing";
 import { deliverableExt } from "../office/officeFormats";
-import { PICTURE_MOST, SVG, SVG_MOST, gunzipBounded, imagePlan, isGzip, isSvgBytes } from "./safety";
+import { CARD_MOST, SVG, imagePlan, isSvgBytes, svgBytes } from "./safety";
 import { dropLocalFile, holdLocalFile, localRangeOf } from "../localBytes";
 import { emitIfValid, geometrySelector } from "./selectors";
-import { DROPPED, DroppedCard, Notice, Tool, ToolGroup, ToolSep, fractionIn, isControl, notesOfKind, sizeWords, useBytes, useReread, useViewerSaveState } from "./shared";
+import { DROPPED, DroppedCard, FileTile, Notice, Streaming, Tool, ToolGroup, ToolSep, fetchBounded, fractionIn, isControl, notesOfKind, useReread, useStream, useViewerSaveState } from "./shared";
+import type { ReadBytes, Stream } from "./shared";
 import { fileUrl } from "../../md/imageRef";
 import { typingIn } from "../../shell/typing";
 import { pulls } from "../../kit/pullAway";
@@ -51,16 +56,17 @@ const DIDNT_LOAD = "This picture didn’t load";
 /**
  * Where the picture stands. `lost`: an SVG whose read of a ticket's address failed as a ticket that ran out does (the
  * hub refused it as one it no longer has, or the read broke off with no answer: `readRanOut`): worth a fresh address,
- * as a raster's failed `<img>` is. Or a raster read over the line that broke off (`Bytes` `dropped`): Try again. Any other "no" (too large, not an SVG, refused for another reason) can't be shown.
+ * as a raster's failed `<img>` is. Or a raster read over the line that broke off (`Bytes` `dropped`): Try again. Any other "no" (not an SVG, refused for another reason) can't be
+ * shown. `tile`: its bytes are not read, as the reader cancelled them (`load`) or a card reads no file that large.
  */
-type Src = { s: "wait" } | { s: "ok"; src: string } | { s: "no"; why: string; lost?: boolean };
+type Src = { s: "wait" } | { s: "ok"; src: string } | { s: "tile"; size: number | null; load: boolean } | { s: "no"; why: string; lost?: boolean };
 
 /**
  * The address the picture is drawn from: its own for rasters, a `data:` one of its checked bytes for SVG. `address` is
  * the file's address read: the host's (`props.fileUrl`), or a fresh one this view minted after the `<img>` failed.
  * `again`: bumped to read an SVG's bytes afresh from the same address (Try again, or a re-mint that gave it back).
  */
-function usePictureSrc(props: DeliverableAdapterProps, address: () => string, again: () => number): () => Src {
+function usePictureSrc(props: DeliverableAdapterProps, address: () => string, again: () => number): { src: () => Src } & Pick<Stream, "progress" | "cancel"> {
   // Words, not objects: a record read again (every `REREAD_MS`) is a new `props.deliverable` with the same name and
   // type, and a memo over a new plan object would wake the SVG's decode into `wait` each time (`#38144`,
   // `engineering/solid-2-ui-hazards` §1). These compare by value, so nothing below re-runs until one really changes.
@@ -68,8 +74,10 @@ function usePictureSrc(props: DeliverableAdapterProps, address: () => string, ag
   const mime = createMemo(() => props.deliverable.media_type);
   const via = createMemo(() => imagePlan(ext(), mime()).via);
   const url = createMemo(address);
-  const svgBytes = useBytes(() => (via() === "data" ? url() : ""), SVG_MOST, again);
-  const svgRead = createMemo(() => (via() === "data" ? svgBytes() : null));
+  /** Read whole, of any size; a card's glimpse no more than a card reads. */
+  const read: ReadBytes = (u, signal, onProgress) => fetchBounded(u, untrack(() => props.placement) === "inline" ? CARD_MOST : Infinity, signal, onProgress);
+  const svgStream = useStream(() => (via() === "data" ? url() : ""), read, again);
+  const svgRead = createMemo(() => (via() === "data" ? svgStream.bytes() : null));
   const [svg, setSvg] = createSignal<Src>({ s: "wait" }, { ownedWrite: true });
   createEffect(
     svgRead,
@@ -77,40 +85,47 @@ function usePictureSrc(props: DeliverableAdapterProps, address: () => string, ag
       let live = true;
       if (!b) return;
       if (b.s === "wait") return void setSvg({ s: "wait" });
-      if (b.s === "big") return void setSvg({ s: "no", why: `This SVG is ${sizeWords(b.size)}, too large to show` });
+      if (b.s === "big" || b.s === "stopped") return void setSvg({ s: "tile", size: b.size, load: b.s === "stopped" });
       // Its address as it was read (the read in flight is cancelled whenever it changes, so this is the one answered).
       if (b.s === "no") return void setSvg({ s: "no", why: b.why, lost: isTicketAddress(untrack(url)) && readRanOut(b.status, { brokenOff: true }) });
       setSvg({ s: "wait" });
-      // An `.svgz` (or any gzipped SVG) is un-gzipped here, within `SVG_MOST`, before it is looked at: never shown raw.
-      (isGzip(b.bytes) ? gunzipBounded(b.bytes, SVG_MOST) : Promise.resolve(b.bytes))
+      // An `.svgz` (or any gzipped SVG) is un-gzipped here, within its bound (a card's own is less), before it is looked
+      // at: never shown raw.
+      svgBytes(b.bytes, untrack(() => props.placement) === "inline")
         .then((bytes) => {
           if (!live) return;
+          if (!bytes) return setSvg({ s: "tile", size: b.bytes.byteLength, load: false });
           if (!isSvgBytes(bytes)) return setSvg({ s: "no", why: "This file isn’t an SVG drawing" });
-          // `fileUrl` makes an SVG's address `data:` (never `blob:`), and refuses one past `SVG_MOST`.
+          // `fileUrl` makes an SVG's address `data:`, never `blob:`.
           setSvg({ s: "ok", src: fileUrl(bytes, SVG) });
         })
-        .catch((e: unknown) => live && setSvg({ s: "no", why: e instanceof Error && /large/i.test(e.message) ? "This SVG is too large to show" : "This SVG couldn’t be opened" }));
+        .catch(() => live && setSvg({ s: "no", why: "This SVG couldn’t be opened" }));
       return () => void (live = false);
     },
   );
   // A raster held as a range read (a large one over pill.link) has no address an `<img>` loads: its bytes are read here
   // and drawn from a `blob:` of their own, let go with the view.
   const ranged = createMemo(() => via() === "url" && !!localRangeOf(url()));
-  const rasterBytes = useBytes(() => (ranged() ? url() : ""), PICTURE_MOST, again);
-  const rasterRead = createMemo(() => (ranged() ? rasterBytes() : null));
+  const rasterStream = useStream(() => (ranged() ? url() : ""), read, again);
+  const rasterRead = createMemo(() => (ranged() ? rasterStream.bytes() : null));
   const [raster, setRaster] = createSignal<Src>({ s: "wait" }, { ownedWrite: true });
   createEffect(rasterRead, (b) => {
     if (!b || b.s === "wait") return void setRaster({ s: "wait" });
-    if (b.s === "big") return void setRaster({ s: "no", why: `This picture is ${sizeWords(b.size)}, too large to show here` });
+    if (b.s === "big" || b.s === "stopped") return void setRaster({ s: "tile", size: b.size, load: b.s === "stopped" });
     if (b.s === "no") return void setRaster({ s: "no", why: b.why, lost: b.dropped });
     const held = holdLocalFile(new Blob([b.bytes as BlobPart]), untrack(() => ({ name: props.deliverable.name, type: mime() })));
     setRaster({ s: "ok", src: held });
     return () => dropLocalFile(held);
   });
-  return () => {
+  const src = (): Src => {
     if (ranged()) return raster();
     if (via() === "url") return url() ? { s: "ok", src: url() } : { s: "no", why: "This picture has no address to read" };
     return svg();
+  };
+  return {
+    src,
+    progress: () => (ranged() ? rasterStream.progress() : via() === "data" ? svgStream.progress() : null),
+    cancel: () => (untrack(ranged) ? rasterStream.cancel() : svgStream.cancel()),
   };
 }
 
@@ -137,7 +152,7 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
   /** Bumped to read an SVG's bytes again from the same address (a raster's `<img>` is made anew instead). */
   const [again, setAgain] = createSignal(0, { ownedWrite: true });
   const readAgain = () => setAgain((n) => n + 1);
-  const src = usePictureSrc(props, address, again);
+  const { src, progress, cancel } = usePictureSrc(props, address, again);
   const [natural, setNatural] = createSignal<{ w: number; h: number } | null>(null, { ownedWrite: true });
   const [broken, setBroken] = createSignal<Broken>(null, { ownedWrite: true });
   /** A fresh address asked of the host and not come yet: the wait stands, and no `<img>` reads the one that failed. */
@@ -244,8 +259,20 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
     const s = src();
     return s.s === "no" && !!s.lost;
   };
+  /** Its bytes not read: cancelled by the reader, or larger than a card's glimpse reads. */
+  const tile = () => {
+    const s = src();
+    return s.s === "tile" ? s : null;
+  };
+  /**
+   * The size a card says in place of a raster its browser could not load by itself (a large one on another origin is not
+   * read into this device for a glimpse, `DeliverableView` `mint`).
+   */
+  const unread = () => (props.placement === "inline" && (props.revision?.byte_size ?? 0) > CARD_MOST ? props.revision!.byte_size : null);
   /** Whether the picture can still be drawn here: it has no "no", or only a lost read (the wait, or Try again). */
-  const drawable = () => src().s !== "no" || lost();
+  const drawable = () => (src().s !== "no" || lost()) && !tile();
+  /** Its tools do nothing until there is a picture to use them on. */
+  const idle = () => !natural();
   /**
    * Still opening: the address, or the picture's own size (and so its fit), not known yet (a re-mint under way too, or
    * an SVG's lost read about to be minted again: never a "can't be shown" between).
@@ -639,18 +666,18 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
       <div class="dla-tools" role="toolbar" aria-label="Picture tools">
         {/* The zoom is one capsule, its figure between its two steps; Fit and Actual size stand beside it. */}
         <ToolGroup label="Zoom" stepper>
-          <Tool icon="i-zoom-out" label="Zoom out" onClick={() => zoomBy(0.8)} />
+          <Tool icon="i-zoom-out" label="Zoom out" disabled={idle()} onClick={() => zoomBy(0.8)} />
           <span class="dla-readout dla-zoom" aria-live="polite">
-            <bdi dir="ltr">{`${Math.round(zoom() * 100)}%`}</bdi>
+            <bdi dir="ltr">{idle() ? "—" : `${Math.round(zoom() * 100)}%`}</bdi>
           </span>
-          <Tool icon="i-zoom-in" label="Zoom in" onClick={() => zoomBy(1.25)} />
+          <Tool icon="i-zoom-in" label="Zoom in" disabled={idle()} onClick={() => zoomBy(1.25)} />
         </ToolGroup>
         <ToolGroup label="Size">
-          <Tool icon="i-fit" label="Fit" pressed={fitted()} onClick={fit} />
-          <Tool icon="i-actual" label="Actual size" onClick={actual} />
+          <Tool icon="i-fit" label="Fit" pressed={!idle() && fitted()} disabled={idle()} onClick={fit} />
+          <Tool icon="i-actual" label="Actual size" disabled={idle()} onClick={actual} />
         </ToolGroup>
         <ToolSep />
-        <Tool icon="i-checker" label="Checkerboard" pressed={checker()} onClick={() => setChecker((c) => !c)} />
+        <Tool icon="i-checker" label="Checkerboard" pressed={checker()} disabled={idle()} onClick={() => setChecker((c) => !c)} />
         {/* Width × height, always in that order: a figure isolated left to right, never turned by a right-to-left app
             (the readout itself keeps the bar's direction, so its place at the bar's end does not move). */}
         <Show when={natural()}>
@@ -690,6 +717,7 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
         <Show
           when={!broken() && drawable()}
           fallback={
+            <Show when={!tile() && !(broken() && unread())} fallback={<FileTile kind={deliverableExt(props.deliverable).toUpperCase() || "Picture"} icon="i-image" size={tile()?.size ?? props.revision?.byte_size ?? null} inline={props.placement === "inline"} action={tile()?.load ? { label: "Load picture", run: retry } : undefined} />}>
             <Show
               when={broken() === "load" && drawable()}
               fallback={<Notice title="This picture can’t be shown" detail={src().s === "no" ? (src() as { why: string }).why : "The file isn’t a picture this browser can draw"} />}
@@ -700,9 +728,11 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
                 <DroppedCard why={DIDNT_LOAD} retry={retry} />
               </Show>
             </Show>
+            </Show>
           }
         >
           <Show when={waiting()}>
+            <Streaming name={props.deliverable.name} progress={progress()} onCancel={cancel} inline={props.placement === "inline"} wait={
             <div class="dla-media-wait dla-img-wait" role="status" aria-label="Loading picture">
               <span class="dla-media-wait-i" aria-hidden="true">
                 <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
@@ -713,6 +743,7 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
               </span>
               <span class="dla-media-wait-bar" aria-hidden="true" />
             </div>
+            } />
           </Show>
           <Show when={!minting() && imgUrl()}>
             {(u) => (

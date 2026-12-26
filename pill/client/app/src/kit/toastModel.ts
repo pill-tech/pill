@@ -5,6 +5,7 @@
 // gone: nothing that cannot be seen can be pressed or heard (Review 1, P1-1). A toast shown again by its `id` changes
 // in place. `Toast.tsx` draws it; test/kit-toast.test.mjs drives it with its own clock.
 
+import type { StreamProgress } from "../files/progress";
 import { TOAST_ACTION_MS, TOAST_MS } from "./say";
 
 export type ToastTone = "neutral" | "ok" | "fault";
@@ -70,8 +71,11 @@ export interface ToastOptions {
   icon?: string;
   /** A spinner in the icon's place; stays until changed or taken down. */
   loading?: boolean;
-  /** 0 to 100: a bar in the card's body (never a timer). */
-  progress?: number;
+  /**
+   * A bar in the card's body (never a timer): 0 to 100, or a file's bytes as they come in, which say how many of how many
+   * (`4.2 MB / 13 MB`; `total` null while its size is not known).
+   */
+  progress?: number | StreamProgress;
   /** A multi-part ask's progress, drawn as an arc in the icon's place with `done/total` beside the title (never a timer). */
   ring?: ToastRing;
   /** A multi-part ask's parts, listed under the title: a tick for each answered, an open circle for each still asked. */
@@ -106,7 +110,7 @@ export interface ToastItem {
   tone: ToastTone;
   icon?: string;
   loading: boolean;
-  progress?: number;
+  progress?: number | StreamProgress;
   ring?: ToastRing;
   parts?: ToastPart[];
   duration: number;
@@ -159,6 +163,12 @@ export const EXIT_MS = 220;
 
 /** The actions a toast offers now: only while it is up. */
 export const liveActions = (t: ToastItem | null | undefined): ToastAction[] => (t?.on ? t.actions : []);
+
+/** A bar's place kept whole: a percent from 0 to 100, or bytes as given. */
+export function progressOf(p: number | StreamProgress | undefined): number | StreamProgress | undefined {
+  if (typeof p === "number") return Math.max(0, Math.min(100, p));
+  return p && typeof p === "object" ? { loaded: Math.max(0, p.loaded), total: p.total } : undefined;
+}
 
 /** A ring kept whole: counts at least 0, done never past total. */
 export function ringOf(r: ToastRing | undefined): ToastRing | undefined {
@@ -265,7 +275,7 @@ export function createToastModel(
       tone: o.tone ?? "neutral",
       icon: o.icon,
       loading: !!o.loading,
-      progress: typeof o.progress === "number" ? Math.max(0, Math.min(100, o.progress)) : undefined,
+      progress: progressOf(o.progress),
       ring: ringOf(o.ring),
       parts: o.parts?.length ? o.parts.map((p) => ({ label: p.label, done: !!p.done })) : undefined,
       duration: durationOf(o),
@@ -361,7 +371,7 @@ export function createToastModel(
       // Only the bar moved: the same card, its time untouched.
       const changed = Object.keys(patch);
       if (changed.length && changed.every((k) => k === "progress" || k === "subtitle")) {
-        l.item = { ...l.item, ...(patch.subtitle !== undefined ? { subtitle: patch.subtitle } : {}), ...(typeof patch.progress === "number" ? { progress: Math.max(0, Math.min(100, patch.progress)) } : {}) };
+        l.item = { ...l.item, ...(patch.subtitle !== undefined ? { subtitle: patch.subtitle } : {}), ...(patch.progress !== undefined ? { progress: progressOf(patch.progress) } : {}) };
         emit();
         return id;
       }

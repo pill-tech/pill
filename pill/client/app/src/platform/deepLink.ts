@@ -4,6 +4,7 @@
 //
 //   pill://inbox/<ask_or_notice>          pill://thread/<thread>         pill://discussion/<thread>
 //   pill://task/<item>[?outcome=<out>]    any of these may add ?project=<prj>
+//   pill://settings/updates               a release found (exactly this page of Settings, no other)
 //   pill://share                          what another app shared in
 //   pill://inbox   pill://home   pill://project/<prj>   pill://new[?project=<prj>]
 //                                         a widget's taps (Wave N7b): never in a notification
@@ -123,6 +124,11 @@ function parsePill(rest: string): DeepLinkTarget | null {
     for (const key of q.keys()) if (key !== "project" || action === "inbox") bad.v = true;
     if (bad.v) return null;
     return { kind: "intent", action: action as (typeof INTENT_ACTIONS)[number], ...(project ? { project } : {}) };
+  }
+  if (head === "settings") {
+    // Exactly `settings/updates`, an optional trailing slash aside: a link never opens another page of Settings.
+    if (parts.length === 3 && parts[2] === "") parts.pop();
+    return parts.length === 2 && asciiLower(parts[1]!) === "updates" && !query && !hash ? { kind: "updates" } : null;
   }
   const widget = parseWidget(head, parts, q, query, hash);
   if (widget !== undefined) return widget;
@@ -247,8 +253,8 @@ export function parsePairingText(raw: string): DeepLinkTarget | null {
   return { kind: "pair", link: `${base}#k=${f.k}&t=${f.t}` };
 }
 
-/** A link to an ask or notice, thread, discussion, task, the share inbox, a widget's target or a Shortcut; never a
- * pairing link. */
+/** A link to an ask or notice, thread, discussion, task, Settings' Updates, the share inbox, a widget's target or a
+ * Shortcut; never a pairing link. */
 export function buildDeepLink(target: Exclude<DeepLinkTarget, { kind: "pair" }>): string {
   if (target.kind === "share") return "pill://share";
   if (target.kind === "intent") {
@@ -259,6 +265,7 @@ export function buildDeepLink(target: Exclude<DeepLinkTarget, { kind: "pair" }>)
   }
   if (target.kind === "inboxList") return "pill://inbox";
   if (target.kind === "home") return "pill://home";
+  if (target.kind === "updates") return "pill://settings/updates";
   if (target.kind === "new") {
     if (target.project === undefined) return "pill://new";
     if (!SAFE_ID.test(target.project)) throw new Error("not a safe project id");
@@ -283,7 +290,7 @@ export function buildDeepLink(target: Exclude<DeepLinkTarget, { kind: "pair" }>)
 }
 
 /**
- * Whether a link may sit in a notification: an ask or notice, a thread, a discussion or a task, never a pairing link
+ * Whether a link may sit in a notification: an ask or notice, a thread, a discussion, a task or Settings' Updates, never a pairing link
  * (a notification must not be able to pair the app with another hub), the share inbox nor a Shortcut's (a notification
  * must not be able to start a dictation).
  */
@@ -294,11 +301,11 @@ export function isNotificationLink(raw: string): boolean {
 }
 
 /** What a notification may open: never a pairing link, the share inbox or a widget's own targets. */
-const NOTIFICATION_KINDS = ["inbox", "thread", "discussion", "task"] as const;
+const NOTIFICATION_KINDS = ["inbox", "thread", "discussion", "task", "updates"] as const;
 
 /**
  * The app's own address (`route.ts`) a link opens: `#/inbox/<ask>`, `#/[p/<project>/]t/<thread>` (a discussion is a
- * thread too), `#/[p/<project>/]o/<outcome>/i/<item>`; a widget's: `#/inbox`, `#/`, `#/p/<project>` and the new
+ * thread too), `#/[p/<project>/]o/<outcome>/i/<item>`, `#/settings/updates`; a widget's: `#/inbox`, `#/`, `#/p/<project>` and the new
  * thread's composer `#/[p/<project>/]new`.
  * Null for a task with no outcome, the share inbox, a Shortcut's link and a pairing link, which the app handles itself.
  */
@@ -317,6 +324,8 @@ export function hashFor(target: DeepLinkTarget): string | null {
       return "#/inbox";
     case "home":
       return "#/";
+    case "updates":
+      return "#/settings/updates";
     case "project":
       return `#/p/${enc(target.id)}`;
     case "new":

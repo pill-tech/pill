@@ -414,6 +414,21 @@ impl Store {
         rows.map(|rows| rows.filter_map(Result::ok).flatten().collect()).unwrap_or_default()
     }
 
+    /// Whether a thread is bound to `sandbox` at `provider`, or `thread` is
+    /// at any provider. Err where it could not be read, never taken for
+    /// none ([`Store::all`] would): what is not bound may be destroyed.
+    fn binds(&self, sandbox: &str, provider: &SandboxProviderId, thread: &str) -> Result<bool, String> {
+        self.conn()
+            .query_row("SELECT EXISTS (SELECT 1 FROM thread_sandboxes WHERE sandbox_id = ?1 AND (provider_id = ?2 OR thread_id = ?3))", params![sandbox, provider.as_str(), thread], |row| row.get(0))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Whether any thread is bound to a sandbox at `provider`, or being
+    /// made one there. Err where it could not be read, never taken for none.
+    fn any_at(&self, provider: &SandboxProviderId) -> Result<bool, String> {
+        self.conn().query_row("SELECT EXISTS (SELECT 1 FROM thread_sandboxes WHERE provider_id = ?1)", params![provider.as_str()], |row| row.get(0)).map_err(|e| e.to_string())
+    }
+
     pub fn put(&self, b: &Binding) -> Result<(), String> {
         let conn = self.conn();
         let put = conn
@@ -737,6 +752,9 @@ pub struct LinksConfig {
     pub warm: crate::sandbox_warm::WarmConfig,
     /// How long and how large seeding may be ([`crate::sandbox_git`]).
     pub seed: crate::sandbox_git::SeedLimits,
+    /// How sandboxes asked for and never answered are looked for
+    /// ([`SandboxLinks::reconcile_creates`]).
+    pub creates: crate::jobs::CreatesPace,
 }
 
 impl LinksConfig {
@@ -753,6 +771,7 @@ impl LinksConfig {
             warm: crate::sandbox_warm::WarmConfig::of(config),
             // Clones are made under the hub's own data, swept at its start.
             seed: crate::sandbox_git::SeedLimits { work: Some(config.sandbox_seed.work.clone().unwrap_or_else(|| config.data.join("seeding"))), ..config.sandbox_seed.clone() },
+            creates: crate::jobs::CreatesPace::THREADS,
         }
     }
 }
@@ -825,6 +844,17 @@ pub struct SandboxLinks {
     /// Threads' sandboxes let go whose destroy failed: destroyed again by
     /// the reaper, never forgotten while billed.
     doomed: crate::sandboxes::Ledger,
+    /// Threads' sandboxes asked of a provider and not known to be made or
+    /// refused: looked for there, and destroyed
+    /// ([`SandboxLinks::reconcile_creates`]).
+    creating: crate::sandboxes::PendingCreates,
+    /// What looking for those found so far. Held through a whole look, so
+    /// two never overlap.
+    creates_looked: tokio::sync::Mutex<CreatesLooked>,
+    /// The hub's jobs, whose sandboxes a provider may name as a thread's
+    /// own. Set once as the hub starts; held weakly, as they hold these
+    /// links.
+    jobs: std::sync::OnceLock<std::sync::Weak<crate::jobs::Jobs>>,
     /// Asks a CLI account's tool on its node for the key a fresh sandbox's
     /// repositories are cloned with on the hub. Set once as the hub starts.
     forges: std::sync::OnceLock<Arc<crate::git::Forges>>,
@@ -1553,6 +1583,26 @@ fn next_tunnel(now: &Result<String, String>, next: Result<String, String>) -> Op
     (*now != next).then_some(next)
 }
 
+/// What looking for threads' sandboxes left being made found so far
+/// ([`SandboxLinks::reconcile_creates`]).
+#[derive(Default)]
+struct CreatesLooked {
+    /// How many times each was destroyed and listed still.
+    destroyed: crate::jobs::OrphanDestroys,
+    /// When each provider's list last could not be read, by provider.
+    unlisted: HashMap<String, Millis>,
+}
+
+/// Notes that `b`, a binding let go with no sandbox named, was being made
+/// one: its provider may have made it all the same
+/// ([`SandboxLinks::reconcile_creates`]). Nothing for one that has a
+/// sandbox, or is noted already.
+fn note_left_creating(creating: &crate::sandboxes::PendingCreates, b: &Binding, now: Millis) {
+    if b.sandbox_id.is_empty() {
+        creating.add(crate::sandboxes::PendingCreate::of_thread(b.provider.as_str(), b.thread.as_str(), now));
+    }
+}
+
 impl SandboxLinks {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -1592,10 +1642,13 @@ impl SandboxLinks {
         // as its link's again, as before the hub stopped, so what comes for
         // it is taken and its open turn can be settled.
         let mut links = HashSet::new();
+        let creating = crate::sandboxes::PendingCreates::with_clock(data.join("sandbox-creating-threads.json"), clock.clone());
         for b in store.all() {
             // The hub stopped while `create` ran: what it made, if anything,
-            // was never named to it. Its binding and secret go.
+            // was never named to it, and is looked for at its provider. Its
+            // binding and secret go.
             if b.sandbox_id.is_empty() {
+                note_left_creating(&creating, &b, clock.now());
                 eprintln!("pill-hub: thread {}'s sandbox was being made at {} when the hub stopped; it is made again when needed", b.thread, b.provider);
                 if was_closed(&b) {
                     store.owe_closed(&b.thread);
@@ -1658,6 +1711,9 @@ impl SandboxLinks {
             warm_swept: AtomicBool::new(false),
             tunnel: Arc::new(std::sync::RwLock::new(tunnel)),
             doomed: crate::sandboxes::Ledger::new(data.join("sandbox-threads-doomed.json")),
+            creating,
+            creates_looked: Default::default(),
+            jobs: std::sync::OnceLock::new(),
             forges: std::sync::OnceLock::new(),
             recovering_threads: Marks::default(),
             start_order: Mutex::default(),
@@ -1790,6 +1846,12 @@ impl SandboxLinks {
     /// as the hub starts.
     pub fn set_files(&self, files: Arc<crate::files::Files>) {
         let _ = self.files.set(files);
+    }
+
+    /// The hub's jobs, asked whether a sandbox is one of theirs before it is
+    /// destroyed as a thread's: set once, as the hub starts.
+    pub fn set_jobs(&self, jobs: &Arc<crate::jobs::Jobs>) {
+        let _ = self.jobs.set(Arc::downgrade(jobs));
     }
 
     /// The plugins its sandboxes are made through.
@@ -3740,8 +3802,9 @@ impl SandboxLinks {
             closed |= was_closed(&b);
             match usable.iter().find(|p| p.id == b.provider) {
                 // Never named by its provider (a `create` cut short): made
-                // again.
+                // again, and what that one made, if anything, looked for.
                 _ if b.sandbox_id.is_empty() => {
+                    note_left_creating(&self.creating, &b, self.clock.now());
                     self.store.remove(thread);
                     let _ = self.keys.drop_secret(&b.secret_key);
                 }
@@ -4506,9 +4569,19 @@ impl SandboxLinks {
             isolated,
             ttl: None,
         };
+        // Noted before it is asked, and until its answer is kept: one made
+        // whose answer never comes (this is let go, the hub stops) is looked
+        // for ([`SandboxLinks::reconcile_creates`]).
+        let creating = self.creating.note_creating_thread(provider.id.as_str(), thread.as_str());
         b.sandbox_id = match self.sandboxes().create_thread_sandbox(provider, &asked).await {
             Ok(id) => id,
             Err(refused) => {
+                // Not refused: one may have been made all the same.
+                if crate::sandboxes::nothing_made(&refused) {
+                    creating.answered();
+                } else {
+                    creating.unanswered();
+                }
                 forget(&b);
                 // The base itself refused (gone, not one it boots from):
                 // made cold instead. Out of room, down or slow: on to the
@@ -4519,11 +4592,15 @@ impl SandboxLinks {
                 return Err(Unmade { failover: refused.failover_eligible(), why: refused.said(), base_broke: false });
             }
         };
+        // Answered only once the sandbox is its thread's, or destroyed or
+        // doomed: never known to nothing in between.
         if let Err(why) = self.store.put(&b) {
             self.destroy_or_doom(provider, &b, true).await;
+            creating.answered();
             forget(&b);
             return Err(Unmade::here(why));
         }
+        creating.answered();
         self.outbox.register_sandbox(&b.link, b.provider.clone(), b.sandbox_id.clone(), b.thread.clone());
         // Archived or removed while it was made: let go at once, never left
         // running for a thread that is gone.
@@ -5301,10 +5378,16 @@ impl SandboxLinks {
         // hold the destroy as long as a provider that hangs.
         if let Err(why) = self.sandboxes().destroy_gone_ok_fast(provider, &b.sandbox_id).await {
             eprintln!("pill-hub: thread {}'s sandbox {} at {} could not be destroyed yet, and is tried again: {why}", b.thread, b.sandbox_id, provider.name);
-            self.doomed.add(crate::sandboxes::Leased { provider: provider.id.to_string(), sandbox: b.sandbox_id.clone(), job: format!("{DOOMED_OF}{}", b.thread), doomed: true, kept: false });
-            if let Some(scheduler) = self.store.ledger.get().filter(|_| still_runs) {
-                scheduler.note_undestroyed(b.provider.clone(), b.sandbox_id.clone());
-            }
+            self.doom(provider, &b.sandbox_id, b.thread.as_str(), still_runs);
+        }
+    }
+
+    /// Notes `thread`'s sandbox for the reaper to destroy, counted at its
+    /// provider until it is where it may run still (`still_runs`).
+    fn doom(&self, provider: &SandboxProvider, sandbox: &str, thread: &str, still_runs: bool) {
+        self.doomed.add(crate::sandboxes::Leased { provider: provider.id.to_string(), sandbox: sandbox.to_owned(), job: format!("{DOOMED_OF}{thread}"), doomed: true, kept: false });
+        if let Some(scheduler) = self.store.ledger.get().filter(|_| still_runs) {
+            scheduler.note_undestroyed(provider.id.clone(), sandbox.to_owned());
         }
     }
 
@@ -5411,7 +5494,9 @@ impl SandboxLinks {
         self.forget_helpers(&b.link, end_turn.unwrap_or("the thread's sandbox is destroyed")).await;
         let _ = self.keys.drop_secret(&b.secret_key);
         if b.sandbox_id.is_empty() {
-            // Never made: its link never comes back.
+            // Never made, or never named: looked for. Its link never comes
+            // back.
+            note_left_creating(&self.creating, &b, self.clock.now());
             if let Some(grants) = self.nodes.grants() {
                 grants.forget_node(&b.link);
             }
@@ -5438,13 +5523,23 @@ impl SandboxLinks {
                     grants.forget_node(&b.link);
                 }
                 self.store.remove(&b.thread);
-                let mut gone = self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if gone.contains_key(&b.provider) && !self.store.all().iter().any(|o| o.provider == b.provider) {
-                    gone.remove(&b.provider);
-                }
+                self.forget_gone_providers();
             }
             Err(why) => eprintln!("pill-hub: thread {}'s sandbox {} could not be destroyed yet, and is tried again: {why}", b.thread, b.sandbox_id),
         }
+    }
+
+    /// Lets go of each removed provider kept with nothing left there to
+    /// destroy or look for: no thread bound, none doomed, none left being
+    /// made. One let go sooner could never be asked again, and what is left
+    /// there would run for ever. Kept where any of those cannot be read.
+    ///
+    /// Read in this order: a binding let go is noted before it goes, and one
+    /// left being made is doomed before it is settled, so what is left is
+    /// found in one of them at any moment.
+    fn forget_gone_providers(&self) {
+        let left_at = |id: &SandboxProviderId| -> Result<bool, String> { Ok(self.store.any_at(id)? || self.creating.any_at(id.as_str())? || self.doomed.try_all()?.iter().any(|l| l.provider == id.as_str())) };
+        self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id, _| left_at(id).unwrap_or(true));
     }
 
     /// A provider is about to be removed: every thread's sandbox of its is
@@ -5878,6 +5973,181 @@ impl SandboxLinks {
         })
     }
 
+    /// Looks for threads' sandboxes left being made
+    /// ([`SandboxLinks::reconcile_creates`]) as the hub starts and every so
+    /// often: at a restart those its last run left, later those whose
+    /// `create` was never answered. Started once the jobs the last run left
+    /// are swept, so their sandboxes are known.
+    pub fn watching_creates(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                me.reconcile_creates().await;
+                tokio::time::sleep(me.config.creates.every).await;
+            }
+        })
+    }
+
+    /// Looks for every thread's sandbox asked for whose answer never came
+    /// (the hub stopped or the ask was let go as it was made, or its
+    /// `create` failed saying neither that one was made nor that none was)
+    /// at its provider, by its thread, and destroys it: made with no time to
+    /// live, it would run, billed, for ever. One whose destroy fails is
+    /// noted doomed, and the reaper destroys it once it can. No provider is
+    /// asked anything while none is noted. Never touched: one a thread is
+    /// bound to or let go already, a job's, or any while one is being made
+    /// for the thread ([`SandboxLinks::left_being_made`]).
+    ///
+    /// Let go as a job's is ([`crate::jobs::CreatesPace`]): one destroyed
+    /// settles nothing, as its `create` may still run and make another; the
+    /// provider's whole list showing none left, long enough after it was
+    /// last asked, does, and so does the time one is worth looking for. One
+    /// still listed after it was destroyed as many times as is tried is
+    /// given up, and counts as none left. Unlike a job's, one whose
+    /// provider's list cannot be read at all (it is down, as it may have
+    /// been when it was asked) is looked for far longer, that time counting
+    /// for none of the other. Whatever is given up is said.
+    ///
+    /// Nothing is looked for on a copy the hub left when it moved: the
+    /// sandboxes are the hub's that moved.
+    pub async fn reconcile_creates(&self) {
+        use crate::jobs::ORPHAN_DESTROY_MOST;
+        let mut looked = self.creates_looked.lock().await;
+        let CreatesLooked { destroyed, unlisted } = &mut *looked;
+        let pending = self.creating.unanswered();
+        destroyed.retain(|(provider, _), _| pending.iter().any(|p| p.provider == *provider));
+        unlisted.retain(|provider, _| pending.iter().any(|p| p.provider == *provider));
+        if pending.is_empty() {
+            return;
+        }
+        // Not read: looked for next time.
+        let Ok(workspace) = self.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await else { return };
+        if workspace.as_ref().is_some_and(|w| w.moved_to.is_some()) {
+            return;
+        }
+        let pace = self.config.creates;
+        let mut by_provider: std::collections::BTreeMap<String, Vec<crate::sandboxes::PendingCreate>> = std::collections::BTreeMap::new();
+        for p in pending {
+            by_provider.entry(p.provider.clone()).or_default().push(p);
+        }
+        for (id, pending) in by_provider {
+            // Its provider is gone, or never says whose a sandbox is: none
+            // can be found.
+            let found = SandboxProviderId::parse(&id).ok().and_then(|id| self.provider_in(workspace.clone(), &id));
+            let Some(provider) = found.filter(|p| p.fields.live_sandboxes && p.fields.owning_thread) else {
+                for p in &pending {
+                    eprintln!("pill-hub: sandbox provider {id} is gone or does not list whose its sandboxes are, so one left being made there for thread {} is not looked for", p.thread);
+                    self.creating.settle(p);
+                }
+                continue;
+            };
+            self.sandboxes().forget_lists(&provider);
+            // As of when the list is asked for: what the destroys below take
+            // makes it no newer.
+            let listed_at = self.clock.now();
+            // A list cut at its most says nothing of what it does not hold.
+            let (items, whole, list_failed) = match self.sandboxes().member_items(&provider).await {
+                Ok((items, capped)) => (items, !capped, false),
+                Err(why) => {
+                    eprintln!("pill-hub: {}'s sandboxes could not be listed, so no thread's left being made there is looked for yet: {}", provider.name, redact_token(&why));
+                    unlisted.insert(id.clone(), listed_at);
+                    (Vec::new(), false, true)
+                }
+            };
+            if whole {
+                destroyed.retain(|(on, sandbox), _| *on != id || items.iter().any(|i| i["id"].as_str() == Some(sandbox)));
+            }
+            for p in pending {
+                let (mut found, mut unsure) = (false, false);
+                for item in items.iter().filter(|i| crate::sandboxes::named_thread(i).as_deref() == Some(p.thread.as_str())) {
+                    let Some(sandbox) = item["id"].as_str() else { continue };
+                    match self.left_being_made(&provider.id, item, sandbox, &p.thread).await {
+                        Some(true) => {}
+                        Some(false) => continue,
+                        None => {
+                            unsure = true;
+                            continue;
+                        }
+                    }
+                    let times = destroyed.entry((id.clone(), sandbox.to_owned())).or_insert(0);
+                    if *times >= ORPHAN_DESTROY_MOST {
+                        if *times == ORPHAN_DESTROY_MOST {
+                            eprintln!("pill-hub: {}'s sandbox {sandbox}, left being made for thread {}, is still listed after {times} destroys; giving up on it", provider.name, p.thread);
+                            *times += 1;
+                        }
+                        continue;
+                    }
+                    found = true;
+                    match self.sandboxes().destroy_gone_ok_fast(&provider, sandbox).await {
+                        Ok(_) => {
+                            *times += 1;
+                            eprintln!("pill-hub: {}'s sandbox {sandbox}, left being made for thread {}, was destroyed", provider.name, p.thread);
+                        }
+                        Err(why) => {
+                            self.doom(&provider, sandbox, &p.thread, true);
+                            eprintln!("pill-hub: {}'s sandbox {sandbox}, left being made for thread {}, could not be destroyed yet, and is tried again: {why}", provider.name, p.thread);
+                        }
+                    }
+                }
+                // A time ahead of the clock is no later than when this hub began.
+                let asked = if p.at_ms > listed_at { self.started_at } else { p.at_ms };
+                let past = |from: Millis, span: Duration| listed_at.saturating_sub(from) >= millis(span);
+                let none_left = whole && !found && !unsure && past(asked, pace.settle_after);
+                // Its list not read whole, or never without one, for as long
+                // as it is worth asking, from when it could be read; or not
+                // read at all for far longer.
+                let since = asked.max(self.started_at);
+                let readable_since = unlisted.get(&id).map_or(since, |at| since.max(*at));
+                let given_up = (!list_failed && past(readable_since, pace.give_up)) || past(since, pace.give_up_unlisted);
+                if given_up && !none_left {
+                    let why = match (list_failed, whole) {
+                        (true, _) => "its sandboxes could not be listed",
+                        (false, false) => "its list of sandboxes is cut short",
+                        (false, true) if unsure => "whose a sandbox it lists is could not be told",
+                        (false, true) => "it went on listing one",
+                    };
+                    eprintln!("pill-hub: a sandbox left being made at {} for thread {} is looked for no longer: {why} for as long as it is tried", provider.name, p.thread);
+                }
+                if none_left || given_up {
+                    self.creating.settle(&p);
+                }
+            }
+        }
+        self.forget_gone_providers();
+    }
+
+    /// Whether `sandbox`, which its provider's list (`item`) names for
+    /// `thread`, is one nothing knows of, to be destroyed. None: it cannot
+    /// be told now.
+    ///
+    /// Two providers may be one account, each listing what the other made:
+    /// one the thread is bound to or let go at another provider is as known
+    /// as at this one, and while one is being made for the thread at any,
+    /// none of its is told apart.
+    async fn left_being_made(&self, provider: &SandboxProviderId, item: &serde_json::Value, sandbox: &str, thread: &str) -> Option<bool> {
+        // Its provider says it is a job's.
+        if item["kind"] == "job" || item["job"].is_string() || item["name"].as_str().is_some_and(|n| n.trim().starts_with("pill-job-")) {
+            return Some(false);
+        }
+        // Asked first: a sandbox made since is its thread's before its
+        // `create` is no longer asked.
+        if self.creating.asking_thread(thread) {
+            return None;
+        }
+        // The bindings first: one let go is noted before its binding goes.
+        let bound = self.store.binds(sandbox, provider, thread).ok()?;
+        let let_go = |l: &crate::sandboxes::Leased| l.sandbox == sandbox && (l.provider == provider.as_str() || l.job.strip_prefix(DOOMED_OF) == Some(thread));
+        if bound || self.doomed.all().iter().any(let_go) {
+            return Some(false);
+        }
+        match self.jobs.get() {
+            // The hub is stopping: nothing is destroyed on a guess.
+            Some(jobs) => jobs.upgrade()?.owns_or_creating_sandbox(sandbox, thread).await.map(|a_jobs| !a_jobs),
+            // Links with no jobs beside them (tests).
+            None => Some(true),
+        }
+    }
+
     /// Stops every running sandbox none of whose threads (its own, or a
     /// helper over its link) has a turn open or running, or a job queued or
     /// running in it ([`SandboxLinks::link_has_active_local_job`]), with no
@@ -5928,6 +6198,7 @@ impl SandboxLinks {
         at.extend(self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|p| !providers.iter().any(|q| q.id == p.id)).cloned());
         let counted = self.store.ledger.get().map(|scheduler| (scheduler, scheduler.undestroyed()));
         crate::sandboxes::destroy_leftovers(self.sandboxes(), &at, &self.doomed, true).await;
+        self.forget_gone_providers();
         // Noted before they are counted: one counted and noted no more is
         // gone.
         if let Some((scheduler, mut gone)) = counted {
@@ -8551,6 +8822,567 @@ esac
                 let mut ids = IdGen::new();
                 Binding { thread: ids.id(2), link: ids.id(2), sandbox_id: "sb-elsewhere".into(), ..self.links().binding(like).unwrap() }
             }
+        }
+
+        /// A provider that lists its sandboxes, each with the thread it was
+        /// made for, over [`PLUGIN`] (`base` beside it). Beside it too:
+        /// `create-lost`, the next `create` makes one and its answer is lost;
+        /// `create-held`, it makes one and does not answer while that is
+        /// there; `create-refused`, it makes none and says so; `by-name`, a
+        /// sandbox's name alone says its thread; `list-cut`, its list is as
+        /// long as is ever read; `list-fails`; `list-held`, it does not
+        /// answer its list, read already, while that is there;
+        /// `destroy-fails`, of those it names, or of any where it is empty;
+        /// `destroy-sticks`, it says it destroyed one and lists it still.
+        const LISTING_PLUGIN: &str = r#"#!/bin/sh
+here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
+case "$1" in
+describe) echo '{"api":1,"name":"Listing Cloud","create":["project","ttl"],"fields":{"live_sandboxes":true,"owning_thread":true,"stop_action":true},"capabilities":{"endpoint":true,"resume":true}}' ;;
+create)
+  if [ -f "$here/create-refused" ]; then echo '{"error":{"code":"quota_exceeded","message":"no more sandboxes"}}'; exit 1; fi
+  thread=""; was=""
+  for a; do if [ "$was" = --thread ]; then thread="$a"; fi; was="$a"; done
+  out=$(sh "$here/base" "$@") || { echo "$out"; exit 1; }
+  id=$(tail -n 1 "$here/created"); echo "$thread" > "$root/$id/thread"
+  if [ -f "$here/create-lost" ]; then rm "$here/create-lost"; echo '{"error":{"code":"timeout","message":"no answer in time"}}'; exit 1; fi
+  while [ -f "$here/create-held" ]; do sleep 0.02; done
+  echo "$out" ;;
+list) echo list >> "$here/listed"
+  if [ -f "$here/list-fails" ]; then echo '{"error":{"code":"unavailable","message":"down"}}'; exit 1; fi
+  printf '{"sandboxes":['; sep=""
+  for d in "$root"/*/; do
+    [ -f "$d/thread" ] || continue
+    id=$(basename "$d"); of=$(cat "$d/thread")
+    if [ -f "$here/by-name" ]; then printf '%s{"id":"%s","name":"pill-%s"}' "$sep" "$id" "$of"; else printf '%s{"id":"%s","thread":"%s"}' "$sep" "$id" "$of"; fi
+    sep=","
+  done
+  if [ -f "$here/list-cut" ]; then i=0; while [ $i -lt 5000 ]; do printf '%s{"id":"other-%s"}' "$sep" "$i"; sep=","; i=$((i+1)); done; fi
+  while [ -f "$here/list-held" ]; do sleep 0.02; done
+  echo '],"next":null}' ;;
+destroy)
+  if [ -f "$here/destroy-fails" ] && { [ ! -s "$here/destroy-fails" ] || grep -qx "$3" "$here/destroy-fails"; }; then echo '{"error":{"code":"unavailable","message":"not now"}}'; exit 1; fi
+  if [ -f "$here/destroy-sticks" ]; then echo "$3" >> "$here/destroyed"; echo "{\"id\":\"$3\",\"state\":\"destroyed\"}"; exit 0; fi
+  exec sh "$here/base" "$@" ;;
+*) exec sh "$here/base" "$@" ;;
+esac
+"#;
+
+        /// A provider of [`LISTING_PLUGIN`]: an account of its own.
+        struct Listing {
+            provider: SandboxProvider,
+            at: PathBuf,
+        }
+
+        impl Listing {
+            fn set(&self, what: &str) {
+                std::fs::write(self.at.join(what), "").unwrap();
+            }
+
+            fn unset(&self, what: &str) {
+                std::fs::remove_file(self.at.join(what)).unwrap();
+            }
+
+            /// A sandbox it made for `thread` that the hub was never told of.
+            fn holds(&self, sandbox: &str, thread: &ThreadId) {
+                let at = self.at.join("boxes").join(sandbox);
+                std::fs::create_dir_all(&at).unwrap();
+                std::fs::write(at.join("state"), "running").unwrap();
+                std::fs::write(at.join("thread"), thread.as_str()).unwrap();
+            }
+
+            fn runs(&self, sandbox: &str) -> bool {
+                self.at.join("boxes").join(sandbox).is_dir()
+            }
+
+            fn created(&self) -> Vec<String> {
+                lines(&self.at.join("created"))
+            }
+
+            fn destroyed(&self) -> Vec<String> {
+                lines(&self.at.join("destroyed"))
+            }
+
+            fn listed(&self) -> usize {
+                lines(&self.at.join("listed")).len()
+            }
+        }
+
+        impl World {
+            async fn listing(&mut self, name: &str) -> Listing {
+                let at = self.dir.join(name.to_lowercase().replace(' ', "-"));
+                std::fs::create_dir_all(&at).unwrap();
+                std::fs::write(at.join("base"), PLUGIN).unwrap();
+                std::fs::copy(self.here.join("port"), at.join("port")).unwrap();
+                let program = at.join("pill-sandbox-listing");
+                std::fs::write(&program, LISTING_PLUGIN).unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let provider = self.listing_at(name, &program).await;
+                Listing { provider, at }
+            }
+
+            /// `program` added as a provider that says whose its sandboxes
+            /// are.
+            async fn listing_at(&mut self, name: &str, program: &Path) -> SandboxProvider {
+                let fields = json!({ "live_sandboxes": true, "owning_thread": true, "stop_action": true });
+                self.said("sandbox_provider.add", json!({ "kind": "custom", "plugin": program, "name": name, "fields": fields, "capabilities": { "endpoint": true, "resume": true } })).await;
+                self.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == name).expect("the provider")
+            }
+
+            /// Threads' sandboxes asked for and not answered, as the disk
+            /// has them: each one's provider and thread.
+            fn left_creating(&self) -> Vec<(String, String)> {
+                crate::sandboxes::PendingCreates::new(self.hub.config.data.join("sandbox-creating-threads.json")).unanswered().into_iter().map(|p| (p.provider, p.thread)).collect()
+            }
+
+            /// Past the time a sandbox asked for up to now may still show.
+            fn past_settling(&self) {
+                self.clock.advance(millis(self.links().config.creates.settle_after));
+            }
+
+            /// The hub stopped, and started again on what it kept.
+            async fn restarted(&mut self) {
+                // One of its own, in its place while it is down.
+                let at = self.dir.join("meanwhile");
+                std::fs::create_dir_all(&at).unwrap();
+                let other = crate::Config::at(&at);
+                crate::record::init(&other.record_path(), "A workspace", "Its owner", self.clock.as_ref()).unwrap();
+                let config = crate::Config::clone(&self.hub.config);
+                let meanwhile = crate::Hub::start(other, self.clock.clone()).await.unwrap();
+                std::mem::replace(&mut self.hub, meanwhile).stop().await;
+                let again = crate::Hub::start(config, self.clock.clone()).await.unwrap();
+                std::mem::replace(&mut self.hub, again).stop().await;
+            }
+        }
+
+        /// A `create` that made a sandbox and whose answer was lost passes
+        /// the thread to the next provider: the one it left is found by its
+        /// thread and destroyed, the thread's own kept, and it is looked for
+        /// until no other can show there.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_whose_create_was_never_answered_is_destroyed_after_its_thread_failed_over() {
+            let mut w = World::start("creates-failover").await;
+            let (first, second) = (w.listing("First Cloud").await, w.listing("Second Cloud").await);
+            let (thread, other) = (w.thread("Build").await, w.thread("Other").await);
+            first.holds("sb-others", &other);
+            first.set("create-lost");
+            w.links().ensure_ready(&thread, &[first.provider.clone(), second.provider.clone()], EnsureOpts::default()).await.unwrap();
+            let bound = w.links().binding(&thread).unwrap();
+            assert_eq!((&bound.provider, first.created().len()), (&second.provider.id, 1), "the premise: it failed over, and left one");
+            assert_eq!(w.left_creating(), [(first.provider.id.to_string(), thread.to_string())]);
+
+            w.links().reconcile_creates().await;
+            assert_eq!(first.destroyed(), first.created());
+            assert_eq!(w.left_creating().len(), 1, "its `create` may make another yet");
+            w.past_settling();
+            w.links().reconcile_creates().await;
+            assert!(w.left_creating().is_empty());
+            let looked = first.listed();
+            w.links().reconcile_creates().await;
+            assert_eq!((first.listed(), second.listed()), (looked, 0), "nothing more is asked");
+            assert!(first.runs("sb-others"), "another thread's is left alone");
+            assert!(second.runs(&bound.sandbox_id) && second.destroyed().is_empty());
+            assert!(w.links().live(&thread).is_some());
+        }
+
+        /// A `create` refused, and one answered, leave nothing to look for.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_create_refused_or_answered_leaves_no_sandbox_to_look_for() {
+            let mut w = World::start("creates-refused").await;
+            let (first, second) = (w.listing("First Cloud").await, w.listing("Second Cloud").await);
+            let thread = w.thread("Build").await;
+            first.set("create-refused");
+            w.links().ensure_ready(&thread, &[first.provider.clone(), second.provider.clone()], EnsureOpts::default()).await.unwrap();
+            assert_eq!(w.links().binding(&thread).unwrap().provider, second.provider.id);
+            assert!(w.left_creating().is_empty());
+            w.links().reconcile_creates().await;
+            assert_eq!((first.listed(), second.listed()), (0, 0));
+        }
+
+        /// Asked again of the same provider and answered, the first `create`
+        /// is still looked for: what it left is destroyed, never the one the
+        /// thread is bound to there.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_later_sandbox_of_the_same_thread_and_provider_is_kept_and_the_first_destroyed() {
+            let mut w = World::start("creates-again").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            let at = std::slice::from_ref(&first.provider);
+            first.set("create-lost");
+            assert!(w.links().ensure_ready(&thread, at, EnsureOpts::default()).await.is_err());
+            w.links().ensure_ready(&thread, at, EnsureOpts::default()).await.unwrap();
+            let made = first.created();
+            assert_eq!((made.len(), &w.links().binding(&thread).unwrap().sandbox_id), (2, &made[1]));
+            assert_eq!(w.left_creating().len(), 1, "the first's answer never came");
+            w.links().reconcile_creates().await;
+            w.past_settling();
+            w.links().reconcile_creates().await;
+            assert_eq!(first.destroyed(), made[..1]);
+            assert!(first.runs(&made[1]) && w.left_creating().is_empty());
+        }
+
+        /// An ask let go while its provider makes the sandbox leaves it
+        /// noted, and destroyed; never looked at while it is asked.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_whose_ask_was_let_go_midway_is_destroyed() {
+            let mut w = World::start("creates-let-go").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            first.set("create-held");
+            let (links, of, at) = (w.links().clone(), thread.clone(), first.provider.clone());
+            let asking = tokio::spawn(async move { links.ensure_ready(&of, std::slice::from_ref(&at), EnsureOpts::default()).await });
+            let left = || first.created().first().filter(|id| first.at.join("boxes").join(id).join("thread").exists()).cloned();
+            for _ in 0..1_000 {
+                if left().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let left = left().expect("made");
+            w.links().reconcile_creates().await;
+            assert_eq!(first.listed(), 0, "asked still: not looked for");
+            asking.abort();
+            assert!(asking.await.is_err());
+            w.links().reconcile_creates().await;
+            assert_eq!(first.destroyed(), [left]);
+        }
+
+        /// A hub that stopped while a sandbox was being made finds it as it
+        /// starts again, with nothing asked of it, and destroys it: where
+        /// it had noted the ask, and where its binding alone says so (one of
+        /// before asks were noted).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_being_made_as_the_hub_stopped_is_destroyed_as_it_starts_again() {
+            let mut w = World::start("creates-restart").await;
+            let first = w.listing("First Cloud").await;
+            let (bound, _) = w.made("Kept").await;
+            let like = w.links().binding(&bound).unwrap();
+            let (noted, unnoted) = (w.thread("Noted").await, w.thread("Unnoted").await);
+            first.holds("sb-noted", &noted);
+            first.holds("sb-unnoted", &unnoted);
+            drop(w.links().creating.note_creating_thread(first.provider.id.as_str(), noted.as_str()));
+            w.links().put_binding_for_tests(&Binding { thread: unnoted.clone(), link: IdGen::new().id(7), provider: first.provider.id.clone(), sandbox_id: String::new(), state: BindingState::Creating, ..like }).unwrap();
+            assert_eq!(w.left_creating().len(), 1);
+            w.restarted().await;
+            for _ in 0..1_000 {
+                if first.destroyed().len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut destroyed = first.destroyed();
+            destroyed.sort();
+            assert_eq!(destroyed, ["sb-noted", "sb-unnoted"]);
+            assert!(w.links().binding(&unnoted).is_none() && w.links().binding(&bound).is_some());
+            assert_eq!(w.left_creating().len(), 2, "each looked for until none can show");
+        }
+
+        /// A provider that names a job's sandbox as it does a thread's own
+        /// (every built-in one but boat.dev, which says it is a job's): one
+        /// of the hub's jobs is never destroyed for the thread's, and none
+        /// is while a job of the thread's is being made one.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_jobs_sandbox_named_as_its_threads_own_is_never_destroyed() {
+            let mut w = World::start("creates-jobs").await;
+            let first = w.listing("First Cloud").await;
+            first.set("by-name");
+            let thread = w.thread("Build").await;
+            first.set("create-lost");
+            assert!(w.links().ensure_ready(&thread, std::slice::from_ref(&first.provider), EnsureOpts::default()).await.is_err());
+            let left = first.created();
+            first.holds("sb-job", &thread);
+            let job = "job_01JD0000000000000000000001";
+            crate::sandboxes::Ledger::new(w.hub.config.data.join("sandbox-jobs.json")).add(crate::sandboxes::Leased { provider: first.provider.id.to_string(), sandbox: "sb-job".into(), job: job.into(), doomed: false, kept: false });
+
+            let jobs = w.hub.places.jobs.get().unwrap().clone();
+            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0 };
+            let asking = jobs.creating_for_tests().note(asked);
+            w.past_settling();
+            w.links().reconcile_creates().await;
+            assert!(first.listed() > 0 && first.destroyed().is_empty(), "either may be the job's being made");
+            assert_eq!(w.left_creating().len(), 1, "looked for again");
+            asking.answered();
+
+            w.links().reconcile_creates().await;
+            assert_eq!(first.destroyed(), left);
+            w.links().reconcile_creates().await;
+            assert!(first.runs("sb-job") && w.left_creating().is_empty());
+        }
+
+        /// Two providers of one account each list what the other made: the
+        /// thread's own, made at the second, is never destroyed as one left
+        /// at the first, nor any while the second is asked for it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_threads_sandbox_listed_by_another_provider_of_its_account_is_kept() {
+            let mut w = World::start("creates-one-account").await;
+            let first = w.listing("First Cloud").await;
+            let again = first.at.join("pill-sandbox-listing-again");
+            std::os::unix::fs::symlink(first.at.join("pill-sandbox-listing"), &again).unwrap();
+            let second = w.listing_at("Second Cloud", &again).await;
+            let thread = w.thread("Build").await;
+            first.set("create-lost");
+            w.links().ensure_ready(&thread, &[first.provider.clone(), second.clone()], EnsureOpts::default()).await.unwrap();
+            let made = first.created();
+            let bound = w.links().binding(&thread).unwrap();
+            assert_eq!((&bound.provider, made.len(), &bound.sandbox_id), (&second.id, 2, &made[1]), "the premise");
+
+            let asking = w.links().creating.note_creating_thread(second.id.as_str(), thread.as_str());
+            w.links().reconcile_creates().await;
+            assert!(first.destroyed().is_empty(), "one is being made for it");
+            asking.answered();
+            w.links().reconcile_creates().await;
+            assert_eq!(first.destroyed(), made[..1]);
+            assert!(first.runs(&made[1]));
+        }
+
+        /// Bindings that cannot be read are never taken for none: nothing is
+        /// destroyed, and it is looked for again.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn nothing_is_destroyed_while_the_bindings_cannot_be_read() {
+            let mut w = World::start("creates-unread").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            w.links().ensure_ready(&thread, std::slice::from_ref(&first.provider), EnsureOpts::default()).await.unwrap();
+            w.links().creating.add(crate::sandboxes::PendingCreate::of_thread(first.provider.id.as_str(), thread.as_str(), w.clock.now()));
+            let sql = |sql: &str| w.links().store.conn().execute_batch(sql).unwrap();
+            sql("ALTER TABLE thread_sandboxes RENAME TO away");
+            w.past_settling();
+            w.links().reconcile_creates().await;
+            sql("ALTER TABLE away RENAME TO thread_sandboxes");
+            assert!(first.listed() > 0 && first.destroyed().is_empty());
+            assert_eq!(w.left_creating().len(), 1);
+            w.links().reconcile_creates().await;
+            assert!(first.destroyed().is_empty() && w.left_creating().is_empty(), "its own: none left");
+        }
+
+        /// The hub's notes of its jobs' sandboxes that cannot be read are
+        /// never taken for none, the ledger or the journal alike: a job's is
+        /// never destroyed, and it is looked for again.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn nothing_is_destroyed_while_the_jobs_notes_cannot_be_read() {
+            let mut w = World::start("creates-unread-jobs").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            first.set("create-lost");
+            assert!(w.links().ensure_ready(&thread, std::slice::from_ref(&first.provider), EnsureOpts::default()).await.is_err());
+            let left = first.created();
+            let (provider, job) = (first.provider.id.to_string(), "job_01JD0000000000000000000001".to_owned());
+            let data = w.hub.config.data.clone();
+            first.holds("sb-leased", &thread);
+            crate::sandboxes::Ledger::new(data.join("sandbox-jobs.json")).add(crate::sandboxes::Leased { provider: provider.clone(), sandbox: "sb-leased".into(), job: job.clone(), doomed: false, kept: false });
+            first.holds("sb-running", &thread);
+            crate::sandboxes::ActiveJobs::new(data.join("sandbox-active-jobs.json")).put(serde_json::from_value(json!({ "job": job, "provider_id": provider, "sandbox_id": "sb-running", "made": true, "keep": false, "state_dir": "/tmp", "phase": "running", "deadline_epoch_ms": i64::MAX })).unwrap());
+            for notes in ["sandbox-jobs.json", "sandbox-active-jobs.json"] {
+                let (at, away) = (data.join(notes), data.join("away.json"));
+                std::fs::rename(&at, &away).unwrap();
+                std::fs::create_dir(&at).unwrap();
+                w.past_settling();
+                let listed = first.listed();
+                w.links().reconcile_creates().await;
+                std::fs::remove_dir(&at).unwrap();
+                std::fs::rename(&away, &at).unwrap();
+                assert!(first.listed() > listed && first.destroyed().is_empty(), "{notes}");
+                assert_eq!(w.left_creating().len(), 1, "{notes}");
+            }
+            w.links().reconcile_creates().await;
+            assert_eq!(first.destroyed(), left);
+            assert!(first.runs("sb-leased") && first.runs("sb-running"));
+        }
+
+        /// A provider down for longer than one is looked for at one that
+        /// answers: what it left is destroyed once its list can be read, and
+        /// while it cannot be told whose that is, it is looked for as long
+        /// again. One down for far longer is given up.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_left_at_a_provider_that_is_down_is_destroyed_once_it_is_back() {
+            let mut w = World::start("creates-down").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            first.set("create-lost");
+            assert!(w.links().ensure_ready(&thread, std::slice::from_ref(&first.provider), EnsureOpts::default()).await.is_err());
+            let left = first.created();
+            let pace = w.links().config.creates;
+            first.set("list-fails");
+            w.clock.advance(millis(pace.give_up) + 1);
+            w.links().reconcile_creates().await;
+            assert!(first.listed() > 0 && first.destroyed().is_empty());
+            assert_eq!(w.left_creating().len(), 1, "looked for still");
+
+            first.unset("list-fails");
+            let jobs = w.hub.places.jobs.get().unwrap().clone();
+            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0 };
+            let asking = jobs.creating_for_tests().note(asked);
+            w.links().reconcile_creates().await;
+            assert_eq!((first.destroyed().len(), w.left_creating().len()), (0, 1), "it may be a job's: never given up on the first look since");
+            asking.answered();
+            w.links().reconcile_creates().await;
+            assert_eq!(first.destroyed(), left);
+            w.links().reconcile_creates().await;
+            assert!(w.left_creating().is_empty());
+
+            w.links().creating.add(crate::sandboxes::PendingCreate::of_thread(first.provider.id.as_str(), thread.as_str(), w.clock.now()));
+            first.set("list-fails");
+            w.clock.advance(millis(pace.give_up_unlisted) - 1);
+            w.links().reconcile_creates().await;
+            assert_eq!(w.left_creating().len(), 1);
+            w.clock.advance(1);
+            w.links().reconcile_creates().await;
+            assert!(w.left_creating().is_empty(), "never for ever");
+        }
+
+        /// A list says what was there when it was asked for, however long it
+        /// and what follows it take: one that may show since is looked for
+        /// again.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_list_says_nothing_of_what_shows_after_it_was_asked_for() {
+            let mut w = World::start("creates-slow-list").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            w.links().creating.add(crate::sandboxes::PendingCreate::of_thread(first.provider.id.as_str(), thread.as_str(), w.clock.now()));
+            first.set("list-held");
+            let links = w.links().clone();
+            let looking = tokio::spawn(async move { links.reconcile_creates().await });
+            for _ in 0..1_000 {
+                if first.listed() > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(first.listed(), 1);
+            w.past_settling();
+            first.unset("list-held");
+            looking.await.unwrap();
+            assert_eq!(w.left_creating().len(), 1);
+            w.links().reconcile_creates().await;
+            assert!(w.left_creating().is_empty());
+        }
+
+        /// On a copy the hub left when it moved, nothing is looked for or
+        /// destroyed: its sandboxes are the hub's that moved.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_copy_the_hub_left_looks_for_no_sandbox() {
+            let mut w = World::start("creates-moved").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            first.set("create-lost");
+            assert!(w.links().ensure_ready(&thread, std::slice::from_ref(&first.provider), EnsureOpts::default()).await.is_err());
+            let db = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+            db.busy_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(db.execute("UPDATE r_workspace SET body = json_set(body, '$.moved_to', 'https://elsewhere.example')", []).unwrap(), 1);
+            w.past_settling();
+            w.links().reconcile_creates().await;
+            assert_eq!((first.listed(), w.left_creating().len()), (0, 1));
+            assert!(first.runs(&first.created()[0]));
+        }
+
+        /// A provider removed is kept for as long as anything is left there:
+        /// a sandbox left being made is found there and destroyed, and one
+        /// whose destroy failed is destroyed by the reaper, though the last
+        /// thread's own there went first. Then it is let go.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_removed_provider_is_kept_until_nothing_is_left_there() {
+            let mut w = World::start("creates-removed").await;
+            for doomed in [false, true] {
+                let first = w.listing(&format!("Cloud {doomed}")).await;
+                let at = std::slice::from_ref(&first.provider);
+                let (bound, thread) = (w.thread("Bound").await, w.thread("Build").await);
+                w.links().ensure_ready(&bound, at, EnsureOpts::default()).await.unwrap();
+                first.set("create-lost");
+                assert!(w.links().ensure_ready(&thread, at, EnsureOpts::default()).await.is_err());
+                let made = first.created();
+                let links = w.links().clone();
+                let kept = || links.gone_providers.lock().unwrap().contains_key(&first.provider.id);
+                if doomed {
+                    first.set("destroy-fails");
+                }
+                // As the hub does it: its sandboxes first, then its row.
+                links.provider_removed(&first.provider).await;
+                w.said("sandbox_provider.remove", json!({ "provider": first.provider.id })).await;
+                assert_eq!(w.links().binding(&bound).is_some(), doomed, "its own goes at once where it can");
+                assert!(kept(), "one is looked for there");
+                w.links().reconcile_creates().await;
+                if doomed {
+                    w.past_settling();
+                    w.links().reconcile_creates().await;
+                    assert!(w.left_creating().is_empty() && first.destroyed().is_empty());
+                    // The reaper destroys the thread's own, not yet the one left.
+                    std::fs::write(first.at.join("destroy-fails"), &made[1]).unwrap();
+                    w.links().reap_now().await;
+                    assert!(w.links().binding(&bound).is_none() && first.runs(&made[1]));
+                    assert!(kept(), "one is doomed there");
+                    first.unset("destroy-fails");
+                    w.links().reap_now().await;
+                } else {
+                    w.past_settling();
+                    w.links().reconcile_creates().await;
+                    assert!(w.left_creating().is_empty());
+                }
+                assert_eq!(first.destroyed(), made);
+                assert!(!kept(), "nothing is left there");
+            }
+        }
+
+        /// One found whose destroy fails is the reaper's: destroyed by it
+        /// once it can be, though it is looked for no longer.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_left_whose_destroy_fails_is_destroyed_by_the_reaper() {
+            let mut w = World::start("creates-doomed").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            first.set("create-lost");
+            assert!(w.links().ensure_ready(&thread, std::slice::from_ref(&first.provider), EnsureOpts::default()).await.is_err());
+            let left = first.created();
+            first.set("destroy-fails");
+            w.links().reconcile_creates().await;
+            assert_eq!(w.links().owner_thread(&first.provider.id, &left[0]), Some(thread.clone()), "noted");
+            let counted = || w.links().scheduler_for_tests().unwrap().undestroyed();
+            assert_eq!(counted(), [(first.provider.id.clone(), left[0].clone())], "it runs still, so it takes room there");
+            w.past_settling();
+            w.links().reconcile_creates().await;
+            assert!(w.left_creating().is_empty() && first.runs(&left[0]));
+            first.unset("destroy-fails");
+            w.links().reap_now().await;
+            assert_eq!(first.destroyed(), left);
+            assert_eq!(w.links().owner_thread(&first.provider.id, &left[0]), None);
+            assert!(counted().is_empty());
+        }
+
+        /// A provider that says it destroyed one and lists it still is asked
+        /// so many times and no more, and it then counts as none left.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_left_still_listed_after_its_destroys_is_given_up() {
+            let mut w = World::start("creates-sticky").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            first.set("create-lost");
+            first.set("destroy-sticks");
+            assert!(w.links().ensure_ready(&thread, std::slice::from_ref(&first.provider), EnsureOpts::default()).await.is_err());
+            let most = crate::jobs::ORPHAN_DESTROY_MOST as usize;
+            for _ in 0..most + 2 {
+                w.links().reconcile_creates().await;
+            }
+            assert_eq!(first.destroyed(), vec![first.created()[0].clone(); most]);
+            assert_eq!(w.left_creating().len(), 1, "another may be made yet");
+            w.past_settling();
+            w.links().reconcile_creates().await;
+            assert!(w.left_creating().is_empty());
+        }
+
+        /// A list cut at its most never says that none is left: it is
+        /// looked for as long as it is worth, and no longer.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_cut_list_never_says_that_no_sandbox_is_left() {
+            let mut w = World::start("creates-cut").await;
+            let first = w.listing("First Cloud").await;
+            let thread = w.thread("Build").await;
+            first.set("list-cut");
+            w.links().creating.add(crate::sandboxes::PendingCreate::of_thread(first.provider.id.as_str(), thread.as_str(), w.clock.now()));
+            w.past_settling();
+            w.links().reconcile_creates().await;
+            assert_eq!((first.listed(), w.left_creating().len()), (1, 1));
+            w.clock.advance(millis(w.links().config.creates.give_up));
+            w.links().reconcile_creates().await;
+            assert!(w.left_creating().is_empty());
         }
 
         /// A sleeping thread's sandbox is woken for a transfer (the same

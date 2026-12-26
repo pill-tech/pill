@@ -2003,7 +2003,7 @@ fn beta_message(object: &Value, is_agent: &dyn Fn(&str) -> bool) -> Read {
         conversation: Some(conversation.clone()),
         event: InboundEvent::Message,
         reply_to: text_of(object, "parentMessageId"),
-        transport: Some(Transport::Rich),
+        transport: Some(beta_transport(object)),
         from_name: sent_by.pointer("/metadata/displayName").and_then(Value::as_str).map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()),
         from_handle: None,
         reply_to_text: None,
@@ -2027,6 +2027,13 @@ fn beta_message(object: &Value, is_agent: &dyn Fn(&str) -> bool) -> Read {
         return Read::Nothing("a message with nothing in it".into());
     }
     Read::Message { received: Box::new(received), key, space, route: None }
+}
+
+/// What a Beta message in came by: rich only where Photon says it is an
+/// iMessage. One with no platform may be an SMS, which anyone can send in
+/// someone's name.
+fn beta_transport(object: &Value) -> Transport {
+    if text_of(object, "platform").as_deref() == Some("imessage") { Transport::Rich } else { Transport::Basic }
 }
 
 /// When a Beta message was made, in ms.
@@ -2076,6 +2083,9 @@ fn beta_status(object: &Value, kind: &str) -> Read {
 
 /// A message someone else changed (edited) or took back (deleted).
 fn beta_change(object: &Value, event: InboundEvent, is_agent: &dyn Fn(&str) -> bool) -> Read {
+    if text_of(object, "platform").is_some_and(|platform| platform != "imessage") {
+        return Read::Nothing("not an iMessage".into());
+    }
     if ours(object, is_agent) {
         return Read::Nothing("a change to our own message".into());
     }
@@ -2089,6 +2099,7 @@ fn beta_change(object: &Value, event: InboundEvent, is_agent: &dyn Fn(&str) -> b
     let mut received = Received::of(from, Vec::new(), at);
     received.conversation = Some(conversation);
     received.event = event;
+    received.transport = Some(beta_transport(object));
     if event == InboundEvent::Edit {
         let text = text_of(content, "text").unwrap_or_default();
         received.id = Some(format!("{id}:edit:{}", &digest(&text)[..12]));
@@ -3330,7 +3341,6 @@ fn stable_message(message: &pb::Msg, chat: &str, instance: &str) -> Read {
     let address = sender.as_ref().and_then(|sender| sender.str(1)).or_else(|| (!group).then(|| ident.clone()));
     let Some(address) = address else { return Read::Nothing("a message from no one".into()) };
     let from = target_of(&address);
-    let basic = sender.as_ref().and_then(|sender| sender.uint(2)).is_some_and(|service| service == 2 || service == 3);
     let at = timestamp(message.msg(10)).unwrap_or_else(now_ms);
     let (conversation, key) = stable_conversation(group, &ident, &from);
     let mut received = Received {
@@ -3342,7 +3352,7 @@ fn stable_message(message: &pb::Msg, chat: &str, instance: &str) -> Read {
         conversation: Some(conversation),
         event: InboundEvent::Message,
         reply_to: message.str(71),
-        transport: Some(if basic { Transport::Basic } else { Transport::Rich }),
+        transport: Some(stable_transport(sender.as_ref())),
         from_name: None,
         from_handle: None,
         reply_to_text: None,
@@ -3379,6 +3389,13 @@ fn stable_message(message: &pb::Msg, chat: &str, instance: &str) -> Read {
     Read::Message { received: Box::new(received), key, space: None, route: Some(instance.to_owned()) }
 }
 
+/// What came in by, from the `ChatServiceType` of who sent it (0 unspecified,
+/// 1 iMessage, 2 SMS, 3 RCS): rich for iMessage alone. One that names none, or
+/// one unknown here, may be an SMS, which anyone can send in someone's name.
+fn stable_transport(sender: Option<&pb::Msg>) -> Transport {
+    if sender.and_then(|sender| sender.uint(2)) == Some(1) { Transport::Rich } else { Transport::Basic }
+}
+
 fn stable_conversation(group: bool, ident: &str, from: &Target) -> (ConversationIn, String) {
     if group {
         let key = format!("group:{ident}");
@@ -3405,7 +3422,8 @@ fn stable_event(event: &pb::Msg, instance: &str) -> Read {
         };
     }
     let Some((group, ident)) = chat_of(&chat) else { return Read::Nothing("a change on no chat".into()) };
-    let actor = event.msg(3).and_then(|actor| actor.str(1)).or_else(|| (!group).then(|| ident.clone()));
+    let by = event.msg(3);
+    let actor = by.as_ref().and_then(|actor| actor.str(1)).or_else(|| (!group).then(|| ident.clone()));
     let Some(actor) = actor else { return Read::Nothing("a change by no one".into()) };
     let from = target_of(&actor);
     let at = timestamp(event.msg(2)).unwrap_or_else(now_ms);
@@ -3413,7 +3431,7 @@ fn stable_event(event: &pb::Msg, instance: &str) -> Read {
     let mut received = Received::of(from, Vec::new(), at);
     received.conversation = Some(conversation);
     received.thread_hint = group.then(|| key.clone());
-    received.transport = Some(Transport::Rich);
+    received.transport = Some(stable_transport(by.as_ref()));
     if let Some(edited) = event.msg(11) {
         let Some(id) = edited.str(1) else { return Read::Nothing("an edit of no message".into()) };
         let text = edited.msg(2).and_then(|content| content.str(1)).map(|text| clean_text(&text)).unwrap_or_default();
@@ -5595,6 +5613,64 @@ mod tests {
         assert!(matches!(stable_event(&change("any;-;+15550000001", 15, &added, false), "shared"), Read::Nothing(_)), "a tapback taken back");
         assert!(matches!(stable_event(&change("any;-;+15550000001", 12, &target, false), "shared"), Read::Status(Status { state: DeliveryState::Read, .. })));
         assert!(matches!(stable_event(&change("any;-;+15550000001", 14, &added, true), "shared"), Read::Nothing(_)), "our own tapback");
+    }
+
+    /// Rich says the sender is vouched for: an iMessage alone, never one
+    /// whose service Photon left out or one unknown here.
+    #[test]
+    fn what_came_in_is_rich_only_as_an_imessage() {
+        let read = |event: &[u8]| received_of(stable_event(&pb::Msg::decode(event).unwrap(), "shared")).transport;
+        let changed = |by: Option<Vec<u8>>, field: u32| {
+            let mut inner = Vec::new();
+            pb::string(&mut inner, 1, "m-1");
+            let mut event = Vec::new();
+            pb::string(&mut event, 1, "iMessage;-;+15550000001");
+            if let Some(by) = &by {
+                pb::message(&mut event, 3, by);
+            }
+            pb::message(&mut event, field, &inner);
+            read(&event)
+        };
+        for (service, transport) in [(1, Transport::Rich), (0, Transport::Basic), (2, Transport::Basic), (3, Transport::Basic), (9, Transport::Basic)] {
+            let event = stable_received("any;-;+15550000001", "m-1", "hi", |message| pb::message(message, 20, &address("+15550000001", service)));
+            assert_eq!(read(&event), Some(transport), "a message on service {service}");
+            for change in [11, 13, 14] {
+                assert_eq!(changed(Some(address("+15550000001", service)), change), Some(transport), "change {change} on service {service}");
+            }
+        }
+        // No service, then no one named at all: the chat alone says who.
+        let mut unsaid = Vec::new();
+        pb::string(&mut unsaid, 1, "+15550000001");
+        for by in [Some(unsaid), None] {
+            for change in [11, 13, 14] {
+                assert_eq!(changed(by.clone(), change), Some(Transport::Basic), "change {change} by {by:?}");
+            }
+            let mut content = Vec::new();
+            pb::string(&mut content, 1, "hi");
+            let mut message = Vec::new();
+            pb::string(&mut message, 1, "m-1");
+            pb::message(&mut message, 2, &content);
+            if let Some(by) = &by {
+                pb::message(&mut message, 20, by);
+            }
+            let listed = received_of(stable_message(&pb::Msg::decode(&message).unwrap(), "iMessage;-;+15550000001", "shared"));
+            assert_eq!((listed.from.address.as_str(), listed.transport), ("+15550000001", Some(Transport::Basic)), "by {by:?}");
+        }
+        // Beta: by its platform, edits and unsends too.
+        let text = json!({ "type": "text", "format": "plain", "text": "hi" });
+        for kind in ["message.received", "message.updated", "message.deleted"] {
+            let on = |platform: Option<&str>| {
+                let mut object = beta_object(text.clone());
+                match platform {
+                    Some(platform) => object["platform"] = json!(platform),
+                    None => drop(object.as_object_mut().unwrap().remove("platform")),
+                }
+                beta_event(&json!({ "type": kind, "data": { "object": object } }), &|_| false)
+            };
+            assert_eq!(received_of(on(Some("imessage"))).transport, Some(Transport::Rich), "{kind}");
+            assert_eq!(received_of(on(None)).transport, Some(Transport::Basic), "{kind} with no platform");
+            assert!(matches!(on(Some("sms")), Read::Nothing(_)), "{kind} by SMS");
+        }
     }
 
     fn received_of(read: Read) -> Received {

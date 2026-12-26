@@ -622,7 +622,7 @@ async fn an_update_cut_off_mid_publish_still_writes_its_bundle_and_lets_leases_g
     let (record, way, member) = (w.hub.record.clone(), w.hub.way.clone(), w.owner.clone());
     let args = json!({ "page": kept, "expected_version": before.version });
     let asked = tokio::spawn(async move {
-        let with = pill_hub::registry::ReadWith { now: 1_900_000_000_000, transcripts: None, past: None, places: None, way: Some(&way), stores: None, decider: None, outbox: None };
+        let with = pill_hub::registry::ReadWith { now: 1_900_000_000_000, transcripts: None, past: None, places: None, way: Some(&way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         pill_hub::view_offers::read(&record, &with, &Actor::Member { member }, "view_offer.update", args).await
     });
     tokio::time::sleep(Duration::from_millis(1500)).await;

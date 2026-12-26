@@ -10,6 +10,7 @@
 // No page, no sync: the line is a `BlockBackend` (`keptBackend`, `nodeBackend`), so this is tested as it is.
 
 import { bytesOfBase64 } from "../attach/transfer";
+import type { OnProgress } from "./progress";
 
 /** One block: 510 KiB, the most one answer carries in whole fragments through a pill.link relay. */
 export const RELAY_BLOCK = 510 * 1024;
@@ -174,7 +175,7 @@ export class RelayRangeSource {
   }
 
   /** The bytes from `start` up to (not with) `end`, clamped to the file. Read from kept blocks where it can be. */
-  async readRange(start: number, end: number, signal?: AbortSignal | null): Promise<Uint8Array> {
+  async readRange(start: number, end: number, signal?: AbortSignal | null, onProgress?: OnProgress): Promise<Uint8Array> {
     const { size } = await this.probe(signal);
     const from = Math.max(0, Math.min(Math.floor(start), size));
     const to = Math.max(from, Math.min(Math.floor(end), size));
@@ -183,6 +184,7 @@ export class RelayRangeSource {
     for await (const chunk of this.chunks(from, to, signal, false)) {
       out.set(chunk, at - from);
       at += chunk.length;
+      onProgress?.({ loaded: at - from, total: to - from });
     }
     return out;
   }
@@ -224,12 +226,25 @@ export class RelayRangeSource {
     }
   }
 
-  /** The whole file as a Blob (a download, an editor), read a block at a time ahead as a stream is. */
-  async readAll(signal?: AbortSignal | null): Promise<Blob> {
+  /**
+   * The whole file as a Blob (a download, an editor), read a block at a time ahead as a stream is, said as each is in
+   * (`onProgress`). The blocks are folded into the Blob as they come, so a large file is never held twice in the page.
+   */
+  async readAll(signal?: AbortSignal | null, onProgress?: OnProgress): Promise<Blob> {
     const { size, mime } = await this.probe(signal);
-    const parts: Uint8Array[] = [];
-    for await (const chunk of this.chunks(0, size, signal)) parts.push(chunk);
-    return new Blob(parts as BlobPart[], { type: mime });
+    let acc: Blob | null = null;
+    let parts: Uint8Array[] = [];
+    let loaded = 0;
+    for await (const chunk of this.chunks(0, size, signal)) {
+      parts.push(chunk);
+      loaded += chunk.length;
+      if (parts.length >= this.cacheBlocks) {
+        acc = new Blob(acc ? [acc, ...(parts as BlobPart[])] : (parts as BlobPart[]), { type: mime });
+        parts = [];
+      }
+      onProgress?.({ loaded, total: size });
+    }
+    return new Blob(acc ? [acc, ...(parts as BlobPart[])] : (parts as BlobPart[]), { type: mime });
   }
 
   /** Lets go of every kept block; any read still waiting fails, and none starts. */

@@ -408,6 +408,143 @@ async fn a_turn_a_grant_reporting_node_says_no_grant_for_moves_on_unreported() {
     assert!(router.feedback().is_empty(), "never reported afterwards either");
 }
 
+/// What Antigravity's session says on an account that does not offer the
+/// model asked for, at any effort.
+const NOT_OFFERED: &str = "harness protocol error: agent does not advertise requested model gemini-4-neon-high; available models: gemini-helium, gemini-4-hydrogen";
+
+/// `thread`'s row once its turn failed for good, answering the node
+/// meanwhile: any turn it is handed is a failure.
+async fn failed_for_good(client: &mut Client, node: &mut StandIn, thread: &str) -> Value {
+    let deadline = Instant::now() + QUICK;
+    loop {
+        no_turn(node, Duration::from_millis(250)).await;
+        let (row, _) = client.thread(thread);
+        if row["last_turn"]["how"] == "failed" && row["state"] != "running" {
+            return row;
+        }
+        assert!(Instant::now() < deadline, "waited {QUICK:?} for the failure: {row}");
+    }
+}
+
+/// itm_01MARJKEF6446M2YJA965PA7P1: a leased account that does not offer the
+/// turn's model, with a router that keeps the node's session on it unless it
+/// is left out. The turn is tried again at once on another account, on the
+/// very same model, and completes; the router is told nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_whose_account_does_not_offer_its_model_moves_to_another_account_on_the_same_model() {
+    let router = Router::start(vec![leased("ag-2", "ya29.two")]).await;
+    router.sticks(leased("ag-1", "ya29.one"));
+    let Setup { _scratch, hub: _hub, mut client, mut node, .. } = setup("lease-unadvertised", &router, &[("PILL_HUB_RETRY_MS", "60000")]).await;
+    let thread = client.created("thread.create", json!({ "title": "On Neon", "harness": "antigravity", "model": "gemini-4-neon" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Do the thing" }));
+    let first = a_turn(&mut node, QUICK).await;
+    assert_eq!(token_of(&first), ("pill-router:ag-1".to_owned(), "ya29.one".to_owned()));
+    run(&mut node, &tid, &first, 1, failed(NOT_OFFERED)).await;
+    let second = a_turn(&mut node, QUICK).await;
+    assert_eq!(second.message.text, "Do the thing", "with its own message");
+    assert_eq!(token_of(&second), ("pill-router:ag-2".to_owned(), "ya29.two".to_owned()));
+    assert!(first.model.is_some());
+    assert_eq!(second.model, first.model, "never another model");
+    let asked = router.leases();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!((&asked[0].body["exclude_accounts"], &asked[1].body["exclude_accounts"]), (&json!([]), &json!(["ag-1"])));
+    assert!(asked[0].body["model"].is_string());
+    assert_eq!(asked[1].body["model"], asked[0].body["model"], "never another model");
+    run(&mut node, &tid, &second, 3, ended(TurnOutcome::Completed)).await;
+    let row = wait("the turn's end", QUICK, || {
+        let (row, _) = client.thread(&thread);
+        (row["state"] != "running").then_some(row)
+    });
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    assert!(router.feedback().is_empty(), "{:?}", router.feedback());
+}
+
+/// Every account the router can lease lacks the model: the turn fails
+/// saying so, with what the last one said, and never as at a usage limit.
+/// It is not watched: the router is never asked again for it, though an
+/// account frees up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_model_no_account_offers_fails_the_turn_saying_so_and_is_not_watched() {
+    let router = Router::start(vec![leased("ag-2", "ya29.two"), (503, json!({ "error": { "type": "no_eligible_account", "message": "no eligible account" } }))]).await;
+    router.sticks(leased("ag-1", "ya29.one"));
+    let Setup { _scratch, hub: _hub, mut client, mut node, .. } = setup("lease-unadvertised-all", &router, &[("PILL_HUB_LIMIT_WATCH_MS", "1000")]).await;
+    let thread = client.created("thread.create", json!({ "title": "On Neon", "harness": "antigravity", "model": "gemini-4-neon" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Do the thing" }));
+    for (n, account) in ["pill-router:ag-1", "pill-router:ag-2"].into_iter().enumerate() {
+        let turn = a_turn(&mut node, QUICK).await;
+        assert_eq!(token_of(&turn).0, account);
+        run(&mut node, &tid, &turn, 1 + 2 * n as u64, failed(NOT_OFFERED)).await;
+    }
+    let row = failed_for_good(&mut client, &mut node, &thread).await;
+    let reason = row["last_turn"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("does not advertise the requested model") && reason.contains(NOT_OFFERED), "{row}");
+    assert!(!reason.contains("usage limit"), "{row}");
+    assert_eq!(row["queued"][0]["text"], "Do the thing", "its message is kept: {row}");
+    let asked = router.leases();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked[2].body["exclude_accounts"], json!(["ag-1", "ag-2"]));
+    // Not watched: over several of the watch's looks, nothing is asked.
+    router.answer(vec![leased("ag-3", "ya29.three")]);
+    no_turn(&mut node, Duration::from_millis(3_500)).await;
+    assert_eq!(router.leases().len(), 3, "never asked again");
+    assert!(router.feedback().is_empty(), "{:?}", router.feedback());
+}
+
+/// More accounts lack the model than a turn is tried on at once: it stops
+/// after those tries, failing with what the harness said, and is told to
+/// nobody nor tried again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_tries_only_so_many_accounts_that_do_not_offer_its_model() {
+    let tries = pill_hub::grants::MOST_ROTATIONS as usize + 1;
+    let router = Router::start((2..=tries + 1).map(|n| leased(&format!("ag-{n}"), &format!("ya29.{n}"))).collect()).await;
+    router.sticks(leased("ag-1", "ya29.1"));
+    let Setup { _scratch, hub: _hub, mut client, mut node, .. } = setup("lease-unadvertised-cap", &router, &[("PILL_HUB_LIMIT_WATCH_MS", "1000")]).await;
+    let thread = client.created("thread.create", json!({ "title": "On Neon", "harness": "antigravity", "model": "gemini-4-neon" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Do the thing" }));
+    for n in 1..=tries {
+        let turn = a_turn(&mut node, QUICK).await;
+        assert_eq!(token_of(&turn).0, format!("pill-router:ag-{n}"));
+        run(&mut node, &tid, &turn, 2 * n as u64 - 1, failed(NOT_OFFERED)).await;
+    }
+    let row = failed_for_good(&mut client, &mut node, &thread).await;
+    assert!(row["last_turn"]["reason"].as_str().is_some_and(|why| why.contains(NOT_OFFERED) && !why.contains("usage limit")), "{row}");
+    no_turn(&mut node, Duration::from_millis(2_500)).await;
+    let asked = router.leases();
+    assert_eq!(asked.len(), tries, "{asked:?}");
+    let left_out: Vec<String> = (1..tries).map(|n| format!("ag-{n}")).collect();
+    assert_eq!(asked[tries - 1].body["exclude_accounts"], json!(left_out));
+    assert!(router.feedback().is_empty(), "{:?}", router.feedback());
+}
+
+/// The model is there under another effort, or the session listed none at
+/// all (B129): no other account would change that. The turn fails at once,
+/// on its one try, and no account is left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_model_offered_at_another_effort_or_a_session_listing_none_fails_at_once() {
+    let router = Router::start(vec![leased("ag-1", "ya29.one")]).await;
+    let Setup { _scratch, hub: _hub, mut client, mut node, .. } = setup("lease-unadvertised-control", &router, &[]).await;
+    for error in [
+        "harness protocol error: agent does not advertise requested model gemini-4-neon-high; available models: gemini-4-neon, gemini-helium",
+        "harness protocol error: agent does not advertise requested model gemini-4-neon-high: the session advertised no models",
+    ] {
+        let thread = client.created("thread.create", json!({ "title": "On Neon", "harness": "antigravity", "model": "gemini-4-neon" }));
+        let tid = thread_id(&thread);
+        client.done("thread.send", json!({ "thread": thread, "text": "Do the thing" }));
+        let turn = a_turn(&mut node, QUICK).await;
+        assert_eq!(turn.thread, tid);
+        run(&mut node, &tid, &turn, 1, failed(error)).await;
+        let row = failed_for_good(&mut client, &mut node, &thread).await;
+        assert!(row["last_turn"]["reason"].as_str().is_some_and(|why| why.contains(error)), "{row}");
+        no_turn(&mut node, Duration::from_millis(1_500)).await;
+    }
+    let asked = router.leases();
+    assert!(asked.iter().all(|took| took.body["exclude_accounts"] == json!([])), "{asked:?}");
+    assert!(router.feedback().is_empty(), "{:?}", router.feedback());
+}
+
 /// Review 1 P1-1: Antigravity's usage-limit banner on the only account the
 /// router can lease, before it wrote anything. Reported as `quota_exhausted`
 /// with its whole reset, the turn is tried again on another account with

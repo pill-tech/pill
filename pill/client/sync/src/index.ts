@@ -62,6 +62,7 @@ export {
   scheduleOf, scheduleWords, searchIndex, sourceHealth, sourceOf, sourceStatusOf, sourceTokens, sourcesOf, spanShort, syncErrorWords, wayOnHub,
   ACCESS_WORDS, PROBE_WORDS, byTitle, credentialFixes, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
   EXPORT_WANTED, addressFromInput, loginDirection, massHeld, misplacedTo, moveSource, remakes, sourceErrorWords, syncedWords,
+  SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "./vault.js";
 export type {
   Built, CardBrand, CardMeta, CardPayload, CustomMeta, CustomPayload, OtpAuth, PasswordMeta, PasswordPayload, PolicyGrant, PolicyMode,
@@ -70,4 +71,5 @@ export type {
   ConnectWay, ProviderInfo, SourceBuilt, SourceDraft, SourceHealth, SourceToken, SyncDirectionKind, SyncEvery, SyncLocalityKind, SyncModeKind,
   SyncScheduleSpec, SyncState, VaultFilter, VaultProvider, VaultSource, VaultSourceStatus, CredentialField, ProbeSeen, ReadyChip,
   EntryFacts, SourceNeed, VaultTab,
+  SecretAuthor, SecretHistoryArgs, SecretHistoryVersion, SecretOwner, SecretRestoreVersionArgs, SecretSetOwnerArgs, VaultLine, VersionFact,
 } from "./vault.js";

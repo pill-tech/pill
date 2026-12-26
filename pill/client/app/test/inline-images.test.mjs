@@ -127,7 +127,7 @@ test("an SVG's address is data:, made a piece at a time however large", () => {
   assert.equal(R.base64(new Uint8Array([0, 255, 1])), "AP8B");
 });
 
-test("a file's address on this device: an SVG's is data: and at most SVG_MOST bytes, never blob:; any other's a blob: let go with dropUrl", () => {
+test("a file's address on this device: an SVG's is data: whatever its size, never blob:; any other's a blob: let go with dropUrl", () => {
   const made = [], revoked = [];
   const make = URL.createObjectURL, revoke = URL.revokeObjectURL;
   URL.createObjectURL = (b) => (made.push(b.type), `blob:test/${made.length}`);
@@ -135,7 +135,7 @@ test("a file's address on this device: an SVG's is data: and at most SVG_MOST by
   try {
     const svg = new TextEncoder().encode("<svg/>");
     assert.match(R.fileUrl(svg, R.SVG), /^data:image\/svg\+xml;base64,/);
-    assert.throws(() => R.fileUrl(new Uint8Array(R.SVG_MOST + 1), R.SVG), /Too large to show/);
+    assert.match(R.fileUrl(new Uint8Array(R.SVG_MOST + 1), R.SVG), /^data:image\/svg\+xml;base64,/);
     assert.deepEqual(made, [], "never a blob: for an SVG");
     const png = R.fileUrl(new Uint8Array([0x89, 0x50]), "image/png");
     assert.equal(png, "blob:test/1");
@@ -164,21 +164,21 @@ test("no SVG is ever made a blob: anywhere in the app", async () => {
 });
 
 // Its own test (`#38144` Minor 1): the reader's SVG read is checked even while the scan above fails on another file.
-test("Files' reader shows an SVG through fileUrl under SVG_MOST; bytes held on this device are never a blob:", async () => {
+test("Files' reader shows an SVG of any size through fileUrl; bytes held on this device are never a blob:", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const src = new URL("../src", import.meta.url).pathname;
   // Files' reader is the Deliverable Surface (DELIVERABLES_UNIFIED_SPEC 11.3): its picture adapter reads an SVG's bytes
-  // up to SVG_MOST and draws them from fileUrl's data: address; bytes held on this device for it are never a blob:.
+  // whole and draws them from fileUrl's data: address; bytes held on this device for it are never a blob:.
   const image = readFileSync(join(src, "deliverables/adapters/ImageAdapter.tsx"), "utf8");
   // Structure, not spelling (`#38144` M3): the bytes are read only when the plan says `data`, from the file's address
-  // (a memo of it, whatever it is called), and never past SVG_MOST.
-  assert.match(image, /useBytes\(\s*\(\)\s*=>\s*\(\s*\w+\(\)(?:\.via)?\s*===\s*"data"\s*\?\s*\w+(?:\(\)|\.fileUrl)\s*:\s*""\s*\)\s*,\s*SVG_MOST\s*(?:,\s*\w+\s*)?\)/);
+  // (a memo of it, whatever it is called), by the one reader a raster over the line is read by too.
+  assert.match(image, /useStream\(\s*\(\)\s*=>\s*\(\s*\w+\(\)(?:\.via)?\s*===\s*"data"\s*\?\s*\w+(?:\(\)|\.fileUrl)\s*:\s*""\s*\)\s*,\s*read\s*(?:,\s*\w+\s*)?\)/);
   assert.match(image, /setSvg\(\{ s: "ok", src: fileUrl\(bytes, SVG\) \}\)/);
   const held = readFileSync(join(src, "deliverables/localBytes.ts"), "utf8");
   assert.match(held, /if \(isHeldSvg\(blob, hint\)\) \{\s*const url = `local:svg-\$\{\+\+heldSvgs\}`;/);
   assert.match(held, /const url = URL\.createObjectURL\(typed\);/, "any other a typed blob: address");
-  // Over the line, an SVG preview is read to SVG_MOST at most (`overLineCap`, DL-2C follow-up R3 and its Step 3 ruling).
+  // Over the line, an SVG is read whole before the surface mounts to SVG_MOST at most (`overLineCap`), past it by range.
   assert.match(readFileSync(join(src, "deliverables/hubBridge.ts"), "utf8"), /if \(SVG_EXT\.has\(ext\) \|\| mime === "image\/svg\+xml"\) return SVG_MOST;/);
 });
 
@@ -289,8 +289,7 @@ before(async () => {
     W.files["hostile.svg"] = btoa(${JSON.stringify(SVG_HOSTILE)});
     W.files["trick.png"] = btoa(${JSON.stringify(SVG)});
     W.files["fake.png"] = btoa("hello, not a picture");
-    W.files["huge.png"] = { size: 40 << 20, base64: png };
-    W.files["huge.svg"] = { size: 5 << 20, base64: btoa(${JSON.stringify(SVG)}) };
+    W.files["huge.png"] = { size: 80 << 20, base64: png };
     // A file whose machine is away: what the hub says for a thread's sandbox that slept.
     W.files["away.png"] = { error: "the thread's sandbox is away" };
     // A picture far wider than the column.
@@ -410,25 +409,24 @@ test("a file that is not a picture is a link to it, never an <img>, named by its
 /** Each failed picture's tile in a mount: its name, its status token and its actions, in order. */
 const tiles = () => `[...${host()}.querySelectorAll('.limg-err')].map((t) => ({ name: t.querySelector('.limg-err-n').textContent, status: t.querySelector('.limg-err-s').textContent, actions: [...t.querySelectorAll('button')].map((b) => b.textContent), label: t.getAttribute('aria-label'), role: t.getAttribute('role') }))`;
 
-test("a read that fails, bytes that are no picture, an SVG in a .png, or too large: a calm tile with why and Retry, never a broken <img>", async () => {
-  await app.run(`__iw.clear(), __iw.mount(${JSON.stringify("![](missing.png)\n\n![](fake.png)\n\n![](huge.png)\n\n![](trick.png)\n\n![](huge.svg)\n\n![](away.png)\n\nend.")})`);
-  await app.until(`${host()}.querySelectorAll('.limg-err').length === 6`, 15_000);
+test("a read that fails, bytes that are no picture, an SVG in a .png, or one of 80 MB: a calm tile with why and Retry, or its size and Open, never a broken <img>", async () => {
+  await app.run(`__iw.clear(), __iw.mount(${JSON.stringify("![](missing.png)\n\n![](fake.png)\n\n![](huge.png)\n\n![](trick.png)\n\n![](away.png)\n\nend.")})`);
+  await app.until(`${host()}.querySelectorAll('.limg-err').length === 5`, 15_000);
   const got = await app.run(tiles());
   assert.deepEqual(
     got.map((t) => [t.name, t.status, t.actions]),
     [
       ["missing.png", "Preview unavailable", ["Retry"]],
       ["fake.png", "Preview unavailable", ["Retry"]],
-      ["huge.png", "Too large", ["Open file", "Retry"]],
+      ["huge.png", "80 MB", ["Open"]],
       ["trick.png", "Preview unavailable", ["Retry"]],
-      ["huge.svg", "Too large", ["Open file", "Retry"]],
       ["away.png", "Source offline", ["Retry"]],
     ],
   );
-  assert.deepEqual(got.map((t) => t.role), Array(6).fill("group"));
-  assert.equal(got[5].label, "away.png, Source offline");
+  assert.deepEqual(got.map((t) => t.role), Array(5).fill("group"));
+  assert.equal(got[4].label, "away.png, Source offline");
   // Never the machine's own words (a path, an OS error, the hub's sentence), and no bare link in its place.
-  assert.doesNotMatch(await app.run(`${host()}.innerText`), /sandbox is away|No such file|Too large to show|Not a picture/);
+  assert.doesNotMatch(await app.run(`${host()}.innerText`), /sandbox is away|No such file|[Tt]oo large|Not a picture/);
   assert.equal(await app.run(`${host()}.querySelectorAll('button.limg-f').length`), 0, "a picture that fails is never a bare link");
   assert.deepEqual(await app.run(`__iw.imgs`), []);
   assert.equal(await app.run(`${host()}.querySelectorAll('.limg-w').length`), 0, "nothing left waiting");
@@ -689,10 +687,10 @@ test("a read that fails because this device's line is down says Source offline, 
   assert.equal(await app.run(`${host()}.querySelector('img.limg-i[data-tag=shown]')?.getAttribute('alt') ?? null`), "chart.png");
 });
 
-test("Open file on a picture too large to show opens the file, as a link to it does", async () => {
+test("Open on a picture not read by itself opens the file, as a link to it does", async () => {
   await app.run(`__iw.clear(), __iw.mount(${JSON.stringify("![](huge.png)\n\nend.")})`);
   await app.until(`${host()}.querySelectorAll('.limg-err').length === 1`, 15_000);
-  await app.run(`[...${host()}.querySelectorAll('.limg-err button')].find((b) => b.textContent === 'Open file').click()`);
+  await app.run(`[...${host()}.querySelectorAll('.limg-err button')].find((b) => b.textContent === 'Open').click()`);
   await app.until(`(() => { const o = ${overlay}; return !!o && o.title === 'huge.png'; })()`, 15_000);
   await closeOverlay(app);
 });
@@ -762,7 +760,7 @@ test("an attachment the hub keeps: read with attachment.picture, unavailable whe
   await app.until(`${host()}.querySelectorAll('.limg-err').length === 3`, 15_000);
   assert.deepEqual((await app.run(tiles())).map((t) => [t.name, t.status]), [["Q3 chart", "Preview unavailable"], ["Picture", "Preview unavailable"], ["Picture", "Preview unavailable"]]);
   assert.doesNotMatch(await app.run(`${host()}.innerText`), ATT_WORDS, "no attachment id on a tile");
-  assert.deepEqual(await app.run(`__iw.attReads[0]`), { attachment: ATT, thread: T }, "the hub's own read, with the thread");
+  assert.deepEqual(await app.run(`__iw.attReads[0]`), { attachment: ATT, thread: T, max_px: 2048, fit: "contain" }, "the hub's own read, with the thread, as its smaller copy");
   assert.deepEqual(await app.run(`({ imgs: __iw.imgs, calls: __iw.calls.length })`), { imgs: [], calls: 0 });
 
   // Once the hub has it: the pictures on screen are read again when another reader is set, with no new words.
@@ -787,12 +785,12 @@ test("an attachment the hub keeps: read with attachment.picture, unavailable whe
   await app.run(`(() => {
     __iw.ownReads = [];
     __pillWords.resetImageCache();
-    __pillWords.setAttachmentReader(async (thread, id, opts) => { __iw.ownReads.push({ thread, id, most: opts && opts.most }); return Uint8Array.from(atob(${JSON.stringify(PNG)}), (c) => c.charCodeAt(0)); });
+    __pillWords.setAttachmentReader(async (thread, id, opts) => { __iw.ownReads.push({ thread, id, maxPx: opts?.maxPx, fit: opts?.fit }); return Uint8Array.from(atob(${JSON.stringify(PNG)}), (c) => c.charCodeAt(0)); });
     return true;
   })()`);
   try {
     await app.until(`__iw.ownReads.length >= 2`, 15_000);
-    assert.deepEqual(await app.run(`__iw.ownReads[0]`), { thread: T, id: ATT, most: 16 << 20 });
+    assert.deepEqual(await app.run(`__iw.ownReads[0]`), { thread: T, id: ATT, maxPx: 2048, fit: "contain" });
   } finally {
     await app.run(`(__pillWords.setAttachmentReader(null), __iw.att = null, true)`);
   }
@@ -990,11 +988,11 @@ test("a picture inside a link is only drawn there: no button inside the link, an
   assert.equal(await app.run(`!!document.querySelector('.rvx')`), false, "never Review of its own");
 });
 
-test("in Files, an SVG is shown from a data: address, never a blob: one, and one over SVG_MOST is never read whole", async () => {
+test("in Files, an SVG is shown from a data: address, never a blob: one, and one over 4 MiB is drawn the same way", async () => {
   const p = `__pill.the()`;
   // The hub's own reads, watched: each file read counted by its path.
   await app.run(`(() => { __iw.clear(); const p = ${p}; p.files = async (args) => { if (args.what === 'file') __iw.calls.push({ path: args.path }); return __iw.realFiles.call(p, args); }; return true; })()`);
-  // An SVG larger than one may be (SVG_MOST is 4 MiB), on the machine itself: the reader reads the file, not the row.
+  // An SVG over 4 MiB, on the machine itself: the reader reads the file, not the row.
   const { writeFileSync, rmSync } = await import("node:fs");
   const { dirname, join } = await import("node:path");
   const big = join(dirname(app.hub), "files", "Film", "Big poster.svg");
@@ -1022,19 +1020,20 @@ test("in Files, an SVG is shown from a data: address, never a blob: one, and one
     await app.until(`!!${reader}?.querySelector('img') && ${reader}.querySelector('img').naturalWidth > 0`, 20_000);
     assert.match(await app.run(`${reader}.querySelector('img').getAttribute('src')`), SVG_DATA);
     assert.equal(await app.run(`__iw.made.length`), made, "no blob: address made for an SVG");
-    // The reader closes; one larger than an SVG may be: told so, never drawn, never read past its first piece.
+    // The reader closes; one over 4 MiB: read whole and drawn from its own data: address too.
     await app.run(`${reader}.querySelector('.dlv-bar button[aria-label="Close file"]').click()`);
     await app.until(`!${reader}`);
     await app.run(`(__iw.calls.length = 0, true)`);
     await openFilm();
     await click("Big poster.svg");
     const state = `JSON.stringify({ words: ${readerWords}.slice(0, 240), hash: location.hash, reads: __iw.calls })`;
-    await app.until(`/too large to show/i.test(${readerWords})`, 20_000).catch(async (e) => {
+    await app.until(`!!${reader}?.querySelector('img') && ${reader}.querySelector('img').naturalWidth > 0`, 30_000).catch(async (e) => {
       throw new Error(`${e.message}\n${await app.run(state)}`);
     });
-    assert.equal(await app.run(`!!document.querySelector('.main .fx-read img, .main section.dlv[data-context=files] img')`), false, "never drawn");
-    assert.ok((await app.run(`__iw.calls.filter((c) => /Big poster\\.svg$/.test(c.path)).length`)) <= 1, `at most its first piece read: ${await app.run(state)}`);
-    assert.equal(await app.run(`__iw.made.length`), made);
+    assert.match(await app.run(`${reader}.querySelector('img').getAttribute('src').slice(0, 40)`), SVG_DATA);
+    assert.ok((await app.run(`${reader}.querySelector('img').getAttribute('src').length`)) > (5 << 20), "all of it");
+    assert.equal(await app.run(`__iw.made.length`), made, "never a blob: address, whatever its size");
+    assert.doesNotMatch(await app.run(readerWords), /too large/i);
   } finally {
     rmSync(big, { force: true });
     // A file's reader still open closes before the app leaves Files.

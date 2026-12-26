@@ -62,6 +62,31 @@ pub const CARD_TOKEN_BYTES: usize = 16;
 /// The longest accent colour (`#rrggbb`).
 pub const CARD_ACCENT_MOST: usize = 7;
 
+/// A card link's password as given, held to its length (in characters, not
+/// bytes, and never only spaces). Not the Vault password's rule, which is
+/// its own.
+pub fn password_ok(password: &str) -> Result<(), String> {
+    if password.trim().is_empty() {
+        return Err("a card's password is not only spaces".into());
+    }
+    let n = password.chars().count();
+    if n < CARD_PASSWORD_LEAST {
+        return Err(format!("a card's password is at least {CARD_PASSWORD_LEAST} characters"));
+    }
+    if n > CARD_PASSWORD_MOST {
+        return Err(format!("a card's password is at most {CARD_PASSWORD_MOST} characters"));
+    }
+    Ok(())
+}
+
+/// Who set a link's password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasswordBy {
+    Member,
+    Agent,
+}
+
 /// A structured card's layout, ported from the `qcard` templates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

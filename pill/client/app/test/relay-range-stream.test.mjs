@@ -897,7 +897,7 @@ test("with no proxy and no stream worker, a video is read whole as before; anyth
 
 test("DeliverableView mints with the record's type and never saves a stream's address as bytes", () => {
   const src = readFileSync(resolve(HERE, "../src/deliverables/DeliverableView.tsx"), "utf8");
-  assert.match(src, /const opts = \{ \.\.\.\(stopped \? \{ stopped \} : \{\}\), mediaType: r\.media_type \?\? null \};/);
+  assert.match(src, /const opts = \{ \.\.\.following, mediaType: r\.media_type \?\? null \};/);
   assert.match(src, /if \(v\?\.address\.local && !v\.address\.stream\) return saveHeld\(v\.address\.url\);/);
 });
 
@@ -939,5 +939,5 @@ test("a recording's waveform reads a held stream's source, never fetching its to
   assert.equal(closed, 1);
   assert.equal(LB.localRangeOf(url), null, "both let go");
   const shared = readFileSync(resolve(HERE, "../src/deliverables/adapters/shared.tsx"), "utf8");
-  assert.match(shared, /const held = await readHeldBounded\(url, most, signal\);\s*if \(held\) return held;\s*const res = await fetch\(/);
+  assert.match(shared, /const held = await readHeldBounded\(url, most, signal, onProgress\);\s*if \(held\) return held;\s*const res = await fetch\(/);
 });

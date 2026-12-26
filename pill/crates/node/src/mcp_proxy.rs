@@ -53,6 +53,16 @@ pub const NOT_GIVEN: &str = "this MCP server is not given to this thread's turn"
 pub const NO_HUB: &str = "the hub cannot be reached now, or does not carry MCP servers: try again shortly";
 /// What a harness is told when the hub did not answer in time.
 pub const NO_ANSWER: &str = "this MCP server took too long to answer";
+/// What a harness is told of a server hosted here while this machine
+/// answers as many of the hub's messages as it may.
+const MACHINE_BUSY: &str = "this MCP server's machine is busy: try again shortly";
+/// What a harness is told when a server's host answered with nothing.
+const GAVE_NO_ANSWER: &str = "this MCP server gave no answer";
+/// What a harness is told of a server whose session its host let go: before
+/// it was ever opened, where it could not be opened again, and otherwise.
+const NEVER_OPENED: &str = "this MCP server's session ended and was never opened: start it again";
+const NOT_REOPENED: &str = "this MCP server's session ended and could not be opened again";
+const SESSION_ENDED: &str = "this MCP server's session ended";
 /// What a harness is told of a line past [`MCP_PROXY_REPLY_MOST`].
 pub const LINE_TOO_LONG: &str = "this message is larger than an MCP server is passed (8 MiB)";
 /// How long past a call's own time a caller waits for the hub's answer.
@@ -275,7 +285,7 @@ impl McpProxy {
                 let expects = expects_reply(&req.message);
                 let Ok(permit) = self.hosting.clone().try_acquire_owned() else {
                     if expects {
-                        let busy = mcp_rpc_error(mcp_request_id(&req.message), MCP_BUSY, "this MCP server's machine is busy: try again shortly");
+                        let busy = mcp_rpc_error(mcp_request_id(&req.message), MCP_BUSY, MACHINE_BUSY);
                         self.send(NodeFrame::McpProxyReply(McpProxyReply { call_id: req.call_id, session_id: req.session_id, message: Some(busy), error: None }));
                     }
                     return;
@@ -406,7 +416,7 @@ impl McpProxy {
         match (reply.message, reply.error) {
             (Some(message), _) => Ok(Some(message)),
             (None, Some(error)) if error == MCP_SESSION_GONE => Err(Failed::Gone),
-            (None, error) => Err(Failed::Error(MCP_HOST_OFFLINE, error.unwrap_or_else(|| "this MCP server gave no answer".to_owned()))),
+            (None, error) => Err(Failed::Error(MCP_HOST_OFFLINE, error.unwrap_or_else(|| GAVE_NO_ANSWER.to_owned()))),
         }
     }
 
@@ -428,11 +438,11 @@ impl McpProxy {
                     (held.initialize.clone(), held.initialized.clone())
                 };
                 let Some(initialize) = initialize else {
-                    return Err(Failed::Error(MCP_HOST_OFFLINE, "this MCP server's session ended and was never opened: start it again".to_owned()));
+                    return Err(Failed::Error(MCP_HOST_OFFLINE, NEVER_OPENED.to_owned()));
                 };
                 match self.send_one(given, key, initialize, notices).await {
                     Ok(Some(answer)) if answer.get("error").is_none() => {}
-                    Ok(_) | Err(_) => return Err(Failed::Error(MCP_HOST_OFFLINE, "this MCP server's session ended and could not be opened again".to_owned())),
+                    Ok(_) | Err(_) => return Err(Failed::Error(MCP_HOST_OFFLINE, NOT_REOPENED.to_owned())),
                 }
                 if let Some(initialized) = initialized {
                     let _ = self.send_one(given, key, initialized, notices).await;
@@ -441,7 +451,7 @@ impl McpProxy {
             }
         }
         match self.send_one(given, key, message, notices).await {
-            Err(Failed::Gone) => Err(Failed::Error(MCP_HOST_OFFLINE, "this MCP server's session ended".to_owned())),
+            Err(Failed::Gone) => Err(Failed::Error(MCP_HOST_OFFLINE, SESSION_ENDED.to_owned())),
             done => done,
         }
     }
@@ -655,7 +665,7 @@ impl McpProxy {
                 }
                 Err(Failed::Gone) => {
                     for id in &ids {
-                        let _ = out.send(mcp_rpc_error(Some(id), MCP_HOST_OFFLINE, "this MCP server's session ended")).await;
+                        let _ = out.send(mcp_rpc_error(Some(id), MCP_HOST_OFFLINE, SESSION_ENDED)).await;
                     }
                 }
             }
@@ -869,6 +879,21 @@ mod tests {
     #[test]
     fn no_hub_says_the_words_the_engine_reads() {
         assert!(NO_HUB.to_ascii_lowercase().contains(zeron_proto::MCP_INIT_HUB_UNREACHABLE), "the engine reads these words: {NO_HUB}");
+    }
+
+    /// Every passing failure this proxy words itself opens with words
+    /// zeron-proto reads as Pill's own proxy away or busy
+    /// ([`zeron_proto::MCP_INIT_PILL_PROXY_SAID`]), so a server that fails to
+    /// start on one has its turn run again: a rewording on either side fails
+    /// here.
+    #[test]
+    fn its_passing_failures_say_the_words_that_run_a_turn_again() {
+        for said in [NO_HUB, NO_ANSWER, crate::mcp_host::TOO_SLOW, crate::mcp_host::SIGNING_OUT, MACHINE_BUSY, GAVE_NO_ANSWER, NEVER_OPENED, NOT_REOPENED, SESSION_ENDED] {
+            let lower = said.to_ascii_lowercase();
+            assert!(zeron_proto::MCP_INIT_PILL_PROXY_SAID.iter().any(|passing| lower.starts_with(passing)), "{said}");
+            let error = format!("MCP load failed for docs: calling \"initialize\": {said}");
+            assert!(zeron_proto::is_transient_mcp_init_error(&error), "{error}");
+        }
     }
 
     /// Spec #35512: the hub is reached once its welcome says it carries

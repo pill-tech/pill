@@ -25,7 +25,7 @@ export interface ProofHandle {
 }
 
 /** One covered line of text, in its box: how it is typed, shown and emptied. */
-function CoveredLine(props: {
+export function CoveredLine(props: {
   id: string;
   name: string;
   mono?: boolean;
@@ -97,14 +97,14 @@ function CoveredLine(props: {
   );
 }
 
-const wipeOf = (el: HTMLInputElement | undefined) => {
+export const wipeOf = (el: HTMLInputElement | undefined) => {
   if (!el) return;
   el.value = "";
   el.dispatchEvent(new Event("vpf-wiped"));
 };
 
 /** What is wrong, under its field; nothing drawn while nothing is. `end`: what stands at its end (the tries left). */
-function Why(props: { id: string; why: string | undefined; end?: string }): JSX.Element {
+export function Why(props: { id: string; why: string | undefined; end?: string }): JSX.Element {
   return (
     <p class="vpf-why" id={props.id} role={props.why ? "alert" : undefined} hidden={!props.why}>
       <Ic i="i-fault" class="u-ic" />

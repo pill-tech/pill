@@ -74,6 +74,8 @@ const KEY_OF: Readonly<Record<string, string>> = {
   Compact: "compact",
   "Context window": "context_window",
   "Compact when idle over": "auto_compact_cold_over",
+  "Fresh session when idle over": "auto_rotate_over",
+  "Prompt cache lifetime": "prompt_cache_ttl",
   Scope: "scope",
   Role: "role",
   Origin: "origin",
@@ -276,7 +278,7 @@ export function whySaid(ask: Row | null | undefined, why: string): boolean {
 }
 
 /** The fields whose values are a setting's own words ("Off", "No limit"), never a name. */
-const SETTINGS = new Set(["at_once", "effort", "speed", "reads_only", "auto_dispatch", "asks_first", "drafts_outward", "stuck_if_silent", "compact", "context_window", "auto_compact_cold_over"]);
+const SETTINGS = new Set(["at_once", "effort", "speed", "reads_only", "auto_dispatch", "asks_first", "drafts_outward", "stuck_if_silent", "compact", "context_window", "auto_compact_cold_over", "auto_rotate_over", "prompt_cache_ttl"]);
 /** Words for nothing chosen, in any field. */
 const UNSET = /^(none|no model|default( model)?|(workspace|project) default|any task|nothing said)$/i;
 

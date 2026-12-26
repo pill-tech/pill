@@ -523,6 +523,7 @@ fn a_contacts_conversation_stays_pinned() {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));

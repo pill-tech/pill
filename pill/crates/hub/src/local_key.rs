@@ -1,0 +1,385 @@
+//! What the hub's local key alone may do once a device is paired, every
+//! command and every read of Pill, and every verb of the hub's socket, said
+//! to be one of three: a paired device's only, the local key's on the hub's
+//! own machine alone, or open to it. One added later fails here until it is
+//! said to be one of them, so nothing is open to that key because nobody
+//! thought of it. The commands are the record's and the hub's own beside them
+//! (`UNRECORDED_COMMANDS`), which the record's list does not name.
+//!
+//! What holds them is elsewhere: the record (`pill_record`'s
+//! `reduce::direct`, whose own list [`LOCAL_KEY_HOLDS`] is taken as it is),
+//! the hub's socket (`socket::asks_a_device`, `socket::HELD_BY_NAME`) and
+//! each read's machines
+//! (`registry::Machines`). That each is refused is tried in
+//! `record/tests/local_key.rs` and `hub/tests/walls/local_key_gate.rs`: one
+//! held here and named in neither fails too. `SECURITY.md` names each.
+//!
+//! Open is not harmless: starting work on a thread is open, and its agent
+//! does what that thread may. `SECURITY.md` says which of the open ones
+//! still reach another machine, or what the owner keeps.
+
+use pill_proto::{reads, Caller};
+use pill_record::{LocalKeyHold, LOCAL_KEY_HOLDS};
+use LocalKeyHold::{DeviceOnly, HubsMachineOnly};
+
+/// Commands held beside those of [`LOCAL_KEY_HOLDS`]: by the socket (those
+/// of [`crate::socket::HELD_BY_NAME`] whatever they say), or by
+/// the change itself where it is made (the last device's revoke, a note for
+/// a thread's next session, a job's or a routine's program's machine).
+const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
+    ("ask.answer", DeviceOnly),
+    ("ask.answer_many", DeviceOnly),
+    ("device.approve_pairing", DeviceOnly),
+    ("device.pair", DeviceOnly),
+    ("device.pair_link", DeviceOnly),
+    ("device.revoke", DeviceOnly),
+    ("integration.plugin_approve", DeviceOnly),
+    ("integration.pr_action", DeviceOnly),
+    ("integration.secret_lease_unlock", DeviceOnly),
+    ("integration.web_deploy_rollback", DeviceOnly),
+    ("job.start", HubsMachineOnly),
+    ("media_render.approve", DeviceOnly),
+    ("media_render.upsert", DeviceOnly),
+    ("node.remote_commands_configure", DeviceOnly),
+    ("routine.create", HubsMachineOnly),
+    ("routine.update", HubsMachineOnly),
+    ("rule.add", DeviceOnly),
+    ("rule.edit", DeviceOnly),
+    ("thread.compact", DeviceOnly),
+    ("thread.respond", DeviceOnly),
+    ("thread.rotate", DeviceOnly),
+    ("workspace.set_connection", DeviceOnly),
+];
+
+/// Reads held: some run a program, make a link or send what they find.
+const READS_HELD: &[(&str, LocalKeyHold)] = &[
+    ("cards.approve", DeviceOnly),
+    ("cards.share", DeviceOnly),
+    ("files.download_link", HubsMachineOnly),
+    ("files.find", HubsMachineOnly),
+    ("files.grep", HubsMachineOnly),
+    ("files.list_on_node", HubsMachineOnly),
+    ("files.read_from_node", HubsMachineOnly),
+    ("files.recent", HubsMachineOnly),
+    ("files.reveal", HubsMachineOnly),
+    ("files.stream_ticket", HubsMachineOnly),
+    ("files.volumes", HubsMachineOnly),
+    ("git.detect", HubsMachineOnly),
+    ("git.verify", HubsMachineOnly),
+    ("memory.detect", HubsMachineOnly),
+    ("node.detect_local_skills", HubsMachineOnly),
+    ("plugin.validate", DeviceOnly),
+    ("sidebar_page.action_preflight", HubsMachineOnly),
+    ("sidebar_page.action_run", HubsMachineOnly),
+    ("thread.changes", HubsMachineOnly),
+    ("thread.rewind_preview", HubsMachineOnly),
+];
+
+/// Commands the local key may send, whatever they name.
+#[rustfmt::skip]
+const COMMANDS_OPEN: &[&str] = &[
+    "account.add", "account.cancel_sign_in", "account.discover_models", "account.finish_sign_in", "account.remove", "account.remove_model", "account.set_model", "account.sign_in", "account.spend_reset", "account.spend_when_best", "account.turn_off", "account.turn_on", "account.update", "account.warm_up",
+    "agent_node.detach",
+    "api_provider.add", "api_provider.remove", "api_provider.remove_model", "api_provider.set_model", "api_provider.test", "api_provider.update",
+    "ask.combine", "ask.edit", "ask.escalate", "ask.raise", "ask.split", "ask.take_back", "ask.update", "ask.withdraw",
+    "assistant.a2a.reply", "assistant.a2a.send", "assistant.contact.block", "assistant.contact.preapprove", "assistant.contact.remove_owner_line", "assistant.contact.revoke_preapproval", "assistant.contact.set_tier", "assistant.contact.update_preapproval", "assistant.line.update", "assistant.note.resolve", "assistant.note.write", "assistant.request.dismiss_match", "assistant.request.reply_once", "assistant.request.reveal", "assistant.routine.toggle", "assistant.routine.upsert", "assistant.subscription.remove", "assistant.subscription.upsert",
+    "attachment.upload",
+    "board.channel_pref", "board.channel_update", "board.create_channel", "board.delete", "board.edit", "board.grant_set", "board.label", "board.mark_read", "board.post", "board.post_many", "board.react", "board.reply", "board.schedule", "board.schedule_cancel", "board.schema_register", "board.task_assign", "board.task_block", "board.task_cancel", "board.task_claim", "board.task_complete", "board.task_create", "board.task_fail", "board.task_move", "board.task_plan", "board.task_release", "board.task_renew", "board.task_reopen", "board.task_unblock", "board.unwatch", "board.watch",
+    "channel.check", "channel.edit", "channel.in_app_react", "channel.in_app_send", "channel.location_request", "channel.pair_cancel", "channel.pair_finish", "channel.react", "channel.remove", "channel.rule_set", "channel.send", "channel.style_set", "channel.unsend",
+    "compartment.create", "compartment.remove", "compartment.update",
+    "composer_draft.clear", "composer_draft.transfer",
+    "connection.remove", "connection.sign_in",
+    "consult.cancel", "consult.pause",
+    "contact.add", "contact.remove",
+    "contact_channel.cards_set", "contact_channel.style_set", "contact_channel.voice_set",
+    "decision.record", "decision.retract",
+    "deliverable.answer_review", "deliverable.archive", "deliverable.commit_revision", "deliverable.note_add", "deliverable.note_discard", "deliverable.note_send_batch", "deliverable.note_update", "deliverable.pin", "deliverable.promote", "deliverable.register", "deliverable.resolve_proposal",
+    "device.deny_pairing", "device.rename", "device.set_push_meta",
+    "dictation.local_model_download", "dictation.local_model_remove", "dictation.set_cleanup", "dictation.set_transcription", "dictation.vocab_add", "dictation.vocab_import_csv", "dictation.vocab_remove",
+    "discussion.create",
+    "fleet.update_cancel", "fleet.update_pause", "fleet.update_resume", "fleet.update_start",
+    "git_account.add", "git_account.remove", "git_account.update",
+    "harness.remove", "harness.set_auth", "harness.set_icon", "harness.set_model", "harness.set_models", "harness.set_sources", "harness.sign_in", "harness.update",
+    "hold.release", "hold.set",
+    "integration.connect", "integration.disconnect", "integration.install", "integration.plugin_add", "integration.plugin_remove", "integration.profile_add", "integration.profile_remove", "integration.profile_secret_clear", "integration.profile_secret_set", "integration.profile_update", "integration.revoke_once", "integration.session_stop", "integration.set_access", "integration.update",
+    "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck", "item.wait",
+    "job.stop",
+    "mcp_server.remove",
+    "member.mark_in_app_read", "member.rename", "member.seen", "member.set_notification_prefs", "member.set_ui_prefs", "member.whats_new_seen",
+    "model.add", "model.remove", "model.update",
+    "node.cua_permission_open", "node.cua_permission_request", "node.cua_refresh", "node.cua_release_lease", "node.cua_restart", "node.detach_agent_managed", "node.disable_on_hub", "node.enable_on_hub", "node.gc_run", "node.pause", "node.rename", "node.resume", "node.retention_configure", "node.revoke", "node.set_skills", "node.storage_refresh", "node.turn_off", "node.vm_configure", "node.vm_stop",
+    "note.add", "note.address",
+    "notice.dismiss", "notice.post", "notice.withdraw",
+    "notifications.test",
+    "outcome.close", "outcome.create", "outcome.hand_over", "outcome.move", "outcome.park", "outcome.propose", "outcome.rank", "outcome.rename", "outcome.reorder", "outcome.resume", "outcome.state",
+    "outward.record",
+    "page.add_version", "page.create", "page.sign_off",
+    "picture.upload",
+    "pill_router.connect", "pill_router.disconnect", "pill_router.set_model", "pill_router.sync", "pill_router.update",
+    "place.add", "place.remove", "place.update",
+    "playbook.copy", "playbook.create", "playbook.file", "playbook.remove", "playbook.update",
+    "plugin.install", "plugin.remove",
+    "pr.link", "pr.unlink",
+    "project.archive", "project.create", "project.pause", "project.propose", "project.rank", "project.rename", "project.resume", "project.set_check_in_ledger", "project.set_check_in_policy", "project.set_compartment", "project.set_description", "project.set_discussion_target", "project.set_gates", "project.set_hive_heartbeat", "project.set_icon", "project.set_memory", "project.set_memory_filters", "project.set_notifications", "project.set_places", "project.set_repos", "project.set_rule", "project.set_stuck_if_silent", "project.set_target", "project.set_vm_network", "project.start", "project.stop",
+    "provider.add", "provider.install", "provider.remove",
+    "queue.cancel", "queue.move", "queue.run_next",
+    "reach.set",
+    "resource.add", "resource.give_back", "resource.remove", "resource.take", "resource.update",
+    "role.create", "role.remove", "role.update",
+    "routine.propose", "routine.remove", "routine.reset_position", "routine.run_now", "routine.test", "routine.turn_off", "routine.turn_on",
+    "rule.mark", "rule.remove",
+    "sandbox.stop", "sandbox.wake",
+    "sandbox_provider.remove", "sandbox_provider.reorder", "sandbox_provider.update",
+    "secret.card_fill", "secret.delete", "secret.intake_link", "secret.login_fill", "secret.restore_version", "secret.save", "secret.set_owner", "secret.set_policy", "secret.store", "secret.totp_code",
+    "settings.propose",
+    "sidebar_page.archive", "sidebar_page.auth_disconnect", "sidebar_page.dataset_put", "sidebar_page.delete", "sidebar_page.ready_ack", "sidebar_page.report_error", "sidebar_page.revert", "sidebar_page.store_set", "sidebar_page.unarchive", "sidebar_page.update_meta",
+    "skill.create", "skill.delete", "skill.put_files", "skill.set_access", "skill.update",
+    "snippet.remove",
+    "source.remove",
+    "thing.link", "thing.report", "thing.unlink", "thing.upsert",
+    "thread.answer_peer", "thread.archive", "thread.ask_peer", "thread.create", "thread.cua_stop", "thread.edit", "thread.fork", "thread.handoff", "thread.integration_choose", "thread.interrupt", "thread.link", "thread.move", "thread.pin", "thread.pin_place", "thread.queued_cancel", "thread.queued_edit", "thread.queued_move", "thread.register", "thread.remove", "thread.rename", "thread.reorder", "thread.restore", "thread.rewind", "thread.seen", "thread.send", "thread.send_attached", "thread.set_auto_settle", "thread.set_prompt_cache_ttl", "thread.set_target", "thread.set_vm_network", "thread.snooze", "thread.steer", "thread.unarchive", "thread.wait_helpers",
+    "threads.settle_idle",
+    "token.revoke",
+    "usage.set_settings",
+    "vault.conflict_resolve", "vault.lock_status", "vault.password_change", "vault.password_disable", "vault.password_enable", "vault.password_set_options", "vault.settings_lock", "vault.settings_unlock", "vault.source_add", "vault.source_delete", "vault.source_probe", "vault.source_sync", "vault.source_update", "vault.unlock_for_ask",
+    "wait.add", "wait.remove",
+    "wake.cancel", "wake.set",
+    "wiki.archive", "wiki.asset_upload", "wiki.check_watch_paths", "wiki.flag_stale", "wiki.move", "wiki.pin", "wiki.review_schedule_set", "wiki.review_start", "wiki.split", "wiki.unarchive", "wiki.verify", "wiki.write",
+    "workspace.name_assistant", "workspace.pause_hub", "workspace.rename", "workspace.resume_hub", "workspace.set_asks_first", "workspace.set_assistant_model", "workspace.set_assistant_picture", "workspace.set_auto_settle", "workspace.set_auto_update", "workspace.set_decision_model", "workspace.set_default_model", "workspace.set_drafts_window", "workspace.set_hub_node", "workspace.set_idle_compact", "workspace.set_read_aloud", "workspace.set_release_channel", "workspace.set_rules_budget", "workspace.set_session_rotation", "workspace.set_target", "workspace.set_timezone", "workspace.turn_off_hub",
+];
+
+/// The hub's own commands that no record command's name says, open to the
+/// local key: an integration set up, signed in to or checked on its machine,
+/// what is only refreshed or asked of the owner, and what ends something.
+#[rustfmt::skip]
+const UNRECORDED_OPEN: &[&str] = &[
+    "integration.extension_pair", "integration.open_privacy_pane", "integration.owner_step", "integration.owner_step_cancel", "integration.owner_step_input", "integration.owner_step_poll", "integration.owner_step_start",
+    "integration.plugin_check", "integration.pr_refresh", "integration.profile_secret_import", "integration.profile_test",
+    "integration.remote_mcp_oauth_cancel", "integration.remote_mcp_oauth_finish", "integration.remote_mcp_oauth_poll", "integration.remote_mcp_oauth_start",
+    "integration.secret_lease_lock", "integration.secret_lease_revoke", "integration.spend_check", "integration.wallet_update", "integration.web_deploy_promote_ask",
+    "media_render.cancel",
+];
+
+/// Reads the local key may make, whatever they name: of the record, or of
+/// what the hub keeps itself.
+#[rustfmt::skip]
+const READS_OPEN: &[&str] = &[
+    "accounts.list",
+    "agent_node.list",
+    "assistant.a2a.capabilities", "assistant.a2a.list", "assistant.audit.list", "assistant.contact.get", "assistant.contact.thread", "assistant.contacts.list", "assistant.lines.list", "assistant.note.list", "assistant.policy.get", "assistant.request.attachment", "assistant.requests.list", "assistant.routines.list", "assistant.subscriptions.list",
+    "attachment.file", "attachment.picture",
+    "board.grants_explain", "board.leases", "board.list_channels", "board.read", "board.schedules", "board.search", "board.stats", "board.tasks", "board.watches",
+    "cards.action", "cards.approval", "cards.get", "cards.list", "cards.revoke",
+    "channel.in_app_feed", "channel.location", "channel.sent",
+    "channels.catalog",
+    "deliverables.get", "deliverables.list", "deliverables.notes", "deliverables.pins", "deliverables.provider_link", "deliverables.provider_purge", "deliverables.provider_status", "deliverables.provider_sync", "deliverables.revisions", "deliverables.signature_status",
+    "device.pairing_requests",
+    "dictation.status", "dictation.vocab",
+    "entities.resolve",
+    "files.upload_ticket",
+    "fleet.check", "fleet.status",
+    "harness.versions",
+    "hub.move_preflight", "hub.reset_plan", "hub.status",
+    "inbox.history",
+    "integration.catalog", "integration.extension_pair", "integration.profile_secrets_status",
+    "items.closed",
+    "job.find_verified", "job.output",
+    "lifecycle.preflight",
+    "media_renders.get", "media_renders.list",
+    "node.capacity",
+    "memory.import_sessions",
+    "outward.list",
+    "page.read",
+    "pill_router.probe",
+    "places.list", "places.targets",
+    "plugins.available",
+    "project.check_in_state", "project.since_seen",
+    "providers.list",
+    "recall.ask", "recall.read", "recall.search",
+    "record.rows",
+    "release.whats_new",
+    "render.image",
+    "reply.formats",
+    "sandbox.destroy", "sandbox.preview", "sandbox.preview_revoke",
+    "sandboxes.list",
+    "secret.history",
+    "secrets.list",
+    "settings.defaults", "settings.list",
+    "sidebar_page.call", "sidebar_page.contract_store_list", "sidebar_page.contract_store_upsert", "sidebar_page.dataset_get", "sidebar_page.diagnostics", "sidebar_page.guide", "sidebar_page.list", "sidebar_page.read", "sidebar_page.store_get",
+    "skill.get_file",
+    "thread.find", "thread.member_messages",
+    "threads.index", "threads.search",
+    "usage.dashboard", "usage.settings", "usage.thread",
+    "view_contract.bind", "view_contract.bindings_list", "view_contract.close", "view_contract.commit", "view_contract.open", "view_contract.prepare", "view_contract.read", "view_contract.unbind", "view_contract.write",
+    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.respond", "view_offer.update", "view_offer.updates",
+    "wiki.asset_list", "wiki.asset_read", "wiki.history", "wiki.index", "wiki.read", "wiki.search",
+];
+
+/// What a verb of the socket (`do`) is to the local key. Beside `command` and
+/// `read`, each is the whole of what it asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Verb {
+    /// Held or open by the name it carries: the lists above.
+    ByName,
+    Held(LocalKeyHold),
+    Open,
+}
+
+/// The socket's verbs, each once.
+const VERBS: &[(&str, Verb)] = &[
+    ("clients", Verb::Open),
+    ("command", Verb::ByName),
+    ("commands", Verb::Open),
+    ("changes", Verb::Open),
+    ("continue", Verb::Open),
+    ("devices", Verb::Open),
+    ("events", Verb::Open),
+    ("follow", Verb::Open),
+    ("found", Verb::Held(HubsMachineOnly)),
+    ("gateway", Verb::Open),
+    ("nodes", Verb::Open),
+    ("pill_router_probe", Verb::Open),
+    ("queue", Verb::Open),
+    ("read", Verb::ByName),
+    ("reads", Verb::Open),
+    ("requests", Verb::Open),
+    ("row", Verb::Open),
+    ("rows", Verb::Open),
+    ("secret", Verb::Open),
+    ("secrets", Verb::Open),
+    ("session", Verb::Held(HubsMachineOnly)),
+    ("sessions", Verb::Open),
+    ("settings", Verb::Open),
+    ("settle", Verb::Open),
+    // Only a move a device started: there is none to go on with otherwise.
+    ("snapshot", Verb::Open),
+    ("status", Verb::Open),
+    ("thread", Verb::Open),
+    ("tool_stats", Verb::Open),
+    ("tools", Verb::Open),
+    ("transcript", Verb::Open),
+    ("usage", Verb::Open),
+];
+
+/// Every command but those the hub alone sends: the record's, and the hub's
+/// own beside them.
+fn commands() -> Vec<&'static str> {
+    let mut names: Vec<&str> = pill_proto::registry().into_iter().filter(|spec| spec.caller != Caller::Hub).map(|spec| spec.name).collect();
+    names.extend(crate::integrations::UNRECORDED_COMMANDS);
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// The verbs `Socket::answer` takes, and `follow`, which `serve` does: read
+/// from its source, as a `match` has no list of its own.
+fn verbs() -> Vec<&'static str> {
+    let source = include_str!("socket.rs");
+    let from = source.find("            \"command\" => match Box::pin(self.command(").expect("the verbs begin with `command`");
+    let to = from + source[from..].find("is not something this socket does").expect("and end with any other");
+    let mut verbs: Vec<&str> = source[from..to].lines().filter_map(|line| line.strip_prefix("            \"")?.split_once("\" =>").map(|(verb, _)| verb)).collect();
+    assert!(source.contains("if verb == \"follow\""));
+    verbs.push("follow");
+    verbs
+}
+
+/// Every read: a thread's tools, the member's, and the app's own, and any
+/// the hub answers by a name that is in none of those lists
+/// ([`answered`]).
+fn every_read() -> Vec<&'static str> {
+    let mut names: Vec<&str> = reads::read_names();
+    for more in [reads::PARITY_READS, reads::MEMBER_ONLY_READS, reads::ONCE_MEMBER_ONLY_READS, reads::APP_ONLY_READS, reads::SANDBOX_ONLY_READS, reads::VIEW_CONTRACT_READS, reads::VIEW_OFFER_READS, &crate::cards::app::READS] {
+        names.extend(more);
+    }
+    names.extend(answered(include_str!("board.rs")));
+    names.extend(answered(include_str!("reads.rs")));
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// The reads a source file answers by name (`"a.b" | "a.c" => built_on_heap(`
+/// in a `match` of theirs).
+fn answered(source: &'static str) -> Vec<&'static str> {
+    let arms = source.lines().filter_map(|line| line.trim_start().split_once("=> built_on_heap(").map(|(names, _)| names)).filter(|names| names.starts_with('"'));
+    arms.flat_map(|names| names.split('"').skip(1).step_by(2)).filter(|name| name.contains('.')).collect()
+}
+
+fn commands_held() -> Vec<(&'static str, LocalKeyHold)> {
+    LOCAL_KEY_HOLDS.iter().chain(COMMANDS_HELD).copied().collect()
+}
+
+/// Each of `names` is in `held` or in `open`, once, and nothing else is.
+fn each_is_one(what: &str, names: &[&str], held: &[(&str, LocalKeyHold)], open: &[&str]) {
+    let said: Vec<&str> = held.iter().map(|(name, _)| *name).chain(open.iter().copied()).collect();
+    let unsaid: Vec<&&str> = names.iter().filter(|name| !said.contains(name)).collect();
+    assert!(unsaid.is_empty(), "say what the hub's local key may do with these {what} once a device is paired (hub/src/local_key.rs): {unsaid:?}");
+    for name in &said {
+        assert!(names.contains(name), "`{name}` is none of the {what}");
+        assert_eq!(said.iter().filter(|other| *other == name).count(), 1, "`{name}` is said twice");
+    }
+}
+
+#[test]
+fn every_command_and_read_is_said_to_be_held_from_the_local_key_or_open_to_it() {
+    each_is_one("commands", &commands(), &commands_held(), &[COMMANDS_OPEN, UNRECORDED_OPEN].concat());
+    assert!(answered(include_str!("board.rs")).contains(&"integration.extension_pair"), "the reads the hub answers were not found");
+    each_is_one("reads", &every_read(), READS_HELD, READS_OPEN);
+}
+
+#[test]
+fn every_verb_of_the_socket_is_said_to_be_held_from_the_local_key_or_open_to_it() {
+    let verbs = verbs();
+    assert!(verbs.len() > 25, "the socket's verbs were not found: {verbs:?}");
+    let said: Vec<&str> = VERBS.iter().map(|(verb, _)| *verb).collect();
+    for verb in &verbs {
+        assert_eq!(said.iter().filter(|one| *one == verb).count(), 1, "say once what the hub's local key may do with the socket's `{verb}` (hub/src/local_key.rs)");
+    }
+    for verb in &said {
+        assert!(verbs.contains(verb), "`{verb}` is no verb of the socket's");
+    }
+}
+
+/// What is said to be held is tried, by name, by the tests of what holds it.
+/// (The record's own list is matched there command by command.)
+#[test]
+fn whatever_is_said_to_be_held_from_the_local_key_is_tried() {
+    let tried = [include_str!("../../record/tests/local_key.rs"), include_str!("../tests/walls/local_key_gate.rs")].concat();
+    let verbs: Vec<(&str, LocalKeyHold)> = VERBS.iter().filter_map(|(verb, what)| if let Verb::Held(hold) = what { Some((*verb, *hold)) } else { None }).collect();
+    for (name, _) in commands_held().iter().chain(READS_HELD).chain(&verbs) {
+        assert!(tried.contains(&format!("\"{name}\"")), "`{name}` is said to be held, and nothing tries it");
+    }
+}
+
+/// What the socket weighs before the record is asked is held.
+#[test]
+fn whatever_the_socket_weighs_is_said_to_be_held() {
+    let held = commands_held();
+    for name in crate::socket::WEIGHED.iter().chain(crate::socket::HELD_BY_NAME) {
+        assert!(held.iter().any(|(one, _)| one == name), "`{name}` is weighed, and not said to be held");
+    }
+}
+
+/// One of the hub's own commands is no record command to weigh: held, it is
+/// by its name or not at all.
+#[test]
+fn whatever_no_record_command_is_and_is_held_is_held_by_name() {
+    let recorded: Vec<&str> = pill_proto::registry().into_iter().map(|spec| spec.name).collect();
+    for (name, _) in COMMANDS_HELD {
+        assert!(recorded.contains(name) || crate::socket::HELD_BY_NAME.contains(name), "`{name}` is no record command: the socket holds it by its name alone (`HELD_BY_NAME`)");
+    }
+}
+
+/// `SECURITY.md` names every command, read and verb that is held, and each of
+/// the hub's own commands that is open.
+#[test]
+fn security_md_names_whatever_is_held_from_the_local_key() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../SECURITY.md");
+    let whole = std::fs::read_to_string(path).unwrap_or_else(|why| panic!("{path}: {why}"));
+    let from = whole.find("## The hub's local socket, and paired devices").expect("its section");
+    let section = whole[from + 3..].split("\n## ").next().unwrap();
+    let missing: Vec<&str> = commands_held().iter().chain(READS_HELD).map(|(name, _)| *name).filter(|name| !section.contains(&format!("`{name}`"))).collect();
+    assert!(missing.is_empty(), "held from the local key, and SECURITY.md does not say so: {missing:?}");
+    let missing: Vec<&&str> = UNRECORDED_OPEN.iter().chain(VERBS.iter().filter(|(_, what)| matches!(what, Verb::Held(_))).map(|(verb, _)| verb)).filter(|name| !section.contains(&format!("`{name}`"))).collect();
+    assert!(missing.is_empty(), "SECURITY.md does not name these: {missing:?}");
+}

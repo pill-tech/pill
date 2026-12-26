@@ -11,7 +11,7 @@
 //   rows changed and it can be drawn at all.
 // - How it stands, as one pill of tokens at its top end (never sentences), the most telling alone: Update needed (its
 //   node too old), Catching up (lagged, until watched again), Reconnecting (its machine away), Watch only (remote
-//   commands off on its machine: watched and closable, never typed into). Ended, Exited 0 with Restart and Close stand
+//   commands off on its machine: watched and closable, never typed into). Ended, Exited 0 (Closed, where closed elsewhere) with Restart and Close stand
 //   at its foot, its output kept to read and copy.
 // - Beside another in Split, the one without the keyboard stands on a quieter ground (`theme.ts` `termGround`).
 
@@ -25,19 +25,20 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import "@xterm/xterm/css/xterm.css";
-import type { TerminalEvent, TerminalSessionInfo } from "@pill/sync";
+import type { TerminalSessionInfo } from "@pill/sync";
 import { the } from "../sync";
 import { Ic } from "../ui";
 import { takeCopies } from "./clipboard";
 import { muteHostQueries, stripHostReplies, typedOnly } from "./hostReplies";
 import { ViewerInput, arrowKey, binaryBytes, fromBase64, inputPieces, sizeToSend, textBytes, withModifiers } from "./input";
-import { Watch, paneAfter, paneOf } from "./pane";
+import { Watch, exitOf, paneAfter, paneOf } from "./pane";
 import type { Pane } from "./pane";
 import { NODE_TOO_OLD, REMOTE_OFF, isGone, reasonOf, wordOf } from "./reasons";
 import { Replay } from "./replay";
 import { patchSession, putSession } from "./sessions";
 import { findColors, termColors, termFont, termGround, termPx } from "./theme";
 import { terminals } from "./live";
+import type { HeldEvent } from "./registry";
 import { paletteKey, terminalPalette } from "../appearance/active";
 import { prefsInForce } from "../appearance/store";
 
@@ -337,9 +338,17 @@ export function TerminalView(props: {
         missed = true;
       }
     };
+    // Being watched again after the line or its machine was away: what comes was said meanwhile, not now.
+    let resuming = false;
     /** Output from before is all given: once it is drawn, what comes is said now, and the pane may be fitted. */
     const endReplay = () => replay.end((drawn) => write("", drawn), () => ((mayFit = true), fitNow()));
-    const heard = (k: TerminalEvent["event"]) => {
+    const heard = (k: HeldEvent) => {
+      if (k.kind === "over") {
+        // Ended and let go of: all it said is given, and no `resubscribed` follows.
+        resuming = false;
+        if (now.catching) stand({ ...now, catching: false });
+        return endReplay();
+      }
       stand(paneAfter(now, k));
       if (k.kind === "data") write(fromBase64(k.data_b64));
       else if (k.kind === "exit") patchSession(node, id, { exited: true, busy: false, exit_code: k.exit_code });
@@ -351,7 +360,11 @@ export function TerminalView(props: {
         // drawn yet would be drawn over it.
         replay.begin();
         write(RESET);
+      } else if (k.kind === "resubscribing") {
+        resuming = true;
+        replay.begin();
       } else if (k.kind === "resubscribed") {
+        resuming = false;
         watch.on = true;
         putSession(k.session);
         endReplay();
@@ -363,6 +376,7 @@ export function TerminalView(props: {
       } else if (k.kind === "gone") watch.over(k.reason);
     };
     const hold = terminals().hold(node, id, heard);
+    resuming ||= hold.resuming;
     if (hold.catchingUp || hold.waiting) stand({ ...now, catching: hold.catchingUp, offline: hold.waiting });
     const caughtUp = t.onWriteParsed(() => {
       if (!missed) return;
@@ -370,7 +384,7 @@ export function TerminalView(props: {
       replay.begin();
       write(RESET);
       hold.again();
-      if (!now.catching) endReplay();
+      if (!now.catching && !resuming) endReplay();
     });
     hold.ready.then(
       (info) => {
@@ -382,9 +396,9 @@ export function TerminalView(props: {
           sent = { cols: info.cols, rows: info.rows };
           putSession(info);
         }
-        if (info.exited && !now.exited) stand({ ...now, exited: { code: info.exit_code ?? 0 } });
-        // Lagging, its window is still to come: `resubscribed` ends it.
-        if (!now.catching) endReplay();
+        if (info.exited && !now.exited) stand({ ...now, exited: { code: info.exit_code ?? null } });
+        // Lagging or being watched again, more of it is still to come: `resubscribed` ends it.
+        if (!now.catching && !resuming) endReplay();
       },
       (err: unknown) => {
         if (!term) return;
@@ -525,15 +539,15 @@ export function TerminalView(props: {
     },
   );
 
-  const exitWords = () => {
+  const exit = () => {
     const x = pane().exited;
-    if (!x) return "";
-    return x.signal ? `Signal ${x.signal}` : `Exited ${x.code}`;
+    return x ? exitOf(x) : null;
   };
-  const clean = () => pane().exited?.code === 0 && !pane().exited?.signal;
   /** How it stands now, the one thing that matters most: its token, a quieter one beside it, and what to do. */
   const stands = (): { icon: string; tone?: "fault" | "busy"; word: string; more?: string; act?: { word: string; run?: () => void } } | null => {
     const p = pane();
+    // Ended, its foot says how; its machine, or its place there, going away since changes nothing of it.
+    if (p.exited) return null;
     if (p.gone !== null) return { icon: "i-fault", tone: "fault", word: wordOf(p.gone, "Unavailable"), ...(p.gone.includes(NODE_TOO_OLD) ? { act: { word: "Updates", run: props.onUpdates } } : {}) };
     if (p.catching) return { icon: "i-loop", tone: "busy", word: "Catching up" };
     if (p.offline) return { icon: "i-pulse", tone: "busy", word: "Reconnecting" };
@@ -569,9 +583,9 @@ export function TerminalView(props: {
       </Show>
       <Show when={pane().exited}>
         <div class="tm-exit">
-          <span class="tm-exit-w" role="status" data-tone={clean() ? undefined : "fault"}>
-            <Ic i={clean() ? "i-check" : "i-fault"} class="u-ic" />
-            <span class="num">{exitWords()}</span>
+          <span class="tm-exit-w" role="status" data-tone={exit()?.clean ? undefined : "fault"}>
+            <Ic i={exit()?.icon ?? "i-term"} class="u-ic" />
+            <span class="num">{exit()?.word}</span>
           </span>
           <button type="button" class="tm-pill" data-pri="" onClick={() => props.onRestart?.()}>
             Restart

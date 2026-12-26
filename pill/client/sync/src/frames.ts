@@ -831,14 +831,35 @@ export interface SecretIntakeSpec {
   card_label?: string | null;
   /** An unlock's: how many wrong passwords the link still takes. */
   attempts_remaining?: number | null;
+  /** A card's share, as it stands now: what a `card_approve` form shows. */
+  card?: CardApprovalSpec | null;
 }
 /** What a one-use end-to-end form is for (`SecretIntakeMode`). */
-export type SecretIntakeMode = "intake" | "vault_unlock" | "vault_password_setup";
+export type SecretIntakeMode = "intake" | "vault_unlock" | "vault_password_setup" | "card_approve";
+/** An answer to a card's share, by its option's id. */
+export type CardShareChoice = "allow_once" | "always" | "in_app_only" | "decline";
+/** A card's share: the link's terms as the hub kept them, and the answers its ask takes now, in order (`CardApprovalSpec`). */
+export interface CardApprovalSpec {
+  title: string;
+  kind: string;
+  /** Left out: the link never ends. */
+  expires_in_days?: number | null;
+  expires_label: string;
+  /** Whose password the link has as asked; left out, none. */
+  password?: "member" | "agent" | null;
+  /** The member's own password is taken off, or replaced by the agent's. */
+  replaces_yours: boolean;
+  preview_hidden: boolean;
+  /** The link is out already: a no leaves it out. */
+  already_public: boolean;
+  options: Array<{ id: string; label: string }>;
+}
 /** What a vault item is unlocked for (`VaultUnlockAction`); `use`: whichever its kind takes. */
 export type VaultUnlockAction = "card_fill" | "login_fill" | "totp" | "secret_env" | "use";
 /**
  * Where a submitted secret was kept: its name, kind, label and safe metadata (never the value). An unlock's says until
- * when it lasts, or that it was `denied`; a setup's, the recovery key, told this once.
+ * when it lasts, or that it was `denied`; a setup's, the recovery key, told this once; a card share's, in `meta`, its
+ * `choice` and whether a password was set (`password_set`), never the password.
  */
 export interface SecretIntakeKept { name: string; kind: string; label?: string | null; meta?: Json; unlocked_until?: number | null; denied?: boolean; recovery_key?: string | null }
 /** The workspace row's `vault_lock` (`VaultLockSettings`): left out while no Vault password is on. */
@@ -984,7 +1005,7 @@ export type QuickReply = QuickReplyField;
 /**
  * A notification, for a client that said `notifications_v1`: the same JSON a push seals (`pill.push.v1`). Kept nowhere.
  * `kind` is a category's (`inbox_notice`, `inbox_ask_blocking`, `inbox_ask_nonblocking`, `thread_done`, `discussion_done`,
- * `agent_activity`, `task_done`, `agent_ping`, `in_app_assistant`) or `dismiss`. `sound` is `default`, `subtle` or `none`.
+ * `agent_activity`, `task_done`, `agent_ping`, `in_app_assistant`, `update_available`) or `dismiss`. `sound` is `default`, `subtle` or `none`.
  */
 export interface NotifyFrame {
   t: "notify"; v: number; id: string; kind: string; title?: string; body?: string; project_id?: string; project_name?: string;

@@ -263,7 +263,8 @@ for (const [view, width, height, finger] of VIEWS) {
       check(`${tag} Priority clear of its row's ${finger ? "hairlines" : "edges"} (${priMin}px)`, g.priTop === null || (g.priTop >= priMin && g.priBottom >= priMin), [g.priTop, g.priBottom]);
       check(`${tag} no "now ago"`, !/now ago/.test(g.text));
       check(`${tag} no raw id in Active`, !IDS.test(g.activeText), (g.activeText.match(IDS) ?? [])[0]);
-      check(`${tag} no mid-dot anywhere on the page`, !/·/.test(g.text), (g.text.match(/.{0,20}·.{0,20}/) ?? [])[0]);
+      // A phone's rows part their facts with one (design-system-and-ux §1); a table has its columns.
+      if (view !== "phone") check(`${tag} no mid-dot anywhere on the page`, !/·/.test(g.text), (g.text.match(/.{0,20}·.{0,20}/) ?? [])[0]);
       // N-1: what the provider lists as running, then those neither a thread's nor a job's, apart (no mid-dot).
       check(`${tag} Active says how many run and how many are outside Pill`, g.note === "12 running, 7 outside Pill" && J(g.noteParts) === J(["12 running", "7 outside Pill"]), [g.note, g.noteParts]);
       if (finger) check(`${tag} a finger's pager says the page it is on`, g.pageOf === "Page 1 of 2", g.pageOf);

@@ -1819,8 +1819,17 @@ fn the_hubs_words_are_zeron_protos() {
     assert_eq!(POISONED_HISTORY, protos_list("POISONED_HISTORY_SAID"));
     assert_eq!(POISONED_HISTORY.len(), 29);
     assert_eq!(PERMANENT.len(), 54);
-    assert_eq!(MCP_INIT_TRANSIENT.len(), 30);
+    assert_eq!(MCP_INIT_TRANSIENT.len(), 40);
+    // The words Pill's own MCP proxies fail with are among them.
+    for said in [crate::mcp_proxy::NO_ANSWER, crate::mcp_proxy::TOO_SLOW, crate::mcp_proxy::BUSY, crate::mcp_proxy::REMOTE_AWAY, crate::mcp_proxy::HOST_LEFT, crate::mcp_proxy::NOT_READY] {
+        let said = said.to_lowercase();
+        assert!(MCP_INIT_TRANSIENT.iter().any(|passing| said.starts_with(passing)), "{said}");
+    }
+    // Its machine offline past the hub's wait for it is no passing cause.
+    let away = crate::mcp_proxy::HOST_AWAY.to_lowercase();
+    assert!(!MCP_INIT_TRANSIENT.iter().any(|passing| away.contains(passing)), "{away}");
     assert_eq!(MCP_INIT_CONTEXT_CUT, protos_list("MCP_INIT_CONTEXT_CUT"));
+    assert_eq!(MCP_INIT_NO_ANSWER, protos_str("MCP_INIT_NO_ANSWER"));
     // B96 follow-up 9: the engine retires an Antigravity session on a
     // file-decode refusal by these words and vetoes; the hub runs the turn
     // again on exactly what it retires the session for.
@@ -2001,6 +2010,7 @@ fn the_hubs_own_texts_each_have_their_own_summary() {
     // B96 follow-up 9: a file its provider could not decode is no passing
     // provider error: told as a thread resumed after an error.
     assert_eq!(system_summary(FILE_DECODE_AGAIN), "Thread was resumed after error");
+    assert_eq!(system_summary(CONTENT_BLOCKED_AGAIN), "Thread was resumed after error");
     for (text, summary) in said {
         assert_eq!(system_summary(text), summary, "{text}");
     }
@@ -3190,7 +3200,7 @@ fn a_group_senders_note_is_resolved_from_the_record() {
     w.made(w.me.clone(), Command::ContactAdd(ContactAdd { id: None, name: "You".into(), addresses: vec![pill_proto::Address { channel: "iMessage".into(), address: "+15550133".into(), kind: Some("phone".into()) }], place: None, projects: Vec::new() }));
     w.made(w.me.clone(), Command::ContactAdd(ContactAdd { id: None, name: "the owner".into(), addresses: vec![pill_proto::Address { channel: "iMessage".into(), address: "+15550134".into(), kind: Some("phone".into()) }], place: None, projects: Vec::new() }));
     let member = |address: &str, name: &str| pill_proto::GroupMemberName { channel: "iMessage".into(), address: address.into(), kind: Some("phone".into()), name: Some(name.into()) };
-    let names = pill_proto::ContactAssistantUpdate { contact: group.clone(), name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), member_names: vec![member("+15550177", "Coach"), member("+15550178", "You")] };
+    let names = pill_proto::ContactAssistantUpdate { contact: group.clone(), name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: vec![member("+15550177", "Coach"), member("+15550178", "You")] };
     w.send(w.me.clone(), Command::AssistantContactUpdate(names)).unwrap();
     let from = |address: &str, name: Option<&str>, key: Option<&str>| {
         let channel = ChannelSteer { via_group: key.map(str::to_owned), via_from_name: name.map(str::to_owned), ..on_line("iMessage", address, Some("g-m"), pill_proto::InboundEvent::Message, Vec::new()) };
@@ -3206,12 +3216,19 @@ fn a_group_senders_note_is_resolved_from_the_record() {
     assert_eq!(note(&w.store, &from("+15550134", None, Some("g-1"))), climbing("+15550134", GroupWho::Contact("the owner".into())));
     assert_eq!(note(&w.store, &from("+15550111", Some("the owner"), Some("g-1"))), climbing("+15550111", GroupWho::SelfChosen("the owner".into())));
     assert_eq!(note(&w.store, &from("+15550122", None, Some("g-1"))), climbing("+15550122", GroupWho::Handle));
+    // By SMS, nothing proves who sent it: neither him, a name he gave nor a
+    // contact of his, whatever the handle it gave is known by.
+    let sms = |address: &str, key: &str| QueuedMessage { via_unproven: true, ..from(address, Some("Rowan"), Some(key)) };
+    assert_eq!(note(&w.store, &sms(OWNER_PHONE, "g-1")), climbing(OWNER_PHONE, GroupWho::Unproven(None)));
+    assert_eq!(note(&w.store, &sms("+15550199", "g-1")), climbing("+15550199", GroupWho::Unproven(Some("Ana".into()))));
+    assert_eq!(note(&w.store, &sms(OWNER_PHONE, "g-9")).map(|n| n.who), Some(GroupWho::Unproven(None)), "a group with no contact");
     // The group's key matched as the gate matches it: case aside.
     assert_eq!(note(&w.store, &from("+15550122", None, Some("G-1"))), climbing("+15550122", GroupWho::Handle));
     // The owner named in the group keeps being him.
-    let mine = pill_proto::ContactAssistantUpdate { contact: group.clone(), name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), member_names: vec![member(OWNER_PHONE, "Jordan")] };
+    let mine = pill_proto::ContactAssistantUpdate { contact: group.clone(), name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: vec![member(OWNER_PHONE, "Jordan")] };
     w.send(w.me.clone(), Command::AssistantContactUpdate(mine)).unwrap();
     assert_eq!(note(&w.store, &from(OWNER_PHONE, None, Some("g-1"))), climbing(OWNER_PHONE, GroupWho::Owner { named: Some("Jordan".into()) }));
+    assert_eq!(note(&w.store, &sms(OWNER_PHONE, "g-1")), climbing(OWNER_PHONE, GroupWho::Unproven(None)), "nor by the name he gave himself");
     // A group of no kind on its address is a group all the same.
     w.made(w.me.clone(), Command::ContactAdd(ContactAdd { id: None, name: "Book club".into(), addresses: vec![pill_proto::Address { channel: "iMessage".into(), address: "g-3".into(), kind: None }], place: None, projects: Vec::new() }));
     assert_eq!(note(&w.store, &from("+15550122", None, Some("g-3"))).map(|n| n.group), Some("Book club".to_owned()));
@@ -3275,6 +3292,13 @@ fn a_steers_raw_sender_name_is_read_kept_and_folded_per_sender() {
     // The same sender in another group, or 1:1, is another stretch.
     let elsewhere = fold_runs(vec![late("a", "One", group.clone(), said("+15550199", None)), late("b", "Two", group.clone(), ChannelSteer { via_group: Some("g-2".into()), ..said("+15550199", None) })], 0);
     assert_eq!(elsewhere.len(), 2);
+    // One by SMS that nothing proves never folds with one that is proven, and
+    // stays so from its event to its message.
+    let sms = ChannelSteer { via_unproven: true, ..said("+15550199", None) };
+    let apart = fold_runs(vec![late("a", "One", group.clone(), said("+15550199", None)), late("b", "Two", group.clone(), sms.clone()), late("c", "Three", group.clone(), sms.clone())], 0);
+    assert_eq!(apart.iter().map(|run| (run.ids.len(), run.channel.via_unproven)).collect::<Vec<_>>(), [(1, false), (2, true)]);
+    let read = ChannelSteer::of_detail(&serde_json::json!({ "via": "iMessage", "via_from": phone("+15550199"), "via_group": "g-1", "via_unproven": true }));
+    assert!(read.via_unproven && read.message("q", "x", &group, 0, Vec::new()).via_unproven);
     // Back into a message of the thread's, as the queue keeps it.
     assert_eq!(runs[0].channel.message("q", "x", &group, 0, Vec::new()).via_from_name.as_deref(), Some("Maya B"));
 }
@@ -3294,19 +3318,22 @@ fn a_turns_message_carries_the_raw_sender_name_never_the_resolved_one() {
         .parse()
         .unwrap();
     let named = pill_proto::GroupMemberName { channel: "iMessage".into(), address: "+15550177".into(), kind: Some("phone".into()), name: Some("Coach".into()) };
-    w.send(w.me.clone(), Command::AssistantContactUpdate(pill_proto::ContactAssistantUpdate { contact: group, name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), member_names: vec![named] })).unwrap();
+    w.send(w.me.clone(), Command::AssistantContactUpdate(pill_proto::ContactAssistantUpdate { contact: group, name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: vec![named] })).unwrap();
     let channel = ChannelSteer { via_group: Some("g-1".into()), via_from_name: Some("~Kai".into()), ..on_line("iMessage", "+15550177", Some("g-m"), pill_proto::InboundEvent::Message, Vec::new()) };
     let message = channel.message("q-1", "On my way", &outside("Climbing"), 0, Vec::new());
     // The note says the owner's name for them...
     let note = group_note(&w.store, &message).unwrap().unwrap();
     assert_eq!(note.who, GroupWho::OwnerNamed("Coach".into()));
     // ...and the node is given their address and the line's own name.
-    let (via_from, sender_name) = turn_sender(message.via_from.as_ref(), message.via_from_name.as_deref());
+    let (via_from, sender_name) = turn_sender(message.via_from.as_ref(), message.via_from_name.as_deref(), false);
     assert_eq!((via_from, sender_name.as_deref()), (Some(phone("+15550177")), Some("~Kai")));
-    let (via_from, sender_name) = turn_sender(channel.via_from.as_ref(), channel.via_from_name.as_deref());
+    let (via_from, sender_name) = turn_sender(channel.via_from.as_ref(), channel.via_from_name.as_deref(), false);
     assert_eq!((via_from, sender_name.as_deref()), (Some(phone("+15550177")), Some("~Kai")));
-    assert_eq!(turn_sender(None, Some("~Kai")), (None, None), "a name with no address is no one's");
-    assert_eq!(turn_sender(None, None), (None, None));
+    assert_eq!(turn_sender(None, Some("~Kai"), false), (None, None), "a name with no address is no one's");
+    assert_eq!(turn_sender(None, None, true), (None, None));
+    // One nothing proves says so by its kind, so no reader takes it for his.
+    let unproven = turn_sender(channel.via_from.as_ref(), None, true).0.unwrap();
+    assert_eq!((unproven.kind.as_str(), unproven.address.as_str()), (pill_proto::UNPROVEN_SENDER_KIND, "+15550177"));
 }
 
 /// Bug 1 M1 follow-up: whether a durable steer that went out holds back

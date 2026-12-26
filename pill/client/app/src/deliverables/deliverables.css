@@ -611,6 +611,8 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
    its words and a button (the Retry drawn as a pane-wide oval). One rule (#18388 M6). */
 .dlv-state{display:grid;gap:10px;align-self:start;align-content:start;box-sizing:border-box;margin:0;padding:24px var(--u-gutter)}
 .dlv-state.dlv-trouble{justify-items:start}
+/* A file's bytes still coming in (adapters/shared.tsx `Streaming`), in the middle of the place it will fill. */
+.dla-stream{flex:none;align-self:center;justify-self:center;margin:auto;width:min(360px,calc(100% - 2*var(--u-gutter)))}
 /* The bar a host that can close the file gets while it opens or after it failed: the surface's own bar, then the state. */
 .dlv-state-shell{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;min-width:0;min-height:0;container-type:inline-size;container-name:dlv;
   background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
@@ -634,6 +636,15 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-fallback-said{display:grid;gap:4px}
 .dlv-fallback-next{margin:0;color:var(--u-text-2);text-wrap:pretty}
 .dlv-office>.dlv-fallback{flex:none;align-self:stretch}
+/* Nor does its bar fill: in the middle, where every other viewer's stands and the tile after Cancel does. */
+.dlv-office>.dla-stream{flex:none}
+/* What a file is and how large, where its bytes are not read (`FileTile`): opened, in the bar's own place and width, so a
+   press of Cancel moves nothing to a corner. A phone's two presses share one line, each half of it. */
+.dlv-fallback.dla-tile.is-opened{flex:none;align-self:center;justify-self:center;box-sizing:border-box;width:min(360px,calc(100% - 2*var(--u-gutter)));margin:auto}
+@container dlv (max-width:400px){
+  .dla-tile.is-opened>.dlv-fallback-actions.is-pair{grid-column:1/-1;justify-self:stretch}
+  .dla-tile.is-opened>.dlv-fallback-actions.is-pair>.dlv-btn{flex:1 1 0}
+}
 .dlv-fallback-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 /* Expanded it is all there is to see: in the middle of its room, never in a corner of an empty screen. */
 .dlv:not([data-placement=inline]) .dlv-canvas:has(>.dlv-fallback){display:grid;place-items:center}

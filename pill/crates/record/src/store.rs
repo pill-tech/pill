@@ -1470,6 +1470,8 @@ impl SqliteStore {
                 update_available: None,
                 fleet: None,
                 auto_update: Default::default(),
+                auto_update_schedule: Default::default(),
+                auto_update_download: false,
                 folder_access: Default::default(),
             };
             ctx.put(&mut row)?;
@@ -2898,12 +2900,12 @@ impl SqliteStore {
         Ok(crate::reduce::assistant::owner_contact_on(&self.conn)?)
     }
 
-    /// Whether `command` could make what someone else sends arrive as the
-    /// owner's own word (`direct::speaks_for_him`): a paired device's to
-    /// do. The record holds it to one itself as the change is made; the
-    /// hub's socket asks first, before a pasted key is kept.
-    pub fn speaks_for_the_owner(&self, command: &Command) -> Result<bool, StoreError> {
-        Ok(reduce::direct::speaks_for_him(&self.conn, command)?)
+    /// Whether `command` is a paired device's to send, never the hub's local
+    /// key's alone while one is paired (`direct::for_a_device`). The record
+    /// holds it to one itself as the change is made; the hub's socket asks
+    /// first, before a pasted key is kept or a machine is asked anything.
+    pub fn asks_for_a_device(&self, command: &Command) -> Result<bool, StoreError> {
+        Ok(reduce::direct::for_a_device(&self.conn, command)?)
     }
 
     /// Whether a thread, as its row is given (which may be newer than, or

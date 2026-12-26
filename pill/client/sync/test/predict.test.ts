@@ -1150,6 +1150,22 @@ test("member notification defaults: other asks, Agent activity and tasks are kep
   assert.deepEqual(sub(sub(copy.read("member", MEMBER), "notification_prefs"), "project_overrides"), { prj_a: { categories: { agent_activity: true } } });
 });
 
+test("updates: the in-app alerts kept only when off, the push only when on; a device's to choose, never a project's", () => {
+  const copy = new Copy([["member", MEMBER, ME]]);
+  copy.send("cmd_up_1", "member.set_notification_prefs", { updates_in_app: false });
+  assert.deepEqual(copy.read("member", MEMBER)!.notification_prefs, { enabled: true, suppress_when_focused_elsewhere: true, updates_in_app: false });
+  // Another choice keeps it.
+  copy.send("cmd_up_2", "member.set_notification_prefs", { categories: { updates: true } });
+  assert.deepEqual(copy.read("member", MEMBER)!.notification_prefs, { enabled: true, categories: { updates: true }, suppress_when_focused_elsewhere: true, updates_in_app: false });
+  copy.send("cmd_up_3", "member.set_notification_prefs", { updates_in_app: true, categories: { updates: false } });
+  assert.equal(has(copy.read("member", MEMBER), "notification_prefs"), false, "both back at their defaults");
+  const get = (kind: string, key: string) => (kind === "member" && key === MEMBER ? ME : undefined);
+  const predict = (args: Json) => PREDICT["member.set_notification_prefs"]!(args, { id: "cmd_upx", member: MEMBER, now: 1, all: () => [], get });
+  assert.deepEqual(predict({ project_overrides: { prj_a: { categories: { updates: true } } } }), []);
+  assert.deepEqual(predict({ updates_in_app: "no" }), []);
+  assert.equal(predict({ device_overrides: { dev_a: { categories: { updates: true } } } }).length, 1);
+});
+
 test("isUnsafe is the record's `routine::is_unsafe`, code point for code point, U+0000..10FFFF", () => {
   // Read from the sources (dist/test -> pill/): Cc, `is_bidi` and `is_invisible` (`pill_proto::is_invisible` with
   // U+2028 and U+2029); a form these cannot read fails the test.
@@ -1192,7 +1208,7 @@ test("member notification defaults: predict.ts names the record's categories, ea
   const ts = readFileSync(resolve(pill, "client/sync/src/predict.ts"), "utf8");
   const names = rust.slice(rust.indexOf("pub fn as_str(self)"), rust.indexOf("pub fn on_by_default(self)"));
   const variants = [...names.matchAll(/NotificationCategory::(\w+) => "([a-z_]+)"/g)].map((m) => [m[1]!, m[2]!] as const);
-  assert.equal(variants.length, 9, "the record's nine");
+  assert.equal(variants.length, 10, "the record's ten");
   const onBlock = rust.slice(rust.indexOf("pub fn on_by_default(self)"), rust.indexOf("pub fn kind(self)"));
   const onArm = onBlock.slice(0, onBlock.indexOf("=> true"));
   const offArm = onBlock.slice(onBlock.indexOf("=> true"), onBlock.indexOf("=> false"));

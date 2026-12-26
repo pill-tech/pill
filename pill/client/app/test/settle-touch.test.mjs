@@ -1620,9 +1620,9 @@ test("the desktop Inbox, a project with no icon: its letter's tile, an answer's 
 });
 
 // The same letter on a row under a finger: swiped either way it once kept its tile's resting colour, 1.04:1 on the lit row.
-test("the Inbox by finger, a project with no icon: its letter's tile stands off a swiped row, either way, on a desktop's width, a tablet and a phone, in Ink and Paper; back as it was once shut", async (t) => {
-  const faults = [];
-  for (const [what, width, height] of [["desktop", 1440, 900], ["tablet", 834, 1194], ["phone", 390, 844]]) {
+for (const [what, width, height] of [["desktop", 1440, 900], ["tablet", 834, 1194], ["phone", 390, 844]]) {
+  test(`the Inbox by finger, a project with no icon: its letter's tile stands off a swiped row, either way, on a ${what === "desktop" ? "desktop's width" : what}, in Ink and Paper; back as it was once shut`, async (t) => {
+    const faults = [];
     const app = await openAppWithRoom({ width, height, quiet: true, signal: t.signal });
     try {
       await touchOnly(app);
@@ -1668,12 +1668,12 @@ test("the Inbox by finger, a project with no icon: its letter's tile stands off 
         console.log(`swiped letter ${at} ${J(seen)}`);
       }
       assert.ok(ids.every((id) => rows(app.hub, "ask").find((a) => a.id === id)?.state === "open"), "nothing answered");
+      assert.deepEqual(faults, []);
     } finally {
       await app.close();
     }
-  }
-  assert.deepEqual(faults, []);
-});
+  });
+}
 
 // Every kit icon button under an iPad's trackpad: the fill a mouse's hover has, in the circle it paints, its icon bright.
 test("an iPad's trackpad over the kit's icon buttons: Find, Dismiss, Approve, Wrap and Copy fill to their own circle and brighten; under a finger alone nothing sticks", async (t) => {
@@ -1825,56 +1825,36 @@ test("the tablet Inbox: a row swiped while its neighbour still closes shows no h
   }
 });
 
-/**
- * `once` run on Agent Activity's list as it stands. The seed's own tasks end while a test runs: their rows settle, close
- * and change places, so a finger lands on another row. When the list did change under it, it is run again (4 times at
- * most), the finger lifted first; when it did not, what it said stands.
- */
-async function whileListStands(app, what, once) {
-  const list = () => app.run(`JSON.stringify([...document.querySelectorAll('.main.ags li[data-id]')].map((l) => [l.dataset.id, l.querySelector('.ags-w')?.textContent.trim() ?? '']))`);
-  for (let i = 1; ; i++) {
-    const was = await list();
-    try {
-      return await once();
-    } catch (e) {
-      if (i >= 4 || (await list()) === was) throw e;
-      console.log(`step: (the list changed meanwhile; ${what} once more) ${String(e.message ?? e).slice(0, 120)}`);
-      await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }).catch(() => {});
-      await shutRow(app);
-      // Until it has stood still for a second.
-      for (let last = "", n = 0; n < 10 && last !== (last = await list()); n++) await sleep(1000);
-    }
-  }
-}
-
 for (const [what, width, height] of [["phone", 390, 844], ["tablet", 834, 1194]]) {
   test(`Agent Activity in Paper on a ${what}, a row swiped left: its title from the start edge, clear of the tray, the pills drawn on Paper's own ground`, async (t) => {
-    const app = await openAppWithRoom({ width, height, signal: t.signal });
+    const app = await openAppWithRoom({ width, height, quiet: true, signal: t.signal });
     try {
       await touchOnly(app);
       const project = app.world.projects[0];
       const TITLE = "Quarterly review of the release checklist and the nightly rebuild";
+      // A thread of the test's own, its one turn told and the demo at rest: no row changes place under the finger.
+      const id = ownAgentThread(app, project, TITLE);
+      const thread = () => rows(app.hub, "thread").find((t) => t.id === id);
+      cmd(app.hub, "thread.send", { thread: id, text: "Go through the checklist." });
+      await waitFor("its turn told", () => thread()?.last_turn && !thread().turn && thread().state !== "running" && thread().state !== "queued", 60_000);
+      await demoAtRest(app);
       await inMode(app, "paper");
       await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
-      const id = await app.until(`[...document.querySelectorAll('.main.ags li.ags-r2')].find((l) => l.querySelector('.ra .stl') && l.querySelector('.ags-at'))?.dataset.id`, 40_000);
-      cmd(app.hub, "thread.rename", { thread: id, title: TITLE });
       const li = `document.querySelector('.main.ags li.ags-r2[data-id="${id}"]')`;
-      await app.until(`${li}?.querySelector('.ags-t')?.textContent === ${J(TITLE)}`, 20_000);
+      await app.until(`${li}?.querySelector('.ags-t')?.textContent === ${J(TITLE)} && !!${li}.querySelector('.ags-at')`, 40_000);
       await app.run(reveal(li));
       await sleep(1200);
-      await whileListStands(app, `${what} paper`, async () => {
-        const now = activityNow(li, false);
-        const rest = await app.run(now);
-        const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { right: r.right }; })()`);
-        await swipeAt(app, li, b.right - 160, -150);
-        const open = await app.run(now);
-        const { ground, on } = await app.run(fillOf(`${li}.querySelector('.ags-t')`));
-        console.log(`agents paper ${what} ${J({ rest, open, ground, on })}`);
-        await picture(app, `6-${what}-paper-ltr-agents-open`);
-        assert.deepEqual(ground, [244, 244, 241], "Paper's ground, the frame's own");
-        assert.ok(on.every((c) => c > 200), `the lit row is Paper's too: ${J(on)}`);
-        assert.ok(Math.abs(open.start - rest.start) <= 1 && open.w >= 120 && open.clear >= 4 && open.wordShown && open.wordClear >= 4 && open.h === rest.h, J({ rest, open }));
-      });
+      const now = activityNow(li, false);
+      const rest = await app.run(now);
+      const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { right: r.right }; })()`);
+      await swipeAt(app, li, b.right - 160, -150);
+      const open = await app.run(now);
+      const { ground, on } = await app.run(fillOf(`${li}.querySelector('.ags-t')`));
+      console.log(`agents paper ${what} ${J({ rest, open, ground, on })}`);
+      await picture(app, `6-${what}-paper-ltr-agents-open`);
+      assert.deepEqual(ground, [244, 244, 241], "Paper's ground, the frame's own");
+      assert.ok(on.every((c) => c > 200), `the lit row is Paper's too: ${J(on)}`);
+      assert.ok(Math.abs(open.start - rest.start) <= 1 && open.w >= 120 && open.clear >= 4 && open.wordShown && open.wordClear >= 4 && open.h === rest.h, J({ rest, open }));
     } finally {
       await app.close();
     }

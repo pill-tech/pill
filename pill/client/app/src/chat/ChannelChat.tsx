@@ -43,7 +43,7 @@ import type { ChatOf, Member, Naming, Part, Side } from "./parts";
 import { REMOVED, addressOn, channelMark, isContactId, originOf, ownOn, presetName, styleFor } from "./chat";
 import { SelectionMenu } from "../thread/SelectionMenu";
 import { shownAddress } from "../settings/channelPlugins";
-import { memberNameArgs, renameArgs, senderHover, senderLabel, senderWords } from "./group";
+import { memberNameArgs, renameArgs, senderHover, senderLabel, senderParts, senderWords } from "./group";
 import type { SenderLabel } from "./group";
 import { SenderName, senderNaming } from "./SenderName";
 import type { SenderNaming } from "./SenderName";
@@ -352,8 +352,9 @@ function Bubbles(props: { part: Extract<Part, { kind: "msg" }>; label: string; b
           <Show
             when={props.head ? props.naming : null}
             fallback={
-              <p class={{ by: true, own: w().is_owner, named: w().source === "member_name" || w().source === "contact", prov: w().source === "provider" }} id={`${props.id}-by`} title={senderHover(w())}>
-                <span aria-hidden="true">{w().shown}</span>
+              <p class={{ by: true, own: w().is_owner, named: w().source === "member_name" || w().source === "contact", prov: w().source === "provider", sms: w().source === "sms" }} id={`${props.id}-by`} title={senderHover(w())}>
+                <span aria-hidden="true">{senderParts(w())[0]}</span>
+                <Show when={senderParts(w())[1]}>{(mark) => <span aria-hidden="true">{mark()}</span>}</Show>
                 <span class="sr">{senderWords(w())}</span>
               </p>
             }

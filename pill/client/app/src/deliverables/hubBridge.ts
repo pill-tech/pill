@@ -27,7 +27,10 @@ import { deliverableRefusalWords } from "./hubWords";
 import { readError, tooLargeHere } from "../files/explorer";
 import { answers, directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { BINARY_DATA_EXT, SVG_EXT, extOf, kindFor, mimeOf } from "./adapters/routing";
+import { CARD_MOST, TEXT_MOST } from "./adapters/safety";
 import { SVG_MOST } from "../md/imageRef";
+import { readBody } from "../files/progress";
+import type { OnProgress } from "../files/progress";
 import type {
   DeliverableCommandName,
   DeliverableDetail,
@@ -598,6 +601,65 @@ export function canStreamCrossOriginPdf(mediaType: string | null | undefined, ur
   }
 }
 
+/** Whether the surface plays a file (a video, a recording), told as its viewer is chosen. */
+const isPlayed = (file: { name?: string | null; media_type?: string | null }): boolean => {
+  const kind = kindFor(mimeOf(file.media_type ?? ""), extOf(file.name ?? ""));
+  return kind === "video" || kind === "audio";
+};
+
+/**
+ * Whether a file more than a card reads (`CARD_MOST`) has an address no player here takes: a video or a recording on
+ * another origin, which the page's `media-src` refuses (`canStreamCrossOriginMedia`). Copied into this device it would
+ * play, but a card copies nothing that large: it says what the file is and how large, and nothing of its format.
+ */
+export function cardCannotPlay(a: Pick<FileAddress, "url" | "crossOrigin">, file: { name?: string | null; media_type?: string | null }): boolean {
+  return !!a.crossOrigin && isPlayed(file) && !canStreamCrossOriginMedia(file.media_type, a.url);
+}
+
+/**
+ * How this screen reaches the hub's files: from the page's own origin (or one its tags load from), another, or over the
+ * line alone. With no origin of the line's own (the phone's app on home Wi-Fi), as the ways its files stream from instead
+ * are loaded from (`fallbackStreamOrigins`).
+ */
+export type FileReach = "page" | "elsewhere" | "line";
+export function fileReach(s: RouteInfo = status() as RouteInfo, page: string | null = pageOrigin()): FileReach {
+  const origin = streamOrigin(s, page);
+  if (origin === null) {
+    const ways = fallbackStreamOrigins(s, page);
+    return !ways.length ? "line" : ways.some((o) => canStreamCrossOriginMedia("video/mp4", o)) ? "page" : "elsewhere";
+  }
+  return !isCrossOrigin(origin) || canStreamCrossOriginMedia("video/mp4", origin) ? "page" : "elsewhere";
+}
+
+const FIRST_ROWS = /^(?:csv|tsv|jsonl|ndjson)$/;
+/**
+ * Whether a thread's card says only what a file is and how large, for its size: told from its name, its type and its
+ * bytes, once the hub has said those, so the card is as tall as those words before its file opens. As each viewer decides it for a
+ * card: a text, a document and a table show their first part whatever their size, a picture the page loads is drawn.
+ */
+export function cardSaysSize(file: { name?: string | null; media_type?: string | null }, size: number | null | undefined, reach: FileReach = fileReach()): boolean {
+  if (!size || size <= 0) return false;
+  const ext = extOf(file.name ?? "");
+  const mime = mimeOf(file.media_type ?? "");
+  const past = size > (reach === "line" ? Math.min(CARD_MOST, overLineCap(file.name, file.media_type)) : CARD_MOST);
+  if (SVG_EXT.has(ext) || mime === "image/svg+xml" || OFFICE_EXT.has(ext) || OFFICE_MIME.test(mime)) return past;
+  switch (kindFor(mime, ext)) {
+    case "html":
+      return past || size > TEXT_MOST;
+    case "image":
+      return past && reach !== "page";
+    case "audio":
+    case "video":
+      return past && reach === "elsewhere";
+    case "data":
+      return past && !FIRST_ROWS.test(ext) && !/csv|tab-separated|ndjson|jsonl/.test(mime);
+    case "model3d":
+      return past;
+    default:
+      return false;
+  }
+}
+
 /** A file's address and how to let it go: a stream address, or bytes held here (`localBytes.ts`). */
 export interface FileAddress {
   url: string;
@@ -627,11 +689,14 @@ export function isCrossOrigin(origin: string): boolean {
   }
 }
 
-/** Reads a stream address's bytes into this device, as a held local address (`localBytes.ts`). */
-export async function localCopy(url: string, type?: string): Promise<FileAddress> {
-  const res = await fetch(url, { credentials: "omit" });
+/**
+ * Reads a stream address's bytes into this device, as a held local address (`localBytes.ts`), said as they come in
+ * (`onProgress`), let go at once by `signal` (a request that stalled too) and at the next piece once `stopped`.
+ */
+export async function localCopy(url: string, type?: string, opts: Pick<ReadOpts, "onProgress" | "stopped" | "signal"> = {}): Promise<FileAddress> {
+  const res = await fetch(url, { credentials: "omit", ...(opts.signal ? { signal: opts.signal } : {}) });
   if (!res.ok) throw new Error(res.status === 404 || res.status === 410 ? "The file's address ran out. Try again." : `The file did not load (${res.status})`);
-  const blob = await res.blob();
+  const blob = await readBody(res, opts);
   return { url: holdLocalFile(type && !blob.type ? new Blob([blob], { type }) : blob, { type }), local: true };
 }
 
@@ -671,7 +736,7 @@ export async function fileAddressOf(
   // An explicit most (a drag out's staging, Wave N4) holds a download too: never a whole file read for nothing.
   const most = opts.most !== undefined ? { most: opts.most } : disposition === "attachment" ? {} : { most: overLineCap(deliverable.name, deliverable.media_type) };
   return shownOverLine(
-    async () => holdLocalFile(await readOverLine(target, record, deliverable, { ...opts, ...most }), { name: deliverable.name, type: deliverable.media_type }),
+    async (whole) => holdLocalFile(await readOverLine(target, record, deliverable, { ...opts, ...(whole ? {} : most) }), { name: deliverable.name, type: deliverable.media_type }),
     () => overLineSource(target, record, deliverable),
     { name: deliverable.name, mediaType: opts.mediaType ?? deliverable.media_type },
     disposition,
@@ -706,7 +771,7 @@ export async function nodeFileAddress(node: string | null, path: string, thread?
   if (ranged) return ranged;
   const most = opts.most !== undefined ? { most: opts.most } : disposition === "attachment" ? {} : { most: overLineCap(path, opts.mediaType ?? null) };
   return shownOverLine(
-    async () => holdLocalFile((await readWholeBlob(thread ?? null, path, { node, ...most, ...stopOf(opts) })).blob, { name: path }),
+    async (whole) => holdLocalFile((await readWholeBlob(thread ?? null, path, { node, ...(whole ? {} : most), ...stopOf(opts) })).blob, { name: path }),
     () => ({ kind: "node", path, node: node ?? null, thread: thread ?? null }),
     { name: path, mediaType: opts.mediaType },
     disposition,
@@ -730,7 +795,7 @@ export async function keptFileAddress(attachment: string, thread?: string | null
   if (ranged) return ranged;
   const most = opts.most !== undefined ? opts.most : disposition === "attachment" ? undefined : (h: KeptHeadLike) => overLineCap(name ?? h.name, h.mime);
   return shownOverLine(
-    async () => holdLocalFile(await keptBlob(thread ?? null, attachment, stopOf(opts), most), { name }),
+    async (whole) => holdLocalFile(await keptBlob(thread ?? null, attachment, stopOf(opts), whole ? undefined : most), { name }),
     () => ({ kind: "kept", attachment, thread: thread ?? null }),
     { name, mediaType: opts.mediaType },
     disposition,
@@ -751,11 +816,15 @@ function sourceTarget(source: DeliverableSource, thread?: string, project?: stri
  */
 export interface ReadOpts {
   stopped?: () => boolean;
+  /** Stops a copy read from an address (`localCopy`) at once, whether or not a piece of it ever comes. */
+  signal?: AbortSignal | null;
   mediaType?: string | null;
-  /** A preview's most bytes (`overLineCap`): past it, refused as "Too large to show". Left out (a download): any size. */
+  /** The most bytes read whole before a range read stands in (`shownOverLine`). Left out (a download): any size. */
   most?: number;
   /** A card's glimpse: what is read by range (`shownOverLine`) is never read whole past `overLineCap`. */
   card?: boolean;
+  /** How far a read of the whole file has got (over the line, or a copy read into this device). */
+  onProgress?: OnProgress;
   /** Skip `probedStream` when `streamOrigin` is null (drag-out staging: always take the capped over-the-line read). */
   noProbe?: boolean;
 }
@@ -824,21 +893,23 @@ async function heldRange(range: RelayRangeSource, opts: ReadOpts, wholeMost?: nu
 }
 
 /**
- * A file over the line to be shown: read `whole` and held, or, past the most a preview is read whole there
- * (`overLineCap`), held as a range read its adapter reads from as it does from a stream address: a long text a window at
- * a time, a picture or an Office file whole as it mounts, a large page once it is asked for. A 3D model and a data file
- * (and anything in a card) are never read whole past that most: each says it is too large, with Download. So the surface always mounts, with the file's name, size and
- * Download, however large it is. A video or a recording has no player that reads one (`rangedAddress` is its way), and a
- * download or a caller with a most of its own (a drag out) is never shown: those stay refused.
+ * A file over the line to be shown: read whole (`read`) and held, or, past the most that is read before the surface
+ * mounts (`overLineCap`), held as a range read its adapter reads from as it does from a stream address, saying how far it
+ * has got: a long text a window at a time, a large table's first rows, anything else whole. So the surface always mounts
+ * at once, with the file's name and Download, however large it is. A card's is never read whole past that most: it says
+ * what it is and how large. A video or a recording has no player that reads a range here (`rangedAddress` is its way):
+ * opened, it is read whole (`read(true)`), of any size; in a card it is refused, as a download with a most of its own (a
+ * drag out) is.
  */
-async function shownOverLine(whole: () => Promise<string>, source: () => OverLineSource, file: { name?: string | null; mediaType?: string | null }, disposition: "inline" | "attachment" | undefined, opts: ReadOpts): Promise<FileAddress> {
+async function shownOverLine(read: (whole?: boolean) => Promise<string>, source: () => OverLineSource, file: { name?: string | null; mediaType?: string | null }, disposition: "inline" | "attachment" | undefined, opts: ReadOpts): Promise<FileAddress> {
   try {
-    return { url: await whole(), local: true };
+    return { url: await read(), local: true };
   } catch (e) {
-    const kind = kindFor(mimeOf(file.mediaType ?? ""), extOf(file.name ?? ""));
-    if (disposition === "attachment" || opts.most !== undefined || kind === "video" || kind === "audio" || !(e instanceof Error) || e.message !== TOO_LARGE_TO_SHOW) throw e;
+    const played = isPlayed({ name: file.name, media_type: file.mediaType });
+    if (disposition === "attachment" || opts.most !== undefined || (played && opts.card) || !(e instanceof Error) || e.message !== TOO_LARGE_TO_SHOW) throw e;
     if (opts.stopped?.()) throw new ReadStopped();
-    return heldRange(rangeSourceOf(source(), file.mediaType), opts, opts.card || kind === "model3d" || kind === "data" ? overLineCap(file.name, file.mediaType) : undefined);
+    if (played) return { url: await read(true), local: true };
+    return heldRange(rangeSourceOf(source(), file.mediaType), opts, opts.card ? overLineCap(file.name, file.mediaType) : undefined);
   }
 }
 
@@ -870,14 +941,14 @@ export function overLineSource(target: StreamTarget, revision: Pick<DeliverableR
   throw new Error(OVER_LINE_REFUSAL);
 }
 
-/** What a preview read over the line may hold: text and code; structured data, pictures, Office files and PDFs; anything else. */
+/** What is read whole over the line before a surface mounts: text and code; structured data, pictures, Office files and PDFs; anything else. */
 export const OVER_LINE_TEXT_MOST = 1 << 20;
 export const OVER_LINE_DOCUMENT_MOST = 8 << 20;
 export const OVER_LINE_MEDIA_MOST = 32 << 20;
 
 /**
- * The words a preview past its most is refused in (`loadReason` says "It is too large to show here."): seen only where no
- * range read stands in for it (`shownOverLine`).
+ * How a read past its most is refused between here and its caller (`shownOverLine`, a drag out's staging): never words
+ * for the screen, where a card says the file's kind and size and `loadReason` says its own.
  */
 export const TOO_LARGE_TO_SHOW = "Too large to show";
 
@@ -885,10 +956,11 @@ const OFFICE_EXT = new Set(["docx", "docm", "doc", "xlsx", "xlsm", "xls", "pptx"
 const OFFICE_MIME = /officedocument|opendocument|msword|ms-excel|ms-powerpoint|^application\/rtf$/;
 
 /**
- * The most bytes a preview reads over the line, by the file's name and type (never a download: that is any size): an
- * SVG to `SVG_MOST` (what one is drawn from at most); 1 MiB of text, code, Markdown, a diff or HTML; 8 MiB of
- * structured data (CSV, TSV, JSON, NDJSON, SARIF), another picture, an Office file or a PDF; 32 MiB of a recording, a
- * video, a 3D model or any other bytes.
+ * The most bytes read whole over the line before the surface mounts, by the file's name and type, and the most a card
+ * reads at all (never a most for what is shown opened, nor a download: past it the surface reads the file by range): an
+ * SVG to `SVG_MOST`; 1 MiB of text, code, Markdown, a diff or HTML; 8 MiB of
+ * structured data (CSV, TSV, JSON, NDJSON, SARIF), another picture, a 3D model, an Office file or a PDF; 32 MiB of a
+ * recording, a video or any other bytes.
  */
 export function overLineCap(name?: string | null, mediaType?: string | null): number {
   const ext = extOf(name ?? "");
@@ -897,6 +969,7 @@ export function overLineCap(name?: string | null, mediaType?: string | null): nu
   if (OFFICE_EXT.has(ext) || OFFICE_MIME.test(mime)) return OVER_LINE_DOCUMENT_MOST;
   switch (kindFor(mime, ext)) {
     case "image":
+    case "model3d":
     case "pdf":
       return OVER_LINE_DOCUMENT_MOST;
     case "data":
@@ -918,7 +991,7 @@ type KeptHeadLike = { name: string; mime: string; size: number | null };
  * A kept file's bytes. `most(head)`: a preview's most for what its first piece says it is; past it, refused before the
  * rest is read (or once it is in, where its size was not said).
  */
-async function keptBlob(thread: string | null, attachment: string, stop: { stopped?: () => boolean }, most?: number | ((head: KeptHeadLike) => number)): Promise<Blob> {
+async function keptBlob(thread: string | null, attachment: string, stop: Following, most?: number | ((head: KeptHeadLike) => number)): Promise<Blob> {
   if (most === undefined) return (await readKept(thread, attachment, ...keptOpts(stop))).blob;
   let cap = Infinity;
   const capOf = (h: KeptHeadLike) => (cap = typeof most === "number" ? most : most(h));
@@ -927,14 +1000,15 @@ async function keptBlob(thread: string | null, attachment: string, stop: { stopp
   return got.blob;
 }
 
-/** `stopped` as a read's option, or nothing when there is none. */
-function stopOf(opts: ReadOpts): { stopped?: () => boolean } {
-  return opts.stopped ? { stopped: opts.stopped } : {};
+/** How a read is stopped and followed (`stopped`, `onProgress`), as its options: only those there are. */
+type Following = Pick<ReadOpts, "stopped" | "onProgress">;
+function stopOf(opts: ReadOpts): Following {
+  return { ...(opts.stopped ? { stopped: opts.stopped } : {}), ...(opts.onProgress ? { onProgress: opts.onProgress } : {}) };
 }
 
 /** `readKept`'s options, only when there is one to give. */
-function keptOpts(stop: { stopped?: () => boolean }): [] | [{ stopped: () => boolean }] {
-  return stop.stopped ? [{ stopped: stop.stopped }] : [];
+function keptOpts(stop: Following): [] | [Following] {
+  return stop.stopped || stop.onProgress ? [stop] : [];
 }
 
 
@@ -972,7 +1046,7 @@ export async function readOverLine(
 /**
  * Why a file did not load, in words fit for the screen, or null when nothing more than the connection can be said: only
  * reasons this app knows (the refusal over the line, an address that ran out, its machine away, a snapshot, another
- * file, a synced copy gone, a file kept elsewhere, too large, gone, refused). Any other words (an exception, a store's
+ * file, a synced copy gone, a file kept elsewhere, past a hub's size limit, gone, refused). Any other words (an exception, a store's
  * error, a path) are never shown.
  */
 export function loadReason(why: string | null | undefined): string | null {
@@ -985,7 +1059,7 @@ export function loadReason(why: string | null | undefined): string | null {
   if (/names a file other than the deliverable's own/i.test(r)) return "This version names another file, so it is not shown.";
   if (/synced copy (?:was removed|(?:is|was) purged)/i.test(r)) return "Its synced copy is no longer kept here.";
   if (/kept on another machine/i.test(r)) return "This file is kept on another machine.";
-  if (tooLargeHere(r)) return "It is too large to show here.";
+  if (tooLargeHere(r)) return "It is past the hub's size limit.";
   if (/has no revision|no such file|not found|does not exist|enoent|no file is kept under that id|is no longer kept$/i.test(r)) return "It may have been moved or removed.";
   if (/permission denied|operation not permitted|eacces|eperm/i.test(r)) return "Its machine refused to read it.";
   return null;
@@ -1000,7 +1074,7 @@ export function deliverableReason(why: string | null | undefined): string | null
 }
 
 /**
- * Whether a file that did not open is still worth a Download (`ReaderTrouble`'s `file`): one too large to show, or one
+ * Whether a file that did not open is still worth a Download (`ReaderTrouble`'s `file`): one past a size limit, or one
  * whose reason is not known here to stop a download too (its machine away, this device offline, gone, refused, or a
  * version kept where this screen can't read it).
  */

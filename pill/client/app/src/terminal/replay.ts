@@ -1,5 +1,5 @@
 // Whether what xterm.js is drawing was said before (its node's window as it is first watched, output kept for a pane put
-// back, the window again after a lag) or is said now. xterm.js draws in turn, a while after it is given: so the end of
+// back, the window again after a lag, what was missed while the line or its machine was away) or is said now. xterm.js draws in turn, a while after it is given: so the end of
 // a replay is a mark in the same line, and counts only if no other replay began since. Pure.
 
 export class Replay {

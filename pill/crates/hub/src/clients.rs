@@ -328,7 +328,7 @@ impl Rows for RecordRows {
                 // thread's tool or the socket gives.
                 Wanted::BoardRead { name, args } => {
                     let rev = self.record.revision();
-                    let with = crate::registry::ReadWith { now: self.record.now(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+                    let with = crate::registry::ReadWith { now: self.record.now(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
                     let actor = pill_proto::Actor::Member { member: member.clone() };
                     if !name.starts_with("board.") {
                         return Err(format!("`{name}` is not one of the board's reads"));
@@ -345,7 +345,7 @@ impl Rows for RecordRows {
                 // One of the reads, as the member: what a tool of the same
                 // name gives.
                 Wanted::Read { name, args } => {
-                    let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: Some(&self.transcripts_for_reads), past: self.way.past.get(), places: Some(&self.places), way: Some(&self.way), stores: self.way.stores.get(), decider: self.way.decider.get(), outbox: Some(&self.way.outbox) };
+                    let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: Some(&self.transcripts_for_reads), past: self.way.past.get(), places: Some(&self.places), way: Some(&self.way), stores: self.way.stores.get(), decider: self.way.decider.get(), outbox: Some(&self.way.outbox), shown: pill_proto::Shown::Unsaid };
                     let actor = pill_proto::Actor::Member { member };
                     let answer = crate::board::read(&self.record, &with, &actor, &name, args).await?;
                     Ok(FeedFrame::ReadGot(pill_proto::client::ReadGot { req, answer }))

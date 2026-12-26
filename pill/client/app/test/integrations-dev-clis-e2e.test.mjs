@@ -52,11 +52,11 @@ const PART = "integration_dev_clis_native_login";
 const FIVE = { flyctl: "Fly.io", railway: "Railway", netlify: "Netlify", heroku: "Heroku", planetscale: "PlanetScale" };
 const IDS = Object.keys(FIVE);
 
-/** The app on a hub as a Stable build is, which holds the five back; with `offered`, on one that offers them. */
-async function world({ offered = true } = {}) {
+/** The app on a hub as a Stable build is, which holds the five back; with `offered`, on one that offers them. `signal` (the test's own) stops it. */
+async function world({ offered = true, signal }) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J(offered ? { PILL_HUB_FEATURES: PART } : {});
-  const app = await openApp({ width: 1440, height: 900, plugins: true }).finally(() => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, signal }).finally(() => {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
   });
@@ -105,8 +105,8 @@ const nothingLeft = async (app, id) => {
 };
 const name = (app) => app.run(`document.querySelector('.u-sheet input')?.value ?? ''`);
 
-test("a hub that does not offer them lists none of the five, and their sheets are not in the catalog", { skip: why || false, timeout: 180_000 }, async () => {
-  const app = await world({ offered: false });
+test("a hub that does not offer them lists none of the five, and their sheets are not in the catalog", { skip: why || false, timeout: 180_000 }, async (t) => {
+  const app = await world({ offered: false, signal: t.signal });
   try {
     assert.deepEqual(await listed(app, "software_cloud", "gitlab"), []);
     for (const id of IDS) {
@@ -122,8 +122,8 @@ test("a hub that does not offer them lists none of the five, and their sheets ar
   }
 });
 
-test("a hub that offers them lists all five; each opens on its browser sign-in, its token one pick away", { skip: why || false, timeout: 240_000 }, async () => {
-  const app = await world();
+test("a hub that offers them lists all five; each opens on its browser sign-in, its token one pick away", { skip: why || false, timeout: 240_000 }, async (t) => {
+  const app = await world({ signal: t.signal });
   try {
     assert.deepEqual(await listed(app, "software_cloud", "gitlab"), IDS);
     for (const id of IDS) {
@@ -155,8 +155,8 @@ test("a hub that offers them lists all five; each opens on its browser sign-in, 
   }
 });
 
-test("Fly.io: the code its page shows is taken at the field; one turned down may be pasted again", { skip: why || false, timeout: 180_000 }, async () => {
-  const app = await world();
+test("Fly.io: the code its page shows is taken at the field; one turned down may be pasted again", { skip: why || false, timeout: 180_000 }, async (t) => {
+  const app = await world({ signal: t.signal });
   try {
     await openSetup(app, "flyctl");
     await toPage(app, "flyctl");
@@ -190,8 +190,8 @@ test("Fly.io: the code its page shows is taken at the field; one turned down may
   }
 });
 
-test("a code turned down at Fly.io, then Stop waiting: nothing is left behind", { skip: why || false, timeout: 180_000 }, async () => {
-  const app = await world();
+test("a code turned down at Fly.io, then Stop waiting: nothing is left behind", { skip: why || false, timeout: 180_000 }, async (t) => {
+  const app = await world({ signal: t.signal });
   try {
     await openSetup(app, "flyctl");
     await toPage(app, "flyctl");
@@ -206,8 +206,8 @@ test("a code turned down at Fly.io, then Stop waiting: nothing is left behind", 
   }
 });
 
-test("Heroku says where it may be approved from; not approved, run out and tried again are said plainly", { skip: why || false, timeout: 180_000 }, async () => {
-  const app = await world();
+test("Heroku says where it may be approved from; not approved, run out and tried again are said plainly", { skip: why || false, timeout: 180_000 }, async (t) => {
+  const app = await world({ signal: t.signal });
   try {
     await openSetup(app, "heroku");
     // The demo's machine is another one than the browser's: the member may be on another network.

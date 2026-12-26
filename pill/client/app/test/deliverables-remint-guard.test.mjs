@@ -370,7 +370,7 @@ test("replaceBefore: the same address set again is not let go; clearing nothing 
 
 test("DeliverableView lands both mints through mintLands with alive, and sets Compare's other side through replaceBefore", () => {
   const src = viewSource();
-  assert.match(src, /if \(!mintLands\(a, alive && n === minted, dropLocalFile\)\) return;\s*trouble\.mintLanded\(\);\s*const was = untrack\(view\);\s*setView\(\{ key: k, revision: rev, address: hold\(a\) \}\)/);
+  assert.match(src, /if \(!mintLands\(a, alive && n === minted, dropLocalFile\)\) return;\s*trouble\.mintLanded\(\);\s*setOpening\(null\);\s*const was = untrack\(view\);\s*setView\(\{ key: k, revision: rev, address: hold\(a\) \}\)/);
   assert.match(src, /if \(!mintLands\(a, alive && n === mintedBefore, dropLocalFile\)\) return;\s*setOther\(\{ revision: base, fileUrl: hold\(a\)\.url \}\)/);
   assert.match(src, /const setOther = [\s\S]*?=>\s*replaceBefore\(\{ read: \(\) => untrack\(before\), write: \(b\) => void setBefore\(b\), release: releaseHeld \}, next\)/);
   const writes = [...src.matchAll(/setBefore\(/g)].length;
@@ -382,7 +382,7 @@ test("DeliverableView lands both mints through mintLands with alive, and sets Co
 test("DeliverableView's failing mints and live-frame tell are guarded by alive too (`#20153` M1, M2)", () => {
   const src = viewSource();
   // Error paths: a mint failing after unmount (or overtaken) sets no trouble and clears no other side.
-  assert.match(src, /\(e: unknown\) => \{\s*if \(alive && n === minted\) trouble\.mintRejected\(what,/, "main mint's failure lands only while alive and newest");
+  assert.match(src, /\(e: unknown\) => \{\s*said\.stop\(\);\s*if \(!\(alive && n === minted\)\) return;[^]{0,420}?trouble\.mintRejected\(what,/, "main mint's failure lands only while alive and newest");
   assert.match(src, /\(\) => void \(alive && n === mintedBefore && setOther\(null\)\),/, "Compare mint's failure lands only while alive and newest");
   // A provider's live frame tells its host a microtask later: never once the View is gone.
   assert.match(src, /queueMicrotask\(\(\) => void \(alive && tellLoaded\(\)\)\);/);
@@ -488,6 +488,6 @@ test("P2-1: counted after the empty key (as before), the overtaken re-mint's fai
 
 test("DeliverableView counts the main mint's turn before its empty key, as Compare's", () => {
   const src = viewSource();
-  assert.match(src, /mintKey,\s*\(k\) => \{\s*const n = \+\+minted;\s*if \(!k\) return;/);
+  assert.match(src, /mintKey,\s*\(k\) => \{\s*const n = \+\+minted;\s*minting\?\.abort\(\);\s*minting = null;\s*if \(!k\) return;/);
   assert.match(src, /beforeKey,\s*\(k\) => \{\s*const n = \+\+mintedBefore;\s*if \(!k\) return void setOther\(null\);/);
 });

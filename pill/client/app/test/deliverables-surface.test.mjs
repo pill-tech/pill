@@ -390,9 +390,7 @@ describe("links, versions and the JS number line", () => {
     assert.equal(types.sameVersion({ strong_etag: `W/"sha256:${sha}"` }, { sha256: sha }), null);
   });
 
-  test("sizes past 2^53 - 1 are not shown rounded", () => {
-    assert.equal(types.formatBytes(4096), "4.1 KB");
-    assert.equal(types.formatBytes(2 ** 53), "");
+  test("the largest whole number read is 2^53 - 1", () => {
     assert.equal(types.JS_MAX_SAFE_INT, Number.MAX_SAFE_INTEGER);
   });
 });
@@ -1138,7 +1136,9 @@ describe("the Office adapter takes modern OOXML files only", () => {
     // Its one row, as a provider's file never pulled has; a live Google file is drawn by its own adapter, whatever its type.
     assert.match(read("thread/DeliverableCard.tsx"), /const drawn = \(\) => previewable\(props\.deliverable\.name, props\.deliverable\.media_type, props\.deliverable\.source\);/);
     assert.match(read("thread/DeliverableCard.tsx"), /data-compact=\{hasCrop\(\) \? undefined : "true"\}/);
-    assert.doesNotMatch(read("thread/thread-lineage.css"), /data-bare/);
+    // The strip is for a file a card draws, too large for one: it says its size alone, never a file nothing draws.
+    assert.match(read("thread/DeliverableCard.tsx"), /const bare = createMemo\(\(\) => props\.deliverable\.source\.kind !== "provider" && !release\(\) && drawn\(\) && cardSaysSize\(props\.deliverable, cropBytes\(\)\)\)/);
+    assert.match(read("thread/thread-lineage.css"), /\.dlc\[data-bare\] \.dlc-crop\{height:72px\}/);
   });
 
   test("every modern OOXML file goes to Office, by its name or, with none, its type; exactly as `ooxmlKindOf` reads it", async () => {
@@ -1393,7 +1393,7 @@ export function render(props: any) {
     assert.match(rt, /const role = \(\) => \(t\(\)\.gone && props\.back \? undefined : "alert"\);/);
     assert.match(rt, /<div class="u-col" role=\{role\(\)\} data-reader-trouble="">/);
     // Opening and failed alike, outside a card, a host that closes the file gets the surface's bar: Back, or Close beside a thread.
-    assert.match(view, /<Show when=\{props\.placement !== "inline" && props\.onClose && !props\.fallback\} fallback=\{stateBody\(\)\}>\s*<div class="dlv-state-shell"/);
+    assert.match(view, /<Show when=\{props\.placement !== "inline" && props\.onClose && \(!props\.fallback \|\| comingIn\(\)\)\} fallback=\{stateBody\(\)\}>\s*<div class="dlv-state-shell"/);
     assert.match(view, /class="dlv-icon-btn dlv-back" aria-label=\{props\.backLabel \?\? "Close"\}[^\n]*\n\s*<Ic i="i-back" \/>/);
     assert.match(view, /<Show when=\{props\.placement === "panel"\}>\s*<button type="button" class="dlv-icon-btn" aria-label=\{props\.closeLabel \?\? "Close"\}[^\n]*\n\s*<Ic i="i-x" \/>/);
     const css = readFileSync(resolve(APP, "src/deliverables/deliverables.css"), "utf8");
@@ -1406,9 +1406,13 @@ export function render(props: any) {
     assert.match(css, /\.dlv-state\.dlv-trouble\{justify-items:start\}/);
     assert.match(css, /\.dlv-state-shell\{display:grid;grid-template-rows:auto minmax\(0,1fr\);height:100%;/);
     assert.match(css, /\.dlv-fallback\{[^}]*align-content:start;align-self:start;/);
-    // A large page's card shares the class but keeps its own width and place: never the no-preview card's centring.
-    const adapters = readFileSync(resolve(APP, "src/deliverables/adapters/adapters.css"), "utf8");
-    assert.match(adapters, /\.dla-html:not\(\[data-placement="inline"\]\)>\.dla-page-gate\{width:auto;margin:24px\}/);
+    // A file not read says its kind and size in the bar's own place and width, so a press of Cancel moves nothing away.
+    const place = "align-self:center;justify-self:center;";
+    const width = "width:min(360px,calc(100% - 2*var(--u-gutter)));";
+    for (const at of [".dla-stream{", ".dlv-fallback.dla-tile.is-opened{"]) {
+      const rule = css.slice(css.indexOf(`\n${at}`) + 1).split("\n")[0];
+      assert.ok(rule.startsWith(at) && rule.includes(place) && rule.includes(width.slice(0, -1)) && rule.includes("margin:auto"), `${at} ${rule}`);
+    }
   });
 
   test("Dim paper is opt-in and reaches the adapter", () => {

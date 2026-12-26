@@ -270,7 +270,7 @@ test("a window is cut at a character's edge wherever a two-, three- or four-byte
   assert.throws(() => S.wordsOf(new Uint8Array([0xff, 0xfe, 0x00, 0x41]), 0, 4), S.NotText);
 });
 
-test("Load more adds a window at a time up to 4 MiB on screen, then only Download is offered", async () => {
+test("Load more adds a window at a time to the file's very end, past 4 MiB", async () => {
   const line = "2026-12-12T10:00:00Z INFO a line of a long log, with a 🚀 now and then\n";
   const big = enc.encode(line.repeat(Math.ceil((6 << 20) / enc.encode(line).length)));
   const { range, reads } = ranged(big);
@@ -288,8 +288,7 @@ test("Load more adds a window at a time up to 4 MiB on screen, then only Downloa
     assert.ok(view.text.endsWith("\n"), "each window ends with its last whole line");
     steps++;
   }
-  assert.ok(view.loaded >= S.TEXT_SHOWN_MOST && view.loaded < S.TEXT_SHOWN_MOST + W, String(view.loaded));
-  assert.ok(view.loaded < view.size, "some left for Download");
+  assert.equal(view.loaded, view.size, "all of it");
   assert.equal(steps, reads.length - 1);
   assert.equal(new TextDecoder().decode(big.subarray(0, view.loaded)), view.text, "byte for byte what was read");
   // Asked again once it is all on screen: nothing read.

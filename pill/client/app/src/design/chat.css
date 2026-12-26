@@ -97,6 +97,10 @@ html[data-mode="paper"] .s10k{--cc-out:#0068db;--cc-in:#e5e5e0}
    (Someone, a bare handle) as quiet as the times: the Assistant's chat's own four (assistant.css .atmh b). */
 .s10k .rn>.by.named{color:var(--u-text);font-weight:600}
 .s10k .rn>.by.prov{font-weight:600}
+/* an SMS nothing proves they sent: a long name is cut, never the mark after it */
+.s10k .rn>.by.sms{display:flex;gap:4px}
+.s10k .rn>.by.sms>span[aria-hidden]{flex:none}
+.s10k .rn>.by.sms>span:first-child{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* the owner, writing in the group from their own phone: still on the people's side, set apart by weight */
 .s10k .rn>.by.own{color:var(--u-text,var(--text));font-weight:700}
 .s10k .bu.fl{display:inline-flex;align-items:center;gap:8px}

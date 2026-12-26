@@ -35,6 +35,7 @@ import { LAYER as ACCOUNT_LAYER, signedOpenCode } from "./account-layer.mjs";
 import { cmd as hubCmd, hubRead } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 import { liveNode, missing as noLiveNode, withHubEnv } from "./integrations-live-node.mjs";
+import { keptAway, liveSandbox, withSandboxHub } from "./live-sandbox.mjs";
 import { reload as onMac, setRow as setMacRow, standIn as standInMac } from "./mac-layer.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1680,6 +1681,10 @@ async function backToInbox(app) {
   await sleep(200);
 }
 
+/** Where a mid-dot may part two facts of a row's metadata (design-system-and-ux §1, dec_01MAKQ0SYQGXTGWN81XQRSBY6R): what
+ *  tells a place to start a terminal from another (its pill, its line in the grouped menu), and a phone's row of a
+ *  provider's sandboxes. Named one by one, so one anywhere else, or one that parts nothing, is still a finding. */
+const DOTTED_FACTS = ".tm-start-q, .u-menu-gp .u-menu-s, .sbxl .us-rows .us-row-s, .sbxl .us-rows .us-row-v";
 const COPY_FLOOR = String.raw`(() => {
   const root = document.querySelector('.bd') ?? document.body;
   const seen = [];
@@ -1687,7 +1692,7 @@ const COPY_FLOOR = String.raw`(() => {
   for (let t = walk.nextNode(); t; t = walk.nextNode()) {
     const el = t.parentElement;
     if (!el || el.closest('svg, script, style, .sr, [aria-hidden=true], .md, .msgs, pre, code, textarea')) continue;
-    const s = t.textContent;
+    const s = el.closest('${DOTTED_FACTS}') ? t.textContent.replace(/(?<=\S) \u00b7 (?=[^\s\u00b7])/g, ' ') : t.textContent;
     for (const [re, what] of [[/\u00b7/, 'a mid-dot'], [/Held by/, 'Held by'], [/^\s*(Ink|Paper)\s*$/, 'Ink or Paper as a theme'], [/\bProgram\b/, 'Program for a harness'], [/^\s*\(?Default\)?\s*$|\(default\)/, 'a Default label']])
       if (re.test(s)) seen.push(what + ': ' + s.trim().slice(0, 80));
   }
@@ -2781,9 +2786,12 @@ const SBX_NOTE = `(document.querySelector('.us-page section.us-sec[data-sec-name
 const SBX_FLOOR = `(() => {
   const r = document.querySelector('.us-page');
   if (!r) return { cut: [], leaks: [] };
+  // A phone's row of an Active list parts its facts with mid-dots (DOTTED_FACTS): those alone may.
+  const said = r.cloneNode(true);
+  for (const e of said.querySelectorAll('${DOTTED_FACTS}')) e.textContent = e.textContent.replaceAll(' \u00b7 ', ' ');
   return {
     cut: [...r.querySelectorAll('section.us-sec[data-sec-name="Jobs"] .us-sec-note, .us-rows .us-row-s')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.trim().slice(0, 100)),
-    leaks: [r.textContent].filter((t) => /·|sbx_/.test(t)).map((t) => t.slice(0, 120)),
+    leaks: [said.textContent].filter((t) => /·|sbx_/.test(t)).map((t) => t.slice(0, 120)),
   };
 })()`;
 async function placesSandboxJobs(app, vp, findings, shot) {
@@ -4401,7 +4409,8 @@ async function permissionsWalk(findings) {
 
 /**
  * The Terminal (`#/terminal`), on a demo of its own whose hub offers it (`feat:terminal`), a real `pill-node` beside the
- * stand-ins with a real shell to draw: none open, a shell and its output, Find, Split, one that ended, a finger's sheet
+ * stand-ins with a real shell to draw, a thread's cloud sandbox it can open one in and one whose link is away: their
+ * provider's page in Settings, none open, a shell and its output, Find, Split, one that ended, a finger's sheet
  * of terminals, and what leads to it (Home's menu, a phone's More), at a desktop's 1440 (a
  * mouse), an iPad's 834 and a phone's 390 (a finger), in every mode.
  */
@@ -4409,12 +4418,21 @@ async function terminalWalk(findings) {
   const why = noLiveNode();
   if (why) return missingView(findings, "Terminal", `not walked: ${why}`, null);
   const J = JSON.stringify;
-  const app = guarded(await withHubEnv({ PILL_HUB_FEATURES: "terminal" }, () => openApp({ hover: true })), 10_000);
+  const ground = await withSandboxHub(() => openApp({ hover: true }));
+  const app = guarded(ground.app, 10_000);
   TOUCHED = false;
   let n = 0;
   let node = null;
+  let box = null;
   try {
     node = await liveNode(app);
+    // Titles as long as a real thread's, in a project: what a table's cell, a pill and a menu's row must hold.
+    const title = "Write release notes for the December update with every change grouped by area";
+    const project = app.world.projects?.[0] ?? null;
+    box = await liveSandbox(ground, { title, project });
+    // Its job ceilings set: unset, the page's Max vCPU and Max RAM say "Default", which is no part of this walk.
+    hubCmd(app.hub, "sandbox_provider.update", { provider: box.provider, max_vcpu: 4, max_ram_gb: 8 });
+    keptAway(app.hub, { provider: box.provider, title: "Fix the flaky sandbox wake test", project });
     hubCmd(app.hub, "node.remote_commands_configure", { node: node.id, enabled: true });
     const go = (screen) => app.run(`(window.__pill.go({ project: null, screen: ${J(screen)} }), true)`);
     const press = (scope, words) => app.run(`(() => { const b = [...document.querySelectorAll(${J(scope)})].find((b) => b.getClientRects().length && (b.textContent.trim() === ${J(words)} || b.getAttribute('aria-label') === ${J(words)})); b?.click(); return !!b; })()`);
@@ -4464,10 +4482,20 @@ async function terminalWalk(findings) {
           await key("Escape", "Escape", 27);
           await app.until(`!document.querySelector('${menu}')`, 5_000).catch(() => {});
         }
-        // None open: whatever an earlier width left is closed first.
+        // Its provider's page in Settings, both listed; then its own, whose Terminal row leads to one.
+        await app.run(`(location.hash = ${J(`#/settings/places/sandboxes/${box.provider}`)}, true)`);
+        const LIST = phone ? ".us-page .sbxl .us-rows" : ".us-page table.sbxa";
+        await view("Terminal > a sandbox provider", vp, `/Fix the flaky/.test(document.querySelector('${LIST}')?.innerText ?? '') && (document.querySelector('${LIST}').scrollIntoView({ block: 'center' }), true)`, shot("sandboxes"), { hash: /^#\/settings\/places\/sandboxes\/sbx_/, el: LIST, text: /Fix the flaky/ });
+        await app.run(`(location.hash = ${J(`#/settings/places/sandboxes/${box.provider}/${box.sandbox}`)}, true)`);
+        await view("Terminal > a sandbox", vp, "/Terminal\\s+Ready/.test(document.querySelector('.us-page')?.innerText ?? '')", shot("sandbox"), { hash: /^#\/settings\/places\/sandboxes\/sbx_[^/]+\/./, el: ".us-page .us-rows", text: /Terminal\s*Ready/ });
+        // None open: whatever an earlier width left is closed first, and the page loaded again, as one that ended on it
+        // stays there to read until it is closed on it.
         await app.run(`(async () => { const p = __pill.the(); const g = await p.terminalList(); for (const s of g.sessions) await p.terminalClose({ node: s.node, terminalId: s.id }).catch(() => null); return true; })()`);
+        await app.send("Page.reload", {});
+        await sleep(500);
+        await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col, .us-page, .u-dock')`, 30_000).catch(() => {});
         await go({ kind: "terminal" });
-        await view("Terminal", vp, `!!document.querySelector('.tm-host .u-empty .tm-pill')`, shot("none"), { hash: /^#\/terminal$/, el: ".tm-host .u-empty" });
+        await view("Terminal", vp, `!!document.querySelector('.tm-host .u-empty .tm-start[data-kind=sandbox]')`, shot("none"), { hash: /^#\/terminal$/, el: ".tm-host .u-empty" });
         await go({ kind: "terminal", node: node.id });
         await app.until(`${SHELL}.test(location.hash) && Object.keys(globalThis.__pillTerminals ?? {}).length > 0`, 20_000).catch(() => {});
         await line("printf '\\033[31mred\\033[0m \\033[32mgreen\\033[0m \\033[34mblue\\033[0m \\033[90mgrey\\033[0m\\n'; echo LINT_$((40+2))");
@@ -4495,6 +4523,11 @@ async function terminalWalk(findings) {
           await key("Escape", "Escape", 27);
         }
         if (w >= 1024) {
+          await press(".tm-new", "New terminal");
+          const picker = "[data-slot=menu-content]:popover-open";
+          await view("Terminal > New terminal", vp, `/Cloud sandbox/.test(document.querySelector('${picker}')?.innerText ?? '')`, shot("picker"), { hash: SHELL, el: picker, text: /Cloud sandbox/ });
+          await key("Escape", "Escape", 27);
+          await app.until(`!document.querySelector('${picker}')`, 5_000).catch(() => {});
           await press(".tm-tool", "Split");
           await view("Terminal > Split", vp, "document.querySelectorAll('.tm-panes[data-split] .tm-view').length === 2", shot("split"), { hash: SHELL, el: ".tm-panes[data-split]" });
           await press(".tm-tool", "Split");
@@ -4507,8 +4540,10 @@ async function terminalWalk(findings) {
   } catch (e) {
     findings.push({ view: "Terminal", rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
   } finally {
+    await box?.stop().catch(() => {});
     await node?.stop().catch(() => {});
     await app.close();
+    rmSync(ground.dir, { recursive: true, force: true });
   }
   return n;
 }

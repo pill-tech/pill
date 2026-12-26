@@ -1473,7 +1473,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "lifecycle.preflight" => built_on_heap(|| answer_lifecycle_preflight(record, sight, actor, name, args)),
         // A plugin the member built, checked as attaching it would check
         // it, and nothing attached.
-        "plugin.validate" => built_on_heap(|| answer_plugin_validate(with, sight, name, args)),
+        "plugin.validate" => built_on_heap(|| answer_plugin_validate(record, with, sight, actor, name, args)),
         "channels.catalog" => built_on_heap(|| answer_channels_catalog(record, sight, name, args)),
         // Ids of any kind, read at once, as a chip shows each.
         "entities.resolve" => built_on_heap(|| answer_entities_resolve(record, with, sight, actor, name, args)),
@@ -1881,6 +1881,8 @@ async fn answer_thread_changes(record: &Record, with: &ReadWith<'_>, sight: Box<
     if withheld_server(record, &sight, &thread, &node).await {
         return Err(on_none());
     }
+    // What changed is the files' own lines.
+    with.machines(record, actor).await?.allow(&node)?;
     let files = way.files.get().ok_or("this hub reads no files yet")?;
     let changes = files.changes_at(&node, thread.clone(), asked.scope, asked.base, asked.turn_seq).await?;
     if let Some(folder) = &changes.not_git {
@@ -1939,6 +1941,7 @@ async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sigh
     let (files, unavailable) = match runner {
         _ if target.steer => (pill_proto::wire::RewindFrame::to(String::new(), thread.clone()), Some("steer")),
         Some(node) => {
+            with.machines(record, actor).await?.allow(&node)?;
             let files = way.files.get().ok_or("this hub reads no files yet")?;
             (files.rewind_preview(&node, thread.clone(), asked.message_seq, row.versions.clone(), Some(target.version)).await?, None)
         }
@@ -2173,10 +2176,15 @@ async fn answer_lifecycle_preflight(record: &Record, sight: Box<Sight>, actor: &
 }
 
 /// `plugin.validate`, for [`read_seen_here`].
-async fn answer_plugin_validate(with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+async fn answer_plugin_validate(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::PluginValidateArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
     if sight.thread.is_some() {
         return Err("checking a plugin to attach is the member's".into());
+    }
+    // It runs the program the caller names, with a kept secret it names: as
+    // `plugin.attach` is, a paired device's once there is one.
+    if with.machines(record, actor).await? != crate::registry::Machines::Any {
+        return Err(pill_record::DEVICE_ONLY.into());
     }
     let way = with.way.ok_or("plugins are checked on the hub")?;
     let validation = match asked.kind {
@@ -7159,11 +7167,15 @@ const CHECK_IN_MARKDOWN_FLOOR: usize = 1_800;
 /// The lists of a check-in state kept oldest first: their oldest rows go
 /// first. Every other list (the ledger's commitments among them, in the
 /// order Hive gave) loses its last.
-const CHECK_IN_STATE_OLDEST_FIRST: &[&str] = &["scorecards", "ledger.holds", "ledger.pending_asks"];
+const CHECK_IN_STATE_OLDEST_FIRST: &[&str] = &["scorecards", "ledger.holds", "ledger.pending_asks", "ledger.efficiency_marks"];
 
 /// The ledger's lists, as a capped check-in state gives up whole rows of
 /// them for its Markdown digest.
-const CHECK_IN_LEDGER_LISTS: &[&str] = &["ledger.holds", "ledger.pending_asks", "ledger.commitments"];
+const CHECK_IN_LEDGER_LISTS: &[&str] = &["ledger.holds", "ledger.pending_asks", "ledger.commitments", "ledger.efficiency_marks"];
+
+/// The sandbox queue's rows, one a provider: the first a capped check-in
+/// state gives up (the queue's own counts stay).
+const CHECK_IN_PROVIDERS: &str = "sandbox_queue.providers";
 
 /// A thread's `project.check_in_state` held to at most `cap` bytes, as
 /// close to whole as fits, measured as sent (`more` and `note` included):
@@ -7171,12 +7183,15 @@ const CHECK_IN_LEDGER_LISTS: &[&str] = &["ledger.holds", "ledger.pending_asks", 
 /// 1. under the cap, as it is;
 /// 2. what it says twice goes: the digest's own `ledger` and `scorecards`,
 ///    and its `rules_page`, whole or not at all as the Markdown says it
-///    (its bytes in `more`: with no Rules line, `wiki_read` has it);
+///    (its bytes in `more`: with no Rules line, `wiki_read` has it); then
+///    the sandbox providers with nothing waiting and no trouble
+///    ([`quiet_provider`]);
 /// 3. the lists `digest_markdown` already says: the digest's, then its
 ///    delta's, then the top-level `scorecards` (every `*_count` kept);
-/// 4. whole ledger rows (holds and asks oldest first, commitments from the
-///    end), only while the Markdown digest would have less than
-///    [`CHECK_IN_MARKDOWN_FLOOR`] bytes; a ledger's words are never cut;
+/// 4. only while the Markdown digest would have less than
+///    [`CHECK_IN_MARKDOWN_FLOOR`] bytes: the sandbox providers left, then
+///    whole ledger rows (holds, asks and efficiency marks oldest first,
+///    commitments from the end); a ledger's words are never cut;
 /// 5. the Markdown digest fit to the room left: rendered again within it
 ///    (`refit`, each section keeping its first entries and saying `+N
 ///    more`), or, with no digest to render, cut at a line;
@@ -7197,6 +7212,9 @@ pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option
         if let Some(rules) = digest.remove("rules_page") {
             more.insert("digest.rules_page_bytes".into(), json!(rules["body"].as_str().map_or(0, str::len)));
         }
+    }
+    if json_bytes(&told(&answer, &more, cap)) > cap {
+        drop_quiet_providers(&mut answer, &mut more);
     }
     let markdown = answer.get("digest_markdown").and_then(Value::as_str).unwrap_or_default().to_owned();
     if !markdown.is_empty() {
@@ -7226,7 +7244,7 @@ pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option
     };
     let wanted = string_bytes(&markdown).min(CHECK_IN_MARKDOWN_FLOOR);
     while !markdown.is_empty() && room_for(&answer, &more) < wanted {
-        let Some(path) = longest_of(&answer, CHECK_IN_LEDGER_LISTS) else { break };
+        let Some(path) = longest_of(&answer, &[CHECK_IN_PROVIDERS]).or_else(|| longest_of(&answer, CHECK_IN_LEDGER_LISTS)) else { break };
         pop_row(&mut answer, &path, &mut more);
     }
     if !markdown.is_empty() {
@@ -7286,15 +7304,16 @@ fn drop_markdown(answer: &mut Value, more: &mut serde_json::Map<String, Value>, 
 }
 
 /// `answer` as it is sent: with `more` and its `note` when anything was
-/// left off. A partial ledger list says it must not be written back whole
-/// (`project_set_check_in_ledger` replaces each list it is given).
+/// left off. A partial ledger list says it must not be written back whole:
+/// `project_set_check_in_ledger` replaces the commitments and asks it is
+/// given, and an empty `efficiency_marks` clears every active mark.
 fn told(answer: &Value, more: &serde_json::Map<String, Value>, cap: usize) -> Value {
     let mut out = answer.clone();
     if more.is_empty() {
         return out;
     }
     let mut note = format!("cut to fit {cap} B: `more` counts what each list left off (`digest_markdown` says the digest's rows; `*_count` are whole)");
-    let partial: Vec<&str> = ["ledger.commitments", "ledger.pending_asks"].into_iter().filter(|list| more.contains_key(*list)).collect();
+    let partial: Vec<&str> = ["ledger.commitments", "ledger.pending_asks", "ledger.efficiency_marks"].into_iter().filter(|list| more.contains_key(*list)).collect();
     if !partial.is_empty() {
         note.push_str(&format!(". {} here are partial: never write them back whole", partial.join(" and ")));
     }
@@ -7311,6 +7330,26 @@ fn drop_lists(answer: &mut Value, pointer: &str, prefix: &str, more: &mut serde_
     for key in lists {
         let left = map.remove(&key).and_then(|list| list.as_array().map(Vec::len)).unwrap_or(0);
         more.insert(format!("{prefix}.{key}"), json!(left));
+    }
+}
+
+/// Whether a sandbox provider's row (`placement::ProviderQueue`) says
+/// nothing a check-in acts on: nothing waits for it, and it is neither
+/// cooling, skipped nor over its budget.
+fn quiet_provider(provider: &Value) -> bool {
+    let waits = ["queued", "pinned_queued", "spool_waiting"].iter().any(|key| provider[*key].as_u64().is_some_and(|n| n > 0));
+    let troubled = ["over_budget", "skipped_after_failures"].iter().any(|key| provider[*key] == true);
+    !waits && !troubled && provider["cooling_s"].is_null()
+}
+
+/// The sandbox queue's quiet providers taken out, counted in `more`.
+fn drop_quiet_providers(answer: &mut Value, more: &mut serde_json::Map<String, Value>) {
+    let Some(providers) = answer.pointer_mut("/sandbox_queue/providers").and_then(Value::as_array_mut) else { return };
+    let before = providers.len();
+    providers.retain(|provider| !quiet_provider(provider));
+    let left = before - providers.len();
+    if left > 0 {
+        more.insert(CHECK_IN_PROVIDERS.into(), json!(left));
     }
 }
 
@@ -8716,7 +8755,7 @@ mod release_whats_new_callers {
     use super::*;
 
     fn with() -> ReadWith<'static> {
-        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None }
+        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid }
     }
 
     /// `release.whats_new` is a lazy tool since TP-2: a routine or someone
@@ -8829,7 +8868,7 @@ mod held_from_threads {
         }
         // Through the reads themselves: a sealed thread is refused a look at
         // the machines before anything is asked of them.
-        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", pill_proto::reads::DOWNLOAD_LINK_READ] {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
@@ -8886,7 +8925,7 @@ mod thread_member_messages_callers {
     use std::time::Duration;
 
     fn bare() -> ReadWith<'static> {
-        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None }
+        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid }
     }
 
     /// The composer's past messages are a member's or a thread's: the hub,
@@ -8957,7 +8996,7 @@ mod thread_member_messages_callers {
             transcripts.write(&node, piece).await;
         }
         transcripts.flush().await;
-        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let me = Actor::Member { member: owner.clone() };
         let name = pill_proto::reads::THREAD_MEMBER_MESSAGES_READ;
         let page = crate::board::read(&record, &with, &me, name, json!({ "thread": thread, "limit": 1 })).await.unwrap();
@@ -9096,8 +9135,9 @@ mod tests {
             preview_privacy: _,
             sound: _,
             category_sounds: _,
+            updates_in_app: _,
         } = Default::default();
-        const TOLD: &[&str] = &["enabled", "categories", "quiet_hours", "suppress_when_focused_elsewhere", "badge_source", "preview_privacy", "sound", "category_sounds"];
+        const TOLD: &[&str] = &["enabled", "categories", "quiet_hours", "suppress_when_focused_elsewhere", "badge_source", "preview_privacy", "sound", "category_sounds", "updates_in_app"];
         const SCRUBBED: &[&str] = &["project_overrides"];
         let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::notifications::MemberNotificationPrefs>();
         assert!(!open, "notification choices hold no key beyond their type's");
@@ -10640,6 +10680,7 @@ mod sight_among_parity {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         };
         let maya = made_of(r.send(owner, Command::AssistantContactApprove(approve)).unwrap().output);
@@ -12157,7 +12198,7 @@ mod tp2_record_rows_walls {
 
         /// `record.rows` as `actor` reads it.
         async fn rows(&self, actor: &Actor, args: Value) -> Value {
-            let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+            let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
             read(&self.record, &with, actor, "record.rows", args).await.unwrap_or_else(|why| panic!("record.rows refused: {why}"))
         }
 
@@ -12565,7 +12606,7 @@ mod tp2_record_rows_walls {
 
         let missing = "itm_01JD0000000000000000000098".to_owned();
         let every = [&plain, &owed, &walled, &loosely, &nobodys, &closed, &root, &first, &hidden, &past, &releasing, &parked[0], &crowded, &told, &ran, &his_errand, &his_own, &by_thread, &orphan, &lost, &later, &reported, &missing];
-        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         // The revision aside: the record's own tick may move it between two.
         let compared = |answer: Result<Value, String>| {
             answer.map(|mut answer| {
@@ -12737,7 +12778,7 @@ mod tp2_record_rows_walls {
         let parked = file(&mut w, &launch, "Paint the walls").await;
         w.member("hold.set", json!({ "reason": "No keys yet", "releases": { "kind": "item", "item": releasing }, "items": [parked] })).await;
 
-        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let reader = thread_actor(&ours);
         let (to_see, whole_sight) = w.reads_of(sight(&w.record, &reader)).await;
         let whole_sight = whole_sight.unwrap();
@@ -13879,7 +13920,7 @@ mod bounded_parity_reads {
             (&at_worker, "reply.formats", json!({ "kind": "choice" })),
             (&at_gone, "reply.formats", json!({ "section": "charts" })),
         ];
-        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
 
         // (1) Alike: each answered as the caller's whole sight answers it.
         let mut expected = Vec::with_capacity(cases.len());
@@ -14299,6 +14340,192 @@ mod check_in_state_cap {
         })
     }
 
+    fn item(n: usize) -> pill_proto::ItemId {
+        format!("itm_01M9X{n:021}").parse().unwrap()
+    }
+
+    fn ready_item(n: usize) -> pill_record::ReadyItem {
+        pill_record::ReadyItem {
+            item: item(n),
+            title: format!("Hill-climb wave item {n}: bound the read that spills to disk and say how to page on"),
+            outcome_rank: Some("a0".into()),
+            outcome_place: Some(1),
+            role: Some("workhorse".into()),
+            behind: 0,
+            tag: "auto_dispatch",
+            overlaps: None,
+            held: None,
+            lanes: vec!["hub".into()],
+            conflict: None,
+            handed_back: None,
+            hold_note: None,
+            noted: false,
+        }
+    }
+
+    /// A sandbox provider with nothing waiting and no trouble, however many
+    /// jobs and threads' sandboxes run there.
+    fn provider(n: usize) -> crate::placement::ProviderQueue {
+        crate::placement::ProviderQueue {
+            id: format!("sbx_01M9X{n:021}").parse().unwrap(),
+            name: format!("Home Sandbox Heavy {n}"),
+            running: 3,
+            max: 12,
+            queued: 0,
+            longest_wait_s: 0,
+            cooling_s: None,
+            skipped_after_failures: false,
+            over_budget: false,
+            pinned_queued: 0,
+            spool_waiting: 0,
+            thread_vms: 4,
+            threads_sleeping: 9,
+        }
+    }
+
+    /// `digest` answered to a thread as `project.check_in_state` does, with
+    /// these sandbox providers: before the cap, and capped.
+    fn answered(digest: &pill_record::CheckInDigest, providers: Vec<crate::placement::ProviderQueue>) -> (Value, Value) {
+        let queued = providers.iter().map(|p| p.queued).sum();
+        let queue = crate::placement::QueueDigest { running: 3 * providers.len(), max: 50, queued, providers, thread_vms: 28, threads_sleeping: 63, ..Default::default() };
+        let line = queue.line();
+        let whole = json!({
+            "project": "prj_01M9X000000000000000000001",
+            "digest_markdown": pill_record::render_within(digest, &[line.as_str()], pill_record::DIGEST_MOST_BYTES),
+            "ledger": &digest.ledger,
+            "scorecards": &digest.scorecards,
+            "digest": digest,
+            "sandbox_queue": queue,
+        });
+        let refit = |most: usize| pill_record::render_within(digest, &[line.as_str()], most);
+        let capped = capped_check_in_state(whole.clone(), THREAD_PAGE_CAP, Some(&refit));
+        assert!(json_bytes(&capped) <= THREAD_PAGE_CAP, "{} B: {capped}", json_bytes(&capped));
+        (whole, capped)
+    }
+
+    /// A digest with `ready` ready items, two stalled claims, and a ledger
+    /// of `held` holds, commitments and asks.
+    fn digest(ready: usize, held: usize) -> pill_record::CheckInDigest {
+        use pill_proto::{CheckInHold, CheckInLedger, CheckInPendingAsk};
+        let at = 1_800_000_000_000;
+        let words = |what: &str, n: usize| format!("{what} {n}: {}", "waits on the sandbox run and the merge train ".repeat(3).trim_end());
+        let mut digest = pill_record::CheckInDigest::default();
+        digest.at = at;
+        digest.free_slots = 6;
+        digest.ready = (0..ready).map(ready_item).collect();
+        digest.ready_count = ready;
+        digest.stalled = (0..2).map(|n| pill_record::StalledClaim::named(item(60 + n), format!("Stalled wave item {n}"))).collect();
+        digest.stalled_count = 2;
+        digest.ledger = CheckInLedger {
+            holds: (0..held).map(|n| CheckInHold { item: item(20 + n), reason: words("reason", n), recheck_condition: words("recheck", n), remaining_check_ins: 2, updated_at: at, release_item: None }).collect(),
+            commitments: (0..held).map(|n| words("commitment", n)).collect(),
+            pending_asks: (0..held).map(|n| CheckInPendingAsk { ask: format!("ask_01M9X{n:021}").parse().unwrap(), note: words("note", n), recorded_at: at }).collect(),
+            efficiency_marks: Vec::new(),
+            updated_at: Some(at),
+        };
+        digest
+    }
+
+    fn rows(answer: &Value, pointer: &str) -> usize {
+        answer.pointer(pointer).and_then(Value::as_array).map_or(0, Vec::len)
+    }
+
+    /// A provider is quiet by what waits for it and its trouble alone: read
+    /// off the real row, so a field renamed there fails here.
+    #[test]
+    fn a_provider_with_waiting_jobs_or_trouble_is_not_quiet() {
+        let quiet = |change: fn(&mut crate::placement::ProviderQueue)| {
+            let mut row = provider(1);
+            change(&mut row);
+            quiet_provider(&json!(row))
+        };
+        assert!(quiet(|_| ()));
+        assert!(!quiet(|p| p.queued = 1));
+        assert!(!quiet(|p| p.pinned_queued = 1));
+        assert!(!quiet(|p| p.spool_waiting = 1));
+        assert!(!quiet(|p| p.over_budget = true));
+        assert!(!quiet(|p| p.skipped_after_failures = true));
+        assert!(!quiet(|p| p.cooling_s = Some(0)));
+    }
+
+    /// Quiet sandbox providers go before anything else is given up: with
+    /// room once they are gone, the busy one, the ready rows and the ledger
+    /// all stay.
+    #[test]
+    fn quiet_providers_go_first_and_a_busy_one_stays() {
+        let mut providers: Vec<_> = (0..7).map(provider).collect();
+        providers[3].queued = 2;
+        // Small enough to fit once the quiet ones are gone.
+        let mut digest = digest(1, 1);
+        digest.stalled.clear();
+        digest.stalled_count = 0;
+        digest.ledger.holds.clear();
+        digest.ledger.pending_asks.clear();
+        let (whole, capped) = answered(&digest, providers);
+        assert!(json_bytes(&whole) > THREAD_PAGE_CAP, "{} B", json_bytes(&whole));
+        assert_eq!(rows(&capped, "/sandbox_queue/providers"), 1, "{capped}");
+        assert_eq!(capped["sandbox_queue"]["providers"][0]["name"], "Home Sandbox Heavy 3");
+        assert_eq!(capped["more"], json!({ "sandbox_queue.providers": 6 }));
+        for key in ["running", "max", "queued", "thread_vms", "threads_sleeping"] {
+            assert_eq!(capped["sandbox_queue"][key], whole["sandbox_queue"][key], "{key}");
+        }
+        assert_eq!(capped["digest"]["ready"], whole["digest"]["ready"]);
+        assert_eq!(capped["ledger"], whole["ledger"]);
+        assert_eq!(capped["digest_markdown"], whole["digest_markdown"]);
+    }
+
+    /// Far over the cap, every provider goes before a ledger row does, and
+    /// the Markdown digest keeps its floor: a check-in is never left blind
+    /// behind a list of idle providers.
+    #[test]
+    fn providers_never_crowd_out_the_markdown() {
+        for busy in [0, 1] {
+            let mut providers: Vec<_> = (0..7).map(provider).collect();
+            providers.iter_mut().take(busy).for_each(|p| p.queued = 2);
+            let (whole, capped) = answered(&digest(12, 6), providers);
+            let said = capped["digest_markdown"].as_str().unwrap_or_else(|| panic!("the Markdown is kept: {capped}"));
+            assert!(said.len() >= CHECK_IN_MARKDOWN_FLOOR - 300, "{} B of Markdown: {capped}", said.len());
+            assert!((0..12).any(|n| said.contains(item(n).as_str())), "a ready item by id: {said}");
+            assert_eq!(rows(&capped, "/sandbox_queue/providers"), 0, "{capped}");
+            assert_eq!(capped["more"]["sandbox_queue.providers"], 7);
+            assert_eq!(capped["sandbox_queue"]["queued"], whole["sandbox_queue"]["queued"]);
+            for list in ["holds", "commitments", "pending_asks"] {
+                let left = capped["more"].get(format!("ledger.{list}")).and_then(Value::as_u64).unwrap_or(0) as usize;
+                assert_eq!(left + rows(&capped, &format!("/ledger/{list}")), 6, "{list}: {capped}");
+            }
+        }
+    }
+
+    /// Long efficiency marks give way too, the oldest first: one ready item
+    /// asked for alone (`actionable_only`) is still said, and marks left off
+    /// are never to be written back (`[]` would clear them).
+    #[test]
+    fn long_efficiency_marks_never_crowd_out_the_one_ready_item() {
+        use pill_proto::{CheckInEfficiencyMark, CheckInEfficiencyStatus};
+        let mut digest = digest(1, 2);
+        let at = digest.at;
+        digest.ledger.efficiency_marks = (0..4)
+            .map(|n| CheckInEfficiencyMark {
+                key: format!("sandbox.queue-{n}"),
+                status: CheckInEfficiencyStatus::Proposed,
+                note: "split the hot lane so reviews stop waiting on one sandbox ".repeat(5).trim_end().to_owned(),
+                expires_at: Some(at + 86_400_000),
+                updated_at: at + n,
+            })
+            .collect();
+        let (whole, capped) = answered(&digest, (0..3).map(provider).collect());
+        let said = capped["digest_markdown"].as_str().unwrap_or_else(|| panic!("the Markdown is kept: {capped}"));
+        assert!(said.contains(item(0).as_str()), "the ready item by id: {said}");
+        assert_eq!(capped["more"]["sandbox_queue.providers"], 3);
+        let kept = rows(&capped, "/ledger/efficiency_marks");
+        assert!(kept < 4, "{capped}");
+        assert_eq!(capped["more"]["ledger.efficiency_marks"], 4 - kept);
+        let marks = whole["ledger"]["efficiency_marks"].as_array().unwrap();
+        assert_eq!(capped["ledger"]["efficiency_marks"].as_array().unwrap()[..], marks[4 - kept..], "the newest stay, whole");
+        let note = capped["note"].as_str().unwrap();
+        assert!(note.contains("ledger.efficiency_marks") && note.contains("never write them back whole"), "{note}");
+    }
+
     /// One under the cap is answered as it is.
     #[test]
     fn a_small_state_is_whole() {
@@ -14411,25 +14638,7 @@ mod check_in_state_cap {
     fn a_real_digest_keeps_its_markdown_and_whole_ledger_words() {
         use pill_proto::{CheckInHold, CheckInLedger, CheckInPendingAsk, CheckInScorecard};
         let at = 1_800_000_000_000;
-        let item = |n: usize| -> pill_proto::ItemId { format!("itm_01M9X{n:021}").parse().unwrap() };
-        let ready: Vec<pill_record::ReadyItem> = (0..12)
-            .map(|n| pill_record::ReadyItem {
-                item: item(n),
-                title: format!("Hill-climb wave item {n}: bound the read that spills to disk and say how to page on"),
-                outcome_rank: Some("a0".into()),
-                outcome_place: Some(1),
-                role: Some("workhorse".into()),
-                behind: 0,
-                tag: "auto_dispatch",
-                overlaps: None,
-                held: None,
-                lanes: vec!["hub".into()],
-                conflict: None,
-                handed_back: None,
-                hold_note: None,
-                noted: false,
-            })
-            .collect();
+        let ready: Vec<pill_record::ReadyItem> = (0..12).map(ready_item).collect();
         let words = |n: usize, what: &str| format!("{what} {n}: {}", "the review is waiting on the sandbox run and the merge train lane before it can move again ".repeat(3)).chars().take(230).collect::<String>();
         let ledger = CheckInLedger {
             holds: (20..26).map(|n| CheckInHold { item: item(n), reason: words(n, "reason"), recheck_condition: words(n, "recheck"), remaining_check_ins: 2, updated_at: at, release_item: None }).collect(),

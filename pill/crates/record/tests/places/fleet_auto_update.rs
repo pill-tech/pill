@@ -6,8 +6,9 @@ use crate::common;
 
 use common::*;
 use pill_proto::command::NoArgs;
-use pill_proto::fleet::{AutoUpdate, FleetAutoStart, FleetCounts, FleetProgress, RolloutState, SetAutoUpdate, SetReleaseChannel, UpdateAvailable, UpdateChecked};
+use pill_proto::fleet::{AutoUpdate, AutoUpdateSchedule, AutoUpdateTiming, FleetAutoStart, FleetCounts, FleetProgress, RolloutState, SetAutoUpdate, SetReleaseChannel, UpdateAvailable, UpdateChecked};
 use pill_proto::*;
+use pill_record::RecordStore;
 
 fn ws(world: &World) -> Workspace {
     world.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap()
@@ -15,7 +16,7 @@ fn ws(world: &World) -> Workspace {
 
 fn set(world: &mut World, to: AutoUpdate) -> Applied {
     let member = world.member();
-    world.ok(member, Command::WorkspaceSetAutoUpdate(SetAutoUpdate { auto_update: to }))
+    world.ok(member, Command::WorkspaceSetAutoUpdate(SetAutoUpdate::mode(to)))
 }
 
 fn found(world: &mut World, version: &str, interrupts_threads: bool, updates_hub: bool) {
@@ -69,6 +70,123 @@ fn auto_update_is_off_by_default_set_by_the_member_and_kept_off_the_wire_when_of
     old.as_object_mut().unwrap().remove("auto_update");
     let read: Workspace = serde_json::from_value(old).unwrap();
     assert_eq!(read.auto_update, AutoUpdate::Off);
+}
+
+fn schedule(timing: AutoUpdateTiming, minutes: Option<(u16, u16)>, zone: Option<&str>) -> SetAutoUpdate {
+    let schedule = AutoUpdateSchedule { timing, start_minute: minutes.map(|m| m.0), end_minute: minutes.map(|m| m.1), timezone: zone.map(str::to_owned) };
+    SetAutoUpdate { schedule: Some(schedule), ..SetAutoUpdate::default() }
+}
+
+#[test]
+fn a_patch_changes_what_it_names_and_the_defaults_are_kept_off_the_wire() {
+    let mut world = World::new();
+    let member = world.member();
+    let empty = world.refused(member.clone(), Command::WorkspaceSetAutoUpdate(SetAutoUpdate::default()));
+    assert!(matches!(empty, Rejected::Invalid { .. }), "{empty:?}");
+    let json = serde_json::to_value(ws(&world)).unwrap();
+    assert!(json.get("auto_update_schedule").is_none() && json.get("auto_update_download").is_none(), "{json}");
+
+    set(&mut world, AutoUpdate::All);
+    world.ok(member.clone(), Command::WorkspaceSetAutoUpdate(schedule(AutoUpdateTiming::Custom, Some((1380, 60)), Some("Asia/Dubai"))));
+    world.ok(member.clone(), Command::WorkspaceSetAutoUpdate(SetAutoUpdate { auto_download: Some(true), ..SetAutoUpdate::default() }));
+    let row = ws(&world);
+    assert_eq!((row.auto_update, row.auto_update_schedule.window(), row.auto_update_download), (AutoUpdate::All, Some((1380, 60)), true));
+    let again = world.ok(member.clone(), Command::WorkspaceSetAutoUpdate(SetAutoUpdate { auto_download: Some(true), ..SetAutoUpdate::default() }));
+    skipped_with(&again, "it is that already");
+    // A named window lets the custom minutes go; the zone is its own.
+    world.ok(member.clone(), Command::WorkspaceSetAutoUpdate(schedule(AutoUpdateTiming::Night, Some((1, 2)), None)));
+    assert_eq!(serde_json::to_value(ws(&world)).unwrap()["auto_update_schedule"], serde_json::json!({ "timing": "night" }));
+    // Turned off, the schedule and the downloads stay as they were chosen.
+    set(&mut world, AutoUpdate::Off);
+    assert!(ws(&world).auto_update_download && ws(&world).auto_update_schedule.timing == AutoUpdateTiming::Night);
+
+    for bad in [
+        schedule(AutoUpdateTiming::Custom, None, None),
+        schedule(AutoUpdateTiming::Custom, Some((60, 60)), None),
+        schedule(AutoUpdateTiming::Custom, Some((60, 1440)), None),
+        schedule(AutoUpdateTiming::Night, None, Some("Mars/Olympus")),
+        schedule(AutoUpdateTiming::Night, None, Some("auto")),
+        schedule(AutoUpdateTiming::Immediately, None, Some("Mars/Olympus")),
+    ] {
+        let refused = world.refused(member.clone(), Command::WorkspaceSetAutoUpdate(bad.clone()));
+        assert!(matches!(refused, Rejected::Invalid { .. }), "{bad:?}: {refused:?}");
+    }
+    assert_eq!(ws(&world).auto_update_schedule.timing, AutoUpdateTiming::Night, "nothing of a refused one is kept");
+}
+
+/// Each choice changed moves the revision on to the row's: screens are told
+/// of what moved it alone, so one that did not stayed unseen until something
+/// else of the workspace changed. One that changes nothing moves nothing.
+#[test]
+fn every_choice_changed_is_told_to_the_screens() {
+    let mut world = World::new();
+    let member = world.member();
+    let (off, all) = (SetAutoUpdate::mode(AutoUpdate::Off), SetAutoUpdate::mode(AutoUpdate::All));
+    let ahead = |on| SetAutoUpdate { auto_download: Some(on), ..SetAutoUpdate::default() };
+    let hours = schedule(AutoUpdateTiming::Custom, Some((1380, 60)), None);
+    for change in [all, hours, schedule(AutoUpdateTiming::Night, None, None), ahead(true), ahead(false), schedule(AutoUpdateTiming::Immediately, None, None), off] {
+        let before = world.store.revision();
+        let done = world.ok(member.clone(), Command::WorkspaceSetAutoUpdate(change.clone()));
+        let row = ws(&world);
+        assert!(done.revision > before && row.rev == done.revision && world.store.revision() == row.rev, "{change:?}: {before:?}, {:?}, {:?}", done.revision, row.rev);
+        let said = events_of(&done.events, EventKind::AutoUpdateSet);
+        assert_eq!(said.len(), 1, "{change:?}");
+        assert_eq!(said[0].detail, serde_json::json!({ "auto_update": row.auto_update, "schedule": row.auto_update_schedule, "auto_download": row.auto_update_download }));
+
+        let again = world.ok(member.clone(), Command::WorkspaceSetAutoUpdate(change));
+        skipped_with(&again, "it is that already");
+        assert!(again.events.is_empty() && again.revision == row.rev);
+    }
+}
+
+/// The record holds the hub's own start to the schedule, whatever the hub
+/// read; a member's start never is. The test's clock stands at 09:00 UTC.
+#[test]
+fn a_start_outside_the_schedule_is_skipped_and_a_members_never_is() {
+    let mut world = World::new();
+    let member = world.member();
+    set(&mut world, AutoUpdate::All);
+    found(&mut world, "0.2.0", false, true);
+    for shut in [schedule(AutoUpdateTiming::Night, None, Some("UTC")), schedule(AutoUpdateTiming::Custom, Some((10 * 60, 11 * 60)), Some("UTC"))] {
+        world.ok(member.clone(), Command::WorkspaceSetAutoUpdate(shut));
+        skipped_with(&world.hub(auto("0.2.0", true)).unwrap(), "schedule is not open");
+        assert!(ws(&world).fleet.is_none());
+    }
+    // 09:00 UTC is 02:00 in Phoenix: its night.
+    world.ok(member.clone(), Command::WorkspaceSetAutoUpdate(schedule(AutoUpdateTiming::Night, None, Some("America/Phoenix"))));
+    let out = world.hub(auto("0.2.0", true)).expect("taken");
+    assert!(matches!(out.output, Output::Done), "{:?}", out.output);
+
+    let mut world = World::new();
+    let member = world.member();
+    found(&mut world, "0.2.0", false, true);
+    world.ok(member.clone(), Command::WorkspaceSetAutoUpdate(schedule(AutoUpdateTiming::Night, None, Some("UTC"))));
+    world.ok(member, Command::FleetUpdateStart(pill_proto::fleet::FleetUpdateStart { version: None, include_hub: true }));
+    assert_eq!(ws(&world).fleet.unwrap().state, RolloutState::Rolling);
+}
+
+/// A release is told of once, as it is first offered; and told gone when it
+/// is offered no more.
+#[test]
+fn a_release_found_is_said_once_per_version_and_said_gone() {
+    let mut world = World::new();
+    let look = |world: &mut World, version: Option<&str>, interrupts_threads: bool| {
+        let available = version.map(|v| UpdateAvailable { version: v.into(), manifest_seq: 7, published_at: 1, notes: String::new(), checked_at: 1, interrupts_threads, updates_nodes: true, updates_hub: true });
+        let out = world.hub(Command::HubUpdateChecked(UpdateChecked { available, running: "0.1.0".into(), channel: Some("stable".into()) })).expect("taken");
+        events_of(&out.events, EventKind::UpdateAvailable).iter().map(|e| e.detail.clone()).collect::<Vec<_>>()
+    };
+    let said = look(&mut world, Some("v0.2.0+abc"), false);
+    assert_eq!(said, [serde_json::json!({ "version": "0.2.0", "channel": "stable", "updates_hub": true, "updates_nodes": true, "interrupts_threads": false })]);
+    assert!(look(&mut world, Some("0.2.0"), false).is_empty(), "the same look again");
+    assert!(look(&mut world, Some("0.2.0"), true).is_empty(), "another scope of the same release");
+    assert_eq!(look(&mut world, Some("0.3.0"), true).len(), 1, "a newer one");
+    assert_eq!(look(&mut world, None, true), [serde_json::json!({ "version": "0.3.0", "cleared": true })]);
+    assert!(look(&mut world, None, true).is_empty());
+
+    look(&mut world, Some("0.3.0"), true);
+    let member = world.member();
+    let switched = world.ok(member, Command::WorkspaceSetReleaseChannel(SetReleaseChannel { release_channel: "redpill".into() }));
+    assert_eq!(events_of(&switched.events, EventKind::UpdateAvailable).len(), 1, "another track: the offer is gone");
 }
 
 #[test]

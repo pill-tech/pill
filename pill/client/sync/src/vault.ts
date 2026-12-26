@@ -94,6 +94,11 @@ export interface VaultPolicy {
   secret: string;
   assistant: PolicyGrant;
   channels_may_approve: boolean;
+  /**
+   * Home's other threads (AVW-1): work in no project that is not the Assistant's own. Left out where the row has none: a
+   * hub from before it is never sent a field it does not know.
+   */
+  home?: PolicyGrant;
   projects: Record<string, PolicyGrant>;
   allow_projects_list: boolean;
   /** A login's (VS-1): it fills only on pages of these domains, narrowing its own addresses; none: its own alone. */
@@ -122,7 +127,23 @@ export interface VaultEntry {
   synced_at?: number;
   external_updated_at?: number;
   upstream_deleted?: boolean;
+  /** One an agent made (AVW-1, `secret.store`): which thread of which project (none: Home's), and who wrote it last. */
+  origin?: "agent";
+  created_by_thread?: string;
+  created_by_project?: string;
+  created_at?: number;
+  updated_by_kind?: SecretAuthor;
+  updated_by_thread?: string;
+  updated_at?: number;
+  /** Who reaches it, where the owner's screen can change it (`secret.set_owner`). */
+  owner?: SecretOwner;
+  /** How many earlier versions are kept of it (`secret.history`). */
+  history_count?: number;
 }
+/** Who wrote a version of a secret: one of the agents, or the owner. */
+export type SecretAuthor = "agent" | "owner";
+/** Who reaches a kept secret: every project, Home alone, or one project. */
+export type SecretOwner = "workspace" | "home" | `project:${string}`;
 
 /**
  * `secret.save` (owner-only, never in an agent's tools, never kept in the device's outbox): `value` is the plain string,
@@ -143,6 +164,34 @@ export interface SecretDeleteArgs {
 /** `secret.set_policy` (owner-only). */
 export type SecretSetPolicyArgs = VaultPolicy;
 
+/** The read of a secret's earlier versions (AVW-1, `pill_proto::reads::SECRET_HISTORY_READ`). */
+export const SECRET_HISTORY_READ = "secret.history";
+/** `secret.history` (owner-only): the earlier versions kept of one secret. */
+export interface SecretHistoryArgs {
+  name: string;
+}
+/** `secret.restore_version` (owner-only): an earlier version put back, as a new one; the one it replaces is kept. */
+export interface SecretRestoreVersionArgs {
+  name: string;
+  version: number;
+}
+/** `secret.set_owner` (owner-only). */
+export interface SecretSetOwnerArgs {
+  name: string;
+  owner: SecretOwner;
+}
+/** One earlier version as `secret.history` tells it: when it was written, by whom, and its safe metadata. Never a value. */
+export interface SecretHistoryVersion {
+  version: number;
+  set_at: number;
+  kind: SecretKind;
+  label: string | null;
+  meta: SecretMeta;
+  by_kind: SecretAuthor;
+  by_thread: string | null;
+  by_project: string | null;
+}
+
 /** How a grant reads wherever one is chosen or shown. */
 export const ACCESS_WORDS: Readonly<Record<PolicyMode, string>> = { ask_each_time: "Ask each time", blanket: "Always allow" };
 export const DEFAULT_GRANT: PolicyGrant = { mode: "ask_each_time", max_amount_minor: null, currency: null, note: "" };
@@ -158,6 +207,8 @@ export function policyOf(raw: unknown, secret: string): VaultPolicy {
     assistant: grantOf(o.assistant),
     // Fail closed, as the hub reads it: channels approve a use of the card only once the owner turned it on.
     channels_may_approve: o.channels_may_approve === true,
+    // The hub takes a policy whole: Home's grant left out of the next one sent would be taken away.
+    ...(o.home && typeof o.home === "object" ? { home: grantOf(o.home) } : {}),
     projects,
     allow_projects_list: o.allow_projects_list !== false,
     allow_domains: Array.isArray(o.allow_domains) ? o.allow_domains.filter((d): d is string => typeof d === "string" && domainOk(d)) : [],
@@ -1053,10 +1104,127 @@ export const SYNC_STATE_WORDS: Readonly<Record<SyncState, string>> = {
   failed: "Failed",
 };
 
+// ---- One an agent made, and its earlier versions (AVW-1, AVW-2) ----
+
+const PROJECT_ID = /^prj_[0-9A-HJKMNP-TV-Z]{26}$/;
+const THREAD_ID = /^thr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const idOf = (raw: unknown, shape: RegExp): string | null => (typeof raw === "string" && shape.test(raw) ? raw : null);
+const timeOf = (raw: unknown): number | null => (typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : null);
+const versionOf = (raw: unknown): number | null => (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? raw : null);
+const authorOf = (raw: unknown): SecretAuthor | null => (raw === "agent" || raw === "owner" ? raw : null);
+
+/** Who reaches a secret, read: null for a word this app does not know. */
+export function ownerOf(raw: unknown): SecretOwner | null {
+  if (raw === "workspace" || raw === "home") return raw;
+  return typeof raw === "string" && raw.startsWith("project:") && PROJECT_ID.test(raw.slice(8)) ? (raw as SecretOwner) : null;
+}
+/** The project a secret is kept for; null for the workspace's and Home's. */
+export const ownerProject = (owner: SecretOwner | null | undefined): string | null => (owner?.startsWith("project:") ? owner.slice(8) : null);
+
+/** Who made an entry of `secrets.list`, who wrote it last, who reaches it and how many earlier versions it has, read. */
+export function authorshipOf(raw: Readonly<Record<string, unknown>>): Partial<VaultEntry> {
+  const out: Partial<VaultEntry> = {};
+  if (raw.origin === "agent") {
+    out.origin = "agent";
+    const thread = idOf(raw.created_by_thread, THREAD_ID);
+    const project = idOf(raw.created_by_project, PROJECT_ID);
+    const made = timeOf(raw.created_at);
+    const by = authorOf(raw.updated_by_kind);
+    const byThread = idOf(raw.updated_by_thread, THREAD_ID);
+    const updated = timeOf(raw.updated_at);
+    if (thread) out.created_by_thread = thread;
+    if (project) out.created_by_project = project;
+    if (made) out.created_at = made;
+    if (by) out.updated_by_kind = by;
+    if (byThread) out.updated_by_thread = byThread;
+    if (updated) out.updated_at = updated;
+  }
+  const owner = ownerOf(raw.owner);
+  if (owner) out.owner = owner;
+  const count = versionOf(raw.history_count);
+  if (count) out.history_count = count;
+  return out;
+}
+
+/** A `secret.history` answer, read, newest first; one of a shape this app does not know is left out. */
+export function historyOf(answer: unknown): SecretHistoryVersion[] {
+  const list = (answer as { versions?: unknown } | null)?.versions;
+  const out: SecretHistoryVersion[] = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    if (!raw || typeof raw !== "object") continue;
+    const o = raw as Record<string, unknown>;
+    const version = versionOf(o.version);
+    if (!version) continue;
+    out.push({
+      version,
+      set_at: timeOf(o.set_at) ?? 0,
+      kind: kindOf(o.kind),
+      label: typeof o.label === "string" && o.label ? o.label : null,
+      meta: (o.meta && typeof o.meta === "object" ? o.meta : null) as SecretMeta,
+      by_kind: authorOf(o.by_kind) ?? "owner",
+      by_thread: idOf(o.by_thread, THREAD_ID),
+      by_project: idOf(o.by_project, PROJECT_ID),
+    });
+  }
+  return out.sort((a, b) => b.version - a.version);
+}
+
+/** One thing said of a version: what it is called, and its words. */
+export interface VersionFact {
+  name: string;
+  words: string;
+}
+type Told = Pick<VaultEntry, "kind" | "label" | "meta">;
+/** What a version's safe metadata says, each under its own name; "" where it says nothing. */
+function toldOf(e: Told): VersionFact[] {
+  const m = (e.meta ?? {}) as Record<string, unknown>;
+  const text = (k: string) => (typeof m[k] === "string" ? (m[k] as string) : "");
+  const like: VaultEntry = { name: "", kind: e.kind, label: e.label ?? null, meta: e.meta ?? null };
+  return [
+    { name: "Name", words: e.label ?? "" },
+    { name: "Issuer", words: e.kind === "totp" ? text("issuer") : "" },
+    // A code's own account: never its issuer standing in for one.
+    { name: e.kind === "password" ? "Username" : e.kind === "card" ? "Card" : "Account", words: e.kind === "totp" ? text("account") : entryFacts(like).account },
+    { name: "Websites", words: e.kind === "password" ? entryHosts(like).join(", ") : "" },
+    { name: "Fields", words: strs(m.field_keys).join(", ") },
+  ];
+}
+/** What of an earlier version's safe metadata is not as it is now, by name. Nothing for one that differs in its value alone. */
+export function versionDiffers(was: Told, now: Told): VersionFact[] {
+  const today = toldOf(now);
+  return toldOf(was).filter((f, i) => f.words && f.words !== today[i]!.words);
+}
+/** The names of what stands now and an earlier version has none of: restoring it takes them away. */
+export function versionRemoves(was: Told, now: Told): string[] {
+  const then = toldOf(was);
+  const m = (e: Told) => (e.meta ?? {}) as Record<string, unknown>;
+  const keys = strs(m(was).field_keys);
+  return [
+    ...toldOf(now).filter((f, i) => f.name !== "Fields" && f.words && !then[i]!.words).map((f) => f.name),
+    ...strs(m(now).field_keys).filter((k) => !keys.includes(k)),
+    ...(m(now).has_totp === true && m(was).has_totp !== true ? ["One-time code"] : []),
+  ];
+}
+
+/**
+ * The line these go out on: the app's own, which adds this screen's unlock (`settings_token`) to each while a Vault
+ * password is on, and says the vault shut where the hub does.
+ */
+export interface VaultLine<A> {
+  read(name: string, args: Record<string, unknown>): Promise<unknown>;
+  send(name: string, args: Record<string, unknown>): A;
+}
+/** The earlier versions kept of a secret, newest first. */
+export const readSecretHistory = async (line: Pick<VaultLine<unknown>, "read">, args: SecretHistoryArgs): Promise<SecretHistoryVersion[]> => historyOf(await line.read(SECRET_HISTORY_READ, { name: args.name }));
+/** Puts an earlier version of a secret back. */
+export const restoreSecretVersion = <A>(line: Pick<VaultLine<A>, "send">, args: SecretRestoreVersionArgs): A => line.send("secret.restore_version", { name: args.name, version: args.version });
+/** Says who reaches a secret. */
+export const setSecretOwner = <A>(line: Pick<VaultLine<A>, "send">, args: SecretSetOwnerArgs): A => line.send("secret.set_owner", { name: args.name, owner: args.owner });
+
 // ---- The vault list's search and filter ----
 
-/** What the list is filtered to: every entry, a kind of them, the conflicted, or one source's. */
-export type VaultFilter = "all" | "cards" | "passwords" | "codes" | "api_keys" | "conflicts" | `conflicts:${string}` | `source:${string}`;
+/** What the list is filtered to: every entry, those agents made, a kind of them, the conflicted, or one source's. */
+export type VaultFilter = "all" | "agent" | "cards" | "passwords" | "codes" | "api_keys" | "conflicts" | `conflicts:${string}` | `source:${string}`;
 
 /** A login's hosts: its own `domains`, else those of its addresses. */
 export function entryHosts(e: VaultEntry): string[] {
@@ -1103,6 +1271,8 @@ export function entryInFilter(e: VaultEntry, f: VaultFilter): boolean {
   switch (f) {
     case "all":
       return true;
+    case "agent":
+      return e.origin === "agent";
     case "cards":
       return e.kind === "card";
     case "passwords":

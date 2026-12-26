@@ -6,10 +6,14 @@
 // (g-host-on-shut-cannot: the caption says why, the switch can still be turned off), and off with the gate shut either
 // way. Then a plugin kept to its machine (an MCP server, `local_host_only`: on, its "not sandboxed" fact, and its
 // machine gone, m4), plugins in test whose browser sign-ins are the ones to look at (`i-`: hosted, two ways in, an address
-// with a setup choice in it, the longest a manifest may write), each page and Approve's confirm, and a hosted one (`remote_mcp`: "Hosted server, all machines", no switch, r1). For the UI quality
-// gate's screenshot pack: desktop (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844, a finger), in
-// Ink and Paper, each `plugin-<state>-<viewport>-<theme>.png` in one folder (by default test/shots-out/26009, beside
-// integrations-proxy-default-shots.mjs's). Not a test: it says what it could not reach and goes on.
+// with a setup choice in it, the longest a manifest may write), each page and Approve's confirm, with what a call from
+// another machine is allowed brought into view (`-ports`, itm_01MAQ6RNZBWMRJPTDRY3C134K0), and a hosted one
+// (`remote_mcp`: "Hosted server, all machines", no switch, r1). For the UI quality gate's screenshot pack: desktop
+// (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844, a finger), in Ink and Paper, each
+// `plugin-<state>-<viewport>-<theme>.png` in one folder (by default test/shots-out/26009, beside
+// integrations-proxy-default-shots.mjs's). Not a test: it says what it could not reach and goes on. It exits 1 at
+// its end if there was any, if the facts on calls from other machines are not as they should be, or if Approve opens with
+// an extra port under its fade.
 //
 //   CHROME=… node test/custom-plugin-runs-shots.mjs [folder]
 //
@@ -34,6 +38,8 @@ const J = JSON.stringify;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const missed = [];
 const taken = [];
+/** What was reached and is wrong. */
+const failed = [];
 
 const HASH = "sha256:3f0c9a1e5b7d2c48a6e1f09b8d73c5a2e4f6b1d8c0a9e7f3b5d2c1a0e9f8d7c6";
 /** What the hub answers for the template plugin, as `execution` (PluginExecution). */
@@ -46,6 +52,14 @@ const EXECUTION = {
   provider_env_overrides: { work: { EXAMPLE_API_HOST: "api.work.example.com", EXAMPLE_ORG_MODE: "true" } },
   proxy_allowed: true,
   network_hosts: ["api.example.com"],
+  // What a call from elsewhere is allowed beyond its sandbox's own: two ports of its own, two a profile gives.
+  exec_helpers: ["printenv", "trivy"],
+  egress_ports: [
+    { port: 993, security: "tls" },
+    { port: 587, security: "smtp_starttls" },
+    { port_field: "imap_port", default_ports: [993], security: "tls" },
+    { port_field: "smtp_port", default_ports: [587], security: "smtp_starttls" },
+  ],
   install: {
     strategy: "github_release",
     version: "1.4.2",
@@ -260,6 +274,65 @@ async function shot(app, name, ready, tag) {
   }
 }
 
+/**
+ * What a call from another machine is allowed, under `scope` (the page's section, or Approve's confirm): Other machines
+ * saying `others`, Helper programs, Network (where `network`) and Extra ports, one after another. The group is brought to
+ * the middle and taken (unless `take` is false), then measured. Fails where a fact is not there, is out of its order or
+ * says something else, a part runs past its column or over another, or a tag's tone is the one it sits on.
+ */
+async function declared(app, scope, name, tag, { others, network = false, take = true }) {
+  const seen = await app.run(`(() => {
+    const dts = [...document.querySelectorAll(${J(`${scope} dt`)})], keys = dts.map((d) => d.textContent);
+    const from = keys.indexOf("Other machines"), group = ${J(["Other machines", "Helper programs", ...(network ? ["Network"] : []), "Extra ports"])};
+    const wrong = [];
+    if (from < 0 || group.some((k, i) => keys[from + i] !== k) || (!${network} && keys.includes("Network"))) return { wrong: ["facts are " + keys.join(", ")] };
+    const dd = (k) => dts[keys.indexOf(k)].nextElementSibling;
+    const helpers = dd("Helper programs"), ports = dd("Extra ports");
+    const words = (e) => e.innerText.replace(/\\s+/g, " ").trim();
+    // The middle of the group in the middle of what scrolls it: the confirm's body, the page's own column, else the window.
+    const first = dts[from];
+    let box = first.parentElement;
+    while (box && !(box.scrollHeight > box.clientHeight + 8 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+    const last = ports.nextElementSibling?.matches(".u-facts-h") ? ports.nextElementSibling : ports;
+    const mid = (first.getBoundingClientRect().top + last.getBoundingClientRect().bottom) / 2;
+    const seenIn = box && box !== document.scrollingElement && box !== document.body ? box.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+    (box ?? window).scrollBy({ top: mid - (seenIn.top + seenIn.bottom) / 2, behavior: "instant" });
+    const top = first.getBoundingClientRect().top, bottom = last.getBoundingClientRect().bottom;
+    if (${take} && (top < seenIn.top || bottom > seenIn.bottom)) wrong.push("the group is not all on the screen: " + Math.round(top) + " to " + Math.round(bottom));
+    const other = words(dd("Other machines"));
+    if (!(${J(others)}.endsWith(" ") ? other.startsWith(${J(others)}) : other === ${J(others)})) wrong.push("Other machines says " + other);
+    if (words(helpers) !== "printenv trivy") wrong.push("helpers say " + words(helpers));
+    const said = [...ports.querySelectorAll(".um-int-runs-port")].map(words).join("; ");
+    if (said !== "993 TLS; 587 SMTP STARTTLS; imap_port default 993 TLS; smtp_port default 587 SMTP STARTTLS") wrong.push("ports say " + said);
+    for (const dd of [helpers, ports]) {
+      const col = dd.getBoundingClientRect();
+      const parts = [...dd.querySelectorAll("code, .um-int-runs-meta, .um-int-runs-tag")].map((e) => [e.textContent, e.getBoundingClientRect()]);
+      for (const [t, r] of parts) if (r.right > col.right + 0.5 || r.left < col.left - 0.5) wrong.push(t + " runs past its column");
+      parts.forEach(([t, a], i) => parts.slice(i + 1).forEach(([u, b]) => { if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5) wrong.push(t + " is over " + u); }));
+    }
+    const chip = ports.querySelector(".um-int-runs-tag");
+    let under = chip?.parentElement;
+    while (under && /^rgba\\(0, 0, 0, 0\\)$|^transparent$/.test(getComputedStyle(under).backgroundColor)) under = under.parentElement;
+    if (chip && under && getComputedStyle(chip).backgroundColor === getComputedStyle(under).backgroundColor) wrong.push("a tag cannot be told from what it sits on");
+    return { wrong };
+  })()`);
+  for (const w of seen?.wrong ?? ["not read"]) failed.push(`${name}-ports-${tag}: ${w}`);
+  if (take) await shot(app, `${name}-ports`, null, tag);
+}
+
+/** Approve's confirm as it opens, not scrolled: its last extra port is clear of the fade over what is still below. */
+async function clearOfFade(app, name, tag) {
+  const said = await app.run(`(() => {
+    const e = document.querySelector('.u-confirm > .u-sheet-b'), last = [...(e?.querySelectorAll('.um-int-runs-port') ?? [])].at(-1);
+    if (!last) return 'no extra ports';
+    if (e.scrollTop !== 0) return 'scrolled by ' + e.scrollTop;
+    const fade = e.getBoundingClientRect().bottom - parseFloat(getComputedStyle(e).getPropertyValue('--um-cf-more')), end = last.getBoundingClientRect().bottom;
+    return end <= fade ? { room: Math.round(fade - end) } : 'the last extra port ends at ' + Math.round(end) + ', under the fade from ' + Math.round(fade);
+  })()`);
+  if (typeof said?.room === "number") console.log(`shots: ${name}-${tag}: the last extra port is ${said.room}px above the fade`);
+  else failed.push(`${name}-${tag}: ${said ?? "not read"}`);
+}
+
 async function walk(app, tag) {
   const page = `!!document.querySelector('.us-page #us-t')?.textContent`;
   // Add custom plugin: a file checked, what it adds and what it runs, Add plugin under them.
@@ -271,6 +344,7 @@ async function walk(app, tag) {
   if (await scrollTo(app, ".um-int-runs-sec")) await shot(app, "a-add-plugin-runs", null, tag);
   await app.run(`(() => { const b = [...document.querySelectorAll('.um-int-add-out .us-acts button')].at(-1); b?.scrollIntoView({ block: 'end' }); return !!b; })()`);
   await shot(app, "a-add-plugin-runs-end", null, tag);
+  await declared(app, ".um-int-runs-sec", "a-add-plugin", tag, { others: "Can call it through ", network: true });
   // The file changed on its machine after the check: Add is refused, the check cleared, Check file the primary again.
   await app.run(`globalThis.__cpAddChanged = true`);
   await press(app, ".um-int-add-out", "Add plugin");
@@ -282,9 +356,13 @@ async function walk(app, tag) {
   await settings(app, "integrations", "plugins", "com.example.weatherdesk");
   await shot(app, "c-plugin-page", `${page} && !!document.querySelector('#plg-runs')`, tag);
   if (await scrollTo(app, "#plg-runs")) await shot(app, "c-plugin-runs", null, tag);
+  await declared(app, ".um-int-runs-sec", "c-plugin", tag, { others: "Cannot call it until approved", network: true });
   await app.run(`window.scrollTo(0, 0)`);
-  if (await press(app, ".us-page", "Approve")) await shot(app, "c-plugin-approve", `!!document.querySelector('.u-sheet .um-int-runs-cf')`, tag);
-  else missed.push(`c-plugin-approve-${tag}: no Approve`);
+  if (await press(app, ".us-page", "Approve")) {
+    await shot(app, "c-plugin-approve", `!!document.querySelector('.u-sheet .um-int-runs-cf')`, tag);
+    await clearOfFade(app, "c-plugin-approve", tag);
+    await declared(app, ".um-int-runs-cf", "c-plugin-approve", tag, { others: "Can call it through " });
+  } else missed.push(`c-plugin-approve-${tag}: no Approve`);
   await app.run(`(() => { const b = [...document.querySelectorAll('.u-sheet button')].find((b) => b.textContent.trim() === 'Cancel'); b?.click(); return !!b; })()`);
   await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
 
@@ -332,6 +410,9 @@ async function host(app, tag, mode, conn) {
   // Off holds at once, as the owner turns it.
   await app.run(`${SWITCH}?.click()`);
   await shot(app, "g-host-off", `!${switchOn} && ${caption}.startsWith('Only threads on')`, tag);
+  // Approved and off: the ports and helper programs stay, to read before it is turned on again; the hosts go.
+  await declared(app, ".um-int-runs-sec", "g-host-off", tag, { others: "Cannot call it", take: false });
+  await scrollTo(app, "#plg-host");
   // On again asks first: the confirm, then Allow writes it through the real hub.
   await app.run(`${SWITCH}?.click()`);
   await shot(app, "g-host-confirm", `!!document.querySelector('.u-sheet') && document.querySelector('.u-sheet').textContent.includes('Let other machines use it?')`, tag);
@@ -343,6 +424,7 @@ async function host(app, tag, mode, conn) {
   });
   await scrollTo(app, "#plg-host");
   await shot(app, "g-host-on", `${switchOn} && ${caption}.startsWith('Agents on other machines')`, tag);
+  await declared(app, ".um-int-runs-sec", "g-host-on", tag, { others: "Can call it through ", network: true, take: false });
   // On, while its machine cannot hold a call from elsewhere: the caption says why, the switch can still be turned off.
   await reload(app, mode, "cannot");
   await at();
@@ -405,12 +487,14 @@ async function signIns(app, tag) {
     await shot(app, `i-${slug}-runs`, null, tag);
     await factAt(app, "Scopes");
     await shot(app, `i-${slug}-scopes`, null, tag);
+    if (execution.mode !== "remote_mcp") await declared(app, ".um-int-runs-sec", `i-${slug}`, tag, { others: "Cannot call it until approved", network: true });
     await app.run(`window.scrollTo(0, 0)`);
     if (!(await press(app, ".us-page", "Approve"))) {
       missed.push(`i-${slug}-approve-${tag}: no Approve`);
       continue;
     }
     await shot(app, `i-${slug}-approve`, `!!document.querySelector('.u-sheet .um-int-runs-cf')`, tag);
+    if (execution.mode !== "remote_mcp") await clearOfFade(app, `i-${slug}-approve`, tag);
     // What is still below fades out (--um-cf-more): 56px, shrinking over the last 32px of the way to 24px, where the last
     // line is sharp.
     const fade = `(() => { const e = document.querySelector('.u-confirm > .u-sheet-b'); return e ? [getComputedStyle(e).getPropertyValue('--um-cf-more').trim(), e.scrollHeight - e.scrollTop - e.clientHeight] : null; })()`;
@@ -428,6 +512,7 @@ async function signIns(app, tag) {
       await faded("approve-end");
     }
     const after = await app.run(at);
+    if (execution.mode !== "remote_mcp") await declared(app, ".um-int-runs-cf", `i-${slug}-approve`, tag, { others: "Can call it through " });
     if (!before?.[1] || J(before) !== J(after)) missed.push(`i-${slug}-approve-${tag}: the buttons moved or are off the screen (${J(before)} then ${J(after)})`);
     if (id === LONGFORM && tag.startsWith("phone") && !scrolls) missed.push(`i-${slug}-approve-${tag}: the longest confirm does not scroll`);
     await press(app, ".u-sheet", "Cancel");
@@ -484,6 +569,9 @@ for (const [view, width, height, finger] of VIEWS) {
   }
 }
 
-writeFileSync(join(out, "plugin-manifest.json"), J({ taken: taken.map((f) => f.slice(out.length + 1)), missed }, null, 1));
+writeFileSync(join(out, "plugin-manifest.json"), J({ taken: taken.map((f) => f.slice(out.length + 1)), missed, failed }, null, 1));
 console.log(`shots: ${taken.length} taken in ${out}`);
 if (missed.length) console.log(`shots: not taken:\n  ${missed.join("\n  ")}`);
+if (failed.length) console.log(`shots: wrong:\n  ${failed.join("\n  ")}`);
+// What was not reached was not checked either.
+if (missed.length || failed.length) process.exitCode = 1;

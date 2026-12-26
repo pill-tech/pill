@@ -972,3 +972,60 @@ fn a_helper_of_a_swept_check_in_is_still_its_projects_work() {
     assert_eq!(covering(&w, &peer), vec![sealed_scope.clone()]);
     assert_eq!(covering(&w, open_helper), vec![Scope::Project { project: launch.clone() }]);
 }
+
+/// What a hidden worker was told that goes back to the hub's local key still
+/// does where it is told on, once that worker is archived idle or retired by
+/// a fresh one; and what was not marks nothing, told on in the same sweep.
+#[test]
+fn what_the_local_keys_doing_told_a_worker_keeps_its_mark_as_it_is_told_on() {
+    let put_back_as = |w: &mut World, thread: &ThreadId, line: &str, local_key: bool| {
+        let folded = SteerFolded { front: true, failed: true, local_key, ..SteerFolded::plain(thread.clone(), format!("What happened:\n- {line}"), Actor::Hub, Vec::new(), None) };
+        w.hub(Command::HubSteerFolded(folded)).unwrap();
+        assert_eq!(thread_row(w, thread).unwrap().queued[0].local_key, local_key, "the premise");
+    };
+    let marks = |w: &World, project: &ProjectId, line: &str| -> Vec<bool> {
+        let fresh = live_worker(w, project).expect("a fresh check-in");
+        fresh.queued.iter().filter(|m| m.text.contains(line)).map(|m| m.local_key).collect()
+    };
+    // Archived idle, two projects' in one sweep, the marked one either first
+    // or last.
+    for marked_first in [true, false] {
+        let mut w = world(CheckInRetention::default());
+        let mut told = Vec::new();
+        for (name, marked) in [("Spring launch", marked_first), ("Autumn launch", !marked_first)] {
+            let (project, _) = busy(&mut w, name);
+            let failed = failed_check_in(&mut w, &project);
+            w.ok(w.member(), set_check_in(&project, Some(0)));
+            put_back_as(&mut w, &failed, "The venue cancelled", marked);
+            told.push((project, failed, marked));
+        }
+        w.pass(CHECK_IN_IDLE_GRACE + HOUR);
+        w.tick();
+        for (project, failed, marked) in &told {
+            assert_eq!(state(&w, failed), ThreadState::Archived, "the premise");
+            assert_eq!(marks(&w, project, "The venue cancelled"), [*marked], "marked first {marked_first}");
+        }
+    }
+    // Retired by the next check-in; with a line of each, both are told on and
+    // the key's is marked.
+    for lines in [vec![true], vec![false], vec![true, false], vec![false, true]] {
+        let mut w = world(CheckInRetention::default());
+        let (project, _) = busy(&mut w, "Spring launch");
+        let failed = failed_check_in(&mut w, &project);
+        for marked in &lines {
+            put_back_as(&mut w, &failed, if *marked { "Let the new screen in" } else { "The venue cancelled" }, *marked);
+        }
+        let fresh = next_check_in(&mut w, &project);
+        assert_ne!(fresh, failed);
+        assert_eq!(live_worker(&w, &project).map(|t| t.id), Some(fresh), "the premise: retired");
+        for marked in &lines {
+            let line = if *marked { "Let the new screen in" } else { "The venue cancelled" };
+            let kept = marks(&w, &project, line);
+            assert_eq!(kept.len(), 1, "{lines:?}: {line}");
+            assert!(kept[0] || !marked, "{lines:?}: the key's line is marked");
+        }
+        if lines == [false] {
+            assert_eq!(marks(&w, &project, "The venue cancelled"), [false]);
+        }
+    }
+}

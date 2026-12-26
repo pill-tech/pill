@@ -8,6 +8,7 @@
 mod common;
 
 mod agent_vault_writes;
+mod card_approve;
 mod cards_relay;
 mod cards_tools;
 mod download_links_relay;

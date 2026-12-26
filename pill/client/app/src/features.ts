@@ -25,6 +25,7 @@ export const PRODUCT_FEATURE_IDS = [
   "sent_folder_machines",
   "macos_native_permissions",
   "sandbox_capacity_limits",
+  "owner_sms_policy",
   "folder_access_policy",
   "deliverables_full_list",
   "pill_link_cards",
@@ -38,6 +39,7 @@ export const PRODUCT_FEATURE_IDS = [
   "agent_vault_writes",
   "disk_retention_ui",
   "role_context_window_ui",
+  "token_efficiency_settings_ui",
   "multimodal_input_controls",
   "multi_source_harnesses",
   "git_forges_pr_card",
@@ -65,6 +67,7 @@ export const PRODUCT_FEATURE_IDS = [
   "deliverable_thread_stepper",
   "appearance_customization",
   "ask_dismiss_attachments",
+  "update_controls_v2",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

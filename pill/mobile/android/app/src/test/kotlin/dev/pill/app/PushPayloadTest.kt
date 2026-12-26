@@ -108,7 +108,7 @@ class PushPayloadTest {
     @Test
     fun agentActivityIsKeptAndShownWithCompletions() {
         assertEquals(
-            setOf("inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant", "dismiss"),
+            setOf("inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant", "update_available", "dismiss"),
             PushPayload.KINDS,
         )
         val p = PushPayload.parse("{\"v\":1,\"id\":\"ntf_g\",\"kind\":\"agent_activity\",\"collapse_id\":\"thread:thr_g\",\"sound\":\"none\"}")!!
@@ -206,6 +206,8 @@ class PushPayloadTest {
             "pill://inbox/a?&",
             "pill://inbox/a?project=p%5F1",
             "pill://inbox/a?proj%65ct=p",
+            "pill://settings/updates",
+            "PILL://Settings/Updates/",
         )
         for (link in ok) assertTrue(link, DeepLink.isNotificationLink(link))
         val bad = listOf(
@@ -223,6 +225,11 @@ class PushPayloadTest {
             "pill://inbox/_x",
             "pill://inbox",
             "pill://inbox/",
+            "pill://settings",
+            "pill://settings/vault",
+            "pill://settings/updates/whats-new",
+            "pill://settings/updates?project=p",
+            "pill://settings/updates#",
             "pill://thread/t?outcome=o",
             "pill://inbox/a?project=p&project=q",
             "pill://inbox/a?project=",

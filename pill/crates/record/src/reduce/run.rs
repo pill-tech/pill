@@ -1564,6 +1564,7 @@ pub(crate) fn thread_send_carrying(
         via_reply_to_text: None,
         via_parts: Vec::new(),
         from_routine,
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target,
@@ -3143,11 +3144,15 @@ pub(crate) fn parents_model<'a>(parent: &'a Thread, harness: &str) -> Option<&'a
 /// Those of a new thread's `paths` that are the member's own word
 /// ([`Thread::granted_paths`]): all a member names as he starts it; of a
 /// thread's, those its starter had so, and what lies in the starter's own
-/// folder in Pill's state, its own to share. Never the rest, which a
+/// folder in Pill's state, its own to share. Never what a member names by
+/// the hub's local key alone while a device is paired: `thread.allow_paths`
+/// is held from that key (`direct::held_to_a_device`), and this is no way
+/// round it. The thread still has them as its task's. Nor the rest, which a
 /// thread names for itself, nor what the hub starts a thread with (a task's
 /// paths, which a thread may have filed).
 fn granted_to_new(ctx: &Ctx, paths: &[String]) -> R<Vec<String>> {
     match &ctx.actor {
+        Actor::Member { .. } if ctx.local_key => Ok(Vec::new()),
         Actor::Member { .. } => Ok(paths.to_vec()),
         Actor::Thread { thread } => {
             let had = ctx.get::<Thread>(thread.as_str())?.map(|starter| starter.granted_paths).unwrap_or_default();
@@ -4121,6 +4126,7 @@ pub(crate) fn steer_folded(ctx: &mut Ctx, a: &SteerFolded) -> R<Output> {
         via_parts: Vec::new(),
         directed_by: if folded_mark.is_none() && !put_back_let_go { super::direct::of_message(&row, &a.by, local_key) } else { None },
         from_routine: folded_mark,
+        via_unproven: a.via_unproven,
         via_from_name: a.via_from_name.as_deref().map(|n| untrusted(n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty()),
         job_ended: Vec::new(),
         execution_target: None,
@@ -10617,6 +10623,7 @@ pub(crate) fn thread_edit(ctx: &mut Ctx, a: &ThreadEdit) -> R<Output> {
         via_reply_to_text: None,
         via_parts: Vec::new(),
         from_routine: None,
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,
@@ -11355,6 +11362,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
             via_reply_to_text: None,
             via_parts: Vec::new(),
             from_routine: mark,
+            via_unproven: false,
             via_from_name: None,
             job_ended: Vec::new(),
             execution_target: None,
@@ -11565,6 +11573,7 @@ fn back_to_asker(
             via_reply_to_text: None,
             via_parts: Vec::new(),
             from_routine: mark,
+            via_unproven: false,
             via_from_name: None,
             job_ended: Vec::new(),
             execution_target: None,

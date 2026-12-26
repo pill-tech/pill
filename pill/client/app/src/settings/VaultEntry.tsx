@@ -8,6 +8,10 @@
 //
 // With password manager sync off (`vaultSyncEnabled`) the page is what it was before it: no Edit, no conflict, nothing of
 // a source, Access for cards alone. A synced login has no Delete either: the hub would delete it in its manager.
+//
+// On a hub whose agents keep secrets (`agentWritesOn`, AVW-2), one an agent made says so, and who wrote it last; a login
+// and an agent's one-time code say who may use them whether or not sync is on; a key says who reaches it; and one with
+// earlier versions lists them (`VaultAuthor.tsx`).
 
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -23,11 +27,12 @@ import { toast } from "../kit/Toast";
 import { LDanger, LEmpty, LPage } from "./DetailParts";
 import type { GoTo } from "./Settings";
 import { plainWords } from "../shell/refusals";
-import { CardChip, HubAway, KindChip, NO_LINE, lineUp, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
+import { CardChip, Fact, HubAway, KindChip, NO_LINE, agentMade, agentWritesOn, lineUp, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
 import { EntryMark, ManagerGlyph } from "./vaultMarks";
 import { FieldWhy } from "./vaultForm";
 import { AccessSection } from "./VaultAccess";
+import { AuthorFacts, HistorySection, ScopeSection } from "./VaultAuthor";
 import { VaultConflictSheet } from "./VaultConflictSheet";
 
 /**
@@ -161,19 +166,11 @@ function EditLoginSheet(props: { entry: VaultEntry | null; /** Its manager takes
   );
 }
 
-/** One fact of an entry: its name on the start edge, its value on one edge down the list. */
-function Fact(props: { name: string; children: JSX.Element }): JSX.Element {
-  return (
-    <div>
-      <dt>{props.name}</dt>
-      <dd>{props.children}</dd>
-    </div>
-  );
-}
-
 export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
   const m = useModel();
   if (vaultEntries() === null) void refreshVault();
+  // Agents write in the background: opened with what was read before, it is read again, by the app's own doing.
+  else if (agentWritesOn()) void refreshVault(true, { passive: true });
   const entry = createMemo(() => (vaultEntries() ?? []).find((e) => e.name === props.name) ?? null);
   const source = createMemo(() => {
     const id = entry()?.source_id;
@@ -194,7 +191,9 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
   // fetched, or 1Password's, which a write would cost its passkey). What the sheet cannot show (notes, a code key), the hub
   // carries over.
   const editable = () => vaultSyncEnabled() && isLogin() && !gone() && !conflict() && (!synced() || (!entry()!.read_only && loginEdits(source()) !== "none"));
-  const [editing, setEditing] = createSignal(false);
+  // The entry as it was when Edit was pressed: one read again meanwhile (its page just opened, a source that synced) never
+  // writes over what is being typed.
+  const [editing, setEditing] = createSignal<VaultEntry | null>(null);
   const [resolving, setResolving] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
   const [delBusy, setDelBusy] = createSignal(false);
@@ -246,6 +245,20 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
   const facts = createMemo(() => (entry() ? entryFacts(entry()!) : { account: "", detail: "", code: false }));
   const main = () => facts().account || (isLogin() ? facts().detail : "") || KIND_NAMES[entry()!.kind];
   const under = () => (isCard() && facts().detail ? `Expires ${facts().detail}` : facts().detail !== main() ? facts().detail : "");
+  // Who may use it: a card's, a login's, and an agent's one-time code's. A synced login follows its source's default: it is
+  // drawn once that is known, never guessed.
+  const granted = () => {
+    const e = entry();
+    if (!e) return false;
+    // With sync off its source is not known here, though the hub still goes by it: nothing is said of a synced one.
+    if (isLogin()) return synced() ? vaultSyncEnabled() && (!!source() || sourcesIn()) : vaultSyncEnabled() || agentWritesOn();
+    return isCard() || (e.kind === "totp" && agentMade(e));
+  };
+  // A key has no grants: who reaches it is who may use it. A synced one is the workspace's, and stays so.
+  const scope = () => {
+    const e = entry();
+    return e && agentWritesOn() && !synced() && ["api_key", "generic", "custom"].includes(e.kind) ? e.owner : undefined;
+  };
   const noun = () => (isCard() ? "card" : isLogin() ? "login" : "secret");
   return (
     <LPage label={props.name} wide>
@@ -268,7 +281,7 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
                     </Btn>
                   </Show>
                   <Show when={editable()}>
-                    <Btn icon="i-edit" class="vt-edit-b" onClick={() => setEditing(true)}>
+                    <Btn icon="i-edit" class="vt-edit-b" onClick={() => setEditing(e())}>
                       Edit
                     </Btn>
                   </Show>
@@ -322,6 +335,7 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
                 <Fact name="Agents ask for">
                   <code class="vt-nm">{e().name}</code>
                 </Fact>
+                <AuthorFacts entry={e()} />
               </dl>
 
               <Show when={vaultSyncEnabled() && synced()}>
@@ -355,9 +369,12 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
                 </dl>
               </Show>
 
-              {/* A synced login follows its source's default: who may use it is drawn once that is known, never guessed. */}
-              <Show when={isCard() || (vaultSyncEnabled() && isLogin() && (!synced() || !!source() || sourcesIn()))}>
+              <Show when={granted()}>
                 <AccessSection entry={e()} source={source()} />
+              </Show>
+              <Show when={scope()}>{(owner) => <ScopeSection entry={e()} owner={owner()} />}</Show>
+              <Show when={agentWritesOn() && e().history_count}>
+                <HistorySection entry={e()} />
               </Show>
 
               {/* A pull-only synced login is deleted in its manager, never here (the hub refuses it). */}
@@ -383,7 +400,7 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
                   )}
                 </Show>
               </Confirm>
-              <EditLoginSheet entry={editing() ? e() : null} passwordOnly={synced() && loginEdits(source()) === "password"} onClose={() => setEditing(false)} />
+              <EditLoginSheet entry={editing()} passwordOnly={synced() && loginEdits(source()) === "password"} onClose={() => setEditing(null)} />
               <VaultConflictSheet entry={resolving() ? e() : null} onClose={() => setResolving(false)} />
             </>
           )}

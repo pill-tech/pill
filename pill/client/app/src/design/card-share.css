@@ -1,0 +1,133 @@
+/* card-share.css (PC-2 N3d): the one-use form that answers a card's share (secret-form/CardApproveForm.tsx), on the
+   secret form's page (vault.css, vault-password.css, loaded before it). `.cs-` is its own. Tokens only; surfaces part by
+   flat tone steps: no border, no rule, no ring, no shadow. */
+
+/* The band and the card under it are one shape: no corner opens between them. (Over the link's page's own window corners,
+   vault-password.css.) */
+.vf-page[data-share] .vf-band + .vf-card.vf-card {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+/* The card stands where it stood while the page was connecting: nothing jumps as the terms come. */
+.vf-page[data-share]:not(.phn) {
+  grid-template-rows: var(--vf-room) auto auto;
+}
+/* The link's terms: one step on the card, a label and its value a row, every value on one edge. */
+.cs-kv {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 20px;
+  margin: 0;
+  padding: 16px 20px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+.cs-kv > div {
+  display: contents;
+}
+.cs-kv dt {
+  color: var(--u-text-2);
+  white-space: nowrap;
+}
+.cs-kv dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--u-text);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.cs > .vf-t > span {
+  min-width: 0;
+  text-wrap: pretty;
+}
+/* What is wrong with the password has its line kept under the field: it comes as the field is left, which is as an answer
+   is pressed, and an answer that moved then would miss the press. */
+.cs-form {
+  gap: 8px;
+}
+/* Nearer the field it is about than the answer under it. */
+.cs-pw > .vpf-why {
+  min-height: 16px;
+  margin-top: -4px;
+}
+.cs-pw > .vpf-why[hidden] {
+  display: flex;
+  visibility: hidden;
+}
+/* The password's own line: its name, and at its end that it may be left. */
+.cs-pw > .cs-opt {
+  grid-area: 1 / 2;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  line-height: 20px;
+}
+/* Sixteen at every width: no zoom as it is typed in. Its words, its Show, the terms and the answers keep one edge. */
+.cs-pw .vpf-box > input.vpf-in {
+  padding-inline: 16px 8px;
+  font-size: 16px;
+}
+.cs-pw .vpf-box > .vpf-eye {
+  margin-inline-end: 6px;
+}
+/* The answers, one under the other: the yes, then each other with what it does at its end. */
+.vf-page[data-share] .cs .cs-acts {
+  display: grid;
+  gap: 8px;
+  margin-top: 0;
+}
+.cs .cs-acts > .u-btn.wide {
+  height: 44px;
+}
+.cs .cs-acts > .u-btn.cs-act {
+  justify-content: space-between;
+  gap: 12px;
+  padding-inline: 20px;
+}
+.cs-act > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-act > .cs-act-n {
+  flex: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.cs-form > .vf-err {
+  margin: 8px 0 0;
+  scroll-margin-block: 24px;
+}
+.cs-form > .vf-err > span {
+  text-wrap: pretty;
+}
+.vf-page.phn .cs-kv {
+  gap: 8px 16px;
+  padding: 16px;
+}
+.vf-page.phn .cs .cs-acts > .cs-act {
+  padding-inline: 16px;
+}
+.vf-page.phn .cs-pw .vpf-box {
+  padding-inline: 0;
+}
+@media (pointer: coarse) {
+  .cs .cs-acts > .u-btn.wide {
+    height: 48px;
+    min-height: 48px;
+  }
+  /* One height with the answers. */
+  .cs-pw .vpf-box {
+    min-height: 48px;
+    padding-block: 0;
+  }
+  .cs-pw .vpf-box > input.vpf-in,
+  .cs-pw .vpf-box > .vpf-eye {
+    height: 48px;
+    min-height: 48px;
+  }
+  .cs-pw .vpf-box > .vpf-eye {
+    width: 48px;
+    margin-inline-end: 0;
+    padding: 4px;
+    background-clip: content-box;
+  }
+}

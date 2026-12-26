@@ -175,7 +175,7 @@ describe("the wiring: what is set and what an adapter keys on (#38144)", () => {
     assert.match(t, /createMemo\(\s*\(\)\s*=>\s*imagePlan\([^;]*?\)\.via\s*\)/);
     assert.doesNotMatch(t, /=\s*createMemo\(\s*\(\)\s*=>\s*imagePlan\([^;.]*?\)\s*\)\s*;/, "no plan object memo");
     // The SVG's decode is keyed on a memo of its read, never on `useBytes`'s getter wrapped afresh.
-    const svgRead = memoOf(t, S`\(?\s*\w+\(\)\s*===\s*"data"\s*\?\s*\w+\(\)\s*:\s*null\s*\)?`, "the SVG's read");
+    const svgRead = memoOf(t, S`\(?\s*\w+\(\)\s*===\s*"data"\s*\?\s*\w+(?:\.bytes)?\(\)\s*:\s*null\s*\)?`, "the SVG's read");
     assert.match(effectOn(t, svgRead, "the SVG's decode"), /setSvg\(/);
     // The `<img>`'s address is a memo; the reset (its size, its failure) is keyed on it, deferred, and settles a load.
     const drawn = t.match(/const (\w+)\s*=\s*createMemo\(\s*\(\)\s*=>\s*\{\s*const (\w+)\s*=\s*src\(\);\s*return \2\.s === "ok" \? \2\.src : "";\s*\}\s*\)/)?.[1];

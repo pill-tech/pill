@@ -400,7 +400,7 @@ impl Hub {
     }
 
     async fn list_as(&self, actor: &Actor, args: Value) -> Value {
-        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(self.hub.way.as_ref()), stores: None, decider: None, outbox: None };
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(self.hub.way.as_ref()), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         crate::reads::read(&self.hub.way.record, &with, actor, "secrets.list", args).await.unwrap()
     }
 }

@@ -34,7 +34,7 @@ import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
 import type { PaymentMethod, WalletProfile } from "./stripeLink";
-import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginRow, PluginRuns, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
+import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginEgressPort, PluginRow, PluginRuns, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -275,6 +275,8 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     proxy_allowed: o.proxy_allowed !== false,
     local_host_only: o.local_host_only === true,
     network_hosts: words(o.network_hosts),
+    ...(Array.isArray(o.egress_ports) ? { egress_ports: o.egress_ports.map(obj).flatMap(readEgressPort) } : {}),
+    ...(Array.isArray(o.exec_helpers) ? { exec_helpers: words(o.exec_helpers) } : {}),
     ...(o.offline === true ? { offline: true } : {}),
     ...(i && str(i.strategy)
       ? {
@@ -303,6 +305,17 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     secret_envs: words(o.secret_envs),
     ...(Array.isArray(o.sign_ins) ? { sign_ins: o.sign_ins.map(obj).map(readSignIn) } : {}),
   };
+}
+
+/** One declared port, as the hub says it (`PluginEgressPort`); none where it names neither a port nor a field, or not how it is held. */
+function readEgressPort(p: Record<string, unknown>): PluginEgressPort[] {
+  const isPort = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 65535;
+  // Words alone: a number or an object in their place is malformed, never made one.
+  const security = typeof p.security === "string" ? p.security : "";
+  const field = typeof p.port_field === "string" ? p.port_field : "";
+  if (!security) return [];
+  if (isPort(p.port)) return [{ port: p.port, default_ports: [], security }];
+  return field ? [{ port_field: field, default_ports: arr(p.default_ports).filter(isPort), security }] : [];
 }
 
 /** One browser sign-in's settings, as the hub says them (`PluginSignIn`). */

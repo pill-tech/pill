@@ -470,15 +470,15 @@ test("DeliverableView is wired to it: reads, mints, the mint's key and reset", (
   assert.equal(readAll.match(/trouble\.retryMint\(\)/g)?.length, 3, "each kind of read");
   assert.doesNotMatch(readAll, /mintRejected|mintLanded|mintStarted/, "a read never clears the mint's failure");
   // A mint starts for what it is (its key without the try count), and its rejection and landing are the mint's.
-  assert.match(src, /const what = k\.slice\(0, k\.lastIndexOf\("\|"\)\);\s*trouble\.mintStarted\(what\);\s*mint\(rev, undefined, \(\) => !\(alive && n === minted\)\)\.then\(/);
+  assert.match(src, /const what = k\.slice\(0, k\.lastIndexOf\("\|"\)\);\s*trouble\.mintStarted\(what\);[^]{0,300}?mint\(rev, undefined, \{ stopped: \(\) => !\(alive && n === minted\), signal: mine\.signal \}, undefined, untrack\(isCard\) \? undefined : said\)\.then\(/);
   assert.match(src, /if \(!mintLands\(a, alive && n === minted, dropLocalFile\)\) return;\s*trouble\.mintLanded\(\);/);
-  assert.match(src, /if \(alive && n === minted\) trouble\.mintRejected\(what, e instanceof Error \? e\.message : String\(e\)\);/);
+  assert.match(src, /if \(!\(alive && n === minted\)\) return;\s*const why = e instanceof Error \? e\.message : String\(e\);[^]{0,420}?trouble\.mintRejected\(what, why\);/);
   assert.match(src, /if \(untrack\(live\)\) \{\s*trouble\.mintLanded\(\);/);
   // Try again empties the key: a mint still out is overtaken first, so its rejection never lands over the cleared
   // trouble (`#18388` Step 3 P2-1).
-  assert.match(src, /mintKey,\s*\(k\) => \{\s*(\/\/[^\n]*\n\s*)*const n = \+\+minted;\s*if \(!k\) return;/);
+  assert.match(src, /mintKey,\s*\(k\) => \{\s*(\/\/[^\n]*\n\s*)*const n = \+\+minted;\s*minting\?\.abort\(\);\s*minting = null;\s*if \(!k\) return;/);
   // A read over the line stops once the view is gone or minted again (addendum, #22036): Compare's other side too.
-  assert.match(src, /void mint\(base, undefined, \(\) => !\(alive && n === mintedBefore\)\)\.then\(/);
+  assert.match(src, /void mint\(base, undefined, \{ stopped: \(\) => !\(alive && n === mintedBefore\), signal: mine\.signal \}\)\.then\(/);
   // Every kind reads with the same options (`read`): the mint's own (its stop, its type), and a drag out's cap on top
   // where one is asked (Wave N4).
   assert.match(src, /const read = most !== undefined \? \{ \.\.\.opts, most, noProbe: true \} : untrack\(isCard\) \? \{ \.\.\.opts, card: true \} : opts;/);
@@ -501,5 +501,5 @@ test("DeliverableView is wired to it: reads, mints, the mint's key and reset", (
   assert.match(src, /const cardEdge = cardBack\(\);\s*createEffect\(cardMachinesUp, \(up\) => \{\s*if \(cardEdge\.step\(up\)\) void readAll\(\);\s*\}\);/);
   assert.doesNotMatch(src, /upBefore/, "no edge of its own in the View");
   // The skeleton shows only while nothing failed.
-  assert.match(src, /<Show when=\{failed\(\)\} fallback=\{<div class="dlv-state" role="status" aria-label="Opening">/);
+  assert.match(src, /<Show\s+when=\{failed\(\)\}\s+fallback=\{\s*<Show\s+when=\{cancelled\(\)\}\s+fallback=\{\s*<Streaming[^]*?<div class="dlv-state" role="status" aria-label="Opening">/);
 });

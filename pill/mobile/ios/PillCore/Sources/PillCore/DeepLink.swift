@@ -1,8 +1,9 @@
 // Which `pill://` links a notification may carry: a port of `isNotificationLink` in the web client's
-// `platform/deepLink.ts`, read just as strictly. Only an ask or notice, a thread, a discussion or a task qualifies:
+// `platform/deepLink.ts`, read just as strictly. Only an ask or notice, a thread, a discussion, a task or Updates qualifies:
 //
 //   pill://inbox/<id>   pill://thread/<id>   pill://discussion/<id>   pill://task/<id>[?outcome=<id>]
 //   any of these may add ?project=<id>; a trailing slash is allowed; no fragment and no other query key.
+//   pill://settings/updates   (a release found; no other page of Settings, and no query)
 //
 // Never a pairing link (a notification must not be able to pair the app with another hub) nor the share inbox.
 
@@ -38,6 +39,10 @@ public enum DeepLink {
         // ASCII case folding only, as the reference's `asciiLower`: `.lowercased()` would fold the Kelvin sign into
         // `k`, and Swift's `==` treats it as `K` (canonical equivalence), so compare ASCII bytes.
         let head = asciiLower(parts.first ?? "")
+        if head.utf8.elementsEqual("settings".utf8) {
+            if parts.count == 3, parts[2].isEmpty { parts.removeLast() }
+            return parts.count == 2 && asciiLower(parts[1]).utf8.elementsEqual("updates".utf8) && query.isEmpty
+        }
         guard head.utf8.allSatisfy({ $0 < 0x80 }), pathKinds.contains(head) else { return false }
         // Exactly `<kind>/<id>`, an optional trailing slash aside.
         if parts.count == 3, parts[2].isEmpty { parts.removeLast() }

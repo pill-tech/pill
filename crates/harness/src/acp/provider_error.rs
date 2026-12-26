@@ -84,7 +84,23 @@
 //! refusal ([`zeron_proto::bare_content_block`]), after tool calls and on
 //! its own last line too, and its error opens with
 //! [`zeron_proto::CONTENT_BLOCKED_CODE`] ([`refusal_error`]): the hub runs
-//! the turn again once, then fails it. It retires no session.
+//! the turn again once, then fails it. It retires no session. agy words it
+//! a second way, as an execution error with its own instruction to the
+//! model below: `Agent execution error: model output error: response
+//! blocked by content safety filters: The prompt is blocked due to safety.`
+//! (or a full stop and no reason), then `Please provide a response that
+//! complies with content policies, …`. Read alike as the whole last run;
+//! where the prompt itself was blocked, the hub does not run it again.
+//!
+//! A gateway that answers agy's reply stream with an HTTP failure reaches
+//! the reply as `Agent execution error: iterateResponseStream: invalid
+//! stream chunk: HTTP/1.0 502 Bad Gateway`, that answer's header lines below
+//! it, and often the whole said twice. [`zeron_proto::bare_invalid_stream_chunk`]
+//! reads it as a refusal, after tool calls too (an execution error is read
+//! only in a message with none), its status kept for the hub. The stream may
+//! fail part-way through the agent's prose, the error then in the same run,
+//! below or glued onto it: [`LastTextRun::trailing_stream_error`] keeps the
+//! run's lines from there on and splits it off, as the engine's replay does.
 //!
 //! B97: agy does the same when an MCP server it was configured with fails
 //! to start: `The MCP server '<name>' failed to initialize: … rejected by
@@ -218,6 +234,12 @@ pub(super) struct LastTextRun {
     text_before_last: bool,
     /// The line being streamed is inside a code fence the run opened.
     in_fence: bool,
+    /// The run's complete lines from the one before the last that opened
+    /// agy's failed reply stream, outside a code fence
+    /// ([`zeron_proto::opens_stream_chunk_error`]), each with its line
+    /// break; `None` with no such line, or once they run past [`LINE_CAP`]
+    /// ([`Self::trailing_stream_error`]).
+    stream_error: Option<String>,
 }
 
 impl LastTextRun {
@@ -279,6 +301,7 @@ impl LastTextRun {
         self.text_before_line = false;
         self.text_before_last = false;
         self.in_fence = false;
+        self.stream_error = None;
     }
 
     /// Fold a run's `text` into its lines, whatever the run's own cap.
@@ -312,6 +335,17 @@ impl LastTextRun {
         let line = std::mem::take(&mut self.line);
         let overflow = std::mem::take(&mut self.line_overflow);
         let trimmed = line.trim();
+        if !self.in_fence && zeron_proto::opens_stream_chunk_error(&line) {
+            self.stream_error = Some(self.after_last_line(&line));
+        } else if let Some(lines) = &mut self.stream_error {
+            lines.push_str(&line);
+        }
+        if let Some(lines) = &mut self.stream_error {
+            lines.push('\n');
+        }
+        // Past the cap (the line before may be as long again), or a line
+        // dropped: never one.
+        self.stream_error.take_if(|lines| overflow || lines.len() > 2 * LINE_CAP);
         if zeron_proto::is_code_fence_line(&line) {
             self.in_fence = !self.in_fence;
             self.last_line = None;
@@ -327,6 +361,31 @@ impl LastTextRun {
         self.text_before_last = self.text_before_line;
         self.last_line = readable.then_some(line);
         self.text_before_line = true;
+    }
+
+    /// `line` below the run's last complete line that is not blank, if that
+    /// can be read on its own.
+    fn after_last_line(&self, line: &str) -> String {
+        format!("{}\n{line}", self.last_line.as_deref().unwrap_or_default())
+    }
+
+    /// agy's raw error for a reply stream that failed part-way through the
+    /// agent's own prose, when the last run of text streamed into
+    /// `message_id` ends on one, as the engine's replay splits it off
+    /// ([`zeron_proto::split_trailing_provider_error`]): glued onto the
+    /// prose or below it, its header lines with it, however long the run.
+    /// One that is the whole run is [`refusal`]'s; an agent's account of
+    /// one stays its answer.
+    fn trailing_stream_error(&self, message_id: &str) -> Option<String> {
+        if self.message_id != message_id || self.line_overflow || self.in_fence {
+            return None;
+        }
+        let text = if zeron_proto::opens_stream_chunk_error(&self.line) {
+            self.after_last_line(&self.line)
+        } else {
+            format!("{}{}", self.stream_error.as_deref()?, self.line)
+        };
+        zeron_proto::split_trailing_provider_error(&text).map(|(_, said)| said.to_owned())
     }
 
     /// The run's last line that is not blank, when it is a line of its own
@@ -457,7 +516,8 @@ impl LastTextRun {
 
     /// The `Done.error` of a turn whose reply into `message_id` was agy's
     /// own failure, if it was: its refusal ([`Self::refusal`],
-    /// [`refusal_error`]), else its bare execution error
+    /// [`refusal_error`]), or a reply stream that failed part-way through
+    /// ([`Self::trailing_stream_error`]), else its bare execution error
     /// ([`Self::execution_error`], [`zeron_proto::agent_execution_error`]),
     /// else its executor fault ([`Self::executor_fault`],
     /// [`executor_fault_error`]), else the upstream API's error body
@@ -465,6 +525,9 @@ impl LastTextRun {
     pub(super) fn provider_error(&self, message_id: &str, agent_name: &str) -> Option<String> {
         if let Some(said) = self.refusal(message_id) {
             return Some(refusal_error(agent_name, said));
+        }
+        if let Some(said) = self.trailing_stream_error(message_id) {
+            return Some(refusal_error(agent_name, &said));
         }
         if let Some(said) = self.execution_error(message_id) {
             return Some(zeron_proto::agent_execution_error(agent_name, said));
@@ -1041,7 +1104,8 @@ pub(super) fn refusal_error(agent_name: &str, refusal: &str) -> String {
 /// ([`zeron_proto::bare_refusal`]).
 ///
 /// Or a model request that failed with a passing status, behind agy's
-/// warning sign ([`zeron_proto::bare_request_failed`]).
+/// warning sign ([`zeron_proto::bare_request_failed`]), or a reply stream
+/// answered with one ([`zeron_proto::bare_invalid_stream_chunk`]).
 ///
 /// Or (B97) agy's words for an MCP server that failed to start, for any
 /// cause, on their own ([`zeron_proto::bare_mcp_init_failure`]),
@@ -1050,6 +1114,7 @@ pub(super) fn refusal_error(agent_name: &str, refusal: &str) -> String {
 pub(super) fn refusal(text: &str) -> Option<&str> {
     zeron_proto::bare_refusal(text)
         .or_else(|| zeron_proto::bare_request_failed(text))
+        .or_else(|| zeron_proto::bare_invalid_stream_chunk(text))
         .or_else(|| zeron_proto::bare_mcp_init_failure(text))
 }
 
@@ -1995,6 +2060,143 @@ mod tests {
         ] {
             assert_eq!(read(&answer), None, "{answer:?}");
         }
+    }
+
+    /// What agy streams for a turn it gave up on, `said`, alone, in pieces
+    /// and after tool calls: the turn's `Done.error`.
+    fn errors_of(said: &str) -> Vec<Option<String>> {
+        let (head, tail) = said.split_at(60);
+        [
+            vec![text(said)],
+            vec![text(head), text(tail)],
+            vec![text("Checking the queue."), tool("t1"), tool("t2"), text(said)],
+            vec![tool("t1"), text(head), text(tail), tool("t2")],
+        ]
+        .iter()
+        .map(|events| {
+            let mut run = LastTextRun::default();
+            for event in events {
+                run.observe(event, "m1");
+            }
+            run.provider_error("m1", "Antigravity")
+        })
+        .collect()
+    }
+
+    /// agy's two-line content block, as streamed live with and without a
+    /// reason: after tool calls too it fails the turn with its own code and
+    /// agy's words whole.
+    #[test]
+    fn a_two_line_content_block_fails_the_turn_after_tool_calls_too() {
+        for why in [": The prompt is blocked due to safety.", "."] {
+            let said = format!("Agent execution error: model output error: response blocked by content safety filters{why}\nPlease provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.");
+            let expected = format!("content_blocked: Antigravity ended the turn on a provider error: {said}");
+            for error in errors_of(&said) {
+                assert_eq!(error.as_deref(), Some(expected.as_str()));
+            }
+        }
+    }
+
+    /// A reply stream its gateway answered with a passing status, as
+    /// streamed live (CRLF, said twice): after tool calls too it fails the
+    /// turn in agy's words, status first; a refusal, or prose after its
+    /// headers, stays an answer there.
+    #[test]
+    fn an_invalid_stream_chunk_fails_the_turn_after_tool_calls_too() {
+        let answer = |status: &str| format!("iterateResponseStream: invalid stream chunk: HTTP/1.0 {status}\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: Thu, 24 Dec 2026 07:14:47 GMT\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 20");
+        let twice = |status: &str| format!("Agent execution error: {0}: {0}", answer(status));
+        for said in [
+            twice("502 Bad Gateway"),
+            twice("502 Bad Gateway").replace("\r\n", "\n"),
+            format!("Agent execution error: {}", answer("503 Service Unavailable")),
+            twice("429 Too Many Requests"),
+        ] {
+            let expected = format!("Antigravity ended the turn on a provider error: {said}");
+            for error in errors_of(&said) {
+                assert_eq!(error.as_deref(), Some(expected.as_str()));
+            }
+        }
+        for said in [twice("400 Bad Request"), twice("401 Unauthorized"), format!("{}\n\nI'll try again.", twice("502 Bad Gateway")), format!("It said: {}", twice("502 Bad Gateway"))] {
+            assert_eq!(errors_of(&said), [const { None::<String> }; 4], "{said:?}");
+        }
+    }
+
+    /// A reply stream that failed part-way through the agent's prose, in
+    /// the same run: glued onto it or below it, in any pieces, after tool
+    /// calls too and past the run's cap, the turn fails in agy's words, on
+    /// just what the engine's replay strips. An agent's account of one is an
+    /// answer.
+    #[test]
+    fn a_stream_error_part_way_through_prose_fails_the_turn() {
+        const HEAD: &str = "Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway";
+        let raw = format!("{HEAD}\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nContent-Length: 20: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nContent-Length: 20");
+        let raw = raw.as_str();
+        // Whole, in pieces of a few sizes, and with an action either side.
+        let errors = |reply: &str| {
+            let chars: Vec<char> = reply.chars().collect();
+            let mut errors = Vec::new();
+            for size in [1, 7, 60, chars.len()] {
+                for tools in [false, true] {
+                    let mut run = LastTextRun::default();
+                    if tools {
+                        run.observe(&text("Let me check."), "m1");
+                        run.observe(&tool("t1"), "m1");
+                    }
+                    for piece in chars.chunks(size) {
+                        run.observe(&text(&piece.iter().collect::<String>()), "m1");
+                    }
+                    if tools {
+                        run.observe(&tool("t2"), "m1");
+                    }
+                    assert_eq!(run.provider_error("m2", "Antigravity"), None, "another message's");
+                    errors.push(run.provider_error("m1", "Antigravity"));
+                }
+            }
+            errors
+        };
+        let long = "I checked one more file.\n".repeat(RUN_CAP / 10);
+        for (reply, said) in [
+            (format!("I rebased on the delta.{raw}"), raw),
+            (format!("I rebased on the del{raw}\r\n"), raw),
+            (format!("First.\n\nDone.{HEAD}"), HEAD),
+            (format!("I rebased.\n\n{raw}\n"), raw),
+            (format!("{long}Then I{raw}"), raw),
+            (format!("{long}{raw}"), raw),
+            (format!("It said: {HEAD}\nI went on.{raw}"), raw),
+            (format!("Look:\n```\n{raw}\n```\nAll good.{raw}"), raw),
+        ] {
+            let expected = refusal_error("Antigravity", said);
+            for error in errors(&reply) {
+                assert_eq!(error.as_deref(), Some(expected.as_str()), "{reply:?}");
+            }
+            assert_eq!(zeron_proto::split_trailing_provider_error(&reply).map(|(_, said)| said), Some(said), "{reply:?}");
+        }
+        for reply in [
+            format!("It said: {raw}"),
+            format!("It said:\n{raw}"),
+            format!("The last turn died on this.\n{}", raw.replace("\r\n", "\n")),
+            format!("The last turn died on this.\n\n{HEAD}"),
+            format!("> Done.\n{raw}"),
+            format!("The log.\n```\nDone.{raw}"),
+            format!("The log.\n```\n{raw}\n```"),
+            format!("The log.\n```\ncode\n```\n{raw}"),
+            format!("Done.{raw}\nI'll try again."),
+            format!("Done.{raw}\r\n\r\nI'll try again."),
+            format!("{long}It said: {raw}"),
+            format!("{long}Done.{raw}\n{long}"),
+            format!("Done.{}", raw.replace("502 Bad Gateway", "401 Unauthorized")),
+            format!("{}.{raw}", "x".repeat(LINE_CAP)),
+            format!("{}\n{raw}", "x".repeat(LINE_CAP + 1)),
+        ] {
+            assert_eq!(errors(&reply), [const { None::<String> }; 8], "{reply:?}");
+            assert_eq!(zeron_proto::split_trailing_provider_error(&reply), None, "{reply:?}");
+        }
+        // The next run starts over.
+        let mut run = LastTextRun::default();
+        run.observe(&text(&format!("Done.{raw}\r\n")), "m1");
+        run.observe(&tool("t1"), "m1");
+        run.observe(&text("Fine now."), "m1");
+        assert_eq!(run.provider_error("m1", "Antigravity"), None);
     }
 
     /// Google's capacity error as agy streamed it live, the whole reply.

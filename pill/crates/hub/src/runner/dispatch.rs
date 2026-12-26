@@ -1816,7 +1816,7 @@ impl Runner {
             attachments.extend(steer.channel.attachments);
         }
         self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
-        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
+        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
         self.again.insert(thread.clone(), message);
         let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
         let reason_kept = reason.clone();
@@ -2062,14 +2062,16 @@ impl Runner {
                     // its harness's watch resumes it once an account is
                     // leased again. Every account failing on anything else
                     // (turned away, a refused token) is no limit: it fails
-                    // with what the broker said, and is not watched.
+                    // with what the broker said, and is not watched. Nor is
+                    // one its accounts do not offer the model of: it fails
+                    // saying so.
                     let limit = err.message().contains(crate::grants::EVERY_ACCOUNT_FAILED).then(|| self.grants.turn_limit(thread.as_str())).flatten();
                     let why = match &limit {
                         Some(limit) => {
                             eprintln!("pill-hub: thread {thread} has no Antigravity account left to lease ({err}); every one it could lease is at a usage limit");
                             every_account_limited(&limit.reason)
                         }
-                        None => err.to_string(),
+                        None => self.lease_refused_why(&thread, err.to_string()),
                     };
                     self.fail_turn(&thread, &message, &why).await;
                     if let Some(limit) = limit {
@@ -2077,6 +2079,22 @@ impl Runner {
                     }
                 }
             }
+        }
+    }
+
+    /// Why `thread`'s turn fails on a lease refused for good (`why`, as the
+    /// refusal says it): where every account it could lease failed it, none
+    /// at a limit, and one does not offer its model, that; else as it is.
+    pub(super) fn lease_refused_why(&self, thread: &ThreadId, why: String) -> String {
+        if !why.contains(crate::grants::EVERY_ACCOUNT_FAILED) || self.grants.turn_limit(thread.as_str()).is_some() {
+            return why;
+        }
+        match self.grants.turn_unadvertised(thread.as_str()) {
+            Some(reason) => {
+                eprintln!("pill-hub: thread {thread} has no Antigravity account left to lease that offers its model ({why})");
+                every_account_unadvertised(&reason)
+            }
+            None => why,
         }
     }
 
@@ -4496,6 +4514,7 @@ impl Runner {
                     if handoff.is_some() {
                         self.handoff_refused.insert(thread.clone());
                     }
+                    let why = self.lease_refused_why(thread, why);
                     self.fail_turn(thread, &message.id, &why).await;
                     return None;
                 }
@@ -4677,7 +4696,7 @@ impl Runner {
                 // thread's jobs: the transcript's.
                 let (text, attachment_notes) = notes_for(words, notes, speaks.attachment_notes);
                 let files = message_files(&message.attachments);
-                let (via_from, sender_name) = turn_sender(message.via_from.as_ref(), message.via_from_name.as_deref());
+                let (via_from, sender_name) = turn_sender(message.via_from.as_ref(), message.via_from_name.as_deref(), message.via_unproven);
                 TurnMessage { id: message.id.clone(), from: self.sender_for(speaks.system_message, thread, &message), text, attachment_notes, files, attachments, mentions: crate::mentions::for_node(&tags_sent, speaks.project_mentions), context, staged, via: entry_via(&message.by, message.via.as_deref()), in_app: in_app(&message.by, message.via.as_deref()), via_from, sender_name, attached: message.attached }
             },
             opening,
@@ -5041,7 +5060,7 @@ impl Runner {
     /// shows it nowhere, as before.
     pub(super) fn say_stopped_message(&self, thread: &ThreadId, queued: &QueuedMessage) {
         let system = self.transcripts.view(thread).and_then(|view| view.runner()).is_some_and(|node| self.outbox.speaks(&node).system_message);
-        let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref());
+        let (via_from, sender_name) = turn_sender(queued.via_from.as_ref(), queued.via_from_name.as_deref(), queued.via_unproven);
         // Its files are drawn as chips beside its words, as a turn's are.
         let entry = pill_proto::transcript::EntryBody::Message {
             from: from_of(&queued.by, thread, &queued.text, system),

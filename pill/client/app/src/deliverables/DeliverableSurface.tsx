@@ -619,6 +619,36 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
    */
   const narrow = () => underBar() && !(props.placement === "mobile" && shortWide());
   const context = () => props.context ?? "thread";
+  /**
+   * Over the page, the second row's foot in the window, on the page's root (`--u-dlv-tools-foot`): a toast that stays
+   * stands under it, never on its tools (unified.css). Taken off with the row, and as the surface goes.
+   */
+  createEffect(
+    () => (props.placement === "fullpage" || props.placement === "compare" ? { row: toolRowEl(), on: sectionEl() } : null),
+    (at) => {
+      if (!at?.row || typeof ResizeObserver === "undefined") return;
+      const { row, on } = at;
+      const root = document.documentElement;
+      let mine = "";
+      const say = () => {
+        // Where it is laid out, not where a move under way draws it.
+        let foot = row.offsetHeight;
+        if (foot > 0) for (let e: HTMLElement | null = row; e; e = e.offsetParent as HTMLElement | null) foot += e.offsetTop;
+        const next = foot > 0 ? `${Math.ceil(foot)}px` : "";
+        if (next === mine) return;
+        if (next) root.style.setProperty("--u-dlv-tools-foot", next);
+        else if (root.style.getPropertyValue("--u-dlv-tools-foot") === mine) root.style.removeProperty("--u-dlv-tools-foot");
+        mine = next;
+      };
+      const ro = new ResizeObserver(say);
+      ro.observe(row);
+      if (on) ro.observe(on);
+      return () => {
+        ro.disconnect();
+        if (mine && root.style.getPropertyValue("--u-dlv-tools-foot") === mine) root.style.removeProperty("--u-dlv-tools-foot");
+      };
+    },
+  );
   /** What "Send updates to thread" saves first (`#19158` P1-1): each adapter's own flush of what it staged. */
   const flushers = new Set<() => Promise<string | null>>();
   /** Steps the surface runs before it closes (Office saves first, R-5). */
@@ -629,6 +659,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     keptFirst: () => props.placement === "mobile",
     navMount: () => (props.placement === "mobile" ? navEl() : null),
     toolsInRow: () => chrome().center !== "bottom" && narrow(),
+    downloadInBar: () => downloadInBar(),
     get saveSink() {
       return ownSink();
     },
@@ -1153,6 +1184,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   };
   /** Whether this surface offers Download: the host's own, or a safe `fileUrl` to link to. */
   const offersDownload = () => !release() && (!!props.onDownload || isSafeFileUrl(props.fileUrl));
+  /** Whether the bar itself shows Download: only where it has the room (More keeps it everywhere). */
+  const downloadInBar = () => chrome().right.includes("download") && offersDownload() && !narrow();
   /** Download (More, and an adapter's own Download full file): the host's, which never navigates the app away; else a link to `fileUrl`. */
   const downloadFile = async (): Promise<void> => {
     if (props.onDownload) {
@@ -2627,7 +2660,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   <Ic i="i-search" />
                 </button>
               </Show>
-              <Show when={chrome().right.includes("download") && offersDownload() && !narrow()}>
+              <Show when={downloadInBar()}>
                 <button type="button" class="dlv-icon-btn dlv-download-btn" aria-label="Download" title="Download" aria-disabled={props.downloading ? "true" : undefined} onClick={() => void downloadFile()}>
                   <Ic i="i-dl" />
                 </button>

@@ -1,8 +1,10 @@
 //! An Antigravity turn whose reply Google's content safety filters blocked
 //! (`The response was blocked by content safety filters.`, streamed as the
 //! whole reply) is no finished turn: it runs again once, at once, on a fresh
-//! process; blocked again it fails with why and how to get past it. On any
-//! other harness it is not run again.
+//! process, told to word its reply differently where it read its message;
+//! blocked again it fails with why and how to get past it. A blocked prompt
+//! (`…: The prompt is blocked due to safety.`) is not run again, nor is
+//! either on any other harness.
 //!
 //! Run with `cargo test -p pill-hub --test resumes content_blocked_resume::`.
 
@@ -19,6 +21,11 @@ const QUICK: Duration = Duration::from_secs(10);
 /// Antigravity's end as its harness words it, and agy's words as streamed.
 const BLOCKED: &str = "content_blocked: Antigravity ended the turn on a provider error: The response was blocked by content safety filters.";
 const STREAMED: &str = "The response was blocked by content safety filters.";
+/// agy's two-line words for a block, with no reason and for the prompt.
+const NO_REASON: &str = "Agent execution error: model output error: response blocked by content safety filters.\nPlease provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.";
+const PROMPT: &str = "Agent execution error: model output error: response blocked by content safety filters: The prompt is blocked due to safety.\nPlease provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.";
+/// A passing fault of the provider's, its headers below its status.
+const STREAM_502: &str = "Antigravity ended the turn on a provider error: Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nContent-Length: 404";
 /// The hub's least wait, long here: a run again that waits it is late.
 const LEAST: &[(&str, &str)] = &[("PILL_HUB_RETRY_LEAST_MS", "5000")];
 /// Under the hub's least wait: a run again sooner went at once.
@@ -67,6 +74,16 @@ async fn a_thread(scratch: &Scratch, harness: &str) -> (HubProcess, Client, Stan
     (hub, client, node, thread, tid, node_id, key)
 }
 
+/// Told its reply was blocked, never that it hit a passing error.
+fn told_of_the_block(turn: &StartTurn) -> bool {
+    let text = &turn.message.text;
+    text.starts_with("Your last turn failed before it finished:") && text.contains("content safety filters blocked its last reply") && text.contains("word it differently") && !text.contains("passing error")
+}
+
+fn block(said: &str) -> TurnMark {
+    failed(&format!("content_blocked: Antigravity ended the turn on a provider error: {said}"))
+}
+
 fn at_rest(client: &mut Client, thread: &str) -> serde_json::Value {
     wait("the turn's end", QUICK, || {
         let (row, _) = client.thread(thread);
@@ -109,7 +126,7 @@ async fn blocked_again_it_fails_with_why_and_the_next_turn_starts_afresh() {
         node.applied(&first.id).await;
         shown_saying(&mut node, &tid, seq, "Checking the queue.", failed(BLOCKED)).await;
         let again = a_turn(&mut node).await;
-        assert!(again.message.text.starts_with("Your last turn failed before it finished:"), "told to carry on: {:?}", again.message.text);
+        assert!(told_of_the_block(&again), "told to carry on: {:?}", again.message.text);
         node.applied(&again.id).await;
         shown_saying(&mut node, &tid, seq + 3, "Checking the queue.", failed(BLOCKED)).await;
         seq += 6;
@@ -140,6 +157,7 @@ async fn a_restart_gives_a_blocked_turn_no_second_run_again() {
     let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
     let carried = a_turn(&mut node).await;
     assert_eq!(carried.id, again.id, "the same run again, never another");
+    assert!(told_of_the_block(&carried), "told of the block again: {:?}", carried.message.text);
     node.applied(&carried.id).await;
     shown_saying(&mut node, &tid, 4, "Checking the queue.", failed(BLOCKED)).await;
     let row = at_rest(&mut client, &thread);
@@ -159,4 +177,113 @@ async fn on_another_harness_a_blocked_reply_is_not_run_again() {
     let row = at_rest(&mut client, &thread);
     assert_eq!(row["last_turn"]["how"], "failed", "{row}");
     no_turn(&mut node).await;
+}
+
+/// Blocked in agy's own two lines with no reason, after work of its own, it
+/// runs again once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_two_line_block_with_no_reason_runs_again_once() {
+    let scratch = Scratch::new("content-blocked-no-reason");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch, "antigravity").await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Merge the hotkey fix" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    shown_saying(&mut node, &tid, 1, "Checking the queue.", block(NO_REASON)).await;
+    let again = a_turn(&mut node).await;
+    assert!(told_of_the_block(&again), "{:?}", again.message.text);
+    node.applied(&again.id).await;
+    shown_saying(&mut node, &tid, 4, "Checking the queue.", block(NO_REASON)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+    no_turn(&mut node).await;
+}
+
+/// Its prompt blocked, it fails at once with why and how to get past it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocked_prompt_fails_at_once_with_how_to_get_past_it() {
+    let scratch = Scratch::new("content-blocked-prompt");
+    let (_hub, mut client, mut node, thread, tid, _, _) = a_thread(&scratch, "antigravity").await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Merge the hotkey fix" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    shown_saying(&mut node, &tid, 1, "Checking the queue.", block(PROMPT)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+    let reason = row["last_turn"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.starts_with("content_blocked:") && reason.contains("The prompt is blocked due to safety.") && reason.contains("This context was rejected upstream"), "{reason}");
+    no_turn(&mut node).await;
+}
+
+/// The end of a blocked turn never reaches the runner
+/// (`PILL_HUB_TEST_DROP_END_MARKS`), and its node's line drops and comes
+/// back: a reconcile reads it first (`settle_untold_end`). A blocked reply
+/// runs again once from there, a blocked prompt not at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocked_end_a_reconcile_reads_first_runs_again_once_and_a_blocked_prompt_does_not() {
+    for (said, runs_again) in [(NO_REASON, true), (PROMPT, false)] {
+        let scratch = Scratch::new(if runs_again { "content-blocked-untold" } else { "content-blocked-untold-prompt" });
+        let dropped = scratch.dir.join("dropped-ends");
+        std::fs::create_dir_all(&dropped).unwrap();
+        let dropped_env = dropped.display().to_string();
+        let hub = HubProcess::start(&scratch.dir, &[LEAST[0], ("PILL_HUB_TEST_DROP_END_MARKS", dropped_env.as_str())]);
+        let mut client = hub.client();
+        client.harness("antigravity");
+        let (node_id, key) = hub.pair("the laptop");
+        let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+        let thread = client.created("thread.create", json!({ "title": "Pick a concept", "harness": "antigravity" }));
+        let tid = thread_id(&thread);
+        client.done("thread.send", json!({ "thread": thread, "text": "Merge the hotkey fix" }));
+        let first = a_turn(&mut node).await;
+        node.applied(&first.id).await;
+        std::fs::write(dropped.join(tid.as_str()), b"").unwrap();
+        shown_saying(&mut node, &tid, 1, "Checking the queue.", block(said)).await;
+        drop(node);
+        let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+        if runs_again {
+            let again = a_turn(&mut node).await;
+            std::fs::remove_file(dropped.join(tid.as_str())).unwrap();
+            assert!(told_of_the_block(&again), "{:?}", again.message.text);
+            node.applied(&again.id).await;
+            shown_saying(&mut node, &tid, 4, "Checking the queue.", block(said)).await;
+        }
+        let row = at_rest(&mut client, &thread);
+        assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+        no_turn(&mut node).await;
+    }
+}
+
+/// A passing provider fault and a blocked reply share one count of runs
+/// again: blocked after a `502`, the turn has had its one and fails; a
+/// `502` after a blocked reply's run again has what is left of the three.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passing_fault_and_a_blocked_reply_share_one_count() {
+    let scratch = Scratch::new("content-blocked-mixed");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_RETRY_LEAST_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("antigravity");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "Pick a concept", "harness": "antigravity" }));
+    let tid = thread_id(&thread);
+    let mut seq = 1;
+    for (n, ends) in [
+        vec![failed(STREAM_502), block(NO_REASON)],
+        vec![block(NO_REASON), failed(STREAM_502), failed(STREAM_502), failed(STREAM_502)],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        client.done("thread.send", json!({ "thread": thread, "text": format!("Merge fix {n}") }));
+        let most = ends.len();
+        for (at, end) in ends.into_iter().enumerate() {
+            let turn = a_turn(&mut node).await;
+            node.applied(&turn.id).await;
+            shown_saying(&mut node, &tid, seq, "Checking the queue.", end).await;
+            seq += 3;
+            assert!(at + 1 == most || client.thread(&thread).0["state"] == "running", "run {at} of {n} runs again");
+        }
+        let row = at_rest(&mut client, &thread);
+        assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+        no_turn(&mut node).await;
+    }
 }

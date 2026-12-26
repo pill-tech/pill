@@ -47,12 +47,17 @@ const words = await load("fleet/words");
 const fleet = await load("fleet/data", { "../sync": "const read = () => {}; const send = () => {};", "../ui": `const str = ${str.toString()};` });
 const logic = await load("shell/whatsNewLogic");
 const progress = await load("fleet/progress");
+const model = await load("settings/notificationsModel");
+const zones = await load("settings/zoneList");
 const upd = await loadTsx("settings/Updates", {
   "../fleet/progress": progress,
   "../ui": { str },
   "./Overlay": { plural },
   "../fleet/words": words,
   "../fleet/data": fleet,
+  "../features": { hasFeature: () => true },
+  "./notificationsModel": model,
+  "./zoneList": zones,
   "../shell/whatsNewLogic": logic,
 });
 const S = source("settings/Updates.tsx");
@@ -378,6 +383,83 @@ test("Auto-update: a choice in Version under Release track, sent as workspace.se
   assert.match(S, /createEffect\(savedAuto, \(s\) => \{\s*if \(!savingAuto\(\) \|\| pickingAuto\(\) === s\) setPickingAuto\(null\);\s*\}\);/);
   // Read from the workspace row as the update parts read it.
   assert.match(S, /const savedAuto = \(\): AutoUpdate => f\(\)\.autoUpdate;/);
+});
+
+test("Advanced: the schedule's named windows are the record's, said with their spans; a pick keeps the zone, Custom the span in use", () => {
+  const rust = readFileSync(resolve(SRC, "../../../crates/proto/src/fleet.rs"), "utf8");
+  const spans = Object.fromEntries([...rust.matchAll(/AutoUpdateTiming::(Night|Morning|Evening) => Some\(\((\d+) \* 60, (\d+) \* 60\)\)/g)].map((m) => [m[1].toLowerCase(), [m[2] * 60, m[3] * 60]]));
+  assert.deepEqual(fleet.TIMING_WINDOW, spans);
+  assert.deepEqual(upd.SCHEDULES.map((o) => o.name), ["Immediately", "At night · 02:00–05:00", "Early morning · 05:00–07:00", "Evening · 20:00–23:00", "Custom"]);
+  // The row: the default is left out of it, and one this app cannot read is Immediately.
+  for (const v of [undefined, null, {}, { timing: "fortnightly" }, { timing: "custom", start_minute: 5 }, { timing: "custom", start_minute: 5, end_minute: 1440 }]) assert.deepEqual(fleet.scheduleOf(v), { timing: "immediately" });
+  const late = fleet.scheduleOf({ timing: "custom", start_minute: 1380, end_minute: 60, timezone: "Asia/Dubai" });
+  assert.equal(upd.scheduleWords(late), "23:00–01:00");
+  assert.equal(upd.scheduleWords({ timing: "night" }), "At night · 02:00–05:00");
+  assert.deepEqual(upd.pickSchedule(late, "night"), { timing: "night", timezone: "Asia/Dubai" });
+  assert.deepEqual(upd.pickSchedule({ timing: "evening" }, "custom"), { timing: "custom", start_minute: 1200, end_minute: 1380 });
+  assert.deepEqual(upd.pickSchedule({ timing: "immediately" }, "custom"), { timing: "custom", start_minute: 120, end_minute: 300 });
+  assert.deepEqual(upd.pickSchedule(late, "immediately"), { timing: "immediately" });
+  // Under it: what it needs while Auto-update is off, else its zone, or the workspace's once the hub has said it.
+  assert.equal(upd.scheduleLine({ timing: "night" }, false, "America/New_York"), "In America/New York");
+  assert.equal(upd.scheduleLine(late, false, "UTC"), "In Asia/Dubai");
+  assert.equal(upd.scheduleLine({ timing: "night" }, false, undefined), undefined);
+  assert.equal(upd.scheduleLine({ timing: "immediately" }, false, "UTC"), undefined);
+  for (const s of [late, { timing: "immediately" }]) assert.equal(upd.scheduleLine(s, true, "UTC"), "Needs Auto-update");
+});
+
+test("Notifications' row: how a release found reaches the member", () => {
+  const said = (o) => upd.updatesSaid(model.prefsOf({ notification_prefs: o }));
+  assert.equal(said({}), "In-app");
+  assert.equal(said({ categories: { updates: true } }), "In-app · Push");
+  assert.equal(said({ updates_in_app: false, categories: { updates: true } }), "Push");
+  assert.equal(said({ updates_in_app: false }), "Off");
+  assert.equal(said({ enabled: false, categories: { updates: true } }), "In-app", "the master switch stops the push alone");
+});
+
+test("the release offered: when it Installs only where auto-update starts it later, its Download in plain words", () => {
+  const night = { timing: "night" };
+  const quiet = { ...offer, interrupts_threads: false };
+  const loud = { ...offer, interrupts_threads: true };
+  assert.equal(upd.startsLater("all", night, loud, null), true);
+  assert.equal(upd.startsLater("non_interrupting", night, quiet, null), true);
+  assert.equal(upd.startsLater("non_interrupting", night, loud, null), false);
+  assert.equal(upd.startsLater("off", night, quiet, null), false);
+  assert.equal(upd.startsLater("all", { timing: "immediately" }, quiet, null), false);
+  // Called off once, it is the member's to start again.
+  assert.equal(upd.startsLater("all", night, quiet, { ...rollout("cancelled"), target_version: offer.version, include_hub: true }), false);
+  const d = (o) => upd.downloadWords({ version: "1", ready: 0, total: 1, ...o });
+  assert.deepEqual(d({ state: "ready" }), { value: "Ready to install" });
+  assert.deepEqual(d({ state: "downloading", bytes_done: 42, bytes_total: 100 }), { value: "Downloading · 42%" });
+  assert.deepEqual(d({ state: "downloading", bytes_done: 100, bytes_total: 100 }), { value: "Downloading · 99%" });
+  assert.deepEqual(d({ state: "downloading" }), { value: "Downloading" });
+  assert.deepEqual(d({ state: "failed", code: "fetch_failed" }), { value: "Failed", line: "Download failed", fault: true });
+  assert.deepEqual(d({ state: "failed", code: "no_space" }), { value: "Failed", line: "Not enough free disk space", fault: true });
+  assert.deepEqual(d({ state: "not_needed" }), { value: "Nothing to download" });
+  assert.equal(d({ state: "unknown" }), null);
+});
+
+test("how a download stands is read often only while it moves, slowly after one failed, never once settled", () => {
+  assert.equal(upd.downloadPoll("downloading", 0), 3_000);
+  assert.equal(upd.downloadPoll("failed", 0), 30_000);
+  assert.equal(upd.downloadPoll("unknown", 0), 30_000);
+  for (const settled of ["ready", "not_needed"]) assert.equal(upd.downloadPoll(settled, 0), 0);
+  // Asked for and not begun: a few reads close together, then slowly, never every 3 s for good.
+  assert.equal(upd.downloadPoll(undefined, 0), 3_000);
+  assert.equal(upd.downloadPoll(undefined, 5), 30_000);
+});
+
+test("Advanced is drawn, and its commands sent, only where the hub offers update_controls_v2; no word of it says warm", () => {
+  assert.match(S, /const controls = \(\) => hasFeature\("update_controls_v2"\);/);
+  assert.match(S, /<Show when=\{controls\(\)\}>\s*<section class="us-sec upa upx"/);
+  assert.match(S, /<Show when=\{controls\(\)\}>\s*<LRow name="Notifications"/);
+  assert.match(S, /name=\{DOWNLOADS\} line="In the background, without installing"/);
+  // Last on the page: after the machines, before what is asked.
+  assert.ok(S.indexOf('<LSection name="Machines"') < S.indexOf('data-sec-name="Advanced"') && S.indexOf('data-sec-name="Advanced"') < S.indexOf("<Confirm"));
+  // The row leads to the section itself.
+  assert.match(S, /props\.go\("notifications", \[\]\), reveal\(PILL_UPDATES, "\.us-page"\)/);
+  assert.match(S, /patchAuto\(\{ auto_download: on \}/);
+  assert.match(S, /patchAuto\(\{ schedule: to \}/);
+  for (const said of [S, readFileSync(resolve(SRC, "settings/Notifications.tsx"), "utf8")]) assert.doesNotMatch(said, /\bwarm(ed|ing)?\b/i);
 });
 
 test("What's new holds the release on offer: one release by its plain version, the row's value, and how its update stands", () => {

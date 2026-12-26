@@ -2,8 +2,9 @@
 # GitHub Release. CI holds no release key and signs no manifest: the
 # maintainer does, on a YubiKey afterwards (`pill-release sign`, then
 # `pill-release publish`, or both in a browser with `pill-release-sign`;
-# pill/docs/reproducible-builds.md shows how to verify them), and mirror.yml
-# copies the published release to releases.pill.dev.
+# pill/docs/reproducible-builds.md shows how to verify them). `publish` also
+# uploads the release to releases.pill.dev; mirror.yml, run by hand, is the
+# backup for that.
 # What CI signs is macOS code, for Gatekeeper, with Pill Technologies OÜ's
 # Developer ID (the apple-signing environment, releases only, never a dry
 # run): the desktop app (desktop) and the CLI tarballs' programs

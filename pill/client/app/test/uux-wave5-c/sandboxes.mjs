@@ -62,7 +62,7 @@ const ago = (at, now = Date.now()) => {
 const INTEGRATED_THREADS = new Set(["boat.dev", "instabox.sh", "daytona.io", "e2b.dev", "sprites.dev", "modal.com", "blaxel.ai"]);
 const sandboxRunsThreads = (p) => (!p ? false : str(p.kind) === "integrated" ? INTEGRATED_THREADS.has(str(p.plugin)) : p.capabilities?.endpoint === true);
 const { RUNS_FAIL } = await load("settings/placesWords");
-const sb = await loadTsx("settings/Sandboxes", { "./placesWords": { RUNS_FAIL }, "../ui": { str, cap, ago }, "solid-js": { createSignal }, "./AttachPlugin": { hubWords }, "../sync": { send }, "../thread/execLocation": { sandboxRunsThreads } });
+const sb = await loadTsx("settings/Sandboxes", { "./placesWords": { RUNS_FAIL }, "../ui": { str, cap, ago }, "solid-js": { createSignal }, "./AttachPlugin": { hubWords }, "../sync": { send }, "../thread/execLocation": { sandboxRunsThreads }, "./sandboxNames": await load("settings/sandboxNames"), "../terminal/offered": { terminalOffered: () => true }, "../terminal/sandboxes": { awayWords: async () => new Map(), sandboxTerminal: () => null } });
 const S = source("settings/Sandboxes.tsx");
 
 test("Settings 14: a provider's row says what runs there now, and ends in its rank among several", () => {
@@ -569,7 +569,7 @@ test("itm_01MA4WR7899877CGHXGD59H3AK: every page that shows jobs shares one poll
   assert.doesNotMatch(S, /\.finally\(\(\) => \{[^}]*setJobsLoaded/, "never loaded just for having come back");
   assert.equal((S.match(/setJobsLoaded\(/g) ?? []).length, 2, "an answer, or the second failure in a row");
   // R-1: a line that opens reads them at once (not at the next tick), only while a page shows them, the app in view.
-  assert.match(S, /import \{ link, read, send, useRows, useRowsLoaded \} from "\.\.\/sync";/);
+  assert.match(S, /import \{ link, read, send, the, useRows, useRowsLoaded \} from "\.\.\/sync";/);
   assert.match(S, /createEffect\(link, \(\) => void \(on\(\) && !document\.hidden && loadJobsNow\(\)\), \{ defer: true \}\);/);
   // M-1: a row says nothing until the first read is back (or the stand-in is up): never a count guessed from `count` first.
   assert.match(S, /return \{ now: jobsNow, load: reloadJobsNow, loaded: jobsLoaded \};/);
@@ -784,13 +784,18 @@ test("Active table: Name, Type, State and size; the rest on the sandbox's page; 
   const list = S.slice(S.indexOf("function SandboxList("), S.indexOf("export const rankWords"));
   for (const gone of ['name: "Project"', 'name: "Image"', 'name: "Up"', 'name: "Last active"', 'name: "Sandbox"']) assert.ok(!list.includes(gone), `${gone} left the table`);
   // On the phone: what it is and how it stands, its size at the end.
-  assert.match(list, /line: \[kind, state\]\.filter\(Boolean\)\.join\(", "\) \|\| undefined,/);
-  assert.match(list, /value: size\.filter\(Boolean\)\.join\(", "\) \|\| undefined,/);
-  // No mid-dot anywhere on these pages (design-system-and-ux §1): not in a word drawn, not in a join.
-  assert.doesNotMatch(S, /·/, "a mid-dot in Sandboxes.tsx");
+  assert.match(list, /line: \[kind, state\]\.filter\(Boolean\)\.join\(" \\u00b7 "\) \|\| undefined,/);
+  assert.match(list, /value: size\.filter\(Boolean\)\.join\(" \\u00b7 "\) \|\| undefined,/);
+  // A mid-dot parts a row's facts (design-system-and-ux §1, dec_01MAKQ0SYQGXTGWN81XQRSBY6R), written as its escape in a
+  // join: never typed into a word drawn.
+  assert.doesNotMatch(S, /·/, "a mid-dot typed in Sandboxes.tsx");
   // A provider's sandbox that says nothing of what it runs: a dash under Type, never "Job" on no evidence.
   assert.match(list, /cells: \[name, kind \|\| "—", state, \.\.\.size\],/);
   const page = S.slice(S.indexOf("function SandboxPage("));
+  // The Terminal is reached on a sandbox's own page (and from a phone's More), never from a column of the table; its row
+  // leads there as a machine's does (Places), or says why not.
+  assert.doesNotMatch(list, /name: "Terminal"|<LTable[^>]* act=/);
+  assert.match(page, /<Show when=\{t\(\)\.node\} fallback=\{<LRow name="Terminal" value=\{t\(\)\.word\} \/>\}>\s*\{\(node\) => <LRow name="Terminal" value="Ready" onOpen=/);
   for (const fact of ['name="Type"', 'name="Thread"', 'name="Job"', 'name="Project"', '["Image"', '["Up"', '["Last active", agoWords(', '["CPU"', '["RAM"']) assert.ok(page.includes(fact), `${fact} on the sandbox's page`);
   // What runs, as the hub counted the whole list (the same on every frame), else the provider's own count.
   assert.match(S, /<LSection name="Active" note=\{runningNow\(\) \|\| starting\(\) \? <Parts parts=\{activeNote\(runningNow\(\), listOther\(\), starting\(\)\)\} \/> : undefined\}>/);

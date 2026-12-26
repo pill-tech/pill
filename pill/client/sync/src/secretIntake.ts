@@ -11,7 +11,7 @@
 import { RELAY_DIAL_MOST, relaySocket } from "./relay.js";
 import { hubIdFromKey } from "./pill_link/tunnel.js";
 import type { TunnelOptions } from "./relay.js";
-import type { Json, SecretIntakeKept, SecretIntakeReply, SecretIntakeSpec } from "./frames.js";
+import type { CardShareChoice, Json, SecretIntakeKept, SecretIntakeReply, SecretIntakeSpec } from "./frames.js";
 import { decode, encode } from "./wire.js";
 import type { SecretPayload } from "./vault.js";
 
@@ -125,7 +125,7 @@ export interface SecretIntakeOptions {
   tunnel?: TunnelOptions;
 }
 
-type Ask = { op: "get_spec" } | { op: "submit"; label?: string; payload: SecretPayload | string; deny?: boolean; use_recovery_key?: boolean };
+type Ask = { op: "get_spec" } | { op: "submit"; label?: string; payload: SecretPayload | CardShareAnswer | string; deny?: boolean; use_recovery_key?: boolean };
 
 /**
  * One ask on a line of its own: the frame sent once the line is open, the hub's `secret_intake_reply` awaited, the
@@ -230,4 +230,18 @@ export async function submitVaultPasswordSetup(link: SecretLink, password: strin
   const r = await secretIntake(link, { op: "submit", payload: password }, opts);
   if (!r.kept?.recovery_key) throw new SecretIntakeError("Not set", true);
   return { recoveryKey: r.kept.recovery_key };
+}
+
+/** What a card's share is answered with: its choice, and on a yes the password its link gets, where one was typed. */
+export type CardShareAnswer = { choice: CardShareChoice; password?: string };
+
+/**
+ * Answers a `card_approve` link: resolves once the hub has the answer (`kept.meta`: the choice, and whether a password
+ * was set). One the hub does not take rejects with a {@link SecretIntakeError} whose `spec` says the link is still good;
+ * with none, the share was answered or withdrawn elsewhere, and the link with it.
+ */
+export async function submitCardShare(link: SecretLink, answer: CardShareAnswer, opts: SecretIntakeOptions = {}): Promise<SecretIntakeKept> {
+  const r = await secretIntake(link, { op: "submit", payload: { choice: answer.choice, ...(answer.password ? { password: answer.password } : {}) } }, opts);
+  if (!r.kept) throw new SecretIntakeError("Not answered", true);
+  return r.kept;
 }

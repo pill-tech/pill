@@ -265,6 +265,8 @@ export interface ConfirmProps {
    * says it all: no paragraph is drawn and the confirm is described by none.
    */
   lead: string;
+  /** The id of what describes the confirm in the lead's place, where its facts stand as rows in `children`. */
+  describedBy?: string;
   /**
    * The action's word: "Remove routine". `""` where the action cannot be taken now (refused for good, its reason in
    * `why`): no action is drawn, only the safe button, which takes the focus.
@@ -309,7 +311,7 @@ export function Confirm(props: ConfirmProps): JSX.Element {
   return (
     <AlertDialog open={props.open} onOpenChange={(o: boolean) => !o && props.onCancel()} persistentElements={KEEP}>
       <AlertDialogBackdrop class="u-scrim" onClick={() => !props.busy && props.onCancel()} />
-      <AlertDialogContent class="u-sheet u-sheet-in u-kit u-on-panel u-confirm" initialFocus={() => safe ?? null} finalFocus="none" aria-labelledby={tid} aria-describedby={props.lead ? `${tid}-d` : undefined} ref={(el: HTMLElement) => (win = el)}>
+      <AlertDialogContent class="u-sheet u-sheet-in u-kit u-on-panel u-confirm" initialFocus={() => safe ?? null} finalFocus="none" aria-labelledby={tid} aria-describedby={props.lead ? `${tid}-d` : props.describedBy} ref={(el: HTMLElement) => (win = el)}>
         <Show when={isOpen()}>
           <Show when={phone()}>
             <SheetGrab onDismiss={() => props.onCancel()} canDismiss={() => !props.busy} />

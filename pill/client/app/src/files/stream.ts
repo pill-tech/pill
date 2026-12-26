@@ -17,6 +17,8 @@
 
 import { read, the } from "../sync";
 import type { DirectUpload } from "../attach/transfer";
+import { readBody } from "./progress";
+import type { OnProgress } from "./progress";
 
 /** The file a ticket names, as `files.stream_ticket` takes it. */
 export type StreamTarget =
@@ -174,9 +176,9 @@ export class TooLargeToShow extends Error {
  * A file's bytes read from the hub's address into a Blob (a picture, a PDF, or a video from another origin): one plain
  * HTTP read, no base64, no line. Null when there is no such address, it fails, or `signal` stops it (the file closed or
  * another opened); `type` stands in for the hub's when given (a PDF is never sniffed). Over `most` bytes,
- * `TooLargeToShow` before any is read.
+ * `TooLargeToShow` before any is read. `onProgress`: how far the read has got.
  */
-export async function streamBlob(target: StreamTarget, type?: string, most = Infinity, signal?: AbortSignal): Promise<{ blob: Blob; size: number; mime: string } | null> {
+export async function streamBlob(target: StreamTarget, type?: string, most = Infinity, signal?: AbortSignal, onProgress?: OnProgress): Promise<{ blob: Blob; size: number; mime: string } | null> {
   const got = await mintStreamUrl(target, "inline");
   if (!got || typeof fetch !== "function" || signal?.aborted) return null;
   if (got.size > most) throw new TooLargeToShow(got.size);
@@ -184,7 +186,7 @@ export async function streamBlob(target: StreamTarget, type?: string, most = Inf
     const res = await fetch(got.url, { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", ...(signal ? { signal } : {}) });
     if (!isFileAnswer(res)) return null;
     const mime = type || got.media_type;
-    const blob = new Blob([await res.blob()], { type: mime });
+    const blob = new Blob([await (onProgress ? readBody(res, { onProgress, signal }) : res.blob())], { type: mime });
     return { blob, size: blob.size, mime };
   } catch {
     return null;
@@ -253,8 +255,6 @@ export function rearm(el: HTMLMediaElement, remint: (() => Promise<string | null
 
 /** How much of a text is read at once. */
 export const TEXT_WINDOW = 256 << 10;
-/** The most of a text held on screen: past it, Download gets the rest, so the view stays quick. */
-export const TEXT_SHOWN_MOST = 4 << 20;
 
 /**
  * How many of `bytes` end on a character's edge: a trailing character cut short by the window (a lead byte whose
@@ -352,8 +352,8 @@ export interface TextView {
   size: number;
 }
 
-/** Whether more of a text can be shown here: some is still unread, and less than `TEXT_SHOWN_MOST` is shown. */
-export const moreToShow = (v: Pick<TextView, "loaded" | "size">) => v.loaded < v.size && v.loaded < TEXT_SHOWN_MOST;
+/** Whether more of a text can be shown here: some of it is still unread, however much is on screen. */
+export const moreToShow = (v: Pick<TextView, "loaded" | "size">) => v.loaded < v.size;
 
 /** The first window of a text (`TEXT_WINDOW`): all of a small file, the start of a large one. */
 export async function firstWindow(range: RangeRead): Promise<TextView> {

@@ -3,6 +3,8 @@
 // figures worked out exactly as the hub's own `qcard` templates work them out (`crates/hub/src/cards/templates.rs`), so
 // a card reads the same in the chat as at its link. No page, no hub: tested alone.
 
+import { CARD_PASSWORD_LEAST, PREVIEW_WORD, TEMPLATE_WORD, passwordTrouble } from "../secret-form/cardShareWords";
+
 const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : "");
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -132,8 +134,6 @@ export function readFeedCard(raw: unknown): FeedCard | null {
 
 // ------------------------------------------------------------------ what a card and a ledger row say of themselves
 
-const PREVIEW_WORD: Record<string, string> = { website: "Website", video: "Video", image: "Image", accounting: "Report", deliverable: "Deliverable", data: "Data" };
-const TEMPLATE_WORD: Record<string, string> = { price: "Price", stat: "Stat", compare: "Compare", list: "List", timeline: "Timeline", breakdown: "Breakdown" };
 
 /** A card's type, one word: its template, its preview's kind, or Mini-app. For a screen reader's name of the card only:
  *  drawn, a card's content says what it is. */
@@ -185,7 +185,7 @@ export const EXPIRY_CHOICES: readonly { days: number; name: string }[] = [
   { days: 30, name: "30 days" },
   { days: 0, name: "No expiry" },
 ];
-export const PASSWORD_LEAST = 6;
+export const PASSWORD_LEAST = CARD_PASSWORD_LEAST;
 
 /** `cards.share`'s arguments from the sheet's choices. */
 export function shareArgs(card: string, days: number, password: string, hide: boolean): Record<string, unknown> {
@@ -199,14 +199,7 @@ export function shareArgs(card: string, days: number, password: string, hide: bo
 }
 
 /** Why the sheet's password cannot be sent, or "" when it can (none, or 6 to 256 characters). */
-export function passwordTrouble(password: string): string {
-  const n = [...password].length;
-  if (n === 0) return "";
-  if (!password.trim()) return "Not only spaces";
-  if (n < PASSWORD_LEAST) return `At least ${PASSWORD_LEAST} characters`;
-  if (n > 256) return "At most 256 characters";
-  return "";
-}
+export { passwordTrouble };
 
 // ------------------------------------------------------------------ figures, as the templates work them out
 

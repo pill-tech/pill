@@ -135,6 +135,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The record takes the limits and holds to them whatever is said here;
     // a hub from before them reads none, so the app shows Jobs alone there.
     redpill("sandbox_capacity_limits", "Max sandboxes, threads and jobs of cloud sandboxes, in all and by provider"),
+    // The record holds an SMS in the owner's name, and takes the setting that
+    // lets them in, whatever is said here; a hub from before it drops the
+    // setting unsaid, so the app offers the switch only where this is said.
+    stable("owner_sms_policy", "SMS from my number, a switch in the Assistant's New senders, and SMS from their number, one on a contact's page"),
     // The record takes the three settings whatever is said here, and they
     // hold wherever they are set; a hub from before them has none, so the
     // app draws and sends them only where this is said.
@@ -168,6 +172,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
+    // The hub takes and keeps each of these settings whatever is said here;
+    // one from before refuses them, so the app draws them only where said.
+    redpill("token_efficiency_settings_ui", "Advanced Settings for check-in coalescing, wiki warm compaction, idle auto-compaction, role rotation, and Claude prompt cache TTL"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
     // The card, its actions and the two tools that keep one: the hub offers
@@ -247,6 +254,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // `note_files`, `note_refs`); one from before drops them unsaid, so the
     // app offers no way to attach one where this is unsaid.
     redpill("ask_dismiss_attachments", "Files and references on the note an ask is dismissed with"),
+    // The record takes the schedule, the downloads ahead of time and the
+    // `updates` notification choices whatever is said here; a hub from
+    // before them refuses each, so the app draws and sends them only where
+    // this is said.
+    redpill("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
 ];
 
 /// The features a hub says, and what it was told that names none.

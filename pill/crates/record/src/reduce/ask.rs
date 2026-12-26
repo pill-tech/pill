@@ -1252,7 +1252,15 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
-    if mints || skills_mcp || setup || installs || members_own || alone {
+    // A pill.link card's share: its yes counts from the member alone, never
+    // through his assistant ([`members_own`]), which may send him the
+    // one-use form that takes it.
+    if ask.parts.iter().any(offers_card_share) {
+        text.push_str(&format!(
+            "\n  It is in the owner's Inbox, and was not sent to any channel. It approves a card's public link, so only the owner can answer it: it is not yours to answer (never `ask_answer`). To reach the owner on a channel, call `secret_intake_link` (`mode: \"card_approve\"`, `ask: \"{}\"`) and write the placeholder it answers with alone on its own line in a `channel_send` to them (`to: member`): the one-use link takes its place on the way, an encrypted page where they answer it and may set the card's password. You are never given the link. Never ask for a password in chat.",
+            ask.id
+        ));
+    } else if mints || skills_mcp || setup || installs || members_own || alone {
         let why = if mints {
             "It creates a one-time secret link or token"
         } else if skills_mcp {
@@ -3902,6 +3910,16 @@ fn names_card_share(id: &str, spec: &PartSpec) -> bool {
 /// Whether an ask holds a card's share, whatever else it asks.
 fn asks_card_share(ask: &Ask) -> bool {
     ask.parts.iter().any(card_share_part)
+}
+
+/// Whether a part is worded as the gate words a card's share, with its
+/// choices and no other: what the owner's assistant is told is about a
+/// card. Never what an answer is held to ([`card_share_part`], which takes
+/// in any choice of that name).
+fn offers_card_share(part: &Part) -> bool {
+    let PartSpec::Choice { options, .. } = &part.spec else { return false };
+    let has = |id: &str| options.iter().any(|option| option.id == id);
+    card_share_part(part) && has("allow_once") && has("in_app_only") && has("decline") && options.iter().all(|option| matches!(option.id.as_str(), "allow_once" | "always" | "in_app_only" | "decline"))
 }
 
 /// Why the owner's assistant thread is refused a yes or no to a thread's use

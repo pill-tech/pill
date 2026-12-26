@@ -858,3 +858,146 @@ fn the_owners_assistant_claim_is_never_stamped_swept_or_told() {
     assert_eq!((&kept.thread, kept.active_at, kept.idle_check_ins, kept.nudged_at), (&owners, before.active_at, 0, None), "{kept:?}");
     assert!(kept.lease_until > w.now);
 }
+
+// ------------------------------------------------ (8) blocked on an ask
+
+/// An approval `by` raises that blocks it, on `item` when one is named.
+fn blocking_ask(w: &mut World, by: &ThreadId, item: Option<&ItemId>, title: &str) -> AskId {
+    let mut part = PartKind::Approve.example();
+    part["id"] = "p1".into();
+    let args = json!({
+        "item": item, "thread": by, "title": title, "blocking": true, "parts": [part],
+        "context": "The launch's printer waits on this before the kit goes out.",
+    });
+    let ask: AskId = made(&w.ok(World::agent(by), command("ask.raise", args)));
+    assert!(matches!(want_turn(w, by), Output::Blocked { .. }), "the premise: it takes no turn");
+    ask
+}
+
+fn assert_never_named(w: &World, project: &ProjectId, caller: Option<&dyn Fn(&ThreadId) -> bool>, ask: &AskId, what: &str) {
+    let (_, text, json) = read(w, project, caller);
+    assert!(!text.contains(ask.as_str()), "{what}: {text}");
+    assert!(!json.to_string().contains(ask.as_str()), "{what}: {json}");
+}
+
+/// A governed claim whose thread is blocked on an ask the digest sees says
+/// which, in its row and its words, while it is open; 0 B once it settles.
+#[test]
+fn a_claim_blocked_on_a_seen_ask_names_it() {
+    let mut w = World::new();
+    let (launch, outcome, workhorse, _) = project(&mut w, "Spring launch");
+    let item = filed(&mut w, &outcome, TITLE, held_for(&workhorse));
+    let worker = w.thread_in(&launch, &workhorse, "Worker");
+    claim(&mut w, &worker, &item);
+    let before = row_of(&read(&w, &launch, None).2, &item);
+    assert!(before.get("blocked_by").is_none(), "0 B with none: {before}");
+
+    let ask = blocking_ask(&mut w, &worker, Some(&item), "May we print?");
+    let (digest, text, json) = read(&w, &launch, None);
+    assert_eq!(digest.stalled[0].blocked_by.as_ref(), Some(&ask));
+    assert_eq!(row_of(&json, &item)["blocked_by"], json!(ask));
+    let said = words_of(&text, TITLE, &item);
+    assert!(said.contains(&format!(" left, blocked on `{ask}`")), "{said}");
+
+    w.ok(w.member(), command("ask.withdraw", json!({ "ask": ask, "note": "Not needed" })));
+    let (_, text, json) = read(&w, &launch, None);
+    assert!(row_of(&json, &item).get("blocked_by").is_none(), "{json}");
+    assert!(!text.contains("blocked on"), "{text}");
+}
+
+/// The ask blocking a governed claim's thread is about an item now across a
+/// sealed wall: the claim is named as with no ask, and the ask nowhere. A
+/// second one the digest sees is named, and only that.
+#[test]
+fn a_claim_blocked_on_an_ask_across_a_sealed_wall_never_names_it() {
+    let mut w = World::new();
+    let (launch, outcome, workhorse, _) = project(&mut w, "Spring launch");
+    let (vault, vaults, ..) = project(&mut w, "Client A");
+    seal(&mut w, &vault);
+    let item = filed(&mut w, &outcome, TITLE, held_for(&workhorse));
+    let secret = filed(&mut w, &outcome, "Nightjar brief", Holder::None);
+    let worker = w.thread_in(&launch, &workhorse, "Worker");
+    claim(&mut w, &worker, &item);
+    let sealed = blocking_ask(&mut w, &worker, Some(&secret), "Nightjar terms");
+    assert_eq!(read(&w, &launch, None).0.stalled[0].blocked_by.as_ref(), Some(&sealed), "the premise: named while it is seen");
+
+    move_to(&mut w, &secret, &vaults);
+    assert_eq!(w.ask(&sealed).state, AskState::Open, "the premise: still open");
+    assert!(matches!(want_turn(&mut w, &worker), Output::Blocked { .. }), "the premise: still blocked");
+    let (digest, text, json) = read(&w, &launch, None);
+    assert_eq!(digest.stalled.iter().find(|s| s.item == item).expect("still governed").blocked_by, None);
+    assert!(row_of(&json, &item).get("blocked_by").is_none(), "{json}");
+    assert!(!text.contains("blocked on"), "no hint of it: {text}");
+    assert_never_named(&w, &launch, None, &sealed, "across a sealed wall");
+
+    w.pass(MINUTE);
+    let open = blocking_ask(&mut w, &worker, Some(&item), "May we print?");
+    let (_, text, json) = read(&w, &launch, None);
+    assert_eq!(row_of(&json, &item)["blocked_by"], json!(open));
+    assert!(words_of(&text, TITLE, &item).contains(&format!("blocked on `{open}`")), "{text}");
+    assert_never_named(&w, &launch, None, &sealed, "beside a seen one");
+}
+
+/// Read for a caller, the caller sees the ask too: one about an item owed
+/// by a thread hidden from it is never named to it. Nor is the ask of a
+/// claim the caller's check-in does not govern.
+#[test]
+fn a_blocking_ask_hidden_from_the_caller_is_never_named_to_it() {
+    let mut w = World::new();
+    let (launch, outcome, workhorse, _) = project(&mut w, "Spring launch");
+    let item = filed(&mut w, &outcome, TITLE, held_for(&workhorse));
+    let worker = w.thread_in(&launch, &workhorse, "Worker");
+    claim(&mut w, &worker, &item);
+    let owner = w.thread(Some(&launch), "Nightjar notes");
+    let mut file = item_under(&outcome, "Nightjar brief");
+    file.outcome = None;
+    file.thread = Some(owner.clone());
+    let (owed, _) = w.file(w.member(), file);
+    let ask = blocking_ask(&mut w, &worker, Some(&owed), "Nightjar terms");
+    assert_eq!(read(&w, &launch, None).0.stalled[0].blocked_by.as_ref(), Some(&ask), "the premise: the project's work sees it");
+
+    let without_owner = |thread: &ThreadId| *thread != owner;
+    let (digest, text, _) = read(&w, &launch, Some(&without_owner));
+    assert_eq!(digest.stalled.iter().find(|s| s.item == item).expect("still governed").blocked_by, None);
+    assert!(!text.contains("blocked on"), "{text}");
+    assert_never_named(&w, &launch, Some(&without_owner), &ask, "its item's thread hidden");
+
+    let without_worker = |thread: &ThreadId| *thread != worker;
+    named_redacted(&w, &launch, Some(&without_worker), &item, TITLE, &[ask.as_str(), "blocked on"], "its own thread hidden");
+}
+
+/// A failed claim's line says the ask that blocks its thread too, where
+/// resuming it would do nothing: only one the digest sees, as on the
+/// stalled line, and 0 B with none.
+#[test]
+fn a_failed_claim_names_the_seen_ask_that_blocks_it_alone() {
+    let mut w = World::new();
+    let (launch, outcome, workhorse, _) = project(&mut w, "Spring launch");
+    let (vault, vaults, ..) = project(&mut w, "Client A");
+    seal(&mut w, &vault);
+    let item = filed(&mut w, &outcome, TITLE, held_for(&workhorse));
+    let secret = filed(&mut w, &outcome, "Nightjar brief", Holder::None);
+    let worker = w.thread_in(&launch, &workhorse, "Worker");
+    claim(&mut w, &worker, &item);
+    fail(&mut w, &worker);
+    let line = |text: &str| text.lines().find(|l| l.contains("Failed claims")).unwrap_or_else(|| panic!("no failed claims: {text}")).to_owned();
+    let none = line(&read(&w, &launch, None).1);
+    assert!(words_of(&none, TITLE, &item).ends_with(" left)") && !none.contains("blocked on"), "{none}");
+
+    let sealed = blocking_ask(&mut w, &worker, Some(&secret), "Nightjar terms");
+    let (digest, text, json) = read(&w, &launch, None);
+    assert!(digest.stalled[0].failed, "the premise: failed and blocked");
+    assert_eq!(row_of(&json, &item)["blocked_by"], json!(sealed), "the premise: named while it is seen");
+    assert!(words_of(&line(&text), TITLE, &item).ends_with(&format!(" left, blocked on `{sealed}`)")), "{text}");
+
+    move_to(&mut w, &secret, &vaults);
+    let (_, text, json) = read(&w, &launch, None);
+    assert_eq!(line(&text), none, "named as with no ask");
+    assert!(row_of(&json, &item).get("blocked_by").is_none(), "{json}");
+    assert_never_named(&w, &launch, None, &sealed, "failed, across a sealed wall");
+
+    let open = blocking_ask(&mut w, &worker, Some(&item), "May we print?");
+    let (_, text, _) = read(&w, &launch, None);
+    assert!(words_of(&line(&text), TITLE, &item).ends_with(&format!(" left, blocked on `{open}`)")), "{text}");
+    assert_never_named(&w, &launch, None, &sealed, "failed, beside a seen one");
+}

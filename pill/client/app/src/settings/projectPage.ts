@@ -37,6 +37,7 @@ export const WORDS = {
   checkIn: "Hive looks over open work, failed routines and outcomes ready to close.",
   checkInSkip:
     "Skips a check-in while the project is inactive: no open or queued tasks, and since the last check-in no routine ran or tried to, no discussion ran and no outcome became ready to close.",
+  events: "Also checks in when several tasks close, room frees up, sandbox jobs fail or an ask for Hive arrives.",
   review: "Hive reads the wiki and fixes what is out of date.",
   reviewSkip: "Skips a scheduled review while the project is inactive: no open or queued tasks, no page flagged or changed, and since the last review no routine ran or tried to and no discussion ran.",
   stuck: "A task whose agent says nothing for this long is marked stuck, and Hive looks at it.",

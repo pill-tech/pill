@@ -173,7 +173,7 @@ impl World {
     }
 
     async fn read(&self, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
-        let with = ReadWith { now: T0 + 60_000, transcripts: Some(&self.hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: T0 + 60_000, transcripts: Some(&self.hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         pill_hub::reads::read(&self.hub.record, &with, actor, name, args).await
     }
 
@@ -1017,7 +1017,7 @@ async fn the_places_list_names_no_tool_past_the_wall() {
     assert!(!row.revoked);
     w.put(&row);
 
-    let with = ReadWith { now: T0 + 60_000, transcripts: Some(&w.hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: T0 + 60_000, transcripts: Some(&w.hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let list = |actor: Actor| {
         let with = &with;
         let record = &w.hub.record;

@@ -116,7 +116,8 @@ pub struct ThreadView {
     pub last_at: Option<Millis>,
     /// When `last_line` was said: the time of the piece that last wrote it,
     /// at or before `last_at`, which every piece moves (a turn's end, a
-    /// thought, a status) whether or not it says a line. What Memory's
+    /// thought, a status) whether or not it says a line, but those of an
+    /// idle thread's compaction ([`Derived::of_idle_compaction`]). What Memory's
     /// cutoff weighs (`reads::last_line_told`). None while there is no
     /// line, and for one an older store kept that its pieces no longer say.
     pub last_line_at: Option<Millis>,
@@ -164,6 +165,12 @@ pub struct ThreadView {
     pub opening_at: u64,
     /// The queued message last handed to the thread's node, by its id.
     pub sent: String,
+    /// The start of the hub's own compaction turn of this thread while it
+    /// was idle, handed as `sent` ([`Derived::of_idle_compaction`]): kept
+    /// past its end and past `sent` being let go of, so what its node says
+    /// late of it is still known for its. Zero when there is none. In
+    /// memory only: read back from `sent` where one was under way.
+    pub idle_turn: u64,
     /// The list of tools the thread's node has for it, by the list's name.
     /// Empty when it was sent none.
     pub tools: String,
@@ -2598,6 +2605,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     compacted_seq,
                     opening_at,
                     gap_at: row.get::<_, i64>(16)? as u64,
+                    idle_turn: if row.get::<_, i64>(7)? != 0 && crate::runner::compaction::standalone_message(&row.get::<_, String>(17)?).is_some() { row.get::<_, i64>(8)? as u64 } else { 0 },
                     sent: row.get(17)?,
                     cut_seq: row.get::<_, i64>(18)? as u64,
                     tools: row.get(19)?,
@@ -3209,7 +3217,13 @@ impl Transcripts {
                 }
             }
             Meta::Tools(digest) => view.tools = digest.clone(),
-            Meta::Sent(message) => view.sent = message.clone(),
+            Meta::Sent(message) => {
+                // Another message: the next start is not the last one's.
+                if !message.is_empty() && *message != view.sent {
+                    view.idle_turn = 0;
+                }
+                view.sent = message.clone();
+            }
             Meta::Outcome { outcome, error } => {
                 view.outcome = Some(*outcome);
                 view.error = error.clone();
@@ -4368,6 +4382,45 @@ fn fork_turn_end_after(conn: &Connection, t: i64, upto: u64, order: &ForkOrder) 
     Ok(None)
 }
 
+/// Which pieces of a fork's copy leave its `last_at` as it was: a turn that
+/// did nothing but compact, its marks included, as the hub's own of an idle
+/// thread does (`runner::idle_compaction`), and a compaction outside any
+/// turn (its figures reported late). The source's `sent` names only the
+/// last turn handed, so a copy goes by what each turn holds. One the hub
+/// ran ahead of a turn of the record's reads the same, and that turn, after
+/// it, says when the thread last did anything.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ForkIdle {
+    #[default]
+    NoTurn,
+    /// A turn that has held nothing so far.
+    Bare,
+    /// One that has only compacted.
+    Compacted,
+    /// One that said or did something.
+    Worked,
+}
+
+impl ForkIdle {
+    /// Told each piece in order.
+    fn holds(&mut self, body: &Body) -> bool {
+        let was = *self;
+        *self = match (&body.turn, &body.entry) {
+            (Some(TurnMark::Started { .. }), _) => ForkIdle::Bare,
+            (Some(TurnMark::Ended { .. }), _) => ForkIdle::NoTurn,
+            (None, Some(EntryBody::Compaction { .. })) if was == ForkIdle::Bare => ForkIdle::Compacted,
+            (None, None | Some(EntryBody::Compaction { .. })) => was,
+            (None, Some(_)) if was == ForkIdle::NoTurn => was,
+            (None, Some(_)) => ForkIdle::Worked,
+        };
+        match body.turn {
+            Some(TurnMark::Started { .. }) => true,
+            Some(TurnMark::Ended { .. }) => was == ForkIdle::Compacted,
+            None => matches!(*self, ForkIdle::Bare | ForkIdle::Compacted) || (was == ForkIdle::NoTurn && matches!(body.entry, Some(EntryBody::Compaction { .. }))),
+        }
+    }
+}
+
 /// Reads and lays out a fork's copy, on a reader, so the writer only ever
 /// writes it ([`Transcripts::fork_copy`]): the pieces `order.source` shows
 /// in `order.version` up to `order.upto` (or its last), less words taken
@@ -4516,6 +4569,7 @@ fn fork_prepare(conn: &Connection, order: &ForkOrder, limits: &ForkLimits) -> Re
     let taint = ForkTaint { source: order.source.clone(), upto: if upto < last { Some(reached_at.unwrap_or(0)) } else { None }, swept: HashMap::new() };
     let mut finish = ForkFinish { pieces: kept.len() as u64, taint: Some(taint), ..ForkFinish::default() };
     let mut rows = Vec::with_capacity(kept.len());
+    let mut idle = ForkIdle::default();
     for (n, piece) in kept.into_iter().enumerate() {
         let seq = n as u64 + 1;
         let block = match piece.block {
@@ -4532,7 +4586,9 @@ fn fork_prepare(conn: &Connection, order: &ForkOrder, limits: &ForkLimits) -> Re
             }
             None => {}
         }
-        finish.last_at = Some(piece.at);
+        if !idle.holds(&piece.body) || finish.last_at.is_none() {
+            finish.last_at = Some(piece.at);
+        }
         rows.push(ForkRow { seq, at: piece.at, block, open: piece.open, body, entry: piece.body.entry, beside: piece.beside });
     }
     Ok(ForkPrepared { held: 0, upto, rows, finish })
@@ -4881,6 +4937,11 @@ struct Derived {
     last_at: Option<Millis>,
     /// See [`ThreadView::last_line_at`].
     last_line_at: Option<Millis>,
+    /// What its node was last handed is the hub's own compaction of an idle
+    /// thread (`runner::compaction::standalone_message`).
+    idle_sent: bool,
+    /// See [`ThreadView::idle_turn`].
+    idle_turn: u64,
     turn_open: bool,
     started_seq: u64,
     ended_seq: u64,
@@ -4908,6 +4969,29 @@ struct Derived {
 }
 
 impl Derived {
+    /// Whether a piece is of the hub's own compaction of an idle thread
+    /// (`runner::idle_compaction`), which never moves the thread's
+    /// `last_at`, what its lists are ordered by. It is in no turn of the
+    /// record's, but on its node, and so in the transcript, it is a turn of
+    /// its own: a start, the compaction, an end. Every piece of that turn
+    /// counts but someone's message, as does a compaction outside any turn.
+    /// Told each piece in order, before the turn is moved on by it.
+    fn of_idle_compaction(&mut self, piece: &EntryFrame) -> bool {
+        if matches!(piece.entry, Some(EntryBody::Message { .. })) {
+            return false;
+        }
+        if let Some(TurnMark::Started { member, .. }) = &piece.turn {
+            // The first start since it was handed: a later one is another
+            // turn's, one opening with a member's message is theirs.
+            if self.idle_sent && self.idle_turn == 0 && !member {
+                self.idle_turn = piece.seq;
+            }
+            return self.idle_turn == piece.seq;
+        }
+        let in_it = self.idle_turn != 0 && self.started_seq == self.idle_turn && self.ended_seq < self.idle_turn;
+        in_it || (!self.turn_open && matches!(piece.entry, Some(EntryBody::Compaction { .. })))
+    }
+
     /// Whether a piece of a nudged turn is more than its reply to the
     /// nudge. The nudge itself, and the text of the first block after it,
     /// are not.
@@ -5193,6 +5277,8 @@ impl Writer {
                 last_line: said.line.clone(),
                 last_at: finish.last_at,
                 last_line_at: said.at,
+                idle_sent: false,
+                idle_turn: 0,
                 turn_open: false,
                 started_seq: finish.started_seq,
                 ended_seq: finish.ended_seq,
@@ -5393,6 +5479,8 @@ impl Writer {
                                 last_line: view.last_line,
                                 last_at: view.last_at,
                                 last_line_at: view.last_line_at,
+                                idle_sent: crate::runner::compaction::standalone_message(&view.sent).is_some(),
+                                idle_turn: view.idle_turn,
                                 turn_open: view.turn_open,
                                 started_seq: view.started_seq,
                                 ended_seq: view.ended_seq,
@@ -5411,7 +5499,12 @@ impl Writer {
                         }
                     };
                     derived.last_seq = derived.last_seq.max(piece.seq);
-                    derived.last_at = Some(piece.at);
+                    // One already held (a node sending it again) was
+                    // counted when it first came.
+                    let moves = fresh > 0 && !derived.of_idle_compaction(piece);
+                    if moves || derived.last_at.is_none() {
+                        derived.last_at = Some(piece.at);
+                    }
                     // A compaction done, written for the first time: the
                     // opening the harness was told is summarised away. One
                     // already held (a node sending it again) changes nothing,
@@ -6654,6 +6747,7 @@ impl Writer {
                         view.last_line = derived.last_line.clone();
                         view.last_at = derived.last_at;
                         view.last_line_at = derived.last_line_at;
+                        view.idle_turn = derived.idle_turn;
                         view.turn_open = derived.turn_open;
                         view.started_seq = derived.started_seq;
                         view.ended_seq = derived.ended_seq;
@@ -11516,6 +11610,167 @@ mod tests {
         check(&store, 9, "Adding them up", Some(8));
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hub's own compaction of an idle thread leaves `last_at` where its
+    /// last turn left it: its start, its compaction and its end, as its node
+    /// sends them, whether together or apart, across a restart, lost and
+    /// told late, sent again, and in a fork. A compaction within a turn of
+    /// the record's moves it, as do someone's words, the next turn, and one
+    /// that is all a thread holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_idle_threads_compaction_never_moves_last_at() {
+        let dir = scratch("idle-compaction-last-at");
+        let mut ids = IdGen::new();
+        let node: NodeId = ids.id(1);
+        let compaction = |thread: &ThreadId, seq: u64, state: Progress| EntryFrame {
+            entry: Some(EntryBody::Compaction { before: 90_000, after: 12_000, state, summary: "Where the work stands".into(), trigger: None }),
+            ..text(thread, seq, seq, false, "")
+        };
+        let turn = |thread: &ThreadId, from: u64| vec![mark(thread, from, started()), compaction(thread, from + 1, Progress::Done), mark(thread, from + 2, ended())];
+        let last_at = |store: &Transcripts, thread: &ThreadId| store.view(thread).unwrap().last_at;
+        let idle = |n: u32| Meta::Sent(format!("compact-{n}"));
+        let (store, _out, _marks) = store(&dir, &node);
+        let ran = |thread: &ThreadId| vec![mark(thread, 1, started()), text(thread, 2, 1, false, "Done."), compaction(thread, 3, Progress::Done), mark(thread, 4, ended())];
+        let give = async |store: &Transcripts, pieces: Vec<EntryFrame>| {
+            hand(store, &node, pieces).await;
+            store.flush().await;
+        };
+        // Held already: refused as they come, and nothing where one is
+        // written even so.
+        let resend = async |store: &Transcripts, pieces: Vec<EntryFrame>| {
+            for piece in pieces {
+                assert!(matches!(store.take(&node, &piece), Taken::Repeat { .. }));
+                store.write(&node, piece).await;
+            }
+            store.flush().await;
+        };
+
+        // Apart, each piece in a write of its own; within a turn, moved.
+        let apart: ThreadId = ids.id(1);
+        give(&store, ran(&apart)).await;
+        assert_eq!(last_at(&store, &apart), Some(1_004), "the compaction within its turn counted");
+        store.set(&apart, idle(1));
+        for piece in turn(&apart, 5) {
+            let seq = piece.seq;
+            give(&store, vec![piece]).await;
+            assert_eq!((last_at(&store, &apart), store.view(&apart).unwrap().last_seq), (Some(1_004), seq), "after piece {seq}");
+        }
+        assert_eq!(store.view(&apart).unwrap().compacted_seq, 6, "still counted as a compaction");
+        // Sent again by its node, and its figures told late, after `sent`
+        // is let go of.
+        store.set(&apart, Meta::Sent(String::new()));
+        resend(&store, turn(&apart, 5)).await;
+        assert_eq!(last_at(&store, &apart), Some(1_004), "held already");
+        give(&store, vec![compaction(&apart, 8, Progress::Done)]).await;
+        assert_eq!(last_at(&store, &apart), Some(1_004), "outside any turn");
+        // The next turn moves it, then a second idle compaction does not.
+        let next: pill_proto::TurnId = ids.id(1);
+        store.set(&apart, Meta::Sent(format!("{next}:message")));
+        give(&store, vec![mark(&apart, 9, started()), mark(&apart, 10, ended())]).await;
+        assert_eq!(last_at(&store, &apart), Some(1_010));
+        store.set(&apart, idle(2));
+        give(&store, turn(&apart, 11)).await;
+        assert_eq!(last_at(&store, &apart), Some(1_010));
+        // A turn its node begins by itself after it, before the hub let go.
+        give(&store, vec![mark(&apart, 14, started())]).await;
+        assert_eq!(last_at(&store, &apart), Some(1_014), "the start after it is another turn's");
+
+        // Together, in one write.
+        let together: ThreadId = ids.id(1);
+        give(&store, ran(&together)).await;
+        store.set(&together, idle(3));
+        give(&store, turn(&together, 5)).await;
+        assert_eq!(last_at(&store, &together), Some(1_004));
+
+        // Someone's words that land in it move it; so does it all once a
+        // turn of the record's waits behind it.
+        let words: ThreadId = ids.id(1);
+        give(&store, ran(&words)).await;
+        store.set(&words, idle(4));
+        give(&store, vec![mark(&words, 5, started()), message_from(&words, 6, MessageFrom::Member { member: ids.id(1) }, "Wait")]).await;
+        assert_eq!(last_at(&store, &words), Some(1_006));
+        let behind: pill_proto::TurnId = ids.id(1);
+        store.set(&words, Meta::Sent(format!("{behind}:compact-4")));
+        give(&store, vec![compaction(&words, 7, Progress::Done)]).await;
+        assert_eq!(last_at(&store, &words), Some(1_007), "the turn's now");
+
+        // A turn its node opened with a member's message in its place.
+        let theirs: ThreadId = ids.id(1);
+        give(&store, ran(&theirs)).await;
+        store.set(&theirs, idle(8));
+        give(&store, vec![mark(&theirs, 5, TurnMark::Started { harness: None, model: None, member: true, grant: None })]).await;
+        assert_eq!(last_at(&store, &theirs), Some(1_005));
+        give(&store, vec![text(&theirs, 6, 6, false, "Right away."), mark(&theirs, 7, ended())]).await;
+        assert_eq!(last_at(&store, &theirs), Some(1_007), "every piece of it");
+        // An older turn's start sent again is not the compaction's.
+        let again: ThreadId = ids.id(1);
+        give(&store, ran(&again)).await;
+        store.set(&again, idle(9));
+        resend(&store, vec![mark(&again, 1, started())]).await;
+        give(&store, turn(&again, 5)).await;
+        assert_eq!(last_at(&store, &again), Some(1_004));
+
+        // Lost with its node: let go of, its end told late.
+        let lost: ThreadId = ids.id(1);
+        give(&store, ran(&lost)).await;
+        store.set(&lost, idle(5));
+        give(&store, vec![mark(&lost, 5, started())]).await;
+        store.set(&lost, Meta::Cut(5));
+        store.set(&lost, Meta::Sent(String::new()));
+        store.set(&lost, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: None });
+        give(&store, vec![compaction(&lost, 6, Progress::Done), mark(&lost, 7, ended())]).await;
+        assert_eq!(last_at(&store, &lost), Some(1_004));
+
+        // All a thread holds: it has to have some time.
+        let bare: ThreadId = ids.id(1);
+        store.set(&bare, idle(6));
+        give(&store, turn(&bare, 1)).await;
+        assert_eq!(last_at(&store, &bare), Some(1_001));
+
+        // Forked: as old as its source, by what its turns hold.
+        let (fork, late): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+        let copied = store.fork_copy(&together, &fork, &[], 1, None).await.unwrap();
+        assert_eq!((copied.pieces, copied.last_at, last_at(&store, &fork)), (7, Some(1_004), Some(1_004)));
+        // Cut within it, closed as stopped: the same.
+        assert_eq!(store.fork_copy(&together, &late, &[], 1, Some(6)).await.unwrap().last_at, Some(1_004));
+        let bare_fork: ThreadId = ids.id(1);
+        assert_eq!(store.fork_copy(&bare, &bare_fork, &[], 1, None).await.unwrap().last_at, Some(1_001));
+
+        // The hub restarted while one ran: known by what it was handed.
+        let across: ThreadId = ids.id(1);
+        give(&store, ran(&across)).await;
+        store.set(&across, idle(7));
+        give(&store, vec![mark(&across, 5, started())]).await;
+        drop(store);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        assert_eq!((last_at(&store, &together), last_at(&store, &fork), last_at(&store, &across)), (Some(1_004), Some(1_004), Some(1_004)), "as it was kept");
+        give(&store, vec![compaction(&across, 6, Progress::Done), mark(&across, 7, ended())]).await;
+        assert_eq!(last_at(&store, &across), Some(1_004));
+        give(&store, vec![mark(&across, 8, started())]).await;
+        assert_eq!(last_at(&store, &across), Some(1_008));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fork's turn is held back only where it did nothing but compact: one
+    /// that also said or did something moves `last_at` from there on, and so
+    /// does one with nothing in it at all.
+    #[test]
+    fn a_forks_turn_that_only_compacted_is_told_from_one_that_worked() {
+        let compaction = || Body { entry: Some(EntryBody::Compaction { before: 9, after: 1, state: Progress::Done, summary: String::new(), trigger: None }), turn: None, retract: false };
+        let words = || Body { entry: Some(EntryBody::Text { text: "On it.".into() }), turn: None, retract: false };
+        let marked = |turn: TurnMark| Body { entry: None, turn: Some(turn), retract: false };
+        let held = |bodies: Vec<Body>| {
+            let mut idle = ForkIdle::default();
+            bodies.iter().map(|body| idle.holds(body)).collect::<Vec<_>>()
+        };
+        assert_eq!(held(vec![marked(started()), compaction(), marked(ended())]), [true, true, true]);
+        assert_eq!(held(vec![marked(started()), compaction(), words(), marked(ended())]), [true, true, false, false]);
+        assert_eq!(held(vec![marked(started()), words(), compaction(), marked(ended())]), [true, false, false, false]);
+        assert_eq!(held(vec![marked(started()), marked(ended())]), [true, false]);
+        assert_eq!(held(vec![words(), marked(started()), compaction(), marked(ended()), words()]), [false, true, true, true, false]);
+        assert_eq!(held(vec![marked(started()), words(), marked(ended()), compaction(), words()]), [true, false, false, true, false], "one told after its turn");
     }
 
     /// A store from before `last_line_at` gains it on open, each thread's

@@ -9,6 +9,8 @@
 //   they were.
 // - The tab, the search and the source picked outlive the page: Back finds the list as it was left.
 // - 500 entries and more stay instant: one index, a page of 100 at a time.
+// - On a hub whose agents keep secrets (`agentWritesOn`, AVW-2) the source of each says so: `Agent` and whose, a
+//   manager, or `Manual`; and those agents made are one press away in the same menu as a source's.
 // - For a hub with password manager sync off (`vaultSyncEnabled`) there is no Sources tab, column or strip, nothing to
 //   connect, and no state of a sync beside an entry.
 
@@ -28,7 +30,7 @@ import { watchStripBoxes } from "../kit/stripBoxes";
 import { LActs, LPage, LRow, LRows } from "./DetailParts";
 import type { GoTo } from "./Settings";
 import { EntryMark, ManagerGlyph, ManagerMark } from "./vaultMarks";
-import { HubAway, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultFault, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
+import { AuthorChip, HubAway, agentMade, agentWritesOn, makerOf, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultFault, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
 import { CredentialSheet, MoveSheet, useOwnerMachines, whereWords } from "./VaultSources";
 import { AddSheet } from "./VaultAdd";
 import { VaultSourceWizard } from "./VaultSourceWizard";
@@ -76,7 +78,7 @@ export function VaultList(props: { go: GoTo; /** Over the search: the Vault pass
   const index = createMemo(() => searchIndex(all()));
   const conflicts = createMemo(() => all().filter((e) => e.sync_state === "conflict"));
   // A filter whose entries are all gone (a source let go, the last conflict settled) lets go by itself.
-  const narrowed = createMemo((): VaultFilter => (filter() !== "all" && vaultSyncEnabled() && all().some((e) => entryInFilter(e, filter())) ? filter() : "all"));
+  const narrowed = createMemo((): VaultFilter => (filter() !== "all" && (filter() === "agent" ? agentWritesOn() : vaultSyncEnabled()) && all().some((e) => entryInFilter(e, filter())) ? filter() : "all"));
   const found = createMemo(() => filterEntries(index(), query(), typed() ? "all" : narrowed()).filter((e) => !!typed() || tab() === "sources" || entryInTab(e, tab() as VaultTab)));
   const count = (id: TabId) => (id === "sources" ? sources().length : all().filter((e) => entryInTab(e, id)).length);
   createEffect(
@@ -85,7 +87,11 @@ export function VaultList(props: { go: GoTo; /** Over the search: the Vault pass
   );
   /** The sources that have something in the list: a filter is offered over two or more. */
   const holders = createMemo(() => sources().filter((s) => all().some((e) => e.source_id === s.id)));
+  const agents = createMemo(() => (agentWritesOn() ? all().filter((e) => e.origin === "agent").length : 0));
+  /** Something to tell apart: two sources, or what agents made beside what they did not. */
+  const filtered = () => holders().length > 1 || (agents() > 0 && agents() < all().length);
   const filterName = () => {
+    if (narrowed() === "agent") return "Agent-created";
     const [what, id] = narrowed().split(":");
     const label = sources().find((s) => s.id === id)?.label;
     return what === "conflicts" ? (label ? `${label} conflicts` : "Conflicts") : (label ?? "Source");
@@ -93,6 +99,7 @@ export function VaultList(props: { go: GoTo; /** Over the search: the Vault pass
   const sourceItems = () => [
     { value: "all", label: "All sources", checked: narrowed() === "all" },
     ...holders().map((s) => ({ value: `source:${s.id}`, label: s.label, hint: String(all().filter((e) => e.source_id === s.id).length), checked: narrowed() === `source:${s.id}` })),
+    ...(agents() ? [{ value: "agent", label: "Agent-created", hint: String(agents()), checked: narrowed() === "agent" }] : []),
   ];
   const onSources = () => tab() === "sources" && !typed();
   const open = (e: VaultEntry) => props.go("vault", [e.name]);
@@ -115,7 +122,7 @@ export function VaultList(props: { go: GoTo; /** Over the search: the Vault pass
         {props.head}
         <div class="vt-top" data-vault="find">
           <Search value={query()} onInput={(t) => setQuery(t)} label="Search vault" placeholder="Search vault" class="vt-search" id="vt-q" controls="vt-results" />
-          <Show when={holders().length > 1 && narrowed() === "all" && !onSources() && !typed()}>
+          <Show when={filtered() && narrowed() === "all" && !onSources() && !typed()}>
             <Menu label="Filter by source" triggerClass="u-ib vt-filter-b" trigger={<Ic i="i-filter" class="u-ic" />} items={sourceItems()} onSelect={(v) => setFilter(v as VaultFilter)} align="end" />
           </Show>
           <Menu
@@ -142,7 +149,7 @@ export function VaultList(props: { go: GoTo; /** Over the search: the Vault pass
         <Show when={!typed()}>
           <div class="vt-bar">
             <Tabs active={tab()} count={count} onPick={(id) => setTab(id)} />
-            <Show when={holders().length > 1 && narrowed() === "all" && !onSources()}>
+            <Show when={filtered() && narrowed() === "all" && !onSources()}>
               <Menu
                 label="Filter by source"
                 triggerClass="u-btn quiet vt-filter-d"
@@ -363,9 +370,11 @@ const ACCOUNT_HEAD: Readonly<Record<VaultTab, string>> = { all: "Account", passw
  * nothing synced); a narrow page gives up the source, then the details, and the account goes under the name.
  */
 function EntryLedger(props: { entries: VaultEntry[]; tab: VaultTab; sources: VaultSource[]; onOpen: (e: VaultEntry) => void }): JSX.Element {
+  const m = useModel();
+  const maker = (e: VaultEntry) => makerOf(e, m.projects());
   const states = () => props.entries.some(stateOf);
   const codes = () => props.entries.some((e) => entryFacts(e).code);
-  const synced = () => vaultSyncEnabled() && props.entries.some((e) => e.source_id);
+  const sourced = () => (vaultSyncEnabled() && props.entries.some((e) => e.source_id)) || props.entries.some(agentMade);
   const label = (e: VaultEntry) => [entryTitle(e), entryLine(e)].filter(Boolean).join(", ");
   const sourceOf = (e: VaultEntry) => props.sources.find((s) => s.id === e.source_id)?.label ?? (e.provider ? PROVIDER_INFO[e.provider].name : "");
   return (
@@ -377,7 +386,14 @@ function EntryLedger(props: { entries: VaultEntry[]; tab: VaultTab; sources: Vau
             {(e) => (
               <LRow
                 lead={<EntryMark entry={e()} size={36} />}
-                name={entryTitle(e())}
+                name={
+                  <Show when={agentMade(e())} fallback={entryTitle(e())}>
+                    <span class="vt-nc">
+                      <span class="vt-nc-t">{entryTitle(e())}</span>
+                      <AuthorChip by="agent" of={maker(e())} />
+                    </span>
+                  </Show>
+                }
                 line={entryLine(e()) ? <PhoneLine e={e()} /> : undefined}
                 value={stateOf(e()) || undefined}
                 fault={syncStateBad(e().sync_state)}
@@ -405,7 +421,7 @@ function EntryLedger(props: { entries: VaultEntry[]; tab: VaultTab; sources: Vau
                 Code
               </th>
             </Show>
-            <Show when={synced()}>
+            <Show when={sourced()}>
               <th scope="col" class="vt-c-src">
                 Source
               </th>
@@ -445,9 +461,20 @@ function EntryLedger(props: { entries: VaultEntry[]; tab: VaultTab; sources: Vau
                       </Show>
                     </td>
                   </Show>
-                  <Show when={synced()}>
+                  <Show when={sourced()}>
                     <td class="vt-c-src">
-                      <Show when={e().provider && e().source_id} fallback={<span class="vt-src vt-src-own">Pill</span>}>
+                      <Show
+                        when={vaultSyncEnabled() && e().provider && e().source_id}
+                        fallback={
+                          // A synced one with sync off says nothing of its manager, nor that it was typed here.
+                          <Show when={agentMade(e())} fallback={<span class="vt-src vt-src-own">{!agentWritesOn() ? "Pill" : e().source_id ? "" : "Manual"}</span>}>
+                            <span class="vt-src">
+                              <AuthorChip by="agent" />
+                              <span class="vt-src-t">{maker(e())}</span>
+                            </span>
+                          </Show>
+                        }
+                      >
                         <span class="vt-src">
                           <ManagerGlyph provider={e().provider!} />
                           <span class="vt-src-t">{sourceOf(e())}</span>

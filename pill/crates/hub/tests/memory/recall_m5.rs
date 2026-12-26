@@ -255,7 +255,7 @@ async fn start(name: &str, t0: i64) -> Started {
 }
 
 fn with<'a>(hub: &'a Hub, decider: Option<&'a Arc<Decider>>, now: i64) -> ReadWith<'a> {
-    ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider, outbox: None }
+    ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider, outbox: None, shown: pill_proto::Shown::Unsaid }
 }
 
 async fn ask(hub: &Hub, decider: Option<&Arc<Decider>>, now: i64, actor: &Actor, args: Value) -> Value {
@@ -1324,7 +1324,7 @@ async fn a_past_session_is_cut_where_the_questions_words_are_never_where_the_pla
         let (past, question, me) = (past.clone(), question.clone(), me.clone());
         let hub = &hub;
         async move {
-            let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: Some(&past), places: None, way: Some(&hub.way), stores: None, decider: Some(&decider), outbox: None };
+            let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: Some(&past), places: None, way: Some(&hub.way), stores: None, decider: Some(&decider), outbox: None, shown: pill_proto::Shown::Unsaid };
             registry_read(&hub.record, &with, &me, "recall.ask", question).await.unwrap_or_else(|why| panic!("recall.ask failed: {why}"))
         }
     };

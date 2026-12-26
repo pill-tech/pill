@@ -116,7 +116,7 @@ async fn start(name: &str, t0: i64) -> Started {
 }
 
 async fn ask(hub: &Hub, decider: &Arc<Decider>, now: i64, actor: &Actor) -> Result<Value, String> {
-    let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: Some(decider), outbox: None };
+    let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: Some(decider), outbox: None, shown: pill_proto::Shown::Unsaid };
     registry_read(&hub.record, &with, actor, "recall.ask", json!({ "question": "when does the heron gate open?" })).await
 }
 

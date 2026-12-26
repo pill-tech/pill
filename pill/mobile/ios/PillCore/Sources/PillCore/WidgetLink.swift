@@ -1,11 +1,11 @@
 // The links a widget opens (wiki `ux/widgets` §7): a port of the widget half of `parseDeepLink` in the web client's
 // `platform/deepLink.ts`, read just as strictly, and the builders the widgets use, which never build a link with an id
 // that is not safe. `isNotificationLink` (DeepLink.swift) is untouched: a notification still carries only an ask or
-// notice, a thread, a discussion or a task.
+// notice, a thread, a discussion, a task or Settings' Updates.
 //
 //   pill://inbox                 pill://home                  pill://project/<prj>
 //   pill://new[?project=<prj>]
-//   and every notification link (pill://inbox/<ask>, thread, discussion, task)
+//   and every notification link (pill://inbox/<ask>, thread, discussion, task, settings/updates)
 //
 // There is no `pill://dictate`: a widget's Dictate is a trusted native handoff (`PillWidgetDictateIntent` keeps an
 // `IntentHandoff` under `share.intent` and opens `pill://intent/dictate`), so no link alone ever starts the mic.

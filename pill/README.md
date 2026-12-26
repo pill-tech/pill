@@ -40,7 +40,7 @@ domain, URLs and email addresses, and use `pill` for the command.
 | `client/app` | The SolidJS web client, in dark mode and light mode. |
 | `desktop`, `mobile` | The Tauri v2 desktop app (macOS, Linux) and the Capacitor shells (iOS, Android): the same web client in the system's own web view. |
 | `plugins` | The built-in channels (iMessage through Sendblue, Linq or Photon, WhatsApp, Telegram), a template for channels and one for integrations. |
-| `plugins/integrations` | The 231 built-in integrations, each a `pill-plugin.json`, an icon and an `AUDIT.md`. |
+| `plugins/integrations` | The 240 built-in integrations, each a `pill-plugin.json`, an icon and an `AUDIT.md`. |
 | `forges` | Each forge's own CLI (`gh`, `glab`, `fj`) as data: how it is found, how it says who is signed in, and how it is asked about a pull request. A hub can be given a folder of its own (`PILL_HUB_FORGES`). |
 | `harnesses`, `providers` | What each agent CLI (Claude Code, Codex, Codex Security, Antigravity, OpenCode, Pi, Muse Code) and each sign-in provider is, as data. |
 | `vendor/pill-link` | The [pill.link](https://github.com/pill-tech/pill-link) relay's crates, vendored at a pinned commit until they are published. |

@@ -43,12 +43,12 @@ const check = (name, ok, detail = "") => {
 const lines = (n, line) => Array.from({ length: n }, (_, i) => line(i + 1)).join("\n");
 const STEP = Buffer.from(`ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Bracket'),'2;1');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n${lines(46_000, (i) => `#${i}=CARTESIAN_POINT('',(${i % 97}.5,${i % 53}.25,${i % 31}.));`)}\nENDSEC;\nEND-ISO-10303-21;\n`);
 const FILES = {
-  step: { name: "Mounting bracket.step", mime: "model/step", bytes: STEP, kind: "STEP", size: "2 MB" },
-  text: { name: "Hinge pin.stp", mime: "text/plain", bytes: STEP.subarray(0, 48_000), kind: "STP", size: "48 KB" },
-  iges: { name: "Housing.iges", mime: "model/iges", bytes: Buffer.from(`${lines(3_000, (i) => `${`110,${i % 89}.0,0.0,0.0,${i % 71}.0,10.0,0.0;`.padEnd(72)}P${String(i).padStart(7)}`)}\n`), kind: "IGES", size: "243 KB" },
-  dxf: { name: "Floor plan.dxf", mime: "image/vnd.dxf", bytes: Buffer.from(`0\nSECTION\n2\nENTITIES\n${lines(1_500, (i) => `0\nLINE\n8\nWalls\n10\n${i % 83}.0\n20\n0.0\n11\n${i % 61}.0\n21\n40.0`)}\n0\nENDSEC\n0\nEOF\n`), kind: "DXF", size: "69 KB" },
+  step: { name: "Mounting bracket.step", mime: "model/step", bytes: STEP, kind: "STEP", size: "1.9 MB" },
+  text: { name: "Hinge pin.stp", mime: "text/plain", bytes: STEP.subarray(0, 48_000), kind: "STP", size: "47 KB" },
+  iges: { name: "Housing.iges", mime: "model/iges", bytes: Buffer.from(`${lines(3_000, (i) => `${`110,${i % 89}.0,0.0,0.0,${i % 71}.0,10.0,0.0;`.padEnd(72)}P${String(i).padStart(7)}`)}\n`), kind: "IGES", size: "237 KB" },
+  dxf: { name: "Floor plan.dxf", mime: "image/vnd.dxf", bytes: Buffer.from(`0\nSECTION\n2\nENTITIES\n${lines(1_500, (i) => `0\nLINE\n8\nWalls\n10\n${i % 83}.0\n20\n0.0\n11\n${i % 61}.0\n21\n40.0`)}\n0\nENDSEC\n0\nEOF\n`), kind: "DXF", size: "67 KB" },
 };
-FILES.title = { name: "Mounting bracket", mime: "model/step", bytes: STEP, kind: "STEP", size: "2 MB" };
+FILES.title = { name: "Mounting bracket", mime: "model/step", bytes: STEP, kind: "STEP", size: "1.9 MB" };
 const WAITS = /being prepared|converted|once it.s ready|check again|can.t be shown/i;
 
 const app = await openApp({ width: 1440, height: 900, quiet: true, webgl: true });

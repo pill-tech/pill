@@ -85,8 +85,8 @@ test("B: a mark that already turns by its own scaleX(-1) right to left is never 
   }
   // Marks the generic rule never reaches, so nothing to reset: not the sprite's (the edge pull's own drawn chevron, a
   // chat bubble's tail, a View's text arrow "→"), or a sprite glyph it does not turn (`i-from`: the
-  // provenance strip's, and the "Asked by" row's in Thread.tsx).
-  const NOT_SPRITE = new Set([".bd .app.r27>.sb-pull>.sb-grip>svg", ".s10k .rn[data-side=out] .cctail", ".vw-marr", ".hv-src>.hv-ic", ".th .run-asked .act-i"]);
+  // provenance strip's, and the "Asked by" row's in Thread.tsx; `i-go`: a raised level's, in SetupSheet.tsx).
+  const NOT_SPRITE = new Set([".bd .app.r27>.sb-pull>.sb-grip>svg", ".s10k .rn[data-side=out] .cctail", ".vw-marr", ".hv-src>.hv-ic", ".th .run-asked .act-i", ".um-int-rise>.u-ic"]);
   const missing = found.filter(([, s]) => !NOT_SPRITE.has(s) && !covered.includes(s)).map(([f, s]) => `${f}: ${s}`);
   assert.deepEqual([...new Set(missing)], [], "a mirrored mark the reset misses: it would point back");
   // And the other way: a mark the list stands aside for that no longer turns itself would point as left to right does.

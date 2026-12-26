@@ -33,7 +33,9 @@ import {
 } from "../attach/transfer";
 import { WIDEST_FRAGMENT } from "../../../sync/src/pace.js";
 import type { KeptHead, KeptRead } from "../attach/transfer";
-import { saveFileData } from "./download";
+import { saveFileData, transfer } from "./download";
+import { isStop } from "./progress";
+import type { OnProgress } from "./progress";
 import { relayFragment } from "./stream";
 export { mintStreamUrl } from "./stream";
 export { streamDownload } from "./streamSave";
@@ -285,9 +287,10 @@ function bytesOfPiece(p: Piece): Uint8Array {
  * with the first piece; every later piece comes from the machine that answered the first, several on their way at once
  * (`readPieces`: through a pill.link relay `RELAY_PIECE_BYTES` a piece, 8 to 12 at once, as a kept file is read). `node`:
  * as `readWhole`. `stopped` (asked before each later piece) or `signal`: fails with `ReadStopped`, the reads on their way
- * let go. `most`: refused, before more is read, when it is over this many bytes.
+ * let go. `most`: refused, before more is read, when it is over this many bytes. `onProgress`: how far it has got, as
+ * each piece is in.
  */
-export async function readWholeBlob(thread: string | null, path: string, opts: { node?: string | null; stopped?: () => boolean; signal?: AbortSignal | null; most?: number } = {}): Promise<{ blob: Blob; size: number; node?: string }> {
+export async function readWholeBlob(thread: string | null, path: string, opts: { node?: string | null; stopped?: () => boolean; signal?: AbortSignal | null; most?: number; onProgress?: OnProgress } = {}): Promise<{ blob: Blob; size: number; node?: string }> {
   thread ||= null;
   const on = nodeFor(thread, opts.node);
   if (opts.signal?.aborted) throw new ReadStopped();
@@ -304,9 +307,13 @@ export async function readWholeBlob(thread: string | null, path: string, opts: {
   };
   const head = bytesOfPiece(first);
   held.push(head.length > first.size ? head.subarray(0, first.size) : head);
+  let loaded = Math.min(head.length, first.size);
+  opts.onProgress?.({ loaded, total: first.size });
   if (head.length && head.length < first.size) {
     await readPieces((offset, length) => piece(thread, path, offset, length, from), head.length, first.size, (bytes) => {
       held.push(bytes);
+      loaded += bytes.length;
+      opts.onProgress?.({ loaded, total: first.size });
       if (held.length >= BLOB_BATCH) fold();
     }, { ...(opts.stopped ? { stopped: opts.stopped } : {}), ...(opts.signal ? { signal: opts.signal } : {}) });
   }
@@ -692,9 +699,10 @@ function relayWide(): boolean {
 
 /**
  * A file the hub keeps, of any size: its bytes as a Blob and the type its bytes say (`attachment.file`), shown in
- * `thread`, read 4 MiB at a time where the hub gives it in pieces. `more` and `stopped`: as `readKeptPieces` takes them.
+ * `thread`, read 4 MiB at a time where the hub gives it in pieces. `more`, `stopped` and `onProgress`: as
+ * `readKeptPieces` takes them.
  */
-export function readKept(thread: string | null, id: string, opts: { more?: (head: KeptHead) => boolean; stopped?: () => boolean; probeLength?: number } = {}): Promise<KeptRead> {
+export function readKept(thread: string | null, id: string, opts: { more?: (head: KeptHead) => boolean; stopped?: () => boolean; probeLength?: number; onProgress?: OnProgress } = {}): Promise<KeptRead> {
   return readKeptPieces((args) => read("attachment.file", args), { attachment: id, ...(thread ? { thread } : {}) }, { ...opts, relay: viaRelay, wide: relayWide, binary: takesBytes, fragment: relayFragment });
 }
 
@@ -782,10 +790,14 @@ async function openKept(thread: string | null, id: string, name: string, notes: 
 
 /** Saves a kept file as it is, of any size: what a file the hub keeps does when there is no thread to show it beside. */
 async function saveKept(thread: string | null, id: string, name: string): Promise<void> {
+  const t = transfer(name);
   try {
-    const got = await readKept(thread, id);
-    download(name, got.blob, got.mime);
+    const got = await readKept(thread, id, { stopped: t.stopped, onProgress: t.onProgress });
+    t.done();
+    if (!t.stopped()) download(name, got.blob, got.mime);
   } catch (err) {
+    t.done();
+    if (isStop(err) || t.stopped()) return;
     toast({ text: `Couldn't download ${name}: ${String((err as Error).message ?? err)}`, tone: "fault" });
   }
 }

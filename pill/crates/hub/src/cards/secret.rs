@@ -23,7 +23,8 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, Salt
 use argon2::Argon2;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use pill_proto::cards::{CARD_PASSWORD_LEAST, CARD_PASSWORD_MOST, CARD_TOKEN_BYTES};
+pub use pill_proto::cards::password_ok;
+use pill_proto::cards::{CARD_PASSWORD_MOST, CARD_TOKEN_BYTES};
 use pill_proto::Millis;
 use tokio::sync::Semaphore;
 
@@ -46,21 +47,6 @@ pub fn new_token() -> Result<String, String> {
 /// `[A-Za-z0-9_-]`.
 pub fn token_shape_ok(token: &str) -> bool {
     (16..=128).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// A password as given, held to its length.
-pub fn password_ok(password: &str) -> Result<(), String> {
-    if password.trim().is_empty() {
-        return Err("a card's password is not only spaces".into());
-    }
-    let n = password.chars().count();
-    if n < CARD_PASSWORD_LEAST {
-        return Err(format!("a card's password is at least {CARD_PASSWORD_LEAST} characters"));
-    }
-    if n > CARD_PASSWORD_MOST {
-        return Err(format!("a card's password is at most {CARD_PASSWORD_MOST} characters"));
-    }
-    Ok(())
 }
 
 fn slots() -> Arc<Semaphore> {
@@ -87,8 +73,10 @@ pub fn verify_password_blocking(phc: &str, password: &str) -> bool {
     Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
 }
 
-/// [`hash_password_blocking`] off the runtime, in a slot.
+/// [`hash_password_blocking`] off the runtime, in a slot. The password is
+/// written over once it is hashed.
 pub async fn hash_password(password: String) -> Result<String, String> {
+    let password = zeroize::Zeroizing::new(password);
     let _slot = slots().acquire_owned().await.map_err(|_| "the hub is stopping".to_owned())?;
     tokio::task::spawn_blocking(move || hash_password_blocking(&password)).await.map_err(|err| format!("hashing stopped: {err}"))?
 }

@@ -45,7 +45,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   hash, no instance ID, and no hardware or OS details. The desktop app sends its HTTP library's
   default `User-Agent` (`ureq/<version>`). When you update, or when auto-update (off by default in
   Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
-  from the addresses in the manifest, and each file is checked against it. Set
+  from the addresses in the manifest, and each file is checked against it. With **Download updates
+  automatically** (off by default, in Settings → Updates → Advanced), the hub fetches those same
+  files, from the same addresses, as soon as it finds a release: its own, and one for each platform
+  of your connected machines the release would update. It checks each one, keeps it on its disk, and
+  installs nothing until you or auto-update starts the update. Set
   `PILL_RELEASE_URL` to use your own mirror for manifest and What's New checks (release files still
   use the URLs in the signed manifest; with a `file://` mirror, those that are `file://` too are read
   only from inside its folder), or `PILL_HUB_RELEASE_CHECK_MS` to set how often the hub
@@ -169,7 +173,16 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   cannot read it, to your hub, which keeps it in `keys.db`. A link lasts 15 minutes unless it asks
   for longer (60 at most), and its token is spent by the first submit the hub accepts. The same page
   can take your Vault password, to unlock one item or to set the password up (see
-  [The Vault password](#the-vault-password)). The relay's own `pill.link/secret/<hub>` address
+  [The Vault password](#the-vault-password)). It can also take your answer to an agent that asks to
+  share a card as a public link, with a password for that link if you set one: the hub keeps that
+  password's Argon2id hash alone, and the agent is never told it. Whoever holds such a link can answer
+  that one request as you, so no agent is ever given one: it gets a placeholder, and the hub makes the
+  link and puts it in the message only as it is handed to the channel plugin for your own one-to-one
+  chat. A message with a placeholder to a contact, a group or the In-app chat is refused. The record
+  and logs keep the placeholder, and a form link that comes back on a channel (an echo, a quote, or one
+  you paste) is removed before it is stored or an agent reads it. The channel's provider still carries
+  the link, and an agent you let read those messages some other way (your messages app, or your screen)
+  could read it there. The link stops working once the request is answered anywhere or withdrawn. The relay's own `pill.link/secret/<hub>` address
   redirects to the same form. With a relay of your own, links open that relay's `/secret/` page
   instead, or `PILL_LINK_SECRETS_URL` (an `https://` address) on the hub names a form host of your
   own; with the relay off, they open the hub's own `/secret` page.
@@ -931,26 +944,117 @@ these from a caller that shows the local key alone, and takes them only from a s
 - turning a machine's remote commands on (`node.remote_commands_configure`);
 - running a command on another machine, or reading or writing files there: `job.start` that names one,
   or for a thread that lives on one or is pinned to one, and a job in a cloud sandbox that takes its
-  folder from there or brings files back. The hub checks this again when the job's turn comes. This
-  covers jobs and routines only: listing and reading files with no job is not held to a device yet (see
-  "What this does not do" below);
+  folder from there or brings files back. The hub checks this again when the job's turn comes;
+- listing, searching, reading, streaming or linking files on another machine, or showing one there: every
+  `files.` read (`files.list_on_node`, `files.read_from_node`, `files.grep`, `files.find`, `files.volumes`,
+  `files.recent`, `files.reveal`, `files.stream_ticket`, `files.download_link`), a deliverable whose file is on
+  that machine, a thread's changed files there (`thread.changes`, `thread.rewind_preview`), and what is
+  installed, signed in or kept there (`node.detect_local_skills`, `git.verify`, and the socket's own `found`
+  and `session`). Such a read is answered only from the hub's own machine, or from the files the hub keeps
+  itself, uploads included. One that names no machine is refused if it would go to another, or be looked for
+  on several. If the hub runs no node of its own, only the files it keeps can be read. `git.detect` and
+  `memory.detect` tell of the hub's own machine alone;
+- widening which folders threads read and write (`workspace.set_folder_access`, `node.set_folder_access`,
+  `project.set_folder_access`, `thread.allow_paths`), and sending a folder, a credential or a connection with a
+  project's work that it did not send before (`project.set_sent`). Sending less is not held;
+- letting another machine in, with a join token (`node.join_token`), by its key (`node.pair`) or as a server
+  an integration runs (`agent_node.attach`), or starting to move the hub (`workspace.move_hub`). Calling a move
+  off is not held;
+- publishing a View, or publishing a change to one (`sidebar_page.upsert`), whichever machine its actions run on
+  and even if it has none. A View's page runs in your app as you, so whatever it reads or runs, it does as you.
+  A refused publish reads no file, keeps nothing and asks no machine anything, and the same goes for one by a
+  thread working from a message the local key sent;
+- approving any action of a View (`sidebar_page.action_approve`), and running one on another machine or checking
+  that it could run there (`sidebar_page.action_run`, `sidebar_page.action_preflight`);
+- making, changing or checking a connection that runs anywhere but on the hub's own machine
+  (`connection.make`, `connection.update`, `connection.test`). "Any machine of a kind" is not the hub's own;
+- changing how harnesses run, which is every machine's: any setting of one (`harness.set`), one added
+  (`harness.add`), or the version installed (`harness.set_version`). All settings are held, not only the setup
+  script, environment, files, tools and home. One exception: a harness Pill ships that is still offered and not
+  added yet can be added as it is, at `latest`, with none of its settings changed. The setup prompt in the app
+  has an agent do that;
+- having the hub run a program: attaching a plugin (`plugin.attach`), checking one (`plugin.validate`), or
+  adding a sandbox provider that is a program of your own (`sandbox_provider.add`). It is not run even to be
+  checked, and a key pasted with it is never kept. A provider Pill comes with is not held;
+- reading past sessions on another machine into Memory (`source.add`, `source.rescan`);
+- letting a machine's desktop be driven, or driven from other machines, the hub's own included
+  (`node.cua_configure`). Turning either off is not held;
+- adding or changing an MCP server, or who gets it (`mcp_server.add`, `mcp_server.update`,
+  `mcp_server.set_access`, `node.set_mcp_servers`), and trying one on another machine (`mcp_server.test`). A
+  secret pasted with a refused change is never kept;
+- opening a card's public link: `card.set_public_links` turned on, and sharing a card or approving a share in
+  the app (`cards.share`, `cards.approve`). Turning public links off is not held;
+- leaving words where you would take them for your own: a `/` snippet (`snippet.save`) or a draft in one of
+  your composers (`composer_draft.put`);
 - making or changing a routine whose watcher, gate or script could run on another machine
   (`routine.create`, `routine.update`). It has to name the hub's own machine, because "any machine that
   serves its work" may be another one, now or later;
-- anything that could make someone else's messages arrive as yours: adding a handle of yours
+- anything that could make someone else's messages arrive as yours, or let an SMS in someone's name in as theirs: adding a handle of yours
   (`assistant.contact.add_owner_line`), changing your own contact (`contact.update`), adding a channel
   (`channel.add`; your In-app channel is exempt), changing a channel's addresses, plugin, sign-in or
   settings or turning your assistant on there (`channel.update`), pairing one (`channel.pair_start`),
-  updating the plugin a channel runs on (`plugin.update`), and undoing a past change to your contact or
-  to a channel (`assistant.audit.undo`);
+  updating the plugin a channel runs on (`plugin.update`), letting SMS in for your number (`assistant.policy.set_unknown`),
+  letting SMS in for a contact who does more than chat (`assistant.contact.update`), approving a held SMS in your or such a contact's name (`assistant.contact.approve`),
+  and undoing a past change to any of them (`assistant.audit.undo`);
 - leaving a note for a thread's next session (`thread.rotate` or `thread.compact` with a `handoff`),
   which that session would read as yours or its own;
-- answering an ask (`ask.answer`, `ask.answer_many`, `thread.respond`);
+- answering an ask (`ask.answer`, `ask.answer_many`, `thread.respond`), or giving a yes by another way: to a
+  thread that asked for an integration (`integration.resolve_access_request`; a no is not held), to a render that
+  waits for you or by writing one down as approved (`media_render.approve`, `media_render.upsert`), to a pull
+  request, approved or merged as you (`integration.pr_action`), to a vault opened for a secret an agent asked for
+  (`integration.secret_lease_unlock`), or to a plugin of your own that agents may then use
+  (`integration.plugin_approve`). So is rolling Production back (`integration.web_deploy_rollback`);
 - making a standing approval, or changing what one covers (`rule.add`, `rule.edit`);
-- revoking the last paired device, which would open all of the above again.
+- revoking the last paired device (`device.revoke`), which would open all of the above again.
 
-The hub weighs the job, routine, channel and last-device checks as it makes the change itself, so a device
-paired or a thread moved at the same moment is not missed, and two revokes at once cannot leave none.
+Those kept to the hub's own machine are refused altogether when the hub runs no node there.
+
+This list is kept whole by a test: every command and read of Pill, and everything else the socket answers, is
+either on it or written down as open (`pill/crates/hub/src/local_key.rs`), and a new one fails the build until
+it is one or the other.
+
+**What is still open to the local key.** Open does not mean harmless. With a device paired, a program that has
+the local key can still do these, some of which reach another machine or something you keep:
+
+- start or message a thread, on any machine, whose agent then uses its own tools there: it runs commands and
+  reads files as any of your threads does. What that message may not do as you is below;
+- set up integrations, which runs an integration's CLI on the machine it is set up on:
+  - connect one, change it, and choose who gets it (`integration.connect`, `integration.set_access` and the
+    others that change a connection or a profile);
+  - install it, sign it in and check it (`integration.install`, `integration.profile_test`,
+    `integration.owner_step`, `integration.owner_step_start`, `integration.owner_step_poll`,
+    `integration.owner_step_input`, `integration.owner_step_cancel`, `integration.remote_mcp_oauth_start`,
+    `integration.remote_mcp_oauth_poll`, `integration.remote_mcp_oauth_finish`,
+    `integration.remote_mcp_oauth_cancel`, `integration.extension_pair`, `integration.open_privacy_pane`);
+  - set or clear a profile's secrets (`integration.profile_secret_set`, `integration.profile_secret_clear`,
+    `integration.profile_secret_import`);
+  - read, add or remove a plugin of your own (`integration.plugin_check`, `integration.plugin_add`,
+    `integration.plugin_remove`). No agent can use one until you approve it;
+- change what an integration keeps for you, short of a yes: rename a wallet's card or make it the default
+  (`integration.wallet_update`), have a spend request, a pull request or a render looked at again or called off
+  (`integration.spend_check`, `integration.pr_refresh`, `media_render.cancel`), have you asked about a deploy
+  (`integration.web_deploy_promote_ask`), and end a vault's lease (`integration.secret_lease_lock`,
+  `integration.secret_lease_revoke`);
+- keep, replace or delete a secret under a name, and see the names, never the values (`secret.save`,
+  `secret.delete`, and the socket's `secret` and `secrets`);
+- start a harness's sign-in or update on a machine (`harness.sign_in`, `harness.update`), and roll out Pill's
+  own updates (`fleet.update_start`);
+- choose the skills a machine has (`node.set_skills`), write skills agents follow (`skill.create`,
+  `skill.update`), and install a channel's plugin (`plugin.install`);
+- search the past sessions the hub has indexed, whichever machine they came from (the socket's `sessions`
+  search and `recall.search`), and read every thread and its transcript, and the rest of the record;
+- point model traffic somewhere else (`pill_router.connect`, `pill_router.update`, `api_provider.add`,
+  `api_provider.update`), and set up a password manager's sync on a machine (`vault.source_add`,
+  `vault.source_update`, `vault.source_probe`);
+- change how work is placed and checked: a project's gates (`project.set_gates`), how much agents ask first
+  (`workspace.set_asks_first`), roles, compartments and reach, where threads run, and rewinding a thread
+  with its files (`thread.rewind`).
+
+Closing these is tracked work, not a promise that they are safe.
+
+The hub weighs a change as it makes it (one to pairing, the connection, remote commands, asks or standing
+approvals, and one that would run a program, ask a machine or keep a pasted secret, just before too), so a device paired or a thread moved at the same moment is not missed, and two
+revokes at once cannot leave none. It weighs a read as the read begins.
 
 The local key can still send an agent a message, as you or as an outside caller (`--as-outside`), but that
 message does not count as yours. On a turn it starts or joins, and on later turns until you write there from a
@@ -958,9 +1062,10 @@ signed-in device or your own channel:
 
 - the thread applies no setting as you: each one is asked of you;
 - your assistant lets no device in, answers no ask, and undoes no change to your contact or a channel;
+- it saves no `/` snippet, and is refused everything above that the hub weighs as it makes a change;
 - what it sets going is held the same way, however much later it speaks: a message to another thread, a
-  routine, a timer, a job, a helper, a board change that wakes a thread, a board schedule, or a task and
-  the worker the hub starts on it.
+  routine, a timer, a job, a wait on someone else's job, a helper, a board change that wakes a thread, a board
+  schedule, or a task and the worker the hub starts on it.
 
 A routine the local key made or rewrote stays held until you give it other words, or another script, from a
 signed-in device. Moving it to another time, thread or model is not enough. If it has a gate or a watcher
@@ -986,10 +1091,9 @@ past it.
 **What this does not do.** It is a check in the hub, not a wall around its user. A program that runs
 unconfined as the hub's user can still stop the hub, change its files, or use the local key for what
 is not listed here, such as starting work on a thread. An agent also reads what the local key sends it,
-so treat what is in such a thread as you would any text from outside.
-
-In particular, the local key can still list, search and read files on your connected machines through the hub
-with the `files.` reads, such as `files.list_on_node` and `files.read_from_node`. No device is asked for yet.
+so treat what is in such a thread as you would any text from outside. That agent still has the tools its
+thread has, reading files on your machines among them, and the local key can read the thread's transcript. To
+hold threads to the folders you name, set folder access to fine-grained.
 
 It can also keep, delete and hand on secrets in the Vault, put an agent-made one's earlier version back, and
 change who may use one without asking (`secret.save`, `secret.delete`, `secret.set_owner`,

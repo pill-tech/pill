@@ -13,7 +13,8 @@
 // says "sent", never "saved", and pill.dev's own mark keeps to the foot.
 //
 // The same page takes the Vault password (VP-2), as the hub's spec says (`mode`): to unlock one item for one request
-// (`VaultUnlockForm.tsx`), or to set it for the first time (`VaultPasswordSetupForm.tsx`).
+// (`VaultUnlockForm.tsx`), or to set it for the first time (`VaultPasswordSetupForm.tsx`). And it answers a card's share
+// (PC-2 N3d, `CardApproveForm.tsx`), where nothing need be typed at all.
 //
 // Nothing is kept on the device: no storage, no outbox, no log. A reload finds no link (it left the address), and says
 // so; the token is good once.
@@ -22,8 +23,8 @@ import { Show, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { KIND_NAMES, buildPayload, cardLabel, cardMetaOf, expiryText, fieldSpecsOf, kindOf } from "@pill/sync/vault";
 import type { SecretKind, SecretPayload } from "@pill/sync/vault";
-import { SecretIntakeError, SecretLinkError, getSecretSpec, secretRelayToConfirm, submitSecret, submitVaultPasswordSetup, submitVaultUnlock, verifiedSecretLink } from "@pill/sync/secretIntake";
-import type { SecretLink, VaultUnlockWith } from "@pill/sync/secretIntake";
+import { SecretIntakeError, SecretLinkError, getSecretSpec, secretRelayToConfirm, submitCardShare, submitSecret, submitVaultPasswordSetup, submitVaultUnlock, verifiedSecretLink } from "@pill/sync/secretIntake";
+import type { CardShareAnswer, SecretLink, VaultUnlockWith } from "@pill/sync/secretIntake";
 import type { SecretIntakeKept, SecretIntakeSpec } from "@pill/sync/frames";
 import { Ic, LOCKUP } from "./bits";
 import { shortHub } from "../home/relayLink";
@@ -32,6 +33,8 @@ import { TypedSecretFields } from "./TypedSecretFields";
 import type { TypedSecretHandle } from "./TypedSecretFields";
 import { assistantOf } from "./assistant";
 import type { FormAssistant } from "./assistant";
+import { CardApproveDone, CardApproveForm } from "./CardApproveForm";
+import { shareHandled } from "./cardShareWords";
 import { VaultPasswordSetupForm } from "./VaultPasswordSetupForm";
 import { VaultUnlockDone, VaultUnlockForm } from "./VaultUnlockForm";
 import { vaultRefusal } from "./vaultWords";
@@ -43,16 +46,21 @@ export interface Intake {
   submit(link: SecretLink, body: { label?: string; payload: SecretPayload }): Promise<SecretIntakeKept>;
   unlock?(link: SecretLink, how: VaultUnlockWith): Promise<SecretIntakeKept>;
   setUp?(link: SecretLink, password: string): Promise<{ recoveryKey: string }>;
+  share?(link: SecretLink, answer: CardShareAnswer): Promise<SecretIntakeKept>;
 }
-const LIVE: Required<Intake> = { spec: (l) => getSecretSpec(l), submit: (l, b) => submitSecret(l, b), unlock: (l, how) => submitVaultUnlock(l, how), setUp: (l, password) => submitVaultPasswordSetup(l, password) };
+const LIVE: Required<Intake> = { spec: (l) => getSecretSpec(l), submit: (l, b) => submitSecret(l, b), unlock: (l, how) => submitVaultUnlock(l, how), setUp: (l, password) => submitVaultPasswordSetup(l, password), share: (l, answer) => submitCardShare(l, answer) };
 
 type State =
   | { at: "confirm"; relay: string }
   | { at: "loading" }
   | { at: "form"; spec: SecretIntakeSpec }
   /** `to`: the assistant it went to, where the form starts as sent (the lab); else the form's own, kept from its spec. */
-  | { at: "done"; kept: SecretIntakeKept; mode?: "vault_unlock"; to?: Pick<SecretIntakeSpec, "assistant_name" | "assistant_picture"> }
+  | { at: "done"; kept: SecretIntakeKept; mode?: "vault_unlock" | "card_approve"; alreadyPublic?: boolean; always?: string; to?: Pick<SecretIntakeSpec, "assistant_name" | "assistant_picture"> }
   | { at: "fault"; word: string; retry: boolean };
+
+/** A link that is over with nothing gone wrong, by its word: its quiet mark. Any other word keeps the fault's own. "Already
+ *  handled" is never a check: the page is not told how it was answered. */
+const OVER: Readonly<Record<string, string>> = { "Already handled": "i-tip", "Link already used": "i-tip", "Link expired": "i-clock", "Link expired or used": "i-clock", Cancelled: "i-x" };
 
 /** The words a fault is said in: short, a title's. */
 function faultWord(e: unknown): { word: string; retry: boolean } {
@@ -60,11 +68,15 @@ function faultWord(e: unknown): { word: string; retry: boolean } {
   if (e instanceof SecretIntakeError) {
     if (!e.refused) return { word: "Hub unreachable", retry: true };
     const m = e.message.toLowerCase();
+    // A card's share, answered or withdrawn since its link was sent.
+    if (shareHandled(m)) return { word: "Already handled", retry: false };
     // Told to unlock in the app alone since the link was sent.
     const no = vaultRefusal(m);
     if (no.why === "app") return { word: no.words, retry: false };
     // Too many tries from here, none of them this link's: it is as good as it was.
     if (no.why === "wait") return { word: no.words, retry: true };
+    // The hub says one thing of both (`secret_intake.rs`, `EXPIRED`): a link pressed again once answered never reads as late.
+    if (/expired or was used/.test(m)) return { word: "Link expired or used", retry: false };
     if (m.includes("expired")) return { word: "Link expired", retry: false };
     if (m.includes("used") || m.includes("burn")) return { word: "Link already used", retry: false };
     if (m.includes("another hub") || m.includes("key")) return { word: "Link not for this hub", retry: false };
@@ -100,6 +112,9 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
   // The hub asked for the Vault password: the page is drawn for it until it goes, what ends it (a fault, done) included.
   const [vault, setVault] = createSignal(false);
   const ofVault = (spec: SecretIntakeSpec) => spec.mode === "vault_unlock" || spec.mode === "vault_password_setup";
+  // The hub asked whether a card may be shared: the band says who asks, for nothing is sent to be kept.
+  const [share, setShare] = createSignal(false);
+  const ofShare = (spec: SecretIntakeSpec) => spec.mode === "card_approve";
   // The time, so "14 min left" moves on and turns to Expired; a minute is enough, every 30 s.
   const [now, setNow] = createSignal(Date.now());
   const tick = setInterval(() => setNow(Date.now()), 30_000);
@@ -121,6 +136,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       setLabel(spec.label ?? "");
       setAssistant(assistantOf(spec));
       setVault(ofVault(spec));
+      setShare(ofShare(spec));
       setState({ at: "form", spec });
     } catch (e) {
       if (!gone) setState({ at: "fault", ...faultWord(e) });
@@ -133,8 +149,10 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       if (s.at === "form") {
         setLabel(s.spec.label ?? "");
         setVault(ofVault(s.spec));
-      } else if (s.at === "done" && s.mode === "vault_unlock") {
-        setVault(true);
+        setShare(ofShare(s.spec));
+      } else if (s.at === "done" && s.mode) {
+        setVault(s.mode === "vault_unlock");
+        setShare(s.mode === "card_approve");
       }
       setAssistant(assistantOf(s.at === "form" ? s.spec : s.at === "done" ? s.to : undefined));
       setState(s);
@@ -215,8 +233,9 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
     </span>
   );
 
-  /** The assistant by name, where the secret goes to it or went: a link that is no good, or not asked yet, is a hub's. */
-  const to = () => (state().at === "form" || state().at === "done" ? assistant().name : null);
+  /** The assistant by name, where the secret goes to it or went: a link that is no good, or not asked yet, is a hub's. A
+   *  share answered elsewhere while its form was open is still the assistant's: who asks never changes under the reader. */
+  const to = () => (state().at === "form" || state().at === "done" || (share() && state().at === "fault") ? assistant().name : null);
 
   /**
    * The card's head: where the secret goes, and the hub it is sealed to. The page's own, over whatever card stands under
@@ -224,10 +243,10 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
    * under the name. As the secret is sent it stays where it is, to the pixel: the picture's place turns to a check, and
    * its two lines to the page's title, `Sent to` it.
    */
-  /** Whether a secret was just sent: vault unlock's own done card holds its title (`VaultUnlockDone`). */
+  /** Whether a secret was just sent: an unlock's and a share's own done cards hold their titles (`VaultUnlockDone`, `CardApproveDone`). */
   const sent = () => {
     const s = state();
-    return s.at === "done" && s.mode !== "vault_unlock";
+    return s.at === "done" && !s.mode;
   };
 
   const Band = () => (
@@ -256,7 +275,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
             fallback={
               <>
                 {/* A link that is no good sends nothing: whose it was is all there is to say. */}
-                <span class="vf-band-k">{state().at === "fault" ? "Request from" : "Send to"}</span>
+                <span class="vf-band-k">{state().at === "fault" || share() ? "Request from" : "Send to"}</span>
                 <span class="vf-band-t">{to() ?? <HubName />}</span>
               </>
             }
@@ -276,7 +295,8 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
           <Show when={hub()?.id}>
             <span class="u-chip">
               <Ic i="i-shield" class="u-ic" />
-              End-to-end encrypted
+              {/* A share's page says whom it is sealed to: said bare over a public link, it would read as the link's own. */}
+              {share() ? "Encrypted to this hub" : "End-to-end encrypted"}
             </span>
           </Show>
         </span>
@@ -322,8 +342,8 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
       case "fault":
         return (
           <section class="vf-card u-on-panel" data-state="fault" aria-labelledby="vf-h">
-            <h1 class="vf-t vf-fault" id="vf-h">
-              <Ic i="i-fault" class="u-ic" />
+            <h1 class="vf-t vf-fault" id="vf-h" data-tone={OVER[s.word] ? "quiet" : undefined}>
+              <Ic i={OVER[s.word] ?? "i-fault"} class="u-ic" />
               {s.word}
             </h1>
             <Show when={s.retry}>
@@ -337,6 +357,7 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
         );
       case "done": {
         if (s.mode === "vault_unlock") return <VaultUnlockDone kept={s.kept} />;
+        if (s.mode === "card_approve") return <CardApproveDone kept={s.kept} alreadyPublic={s.alreadyPublic} always={s.always} />;
         const card = s.kept.kind === "card" ? cardMetaOf(s.kept.meta) : null;
         return (
           <section class="vf-card vf-facts u-on-panel" data-state="done" aria-labelledby="vf-h" tabindex="-1" ref={(el) => requestAnimationFrame(() => el.isConnected && el.focus({ preventScroll: true }))}>
@@ -389,6 +410,32 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
             />
           );
         if (spec.mode === "vault_password_setup") return <VaultPasswordSetupForm send={(password) => (intake.setUp ?? LIVE.setUp)(link as SecretLink, password)} onOver={over} />;
+        if (spec.mode === "card_approve") {
+          const card = spec.card;
+          // A hub that says the mode and no share: nothing to show, and never the form for a secret in its place.
+          if (!card)
+            return (
+              <section class="vf-card u-on-panel" data-state="fault" aria-labelledby="vf-h">
+                <h1 class="vf-t vf-fault" id="vf-h">
+                  <Ic i="i-fault" class="u-ic" />
+                  Link refused
+                </h1>
+              </section>
+            );
+          return (
+            <CardApproveForm
+              spec={spec}
+              card={card}
+              now={now()}
+              send={(answer) => (intake.share ?? LIVE.share)(link as SecretLink, answer)}
+              onDone={(kept, on) => {
+                link = null;
+                setState({ at: "done", kept, mode: "card_approve", alreadyPublic: on.already_public, always: on.options.find((o) => o.id === "always")?.label });
+              }}
+              onOver={over}
+            />
+          );
+        }
         const kind = kindOf(spec.secret_kind);
         return (
           <section class="vf-card u-on-panel" data-state="form" aria-labelledby="vf-h">
@@ -457,15 +504,16 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
   };
 
   return (
-    <div class={{ "vf-page": true, pd: true, phn: props.phone }} data-mode={props.mode} data-vault={vault() ? "" : undefined}>
+    <div class={{ "vf-page": true, pd: true, phn: props.phone }} data-mode={props.mode} data-vault={vault() || share() ? "" : undefined} data-share={share() ? "" : undefined}>
       <main class="vf-main">
         <Band />
         {body()}
       </main>
       <footer class="vf-foot">
         <span class="wmk vf-wmk" role="img" aria-label="pill.dev" innerHTML={LOCKUP} />
-        {/* Said where something is typed, or was: a page that asks for nothing has nothing to keep. */}
-        <Show when={state().at === "form" || state().at === "done"}>
+        {/* Said where something is typed, or was: a page that asks for nothing has nothing to keep. Not under a share's
+            answer, where "Kept in-app" would stand over it. */}
+        <Show when={state().at === "form" || (state().at === "done" && !share())}>
           <span class="u-chip">Not kept by this page</span>
         </Show>
       </footer>

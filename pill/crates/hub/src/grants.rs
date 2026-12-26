@@ -590,11 +590,41 @@ struct Failed {
     banned: Vec<String>,
     /// Limited or refused: left out while the turn is tried again at once.
     limited: Vec<String>,
+    /// Do not offer the turn's model: never leased again for the turn, as
+    /// no wait changes that.
+    unadvertised_accounts: Vec<String>,
     rotations: u32,
     at: Millis,
     /// The last limit (never a ban, never a refused token) the turn
     /// stopped at, and when.
     limit: Option<TurnLimit>,
+    /// What the last account that does not offer the turn's model said.
+    unadvertised: Option<String>,
+}
+
+/// What a failed turn says of the leased account it ran on.
+#[derive(Clone, Copy, Debug)]
+enum LeaseFault {
+    /// Told to the broker.
+    Feedback(crate::grant_broker::Outcome),
+    /// The account does not offer the turn's model
+    /// ([`crate::grant_broker::model_not_advertised`]): the broker is told
+    /// nothing, and no other thread leaves the account out, as it still
+    /// serves its other models.
+    Unadvertised,
+}
+
+impl LeaseFault {
+    /// Google turned the account away.
+    fn banned(&self) -> bool {
+        matches!(self, LeaseFault::Feedback(outcome) if outcome.banned)
+    }
+
+    /// A limit, which passes: never a ban, a refused token or a model the
+    /// account does not offer.
+    fn limit(&self) -> bool {
+        matches!(self, LeaseFault::Feedback(outcome) if !outcome.banned && outcome.outcome != "unauthorized")
+    }
 }
 
 /// What taking back every grant a node may hold sends
@@ -1267,8 +1297,11 @@ impl Grants {
             Some(thread) => match lock(&self.failed).get(thread) {
                 Some(failed) if failed.turn.as_deref() == turn.turn => {
                     let mut out = failed.banned.clone();
-                    if failed.rotations <= MOST_ROTATIONS {
-                        out.extend(failed.limited.iter().filter(|a| !failed.banned.contains(a)).cloned());
+                    let limited = failed.limited.iter().filter(|_| failed.rotations <= MOST_ROTATIONS);
+                    for account in failed.unadvertised_accounts.iter().chain(limited) {
+                        if !out.contains(account) {
+                            out.push(account.clone());
+                        }
                     }
                     out
                 }
@@ -1695,6 +1728,15 @@ impl Grants {
     /// says, or the one handed for its message): never one blamed by
     /// guess, which spoils the node's lease, nor one the hub no longer
     /// knows. Not reported where the turn's hand-out names no model.
+    ///
+    /// An account that does not offer the turn's model
+    /// ([`crate::grant_broker::model_not_advertised`]) is blamed the same
+    /// way, but nobody is told: the broker has no word for it, and no other
+    /// thread leaves the account out, as it still serves its other models.
+    /// The node's lease is let go, the account is never leased again for the
+    /// turn (a wake of its limits' watch included), and the turn is tried
+    /// again on another account, within the same [`MOST_ROTATIONS`], on the
+    /// same model: never another.
     pub fn report_failed_turn_with(&self, failure: TurnFailure<'_>) -> Option<Reported> {
         let TurnFailure { thread, message, turn, harness, node, error, stopped, now, grant } = failure;
         if let (Some(node), Some(grant)) = (node, grant) {
@@ -1703,14 +1745,12 @@ impl Grants {
         if stopped || harness.is_some_and(|h| harness_id(h) != "antigravity") {
             return None;
         }
-        let outcome = match crate::grant_broker::outcome_of(error) {
-            Some(outcome) => outcome,
-            None if crate::grant_broker::invalid_argument(error) => crate::grant_broker::Outcome::INVALID_ARGUMENT,
+        let fault = match crate::grant_broker::outcome_of(error) {
+            Some(outcome) => LeaseFault::Feedback(outcome),
+            None if crate::grant_broker::model_not_advertised(error) => LeaseFault::Unadvertised,
+            None if crate::grant_broker::invalid_argument(error) => return self.report_invalid_argument(thread, message, turn, node, grant, error, now),
             None => return None,
         };
-        if outcome.invalid_argument() {
-            return self.report_invalid_argument(thread, message, turn, node, grant, error, now);
-        }
         let message = message.map(str::trim).filter(|m| !m.is_empty());
         // A node that says the grant each turn ran on said none: its
         // process's sign-in moved while it started (R1), or it is that
@@ -1720,13 +1760,13 @@ impl Grants {
         // lease let go, no account left out of other threads' leases
         // ([`Grants::unvouched_failure`]).
         if grant.is_none() && node.is_some_and(|node| self.node_reports_grants(node)) {
-            return self.unvouched_failure(thread, message, turn, node?, &outcome, now, error);
+            return self.unvouched_failure(thread, message, turn, node?, fault, now, error);
         }
         let (blamed, spoiled) = match (grant, message) {
             (Some(grant), _) => match self.blame_bound(thread, message, turn, node, grant, now) {
                 Bound::Found(blamed) => (*blamed, false),
                 Bound::Again => return None,
-                Bound::Unknown => return self.rotate_off_unknown(thread, message, turn, node, grant, &outcome, now, error),
+                Bound::Unknown => return self.rotate_off_unknown(thread, message, turn, node, grant, fault, now, error),
             },
             (None, Some(message)) => {
                 let mut leases = lock(&self.leases);
@@ -1746,22 +1786,13 @@ impl Grants {
         if !spoiled && node.is_none_or(|node| *node == blamed.node) {
             self.spoil_held(&blamed.node, &blamed.lease, now);
         }
-        let rotate = {
-            let mut failed = lock(&self.failed);
-            let entry = failed.entry(thread.to_owned()).or_default();
-            if entry.turn != blamed.turn {
-                *entry = Failed { turn: blamed.turn.clone(), ..Failed::default() };
+        let rotate = self.note_failed(thread, blamed.turn.clone(), &blamed.lease.account_id, fault, true, error, now);
+        let outcome = match fault {
+            LeaseFault::Feedback(outcome) => outcome,
+            LeaseFault::Unadvertised => {
+                eprintln!("pill-hub: thread {thread}'s Antigravity turn ran on `{}`, which does not offer its model: not reported, and never leased again for the turn", blamed.lease.account_id);
+                return Some(Reported { rotate, banned: false, done: tokio::spawn(async {}) });
             }
-            entry.at = now;
-            if !outcome.banned && outcome.outcome != "unauthorized" {
-                entry.limit = Some(TurnLimit { reason: error.chars().take(2_000).collect(), at: now });
-            }
-            let list = if outcome.banned { &mut entry.banned } else { &mut entry.limited };
-            if !list.contains(&blamed.lease.account_id) {
-                list.push(blamed.lease.account_id.clone());
-            }
-            entry.rotations += 1;
-            entry.rotations <= MOST_ROTATIONS
         };
         // Told already, as its end was read off the wire: no second report,
         // and the account was left out from then on. Not where the broker
@@ -1772,6 +1803,38 @@ impl Grants {
             None => self.send_failure(broker, blamed.source, blamed.lease, blamed.model, blamed.session, &outcome, error, now),
         };
         Some(Reported { rotate, banned: outcome.banned, done: when_told(told) })
+    }
+
+    /// A turn of `thread` (`turn`, as the record names it) failed on
+    /// `account`: left out of the turn's next leases as `fault` says, and one
+    /// of its tries on another account counted. Not `vouched` where the hub
+    /// cannot say the turn ran on that account: left out only as a limited
+    /// one is, never for good. Whether the turn may be tried again at once.
+    #[allow(clippy::too_many_arguments)]
+    fn note_failed(&self, thread: &str, turn: Option<String>, account: &str, fault: LeaseFault, vouched: bool, error: &str, now: Millis) -> bool {
+        let mut failed = lock(&self.failed);
+        let entry = failed.entry(thread.to_owned()).or_default();
+        if entry.turn != turn {
+            *entry = Failed { turn, ..Failed::default() };
+        }
+        entry.at = now;
+        let said = || error.chars().take(2_000).collect::<String>();
+        if fault.limit() {
+            entry.limit = Some(TurnLimit { reason: said(), at: now });
+        }
+        if matches!(fault, LeaseFault::Unadvertised) {
+            entry.unadvertised = Some(said());
+        }
+        let list = match fault {
+            LeaseFault::Unadvertised if vouched => &mut entry.unadvertised_accounts,
+            _ if vouched && fault.banned() => &mut entry.banned,
+            _ => &mut entry.limited,
+        };
+        if !list.iter().any(|left_out| left_out == account) {
+            list.push(account.to_owned());
+        }
+        entry.rotations += 1;
+        entry.rotations <= MOST_ROTATIONS
     }
 
     /// A turn's end just read off `node`'s wire says it failed with `error`
@@ -2136,14 +2199,14 @@ impl Grants {
     /// (none, spoiled, lapsed, or another account's), is never let go for
     /// it. The turn is tried again at once (bounded by [`MOST_ROTATIONS`]),
     /// the account it said left out of its next leases (never leased again
-    /// for the turn where Google turned it away), so its next lease is the
-    /// node's healthy one or a fresh one, never a wait on a limit that was
-    /// never that lease's; its node, starting it on a grant it was not
-    /// started on, starts its process again. Nothing where no node is known
-    /// or no broker is configured to lease from, nor for a second end of
-    /// the same turn.
+    /// for the turn where Google turned it away or it does not offer the
+    /// turn's model), so its next lease is the node's healthy one or a fresh
+    /// one, never a wait on a limit that was never that lease's; its node,
+    /// starting it on a grant it was not started on, starts its process
+    /// again. Nothing where no node is known or no broker is configured to
+    /// lease from, nor for a second end of the same turn.
     #[allow(clippy::too_many_arguments)]
-    fn rotate_off_unknown(&self, thread: &str, message: Option<&str>, turn: Option<&str>, node: Option<&NodeId>, grant: &TurnGrant, outcome: &crate::grant_broker::Outcome, now: Millis, error: &str) -> Option<Reported> {
+    fn rotate_off_unknown(&self, thread: &str, message: Option<&str>, turn: Option<&str>, node: Option<&NodeId>, grant: &TurnGrant, fault: LeaseFault, now: Millis, error: &str) -> Option<Reported> {
         node?;
         if !self.leases_antigravity() || !self.first_bound_report(thread, message.or(turn), &grant.token_digest, now) {
             return None;
@@ -2156,27 +2219,10 @@ impl Grants {
                 leases.remove(thread);
             }
         }
-        let account = grant.account.strip_prefix(LEASED_ACCOUNT_PREFIX).unwrap_or(&grant.account).to_owned();
+        let account = grant.account.strip_prefix(LEASED_ACCOUNT_PREFIX).unwrap_or(&grant.account);
         eprintln!("pill-hub: a failed Antigravity turn ran on `{}`, a lease this hub no longer knows: not reported, the node's lease left as it is; the turn is tried again with that account left out", grant.account);
-        let rotate = {
-            let mut failed = lock(&self.failed);
-            let entry = failed.entry(thread.to_owned()).or_default();
-            let turn = turn.map(str::to_owned);
-            if entry.turn != turn {
-                *entry = Failed { turn, ..Failed::default() };
-            }
-            entry.at = now;
-            if !outcome.banned && outcome.outcome != "unauthorized" {
-                entry.limit = Some(TurnLimit { reason: error.chars().take(2_000).collect(), at: now });
-            }
-            let list = if outcome.banned { &mut entry.banned } else { &mut entry.limited };
-            if !list.contains(&account) {
-                list.push(account);
-            }
-            entry.rotations += 1;
-            entry.rotations <= MOST_ROTATIONS
-        };
-        Some(Reported { rotate, banned: outcome.banned, done: tokio::spawn(async {}) })
+        let rotate = self.note_failed(thread, turn.map(str::to_owned), account, fault, true, error, now);
+        Some(Reported { rotate, banned: fault.banned(), done: tokio::spawn(async {}) })
     }
 
     /// A failed turn its node (one that says the grant each turn ran on)
@@ -2198,11 +2244,11 @@ impl Grants {
     /// - Else nothing says it ran on a lease: None, as for a turn on its own
     ///   sign-in or an API.
     #[allow(clippy::too_many_arguments)]
-    fn unvouched_failure(&self, thread: &str, message: Option<&str>, turn: Option<&str>, node: &NodeId, outcome: &crate::grant_broker::Outcome, now: Millis, error: &str) -> Option<Reported> {
+    fn unvouched_failure(&self, thread: &str, message: Option<&str>, turn: Option<&str>, node: &NodeId, fault: LeaseFault, now: Millis, error: &str) -> Option<Reported> {
         let noop = || tokio::spawn(async {});
         let Some(message) = message else {
             let handed = lock(&self.leases).get(thread).is_some_and(|handed| handed.node == *node);
-            return handed.then(|| Reported { rotate: false, banned: outcome.banned, done: noop() });
+            return handed.then(|| Reported { rotate: false, banned: fault.banned(), done: noop() });
         };
         let handed = {
             let mut leases = lock(&self.leases);
@@ -2212,27 +2258,12 @@ impl Grants {
             leases.remove(thread)?
         };
         eprintln!("pill-hub: a failed Antigravity turn of thread {thread} came with no grant from a node that says its grants: not reported, the node's lease left as it is; the turn is tried again with the account it was handed left out");
-        let rotate = {
-            let mut failed = lock(&self.failed);
-            let entry = failed.entry(thread.to_owned()).or_default();
-            let turn = handed.turn.or_else(|| turn.map(str::to_owned));
-            if entry.turn != turn {
-                *entry = Failed { turn, ..Failed::default() };
-            }
-            entry.at = now;
-            if !outcome.banned && outcome.outcome != "unauthorized" {
-                entry.limit = Some(TurnLimit { reason: error.chars().take(2_000).collect(), at: now });
-            }
-            // Left out as limited, never as banned: the hub cannot say the
-            // ban was that account's, so it may be leased again once the
-            // turn's tries at once are spent.
-            if !entry.limited.contains(&handed.lease.account_id) {
-                entry.limited.push(handed.lease.account_id);
-            }
-            entry.rotations += 1;
-            entry.rotations <= MOST_ROTATIONS
-        };
-        Some(Reported { rotate, banned: outcome.banned, done: noop() })
+        // Left out as limited, never as banned (nor as not offering the
+        // model): the hub cannot say the failure was that account's, so it
+        // may be leased again once the turn's tries at once are spent.
+        let turn = handed.turn.or_else(|| turn.map(str::to_owned));
+        let rotate = self.note_failed(thread, turn, &handed.lease.account_id, fault, false, error, now);
+        Some(Reported { rotate, banned: fault.banned(), done: noop() })
     }
 
     /// `node`'s lease, spoiled now, where it was not yet, has not lapsed,
@@ -2254,22 +2285,31 @@ impl Grants {
         lock(&self.failed).get(thread).and_then(|failed| failed.limit.clone())
     }
 
+    /// What the last account said that does not offer the model of
+    /// `thread`'s current turn, where the turn failed on one
+    /// ([`crate::grant_broker::model_not_advertised`]). No limit: nothing
+    /// waits for it to pass.
+    pub fn turn_unadvertised(&self, thread: &str) -> Option<String> {
+        lock(&self.failed).get(thread).and_then(|failed| failed.unadvertised.clone())
+    }
+
     /// A usage-limit watch saw capacity again and wakes or resumes `thread`:
     /// the accounts its turn was limited on are no longer left out, and its
     /// tries on other accounts start over, so its next lease may be the
-    /// node's healthy one. The accounts Google turned away stay left out for
-    /// the turn, and the limit it stopped at is kept: a woken turn that
-    /// still finds no account to lease fails as at a limit, and is watched
-    /// again. The shared moment every thread leaves a just-failed account
-    /// out is left as it is. What is kept of the turn goes once nothing is
-    /// left of it. How many accounts were let back in.
+    /// node's healthy one. The accounts Google turned away, and those that do
+    /// not offer the turn's model, stay left out for the turn, and the limit
+    /// it stopped at is kept: a woken turn that still finds no account to
+    /// lease fails as at a limit, and is watched again. The shared moment
+    /// every thread leaves a just-failed account out is left as it is. What
+    /// is kept of the turn goes once nothing is left of it. How many
+    /// accounts were let back in.
     pub fn clear_limited_for_wake(&self, thread: &str) -> usize {
         let mut failed = lock(&self.failed);
         let Some(entry) = failed.get_mut(thread) else { return 0 };
-        let cleared = entry.limited.iter().filter(|account| !entry.banned.contains(account)).count();
+        let cleared = entry.limited.iter().filter(|account| !entry.banned.contains(account) && !entry.unadvertised_accounts.contains(account)).count();
         entry.limited.clear();
         entry.rotations = 0;
-        if entry.banned.is_empty() && entry.limit.is_none() {
+        if entry.banned.is_empty() && entry.unadvertised_accounts.is_empty() && entry.limit.is_none() && entry.unadvertised.is_none() {
             failed.remove(thread);
         }
         cleared
@@ -7653,6 +7693,167 @@ pub(crate) mod tests {
         assert!(lock(&grants.failed).get(THREAD).is_none(), "nothing left of it");
         assert_eq!(lock(&grants.failed).get(OTHER).map(|f| (f.limited.clone(), f.rotations)), Some((vec!["ag-a".to_owned()], 3)), "another thread's is left be");
         assert!(lock(&grants.recent_failed).contains_key(&(LeaseSource::Env, "ag-a".to_owned())), "the shared moment is left be");
+    }
+
+    // --- An account that does not offer the turn's model ---------------
+
+    const NOT_OFFERED: &str = "harness protocol error: agent does not advertise requested model gemini-4-neon-high; available models: gemini-helium, gemini-4-hydrogen";
+
+    /// The accounts that do not offer a turn's model, those it was limited
+    /// on, those banned, and its tries.
+    type Kept = (Vec<String>, Vec<String>, Vec<String>, u32);
+
+    /// What is kept of `thread`'s failed turn.
+    fn kept_of(grants: &Grants, thread: &str) -> Option<Kept> {
+        lock(&grants.failed).get(thread).map(|f| (f.unadvertised_accounts.clone(), f.limited.clone(), f.banned.clone(), f.rotations))
+    }
+
+    /// itm_01MARJKEF6446M2YJA965PA7P1: a turn whose leased account does not
+    /// offer its model, however the hub knows the lease it ran on: the
+    /// node's lease is let go and the turn asks for the same model with that
+    /// account left out, once. Nobody is told, and no other thread leaves
+    /// the account out.
+    #[tokio::test]
+    async fn an_account_that_does_not_offer_the_model_is_left_out_of_that_turn_alone_and_never_reported() {
+        let a = bound("ag-a", "tok-a");
+        for (what, message, grant) in [("bound", Some("m1"), Some(&a)), ("handed", Some("m1"), None), ("untagged", None, None)] {
+            let router = Router::start(vec![leased_answer("ag-a", "tok-a", NOW + HOUR), leased_answer("ag-b", "tok-b", NOW + HOUR)]).await;
+            let grants = router.grants(None, None);
+            let n = node();
+            granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
+            let failure = TurnFailure { message, grant, ..untagged(THREAD, &n, "antigravity", NOT_OFFERED) };
+            let reported = grants.report_failed_turn_with(failure).expect(what);
+            assert!(reported.rotate && !reported.banned, "{what}");
+            reported.done.await.unwrap();
+            assert_eq!(spoiled_out(&grants, &n), Some(("ag-a".to_owned(), "tok-a".to_owned(), true)), "{what}: the node's lease is let go");
+            assert_eq!(kept_of(&grants, THREAD), Some((vec!["ag-a".to_owned()], vec![], vec![], 1)), "{what}");
+            assert_eq!(grants.turn_limit(THREAD), None, "{what}: no limit to wait out");
+            assert_eq!(grants.turn_unadvertised(THREAD).as_deref(), Some(NOT_OFFERED), "{what}");
+            assert!(lock(&grants.recent_failed).is_empty(), "{what}: never out of every thread's leases");
+            // A second end of it: nothing more, and no try more.
+            assert!(grants.report_failed_turn_with(failure).is_none(), "{what}: once");
+            assert_eq!(kept_of(&grants, THREAD).map(|kept| kept.3), Some(1), "{what}");
+            // Another thread, and the thread's next turn, leave nothing out.
+            for other in [turn(OTHER, "o1"), TurnOf { turn: Some("turn-2"), ..turn(THREAD, "m2") }] {
+                let asked = grants.lease_needed(&n, "antigravity", &Routing::default(), &[], &other, NOW + 1_000).expect("the lease was let go");
+                assert!(asked.exclude_accounts.is_empty(), "{what}: {asked:?}");
+            }
+            // The turn, tried again: the same model, on another account.
+            let again = granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW + 1_000).await;
+            assert_eq!(again.account, "pill-router:ag-b", "{what}");
+            let asked = leases(&router);
+            assert_eq!(asked.len(), 2, "{what}");
+            assert_eq!((&asked[1].body["exclude_accounts"], &asked[1].body["model"]), (&json!(["ag-a"]), &asked[0].body["model"]), "{what}");
+            assert!(feedback_told(&router).is_empty(), "{what}: nobody is told");
+        }
+    }
+
+    /// A lease the hub no longer knows, and one its node would not vouch for:
+    /// the turn moves on, the node's lease left as it is. Only the account a
+    /// node named is left out for good.
+    #[tokio::test]
+    async fn an_account_not_offering_the_model_on_an_unknown_or_unvouched_lease_leaves_the_nodes_lease_be() {
+        let router = Router::start(vec![leased_answer("ag-a", "tok-a", NOW + HOUR)]).await;
+        let grants = router.grants(None, None);
+        let n = node();
+        says_its_grants(&grants, &n);
+        for thread in [THREAD, OTHER] {
+            granted_on_lease(&grants, &n, turn(thread, "m1"), NOW).await;
+        }
+        let gone = bound("ag-gone", "tok-gone");
+        let unknown = grants.report_failed_turn_with(TurnFailure { message: Some("m1"), grant: Some(&gone), ..untagged(THREAD, &n, "antigravity", NOT_OFFERED) }).expect("moved on");
+        assert!(unknown.rotate && !unknown.banned);
+        unknown.done.await.unwrap();
+        assert_eq!(kept_of(&grants, THREAD), Some((vec!["ag-gone".to_owned()], vec![], vec![], 1)));
+        let unvouched = grants.report_failed_turn_with(TurnFailure { message: Some("m1"), ..untagged(OTHER, &n, "antigravity", NOT_OFFERED) }).expect("moved on");
+        assert!(unvouched.rotate && !unvouched.banned);
+        unvouched.done.await.unwrap();
+        assert_eq!(kept_of(&grants, OTHER), Some((vec![], vec!["ag-a".to_owned()], vec![], 1)), "never for good: the hub cannot say it was that account");
+        for thread in [THREAD, OTHER] {
+            assert_eq!((grants.turn_limit(thread), grants.turn_unadvertised(thread).as_deref()), (None, Some(NOT_OFFERED)), "{thread}");
+        }
+        assert_eq!(spoiled_out(&grants, &n), Some(("ag-a".to_owned(), "tok-a".to_owned(), false)), "the node's lease is left as it is");
+        assert!(feedback_told(&router).is_empty() && lock(&grants.recent_failed).is_empty());
+        // Let back in by a wake, with what it said kept.
+        assert_eq!(grants.clear_limited_for_wake(OTHER), 1);
+        assert_eq!(kept_of(&grants, OTHER), Some((vec![], vec![], vec![], 0)));
+        assert_eq!(grants.turn_unadvertised(OTHER).as_deref(), Some(NOT_OFFERED));
+    }
+
+    /// The turn has [`MOST_ROTATIONS`] tries on other accounts, and every one
+    /// that does not offer its model stays left out past them, and through
+    /// its limits' watch waking it, which lets back only the limited one.
+    #[tokio::test]
+    async fn accounts_not_offering_the_model_stay_left_out_past_the_tries_and_through_a_wake() {
+        let router = Router::start(vec![leased_answer("ag-z", "tok-z", NOW + HOUR)]).await;
+        let grants = router.grants(None, None);
+        let n = node();
+        let mut left_out = Vec::new();
+        for k in 1..=MOST_ROTATIONS + 1 {
+            let (message, account) = (format!("m{k}"), format!("ag-{k}"));
+            let grant = bound(&account, &format!("tok-{k}"));
+            let reported = grants.report_failed_turn_with(TurnFailure { message: Some(&message), grant: Some(&grant), ..untagged(THREAD, &n, "antigravity", NOT_OFFERED) }).expect("a leased failure");
+            assert_eq!(reported.rotate, k <= MOST_ROTATIONS, "try {k}");
+            left_out.push(account);
+        }
+        let excluded = |grants: &Grants| grants.excluded(&turn(THREAD, "m1"), LeaseSource::Env, NOW + 1_000);
+        assert_eq!(excluded(&grants), (left_out.clone(), vec![]), "past its tries too");
+        // Nothing limited: a wake lets nothing back in, and forgets nothing.
+        assert_eq!(grants.clear_limited_for_wake(THREAD), 0);
+        assert_eq!(excluded(&grants), (left_out.clone(), vec![]));
+        // One limited beside them, and one of them limited too.
+        for (message, account) in [("l1", "ag-limited"), ("l2", "ag-1")] {
+            let grant = bound(account, "tok-limited");
+            assert!(grants.report_failed_turn_with(TurnFailure { message: Some(message), grant: Some(&grant), ..untagged(THREAD, &n, "antigravity", LIMIT_A) }).expect("a leased failure").rotate);
+        }
+        assert_eq!(excluded(&grants).0, [left_out.clone(), vec!["ag-limited".to_owned()]].concat(), "each once");
+        assert_eq!(grants.clear_limited_for_wake(THREAD), 1, "the limited one alone");
+        assert_eq!(excluded(&grants).0, left_out);
+        assert_eq!(grants.turn_limit(THREAD).map(|limit| limit.reason).as_deref(), Some(LIMIT_A));
+        assert!(feedback_told(&router).is_empty());
+    }
+
+    /// No other account to lease: refused for good, naming the dead end.
+    /// What the last account said is what the runner tells, as no limit.
+    #[tokio::test]
+    async fn no_account_left_that_offers_the_model_is_a_dead_end_and_no_limit() {
+        let router = Router::start(vec![leased_answer("ag-a", "tok-a", NOW + HOUR), (503, json!({ "error": { "type": "no_eligible_account", "message": "no eligible account" } }))]).await;
+        let grants = router.grants(None, None);
+        let n = node();
+        granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
+        grants.report_failed_turn(THREAD, Some("m1"), NOT_OFFERED, false, NOW).expect("a leased failure");
+        let (none, _) = grants.for_turn(None, &n, "antigravity", &Routing::default(), &[], turn(THREAD, "m1"), NOW + 1_000).await;
+        assert!(none.as_ref().is_err_and(|why| why.contains(EVERY_ACCOUNT_FAILED)), "{none:?}");
+        assert_eq!((grants.turn_limit(THREAD), grants.turn_unadvertised(THREAD).as_deref()), (None, Some(NOT_OFFERED)));
+        assert!(feedback_told(&router).is_empty());
+    }
+
+    /// What says nothing of the account moves no turn: one stopped, another
+    /// harness's, the model listed at another effort or by its base name, or
+    /// a session that listed none (B129). Read off the wire, before the
+    /// runner takes it up, even the real one does nothing.
+    #[tokio::test]
+    async fn a_model_refused_for_any_other_reason_moves_no_turn() {
+        let router = Router::start(vec![leased_answer("ag-a", "tok-a", NOW + HOUR)]).await;
+        let grants = router.grants(None, None);
+        let n = node();
+        granted_on_lease(&grants, &n, turn(THREAD, "m1"), NOW).await;
+        let a = bound("ag-a", "tok-a");
+        let failure = TurnFailure { message: Some("m1"), grant: Some(&a), ..untagged(THREAD, &n, "antigravity", NOT_OFFERED) };
+        for other in [
+            TurnFailure { stopped: true, ..failure },
+            TurnFailure { harness: Some("codex"), ..failure },
+            TurnFailure { error: "harness protocol error: agent does not advertise requested model gemini-4-neon-high; available models: gemini-4-neon, gemini-helium", ..failure },
+            TurnFailure { error: "harness protocol error: agent does not advertise requested model gemini-4-neon-high; available models: gemini-4-neon-low", ..failure },
+            TurnFailure { error: "harness protocol error: agent does not advertise requested model gemini-4-neon-high: the session advertised no models", ..failure },
+        ] {
+            assert!(grants.report_failed_turn_with(other).is_none(), "{other:?}");
+        }
+        assert!(!grants.report_bound_failure_early(THREAD, &n, &a, NOT_OFFERED, NOW));
+        assert_eq!(spoiled_out(&grants, &n), Some(("ag-a".to_owned(), "tok-a".to_owned(), false)));
+        assert!(lock(&grants.failed).is_empty() && lock(&grants.recent_failed).is_empty() && lock(&grants.early_reported).is_empty());
+        assert!(feedback_told(&router).is_empty());
+        assert!(grants.report_failed_turn_with(failure).expect("then the real one").rotate);
     }
 
     /// The ledger is bounded, and lets go first the oldest leases no node

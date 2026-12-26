@@ -34,7 +34,6 @@ import { Empty, Fail, Skeleton } from "../kit/States";
 import { ReaderTrouble } from "./ReaderTrouble";
 import { toast } from "../kit/Toast";
 import { placeIcon } from "../kit/permission";
-import { SVG, SVG_MOST, dropUrl, fileUrl } from "../md/imageRef";
 import { beforeFlow, beforeLeave, closeTo, discussBrief, go, goBack, phone, place, previousPlace, replacePlace, setUpPlace, stepInFlight } from "../route";
 import { shownPlace, shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import type { Place } from "../route";
@@ -42,7 +41,7 @@ import { liveNames, placeLabel } from "../shell/backLabel";
 import { readFailureOf, the, useHealth, useRows, useRowsLoaded } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { Ic, str } from "../ui";
-import { ReadStopped, bytesOfBase64 } from "../attach/transfer";
+import { ReadStopped } from "../attach/transfer";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { DeliverableView } from "../deliverables/DeliverableView";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
@@ -86,6 +85,7 @@ import {
   pickNode,
   plainPath,
   readError,
+  tooLargeHere,
   rowRevealLabel,
   showsFilter,
   sortEntries,
@@ -98,7 +98,8 @@ import type { Entry, ReadFailure, Sort, SortKey, Trouble, Volume } from "./explo
 import { kindOf } from "./fileLinks";
 import { download as save, readWholeBlob } from "./threadFile";
 import { streamDownload } from "./streamSave";
-import { savesNatively } from "./download";
+import { savesNatively, transfer } from "./download";
+import type { Transfer } from "./download";
 import { FILE_SAVE_MOST } from "../platform/index";
 import { useReveal } from "./reveal";
 import { desktopFilesAvailable, mintedStage, openDefaultLocalFile, localNodeOr, useNativeFileDrag } from "./desktopNative";
@@ -112,34 +113,10 @@ import { folderShownOn, projectFolders as sentFoldersOf } from "../settings/proj
 
 export { bytes, changed } from "./explorer";
 
-/** A file is drawn whole up to this; a picture up to `PICTURE_MOST`. */
-const TEXT_MOST = 1 << 20;
-const PICTURE_MOST = 8 << 20;
-/** Videos and PDFs are read whole, up to this, to be watched or read and commented on. */
-const MEDIA_MOST = 32 << 20;
-const PIECE = 1 << 20;
 /** Rows asked for a page at a time. */
 const PAGE = 200;
 /** Folders kept read, so one opened again shows its rows at once while it is read again. */
 const KEPT_FOLDERS = 12;
-
-const PICTURE: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", avif: "image/avif" };
-const MEDIA: Record<string, { kind: "video" | "pdf" | "audio"; mime: string }> = {
-  mp3: { kind: "audio", mime: "audio/mpeg" },
-  m4a: { kind: "audio", mime: "audio/mp4" },
-  aac: { kind: "audio", mime: "audio/aac" },
-  wav: { kind: "audio", mime: "audio/wav" },
-  ogg: { kind: "audio", mime: "audio/ogg" },
-  flac: { kind: "audio", mime: "audio/flac" },
-  mp4: { kind: "video", mime: "video/mp4" },
-  m4v: { kind: "video", mime: "video/mp4" },
-  webm: { kind: "video", mime: "video/webm" },
-  mov: { kind: "video", mime: "video/quicktime" },
-  pdf: { kind: "pdf", mime: "application/pdf" },
-};
-const MARKDOWN = new Set(["md", "markdown", "mdx"]);
-
-const ext = (name: string) => (name.includes(".") ? name.split(".").pop()!.toLowerCase() : "");
 
 /** The file Files shows: which file, and what its row said of it. */
 /** How long the reader waits to learn whether a file is a deliverable before it opens it as the file alone. */
@@ -181,49 +158,6 @@ const keepFolder = (l: Listing) => {
   while (keptFolders.size > KEPT_FOLDERS) keptFolders.delete(keptFolders.keys().next().value as string);
 };
 const keptFolder = (node: string, path: string) => keptFolders.get(`${node}\n${plainPath(path)}`);
-
-/** A file over what may be read of it whole: its size, as the node said it. */
-class TooLarge extends Error {
-  size: number;
-  constructor(size: number) {
-    super("Too large to show");
-    this.size = size;
-  }
-}
-/** A piece the node refused, with the failure fields it gave. */
-class Refused extends Error {
-  failure: ReadFailure | null;
-  constructor(message: string, failure: ReadFailure | null) {
-    super(message);
-    this.failure = failure;
-  }
-}
-
-/**
- * Reads a file whole, a piece at a time, on a node: its bytes, for a picture, a video or a download. Its size is the one
- * the node says with the first piece (a link is listed with none), and more than `most` is refused before more is read.
- */
-async function whole(node: string, path: string, most: number): Promise<Uint8Array> {
-  let out: Uint8Array | null = null;
-  let size = 0;
-  let at = 0;
-  for (;;) {
-    const got = await the().files({ what: "file", node, path, offset: at, length: PIECE });
-    const p = got.piece ?? {};
-    if (p.error) throw new Refused(str(p.error), readFailureOf(p));
-    if (!out) {
-      size = Number(p.size) || 0;
-      if (size > most) throw new TooLarge(size);
-      out = new Uint8Array(size);
-    }
-    const part = p.text !== undefined && p.text !== null ? new TextEncoder().encode(str(p.text)) : bytesOfBase64(str(p.base64));
-    if (!part.length) break;
-    out.set(part.subarray(0, size - at), at);
-    at += part.length;
-    if (at >= size) break;
-  }
-  return (out ?? new Uint8Array(0)).subarray(0, at);
-}
 
 const entryOf = (e: SyncRow): Entry => ({
   name: str(e.name),
@@ -596,6 +530,8 @@ export function Files(): JSX.Element {
   // Downloads on their way, by machine and path: a second click never reads the same file twice at once.
   const keyOf = (s: Pick<Shown, "node" | "path">) => `${s.node}\n${s.path}`;
   const busy = new Set<string>();
+  /** Those read here, by the same key: a second press brings back the toast put away. */
+  const transfers = new Map<string, Transfer>();
   const [downloading, setDownloading] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
   const mark = (key: string, on: boolean) => {
     if (on) busy.add(key);
@@ -607,18 +543,28 @@ export function Files(): JSX.Element {
   // says whether it is still wanted (the file still shown; Files still open, for a row's).
   const saveFile = async (s: Pick<Shown, "node" | "path" | "name">, wanted: () => boolean) => {
     const key = keyOf(s);
-    if (busy.has(key)) return;
+    if (busy.has(key)) return transfers.get(key)?.raise();
     mark(key, true);
+    let via: ReturnType<typeof transfer> | null = null;
     try {
       if (await streamDownload({ kind: "node", node: s.node, path: s.path }, s.name)) return;
       if (!wanted()) return;
+      // Read here, a piece at a time: its toast says how far it has got, with Cancel.
+      via = transfer(s.name);
+      const mine = via;
+      transfers.set(key, via);
       // The apps take at most 2 GiB in pieces (`FILE_SAVE_MOST`): a larger file is refused at its first piece, never read.
-      const { blob } = await readWholeBlob(null, s.path, { node: s.node, stopped: () => !wanted(), ...(savesNatively() ? { most: FILE_SAVE_MOST } : {}) });
-      if (wanted()) save(s.name, blob);
+      const { blob } = await readWholeBlob(null, s.path, { node: s.node, stopped: () => mine.stopped() || !wanted(), signal: mine.signal, onProgress: mine.onProgress, ...(savesNatively() ? { most: FILE_SAVE_MOST } : {}) });
+      mine.done();
+      if (wanted() && !mine.stopped()) save(s.name, blob);
     } catch (err) {
-      if (err instanceof ReadStopped || !wanted()) return;
-      toast({ text: `${readError(String((err as Error)?.message ?? err), nameOfNode(s.node))}. Not downloaded.`, tone: "fault" });
+      if (err instanceof ReadStopped || via?.stopped() || !wanted()) return;
+      const why = String((err as Error)?.message ?? err);
+      // Past what an app saves in pieces (or an older hub gives whole): said as every save that did not land is.
+      toast({ text: tooLargeHere(why) ? `Couldn't save ${s.name}` : `${readError(why, nameOfNode(s.node))}. Not downloaded.`, tone: "fault" });
     } finally {
+      via?.done();
+      transfers.delete(key);
       mark(key, false);
     }
   };

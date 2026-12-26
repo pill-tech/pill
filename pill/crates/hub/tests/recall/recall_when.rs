@@ -89,7 +89,7 @@ async fn memory_keeps_what_went_on_between_after_and_before() {
         .unwrap();
 
     let me = Actor::Member { member: MemberId::parse(&owner).unwrap() };
-    let with = ReadWith { now: t0 + 4 * DAY, transcripts: Some(&hub.transcripts), past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + 4 * DAY, transcripts: Some(&hub.transcripts), past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let (record, with_ref, me_ref) = (&hub.record, &with, &me);
     let search = move |args: Value| async move { registry_read(record, with_ref, me_ref, "recall.search", args).await };
 

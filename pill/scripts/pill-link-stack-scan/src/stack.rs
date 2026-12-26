@@ -14,6 +14,12 @@ impl Shot {
     pub fn touched(&self) -> usize {
         self.0.len() - self.0.iter().position(|b| *b != PAINT as u8).unwrap_or(self.0.len())
     }
+
+    /// The most zeros in a row: how much of a wipe is still there. The paint
+    /// is not zero, so stack that was never used does not count.
+    pub fn zeros(&self) -> usize {
+        self.0.split(|b| *b != 0).map(<[u8]>::len).max().unwrap_or(0)
+    }
 }
 
 /// Runs `case`, and answers what it left below this frame. The caller needs

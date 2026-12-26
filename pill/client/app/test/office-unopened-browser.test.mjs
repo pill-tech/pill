@@ -22,12 +22,19 @@ const MAIN = "section.dlv:not([data-placement=inline])";
 
 const LOCKED = { why: "Locked with a password", step: "Remove the password in Excel" };
 /** What a card says, `upload` where the surface offers it. */
-const says = ({ why, step, whole }, upload) => [why, whole ?? `${step}${upload ? ", then upload the revised file" : ""}.`];
+const says = ({ why, step }, upload) => [why, `${step}${upload ? ", then upload the revised file" : ""}.`];
+/** The card's words are `f`'s. One with nothing wrong says its program, its kind and its size, a token each, never a sentence. */
+function saysOf(said, f, upload, at) {
+  if (!f.whole) return assert.deepEqual(said, says(f, upload), at);
+  assert.equal(said.length, 2, `${at}: ${J(said)}`);
+  assert.equal(said[0], f.why, at);
+  assert.match(said[1], f.whole, at);
+}
 const FILES = [
   { name: "Payroll.xlsx", mime: XLSX, bytes: Files.locked, ...LOCKED },
   { name: "Payroll, sheets locked.xlsx", mime: XLSX, bytes: () => Files.lockedInside(workbook(VERSIONS[0])), ...LOCKED },
   { name: "Q3 figures.xlsx", mime: XLSX, bytes: Files.foreign, why: "This isn't an Excel file", step: "Export it as .xlsx from the app that made it" },
-  { name: "Sales ledger 2026.xlsx", mime: XLSX, bytes: () => Files.large(workbook(VERSIONS[0])), why: "Too large to open here", whole: "Download it to open it in Excel." },
+  { name: "Sales ledger 2026.xlsx", mime: XLSX, bytes: () => Files.large(workbook(VERSIONS[0])), why: "Opens in Excel", whole: /^XLSX[\d.]+ [KM]B$/ },
   { name: "Vendor brief.docx", mime: DOCX, bytes: Files.text, why: "This file can't be read", step: "Open it in Word and save it as .docx" },
 ];
 const DEVICES = [
@@ -88,7 +95,7 @@ test("a file that never opens: one card says why and what to do; a signed one st
             wide: r.left >= 0 && r.right <= innerWidth,
           };
         })()`);
-        assert.deepEqual(seen.says, says(f, true), at);
+        saysOf(seen.says, f, true, at);
         assert.equal(seen.alerts, 1, `${at}: said once`);
         assert.equal(seen.viewOnly, false, `${at}: no View only`);
         assert.equal(seen.tools, false, `${at}: no tools row`);
@@ -151,7 +158,7 @@ test("a file that never opens: one card says why and what to do; a signed one st
           return { toned: bg(said.closest(".dlv-office")) !== bg(document.querySelector(${J(card)}).closest(".dlc-list, .th, body")), says: [...said.children].map((p) => p.textContent.trim()), above: r.top - c.top, below: c.bottom - r.bottom, press: [...document.querySelectorAll(${J(`${card} .dlc-crop button`)})].filter((b) => b.getClientRects().length > 0).length };
         })()`);
         const at = `${device.name}, the card of ${f.name}`;
-        assert.deepEqual(seen.says, says(f, false), at);
+        saysOf(seen.says, f, false, at);
         assert.ok(seen.above >= 8 && seen.below >= 8, `${at}: whole inside its crop (${seen.above}px over, ${seen.below}px under)`);
         assert.ok(Math.abs(seen.above - seen.below) <= 2, `${at}: in the crop's middle (${seen.above}px over, ${seen.below}px under)`);
         assert.equal(seen.press, 0, at);

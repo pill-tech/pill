@@ -788,12 +788,14 @@ mod tests {
     }
 
     /// A port free on both loopbacks, below those the OS hands out: no
-    /// connection of another test's is given it between two uses here.
+    /// connection of another test's is given it between two uses here. Seen by
+    /// connecting, never by binding: a program another test starts at that
+    /// moment would hold the listener, still listening, until its `exec`.
     fn free_port() -> u16 {
         static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
         loop {
             let port = 20_000 + (std::process::id() as u16 % 100) * 100 + NEXT.fetch_add(1, Ordering::Relaxed) % 100;
-            let free = |ip: IpAddr| std::net::TcpListener::bind((ip, port)).is_ok();
+            let free = |ip: IpAddr| std::net::TcpStream::connect((ip, port)).is_err_and(|why| why.kind() == ErrorKind::ConnectionRefused);
             if free(V4) && (!has_v6() || free(V6)) {
                 return port;
             }
@@ -904,8 +906,11 @@ mod tests {
             let of = |round: usize| OauthCaptureOrder { id: format!("r{round}"), host: host.into(), state: format!("state-of-round-{round}"), ..order(port) };
             world.start(of(0));
             assert_eq!(world.listening().await, port);
+            // The called off that have not said yet that they closed.
+            let mut closing = std::collections::HashSet::new();
             for round in 1..=300 {
                 world.catchers.cancel(&format!("r{}", round - 1));
+                closing.insert(format!("r{}", round - 1));
                 match round % 4 {
                     1 => tokio::task::yield_now().await,
                     2 => tokio::time::sleep(Duration::from_micros(200)).await,
@@ -919,18 +924,25 @@ mod tests {
                         assert_eq!((said.state.as_str(), said.bound_port), (OAUTH_CAPTURE_LISTENING, Some(port)), "{host}, round {round}");
                         break;
                     }
-                    assert_eq!(said.state, OAUTH_CAPTURE_CLOSED, "{host}, round {round}: {said:?}");
+                    assert!(said.state == OAUTH_CAPTURE_CLOSED && closing.remove(&said.id), "{host}, round {round}: {said:?}");
                 }
             }
             assert!(get(port, "/callback?code=c&state=state-of-round-299").await.starts_with("HTTP/1.1 400 "));
             assert!(get(port, "/callback?code=c&state=state-of-round-300").await.starts_with("HTTP/1.1 200 "));
-            loop {
-                if let NodeFrame::OauthCaptureCaught(caught) = world.next().await {
-                    assert_eq!(caught.id, "r300");
-                    break;
+            // One called off holds the port until it has ended, which may be
+            // after the last one caught its return: the port is let go with
+            // whichever is last, and each says so once it has.
+            let mut caught = None;
+            while caught.is_none() || !closing.is_empty() {
+                match world.next().await {
+                    NodeFrame::OauthCaptureCaught(it) => assert!(caught.replace(it.id).is_none(), "{host}: once"),
+                    NodeFrame::OauthCaptureState(said) => assert!(said.state == OAUTH_CAPTURE_CLOSED && closing.remove(&said.id), "{host}: {said:?}"),
+                    other => panic!("{other:?}"),
                 }
             }
-            assert!(closed(port).await && world.catchers.doors.lock().await.is_empty());
+            assert_eq!(caught.as_deref(), Some("r300"));
+            assert!(world.catchers.doors.lock().await.is_empty(), "{host}: let go with the last");
+            assert!(closed(port).await, "{host}: it listens no longer");
         }
     }
 
@@ -993,7 +1005,8 @@ mod tests {
         }
         let mut world = World::new();
         let port = free_port();
-        let other = std::net::TcpListener::bind((V6, port)).unwrap();
+        // Free as it is dropped, whatever another test starts at that moment.
+        let other = Listener(TcpListener::bind((V6, port)).await.unwrap());
         world.start(OauthCaptureOrder { id: "one".into(), ..order(port) });
         assert_eq!(world.listening().await, port);
         world.start(OauthCaptureOrder { id: "two".into(), host: "localhost".into(), ..order(port) });

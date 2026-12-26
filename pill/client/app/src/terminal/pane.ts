@@ -11,7 +11,8 @@ export interface Pane {
   offline: boolean;
   /** Why it can't be watched here any more. */
   gone: string | null;
-  exited: { code: number; signal?: string } | null;
+  /** Ended; `code` null where no exit was heard: it was closed, here or on another device. */
+  exited: { code: number | null; signal?: string } | null;
   /** Its machine refused input: remote commands are off there. */
   refusedOff: boolean;
 }
@@ -20,7 +21,7 @@ export const paneOf = (session: { exited: boolean; exit_code?: number }, catchin
   catching,
   offline: false,
   gone: null,
-  exited: session.exited ? { code: session.exit_code ?? 0 } : null,
+  exited: session.exited ? { code: session.exit_code ?? null } : null,
   refusedOff: false,
 });
 
@@ -30,13 +31,13 @@ export function paneAfter(p: Pane, k: TerminalEvent["event"]): Pane {
     case "exit":
       return { ...p, exited: { code: k.exit_code, ...(k.signal ? { signal: k.signal } : {}) } };
     case "status":
-      // Closed from another device: said here as its status alone.
-      return k.exited && !p.exited ? { ...p, exited: { code: 0 } } : p;
+      // Closed from another device: said here as its status alone. One that ended says how a moment later (`exit`).
+      return k.exited && !p.exited ? { ...p, exited: { code: null } } : p;
     case "lagged":
       return { ...p, catching: true };
     case "resubscribed":
       // Watched again, whatever was wrong before. It may have ended while it was away.
-      return { ...p, catching: false, offline: false, gone: null, exited: p.exited ?? (k.session.exited ? { code: k.session.exit_code ?? 0 } : null) };
+      return { ...p, catching: false, offline: false, gone: null, exited: p.exited ?? (k.session.exited ? { code: k.session.exit_code ?? null } : null) };
     case "node_state":
       return { ...p, offline: !k.online };
     case "input_refused":
@@ -46,6 +47,13 @@ export function paneAfter(p: Pane, k: TerminalEvent["event"]): Pane {
     default:
       return p;
   }
+}
+
+/** How an ended one is said: its signal, its exit code, or Closed. `clean`: it ended well, or was closed. */
+export function exitOf(x: NonNullable<Pane["exited"]>): { word: string; icon: string; clean: boolean } {
+  if (x.signal) return { word: `Signal ${x.signal}`, icon: "i-fault", clean: false };
+  if (x.code === null) return { word: "Closed", icon: "i-term", clean: true };
+  return { word: `Exited ${x.code}`, icon: x.code === 0 ? "i-check" : "i-fault", clean: x.code === 0 };
 }
 
 /** `p` after its first subscribe was refused: over for the three reasons that are, else a matter of time. */

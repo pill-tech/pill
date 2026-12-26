@@ -660,7 +660,7 @@ fn queue_hub_wake_as(ctx: &mut Ctx, thread: &ThreadId, stem: &str, id_stem: &str
         return Ok(false);
     }
     let id = format!("{id_stem}:{}", ctx.ids.ulid(ctx.now));
-    let message = QueuedMessage { id, text, by: Actor::Hub, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: super::direct::by_local_key(ctx)?, attached: Some(false) };
+    let message = QueuedMessage { id, text, by: Actor::Hub, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: super::direct::by_local_key(ctx)?, attached: Some(false) };
     row.queued.push(message.clone());
     crate::reduce::run::put_queue_changed(ctx, &mut row)?;
     let mut detail = json!({ "message": message.id, "waiting": row.queued.len() });

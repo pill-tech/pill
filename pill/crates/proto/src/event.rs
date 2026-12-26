@@ -833,6 +833,13 @@ event_kinds! {
     /// A rollout of a release to the fleet started, paused, resumed or was
     /// called off.
     FleetSet => "workspace.fleet_set",
+    /// What the hub updates by itself, when, or whether it downloads ahead
+    /// changed: `{auto_update, schedule, auto_download}`.
+    AutoUpdateSet => "workspace.auto_update_set",
+    /// The hub found a release it had not offered: `{version, channel,
+    /// updates_hub, updates_nodes, interrupts_threads}`; or the one it
+    /// offered is offered no more: `{version, cleared: true}`.
+    UpdateAvailable => "workspace.update_available",
     /// How screens reach the hub changed, or the hub found its machine.
     ConnectionSet => "workspace.connection_set",
     /// The owner set who may use a vaulted card without asking (or let the
@@ -1001,7 +1008,9 @@ pub enum FiledAs {
 /// Its program and fixed arguments, the variables set on every run, its
 /// install, its triggers, its sign-in and check steps (which run outside
 /// the blocklists agents are held to), the files and variables each
-/// profile adds, and the hosts it may reach.
+/// profile adds, and what a call from another machine is allowed: the
+/// hosts it may reach, the ports besides 443 and the helper programs it may
+/// start.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginExecution {
     /// `cli`, `stdio_mcp` or `remote_mcp`.
@@ -1048,6 +1057,16 @@ pub struct PluginExecution {
     /// (`permissions.network`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub network_hosts: Vec<String>,
+    /// The ports besides 443 a run from another machine may reach on those
+    /// hosts (`runtime.egress_ports`), in the manifest's order; a
+    /// command-line tool's alone. Left out by a hub from before it was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress_ports: Vec<PluginEgressPort>,
+    /// The programs of the machine's own a run from another machine may
+    /// start besides its own (`runtime.exec_helpers`), by name; a
+    /// command-line tool's alone. Left out by a hub from before it was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exec_helpers: Vec<String>,
     /// What installing it does; none: nothing is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<PluginInstallPlan>,
@@ -1080,6 +1099,25 @@ pub struct PluginExecution {
     /// that sets none of it, and by a hub from before it was said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<PluginSignIn>,
+}
+
+/// One port besides 443 a plugin's run from another machine may reach
+/// (`runtime.egress_ports[]`): a port of the manifest's own (`port`), or the
+/// one a profile gives beside a server's name (`port_field`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PluginEgressPort {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// The setup field that gives the port, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_field: Option<String>,
+    /// Every port the manifest itself gives that field, once each: its
+    /// default, and what a way in or a choice sets it to. Never 443 or one
+    /// a call from another machine is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_ports: Vec<u16>,
+    /// How it is held to TLS: `tls` or `smtp_starttls`.
+    pub security: String,
 }
 
 /// What a plugin's manifest sets of one browser sign-in, as written. Its
@@ -1917,6 +1955,9 @@ pub enum Output {
     /// A one-use secret intake link (`secret.intake_link`): sent to the
     /// owner, opened once, until `expires_at`.
     SecretIntakeLink {
+        /// The link; for a card's share (`mode: card_approve`), which answers
+        /// as the owner, a placeholder the hub puts the link in place of on
+        /// its way to the owner's own chat alone.
         url: String,
         name: String,
         expires_at: Millis,
@@ -2568,6 +2609,30 @@ mod tests {
         }
     }
 
+    /// A plugin's declared ports and helper programs: each part left out
+    /// where it is empty, and read as none from a hub that says neither.
+    #[test]
+    fn a_plugins_ports_and_helpers_are_left_out_when_none_and_read_back() {
+        let none = serde_json::to_value(PluginExecution::default()).unwrap();
+        assert!(none.get("egress_ports").is_none() && none.get("exec_helpers").is_none(), "{none}");
+        let older: PluginExecution = serde_json::from_value(serde_json::json!({ "mode": "cli", "command": "mailroom", "proxy_allowed": true })).unwrap();
+        assert!(older.egress_ports.is_empty() && older.exec_helpers.is_empty());
+
+        let run = PluginExecution {
+            mode: "cli".into(),
+            egress_ports: vec![
+                PluginEgressPort { port: Some(993), security: "tls".into(), ..PluginEgressPort::default() },
+                PluginEgressPort { port_field: Some("smtp_port".into()), default_ports: vec![587, 2587], security: "smtp_starttls".into(), ..PluginEgressPort::default() },
+            ],
+            exec_helpers: vec!["printenv".into()],
+            ..PluginExecution::default()
+        };
+        let said = serde_json::to_value(&run).unwrap();
+        assert_eq!(said["egress_ports"], serde_json::json!([{ "port": 993, "security": "tls" }, { "port_field": "smtp_port", "default_ports": [587, 2587], "security": "smtp_starttls" }]));
+        assert_eq!(said["exec_helpers"], serde_json::json!(["printenv"]));
+        assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
+    }
+
     /// `Output` is tagged by `kind`, so a plugin's own kind is said as
     /// `plugin_kind`, never a second `kind`.
     #[test]
@@ -2601,6 +2666,7 @@ mod tests {
         assert_eq!((said["manifest_sha256"].as_str(), said["execution"]["proxy_allowed"].as_bool()), (Some("sha256:ab"), Some(false)));
         assert_eq!(said["execution"]["install"], serde_json::json!({ "strategy": "npm", "version": "1.0.0", "package": "weatherdesk-mcp" }));
         assert!(said["execution"].get("sign_ins").is_none(), "left out where no sign-in is set");
+        assert!(said["execution"].get("egress_ports").is_none() && said["execution"].get("exec_helpers").is_none(), "left out where none is declared");
         assert!(said["execution"].get("remote_mcp_url").is_none() && said["execution"].get("remote_mcp_headers").is_none() && said["execution"]["install"].get("downloads").is_none());
         assert_eq!(serde_json::from_value::<Output>(said).unwrap(), checked);
         // A hub from before the pin said neither: still read.

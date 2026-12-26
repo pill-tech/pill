@@ -59,6 +59,7 @@ object PushPayload {
         "task_done",
         "agent_ping",
         "in_app_assistant",
+        "update_available",
         "dismiss",
     )
     const val MAX_BADGE = 99999

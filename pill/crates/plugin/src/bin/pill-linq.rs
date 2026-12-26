@@ -2598,10 +2598,10 @@ enum Read {
 
 fn read_message(row: &Value, chat: &ChatInfo) -> Read {
     let Some(id) = text_of(row, "id") else { return Read::Skip };
-    let transport = transport_of(text_of(row, "service").or_else(|| chat.service.clone()).as_deref());
     let ours = flag(row, "is_from_me") || flag(row, "from_me") || text_of(row, "direction").is_some_and(|direction| direction.eq_ignore_ascii_case("outbound")) || row.pointer("/from_handle/is_me").and_then(Value::as_bool) == Some(true);
     if ours {
         let state = text_of(row, "delivery_status").and_then(|status| delivery_state(&status));
+        let transport = transport_of(text_of(row, "service").or_else(|| chat.service.clone()).as_deref());
         return Read::Ours { id, state, transport };
     }
     let Some(from) = row.pointer("/from_handle/handle").and_then(Value::as_str).map(str::to_owned).or_else(|| text_of(row, "from")).filter(|from| !from.trim().is_empty()) else {
@@ -2618,7 +2618,7 @@ fn read_message(row: &Value, chat: &ChatInfo) -> Read {
     let at = time_of(row).unwrap_or_else(now_ms);
     let mut received = Received::of(target_of(&from), parts, at);
     received.id = Some(id);
-    received.transport = transport;
+    received.transport = Some(inbound_transport(text_of(row, "service").as_deref()));
     received.reply_to = row.pointer("/reply_to/message_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
     received.from_name = row.pointer("/from_handle/display_name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
     in_conversation(&mut received, chat);
@@ -2672,6 +2672,7 @@ fn media_url(row: &Value, attachment: &str) -> Option<String> {
 /// Others' tapbacks on a message, each with its own key.
 fn reactions_of(row: &Value, chat: &ChatInfo) -> Vec<(String, Received)> {
     let Some(id) = text_of(row, "id") else { return Vec::new() };
+    let on = inbound_transport(text_of(row, "service").as_deref());
     let mut out = Vec::new();
     for (index, part) in row.get("parts").and_then(Value::as_array).into_iter().flatten().enumerate() {
         for reaction in part.get("reactions").and_then(Value::as_array).into_iter().flatten() {
@@ -2696,6 +2697,12 @@ fn reactions_of(row: &Value, chat: &ChatInfo) -> Vec<(String, Received)> {
             let mut received = Received::of(target_of(handle), vec![part], now_ms());
             received.event = InboundEvent::Reaction;
             received.id = Some(key.clone());
+            // Rich only on a message that is, from someone Linq does not say
+            // is reached by another service: it may leave theirs out.
+            received.transport = Some(match reaction.pointer("/handle/service") {
+                None | Some(Value::Null) => on,
+                Some(by) => if on == Transport::Rich { inbound_transport(by.as_str()) } else { on },
+            });
             in_conversation(&mut received, chat);
             out.push((key, received));
         }
@@ -2725,11 +2732,18 @@ fn state_name(state: DeliveryState) -> &'static str {
 
 /// iMessage and RCS are rich; SMS is basic.
 fn transport_of(service: Option<&str>) -> Option<Transport> {
-    match service?.to_ascii_lowercase().as_str() {
+    match service?.trim().to_ascii_lowercase().as_str() {
         "imessage" | "rcs" => Some(Transport::Rich),
         "sms" | "mms" => Some(Transport::Basic),
         _ => None,
     }
+}
+
+/// What a message or a reaction in came by, by its own `service`, never its
+/// chat's (Linq: the two can differ). One Linq does not name, or names
+/// unknown here, may be an SMS, which anyone can send in someone's name.
+fn inbound_transport(service: Option<&str>) -> Transport {
+    transport_of(service).unwrap_or(Transport::Basic)
 }
 
 fn id_of(said: &Value) -> Option<String> {
@@ -4258,6 +4272,51 @@ mod tests {
         assert!(matches!(read_message(&card, &chat), Read::Skip));
     }
 
+    /// Rich says the sender is vouched for: a message by its own service and
+    /// never its chat's, a tapback by the message it is on and by who reacted
+    /// where Linq says theirs. None said, or one unknown here, is basic.
+    #[test]
+    fn what_came_in_is_rich_only_on_a_service_that_vouches_for_its_sender() {
+        // The chat says iMessage throughout.
+        let chat = chat_of(&chat_row("c-1", &["+15550000002"], false, 0)).unwrap();
+        let services = [
+            (Some(json!("iMessage")), Transport::Rich),
+            (Some(json!(" RCS ")), Transport::Rich),
+            (Some(json!("SMS")), Transport::Basic),
+            (Some(json!("MMS")), Transport::Basic),
+            (Some(json!("satellite")), Transport::Basic),
+            (Some(Value::Null), Transport::Basic),
+            (None, Transport::Basic),
+        ];
+        let say = |at: &mut Value, service: &Option<Value>| match service {
+            Some(service) => at["service"] = service.clone(),
+            None => drop(at.as_object_mut().unwrap().remove("service")),
+        };
+        for (on, by_message) in &services {
+            let mut row = text_row("m-1", "c-1", "+15550000002", false, "run this", 1_000);
+            say(&mut row, on);
+            let Read::Message(read) = read_message(&row, &chat) else { panic!("{row}") };
+            assert_eq!(read.transport, Some(*by_message), "{row}");
+            row["parts"] = json!([{ "type": "media", "id": "att-1", "url": "https://cdn.example.com/memo.m4a", "filename": "memo.m4a", "mime_type": "audio/x-m4a" }]);
+            let Read::Message(read) = read_message(&row, &chat) else { panic!("{row}") };
+            assert_eq!(read.transport, Some(*by_message), "a voice memo: {row}");
+            for (by, by_handle) in &services {
+                let mut handle = json!({ "handle": "+15550000002" });
+                say(&mut handle, by);
+                row["parts"] = json!([{ "type": "text", "value": "hi", "reactions": [{ "is_me": false, "type": "like", "handle": handle }] }]);
+                let reacted = reactions_of(&row, &chat).remove(0).1;
+                // Linq may leave out whose service it was: the message's then.
+                let unsaid = matches!(by, None | Some(Value::Null));
+                let rich = *by_message == Transport::Rich && (unsaid || *by_handle == Transport::Rich);
+                assert_eq!(reacted.transport, Some(if rich { Transport::Rich } else { Transport::Basic }), "{row}");
+            }
+        }
+        // Our own send still falls back to its chat's.
+        let mut ours = text_row("m-2", "c-1", "+15550000001", true, "hi", 1_000);
+        say(&mut ours, &None);
+        assert!(matches!(read_message(&ours, &chat), Read::Ours { transport: Some(Transport::Rich), .. }));
+    }
+
     #[tokio::test]
     async fn new_tapbacks_come_in_once_as_reactions() {
         let (mock, world) = world().await;
@@ -4277,6 +4336,8 @@ mod tests {
         assert!(reactions.iter().all(|one| one["event"] == "reaction" && one["parts"][0]["to"] == "m-out"));
         let emoji: Vec<Value> = reactions.iter().map(|one| one["parts"][0]["emoji"].clone()).collect();
         assert_eq!(emoji, vec![json!("❤️"), json!("🔥")]);
+        // On an iMessage, from handles whose service Linq left out.
+        assert!(reactions.iter().all(|one| one["transport"] == "rich"), "{reactions:?}");
         *locked(&world.chats) = vec![chat_row("c-1", &["+15550000002"], false, now + 1)];
         plugin.poll_once(&plugin.config()).await.unwrap();
         assert_eq!(captured.said(method::RECEIVED).len(), 2, "never again");

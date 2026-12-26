@@ -45,7 +45,8 @@
 //! SLSA provenance is checked by `gh attestation verify`, as this
 //! repository's `release.yml`'s: by `sign` before it signs (with `--commit`,
 //! as that commit's, and `SHA256SUMS`'s too), by `publish` again for every
-//! artifact of a `stable` release before anything is made public, and by
+//! artifact of a `stable` release, and for `SHA256SUMS` where it is in
+//! `--dist`, before anything is made public, and by
 //! `verify --slsa --artifact <f>` for a file already downloaded. The commit
 //! is the one the signed manifest names, unless `--source-digest` says
 //! another; with neither a full one, `verify --slsa` and a stable `publish`
@@ -53,8 +54,8 @@
 //! self-hosted runner. `release.yml` attaches the attestation itself to the
 //! release, `slsa-provenance.sigstore.json`: made after `SHA256SUMS`, so not
 //! listed there. Where it is in `--dist` it is checked as well, and `publish`
-//! uploads it to `v<version>/`; `verify --slsa --bundle <f>` reads it in
-//! place of GitHub's API.
+//! uploads it to `v<version>/`, as it does `SHA256SUMS`; `verify --slsa
+//! --bundle <f>` reads it in place of GitHub's API.
 //!
 //! Every release ships its What's New: `sign --whats-new` puts the release's
 //! notes in the manifest and signs the feed (`<changelog.json>.sig`, under
@@ -802,11 +803,18 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
     // step makes anything public. (A Redpill build has no attestation.)
     let stable = channel == keys::STABLE_CHANNEL;
     let bundle = slsa_bundle(&dist).filter(|_| stable);
+    let sums = Some(dist.join("SHA256SUMS")).filter(|path| path.is_file());
     if stable && !is_commit(&manifest.commit) {
         return Err(format!("manifest.json names no full commit (`{}`), so nothing says what its files were built from: sign it again with --commit", manifest.commit));
     }
     if stable && !dry {
         let slsa = Slsa::of(args, Some(&manifest.commit));
+        if let Some(sums) = &sums {
+            slsa.check(sums, "SHA256SUMS", None)?;
+            if let Some(bundle) = &bundle {
+                slsa.check(sums, "SHA256SUMS", Some(bundle))?;
+            }
+        }
         for artifact in &manifest.artifacts {
             let path = dist.join(&artifact.name);
             trust::verify_file(&path, artifact).map_err(fail)?;
@@ -858,7 +866,14 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
         let file = dist.join(&artifact.name).display().to_string();
         steps.push(s(&["aws", "s3", "cp", &file, &format!("s3://{bucket}/{tag}/{}", artifact.name), "--endpoint-url", &endpoint, "--cache-control", "public, max-age=31536000, immutable"]));
     }
-    // Its provenance beside them. (GitHub's draft has it from CI already.)
+    // Their sums and provenance beside them. (GitHub's draft has both from CI
+    // already.)
+    if let Some(sums) = &sums {
+        steps.push(s(&[
+            "aws", "s3", "cp", &sums.display().to_string(), &format!("s3://{bucket}/{tag}/SHA256SUMS"), "--endpoint-url", &endpoint,
+            "--cache-control", "public, max-age=31536000, immutable", "--content-type", "text/plain",
+        ]));
+    }
     if let Some(bundle) = &bundle {
         steps.push(s(&[
             "aws", "s3", "cp", &bundle.display().to_string(), &format!("s3://{bucket}/{tag}/{SLSA_BUNDLE}"), "--endpoint-url", &endpoint,

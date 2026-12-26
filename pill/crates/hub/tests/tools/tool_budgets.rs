@@ -464,7 +464,11 @@ mod budget {
         // leases a job is given: one line and a bare list (134 B; each
         // lease's own fields are checked by the hub, not spelled out here).
         // It measured 4_094 B before, 2 B under its 4 KB.
-        ("job_start", 4288), // 4228
+        // 2026-12-26 (Proxmox Heavy 1, job_01MARKR4TSQEC108S3YRXGZJY6): its
+        // sandbox's `keep`, `ttl_s` and `pull` say when a kept one is asked
+        // and the least time to live a job needs, +253 B of words. Was 4288
+        // (4243).
+        ("job_start", 4496), // 4496
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification

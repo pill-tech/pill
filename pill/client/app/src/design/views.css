@@ -144,21 +144,21 @@ button.vw-lrow.danger {
   font: var(--u-t-small, inherit);
 }
 .vw-quiet {
-  margin: 8px 0;
   color: var(--u-text-2);
 }
-.vw-why {
+/* Named inside their sheet: unified.css's reset of a kit surface's headings and paragraphs (`.u-sheet h3`, one class and
+   one tag) takes the margins off a lone class. */
+.vw-sheet .vw-quiet {
+  margin: 8px 0;
+}
+.vw-sheet .vw-why {
   margin: 0 0 8px;
   color: var(--u-fault);
 }
-.vw-h3 {
-  margin: 16px 0 4px;
-  color: var(--u-text-2);
-  font: var(--u-t-small, inherit);
-  font-weight: 600;
-}
 .vw-sheet .vw-h3 {
-  margin-top: 20px;
+  margin: 20px 0 8px;
+  color: var(--u-text-2);
+  font: var(--u-t-head, inherit);
 }
 .vw-code {
   font: var(--u-t-code, inherit);
@@ -169,9 +169,15 @@ button.vw-lrow.danger {
   background: none;
   color: inherit;
   font: inherit;
+  /* A button centres its words: a long name that wraps keeps its value's start edge. */
+  text-align: inherit;
   text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
   text-underline-offset: 2px;
   cursor: pointer;
+}
+.vw-link:hover {
+  text-decoration-color: currentColor;
 }
 
 /* ── Surface 2: All views ───────────────────────────────────────────────────────────────────────────────────── */
@@ -582,8 +588,113 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
 }
 
 /* ── Sheets: History, About, Rename, Move, the View's own overlays ───────────────────────────────────────────── */
-.vw-sheet .u-facts {
-  margin-bottom: 4px;
+/* About: the View's facts, its datasets, then its actions, each a flat group one tone over the sheet (`u-on-float`: a chip
+   in it steps back to the sheet's own tone). No hairlines: the rail and the room between rows hold them. The same rhythm
+   for a mouse and a finger, as only the thread's name is pressed: 32px a fact, 48 a dataset or an action. */
+.vw-about .vw-set {
+  padding: 6px 14px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-surf);
+}
+/* One rail at every width, a phone's too: its kit facts end-align their values, which runs a wrapped name or a list of
+   datasets into the labels. */
+.vw-sheet.vw-about .u-facts {
+  --u-facts-k: 96px;
+  gap: 0;
+  margin: 0;
+}
+.vw-sheet.vw-about .u-facts > div {
+  grid-template-columns: var(--u-facts-k) minmax(0, 1fr);
+  column-gap: 16px;
+  align-items: start;
+  min-height: 0;
+  padding: 0;
+}
+.vw-sheet.vw-about .u-facts > div > :is(dt, dd) {
+  padding-block: 6px;
+  font: var(--u-t-ui);
+  text-align: start;
+}
+.vw-sheet.vw-about .u-facts > div > dt {
+  color: var(--u-text-2);
+}
+.vw-sheet.vw-about .u-facts > div > dd {
+  color: var(--u-text);
+}
+/* A name that wraps breaks into even lines, never leaving its last word or number alone. */
+.vw-about :is(.vw-link, .vw-names, .vw-ln) {
+  text-wrap: balance;
+}
+/* The thread's name is pressed over its whole row's height; by a finger over 44px, reaching through its neighbours'
+   padding up to their words and never over them. Positioned, so the row after it does not take the presses there. */
+.vw-about .vw-link {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  margin-block: -6px;
+  padding-block: 6px;
+}
+@media (pointer: coarse) {
+  .vw-about .vw-link {
+    margin-block: -12px;
+    padding-block: 12px;
+  }
+}
+/* A name in the code face that wraps holds together, its lines closer than two names are: 18px a line, 8 more between
+   datasets. The 1px keeps the first on its label's line. */
+.vw-about :is(.vw-names, .vw-ln),
+.vw-about :is(.vw-names, .vw-ln) .vw-code {
+  line-height: 18px;
+}
+.vw-sheet.vw-about .vw-names {
+  display: grid;
+  gap: 8px;
+  padding-block: 1px;
+}
+.vw-about .num {
+  font-variant-numeric: tabular-nums;
+}
+.vw-about .vw-n {
+  margin-inline-start: 4px;
+  font-weight: 500;
+}
+.vw-about .vw-ledger > li + li {
+  border-top: 0;
+}
+.vw-about .vw-lrow {
+  min-height: 48px;
+}
+.vw-about .vw-lt {
+  row-gap: 2px;
+}
+/* A dataset's or an action's name is what the View calls it: whole, on a second line where it must, never cut. */
+.vw-about .vw-ln {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+/* What still needs someone (an approval, a machine, a refresh that failed) is in the text's own ink; Approved and Up to
+   date are quiet. */
+.vw-about .u-chip[data-needs] {
+  color: var(--u-text);
+}
+/* A dataset that failed carries the mark the View's bar does: pressed there, it is found here at a glance. */
+.vw-about .u-chip > .u-ic {
+  color: var(--u-fault);
+}
+.vw-about .u-sheet-b {
+  scrollbar-width: thin;
+}
+/* A scrollbar that takes room (Windows, Linux, a Mac with a mouse) stands in the sheet's own margin: the groups keep
+   their width, and their end edge stays over Copy ID's. */
+html:not([data-u-at="phone"]) .vw-about {
+  container-type: inline-size;
+}
+html:not([data-u-at="phone"]) .vw-about .u-sheet-b {
+  padding-bottom: 4px;
+  padding-inline-end: 0;
+}
+html:not([data-u-at="phone"]) .vw-about .u-sheet-b > * {
+  width: calc(100cqi - 40px);
 }
 .vw-icons {
   margin: 16px 0 0;

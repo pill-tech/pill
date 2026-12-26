@@ -1230,7 +1230,7 @@ test("prefs: every default read from a member row with none, and the record's ch
   assert.equal(p.categories.task_done, false, "Tasks done is off unless turned on");
   // The owner's five on, every other off.
   assert.deepEqual(model.CATEGORY_KEYS.filter((k) => p.categories[k]), ["in_app_assistant", "inbox_asks_blocking", "inbox_notices", "thread_done", "discussion_done", "agent_pings"]);
-  assert.deepEqual(model.CATEGORY_KEYS.filter((k) => !p.categories[k]), ["inbox_asks_nonblocking", "agent_activity", "task_done"]);
+  assert.deepEqual(model.CATEGORY_KEYS.filter((k) => !p.categories[k]), ["inbox_asks_nonblocking", "agent_activity", "task_done", "updates"]);
   assert.deepEqual(p.quiet, { enabled: false, start: 1320, end: 420, timezone: "Asia/Dubai", allowBlocking: false, allowAssistant: false });
   assert.deepEqual([p.badgeSource, p.preview, p.sound, p.sounds], ["inbox_and_assistant", "full", "default", {}]);
   const q = model.prefsOf({ notification_prefs: { enabled: false, categories: { thread_done: false, nope: true }, quiet_hours: { enabled: true, start_minute: 60, end_minute: 120, timezone: "Europe/Tallinn", allow_blocking_asks: true }, device_overrides: { dev_1: { enabled: false } }, project_overrides: { prj_1: { categories: { agent_pings: false } } } } });
@@ -1246,7 +1246,7 @@ test("categories: one per record category, Discussions done the member's own and
   const rust = readFileSync(resolve(SRC, "../../../crates/proto/src/notifications.rs"), "utf8");
   const body = rust.slice(rust.indexOf("pub fn as_str(self)"), rust.indexOf("pub fn on_by_default(self)"));
   const keys = [...body.matchAll(/=> "([a-z_]+)"/g)].map((m) => m[1]);
-  assert.deepEqual([...model.CATEGORY_KEYS].sort(), [...keys].sort(), "the same nine as the record");
+  assert.deepEqual([...model.CATEGORY_KEYS].sort(), [...keys].sort(), "the same ten as the record");
   // Each default as the record's `on_by_default`.
   const onBlock = rust.slice(rust.indexOf("pub fn on_by_default(self)"), rust.indexOf("pub fn kind(self)"));
   const onArm = onBlock.slice(0, onBlock.indexOf("=> true"));
@@ -1364,6 +1364,37 @@ test("IM-2 presets: Standard, Messaging mode and Quiet as the hub's DevicePreset
   assert.equal(model.overrideSays({ enabled: true, categories: {} }), "On");
 });
 
+test("updates: the in-app alerts on by default and apart from the push, off by default; a device's to choose, never a project's", () => {
+  const p = model.prefsOf({});
+  assert.deepEqual([p.updatesInApp, p.categories.updates], [true, false]);
+  assert.equal(model.prefsOf({ notification_prefs: { updates_in_app: false } }).updatesInApp, false);
+  assert.equal(model.PROJECT_CATEGORY_KEYS.includes("updates"), false);
+  assert.deepEqual(model.overridePatch("project_overrides", "p1", { categories: { updates: true, task_done: true } }), { project_overrides: { p1: { categories: { task_done: true } } } });
+  assert.deepEqual(model.overridePatch("device_overrides", "d1", { categories: { updates: true } }), { device_overrides: { d1: { categories: { updates: true } } } });
+});
+
+test("updates: a preset never names them to a hub from before them, and one picked before them is still that preset while they are off", () => {
+  for (const preset of ["messaging", "quiet"]) {
+    const now = model.presetPatch("d1", preset).device_overrides.d1;
+    const before = model.presetPatch("d1", preset, false).device_overrides.d1;
+    assert.equal(now.categories.updates, false);
+    assert.equal("updates" in before.categories, false, "that hub would refuse the whole patch");
+    assert.deepEqual({ ...before.categories, updates: false }, now.categories);
+    const kept = model.prefsOf({ notification_prefs: { device_overrides: { d1: before } } }).devices.d1;
+    assert.equal(model.presetOf(kept), preset);
+    assert.equal(model.presetOf(kept, true), null, "the member turned them on: that device is sent them, so it is no such preset");
+    assert.equal(model.overrideSays(kept, true), "Custom");
+  }
+  // The page draws and sends them only where the hub says it takes them.
+  const page = source("settings/Notifications.tsx");
+  assert.match(page, /const updatesOffered = \(\): boolean => hasFeature\("update_controls_v2"\);/);
+  assert.match(page, /<Show when=\{updatesOffered\(\)\}>\s*<LSection name=\{PILL_UPDATES\}>/);
+  assert.equal(model.CATEGORIES.find((c) => c.key === model.UPDATES).name, "Pill updates");
+  assert.doesNotMatch(page, /New releases/);
+  assert.match(page, /name="In-app alerts"[^>]*checked=\{prefs\(\)\.updatesInApp\} disabled=\{!me\(\)\}/, "apart from the master switch");
+  assert.match(page, /presetPatch\(props\.id, p, updatesOffered\(\)\)/);
+});
+
 test("IM-2 badge: each device's own source, else the member's; the count as the hub's BadgeSource::badge", () => {
   const p = model.prefsOf({ notification_prefs: { badge_source: "inbox_only", device_overrides: { d1: { badge_source: "assistant_only" } } } });
   assert.equal(model.badgeSourceFor(p, "d1"), "assistant_only");
@@ -1381,8 +1412,8 @@ test("IM-2 page: In-app assistant's sound under its switch, Badge count, Lock-sc
   assert.match(page, /<LChoice name="Badge count" value=\{prefs\(\)\.badgeSource\} options=\{badgeSources\(assistant\(\)\)\}/);
   assert.match(page, /<LChoice seg name="Lock-screen previews" value=\{prefs\(\)\.preview\} options=\{PREVIEWS\}/);
   assert.match(page, /<LSwitch name=\{assistantThroughName\(assistant\(\)\)\} checked=\{quiet\(\)\.allowAssistant\}/);
-  assert.match(page, /<Presets id=\{props\.id\} over=\{prefs\(\)\.devices\[props\.id\]\} disabled=\{!me\(\)\} \/>\s*<Overrides field="device_overrides"/);
-  assert.match(page, /const categories = \(\) => \(device\(\) \? categoriesFor\(props\.assistant\) : PROJECT_CATEGORIES\);/);
+  assert.match(page, /<Presets id=\{props\.id\} over=\{prefs\(\)\.devices\[props\.id\]\} memberUpdates=\{prefs\(\)\.categories\[UPDATES\] === true\} disabled=\{!me\(\)\} \/>\s*<Overrides field="device_overrides"/);
+  assert.match(page, /const categories = \(\) => \(device\(\) \? categoriesHere\(props\.assistant\) : PROJECT_CATEGORIES\);/);
   assert.match(page, /aria-pressed=\{now\(\) === o\.value \? "true" : "false"\}/);
   // M-2: the member's sound passed, so Standard sticks when it is another. M-3: a device's Assistant sound shows while
   // the assistant notifies it, by its own choice or by the member's.
@@ -1408,13 +1439,14 @@ test("IM-2 owner's note: the assistant is its own name on every IM-2 label (the 
   // As Home's In-app card names it: the workspace's assistant_name, else the app's default (Pill-E).
   assert.match(page, /const assistantNameOf = \(ws: Row \| null \| undefined\): string => str\(ws\?\.assistant_name\)\.trim\(\) \|\| ASSISTANT_NAME;/);
   assert.match(page, /const assistant = \(\) => assistantNameOf\(m\.workspace\(\)\);/);
-  assert.match(page, /<For each=\{categoriesFor\(assistant\(\)\)\}>/);
+  assert.match(page, /const listed = \(\) => categoriesFor\(assistant\(\)\)\.filter\(\(c\) => c\.key !== UPDATES\);/);
+  assert.match(page, /<For each=\{listed\(\)\}>/);
   assert.match(page, /assistant=\{assistantNameOf\(m\.workspace\(\)\)\} disabled=\{!me\(\)\} \/>/);
   assert.match(page, /options=\{followOr\(badgeSources\(props\.assistant\), props\.prefs\.badgeSource\)\}/);
   assert.match(page, /name=\{assistantSoundName\(props\.assistant\)\}/);
   // Settings search finds it by its name and by "assistant".
   assert.match(page, /assistant: assistantNameOf\(ws\(\)\[0\]\)/);
-  assert.match(page, /categoriesFor\(lookNow\(\)\.assistant\)\.map\(\(c\) => \(\{ name: c\.name, path: \[\], words: c\.key === ASSISTANT \? `notify assistant \$\{c\.name\} messages \$\{c\.line\}` : `notify \$\{c\.line\}` \}\)\)/);
+  assert.match(page, /categoriesHere\(lookNow\(\)\.assistant\)\.map\(\(c\) => \(\{ name: c\.name, path: \[\], words: c\.key === ASSISTANT \? `notify assistant \$\{c\.name\} messages \$\{c\.line\}` : `notify \$\{c\.line\}` \}\)\)/);
   assert.doesNotMatch(page, /"Assistant sound"|"Let assistant messages through"|"Inbox \+ Assistant"/, "no fixed Assistant label left");
   assert.match(readFileSync(resolve(SRC, "ui.tsx"), "utf8"), /export const ASSISTANT_NAME = "Pill-E";/, "the default the labels fall back to");
 });

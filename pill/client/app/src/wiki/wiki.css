@@ -279,7 +279,7 @@
 .wk .wk-co .wk-md.pz-w [data-markdown=code-block],.wk .wk-co .wk-md .limg-b,.wk .wk-co .wk-mmd-x,.wk .wk-co .wk-md .limg-err{background:var(--u-step)}
 /* a picture's tile rests on the step: its buttons' hover is the surface under it, their hairline the one rule, so
    neither melts into the step (Dark or Light, a callout in a callout, or one on the page's own step) */
-.wk .wk-co .wk-md .limg-err{--limg-hover:var(--u-surf);--limg-edge:var(--u-rule)}
+.wk .wk-co .wk-md .limg-err{--limg-face:var(--u-surf)}
 /* N3: the diagram's frame takes the step of the callout it rests in, so one in a nested callout keeps its edge */
 .wk .wk-co .wk-mmd{--wk-dia-surf:var(--u-step);--wk-dia-fill:var(--u-surf)}
 .wk .wk-co .wk-co{--u-surf:var(--u-control);--u-step:var(--u-panel);background:var(--u-control)}

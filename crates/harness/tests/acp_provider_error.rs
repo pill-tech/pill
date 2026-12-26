@@ -960,6 +960,57 @@ async fn prose_about_a_blocked_reply_or_another_agent_saying_it_completes() {
     }
 }
 
+/// agy's own words for a block, two lines, with a reason and without, alone
+/// and after a tool call: the same failure, agy's words whole.
+#[tokio::test]
+async fn a_two_line_content_block_fails_the_turn_as_content_blocked() {
+    const POLICY: &str = "Please provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.";
+    for (scenario, why) in [
+        ("output-blocked-prompt", ": The prompt is blocked due to safety."),
+        ("output-blocked", "."),
+        ("tool-then-output-blocked", "."),
+    ] {
+        let mut run = start(antigravity(), scenario).await;
+        let events = until_done(&mut run.stream).await;
+        let said = format!("Agent execution error: model output error: response blocked by content safety filters{why}\n{POLICY}");
+        let expected = format!("content_blocked: Antigravity ended the turn on a provider error: {said}");
+        assert_eq!(errors(&events), vec![expected.clone()], "{scenario}: {events:?}");
+        assert_eq!(done(&events), (DoneStatus::Errored, Some(expected), Some("agy-1".into())), "{scenario}");
+        assert_retired(run).await;
+    }
+    for (harness, scenario) in [(antigravity(), "output-blocked-prose"), (grok(), "output-blocked")] {
+        let mut run = start(harness, scenario).await;
+        let events = until_done(&mut run.stream).await;
+        assert!(text(&events).contains("response blocked by content safety filters"), "{scenario}");
+        assert_completed_and_warm(&mut run, &events).await;
+    }
+}
+
+// ── A reply stream the gateway answered with an HTTP failure ────────────
+
+/// The live `502` (CRLF headers, said twice), alone and after a tool call,
+/// or part-way through the reply's prose, fails the turn in agy's words,
+/// keeps the session and retires the process; prose after it, or another
+/// agent saying it, completes.
+#[tokio::test]
+async fn an_invalid_stream_chunk_fails_the_turn_and_retires_the_process() {
+    const ANSWER: &str = "iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: Thu, 24 Dec 2026 07:14:47 GMT\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 20";
+    for scenario in ["stream-502", "tool-then-stream-502", "prose-then-stream-502"] {
+        let mut run = start(antigravity(), scenario).await;
+        let events = until_done(&mut run.stream).await;
+        let expected = format!("Antigravity ended the turn on a provider error: Agent execution error: {ANSWER}: {ANSWER}");
+        assert_eq!(errors(&events), vec![expected.clone()], "{scenario}: {events:?}");
+        assert_eq!(done(&events), (DoneStatus::Errored, Some(expected), Some("agy-1".into())), "{scenario}");
+        assert_retired(run).await;
+    }
+    for (harness, scenario) in [(antigravity(), "stream-502-prose"), (grok(), "stream-502"), (grok(), "prose-then-stream-502")] {
+        let mut run = start(harness, scenario).await;
+        let events = until_done(&mut run.stream).await;
+        assert!(text(&events).contains("502 Bad Gateway"), "{scenario}");
+        assert_completed_and_warm(&mut run, &events).await;
+    }
+}
+
 // ── Google's other file-decode wording, streamed as the reply ───────────
 
 const MEDIA_DECODE: &str =

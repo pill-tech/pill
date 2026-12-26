@@ -7,6 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod blocking_ask_leases;
 mod claim_for_self;
 mod claim_liveness_and_revocation;
 mod claim_waits_and_placing;

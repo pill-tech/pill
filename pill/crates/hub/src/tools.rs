@@ -1679,8 +1679,8 @@ fn named(only: &[String], command: &str) -> bool {
 const CHANNEL_SEND_FILES_SAY: &str = "Files: attachment ids (`att_...`) or paths on the thread's machine it may read. Its line refuses a type it cannot carry; at most ten, within the line's size.";
 
 /// Takes out of a tool's shown input what PC-4 says there of cards, for a
-/// hub with cards off: `channel_send`'s card ids and `contact_update`'s
-/// `cards_public_links`. Display only: what is read is unchanged.
+/// hub with cards off: `channel_send`'s card ids, `contact_update`'s
+/// `cards_public_links` and `secret_intake_link`'s `card_approve`. Display only: what is read is unchanged.
 fn without_cards_said(input: &mut Value, tool: &str) {
     match tool {
         "channel_send" => {
@@ -1689,7 +1689,26 @@ fn without_cards_said(input: &mut Value, tool: &str) {
             }
         }
         "contact_update" => without_properties(input, &["cards_public_links"]),
+        "secret_intake_link" => without_intake_modes(input, tool, &[pill_proto::vault::SecretIntakeMode::CARD_APPROVE]),
         _ => {}
+    }
+}
+
+/// Takes these `mode`s out of `secret_intake_link`'s shown input, and the
+/// field with its last one. Display only: what is read is unchanged.
+fn without_intake_modes(input: &mut Value, tool: &str, modes: &[&str]) {
+    if tool != "secret_intake_link" {
+        return;
+    }
+    let none_left = match input.pointer_mut("/properties/mode/enum") {
+        Some(Value::Array(words)) => {
+            words.retain(|word| !word.as_str().is_some_and(|word| modes.contains(&word)));
+            words.is_empty()
+        }
+        _ => false,
+    };
+    if none_left {
+        without_properties(input, &["mode"]);
     }
 }
 
@@ -6403,8 +6422,8 @@ impl Catalog {
     }
 
     /// The tools as a hub that offers no Vault password, and has none on,
-    /// lists them (VP-1): `ask_raise`'s `vault_unlock` part and
-    /// `secret_intake_link`'s `mode` said nothing of. What a call's
+    /// lists them (VP-1): `ask_raise`'s `vault_unlock` part and the Vault
+    /// password's `mode`s of `secret_intake_link` said nothing of. What a call's
     /// arguments are read against is as it was, so one naming either is
     /// told why it is refused.
     pub fn without_vault_password(mut self) -> Catalog {
@@ -6421,11 +6440,7 @@ impl Catalog {
             }
         }
         for tool in &mut self.list {
-            if tool.name == "secret_intake_link" {
-                if let Some(properties) = tool.input["properties"].as_object_mut() {
-                    properties.remove("mode");
-                }
-            }
+            without_intake_modes(&mut tool.input, &tool.name, &["vault_unlock", "vault_password_setup"]);
             unsaid(&mut tool.input);
         }
         self.digest = digest_of(&self.list);
@@ -8107,6 +8122,7 @@ impl Tools {
                 stores: None,
                 decider: Some(&self.decider),
                 outbox: Some(&self.outbox),
+                shown: pill_proto::Shown::Unsaid,
             };
             let reading = crate::board::read(&self.way.record, &with, &actor, read, arguments);
             // Memory's answer for a thread whose harness gives up on a tool
@@ -8947,6 +8963,10 @@ mod tests {
             for word in ["vault_unlock", "vault_password", "Vault password"] {
                 assert!(!said.contains(word), "{} says `{word}`", without.name);
             }
+            // The link's other mode, a card's share, is none of the Vault's.
+            if with.name == "secret_intake_link" {
+                assert_eq!(without.input["properties"]["mode"]["enum"], json!(["card_approve"]));
+            }
             if with.input != without.input {
                 differ.push(with.name.as_str());
             }
@@ -8954,6 +8974,21 @@ mod tests {
         differ.sort_unstable();
         assert_eq!(differ, ["ask_raise", "secret_intake_link"]);
         assert!(off.list.iter().any(|tool| tool.name == "secret_intake_link" && tool.input["properties"]["name"].is_object()));
+    }
+
+    /// PC-2 N3d: a hub with cards off says nothing of approving a card's
+    /// share on a link; its Vault password's modes stand, and with neither
+    /// the link has no `mode` to say. What a call is read against is the same.
+    #[test]
+    fn a_card_shares_link_is_in_no_tool_with_cards_off() {
+        let mode = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == "secret_intake_link").unwrap().input["properties"].get("mode").map(|mode| mode["enum"].clone());
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_cards());
+        assert_eq!(mode(&on), Some(json!(["vault_unlock", "vault_password_setup", "card_approve"])));
+        assert_eq!(mode(&off), Some(json!(["vault_unlock", "vault_password_setup"])));
+        assert!(!serde_json::to_string(&off.list).unwrap().contains("card_approve"));
+        assert_eq!(on.schemas["secret_intake_link"], off.schemas["secret_intake_link"]);
+        assert_eq!(mode(&Catalog::build(None).without_vault_password().without_cards()), None);
+        assert_eq!(mode(&Catalog::build(None).without_cards().without_vault_password()), None);
     }
 
     /// NI-W4: a hub that offers no secret leases lists its tools without the
@@ -9171,10 +9206,10 @@ mod tests {
         let rest = on.list.iter().filter(|spec| !tools.contains(&spec.name.as_str()));
         let differ: Vec<&str> = off.list.iter().zip(rest).filter(|(off, on)| off != on).map(|(off, _)| off.name.as_str()).collect();
         assert_eq!(off.list.len() + tools.len(), on.list.len());
-        assert_eq!(differ, ["channel_send", "contact_update"], "nothing else differs");
-        // Off: neither names cards. On: both do.
+        assert_eq!(differ, ["channel_send", "contact_update", "secret_intake_link"], "nothing else differs");
+        // Off: none names cards. On: each does.
         let said = |catalog: &Catalog, tool: &str| serde_json::to_string(catalog.list.iter().find(|spec| spec.name == tool).unwrap()).unwrap();
-        for (tool, words) in [("channel_send", "crd_"), ("contact_update", "cards_public_links")] {
+        for (tool, words) in [("channel_send", "crd_"), ("contact_update", "cards_public_links"), ("secret_intake_link", "card_approve")] {
             assert!(!said(&off, tool).contains(words), "{}", said(&off, tool));
             assert!(said(&on, tool).contains(words), "{}", said(&on, tool));
         }

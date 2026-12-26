@@ -7639,7 +7639,8 @@ const HISTORY_TOOL_OUTPUT_CHARS: usize = 600;
 /// ([`zeron_proto::split_trailing_provider_error`], as the ACP harness
 /// fails the turn on it) keeps that prose and loses the error, and every
 /// part after the one the prose ends in: a glued failure cuts the part it
-/// starts in mid-way, keeping the prose before its warning sign. Both read
+/// starts in mid-way, keeping the prose before its warning sign. So does a
+/// reply stream that failed part-way through the prose, all its lines. All read
 /// the text as the harness streamed it ([`trailing_text_parts`]).
 ///
 /// Google's Terms of Service ban notice, whole, is left out the same way
@@ -15843,6 +15844,8 @@ mod tests {
             "The MCP server 'acme-logs' failed to initialize: calling \"initialize\": sending \"initialize\": rejected by transport: Post \"http://127.0.0.1:40999/mcp/acme-logs\": EOF. Fix the MCP server, or remove it from your configuration and start a new session, to continue.",
             "Agent execution error: MCP load failed for docs: read: EOF",
             "The provided file is malformed or corrupted and could not be decoded.",
+            "Agent execution error: model output error: response blocked by content safety filters.\nPlease provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.",
+            "Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nContent-Length: 20: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nContent-Length: 20",
         ];
         for error in ERRORS {
             assert!(zeron_proto::is_bare_provider_error(error), "{error}");
@@ -16057,6 +16060,19 @@ mod tests {
             for indent in ["   ", "    ", "\t", "  \u{26a0} "] {
                 let parts = vec![text("t0", &format!("- Gemini said:\n{indent}{error}"))];
                 assert_eq!(replayed_parts(&assistant(parts.clone())), &parts[..], "{indent:?} {error}");
+            }
+        }
+        // A reply stream that failed part-way through the prose goes with
+        // its header lines, glued onto it or below it; the agent's account
+        // of one is kept whole.
+        let raw = "Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: x\r\nContent-Length: 20";
+        for (seam, kept) in [("", true), ("\n\n", true), (" It said: ", false), ("\nIt said:\n", false)] {
+            let parts = vec![text("t0", "Reading."), tool("c1"), text("t1", "It is a WebP."), reasoning("r0"), text("t2", &format!("{seam}{raw}"))];
+            let reply = assistant(parts.clone());
+            if kept {
+                assert_eq!(replayed_parts(&reply), &parts[..3], "{seam:?}");
+            } else {
+                assert_eq!(replayed_parts(&reply), &parts[..], "{seam:?}");
             }
         }
         // Unchanged replies borrow; a whole-run error is still dropped.

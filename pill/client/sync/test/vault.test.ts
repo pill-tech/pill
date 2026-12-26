@@ -17,6 +17,7 @@ import {
   searchIndex, sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
   HEALTH_WORDS, addressFromInput, loginDirection, massHeld, syncedWords,
   ACCESS_WORDS, byTitle, credentialFixes, misplacedTo, moveSource, sourceErrorWords, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
+  SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, policyOf, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "../src/vault.js";
 import type { ConnectWay, SourceDraft, VaultEntry } from "../src/vault.js";
 
@@ -832,4 +833,107 @@ test("two versions of a login are compared by their whole addresses, never by th
   assert.deepEqual(entryAddresses({ meta: { url: "github.com/login" } }), ["https://github.com/login"], "a v1 login's one address");
   assert.deepEqual(at([["https://alex:pw", "bank.example/login?session=1#top"].join("@")]), ["https://bank.example/login"], "nothing of a sign-in is in it");
   assert.deepEqual(entryAddresses({}), []);
+});
+
+// ---- One an agent made (AVW-1, AVW-2) ----
+
+const THR = "thr_01JD0000000000000000000001";
+const THR_2 = "thr_01JD0000000000000000000002";
+const PRJ = "prj_01JD0000000000000000000001";
+
+test("who made an entry is read as the hub lists it; the owner's own, an older hub's and a shape not known say nothing", () => {
+  const listed = { name: "ops/login", origin: "agent", created_by_thread: THR, created_by_project: PRJ, created_at: 1000, updated_by_kind: "owner", updated_at: 2000, owner: `project:${PRJ}`, history_count: 3 };
+  assert.deepEqual(authorshipOf(listed), { origin: "agent", created_by_thread: THR, created_by_project: PRJ, created_at: 1000, updated_by_kind: "owner", updated_at: 2000, owner: `project:${PRJ}`, history_count: 3 });
+  assert.deepEqual(authorshipOf({ name: "x", origin: "agent", created_by_thread: THR, updated_by_kind: "agent", updated_by_thread: THR_2, owner: "home" }), { origin: "agent", created_by_thread: THR, updated_by_kind: "agent", updated_by_thread: THR_2, owner: "home" }, "Home's has no project");
+  assert.deepEqual(authorshipOf({ name: "x", version: 2 }), {}, "a hub from before it");
+  assert.deepEqual(authorshipOf({ name: "x", owner: "workspace" }), { owner: "workspace" }, "the owner's own");
+  assert.deepEqual(authorshipOf({ origin: "robot", created_by_thread: THR, owner: "everyone", history_count: -1 }), {});
+  assert.deepEqual(authorshipOf({ origin: "agent", created_by_thread: "javascript:1", created_by_project: 7, updated_by_kind: "nobody", created_at: "x", history_count: 0 }), { origin: "agent" });
+});
+
+test("who reaches a secret: the workspace, Home or one project, and nothing else", () => {
+  assert.equal(ownerOf("workspace"), "workspace");
+  assert.equal(ownerOf("home"), "home");
+  assert.equal(ownerOf(`project:${PRJ}`), `project:${PRJ}`);
+  for (const bad of ["project:", "project:nope", "Home", "", null, undefined, 3, {}]) assert.equal(ownerOf(bad), null, String(bad));
+  assert.equal(ownerProject(`project:${PRJ}`), PRJ);
+  for (const none of ["workspace", "home", null, undefined] as const) assert.equal(ownerProject(none), null);
+});
+
+test("Home's grant goes back as it came: another grant changed never takes it away, and a hub without one is not sent it", () => {
+  const kept = { secret: "ops/login", assistant: { mode: "blanket" }, home: { mode: "blanket" }, projects: { [PRJ]: { mode: "blanket" } } };
+  const policy = policyFor([kept], "ops/login");
+  assert.equal(policy.home?.mode, "blanket");
+  const next = JSON.parse(JSON.stringify({ ...policy, assistant: { ...policy.assistant, mode: "ask_each_time" } }));
+  assert.equal(next.home.mode, "blanket");
+  assert.deepEqual(policyOf(next, "ops/login"), next, "read back as it was sent");
+  assert.equal(loginPolicyFor([kept], "ops/login", "ask_each_time").home?.mode, "blanket");
+  assert.ok(!("home" in policyFor([{ secret: "x", assistant: { mode: "blanket" } }], "x")));
+  assert.ok(!("home" in policyCleared("x")) && !("home" in policyFor([], "x")));
+  assert.equal(policyOf({ home: { mode: "always" } }, "x").home?.mode, "ask_each_time", "a word not known asks");
+});
+
+test("a secret's earlier versions: newest first, metadata alone, a row not understood left out", () => {
+  const meta = { username: "bot@example.com", urls: ["https://acme.example/"], domains: ["acme.example"] };
+  const got = historyOf({
+    name: "acme",
+    versions: [
+      { version: 1, set_at: 100, kind: "password", label: "Acme", meta, by_kind: "agent", by_thread: THR, by_project: PRJ },
+      { version: 3, set_at: 300, kind: "password", label: null, meta: null, by_kind: "owner", by_thread: null, by_project: null, value: "never" },
+      { version: "2", set_at: 200 },
+      null,
+    ],
+  });
+  assert.deepEqual(got.map((v) => [v.version, v.by_kind, v.by_thread, v.by_project, v.set_at]), [[3, "owner", null, null, 300], [1, "agent", THR, PRJ, 100]]);
+  assert.ok(!JSON.stringify(got).includes("never"), "only what is named is taken");
+  for (const none of [null, undefined, {}, { versions: "x" }, []]) assert.deepEqual(historyOf(none), []);
+});
+
+test("an earlier version says what of its metadata is not as it is now, each by its name, and nothing where its value alone differs", () => {
+  const now = { kind: "password" as const, label: "Acme", meta: { username: "bot@example.com", domains: ["acme.example"] } };
+  assert.deepEqual(versionDiffers(now, now), []);
+  assert.deepEqual(versionDiffers({ ...now, meta: { username: "old@example.com", domains: ["acme.example", "login.acme.example"] } }, now), [{ name: "Username", words: "old@example.com" }, { name: "Websites", words: "acme.example, login.acme.example" }]);
+  assert.deepEqual(versionDiffers({ ...now, label: "Acme staging" }, now), [{ name: "Name", words: "Acme staging" }]);
+  assert.deepEqual(versionDiffers({ ...now, label: null }, now), [], "nothing there then is what it removes");
+  const code = { kind: "totp" as const, label: null, meta: { issuer: "Acme", account: "bot", digits: 6, period: 30 } };
+  assert.deepEqual(versionDiffers(code, { ...code, meta: { ...code.meta, account: "other" } }), [{ name: "Account", words: "bot" }], "the issuer, the same, is not said");
+  assert.deepEqual(versionDiffers({ kind: "custom", label: null, meta: { field_keys: ["id", "key"] } }, { kind: "custom", label: null, meta: { field_keys: ["key"] } }), [{ name: "Fields", words: "id, key" }]);
+});
+
+test("what restoring an earlier version takes away is named, never shown", () => {
+  const now = { kind: "password" as const, label: "Acme", meta: { username: "bot@example.com", domains: ["acme.example"], has_totp: true } };
+  assert.deepEqual(versionRemoves(now, now), []);
+  assert.deepEqual(versionRemoves({ kind: "password", label: null, meta: {} }, now), ["Name", "Username", "Websites", "One-time code"]);
+  assert.deepEqual(versionRemoves({ ...now, meta: { ...now.meta, username: "old@example.com" } }, now), [], "another is not none");
+  assert.deepEqual(versionRemoves(now, { ...now, label: null, meta: null }), [], "what it brings back is no loss");
+  const issuerAlone = { kind: "totp" as const, label: null, meta: { issuer: "Acme" } };
+  assert.deepEqual(versionRemoves(issuerAlone, { ...issuerAlone, meta: { issuer: "Acme", account: "bot" } }), ["Account"], "an issuer never stands in for the account");
+  assert.deepEqual(versionRemoves({ kind: "custom", label: null, meta: { field_keys: ["key"] } }, { kind: "custom", label: null, meta: { field_keys: ["id", "key"] } }), ["id"]);
+});
+
+test("history, restore and whose it is go out by the hub's names, on the line that carries the vault's unlock", async () => {
+  const out: Array<[string, Record<string, unknown>]> = [];
+  // As the app's line does (`vaultLock.ts`): the screen's unlock on each, while a Vault password is on.
+  const line = {
+    read: async (name: string, args: Record<string, unknown>) => (out.push([name, { ...args, settings_token: "vsu_x" }]), { name: args.name, versions: [{ version: 1, set_at: 5, kind: "api_key", by_kind: "agent" }] }),
+    send: (name: string, args: Record<string, unknown>) => (out.push([name, { ...args, settings_token: "vsu_x" }]), "sent" as const),
+  };
+  assert.equal(SECRET_HISTORY_READ, "secret.history");
+  assert.deepEqual((await readSecretHistory(line, { name: "acme" })).map((v) => v.version), [1]);
+  assert.equal(restoreSecretVersion(line, { name: "acme", version: 1 }), "sent");
+  assert.equal(setSecretOwner(line, { name: "acme", owner: `project:${PRJ}` }), "sent");
+  assert.deepEqual(out, [
+    ["secret.history", { name: "acme", settings_token: "vsu_x" }],
+    ["secret.restore_version", { name: "acme", version: 1, settings_token: "vsu_x" }],
+    ["secret.set_owner", { name: "acme", owner: `project:${PRJ}`, settings_token: "vsu_x" }],
+  ]);
+  // None is ever held on the device to be sent later, unasked.
+  for (const name of ["secret.restore_version", "secret.set_owner"]) assert.equal(keptOffDevice(name, { name: "acme" }), true, name);
+});
+
+test("those agents made are a filter of their own", () => {
+  const mine: VaultEntry = { name: "MINE", kind: "api_key" };
+  const theirs: VaultEntry = { name: "ops/key", kind: "api_key", origin: "agent" };
+  assert.deepEqual([mine, theirs].filter((e) => entryInFilter(e, "agent")), [theirs]);
+  assert.equal(filterEntries(searchIndex([mine, theirs]), "", "agent").length, 1);
 });

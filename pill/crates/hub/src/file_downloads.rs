@@ -657,6 +657,11 @@ async fn link_through(record: &crate::record::Record, with: &crate::registry::Re
         (None, Some(_)) if asked.node.is_some() || asked.place.is_some() => return Err("a kept `attachment` is the hub's: name no `node` or `place` with it".into()),
         _ => {}
     }
+    // Then the machine it names, where the caller reads on the hub's alone.
+    let machines = with.machines(record, actor).await?;
+    if let (Some(_), Some(files)) = (&asked.path, way.files.get()) {
+        files.names_one_of(record, actor, &machines, asked.node.as_deref(), asked.place.as_ref()).await?;
+    }
     // Then the relay: connected, and serving this hub's links.
     let relay = relay.ok_or(RELAY_NEEDED)?;
     let status = relay.status();
@@ -676,7 +681,7 @@ async fn link_through(record: &crate::record::Record, with: &crate::registry::Re
                 return Err("a download link is made by the member or a thread".into());
             }
             let files = way.files.get().ok_or("this hub reads no files yet")?.clone();
-            let (pieces, size) = files.agent_pieces(record, actor, path, asked.node.as_deref(), asked.place.as_ref()).await?;
+            let (pieces, size) = files.agent_pieces(record, actor, &machines, path, asked.node.as_deref(), asked.place.as_ref()).await?;
             let name = pieces.name.clone();
             let media_type = crate::file_stream::media_type_of(&name).to_owned();
             (DownloadSource::Pieces(Arc::new(pieces)), size, media_type, name, None)
@@ -1163,7 +1168,7 @@ mod link_tests {
         }
 
         fn with(&self) -> crate::registry::ReadWith<'_> {
-            crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&self.hub.way), stores: None, decider: None, outbox: None }
+            crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&self.hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid }
         }
 
         async fn link(&self, relay: Option<&crate::relay::Relay>, actor: &Actor, args: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -1178,6 +1183,54 @@ mod link_tests {
         fn kept(&self, bytes: &[u8], name: &str) -> pill_proto::AttachmentId {
             crate::attachments::keep_upload(self.stores(), bytes, Some(name), Some("application/zip"), crate::now_ms()).unwrap().id
         }
+    }
+
+    /// The hub's local key alone, once a device is paired, links no file of
+    /// another machine's, whether the relay is there or not; a paired device
+    /// may, and what the hub keeps itself is linked all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_local_key_links_no_file_of_another_machine() {
+        use pill_proto::Shown;
+        let w = World::start("local-key").await;
+        let relay = relay();
+        relay.connected_for_test("wss://relay.example");
+        relay.set_downloads(w.hub.way.downloads.clone());
+        // Through the hub's way in, which tells its key store of them.
+        let node = |name: &'static str, n: u8| {
+            let args = json!({ "name": name, "public_key": format!("sha256:{}", format!("{n:02x}").repeat(32)) });
+            let w = &w;
+            async move {
+                match w.hub.way.send(w.me.clone(), None, "node.pair", args, Vec::new()).await.unwrap().output {
+                    pill_proto::Output::Created { row } => row.id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let own = node("this machine", 1).await;
+        let studio = node("studio", 2).await;
+        let link = |shown: Shown, relay: Option<Arc<crate::relay::Relay>>, args: serde_json::Value| {
+            let w = &w;
+            async move { link_through(&w.hub.record, &crate::registry::ReadWith { shown, ..w.with() }, &w.hub.way, relay.as_deref(), &w.me, args).await }
+        };
+        let there = |node: &str| json!({ "path": "/srv/a.zip", "node": node });
+        let away = |got: Result<serde_json::Value, String>| got.unwrap_err();
+        // None paired: the machine is only away.
+        assert_eq!(away(link(Shown::LocalKey, Some(relay.clone()), there("studio")).await), "studio is away");
+        let phone = w.made("phone", json!({ "name": "device.pair", "args": { "name": "A phone", "public_key": format!("sha256:{}", "5d".repeat(32)) } })).await;
+        // The hub runs no node of its own: no machine at all.
+        for node in ["studio", "this machine"] {
+            assert_eq!(away(link(Shown::LocalKey, Some(relay.clone()), there(node)).await), pill_record::DEVICE_ONLY);
+        }
+        w.hub.record.hub("own-node", Command::HubLocalNode(pill_proto::command::HubLocalNode { node: own.parse().unwrap() })).await.unwrap();
+        for relay in [None, Some(relay.clone())] {
+            for node in ["studio", studio.as_str()] {
+                assert_eq!(away(link(Shown::LocalKey, relay.clone(), there(node)).await), pill_record::DEVICE_ONLY, "{node}");
+            }
+        }
+        assert_eq!(away(link(Shown::LocalKey, Some(relay.clone()), there(&own)).await), "this machine is away", "its own, let through");
+        assert_eq!(away(link(Shown::Device(phone.parse().unwrap()), Some(relay.clone()), there("studio")).await), "studio is away", "a device's, let through");
+        let kept = w.kept(b"bytes", "a.bin");
+        assert!(link(Shown::LocalKey, Some(relay.clone()), json!({ "attachment": kept })).await.is_ok());
     }
 
     /// A relay of this hub's own key, not connected.

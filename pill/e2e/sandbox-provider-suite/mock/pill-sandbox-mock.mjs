@@ -552,7 +552,10 @@ function endpoint(p) {
 /** The edge proxy: checks the key, then pipes bytes to 127.0.0.1:<port> (HTTP and WebSocket alike). */
 function proxyMain(id, port, mode, portFile, certFile, keyFile) {
   const live = new Set();
+  // The edge down for as long as this file is there: nothing gets through, so a link dropped stays away.
+  const downFile = join(boxDir(id), "edge-down");
   const onConnection = (sock) => {
+    if (existsSync(downFile)) return void sock.destroy();
     live.add(sock);
     sock.on("close", () => live.delete(sock));
     sock.on("error", () => {});

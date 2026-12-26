@@ -301,8 +301,12 @@ export async function liveNode(app, { name: called = "Live studio", env: more = 
     approve: (file = "approve") => writeFileSync(join(marks, file), "yes"),
     cut: () => line?.cut(),
     mend: () => line?.mend(),
+    /** Held still, its line up and nothing answered; let go again. */
+    hold: () => proc.kill("SIGSTOP"),
+    free: () => proc.kill("SIGCONT"),
     async stop() {
       line?.close();
+      proc.kill("SIGCONT");
       proc.kill("SIGTERM");
       for (let i = 0; i < 50 && exited === null; i++) await sleep(100);
       if (exited === null) proc.kill("SIGKILL");

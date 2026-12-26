@@ -6,10 +6,11 @@
 //!   posted, an ask raised (or passed on to the member, or released), a Home
 //!   thread's or a discussion's turn ended (one of the member's Discussions,
 //!   or, quietly and within limits, one of the project's Agent Activity), a
-//!   task closed or stuck, a test asked for; and, told by the channels, a
+//!   task closed or stuck, a release found to update to, a test asked for; and, told by the channels, a
 //!   new sender waiting where no line reaches the owner
 //!   ([`Notifications::sender_waiting`]). An ask answered or withdrawn, or a notice dismissed, takes
-//!   its notification off every device ([`DISMISS_KIND`]).
+//!   its notification off every device ([`DISMISS_KIND`]); so does a release
+//!   whose update began, or that is offered no more.
 //! - **Whether it goes, and where.** [`evaluate_notification`], pure: the
 //!   member's master switch, the project's *Can notify you* (and its agents'
 //!   pings), his per-project and per-device overrides, each category, quiet
@@ -123,6 +124,10 @@ pub const PUSH_PATH: &str = "/v1/push/send";
 /// The collapse ids of notifications pushed to one member that the hub
 /// remembers, newest last: a dismissal is pushed only for one of these.
 pub const PUSHED_REMEMBERED: usize = 256;
+/// The collapse id of the release found: a newer one takes its place.
+pub const UPDATE_COLLAPSE_ID: &str = "fleet:update";
+/// Where a release's notification opens: Settings, Updates.
+pub const UPDATES_LINK: &str = "pill://settings/updates";
 /// What a notification of a sealed project says.
 pub const SEALED_BODY: &str = "In a private project";
 
@@ -205,7 +210,10 @@ pub fn evaluate_notification(prefs: &MemberNotificationPrefs, candidate: &Candid
             return Err(Suppressed::QuietHours);
         }
     }
-    if focused_elsewhere && prefs.suppress_when_focused_elsewhere {
+    // A device in front says a release itself, unless the member turned that
+    // off: then nothing there would, and the others are told all the same.
+    let said_there = candidate.category != NotificationCategory::Updates || prefs.updates_in_app;
+    if focused_elsewhere && prefs.suppress_when_focused_elsewhere && said_there {
         return Err(Suppressed::FocusedElsewhere);
     }
     Ok(())
@@ -436,15 +444,19 @@ pub fn read_ping(args: &Value) -> Result<Ping, String> {
     let deep_link = text_of(args, "deep_link", DEEP_LINK_MOST, false)?;
     if let Some(link) = &deep_link {
         if !deep_link_ok(link) {
-            return Err("`deep_link` is a `pill://` link to an inbox item, a thread, a discussion or a task".into());
+            return Err("`deep_link` is a `pill://` link to an inbox item, a thread, a discussion, a task or `pill://settings/updates`".into());
         }
     }
     Ok(Ping { title, body, high, dedupe_key, deep_link })
 }
 
 /// Whether a deep link is one a notification may carry: `pill://` to an
-/// inbox item, a thread, a discussion or a task, never a pairing link.
+/// inbox item, a thread, a discussion or a task, or Settings' Updates
+/// exactly ([`UPDATES_LINK`]); never a pairing link, nor any other setting.
 pub fn deep_link_ok(link: &str) -> bool {
+    if link == UPDATES_LINK {
+        return true;
+    }
     let Some(rest) = link.strip_prefix("pill://") else { return false };
     let Some((kind, id)) = rest.split_once('/') else { return false };
     matches!(kind, "inbox" | "thread" | "discussion" | "task") && !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -738,6 +750,9 @@ pub struct Notifications {
     /// project) but kept apart: a busy coordinator's turns never spend the
     /// pings an agent sends on purpose, nor the other way round.
     activity: Mutex<Limiter>,
+    /// The last release told of for the machines alone: offered again each
+    /// time a machine behind it comes back, it is told of once.
+    catch_up: Mutex<Option<String>>,
     /// Held across each change to what a device's push registration is,
     /// kept and in the record: a registration (from reading the device to
     /// the record taking it, or the kept row let go again), an
@@ -790,6 +805,7 @@ impl Notifications {
             pushed: Mutex::new(HashMap::new()),
             limiter: Mutex::new(Limiter::default()),
             activity: Mutex::new(Limiter::default()),
+            catch_up: Mutex::default(),
             reg_lock: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             paused: Mutex::new(None),
@@ -1031,6 +1047,10 @@ impl Notifications {
                 let Ok(Some(item)) = self.record.read(move |s| s.find::<Item>(&id)).await else { return };
                 self.task(item, event.kind == EventKind::ItemStuck).await;
             }
+            EventKind::UpdateAvailable => self.update_available(&event.detail).await,
+            // Its update began (by the member or by itself): nothing is left
+            // to open Updates for.
+            EventKind::FleetSet if event.detail["fleet"] == "started" => self.dismiss_update().await,
             EventKind::NotificationsTestAsked => {
                 let Ok(member) = MemberId::parse(&id) else { return };
                 let notification = self.notification(NotificationCategory::AgentPings.kind(), "Test notification".into(), "Notifications reach this device.".into(), None, None, None, None);
@@ -1340,6 +1360,42 @@ impl Notifications {
         for member in self.members_for(None).await {
             let out = Outgoing { member, category: Some(category), project: item.project.clone(), words_of: item.project.iter().cloned().collect(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 3600 };
             self.deliver(out, false).await;
+        }
+    }
+
+    /// A release the hub found (`workspace.update_available`), told to every
+    /// member as [`NotificationCategory::Updates`]: its version, and its
+    /// notes' headline. One no longer offered leaves every device, and so
+    /// does one read of late: the row holds another, or none, by then.
+    async fn update_available(self: &Arc<Self>, detail: &Value) {
+        if detail["cleared"] == true {
+            return self.dismiss_update().await;
+        }
+        let Some(version) = detail["version"].as_str() else { return };
+        let read = self.record.read(|s| Ok(s.find::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.update_available))).await;
+        let Ok(Some(offer)) = read else { return };
+        if plain_version(&offer.version) != plain_version(version) {
+            return;
+        }
+        if !offer.updates_hub {
+            let mut told = self.catch_up.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if told.as_deref() == Some(version) {
+                return;
+            }
+            *told = Some(version.to_owned());
+        }
+        let category = NotificationCategory::Updates;
+        let (title, body) = update_words(&offer);
+        let notification = self.notification(category.kind(), title, body, None, Some(UPDATES_LINK.into()), Some(UPDATE_COLLAPSE_ID.into()), None);
+        for member in self.members_for(None).await {
+            let out = Outgoing { member, category: Some(category), project: None, words_of: Vec::new(), notification: notification.clone(), priority: PushPriority::Normal, ttl_secs: 24 * 3600 };
+            self.deliver(out, false).await;
+        }
+    }
+
+    async fn dismiss_update(self: &Arc<Self>) {
+        for member in self.members_for(None).await {
+            self.dismiss(&member, UPDATE_COLLAPSE_ID.to_owned()).await;
         }
     }
 
@@ -1808,6 +1864,8 @@ fn wanted(kind: EventKind) -> bool {
             | EventKind::MemberInAppRead
             | EventKind::ItemClosed
             | EventKind::ItemStuck
+            | EventKind::UpdateAvailable
+            | EventKind::FleetSet
             | EventKind::NotificationsTestAsked
             | EventKind::DevicePushMetaSet
             | EventKind::DeviceRevoked
@@ -1905,6 +1963,22 @@ fn ask_body(ask: &Ask, view: Option<&str>) -> String {
     if line.is_empty() { via } else { format!("{via} · {line}") }
 }
 
+/// A version as a person reads it: with no `v`, nor a build's commit.
+fn plain_version(version: &str) -> &str {
+    let version = version.trim().trim_start_matches('v');
+    version.split('+').next().unwrap_or(version)
+}
+
+/// What a release's notification says: its version, for the machines alone
+/// where the hub runs it already, and its notes' headline (their first
+/// `## …`), else where to go.
+fn update_words(offer: &pill_proto::fleet::UpdateAvailable) -> (String, String) {
+    let version = plain_version(&offer.version);
+    let title = if offer.updates_hub { format!("Pill {version} available") } else { format!("Pill {version} for machines") };
+    let headline = offer.notes.lines().find_map(|line| line.trim().strip_prefix("## ")).map(str::trim).unwrap_or_default();
+    (title, words_or(headline.to_owned(), "Open Updates to review and install."))
+}
+
 /// Whether a project is in a sealed compartment.
 fn is_sealed(store: &pill_record::SqliteStore, project: &Project) -> Result<bool, pill_record::StoreError> {
     Ok(match &project.compartment {
@@ -1936,6 +2010,7 @@ fn sealed_title(category: NotificationCategory) -> &'static str {
         NotificationCategory::TaskDone => "Task update",
         NotificationCategory::AgentPings => "An agent pinged you",
         NotificationCategory::InAppAssistant => "New message",
+        NotificationCategory::Updates => "Update available",
     }
 }
 

@@ -5738,6 +5738,30 @@ fn the_assistant_is_told_a_one_time_secret_is_the_owners_to_confirm() {
     assert!(matches!(w.refused(World::agent(&assistant), answering(&asked.id, &asked.parts[0].id, AnswerValue::Yes)), Rejected::NotAllowed { .. }));
 }
 
+/// A card's share is answered by the owner alone: the assistant is told so,
+/// and how the owner is reached on a channel, never invited to answer it. A
+/// choice of another shape is as any other ask.
+#[test]
+fn the_assistant_is_told_a_cards_share_is_the_owners_to_answer() {
+    let mut w = lines();
+    let assistant = workspace(&w).assistant_thread.unwrap();
+    let helper = helper_of(&mut w, &assistant, "Send the payroll");
+    let share = |options: &[&str]| {
+        let options: Vec<_> = options.iter().map(|id| serde_json::json!({ "id": id, "label": format!("Answer {id}"), "consequence": "As it says." })).collect();
+        new_part("share", serde_json::json!({ "kind": "choice", "question": "Share this card publicly?", "options": options }))
+    };
+    let asked = raised_ask(&w.ok(World::agent(&helper), asking(&helper, vec![share(&["allow_once", "always", "in_app_only", "decline"])])));
+    let other = raised_ask(&w.ok(World::agent(&helper), asking(&helper, vec![share(&["allow_once", "decline"])])));
+    let all = told_to(&w, &assistant);
+    let told = |id: &AskId| all.split("An ask is waiting").filter(|entry| entry.contains(id.as_str())).collect::<Vec<_>>().join("\n");
+    let said = told(&asked.id);
+    assert!(said.contains("only the owner can answer it") && said.contains("never `ask_answer`"), "{said}");
+    assert!(said.contains(&format!("`secret_intake_link` (`mode: \"card_approve\"`, `ask: \"{}\"`)", asked.id)) && said.contains("`channel_send`"), "{said}");
+    assert!(!said.contains("Answer or withdraw it for the owner"), "never invited to answer it: {said}");
+    let said = told(&other.id);
+    assert!(said.contains("Answer or withdraw it for the owner") && !said.contains("card_approve"), "{said}");
+}
+
 /// An ask to run a command quotes it to the assistant with no link's key in
 /// it, nor any part of one where the quote is cut short; the ask itself
 /// keeps it whole, for the member to read and the job to run.

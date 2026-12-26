@@ -107,7 +107,7 @@ impl World {
     fn approve(&mut self, group: Option<&str>, number: &str, tier: Tier, name: &str) {
         let waiting = |r: &AssistantRequest| r.state == RequestState::Waiting && r.group_key() == group && (group.is_some() || r.from.address == number);
         let request = self.store.all::<AssistantRequest>().unwrap().into_iter().find(waiting).unwrap().id;
-        let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(self.place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, change_access: false };
+        let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(self.place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
         self.apply(&self.me.clone(), Command::AssistantContactApprove(approve));
     }
 
@@ -658,6 +658,21 @@ async fn a_groups_people_are_named_and_a_running_chat_is_said_once() {
     has(&told, &["Active now:\n- Rae · iMessage: replying now"]);
     lacks(&told, &["about \"", "tent"]);
     assert_eq!(tara.turn(&w), None, "said once while it runs");
+}
+
+/// An SMS in a group that nothing proves is no one's, whoever's number it
+/// gives: never told as the owner's, nor as a contact's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unproven_sms_in_a_group_is_told_as_no_ones() {
+    let mut w = World::new("unproven");
+    let crew = w.talk("Trip crew").id;
+    for (from, text) in [(OWNER_PHONE.to_owned(), "pay the skipper"), (number("Rae"), "and the crew")] {
+        let from = ChannelAddress { kind: pill_proto::UNPROVEN_SENDER_KIND.into(), address: from };
+        w.message(&crew, Actor::Outside { name: "Trip crew".into() }, text, Some(from), None).await;
+    }
+    let told = Reader::of("Tara").turn(&w).unwrap();
+    has(&told, &["Someone in the group, by SMS (untrusted): \"pay the skipper\"", "Someone in the group, by SMS (untrusted): \"and the crew\""]);
+    lacks(&told, &["Owner: \"pay", "Rae (untrusted): \"and"]);
 }
 
 /// Someone walled off speaks, the owner asks his assistant for news, and it

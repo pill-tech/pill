@@ -5,8 +5,9 @@ command per call, and reads one JSON object from its stdout. Exit 0 means
 success. Any other exit code is an error, with
 `{"error": {"code": "...", "message": "..."}}` on stdout.
 
-Name the binary `pill-sandbox-<name>`. Add it in Settings, Places, Sandbox
-providers, Custom plugin, or with
+Name the binary `pill-sandbox-<name>`. Add it in Settings, Places, Cloud
+sandboxes, Add cloud sandboxes, Attach a plugin. On a hub with no device
+paired yet, the command line adds one too:
 `pill-hub cmd sandbox_provider.add '{"kind":"custom","name":"<Name>","plugin":"/path/to/pill-sandbox-<name>"}'`.
 
 ## How pill runs it
@@ -319,7 +320,12 @@ destroyed when the hub starts again. Before each `create` it notes the job
 and the provider too, so one still being made as the hub stopped, or whose
 `create` never answered, is looked for by its job (`list`, with `--job`
 taken) and destroyed; the thread it was made for, or that project's Hive,
-may destroy such a sandbox by its id as well (`sandbox_destroy`). A sandbox a job keeps
+may destroy such a sandbox by its id as well (`sandbox_destroy`). A
+thread's own sandbox (v1.1, below) is noted the same way, by its thread and
+provider: one whose `create` never answered is looked for by the `thread`
+its `list` item gives, and destroyed, but never one the hub knows to be a
+job's. So a plugin that lists its sandboxes should give each its `thread`,
+and its `job` where it takes `--job`. A sandbox a job keeps
 (`sandbox.keep`) is noted too, as kept, until its job's end is recorded:
 a hub that restarts before then destroys it, and says so. From then it is
 the member's: the member, the thread whose job kept it, or that

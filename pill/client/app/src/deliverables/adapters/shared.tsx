@@ -6,33 +6,49 @@ import { readHeldBounded } from "../localBytes";
 import { useDeliverableHost, type DeliverableHost } from "../hostContext";
 import { isTicketAddress } from "./remint";
 import { decodeText } from "./textEdit";
+import { aborted, isStop, lengthOf, sizeWords, throttled } from "../../files/progress";
+import type { OnProgress, StreamProgress } from "../../files/progress";
+import { StreamProgressBar } from "../../kit/StreamProgressBar";
 import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { DeliverableNoteInfo, SelectorKind, SelectorOf } from "./types";
 
-export type Bytes = { s: "wait" } | { s: "ok"; bytes: Uint8Array } | { s: "big"; size: number } | { s: "no"; why: string; status?: number; dropped?: boolean };
+export { sizeWords };
 
-/** What a file whose read broke off says (`Bytes` `dropped`): worth Try again, never said of a file too large. */
+/**
+ * A file's bytes as an adapter has them. `of`: only the file's start was read, of a file that large (a big table).
+ * `big`: larger than the caller reads whole here (a text read a window at a time, a card's glimpse). `stopped`: the
+ * reader pressed Cancel; read again when asked.
+ */
+export type Bytes =
+  | { s: "wait" }
+  | { s: "ok"; bytes: Uint8Array; of?: number }
+  | { s: "big"; size: number }
+  | { s: "stopped"; size: number | null }
+  | { s: "no"; why: string; status?: number; dropped?: boolean };
+
+/** What a file whose read broke off says (`Bytes` `dropped`): worth Try again. */
 export const DROPPED = { title: "This file didn’t load", detail: "The connection may have dropped" } as const;
 
 /**
- * The bytes at `url`, at most `most` of them (past it the read stops and says how large it was), stopped by `signal`.
- * A refused answer says its HTTP status, so a caller can tell an address that ran out from a file that is gone.
+ * The bytes at `url`, at most `most` of them (past it the read stops and says how large it was), stopped by `signal` and
+ * said as they come in (`onProgress`). A refused answer says its HTTP status, so a caller can tell an address that ran
+ * out from a file that is gone.
  */
-export async function fetchBounded(url: string, most: number, signal: AbortSignal): Promise<Bytes> {
+export async function fetchBounded(url: string, most: number, signal: AbortSignal, onProgress?: OnProgress): Promise<Bytes> {
   // Bytes held on this device (a line through a relay alone), or a stream or a range read over pill.link: read from
   // here, never fetched (`localBytes.ts` `readHeldBounded`): a stream's address is a token-bearing proxy, no CORS.
-  const held = await readHeldBounded(url, most, signal);
+  const held = await readHeldBounded(url, most, signal, onProgress);
   if (held) return held;
   const res = await fetch(url, { signal, referrerPolicy: "no-referrer" });
   if (!res.ok) return { s: "no", why: res.status === 404 ? "This file isn’t there anymore" : "This file couldn’t be read", status: res.status };
-  return readBounded(res, most, signal);
+  return readBounded(res, most, signal, onProgress);
 }
 
 /** A response's body, read up to `most` bytes; past it, the read stops and says how large it was. */
-async function readBounded(res: Response, most: number, signal: AbortSignal): Promise<Bytes> {
-  const said = Number(res.headers.get("content-length") ?? "");
-  if (Number.isFinite(said) && said > most) {
+async function readBounded(res: Response, most: number, signal: AbortSignal, onProgress?: OnProgress): Promise<Bytes> {
+  const said = lengthOf(res);
+  if (said !== null && said > most) {
     // Nothing of it is read: the body is let go, not left to download behind the notice.
     await res.body?.cancel().catch(() => undefined);
     return { s: "big", size: said };
@@ -42,34 +58,49 @@ async function readBounded(res: Response, most: number, signal: AbortSignal): Pr
     const buf = new Uint8Array(await res.arrayBuffer());
     return buf.byteLength > most ? { s: "big", size: buf.byteLength } : { s: "ok", bytes: buf };
   }
-  const chunks: Uint8Array[] = [];
+  // Its size said: read straight into place, so a large file is never held twice. Grown where it was not, or was wrong.
+  let out = new Uint8Array(said ?? 64 << 10);
   let total = 0;
   for (;;) {
-    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+    if (signal.aborted) throw aborted();
     const { done, value } = await reader.read();
     if (done) break;
-    total += value.byteLength;
-    if (total > most) {
+    if (total + value.byteLength > most) {
       await reader.cancel().catch(() => undefined);
-      return { s: "big", size: total };
+      return { s: "big", size: total + value.byteLength };
     }
-    chunks.push(value);
+    if (total + value.byteLength > out.byteLength) {
+      const grown = new Uint8Array(Math.max(out.byteLength * 2, total + value.byteLength));
+      grown.set(out.subarray(0, total));
+      out = grown;
+    }
+    out.set(value, total);
+    total += value.byteLength;
+    onProgress?.({ loaded: total, total: said !== null && said >= total ? said : null });
   }
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.byteLength;
-  }
-  return { s: "ok", bytes: out };
+  return { s: "ok", bytes: total === out.byteLength ? out : out.slice(0, total) };
+}
+
+/** How a file's bytes are read from its address: `fetchBounded` with a most, or an adapter's own way. */
+export type ReadBytes = (url: string, signal: AbortSignal, onProgress: OnProgress) => Promise<Bytes>;
+
+/** A file's bytes as they are read (`useStream`): what is in, how far it has got while it is read, and its Cancel. */
+export interface Stream {
+  bytes: () => Bytes;
+  /** How far the read under way has got; null before its first bytes, and once it ended. */
+  progress: () => StreamProgress | null;
+  /** Lets go of the read under way: `bytes` is then `stopped`. */
+  cancel: () => void;
 }
 
 /**
- * The bytes at `url()`, at most `most`, read again when the address changes, or when `again()` does (the same address
- * read afresh: Try again, or a re-mint that gave the same address back); the read in flight is cancelled.
+ * The bytes at `url()` as `read` reads them, read again when the address changes, or when `again()` does (the same
+ * address read afresh: Try again, Load after a Cancel, or a re-mint that gave the same address back); the read in
+ * flight is cancelled. How far it has got is a signal of its own, so nothing drawn from the bytes wakes as they come in.
  */
-export function useBytes(url: () => string, most: number, again?: () => number): () => Bytes {
+export function useStream(url: () => string, read: ReadBytes, again?: () => number): Stream {
   const [state, setState] = createSignal<Bytes>({ s: "wait" }, { ownedWrite: true });
+  const [progress, setProgress] = createSignal<StreamProgress | null>(null, { ownedWrite: true });
   let ctl: AbortController | undefined;
   onCleanup(() => ctl?.abort());
   // Memos: the read starts again only when the address itself (or the ask to read it again) changes, never when what
@@ -81,13 +112,39 @@ export function useBytes(url: () => string, most: number, again?: () => number):
     const mine = new AbortController();
     ctl = mine;
     setState({ s: "wait" });
+    setProgress(null);
     if (!u) return void setState({ s: "no", why: "This file has no address to read" });
-    fetchBounded(u, most, mine.signal).then(
-        (b) => !mine.signal.aborted && setState(b),
-        (e: unknown) => !mine.signal.aborted && setState({ s: "no", why: e instanceof Error && e.name === "AbortError" ? "Stopped" : "This file couldn’t be read", ...(e instanceof Error && e.name === "AbortError" ? {} : { dropped: true }) }),
-      );
+    const said = throttled((p) => !mine.signal.aborted && void setProgress(p));
+    const land = (b: Bytes) => {
+      said.stop();
+      if (mine.signal.aborted) return;
+      setState(b);
+      setProgress(null);
+    };
+    read(u, mine.signal, said).then(land, (e: unknown) =>
+      land(
+        isStop(e)
+          ? { s: "no", why: "Stopped" }
+          : // Read, but there is no room here for it: reading it again would find none either.
+            e instanceof RangeError
+            ? { s: "no", why: "Not enough memory on this device" }
+            : { s: "no", why: "This file couldn’t be read", dropped: true },
+      ),
+    );
   });
-  return state;
+  const cancel = () => {
+    if (untrack(state).s !== "wait") return;
+    ctl?.abort();
+    const at = untrack(progress);
+    setState({ s: "stopped", size: at?.total ?? null });
+    setProgress(null);
+  };
+  return { bytes: state, progress, cancel };
+}
+
+/** `useStream` of a file read whole, at most `most` bytes: its bytes alone. */
+export function useBytes(url: () => string, most: number, again?: () => number): () => Bytes {
+  return useStream(url, (u, signal, onProgress) => fetchBounded(u, most, signal, onProgress), again).bytes;
 }
 
 /**
@@ -123,15 +180,19 @@ export function useReread(dropped: () => boolean, url: () => string, again: (fre
   return retry;
 }
 
-/** `useBytes`, with Try again for a read that broke off (`useReread`): `dropped` says it did. */
-export function useBytesAgain(url: () => string, most: number): { bytes: () => Bytes; dropped: () => boolean; retry: () => void } {
+/**
+ * `useStream` with Try again for a read that broke off (`useReread`): `dropped` says it did. `retry` also reads one the
+ * reader cancelled. `most`: the most read whole, or an adapter's own way of reading.
+ */
+export function useBytesAgain(url: () => string, most: number | ReadBytes): Stream & { dropped: () => boolean; retry: () => void } {
   const [turn, setTurn] = createSignal(0, { ownedWrite: true });
-  const bytes = useBytes(url, most, turn);
+  const read: ReadBytes = typeof most === "number" ? (u, signal, onProgress) => fetchBounded(u, most, signal, onProgress) : most;
+  const stream = useStream(url, read, turn);
   const dropped = () => {
-    const b = bytes();
+    const b = stream.bytes();
     return b.s === "no" && !!b.dropped;
   };
-  return { bytes, dropped, retry: useReread(dropped, url, () => setTurn((n) => n + 1)) };
+  return { ...stream, dropped, retry: useReread(dropped, url, () => setTurn((n) => n + 1)) };
 }
 
 /** A file's text: UTF-8, or UTF-16 by its byte-order mark (the mark dropped). */
@@ -139,21 +200,6 @@ export const textOf = (bytes: Uint8Array): string => {
   const t = decodeText(bytes);
   return t.charCodeAt(0) === 0xfeff ? t.slice(1) : t;
 };
-
-/**
- * A byte count as people read it, word for word as a Files row says it (`files/explorer.ts` `bytes`): 1 KB is 1024
- * bytes, one decimal under 10 and none from 10 ("812 B", "1.5 KB", "256 KB", "4.9 MB", "12 MB"), and a size that would
- * round to 1024 of a unit said in the next one ("1 MB", never "1024 KB"). Its own copy: this layer imports nothing
- * outside it.
- */
-export function sizeWords(n: number): string {
-  if (n < 1024) return `${n} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let v = n / 1024;
-  let u = 0;
-  while (v >= 1023.5 && u < units.length - 1) (v /= 1024), u++;
-  return `${v < 10 ? Math.round(v * 10) / 10 : Math.round(v)} ${units[u]}`;
-}
 
 /** Where a file that can't be drawn says why, plainly, with an action when there is one. */
 export function Notice(props: { title: string; detail?: string; action?: { label: string; run: () => void }; children?: JSX.Element }): JSX.Element {
@@ -221,6 +267,70 @@ export function DroppedCard(props: { why: string; retry: () => void }): JSX.Elem
         </button>
         <DownloadButton />
       </div>
+    </div>
+  );
+}
+
+/**
+ * A file still being read into a view: its own quiet words (`opening`, or a picture's own wait) until the read has run a
+ * moment, then how far it has got, with Cancel. In a card (`inline`), whose crop is inert, the wait alone.
+ */
+export function Streaming(props: { name: string; progress: StreamProgress | null; onCancel?: () => void; opening?: string; wait?: JSX.Element; inline?: boolean }): JSX.Element {
+  const wait = () => props.wait ?? <p class="dla-wait">{props.opening}</p>;
+  // Until the first bytes are in there is nothing to draw a bar of: the wait stands.
+  return (
+    <Show when={!props.inline && props.progress !== null} fallback={wait()}>
+      <StreamProgressBar class="dla-stream" progress={props.progress} label={props.name} onCancel={props.onCancel} fallback={wait()} />
+    </Show>
+  );
+}
+
+/**
+ * What a file is, in a token each (its kind, its size), with what can be pressed: in a view's place while its bytes are
+ * not read (the reader cancelled them, or they did not come), and in a card, whose crop is inert, the tokens alone.
+ * `said`: what went wrong, in the kind's place.
+ */
+export function FileTile(props: { kind: string; size: number | null; icon?: string; said?: string | null; action?: { label: string; run: () => void }; download?: { run: () => void; busy: () => boolean }; inline?: boolean }): JSX.Element {
+  const host = useDeliverableHost();
+  /**
+   * The caller's Download, where no surface lends one; else the surface's own, but beside another press only where the
+   * surface's bar has none of its own: never the same button twice.
+   */
+  const save = () => props.download ?? (host?.download && !(props.action && host.downloadInBar?.()) ? { run: () => void host.download?.(), busy: () => !!host.downloading?.() } : null);
+  const size = () => (props.size !== null && props.size > 0 ? sizeWords(props.size) : "");
+  return (
+    <div class={props.inline ? "dlv-fallback dla-tile" : "dlv-fallback dla-tile is-opened"}>
+      <Glyph i={props.icon ?? "i-doc"} class="ic dlv-fallback-i" />
+      <p class="dlv-fallback-why" role={props.said ? "alert" : undefined}>
+        {props.said ?? props.kind}
+      </p>
+      <Show when={props.said || size()}>
+        <p class="dlv-fallback-meta">
+          <Show when={props.said}>
+            <span>{props.kind}</span>
+          </Show>
+          <Show when={size()}>
+            <span>{size()}</span>
+          </Show>
+        </p>
+      </Show>
+      <Show when={!props.inline && (props.action || save())}>
+        <div class={props.action ? "dlv-fallback-actions is-pair" : "dlv-fallback-actions"}>
+          <Show when={props.action}>
+            {(a) => (
+              <button type="button" class="dlv-btn is-primary" data-load="" onClick={() => a().run()}>
+                {a().label}
+              </button>
+            )}
+          </Show>
+          <Show when={save()}>
+            <button type="button" class={props.action ? "dlv-btn" : "dlv-btn is-primary"} data-download="" aria-disabled={save()?.busy() ? "true" : undefined} onClick={() => save()?.run()}>
+              <Glyph i="i-dl" />
+              Download
+            </button>
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }

@@ -74,17 +74,24 @@
 //!    the hub by the release. A hub running the newest release already
 //!    offers that build to machines behind it alone ([`node_catch_up`],
 //!    `updates_hub: false`), rolled out with the hub left out.
+//! 9. Auto-update starts a rollout only while its schedule is open
+//!    (`Workspace::auto_update_schedule`); a member's start is never held to
+//!    it. Apart from it, a workspace may have the release offered downloaded
+//!    ahead of time (`Workspace::auto_update_download`): its files are
+//!    fetched and checked onto the hub's disk ([`Fleet::download_ahead`]),
+//!    where a rollout finds them. Nothing is installed, and no machine is
+//!    told anything.
 //!
 //! [`step`] is the whole decision, pure: the tests drive it over 300
 //! nodes. [`Fleet`] gives it the world and does what it says.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use pill_proto::fleet::{AutoUpdate, FailureCode, FleetAutoStart, FleetCounts, FleetProgress, FleetRollout, NodeLastError, NodeUpdate, NodeUpdateState, RolloutState, UpdateAvailable, UpdateChecked, UpdateOrder, UpdateProgress, UpdateReport, UpdateStage, CAP_SELF_UPDATE};
+use pill_proto::fleet::{AutoUpdate, AutoUpdateSchedule, DownloadState, FailureCode, FleetAutoStart, FleetCounts, FleetProgress, FleetRollout, NodeLastError, NodeUpdate, NodeUpdateState, RolloutState, UpdateAvailable, UpdateChecked, UpdateDownload, UpdateOrder, UpdateProgress, UpdateReport, UpdateStage, CAP_SELF_UPDATE};
 use pill_proto::{Actor, Command, Millis, Node, NodeId, Thread, Workspace, WORKSPACE_KEY};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -198,6 +205,83 @@ pub const CHECK_DEBOUNCE_MS: u64 = 15_000;
 /// the record skipped it) is tried again for the same offer no sooner than
 /// this: never at every tick.
 pub const AUTO_RETRY_MS: Millis = 15 * 60_000;
+
+/// A release file fetched ahead of time: the version whose manifest lists
+/// it, its name and its size.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileAhead {
+    pub version: String,
+    pub name: String,
+    pub size: u64,
+}
+
+/// The release files a rollout of `release` would need now, each once: the
+/// hub's own for its system (`hub_system`; None when the hub is not updated
+/// by it, or does not swap itself), then one for each system of the
+/// connected machines it would update. `node`: the node build it names, when
+/// the machines take that instead of it; None with one named that is not
+/// held, and then no machine's file is known yet.
+pub fn files_ahead(release: &Release, node: Option<&Release>, hub_system: Option<(&str, &str)>, running: &str, channel: &str, views: &[NodeView], local: Option<&str>) -> Vec<FileAhead> {
+    fn add(files: &mut Vec<FileAhead>, of: &Release, os: &str, arch: &str) {
+        let Some(artifact) = of.manifest.artifact(os, arch, "cli") else { return };
+        let file = FileAhead { version: of.manifest.version.clone(), name: artifact.name.clone(), size: artifact.size };
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    let mut files = Vec::new();
+    if let Some((os, arch)) = hub_system {
+        add(&mut files, release, os, arch);
+    }
+    let Some(build) = (if release.manifest.names_older_node_build() { node } else { Some(release) }) else { return files };
+    // As a rollout enrols them: a release that is the hub's alone leaves out
+    // a machine that runs the build it names; any other, one at its version.
+    let wanted = if hub_only(release.manifest.interrupts_threads, &release.manifest.node_version, running) { &release.manifest.node_version } else { &build.manifest.version };
+    let platforms = platforms_of(&build.manifest);
+    let systems: BTreeSet<(&str, &str)> =
+        views.iter().filter(|v| reaches_with(v, local, channel, wanted, &build.manifest, &platforms)).map(|v| (v.os.as_str(), v.arch.as_str())).collect();
+    for (os, arch) in systems {
+        add(&mut files, build, os, arch);
+    }
+    files
+}
+
+/// The versions whose files stay when those `newest` took the place of are
+/// let go: the rollout's (the record's, and the book's, which may be a
+/// step behind it) and the node build its machines take, the one sandboxes
+/// take, and `newest` with the node build it names.
+fn kept_of(book: &Book, rollout: Option<&FleetRollout>, newest: &Release) -> Vec<String> {
+    let mut keep = vec![book.target.clone(), node_target_of(book), newest.manifest.version.clone(), newest.manifest.node_version.clone()];
+    keep.extend(book.last_sandbox_target.clone());
+    keep.extend(rollout.map(|r| r.target_version.clone()));
+    keep.extend(book.pinned.iter().flat_map(|p| [p.version.clone(), p.node_target().to_owned()]));
+    keep.retain(|version| !version.is_empty());
+    keep
+}
+
+/// The release being downloaded ahead of time, or the last one that was
+/// ([`Fleet::ahead`]).
+struct Ahead {
+    channel: String,
+    status: UpdateDownload,
+    /// The files on disk and checked.
+    held: BTreeSet<FileAhead>,
+    /// When it last failed: tried again [`AUTO_RETRY_MS`] after.
+    failed_at: Option<Millis>,
+    /// Which try this is, never the same twice: a word of an earlier one is
+    /// passed over.
+    n: u64,
+    /// The try under way, stopped with it.
+    task: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
 
 /// A node as one step sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1727,6 +1811,15 @@ pub struct Fleet {
     /// tried in, and when: tried again only for another offer or mode, or
     /// [`AUTO_RETRY_MS`] after ([`Fleet::maybe_auto_start`]).
     last_auto_attempt: Mutex<Option<(AutoAttempt, Millis)>>,
+    /// The release downloaded ahead of time ([`Fleet::download_ahead`]).
+    ahead: Mutex<Option<Ahead>>,
+    /// A test's word that the hub swaps itself, which no test's process
+    /// does (`pill-watchdog` runs none).
+    #[cfg(test)]
+    swaps: AtomicBool,
+    /// A test's word of the free bytes on the hub's disk.
+    #[cfg(test)]
+    free: Mutex<Option<u64>>,
     /// The release cloud sandboxes take now ([`refresh_sandbox_target`]),
     /// worked out each time the book is kept: read on every sandbox
     /// dispatch, so never behind the book's lock, which a tick holds
@@ -1779,6 +1872,11 @@ impl Fleet {
             looked_after_done: Mutex::default(),
             warm_pins: Mutex::default(),
             last_auto_attempt: Mutex::default(),
+            ahead: Mutex::default(),
+            #[cfg(test)]
+            swaps: AtomicBool::new(false),
+            #[cfg(test)]
+            free: Mutex::default(),
             sandbox_target: Mutex::new(sandbox_target),
             sandbox_marks: crate::sandbox_bin::FollowMarks::default(),
         })
@@ -2096,7 +2194,177 @@ impl Fleet {
         }
         if self.maybe_auto_start(&ws).await {
             self.wake();
+            return;
         }
+        self.download_ahead(&ws).await;
+    }
+
+    /// The release offered fetched and checked onto the hub's disk ahead of
+    /// its rollout, where the workspace asks for it
+    /// (`Workspace::auto_update_download`): never installed, and no machine
+    /// told. On a task of its own, one at a time, so the tick never waits.
+    /// Turned off, or another release offered, the fetch under way stops.
+    /// One that failed is tried again [`AUTO_RETRY_MS`] later; at once for
+    /// another release, or once turned off and on. Nothing begins during a
+    /// rollout, which fetches its own files; a fetch under way as one starts
+    /// goes on, and the rollout waits on that fetch, never on a second.
+    async fn download_ahead(self: &Arc<Self>, ws: &Workspace) {
+        if !ws.auto_update_download {
+            self.lock_ahead().take();
+            return;
+        }
+        if ws.fleet.as_ref().is_some_and(|f| matches!(f.state, RolloutState::Rolling | RolloutState::Paused)) {
+            return;
+        }
+        let channel = &ws.release_channel;
+        if ws.update_available.is_none() && self.releases.held_latest(channel).is_none() {
+            self.lock_ahead().take();
+            return;
+        }
+        let views = self.views().await;
+        let local = ws.local_node.as_ref().map(|n| n.to_string());
+        let (checked_at, _) = self.last_look();
+        let Some(offer) = self.live_available(ws.update_available.clone(), views.as_deref(), local.as_deref(), channel, checked_at) else {
+            self.lock_ahead().take();
+            return;
+        };
+        // The machines not to be read now: the hub's own file all the same,
+        // theirs at a later tick.
+        if views.is_none() && !offer.updates_hub {
+            return;
+        }
+        let views = views.unwrap_or_default();
+        // From the manifests held or on the hub's disk, which the look that
+        // found the release kept: never fetched here.
+        let Some(release) = self.releases.stored_release(&offer.version, channel) else { return };
+        let node = if release.manifest.names_older_node_build() { self.releases.stored_release(&release.manifest.node_version, channel).filter(|n| fresh(&n.manifest)) } else { None };
+        let hub_system = (offer.updates_hub && self.swaps_self()).then(|| (pill_release::manifest::this_os(), pill_release::manifest::this_arch()));
+        let files = files_ahead(&release, node.as_ref(), hub_system, &self.releases.running, channel, &views, local.as_deref());
+        let version = release.manifest.version.clone();
+        let now = crate::now_ms();
+        let mut ahead = self.lock_ahead();
+        if ahead.as_ref().is_some_and(|a| a.status.version != version || a.channel != *channel) {
+            *ahead = None;
+        }
+        // Said, never left out: a screen would wait for a download that
+        // never comes. A machine that comes behind the release ends it.
+        if files.is_empty() {
+            if ahead.as_ref().is_none_or(|a| a.status.state != DownloadState::NotNeeded) {
+                let status = UpdateDownload { version, state: DownloadState::NotNeeded, ready: 0, total: 0, bytes_done: 0, bytes_total: None, code: None };
+                *ahead = Some(Ahead { channel: channel.clone(), status, held: BTreeSet::new(), failed_at: None, n: 0, task: None });
+            }
+            return;
+        }
+        if let Some(a) = ahead.as_ref() {
+            let waits = match a.status.state {
+                DownloadState::Downloading => true,
+                DownloadState::Failed => a.failed_at.is_some_and(|at| now.saturating_sub(at) < AUTO_RETRY_MS),
+                // A machine of another system may have come since.
+                _ => files.iter().all(|f| a.held.contains(f)),
+            };
+            if waits {
+                return;
+            }
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let total: u64 = files.iter().map(|f| f.size).sum();
+        let status = UpdateDownload { version, state: DownloadState::Downloading, ready: 0, total: files.len() as u32, bytes_done: 0, bytes_total: Some(total), code: None };
+        // What an earlier try holds stays on disk: said again as it is checked.
+        let mut next = Ahead { channel: channel.clone(), status, held: BTreeSet::new(), failed_at: None, n, task: None };
+        let fleet = self.clone();
+        let task = tokio::spawn(async move { fleet.fetch_ahead(n, release, node, files).await });
+        next.task = Some(task.abort_handle());
+        *ahead = Some(next);
+    }
+
+    fn lock_ahead(&self) -> std::sync::MutexGuard<'_, Option<Ahead>> {
+        self.ahead.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Changes how try `n` stands; false, and nothing, once another took
+    /// its place.
+    fn set_ahead(&self, n: u64, change: impl FnOnce(&mut Ahead)) -> bool {
+        let mut ahead = self.lock_ahead();
+        match ahead.as_mut().filter(|a| a.n == n) {
+            Some(a) => {
+                change(a);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// One try of [`Fleet::download_ahead`]: `files` of `release` and of the
+    /// node build it names, one after another.
+    async fn fetch_ahead(&self, n: u64, release: Release, node: Option<Release>, files: Vec<FileAhead>) {
+        let version = release.manifest.version.clone();
+        let failed = |code: FailureCode, why: &str| {
+            eprintln!("pill-hub: v{version} could not be downloaded ahead of its update ({code:?}): {why}");
+            self.set_ahead(n, |a| {
+                a.status.state = DownloadState::Failed;
+                a.status.code = Some(code);
+                a.failed_at = Some(crate::now_ms());
+                a.task = None;
+            });
+        };
+        // Never the disk's last room, which the hub's databases need.
+        let missing: u64 = files.iter().filter(|f| !self.releases.has_file(&f.version, &f.name)).map(|f| f.size).sum();
+        if missing > 0 && !warm_space_ok(self.free_bytes(), missing) {
+            return failed(FailureCode::NoSpace, "too little free disk space");
+        }
+        let mut before = 0u64;
+        for file in files {
+            let of = node.as_ref().filter(|node| node.manifest.version == file.version).unwrap_or(&release);
+            let said = |progress: UpdateProgress| {
+                if let Some(bytes) = progress.bytes_done {
+                    self.set_ahead(n, |a| a.status.bytes_done = before + bytes.min(file.size));
+                }
+            };
+            if let Err((code, why)) = self.releases.artifact_coded(of, &file.name, &said).await {
+                return failed(code, &why);
+            }
+            before += file.size;
+            let ours = self.set_ahead(n, |a| {
+                a.status.bytes_done = before;
+                a.status.ready += 1;
+                a.held.insert(file.clone());
+            });
+            if !ours {
+                return;
+            }
+        }
+        if self.set_ahead(n, |a| {
+            a.status.state = DownloadState::Ready;
+            a.task = None;
+        }) {
+            eprintln!("pill-hub: v{version} is downloaded and checked, ready to install");
+            self.drop_superseded(&release).await;
+        }
+    }
+
+    /// Lets go of the files of the releases `newest`, downloaded ahead, took
+    /// the place of, but for what a rollout or a sandbox may still ask for
+    /// ([`kept_of`]). Not while a rollout is under way, nor on a record that
+    /// could not be read. The workspace is read now: one started since the
+    /// download began may not be in the book yet. The book is held until the
+    /// files are gone, so none is planned between the two.
+    async fn drop_superseded(&self, newest: &Release) {
+        let Some(ws) = self.workspace().await else { return };
+        if ws.fleet.as_ref().is_some_and(|f| matches!(f.state, RolloutState::Rolling | RolloutState::Paused)) {
+            return;
+        }
+        let book = self.lock();
+        self.releases.drop_superseded(&newest.manifest.version, &kept_of(&book, ws.fleet.as_ref(), newest));
+    }
+
+    /// The free bytes on the hub's disk, if they can be told.
+    fn free_bytes(&self) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(free) = *self.free.lock().unwrap() {
+            return Some(free);
+        }
+        crate::places::free_bytes(&self.data)
     }
 
     /// One step of the rollout `ws` holds (`rollout`).
@@ -2300,6 +2568,10 @@ impl Fleet {
     /// The hub swaps its own binaries when its turn comes: the desktop app
     /// does not run it, and `pill-watchdog` does.
     fn swaps_self(&self) -> bool {
+        #[cfg(test)]
+        if self.swaps.load(Ordering::Relaxed) {
+            return true;
+        }
         !self.desktop_managed && crate::phase::supervised()
     }
 
@@ -3040,6 +3312,9 @@ impl Fleet {
             "check_code": check_code,
             "redpill_enabled": self.redpill_enabled.load(Ordering::Relaxed),
             "auto_update": ws.as_ref().map(|w| w.auto_update).unwrap_or_default(),
+            "auto_update_schedule": ws.as_ref().map(|w| w.auto_update_schedule.clone()).unwrap_or_default(),
+            "auto_update_download": ws.as_ref().is_some_and(|w| w.auto_update_download),
+            "download": ws.as_ref().filter(|w| w.auto_update_download).and_then(|_| self.lock_ahead().as_ref().map(|a| a.status.clone())),
         })
     }
 
@@ -3074,7 +3349,7 @@ impl Fleet {
         let views = self.views().await;
         let (checked_at, _) = self.last_look();
         let available = self.live_available(ws.update_available.clone(), views.as_deref(), local.as_deref(), &channel, checked_at);
-        let Some(start) = auto_start_of(ws.auto_update, available.as_ref(), &channel, ws.fleet.as_ref(), self.swaps_self(), &self.releases.running) else { return false };
+        let Some(start) = auto_start_of(ws.auto_update, available.as_ref(), &channel, ws.fleet.as_ref(), self.swaps_self(), &self.releases.running, &ws.auto_update_schedule, schedule_minute(ws, crate::now_ms())) else { return false };
         let Some(available) = available else { return false };
         let now = crate::now_ms();
         {
@@ -3950,11 +4225,21 @@ pub async fn status(record: &Record, with: &crate::registry::ReadWith<'_>, actor
         // No hub's fleet to ask: the app's default, the track switcher hidden.
         "redpill_enabled": false,
         "auto_update": ws.auto_update,
+        "auto_update_schedule": ws.auto_update_schedule,
+        "auto_update_download": ws.auto_update_download,
+        "download": null,
     }))
 }
 
+/// The minute after midnight at `now` where auto-update's schedule is read:
+/// its own zone, else the workspace's.
+fn schedule_minute(ws: &Workspace, now: Millis) -> u16 {
+    crate::notifications::local_minute(now, ws.auto_update_schedule.timezone.as_deref().unwrap_or(&ws.timezone))
+}
+
 /// What auto-update starts of the update offered now (`available`, on
-/// `channel`): None while it is off, nothing is offered, the release
+/// `channel`): None while it is off, its schedule is not open at
+/// `local_minute` ([`schedule_minute`]), nothing is offered, the release
 /// interrupts threads under `non_interrupting`, a rollout is under way,
 /// the same offer's rollout halted, was cancelled or is done (the member
 /// resumes or starts that one), or the offer updates the hub alone on a
@@ -3968,8 +4253,21 @@ pub async fn status(record: &Record, with: &crate::registry::ReadWith<'_>, actor
 /// rest of the rollout is; the record keys its own check on the version as
 /// said (`v` aside). The hub's is the looser match, so it never starts what
 /// the record's loop guard would let through again.
-pub fn auto_start_of(mode: AutoUpdate, available: Option<&UpdateAvailable>, channel: &str, rollout: Option<&FleetRollout>, hub_swaps_self: bool, hub_running: &str) -> Option<FleetAutoStart> {
+#[allow(clippy::too_many_arguments)]
+pub fn auto_start_of(
+    mode: AutoUpdate,
+    available: Option<&UpdateAvailable>,
+    channel: &str,
+    rollout: Option<&FleetRollout>,
+    hub_swaps_self: bool,
+    hub_running: &str,
+    schedule: &AutoUpdateSchedule,
+    local_minute: u16,
+) -> Option<FleetAutoStart> {
     let available = available?;
+    if !schedule.allows_now(local_minute) {
+        return None;
+    }
     match mode {
         AutoUpdate::Off => return None,
         AutoUpdate::NonInterrupting if available.interrupts_threads => return None,
@@ -4242,7 +4540,7 @@ pub(crate) mod tests {
         let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
         let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
-        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let status = status(&record, &with, &Actor::Hub, Value::Null).await.unwrap();
         assert_eq!(status["redpill_enabled"], json!(false), "{status}");
         assert_eq!(status["channel"], json!("stable"), "{status}");
@@ -5628,12 +5926,12 @@ pub(crate) mod tests {
     fn auto_update_starts_only_what_its_mode_allows_and_nothing_tried_and_stopped() {
         let quiet = offer("v0.2.0", false, true, true);
         let loud = offer("0.2.0", true, true, true);
-        let started = |mode, available: &UpdateAvailable, rollout: Option<&FleetRollout>, swaps| auto_start_of(mode, Some(available), "stable", rollout, swaps, FROM);
+        let started = |mode, available: &UpdateAvailable, rollout: Option<&FleetRollout>, swaps| auto_start_of(mode, Some(available), "stable", rollout, swaps, FROM, &AutoUpdateSchedule::default(), 0);
         let want = FleetAutoStart { version: "0.2.0".into(), channel: "stable".into(), include_hub: true };
 
         // Off, or nothing offered: nothing.
         assert_eq!(started(AutoUpdate::Off, &quiet, None, true), None);
-        assert_eq!(auto_start_of(AutoUpdate::All, None, "stable", None, true, FROM), None);
+        assert_eq!(auto_start_of(AutoUpdate::All, None, "stable", None, true, FROM, &AutoUpdateSchedule::default(), 0), None);
         // An update of the hub no newer than the hub runs: never tried. A
         // catch-up of the machines alone is of the release the hub runs.
         for same_or_older in ["0.1.0", "v0.1.0+1a2b3c4", "0.0.9"] {
@@ -5675,8 +5973,376 @@ pub(crate) mod tests {
         assert_eq!(started(AutoUpdate::All, &quiet, None, false), Some(want), "the machines still have something to do");
     }
 
+    /// Inside its window alone, whatever the mode: the schedule holds back
+    /// only what the mode and the rollout would let start.
+    #[test]
+    fn auto_update_starts_only_while_its_schedule_is_open() {
+        use pill_proto::fleet::AutoUpdateTiming;
+        let quiet = offer("0.2.0", false, true, true);
+        let night = AutoUpdateSchedule { timing: AutoUpdateTiming::Night, ..Default::default() };
+        let at = |mode, schedule: &AutoUpdateSchedule, minute| auto_start_of(mode, Some(&quiet), "stable", None, true, FROM, schedule, minute).is_some();
+        assert!(at(AutoUpdate::All, &night, 120) && at(AutoUpdate::NonInterrupting, &night, 299));
+        assert!(!at(AutoUpdate::All, &night, 119) && !at(AutoUpdate::All, &night, 300) && !at(AutoUpdate::Off, &night, 120));
+        assert!(at(AutoUpdate::All, &AutoUpdateSchedule::default(), 720));
+    }
+
+    /// The window is read in the schedule's zone, else the workspace's.
+    #[tokio::test]
+    async fn a_schedules_window_is_read_in_its_own_zone_else_the_workspaces() {
+        use crate::nodes::door_tests::{scratch, with_a_node};
+        let dir = scratch("auto-zone");
+        let (record, owner, _node, _transcripts) = with_a_node(&dir).await;
+        let _ = owner;
+        let mut ws = row(&record).await;
+        // Noon UTC.
+        let noon = 1_800_000_000_000 - (1_800_000_000_000 % 86_400_000) + 12 * 3_600_000;
+        ws.timezone = "Asia/Dubai".into();
+        assert_eq!(schedule_minute(&ws, noon), 16 * 60);
+        ws.auto_update_schedule.timezone = Some("Asia/Tokyo".into());
+        assert_eq!(schedule_minute(&ws, noon), 21 * 60);
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn set_downloads(record: &Record, owner: &pill_proto::MemberId, on: bool) {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let set = Command::WorkspaceSetAutoUpdate(pill_proto::fleet::SetAutoUpdate { auto_download: Some(on), ..Default::default() });
+        let id = format!("downloads-{}", N.fetch_add(1, Ordering::Relaxed));
+        record.apply(pill_proto::Envelope::new(id, Actor::Member { member: owner.clone() }, set)).await.unwrap();
+    }
+
+    fn cli(version: &str, os: &str, arch: &str, bytes: &[u8], mirror: &Path) -> pill_release::Artifact {
+        use sha2::{Digest, Sha256};
+        let name = format!("pill-v{version}-{os}-{arch}.tar.gz");
+        let url = format!("file://{}", mirror.join(&name).display());
+        pill_release::Artifact { name, os: os.into(), arch: arch.into(), kind: "cli".into(), sha256: pill_release::trust::hex(&Sha256::digest(bytes)), size: bytes.len() as u64, url, mirrors: vec![] }
+    }
+
+    /// `redpill`'s newest on `mirror`: `version`, with a file for this
+    /// system (put there when `there`), signed.
+    fn publish_with_file(mirror: &Path, version: &str, seq: u64, bytes: &[u8], there: bool) -> String {
+        let (text, _) = signed_redpill(version, seq, version, u64::MAX / 2);
+        let mut manifest = pill_release::Manifest::parse(text.as_bytes()).unwrap();
+        let artifact = cli(version, pill_release::manifest::this_os(), pill_release::manifest::this_arch(), bytes, mirror);
+        let name = artifact.name.clone();
+        manifest.artifacts = vec![artifact];
+        let text = manifest.render();
+        let sig = pill_release::sshsig::sign_ed25519(&pill_release::keys::test::redpill_primary(), text.as_bytes(), pill_release::MANIFEST_NAMESPACE);
+        std::fs::create_dir_all(mirror.join("channels")).unwrap();
+        std::fs::write(mirror.join("channels/redpill.json"), &text).unwrap();
+        std::fs::write(mirror.join("channels/redpill.json.sig"), &sig).unwrap();
+        if there {
+            std::fs::write(mirror.join(&name), bytes).unwrap();
+        }
+        name
+    }
+
+    /// Ticks until the download said settles, then answers it.
+    async fn settled_download(fleet: &Arc<Fleet>) -> Value {
+        for _ in 0..500 {
+            fleet.tick().await;
+            let said = fleet.status(&Default::default(), None).await["download"].clone();
+            if said["state"] == "ready" || said["state"] == "failed" {
+                return said;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the download never settled");
+    }
+
+    /// The release offered is fetched and checked onto the disk once the
+    /// workspace asks for it, and nothing more: no rollout, no swap, nothing
+    /// staged. Turned off, it is said no more; a newer release is fetched in
+    /// its place and the older one's file let go; a failure waits, and is
+    /// tried at once after off and on.
+    #[tokio::test]
+    async fn a_release_offered_is_downloaded_ahead_and_never_installed() {
+        use crate::nodes::door_tests::{scratch, with_a_node};
+        let dir = scratch("ahead");
+        let data = dir.join("fleet");
+        std::fs::create_dir_all(&data).unwrap();
+        pill_release::keys::test::seed_trust(&data).unwrap();
+        let mirror = dir.join("mirror");
+        let first = publish_with_file(&mirror, "0.2.0-redpill.4", 4, b"the first build", true);
+        let (record, owner, _node, _transcripts) = with_a_node(&dir).await;
+        follow(&record, &owner, "redpill").await;
+        let mut fleet = Fleet::new(&data, "0.1.0").with_release_check(None);
+        Arc::get_mut(&mut Arc::get_mut(&mut fleet).unwrap().releases).unwrap().on_mirror(format!("file://{}", mirror.display()));
+        let _ = fleet.record.set(record.clone());
+        fleet.swaps.store(true, Ordering::Relaxed);
+        fleet.check_now().await;
+        let held = data.join("releases/v0.2.0-redpill.4").join(&first);
+
+        // Off, as it is by default: nothing is fetched, nothing said.
+        fleet.tick().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!held.exists());
+        let status = fleet.status(&Default::default(), None).await;
+        assert_eq!((&status["download"], &status["auto_update_download"]), (&Value::Null, &json!(false)));
+
+        set_downloads(&record, &owner, true).await;
+        let said = settled_download(&fleet).await;
+        assert_eq!(said, json!({ "version": "0.2.0-redpill.4", "state": "ready", "ready": 1, "total": 1, "bytes_done": 15, "bytes_total": 15 }));
+        assert_eq!(std::fs::read(&held).unwrap(), b"the first build");
+        for _ in 0..3 {
+            fleet.tick().await;
+        }
+        assert_eq!(fleet.releases.fetches()[&first], 1, "fetched once");
+        assert!(row(&record).await.fleet.is_none(), "no rollout");
+        assert!(fleet.swap.borrow().is_none() && !data.join("upgrade").exists(), "no swap asked");
+
+        // Off: said no more. What is on disk stays, and is found again.
+        set_downloads(&record, &owner, false).await;
+        fleet.tick().await;
+        assert!(fleet.status(&Default::default(), None).await["download"].is_null());
+        set_downloads(&record, &owner, true).await;
+        assert_eq!(settled_download(&fleet).await["state"], "ready");
+        assert_eq!(fleet.releases.fetches()[&first], 1, "not fetched again");
+
+        // A newer release whose file is not there: failed, as a code, and
+        // not tried at every tick.
+        let second = publish_with_file(&mirror, "0.2.0-redpill.5", 5, b"the second build", false);
+        *fleet.looked.lock().unwrap() = None;
+        fleet.check_now().await;
+        let said = settled_download(&fleet).await;
+        assert_eq!((&said["version"], &said["state"], &said["code"]), (&json!("0.2.0-redpill.5"), &json!("failed"), &json!("fetch_failed")));
+        for _ in 0..3 {
+            fleet.tick().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(fleet.releases.fetches()[&second], 1, "waits before it tries again");
+        assert!(held.exists(), "the older file stays until the newer is there");
+
+        // There now, and turned off and on: tried at once.
+        publish_with_file(&mirror, "0.2.0-redpill.5", 5, b"the second build", true);
+        set_downloads(&record, &owner, false).await;
+        fleet.tick().await;
+        set_downloads(&record, &owner, true).await;
+        assert_eq!(settled_download(&fleet).await["state"], "ready");
+        for _ in 0..100 {
+            if !held.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!held.exists(), "the release it took the place of is let go");
+        assert!(data.join("releases/v0.2.0-redpill.4/manifest.json").is_file(), "its manifest is not");
+        assert!(data.join("releases/v0.2.0-redpill.5").join(&second).is_file());
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fleet of `redpill` on a mirror offering one release with a file for
+    /// this system, downloads ahead turned on.
+    async fn asked_ahead(name: &str) -> (PathBuf, Arc<Fleet>, Record, pill_proto::MemberId, String, crate::transcripts::Transcripts) {
+        use crate::nodes::door_tests::{scratch, with_a_node};
+        let dir = scratch(name);
+        let data = dir.join("fleet");
+        std::fs::create_dir_all(&data).unwrap();
+        pill_release::keys::test::seed_trust(&data).unwrap();
+        let mirror = dir.join("mirror");
+        let file = publish_with_file(&mirror, "0.2.0-redpill.4", 4, b"the first build", true);
+        let (record, owner, _node, transcripts) = with_a_node(&dir).await;
+        follow(&record, &owner, "redpill").await;
+        let mut fleet = Fleet::new(&data, "0.1.0").with_release_check(None);
+        Arc::get_mut(&mut Arc::get_mut(&mut fleet).unwrap().releases).unwrap().on_mirror(format!("file://{}", mirror.display()));
+        let _ = fleet.record.set(record.clone());
+        fleet.check_now().await;
+        set_downloads(&record, &owner, true).await;
+        (dir, fleet, record, owner, file, transcripts)
+    }
+
+    /// A hub that does not swap itself, with no machine to update, fetches
+    /// nothing and says so: never a file it cannot install as ready, nor a
+    /// screen left waiting.
+    #[tokio::test]
+    async fn a_hub_that_does_not_swap_itself_downloads_nothing_for_itself_and_says_so() {
+        let (dir, fleet, record, _owner, file, _transcripts) = asked_ahead("ahead-no-swap").await;
+        for _ in 0..3 {
+            fleet.tick().await;
+            let said = fleet.status(&Default::default(), None).await["download"].clone();
+            assert_eq!(said, json!({ "version": "0.2.0-redpill.4", "state": "not_needed", "ready": 0, "total": 0, "bytes_done": 0 }));
+        }
+        assert!(!fleet.releases.fetches().contains_key(&file));
+        // It swaps itself now: fetched at the next tick.
+        fleet.swaps.store(true, Ordering::Relaxed);
+        assert_eq!(settled_download(&fleet).await["state"], "ready");
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Never the disk's last room: refused below the margin (a tenth of the
+    /// download, at least 1 GiB), as its own code, and nothing fetched.
+    #[tokio::test]
+    async fn a_download_ahead_is_refused_below_the_disk_margin() {
+        const GIB: u64 = 1 << 30;
+        let (dir, fleet, record, owner, file, _transcripts) = asked_ahead("ahead-space").await;
+        fleet.swaps.store(true, Ordering::Relaxed);
+        let size = b"the first build".len() as u64;
+        *fleet.free.lock().unwrap() = Some(GIB + size - 1);
+        let said = settled_download(&fleet).await;
+        assert_eq!((&said["state"], &said["code"]), (&json!("failed"), &json!("no_space")));
+        assert!(!fleet.releases.fetches().contains_key(&file), "nothing fetched");
+        // One byte more is enough.
+        *fleet.free.lock().unwrap() = Some(GIB + size);
+        set_downloads(&record, &owner, false).await;
+        fleet.tick().await;
+        set_downloads(&record, &owner, true).await;
+        assert_eq!(settled_download(&fleet).await["state"], "ready");
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `version`'s folder under `data`, as the hub keeps a release: its
+    /// manifest, signature and one file.
+    fn kept_release(data: &Path, version: &str) -> PathBuf {
+        let dir = data.join("releases").join(format!("v{version}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (text, sig) = signed_redpill(version, 1, version, u64::MAX / 2);
+        let mut manifest = pill_release::Manifest::parse(text.as_bytes()).unwrap();
+        // One that names the manifest's own files would still not take them.
+        manifest.artifacts = ["build.tar.gz", "manifest.json", "manifest.json.sig"].map(|name| pill_release::Artifact { name: name.into(), ..cli(version, "linux", "x86_64", b"x", data) }).to_vec();
+        std::fs::write(dir.join("manifest.json"), manifest.render()).unwrap();
+        std::fs::write(dir.join("manifest.json.sig"), sig).unwrap();
+        std::fs::write(dir.join("build.tar.gz"), b"x").unwrap();
+        dir
+    }
+
+    /// What the clean-up never takes: the running version and those before
+    /// it, the newest and those past it, a rollout's target (the record's
+    /// though the book is a step behind, and the book's), its node build,
+    /// the one sandboxes take, and any manifest.
+    #[tokio::test]
+    async fn the_cleanup_never_takes_a_file_that_may_still_be_asked_for() {
+        use crate::nodes::door_tests::scratch;
+        let dir = scratch("superseded");
+        let all = ["0.0.9", "0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.2.0", "0.3.0"];
+        let folders: BTreeMap<&str, PathBuf> = all.iter().map(|v| (*v, kept_release(&dir, v))).collect();
+        let releases = Releases::new(&dir, "0.1.0");
+        let release = |version: &str, node_version: &str| {
+            let (text, sig) = signed_redpill(version, 1, node_version, u64::MAX / 2);
+            Release { manifest: pill_release::Manifest::parse(text.as_bytes()).unwrap(), bytes: text.into_bytes(), signatures: vec![sig] }
+        };
+        let mut pinned = Pinned::of(&release("0.1.2", "0.1.3")).unwrap();
+        pinned.node_release = PinnedNode::of(&release("0.1.3", "0.1.3"));
+        let book = Book { target: "0.1.2".into(), pinned: Some(pinned), last_sandbox_target: Some("0.1.4".into()), ..Book::default() };
+        let rollout = FleetRollout { target_version: "v0.1.5".into(), ..cancelled_rollout() };
+        let newest = release("0.2.0", "0.2.0");
+        releases.drop_superseded(&newest.manifest.version, &kept_of(&book, Some(&rollout), &newest));
+        let gone: Vec<&str> = folders.iter().filter(|(_, d)| !d.join("build.tar.gz").exists()).map(|(v, _)| *v).collect();
+        assert_eq!(gone, ["0.1.1", "0.1.6"], "only what nothing may ask for");
+        for (version, folder) in &folders {
+            assert!(folder.join("manifest.json").is_file() && folder.join("manifest.json.sig").is_file(), "{version}'s manifest stays");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A rollout started while the download went on, not yet in the book:
+    /// nothing is let go. Once it is off, its target's files still stay.
+    #[tokio::test]
+    async fn the_cleanup_waits_for_a_rollout_started_meanwhile() {
+        let (dir, fleet, record, owner, _file, _transcripts) = asked_ahead("superseded-rollout").await;
+        let member = Actor::Member { member: owner.clone() };
+        let (mid, old) = (kept_release(&fleet.data, "0.1.5"), kept_release(&fleet.data, "0.1.4"));
+        let start = Command::FleetUpdateStart(pill_proto::fleet::FleetUpdateStart { version: Some("0.1.5".into()), include_hub: true });
+        record.apply(pill_proto::Envelope::new("start-mid", member.clone(), start)).await.unwrap();
+        assert_ne!(fleet.lock().target, "0.1.5", "the book is a step behind");
+        let newest = fleet.releases.held_latest("redpill").unwrap();
+        fleet.drop_superseded(&newest).await;
+        assert!(mid.join("build.tar.gz").exists() && old.join("build.tar.gz").exists(), "a rollout is under way");
+        let cancel = Command::FleetUpdateCancel(pill_proto::command::NoArgs::default());
+        record.apply(pill_proto::Envelope::new("cancel-mid", member, cancel)).await.unwrap();
+        fleet.drop_superseded(&newest).await;
+        assert!(mid.join("build.tar.gz").exists(), "the last rollout's target");
+        assert!(!old.join("build.tar.gz").exists());
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hub's own update joins a download already under way: its bytes
+    /// move the update's progress on and put its deadline off, as those of a
+    /// fetch it began itself would, and the file is fetched once.
+    #[tokio::test]
+    async fn an_update_that_joins_a_download_under_way_shows_its_progress() {
+        use crate::nodes::door_tests::scratch;
+        let dir = scratch("joined");
+        let mut fleet = Fleet::new(&dir, FROM);
+        let bytes: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
+        let (url, server) = crate::release::slow_file(bytes.clone(), 20, Duration::from_millis(30)).await;
+        Arc::get_mut(&mut Arc::get_mut(&mut fleet).unwrap().releases).unwrap().over_http();
+        let (text, sig) = signed_redpill(TO, 1, TO, u64::MAX / 2);
+        let mut manifest = pill_release::Manifest::parse(text.as_bytes()).unwrap();
+        manifest.artifacts = vec![pill_release::Artifact { url, ..cli(TO, "linux", "x86_64", &bytes, &dir) }];
+        let name = manifest.artifacts[0].name.clone();
+        let release = Release { manifest, bytes: Vec::new(), signatures: vec![sig] };
+
+        let rollout = FleetRollout { include_hub: true, ..rolling_rollout() };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        *fleet.lock() = Book { target: TO.into(), started_at: rollout.started_at, hub: staging, ..Book::default() };
+
+        let ahead = {
+            let (fleet, release, name) = (fleet.clone(), release.clone(), name.clone());
+            tokio::spawn(async move { fleet.releases.artifact(&release, &name).await })
+        };
+        while !fleet.releases.fetches().contains_key(&name) {
+            tokio::task::yield_now().await;
+        }
+        let seen = Mutex::new(Vec::new());
+        let said = |progress: UpdateProgress| {
+            fleet.hub_progress(&rollout, progress);
+            let hub = fleet.lock().hub.clone();
+            seen.lock().unwrap().push((hub.progress.and_then(|p| p.bytes_done), hub.at));
+        };
+        fleet.releases.artifact_coded(&release, &name, &said).await.unwrap();
+        ahead.await.unwrap().unwrap();
+        server.abort();
+        let seen = seen.into_inner().unwrap();
+        let done: Vec<u64> = seen.iter().filter_map(|(bytes, _)| *bytes).collect();
+        assert!(done.len() >= 3 && done.windows(2).all(|w| w[0] <= w[1]) && done.last() > done.first(), "its bytes, rising: {done:?}");
+        assert!(seen.iter().all(|(_, at)| *at > 1_000), "its deadline is put off by each");
+        assert_eq!(fleet.releases.fetches()[&name], 1, "fetched once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Which files are fetched ahead: the hub's own, and one for each system
+    /// of the machines a rollout would update now, each once.
+    #[test]
+    fn the_files_fetched_ahead_are_those_a_rollout_would_need_each_once() {
+        let mirror = Path::new("/mirror");
+        let release = |version: &str, node_version: &str| {
+            let (text, _) = signed_redpill(version, 1, node_version, u64::MAX / 2);
+            let mut manifest = pill_release::Manifest::parse(text.as_bytes()).unwrap();
+            manifest.artifacts = [("linux", "x86_64"), ("linux", "aarch64"), ("macos", "aarch64")].iter().map(|(os, arch)| cli(version, os, arch, b"x", mirror)).collect();
+            Release { manifest, bytes: Vec::new(), signatures: Vec::new() }
+        };
+        let machine = |id: &str, os: &str, arch: &str, version: &str| NodeView { version: version.into(), os: os.into(), arch: arch.into(), channel: "redpill".into(), connected: true, capable: true, ..NodeView { id: id.into(), ..NodeView::default() } };
+        let views = [
+            machine("a", "linux", "x86_64", "0.1.0"),
+            machine("b", "macos", "aarch64", "0.1.0"),
+            machine("c", "macos", "aarch64", "0.1.0"),
+            NodeView { connected: false, ..machine("away", "linux", "aarch64", "0.1.0") },
+            NodeView { sandbox: true, ..machine("sandbox", "linux", "aarch64", "0.1.0") },
+            NodeView { channel: "stable".into(), ..machine("other-track", "linux", "aarch64", "0.1.0") },
+            machine("done", "linux", "aarch64", "0.2.0"),
+            machine("local", "linux", "aarch64", "0.1.0"),
+            machine("no-build", "windows", "x86_64", "0.1.0"),
+        ];
+        let names = |release: &Release, node: Option<&Release>, hub| files_ahead(release, node, hub, "0.1.0", "redpill", &views, Some("local")).into_iter().map(|f| f.name).collect::<Vec<_>>();
+        let whole = release("0.2.0", "0.2.0");
+        assert_eq!(names(&whole, None, Some(("linux", "x86_64"))), ["pill-v0.2.0-linux-x86_64.tar.gz", "pill-v0.2.0-macos-aarch64.tar.gz"], "the hub's is a machine's too: once");
+        assert_eq!(names(&whole, None, None), ["pill-v0.2.0-linux-x86_64.tar.gz", "pill-v0.2.0-macos-aarch64.tar.gz"]);
+        // Hub-only, naming the node build every machine but none runs: that
+        // build's files, never the release's own.
+        let hub_only = release("0.3.0", "0.1.5");
+        let build = release("0.1.5", "0.1.5");
+        assert_eq!(names(&hub_only, Some(&build), Some(("linux", "x86_64"))), ["pill-v0.3.0-linux-x86_64.tar.gz", "pill-v0.1.5-linux-x86_64.tar.gz", "pill-v0.1.5-macos-aarch64.tar.gz"]);
+        assert_eq!(names(&hub_only, None, Some(("linux", "x86_64"))), ["pill-v0.3.0-linux-x86_64.tar.gz"], "the build not held yet: the hub's alone");
+        // One every machine runs already: nothing for them.
+        assert_eq!(names(&release("0.3.0", "0.1.0"), Some(&release("0.1.0", "0.1.0")), None), Vec::<String>::new());
+    }
+
     async fn set_auto(record: &Record, owner: &pill_proto::MemberId, to: AutoUpdate) {
-        let set = Command::WorkspaceSetAutoUpdate(pill_proto::fleet::SetAutoUpdate { auto_update: to });
+        let set = Command::WorkspaceSetAutoUpdate(pill_proto::fleet::SetAutoUpdate::mode(to));
         record.apply(pill_proto::Envelope::new(format!("auto-{to:?}-{}", crate::now_ms()), Actor::Member { member: owner.clone() }, set)).await.unwrap();
     }
 
@@ -5787,7 +6453,7 @@ pub(crate) mod tests {
     fn auto_update_waits_for_a_cancelled_rollout_to_settle_and_its_cancels_go_out_first() {
         let cancelled = cancelled_rollout();
         let newer = offer("0.3.0", false, true, true);
-        assert!(auto_start_of(AutoUpdate::All, Some(&newer), "stable", Some(&cancelled), true, FROM).is_some(), "the offer alone would start");
+        assert!(auto_start_of(AutoUpdate::All, Some(&newer), "stable", Some(&cancelled), true, FROM, &AutoUpdateSchedule::default(), 0).is_some(), "the offer alone would start");
         let mut book = mid_rollout_book(1_000);
         let mut views = mid_rollout_views();
         let first = step(&mut book, &cancelled, &views, None, &hub_side(), 2_000, DEADLINE);

@@ -34,6 +34,7 @@ import type { AssistantData, ContactThread, ThreadMessage, ThreadPage } from "./
 import { HANDLE_FIELD, PUBLIC_CARDS_NAME, TIER_NAME, accessArg, capsOf, channelKind, clockOf, dayHeading, dayMonth, docsLine, handleRefusal, hiveMindOf, hiveMindWords, lineIcon, memberWikis, memberWikisLine, normalHandle, privacyNote, pressSaver, privateOf, publicCardsArgs, publicCardsNote, publicCardsOffered, publicCardsOn, removeWords, capsSaver, seedFineTune, tierOf, when, wikiModeOf, withEarlier } from "./logic";
 import type { CapKey, CapValue, Caps, CapsSaver, Choice, Tier } from "./logic";
 import { AccessChoice, Badge, Changes, DoNow, GROUP_CHAT, NO_CHAT, NameInPlace, PEOPLE_HINT, Pic, Sel, WhereItRuns, groupLine, memberShown, nameShown, openChatName, say } from "./parts";
+import { hasFeature } from "../features";
 import { offline, useSelfOnly } from "./Lines";
 import { AssistantAvatar } from "./AssistantAvatar";
 import { FindBar, FindButton } from "../thread/search/FindBar";
@@ -44,7 +45,7 @@ import { shownAddress } from "../settings/channelPlugins";
 import { isGroup, listedMembers, memberNamesOf, namesMembers, namesSender, sendersOf } from "../chat/parts";
 import { SenderName, senderNaming } from "../chat/SenderName";
 import type { Naming } from "../chat/parts";
-import { isGroup as hubGroup, memberNameArgs, membersOfRow, renameArgs, sameHandle, senderAside, senderHover, senderLabel } from "../chat/group";
+import { isGroup as hubGroup, memberNameArgs, membersOfRow, renameArgs, sameHandle, senderAside, senderHover, senderLabel, senderParts } from "../chat/group";
 
 const GROUPS: ReadonlyArray<readonly [Tier, string]> = [
   ["owner", "You"],
@@ -292,6 +293,15 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     if (!out.ok) say(out.reason);
     return out.ok;
   };
+  /** Whether an SMS in their name is taken as theirs. Asked of someone with a number who does more than chat, on a hub that holds one. */
+  const smsIn = () => (props.c.access as Row | undefined)?.sms === true;
+  const takesSms = () => hasFeature("owner_sms_policy") && !group() && (smsIn() || ((tier() === "trusted" || tier() === "custom") && addresses(props.c).some((a) => str(a.kind) === "phone")));
+  const setSms = async (on: boolean) => {
+    const name = nameOf(props.c);
+    const out = await act("assistant.contact.update", { contact: id(), sms: on });
+    if (!out.ok) return void sayRefused(name, out.reason);
+    say(on ? `SMS from ${name}'s number let in` : `SMS from ${name}'s number now waits in Requests`, auditOf(out));
+  };
   const block = async () => {
     const out = await act("assistant.contact.block", { contact: id() });
     say(out.ok ? `Blocked ${nameOf(props.c)}` : out.reason, auditOf(out));
@@ -535,6 +545,23 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
                 </ul>
               </Show>
             </div>
+            <Show when={takesSms()}>
+              <div class="ads" data-sec="sms">
+                <div class="akv">
+                  <div>
+                    <span class="ak">
+                      SMS from their number
+                      <span class="aq" id={`asms-${id()}`}><bdi>Reaches your assistant as them. Anyone can send an SMS in their name.</bdi></span>
+                    </span>
+                    <span class="av">
+                      <Toggle class="u-switch" checked={smsIn()} disabled={offline()} aria-label="SMS from their number" aria-describedby={`asms-${id()}`} onCheckedChange={(on: boolean) => void setSms(on)}>
+                        <i />
+                      </Toggle>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </Show>
             <div class="ads" data-sec="place">
               <WhereItRuns name={`place-${id()}`} value={str((props.c.access as Row | undefined)?.runs_at) || null} groups={ctx.groups()} places={ctx.d.places()} nodes={ctx.d.nodes()} localNode={ctx.localNode()} loading={!ctx.d.workspace()} live onPick={moveTo} />
             </div>
@@ -1074,6 +1101,11 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
     if (m.from === "you") return "You";
     return props.owner ? "You" : (sender(m)?.shown ?? first());
   };
+  /** An SMS in a group that nothing proves: the name it came under, and its mark, drawn beside it (`senderParts`). */
+  const bySms = (m: ThreadMessage) => {
+    const w = m.name || props.owner ? null : sender(m);
+    return w?.source === "sms" ? senderParts(w) : null;
+  };
   // Two of a group's people are two runs, even when they are called the same.
   const whoKey = (m: ThreadMessage) => `${label(m)}\u0001${sender(m)?.key ?? ""}`;
   // The reader's own side, on the right: the owner's messages on his chat, else the assistant's (or your agent's).
@@ -1205,17 +1237,20 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
                               <Show
                                 when={!m().name && namesSender(props.group, sender(m())) ? sender(m()) : null}
                                 fallback={
-                                  <b class={{ own: !!sender(m())?.is_owner, prov: sender(m())?.source === "provider", anon: !m().name && sender(m())?.source === "address" }} title={senderHover(sender(m()))}>
-                                    <Show when={!props.owner && sender(m())?.source === "provider" ? sender(m()) : null} fallback={label(m())}>
-                                      {(w) => (
-                                        <>
-                                          <span aria-hidden="true">~</span>
-                                          {w().name}
-                                          <span class="sr">{senderAside(w())}</span>
-                                        </>
-                                      )}
-                                    </Show>
-                                  </b>
+                                  <>
+                                    <b class={{ own: !!sender(m())?.is_owner, prov: sender(m())?.source === "provider", anon: !m().name && sender(m())?.source === "address", sms: sender(m())?.source === "sms" }} title={senderHover(sender(m()))}>
+                                      <Show when={!props.owner && sender(m())?.source === "provider" ? sender(m()) : null} fallback={bySms(m())?.[0] ?? label(m())}>
+                                        {(w) => (
+                                          <>
+                                            <span aria-hidden="true">~</span>
+                                            {w().name}
+                                            <span class="sr">{senderAside(w())}</span>
+                                          </>
+                                        )}
+                                      </Show>
+                                    </b>
+                                    <Show when={bySms(m())}>{(parts) => <span class="amark">{parts()[1]}</span>}</Show>
+                                  </>
                                 }
                               >
                                 {(w) => <SenderName naming={naming} at={keyOf(m())} who={w()} />}

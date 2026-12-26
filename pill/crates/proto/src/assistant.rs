@@ -529,6 +529,10 @@ pub struct ContactAccess {
     /// The pre-approval they were approved by, if one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preapproval: Option<PreapprovalId>,
+    /// An SMS in their name is taken as theirs: the owner let one in, or
+    /// said so. Off, it is held, as anyone can send one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sms: bool,
 }
 
 /// A person's agent, reached at its own addresses but the same contact.
@@ -615,6 +619,34 @@ pub struct UnknownPolicy {
     /// For `hold_silent`: one digest a day of what is waiting.
     #[serde(default)]
     pub daily_digest: bool,
+    /// An SMS from the owner's own handle counts as his. Off: it is held, as
+    /// anyone can send one in his name. Left out, it stays as it was.
+    ///
+    /// None is off, and what a client from before it sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_sms: Option<bool>,
+}
+
+impl UnknownPolicy {
+    /// Whether an SMS from the owner's own number is taken as his.
+    pub fn lets_owner_sms_in(&self) -> bool {
+        self.owner_sms == Some(true)
+    }
+
+    /// Whether the owner's address on a message proves he sent it.
+    pub fn proves_owner(&self, transport: Option<Transport>) -> bool {
+        self.lets_owner_sms_in() || transport != Some(Transport::Basic)
+    }
+
+    /// Whether a contact's address on a message is taken as proof: on an SMS
+    /// only once the owner let one of theirs in, or where they only chat.
+    pub fn proves(&self, contact: &Contact, transport: Option<Transport>) -> bool {
+        match contact.tier() {
+            Tier::Owner => self.proves_owner(transport),
+            Tier::ReadOnly => true,
+            _ => transport != Some(Transport::Basic) || contact.lets_sms_in(),
+        }
+    }
 }
 
 fn bundle_default() -> Millis {
@@ -629,6 +661,7 @@ impl Default for UnknownPolicy {
             quiet_hours: None,
             bundle_ms: bundle_default(),
             daily_digest: false,
+            owner_sms: None,
         }
     }
 }
@@ -1102,6 +1135,12 @@ pub fn group_speaker(sender: &GroupSender) -> String {
     if name.is_empty() { "them".to_owned() } else { format!("{GROUP_SPEAKER}{name}") }
 }
 
+/// The `kind` a group message's sender address is kept under in a thread's
+/// transcript when it came by SMS and nothing proves who sent it
+/// ([`crate::QueuedMessage::via_unproven`]): read as no one's, the owner's
+/// or a contact's, whoever is reached at the address.
+pub const UNPROVEN_SENDER_KIND: &str = "unproven_sms";
+
 /// Who wrote in a group, as told apart ([`resolve_group_sender`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupSender {
@@ -1114,6 +1153,19 @@ pub struct GroupSender {
     pub contact_id: Option<ContactId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_name: Option<String>,
+}
+
+impl GroupSender {
+    /// The same sender where the message came by SMS and nothing proves
+    /// they sent it: never the owner, nor a contact, and said so. The owner's
+    /// address is said as the bare address, anyone else's by the name it is
+    /// known by, cut where it is too long for the mark to be kept with it.
+    pub fn unproven(self, from: &ChannelAddress) -> GroupSender {
+        const MARK: &str = " (SMS, unverified)";
+        let most = crate::rows::GROUP_MEMBER_NAME_MOST - MARK.len();
+        let name = Some(untrusted(&self.display_name, most)).filter(|name| !self.is_owner && !name.is_empty()).unwrap_or_else(|| untrusted(&from.address, most));
+        GroupSender { display_name: format!("{name}{MARK}"), is_owner: false, contact_id: None, contact_name: None }
+    }
 }
 
 /// Who wrote `from` on `channel` in `group`, by the first that names them:
@@ -1298,6 +1350,10 @@ pub struct HeldMessage {
     /// passed on as the provider's own once the message is released.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub minted: bool,
+    /// What it came by, where the line said: `basic` is an SMS, which proves
+    /// nothing of who sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<Transport>,
 }
 
 /// A reply the owner sent once without approving the sender.
@@ -1330,7 +1386,7 @@ pub struct AssistantRequest {
     /// one-tap handle confirmation, never granted by the name alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maybe: Option<PreapprovalId>,
-    /// Once approved: the contact.
+    /// Once approved: the contact, kept while more from there waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact: Option<ContactId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2633,6 +2689,9 @@ pub struct ContactApprove {
     /// Left false, they keep the access and place they had.
     #[serde(default)]
     pub change_access: bool,
+    /// Held messages to release, by id (left out: all); the rest wait.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
 }
 
 /// Change a contact's tier (a preset, or Fine-tune with its capabilities).
@@ -2668,6 +2727,9 @@ pub struct ContactAssistantUpdate {
     /// A group's people named in it (empty name clears).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_names: Vec<GroupMemberName>,
+    /// SMS in their name taken as theirs. Left out, unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sms: Option<bool>,
 }
 
 /// One person of a group named in it.
@@ -3296,6 +3358,16 @@ mod tests {
         }
         assert!(who(&group, "+15550100", None).is_owner, "still the owner under a name of his own");
         // Another line's person is no one here.
+        // By SMS, which anyone can send in someone's name: neither, and said so.
+        let unproven = |from: &str| who(&group, from, None).unproven(&phone(from));
+        for (from, said) in [("+15550100", "+15550100 (SMS, unverified)"), ("+15550112", "Uncle Ali (SMS, unverified)"), ("+15550188", "+15550188 (SMS, unverified)")] {
+            let sender = unproven(from);
+            assert_eq!(sender, GroupSender { display_name: said.into(), is_owner: false, contact_id: None, contact_name: None });
+            assert_eq!(group_speaker(&sender), format!("group:{said}"));
+        }
+        // However long the name they chose, the mark is kept with it.
+        let long = who(&group, "+15550188", Some(&"x".repeat(300))).unproven(&phone("+15550188"));
+        assert!(group_speaker(&long).ends_with("xxx (SMS, unverified)"), "{long:?}");
         assert_eq!(resolve_group_sender(&group, &contacts, None, "telegram", &phone("+15550112"), None).display_name, "+15550112");
     }
 

@@ -74,6 +74,11 @@ fn message(from: &str, id: &str, parts: Value) -> Value {
     json!({ "method": "received", "params": { "from": { "kind": "phone", "address": from }, "at": now_ms(), "id": id, "parts": parts, "transport": "rich" } })
 }
 
+fn sms(mut message: Value) -> Value {
+    message["params"]["transport"] = json!("basic");
+    message
+}
+
 #[test]
 fn the_members_files_are_fetched_by_the_plugin_and_strangers_never_are() {
     let scratch = Scratch::new("spec2-files");
@@ -103,9 +108,10 @@ fn the_members_files_are_fetched_by_the_plugin_and_strangers_never_are() {
     let probe = json!({ "emit": [] });
     wait("the channel, running", SOON, || (post(&address, path, &probe) == 200).then_some(()));
 
-    // A stranger's photo, a stranger's group, and a file named by an
-    // address the hub could reach: none is fetched.
+    // A stranger's photo, a stranger's group, an SMS in the member's name,
+    // and a file named by an address the hub could reach: none is fetched.
     let strangers = json!({ "emit": [
+        sms(message(MEMBER, "b-1", json!([{ "kind": "text", "text": "by SMS" }, { "kind": "image", "media_ref": "bytes:12", "mime": "image/png" }]))),
         message(STRANGER, "s-1", json!([{ "kind": "text", "text": "hi, who is this?" }, { "kind": "image", "media_ref": "bytes:10", "mime": "image/png" }])),
         { "method": "received", "params": {
             "from": { "kind": "phone", "address": MEMBER }, "at": now_ms(), "id": "g-1",
@@ -171,6 +177,23 @@ fn the_members_files_are_fetched_by_the_plugin_and_strangers_never_are() {
     std::thread::sleep(Duration::from_millis(500));
     let svg = shown(&mut client, 1).expect_err("an SVG is never shown as a picture");
     assert!(svg.to_string().contains("no revealed picture"), "{svg}");
+
+    // The SMS in the member's name is held too. Once he lets his SMS in, the
+    // next one's file is fetched.
+    let listed = client.get("read", json!({ "name": "assistant.requests.list", "args": {} })).to_string();
+    assert!(listed.contains("\"b-1\"") && listed.contains("\"transport\":\"basic\""), "{listed}");
+    client.done("assistant.policy.set_unknown", json!({ "policy": { "mode": "notify_owner_line", "owner_sms": true } }));
+    let let_in = json!({ "emit": [sms(message(MEMBER, "b-2", json!([{ "kind": "image", "media_ref": "bytes:13", "mime": "image/png" }])))] });
+    assert_eq!(post(&address, path, &let_in), 200);
+    wait("his SMS's file, fetched", SOON, || fetched(&hub.data).iter().any(|one| one["media_ref"] == "bytes:13").then_some(()));
+    assert!(fetched(&hub.data).iter().all(|one| one["media_ref"] != "bytes:12"), "the held SMS's file was fetched");
+
+    // A client from before `owner_sms` changes the rest of the policy: his
+    // SMS are still let in.
+    client.done("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent" } }));
+    let still_in = json!({ "emit": [sms(message(MEMBER, "b-3", json!([{ "kind": "image", "media_ref": "bytes:14", "mime": "image/png" }])))] });
+    assert_eq!(post(&address, path, &still_in), 200);
+    wait("his next SMS's file, fetched", SOON, || fetched(&hub.data).iter().any(|one| one["media_ref"] == "bytes:14").then_some(()));
 }
 
 /// Everything with words the line's plugin was asked to send, as its

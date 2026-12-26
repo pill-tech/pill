@@ -1,10 +1,11 @@
-// Code, Markdown, diffs and HTML (`kind: "code" | "markdown" | "diff" | "html"`). Each is read whole up to `TEXT_MOST`
-// (4 MiB); past `HIGHLIGHT_MOST` (2 MiB) the text is shown plain, never highlighted or rendered whole on the main thread.
-// A larger file is shown plain a window at a time (`longText.ts`: 256 KiB, cut after its last whole line), with Load
-// more and Download full file in a bar under it; up to 4 MiB on screen, Download gets the rest. A Markdown document
-// past `PREVIEW_MOST` (1 MiB) opens on its Source, its Preview drawn only when asked for. An HTML page opens on its
-// Preview: past `HTML_PREVIEW_AUTO_MOST` (4 MiB) the reader loads it with one press (`PageGate`), up to `HTML_MOST` (32 MiB), and its Source is
-// shown a window at a time only when asked for, never in place of the page.
+// Code, Markdown, diffs and HTML (`kind: "code" | "markdown" | "diff" | "html"`), of any size. Each text is read whole up
+// to `TEXT_MOST` (4 MiB); past `HIGHLIGHT_MOST` (2 MiB) it is shown plain, never highlighted whole on the main thread. A
+// larger one is shown plain a window at a time (`longText.ts`: 256 KiB, cut after its last whole line), with Load more, to
+// its very end, and Download full file in a bar under it. A Markdown document past `PREVIEW_MOST` (1 MiB) opens on its
+// Source, its Preview a press away whatever its size: read whole with its progress said, and past `HIGHLIGHT_MOST` drawn a
+// part at a time (`splitLong`), so a book of one never holds the page. An HTML page opens on its Preview, read whole of any size with
+// its progress said (`Streaming`); its Source is shown a window at a time only when asked for, never in place of the page.
+// A read the reader cancels leaves the file's kind and size, with Load. A card reads no more than its first window.
 //
 // - Code: highlighted by `@pierre/highlights` through Pierre's `@pierre/diffs` file view (the app's own `md/pierre`
 //   loader and Ink/Paper themes), line numbers, and a click or shift-click line range as a `code` selector (1-based,
@@ -32,7 +33,7 @@ import type { DeliverableAdapter, DeliverableAdapterProps, SelectorOf } from "./
 import { capabilitiesFor, handles } from "./routing";
 import { compareTarget, findIn, markChange } from "../compareMark";
 import { deliverableExt } from "../office/officeFormats";
-import { HIGHLIGHT_MOST, HTML_MOST, HTML_PREVIEW_AUTO_MOST, PREVIEW_MOST, TEXT_MOST, linksScripts, previewDoc } from "./safety";
+import { HIGHLIGHT_MOST, PREVIEW_MOST, TEXT_MOST, linksScripts, previewDoc } from "./safety";
 import { AddressGone, TEXT_WINDOW, firstWindow, moreToShow, nextWindow, rangeReadOf, whyNot, whyNotMore, withFreshAddress } from "./longText";
 import type { RangeRead, TextView } from "./longText";
 import { isTicketAddress, readRanOut } from "./remint";
@@ -40,10 +41,12 @@ import { useDeliverableHost } from "../hostContext";
 import { HTML_ZOOM_LEAST, HTML_ZOOM_MOST, htmlZoomKey, htmlZoomOf, htmlZoomStep } from "./htmlZoom";
 import { attachPinch, pinchWheelFactor, type Pinch } from "../pinch";
 import { codeSelector, emitIfValid, snippetHash, textSelector } from "./selectors";
-import { diffSide, linesOf, markdownOutline, renderedOccurrence, splitMermaid } from "./docs";
+import { PART_CHARS, diffSide, linesOf, markdownOutline, previewParts, renderedOccurrence } from "./docs";
 import type { HunkRange } from "./docs";
-import { DROPPED, Glyph, Notice, Tool, fetchBounded, notesOfKind, sizeWords, textOf, useBytesAgain, useViewerSaveState } from "./shared";
+import { DROPPED, FileTile, Notice, Streaming, Tool, fetchBounded, notesOfKind, sizeWords, textOf, useBytesAgain, useViewerSaveState } from "./shared";
 import type { Bytes } from "./shared";
+import { throttled } from "../../files/progress";
+import type { StreamProgress } from "../../files/progress";
 import { ChromeTools, IconTool, ToolGroup, ToolSep } from "../ChromeTools";
 import { isOwnSaved, takeNext, useEditSave } from "./editSave";
 import { EditNotices, SaveTools } from "./editChrome";
@@ -66,8 +69,8 @@ import { paletteKey } from "../../appearance/active";
 /** A text too large to read whole, as shown so far: none yet while its first window is read; a read that failed says why. */
 type Long = { view: TextView | null; busy: boolean; error: string | null };
 type TextState = ReturnType<typeof useText>;
-/** A text past what is read unasked, read whole once the reader asks (`loadWhole`): null until then. */
-type Whole = { s: "wait" } | { s: "ok"; text: string } | { s: "no" };
+/** A text past `TEXT_MOST` read whole after all, for its Preview (`loadWhole`): null until then; `stopped`: cancelled. */
+type Whole = { s: "wait" } | { s: "ok"; text: string } | { s: "stopped" } | { s: "no" };
 
 /**
  * A file's text, read whole once per address (bounded), with the notice to show when it can't be; past `most`, read a
@@ -92,7 +95,7 @@ function useText(props: DeliverableAdapterProps, most = TEXT_MOST, seed: Uint8Ar
     { defer: true },
   );
   // Bytes a save here just made this revision of (`seed`): opened as they are, never read again.
-  const { bytes: fetched, dropped, retry: reread } = useBytesAgain(() => (seed ? "" : address()), most);
+  const { bytes: fetched, progress, cancel, dropped, retry: reread } = useBytesAgain(() => (seed ? "" : address()), most);
   const bytes = (): Bytes => (seed ? { s: "ok", bytes: seed } : fetched());
   const text = createMemo(() => {
     const b = bytes();
@@ -108,6 +111,8 @@ function useText(props: DeliverableAdapterProps, most = TEXT_MOST, seed: Uint8Ar
   let ctl: AbortController | undefined;
   onCleanup(() => ctl?.abort());
   const [whole, setWhole] = createSignal<Whole | null>(null, { ownedWrite: true });
+  /** How far the read of it whole has got. */
+  const [wholeAt, setWholeAt] = createSignal<StreamProgress | null>(null, { ownedWrite: true });
   let wholeCtl: AbortController | undefined;
   onCleanup(() => wholeCtl?.abort());
   const remint = async (): Promise<string | null> => {
@@ -174,27 +179,38 @@ function useText(props: DeliverableAdapterProps, most = TEXT_MOST, seed: Uint8Ar
       return false;
     }
   };
-  /** Reads a text past `most` whole, at most `upTo` bytes of it, once: asked again only after it failed. */
-  const loadWhole = (upTo: number) => {
+  /** Reads a text past `most` whole, of any size, once: asked again only after it failed or was cancelled. */
+  const loadWhole = () => {
     if (wholeCtl) return;
     const mine = new AbortController();
     wholeCtl = mine;
     setWhole({ s: "wait" });
+    setWholeAt(null);
+    const said = throttled((p) => wholeCtl === mine && void setWholeAt(p));
     readAt(async (u) => {
-      const b = await fetchBounded(u, upTo, mine.signal);
+      const b = await fetchBounded(u, Infinity, mine.signal, said);
       if (b.s === "no" && b.status !== undefined && readRanOut(b.status)) throw new AddressGone(b.status);
       if (b.s !== "ok") throw new Error("Not read");
       return textOf(b.bytes);
     }).then(
       (text) => {
+        said.stop();
         if (wholeCtl === mine) setWhole({ s: "ok", text });
       },
       () => {
+        said.stop();
         if (wholeCtl !== mine) return;
         wholeCtl = undefined;
         setWhole({ s: "no" });
       },
     );
+  };
+  /** Cancel: the read let go, and nothing of it kept; `loadWhole` starts it over. */
+  const cancelWhole = () => {
+    if (untrack(whole)?.s !== "wait") return;
+    wholeCtl?.abort();
+    wholeCtl = undefined;
+    setWhole({ s: "stopped" });
   };
   /** How large a text past `most` is; null for one read whole, or not read yet. */
   const size = (): number | null => {
@@ -206,7 +222,7 @@ function useText(props: DeliverableAdapterProps, most = TEXT_MOST, seed: Uint8Ar
     const b = bytes();
     return b.s === "ok" ? { utf8: isUtf8(b.bytes), bom: b.bytes[0] === 0xef && b.bytes[1] === 0xbb && b.bytes[2] === 0xbf } : null;
   });
-  return { text, form, failure, waiting: () => bytes().s === "wait", long, more, retry: start, dropped, reread, size, whole, loadWhole };
+  return { text, form, failure, waiting: () => bytes().s === "wait", stopped: () => fetched().s === "stopped", stoppedSize: () => (fetched() as { size?: number | null }).size ?? null, progress, cancel, long, more, retry: start, dropped, reread, size, whole, wholeAt, loadWhole, cancelWhole };
 }
 
 /**
@@ -385,11 +401,12 @@ function TextEditPane(props: { e: TextEdit; label: string; code: boolean; onEsca
 /**
  * How the whole file is saved: the host's own Download (a fresh address that says "attachment", or the bytes held
  * here), the same one its More menu offers. Null where the host has none (the other side of Compare: an older revision
- * the host's Download would not save; a surface with no Download), and Download full file is not offered.
+ * the host's Download would not save; a surface with no Download) or where its bar shows Download just above
+ * (`downloadInBar`), and Download full file is not offered.
  */
 function wholeSaver(host: ReturnType<typeof useDeliverableHost>): (() => void) | null {
   const save = host?.download;
-  return save ? () => void save() : null;
+  return save && !host?.downloadInBar?.() ? () => void save() : null;
 }
 
 /** How far (px) a text's box may move while a window is read without the reader having moved it (a busy bar's words). */
@@ -404,6 +421,27 @@ function scrollerOf(el: HTMLElement | undefined): HTMLElement | null {
     if ((o === "auto" || o === "scroll") && at.scrollHeight > at.clientHeight) return at;
   }
   return null;
+}
+
+/**
+ * A text's windows as drawn, a block each: one added on lays out itself alone, never all that is read above it, so a log
+ * read far on stays as quick as its first window. A window that does not end its line (a minified file) goes on in the
+ * same block. The same blocks come back for what was drawn already.
+ */
+function useWindows(text: () => string): () => readonly string[] {
+  let seen = "";
+  let blocks: string[] = [];
+  return createMemo(() => {
+    const now = text();
+    if (now === seen) return blocks;
+    if (seen && now.length > seen.length && now.startsWith(seen)) {
+      const added = now.slice(seen.length);
+      const last = blocks[blocks.length - 1]!;
+      blocks = last.endsWith("\n") ? [...blocks, added] : [...blocks.slice(0, -1), last + added];
+    } else blocks = [now];
+    seen = now;
+    return blocks;
+  });
 }
 
 /**
@@ -461,12 +499,9 @@ function LongText(props: { t: TextState; label: string; opening: string; title: 
       else pre?.focus({ preventScroll: true });
     });
   };
-  const readout = (v: TextView): string => {
-    if (v.loaded >= v.size) return `Showing all ${sizeWords(v.size)}`;
-    const shown = `Showing ${sizeWords(v.loaded)} of ${sizeWords(v.size)}`;
-    if (moreToShow(v)) return shown;
-    return props.download ? `${shown}. Download the full file for the rest` : `Showing the first ${sizeWords(v.loaded)} of ${sizeWords(v.size)}`;
-  };
+  /** How much of it is on screen, of how much: `256 KB / 13 MB`, or its size alone once all of it is. */
+  const readout = (v: TextView): string => (moreToShow(v) ? `${sizeWords(v.loaded)} / ${sizeWords(v.size)}` : sizeWords(v.size));
+  const windows = useWindows(() => long()?.view?.text ?? "");
   return (
     <Show
       when={long()?.view}
@@ -480,12 +515,17 @@ function LongText(props: { t: TextState; label: string; opening: string; title: 
         <div class="dla-long">
           <div class="dla-long-scroll" data-scroll-x="">
             <pre class="out dla-plain" tabindex="0" role="group" aria-label={props.label} ref={(el) => (pre = el)}>
-              {v().text}
+              <For each={windows()} keyed={false}>
+                {(w) => <span class="dla-window">{w()}</span>}
+              </For>
             </pre>
           </div>
           <div class="dla-more" role="group" aria-label="More of this file" aria-busy={long()?.busy ? "true" : undefined}>
-            <span class="dla-readout dla-more-t" role="status">
-              {long()?.busy ? "Loading more…" : readout(v())}
+            <span class="dla-readout dla-facts dla-more-t" role="status">
+              <span>
+                <bdi dir="ltr">{readout(v())}</bdi>
+              </span>
+              <span>Plain text</span>
             </span>
             <Show when={long()?.error}>{(why) => <span class="dla-more-err" role="alert">{why()}</span>}</Show>
             <span class="dla-more-acts">
@@ -507,6 +547,9 @@ function LongText(props: { t: TextState; label: string; opening: string; title: 
   );
 }
 
+/** What a file is, in a word: its extension, else its type (`HTML`, `MD`, `text/plain`). */
+const kindWord = (adapter: DeliverableAdapterProps): string => deliverableExt(adapter.deliverable).toUpperCase() || adapter.deliverable.media_type;
+
 /** What shows while a text is not read whole: it windowed (`LongText`), the wait, or the notice saying why not. */
 function Unread(props: { t: TextState; adapter: DeliverableAdapterProps; opening: string; title: string; tools?: JSX.Element }): JSX.Element {
   const host = useDeliverableHost();
@@ -516,9 +559,11 @@ function Unread(props: { t: TextState; adapter: DeliverableAdapterProps; opening
     <Show
       when={props.t.long()}
       fallback={
-        <Show when={!props.t.waiting()} fallback={<p class="dla-wait">{props.opening}</p>}>
+        <Show when={!props.t.waiting()} fallback={<Streaming name={props.adapter.deliverable.name} progress={props.t.progress()} onCancel={props.t.cancel} opening={props.opening} inline={inline()} />}>
+          <Show when={!props.t.stopped()} fallback={<FileTile kind={kindWord(props.adapter)} size={props.t.stoppedSize()} inline={inline()} action={{ label: "Load file", run: () => props.t.reread() }} />}>
           <Show when={props.t.dropped()} fallback={<Notice title={props.title} detail={props.t.failure() ?? undefined} />}>
             <Notice title={DROPPED.title} detail={DROPPED.detail} action={inline() ? undefined : { label: "Try again", run: () => props.t.reread() }} />
+          </Show>
           </Show>
         </Show>
       }
@@ -530,30 +575,44 @@ function Unread(props: { t: TextState; adapter: DeliverableAdapterProps; opening
 }
 
 /**
- * Preview or Source for a page, for a document too large to draw unasked (`PREVIEW_MOST`), or for one shown a window at
- * a time (no Preview: only part of it is read).
+ * Preview or Source, for a document past `PREVIEW_MOST` of any size, and how large it is: null where what stands under it
+ * says so already (its bar as it is read, its Source's own).
  */
-function DocTools(props: { label: string; preview: boolean; canPreview: boolean; onPick: (m: "preview" | "source") => void }): JSX.Element {
+function DocTools(props: { label: string; preview: boolean; size: number | null; onPick: (m: "preview" | "source") => void }): JSX.Element {
   return (
     <div class="dla-tools" role="toolbar" aria-label={props.label}>
       <span class="dla-seg">
-        <Tool label="Preview" pressed={props.preview} disabled={!props.canPreview} title={props.canPreview ? undefined : "Too large to preview here"} onClick={() => props.onPick("preview")} />
+        <Tool label="Preview" pressed={props.preview} onClick={() => props.onPick("preview")} />
         <Tool label="Source" pressed={!props.preview} onClick={() => props.onPick("source")} />
       </span>
-      <span class="dla-readout">{props.canPreview ? (props.preview ? "" : "Large file: Preview draws it all at once") : "Too large to preview here"}</span>
+      <Show when={props.size}>
+        {(n) => (
+          <span class="dla-readout">
+            <bdi dir="ltr">{sizeWords(n())}</bdi>
+          </span>
+        )}
+      </Show>
     </div>
   );
 }
 
-/** Whether a text is small enough to highlight or render whole. */
+/** How many bytes a text is, as UTF-8. */
+const byteLength = (text: string): number => new Blob([text]).size;
+
+/** Whether a text is small enough to highlight whole. */
 const highlightable = (text: string): boolean => text.length <= HIGHLIGHT_MOST;
 
-/** Text too large to highlight: shown as it is, said plainly (`hint: false` where a tool row says it already). */
-function PlainText(props: { text: string; label: string; hint?: boolean }): JSX.Element {
+/** Text past what is highlighted: shown as it is, its size and that it is plain said (`facts: false` where a tool row stands over it). */
+function PlainText(props: { text: string; label: string; facts?: boolean }): JSX.Element {
   return (
     <>
-      <Show when={props.hint !== false}>
-        <p class="dla-hint">Shown as plain text: this file is too large to highlight</p>
+      <Show when={props.facts !== false}>
+        <p class="dla-hint dla-facts">
+          <span>
+            <bdi dir="ltr">{sizeWords(byteLength(props.text))}</bdi>
+          </span>
+          <span>Plain text</span>
+        </p>
       </Show>
       <pre class="out dla-plain" tabindex="0" role="group" aria-label={props.label}>
         {props.text}
@@ -816,6 +875,32 @@ function numberPictures(root: HTMLElement): void {
   });
 }
 
+/** What of a large document a card draws: its first part, ending with a line. */
+function glimpseOf(text: string | null): string | null {
+  if (text === null || text.length <= PART_CHARS) return text;
+  return text.slice(0, text.lastIndexOf("\n", PART_CHARS) + 1 || PART_CHARS);
+}
+
+/** How many parts of a long document its Preview draws at first (`splitLong`): more than a screen's worth. */
+const PARTS_AT_ONCE = 2;
+
+/**
+ * A file read whole for its Preview (`loadWhole`): how far it has got, with Cancel; cancelled or broken off, what it is
+ * and how large, with its way back in.
+ */
+function WholeWait(props: { t: TextState; adapter: DeliverableAdapterProps; opening: string; load: string; onLoad?: () => void; onCancel: () => void }): JSX.Element {
+  const inline = () => props.adapter.placement === "inline";
+  const failed = () => props.t.whole()?.s === "no";
+  return (
+    <Show
+      when={props.t.whole()?.s === "stopped" || failed()}
+      fallback={<Streaming name={props.adapter.deliverable.name} progress={props.t.wholeAt()} onCancel={props.onCancel} opening={props.opening} inline={inline()} />}
+    >
+      <FileTile icon="i-code" kind={kindWord(props.adapter)} size={props.t.size()} said={failed() ? "The preview didn’t load" : null} inline={inline()} action={{ label: failed() ? "Try again" : props.load, run: () => (props.onLoad ?? props.t.loadWhole)() }} />
+    </Show>
+  );
+}
+
 function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
   // Its save word is the edit's own (`useEditSave`), as the code view's.
   const next = useNext(props);
@@ -843,10 +928,15 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
   const ext = createMemo(() => deliverableExt(props.deliverable));
   /** Preview or Source, as the reader chose; unchosen, Preview, but Source for a document past `PREVIEW_MOST`. */
   const [asked, setAsked] = createSignal<"preview" | "source" | null>(null, { ownedWrite: true });
-  const large = () => (e.text()?.length ?? 0) > PREVIEW_MOST;
-  const previewable = () => {
-    const src = e.text();
-    return src !== null && highlightable(src);
+  /** Past what is read whole as text: its Source is a window at a time, its Preview its whole text, read once asked. */
+  const huge = () => t.size() !== null;
+  const large = () => huge() || (e.text()?.length ?? 0) > PREVIEW_MOST;
+  const card = () => props.placement === "inline";
+  /** The whole document, whichever way it was read; null while it is not. In a card, of a large one its first part. */
+  const doc = () => {
+    if (card() && large()) return glimpseOf(e.text() ?? t.long()?.view?.text ?? null);
+    const w = t.whole();
+    return e.text() ?? (w?.s === "ok" ? w.text : null);
   };
   const textNotes = createMemo(() => textNotesOn(props.notes, props.revision?.id));
   /**
@@ -860,27 +950,72 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
    */
   let opened: "preview" | "source" | null = null;
   const mode = createMemo(() => {
-    if (!previewable()) return "source";
+    if (e.text() === null && !huge()) return "source";
+    // A card's glimpse is its first window, drawn as its Preview is: never read whole.
+    if (card()) return huge() && !t.long()?.view ? "source" : "preview";
     return asked() ?? (opened ??= large() && !annotated() ? "source" : "preview");
   });
+  // Its Preview wanted: a document read a window at a time is read whole, once.
+  createEffect(
+    () => huge() && !card() && mode() === "preview" && t.whole() === null,
+    (wanted) => {
+      if (wanted) t.loadWhole();
+    },
+  );
+  /** Preview or Source picked: a Preview whose read was cancelled is read again by the press that asks for it. */
+  const pickView = (m: "preview" | "source") => {
+    setAsked(m);
+    if (m === "preview" && untrack(t.whole)?.s === "stopped") t.loadWhole();
+  };
+  /** Its words outside Edit. A memo, as what is drawn of them is: the same ones asked again never outline a long document, nor draw it from its start, again. */
+  const words = createMemo(() => (editing() ? null : doc()));
+  const drawnText = createMemo(() => (mode() === "preview" ? words() : null));
   const parts = createMemo(() => {
-    const src = e.text();
-    if (src === null || mode() !== "preview" || editing()) return [];
+    const src = drawnText();
+    if (src === null) return [];
     // A `.mmd` / `.mermaid` file is a diagram whole.
     if (ext() === "mmd" || ext() === "mermaid") return [{ t: "mermaid" as const, source: src, start: 0 }];
-    return splitMermaid(src);
+    return previewParts(src, src.length > HIGHLIGHT_MOST);
   });
+  /** How many of a long document's parts are drawn: a few at once, then more a frame at a time, never all in one. */
+  const [drawnTo, setDrawnTo] = createSignal(PARTS_AT_ONCE, { ownedWrite: true });
+  createEffect(parts, (all) => {
+    setDrawnTo(PARTS_AT_ONCE);
+    if (all.length <= PARTS_AT_ONCE || typeof requestAnimationFrame !== "function") return void setDrawnTo(all.length);
+    let to = PARTS_AT_ONCE;
+    let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A timer after the frame: the page paints, and hears a press, between one part and the next.
+    const next = () => {
+      frame = requestAnimationFrame(() => {
+        timer = setTimeout(() => {
+          to += 1;
+          setDrawnTo(to);
+          if (to < all.length) next();
+        }, 0);
+      });
+    };
+    next();
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  });
+  const drawnParts = createMemo(() => (parts().length <= drawnTo() ? parts() : parts().slice(0, drawnTo())));
+  /** A long document, its parts off the screen skipped by the browser (`data-long`). */
+  const long = () => parts().length > PARTS_AT_ONCE && (doc()?.length ?? 0) > HIGHLIGHT_MOST;
   // The outline follows the text, but not while it is typed in Edit (each pause would parse it again): once Edit is left.
   createEffect(
-    () => (editing() ? null : e.text()),
+    words,
     (src) => {
+      // Never of a long one: each heading is looked for in all of it, so thousands of them held the page for seconds.
       if (src !== null && highlightable(src) && props.onOutlineChange) props.onOutlineChange(markdownOutline(src));
     },
   );
   let root: HTMLElement | undefined;
   const [mdRoot, setMdRoot] = createSignal<HTMLElement | undefined>(undefined, { ownedWrite: true });
   /** Notes on its words, marked where the words are; never in a card's crop, nor over Compare's own mark. */
-  const marked = useTextMarks({ root: mdRoot, notes: textNotes, selected: () => props.selectedNoteId, on: () => props.placement !== "inline" && props.placement !== "compare" && mode() === "preview" && !editing() });
+  const marked = useTextMarks({ root: mdRoot, notes: textNotes, selected: () => props.selectedNoteId, long, coming: () => parts().length > drawnParts().length, on: () => props.placement !== "inline" && props.placement !== "compare" && mode() === "preview" && !editing() });
   const lostNotes = createMemo(() => (props.placement === "inline" ? [] : textNotes().filter((m) => marked.lost().includes(m.note.id))));
   /**
    * A note on a picture in the document, picked in Notes: that picture is brought into view and marked, so the note
@@ -927,7 +1062,7 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
       if (id) return void props.onNoteSelect(id);
     }
     if (props.readOnly) return;
-    const src = e.text();
+    const src = doc();
     if (!src || !sel || sel.isCollapsed || sel.rangeCount === 0 || !root || !sel.anchorNode || !root.contains(sel.anchorNode)) return;
     const raw = sel.toString();
     const exact = raw.trim();
@@ -944,9 +1079,9 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
   return (
     <div class="dla dla-md" data-placement={props.placement} data-editing={editing() ? "" : undefined}>
       <Show
-        when={t.text() !== null}
+        when={t.text() !== null || (huge() && mode() === "preview")}
         fallback={
-          <Unread t={t} adapter={props} opening="Opening the document" title="This document can’t be opened here" tools={<DocTools label="Document view" preview={false} canPreview={false} onPick={() => {}} />} />
+          <Unread t={t} adapter={props} opening="Opening the document" title="This document can’t be opened here" tools={<DocTools label="Document view" preview={false} size={null} onPick={pickView} />} />
         }
       >
         <Show when={e.editable() || e.dirty()}>
@@ -955,12 +1090,13 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
         <EditNotices edit={e.edit} />
         {/* A large document keeps its Preview or Source while it edits too: shown when not in Edit. */}
         <Show when={large() && !editing()}>
-          <DocTools label="Document view" preview={mode() === "preview"} canPreview={previewable()} onPick={setAsked} />
+          <DocTools label="Document view" preview={mode() === "preview"} size={huge() ? null : byteLength(e.text() ?? "")} onPick={pickView} />
         </Show>
         <Show when={editing()}>
           <TextEditPane e={e} label={props.deliverable.name} code={false} onEscape={() => pickEdit("view")} />
         </Show>
-        <Show when={!editing() && mode() === "preview"} fallback={<Show when={!editing()}><PlainText text={e.text()!} label={props.deliverable.name} hint={!large()} /></Show>}>
+        <Show when={!editing() && mode() === "preview"} fallback={<Show when={!editing()}><PlainText text={e.text() ?? ""} label={props.deliverable.name} facts={!large()} /></Show>}>
+          <Show when={doc() !== null} fallback={<WholeWait t={t} adapter={props} opening="Opening the document" load="Load preview" onCancel={() => { t.cancelWhole(); setAsked("source"); }} />}>
           {/* Only the notes whose words are not drawn here: the rest are marked in the text itself. */}
           <Show when={lostNotes().length > 0}>
             <div class="dla-quotes" role="list" aria-label="Notes on words not shown">
@@ -982,15 +1118,15 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
             </div>
           </Show>
           <div class="dla-md-sheet" data-marked={marked.marks().length ? "" : undefined}>
-          <article class="dla-md-body" data-paper={props.dimPaper ? "dim" : "true"} ref={(el) => {
+          <article class="dla-md-body" data-long={long() ? "" : undefined} data-paper={props.dimPaper ? "dim" : "true"} ref={(el) => {
               root = el;
               setMdRoot(el);
             }}
             onMouseUp={(e: MouseEvent) => onUp(e)} onKeyUp={(e) => e.shiftKey && onUp()}>
-            <For each={parts()}>
+            <For each={drawnParts()}>
               {(p) => (
-                <div class="dla-md-part" data-at={String(p.start)}>
-                  {p.t === "mermaid" ? <MermaidBlock source={p.source} /> : <Words text={p.text} hubImages project={props.deliverable.project ?? undefined} noteTo={pictureNotes()} />}
+                <div class="dla-md-part" data-at={String(p.start)} data-joins={p.t !== "mermaid" && p.joins ? "" : undefined}>
+                  {p.t === "mermaid" ? <MermaidBlock source={p.source} /> : p.t === "code" ? <pre class="dla-md-code" data-ends={p.ends ? "" : undefined}>{p.text}</pre> : <Words text={p.text} hubImages project={props.deliverable.project ?? undefined} noteTo={pictureNotes()} />}
                 </div>
               )}
             </For>
@@ -1015,6 +1151,7 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
             </div>
           </Show>
           </div>
+          </Show>
         </Show>
       </Show>
     </div>
@@ -1328,53 +1465,12 @@ function PageTools(props: {
   );
 }
 
-/**
- * A page too large to load unasked, in its Preview's place: one press loads it, or Download saves it. Past `HTML_MOST`
- * Download alone. A card's crop is inert: it says what the file is and how large, with nothing to press.
- */
-function PageGate(props: { size: number; whole: Whole | null; onLoad: () => void; download: (() => void) | null; downloading: boolean; inline: boolean }): JSX.Element {
-  const loads = () => !props.inline && props.size <= HTML_MOST;
-  const busy = () => props.whole?.s === "wait";
-  /** Its load broke off: said in the title's place, and the press is Try again. */
-  const failed = () => props.whole?.s === "no";
-  return (
-    <div class="dlv-fallback dla-page-gate">
-      <Glyph i="i-code" class="ic dlv-fallback-i" />
-      <p class="dlv-fallback-why" role={failed() ? "alert" : undefined}>
-        {failed() ? "The preview didn’t load" : props.size <= HTML_MOST ? "Large page" : "Too large to preview here"}
-      </p>
-      <Show when={!loads() || failed()}>
-        <p class="dlv-fallback-meta">
-          <span>HTML</span>
-          <span>{sizeWords(props.size)}</span>
-        </p>
-      </Show>
-      <Show when={!props.inline}>
-        <div class="dlv-fallback-actions">
-          <Show when={loads()}>
-            <button type="button" class="dlv-btn is-primary" data-load="" aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={() => props.onLoad()}>
-              {busy() ? `Loading ${sizeWords(props.size)}…` : failed() ? "Try again" : `Load preview (${sizeWords(props.size)})`}
-            </button>
-          </Show>
-          <Show when={props.download}>
-            <button type="button" class={loads() ? "dlv-btn" : "dlv-btn is-primary"} data-download="" aria-disabled={props.downloading ? "true" : undefined} onClick={() => props.download?.()}>
-              <Glyph i="i-dl" />
-              Download
-            </button>
-          </Show>
-        </div>
-      </Show>
-    </div>
-  );
-}
-
 function HtmlView(props: DeliverableAdapterProps): JSX.Element {
   useViewerSaveState(props);
-  const surface = useDeliverableHost();
   const t = useText(props);
   const [asked, setAsked] = createSignal<"preview" | "source" | null>(null);
   const source = () => asked() === "source";
-  /** The page's markup, whole: read unasked, or once its Preview was asked for. */
+  /** The page's markup, whole: as its text, or read whole for its Preview. */
   const html = createMemo(() => {
     const w = t.whole();
     return t.text() ?? (w?.s === "ok" ? w.text : null);
@@ -1386,14 +1482,15 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
   let loading = false;
   const load = () => {
     loading = true;
-    t.loadWhole(HTML_MOST);
+    t.loadWhole();
   };
-  // Up to its own most a page's Preview loads unasked, whatever is read whole as text (`TEXT_MOST`); never in a card.
-  const unasked = () => props.placement !== "inline" && (t.size() ?? Infinity) <= HTML_PREVIEW_AUTO_MOST;
+  // A page past `TEXT_MOST` is read whole for its Preview unasked, of any size, while its Preview is what is shown;
+  // never in a card, and never again once the reader cancelled it (`stopped`) or it broke off.
+  const unasked = () => props.placement !== "inline" && t.size() !== null && !source() && t.whole() === null;
   createEffect(unasked, (now) => {
-    if (now) t.loadWhole(HTML_PREVIEW_AUTO_MOST);
+    if (now) t.loadWhole();
   });
-  // The page drawn in the gate's place: a focus that went with Load preview is handed on to the Preview tool.
+  // The page drawn in place of its Load preview: a focus that went with the button is handed on to the Preview tool.
   createEffect(html, (now) => {
     if (now === null || !loading) return;
     loading = false;
@@ -1412,6 +1509,8 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
   const [width, setWidth] = createSignal<"desktop" | "mobile" | null>(null, { ownedWrite: true });
   const [theme, setTheme] = createSignal<"light" | "dark" | null>(null, { ownedWrite: true });
   const [live, setLive] = createSignal<HtmlViewStatus | null>(null, { ownedWrite: true });
+  /** Seen at a phone's width: as the view says once it is drawn; until then as picked, unpicked a phone's on a phone. */
+  const narrow = () => live()?.narrow ?? (width() ?? (props.placement === "mobile" ? "mobile" : "desktop")) === "mobile";
   /** The theme it is seen in: as picked; unpicked, a file's is Light, as a browser opens it, a hub page's the app's (none). */
   const seen = () => theme() ?? (pageId() ? null : "light");
   /** The page is drawn by a script that is not in it: Preview says so, never a blank page with no word. */
@@ -1482,7 +1581,7 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
           <PageTools
             source={source()}
             onView={setAsked}
-            narrow={live()?.narrow ?? width() === "mobile"}
+            narrow={narrow()}
             dark={live()?.dark ?? (seen() ?? props.theme) === "dark"}
             off={source() || html() === null || !!live()?.gone}
             onWidth={setWidth}
@@ -1508,7 +1607,11 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
           fallback={
             <Show
               when={html() !== null}
-              fallback={<PageGate size={t.size() ?? 0} whole={t.whole()} onLoad={load} download={wholeSaver(surface)} downloading={!!surface?.downloading?.()} inline={props.placement === "inline"} />}
+              fallback={
+                <Show when={props.placement !== "inline"} fallback={<FileTile icon="i-code" kind={kindWord(props)} size={t.size()} inline />}>
+                  <WholeWait t={t} adapter={props} opening="Opening the page" load="Load preview" onLoad={load} onCancel={t.cancelWhole} />
+                </Show>
+              }
             >
               <LivePage page={pageId()} html={html()!} adapter={props} host={host} zoom={zoom} gone={!!live()?.gone} />
             </Show>
@@ -1517,7 +1620,7 @@ function HtmlView(props: DeliverableAdapterProps): JSX.Element {
           {/* Past TEXT_MOST a window at a time, whether or not its Preview was loaded: never all of it in the page as text. */}
           <Show when={t.text() !== null} fallback={<Unread t={t} adapter={props} opening="Opening the page" title="This page can’t be opened here" />}>
             {/* Past PREVIEW_MOST, plain as a large Markdown document's Source is: never highlighted whole on the main thread. */}
-            <Show when={!large()} fallback={<PlainText text={t.text()!} label={props.deliverable.name} hint={false} />}>
+            <Show when={!large()} fallback={<PlainText text={t.text()!} label={props.deliverable.name} />}>
               <CodeOrPlain name={props.deliverable.name} text={t.text()!} path={path()} adapter={props} />
             </Show>
           </Show>

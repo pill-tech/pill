@@ -23,6 +23,13 @@ import { send } from "../sync";
 import { Picker } from "../thread/Picker";
 import { sourceSaid } from "../thread/effortChoice";
 import { sourcesOn } from "../settings/sourcesOn";
+import { usePickerData } from "../thread/pickerData";
+import { CACHE_HARNESS, runsOnHarness } from "../thread/promptCache";
+import { useStartModel } from "../thread/startModel";
+import { hasFeature } from "../features";
+import { Select } from "../Select";
+import { Advanced } from "../settings/Advanced";
+import { CACHE_TTLS, ROTATE_ROLE, presetOptions, roleAdvancedChange, roleAdvancedSays } from "../settings/advancedWords";
 import { chipSpeedWord } from "../kit/modelPick";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
 import { hiveSeed } from "../board/pillPal/traits";
@@ -428,7 +435,8 @@ function AtOnce(props: { role: Row; used: number; label: string }): JSX.Element 
 
 /**
  * Adds or edits a project's role in the kit's sheet: its name, when to use it, its model, where it runs, how many of
- * its threads run at once, and whether it only reads. A project's Hive and Workhorse keep their names.
+ * its threads run at once, whether it only reads, and under Advanced its Claude Code threads' prompt cache and when an
+ * idle thread starts afresh. A project's Hive and Workhorse keep their names.
  */
 function RoleSheet(props: { project: string; role?: Row; used: number; where: Where; done: (made?: string) => void }): JSX.Element {
   const editing = () => !!props.role;
@@ -441,6 +449,19 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
   const [runsAt, setRunsAt] = createSignal<string | null>(str(props.role?.target) || null);
   const { why, busy, act } = useAct(editing() ? "Not saved" : "Not added");
   const id = fieldId("rl-sh");
+  // Advanced: only where the hub offers it. The prompt cache is Claude Code's alone: asked while the role runs on it, by
+  // its own pick or by what new work starts on. Left as it was while the role runs on another harness.
+  const advanced = () => hasFeature("token_efficiency_settings_ui");
+  const wasTtl = str(props.role?.prompt_cache_ttl);
+  const wasRotate = Number(props.role?.auto_rotate_over ?? 0) || 0;
+  const [ttl, setTtl] = createSignal(wasTtl);
+  const [rotate, setRotate] = createSignal(wasRotate);
+  const app = useModel();
+  const pickerData = usePickerData(app);
+  const starts = useStartModel(app, () => advanced() && !model().harness && !model().model);
+  const caches = createMemo(() => runsOnHarness(pickerData.index(), model(), starts.model()) === CACHE_HARNESS);
+  const rotateOptions = createMemo(() => presetOptions(ROTATE_ROLE, rotate()));
+  const tuned = () => (advanced() ? roleAdvancedChange(props.role ?? {}, caches() ? ttl() : wasTtl, rotate()) : { set: {}, clear: [] });
   const can = () => !!name().trim() && !busy();
   const save = async () => {
     const m = model();
@@ -453,6 +474,8 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
       if (!text().trim() && str(props.role.text).trim()) clear.push("text");
       if (!atOnce()) clear.push("at_once");
       if (!runsAt() && props.role.target) clear.push("target");
+      const more = tuned();
+      clear.push(...more.clear);
       const ok = await act("role.update", {
         role: str(props.role.id),
         // A project's Hive and Workhorse keep their names.
@@ -468,6 +491,7 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
         ...(atOnce() ? { at_once: atOnce() } : {}),
         ...(runsAt() && runsAt() !== str(props.role.target) ? { target: runsAt() } : {}),
         reads_only: readsOnly(),
+        ...more.set,
         ...(clear.length ? { clear } : {}),
       });
       if (ok) props.done();
@@ -485,6 +509,7 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
       ...(atOnce() ? { at_once: atOnce() } : {}),
       ...(readsOnly() ? { reads_only: true } : {}),
       ...(runsAt() ? { target: runsAt() } : {}),
+      ...tuned().set,
     });
     if (ok) props.done(name().trim());
   };
@@ -555,6 +580,30 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
           <AtOnceStepper label={name().trim() || "new role"} value={atOnce()} used={props.used} onChange={setAtOnce} />
         </div>
         <Toggle label="Read only" hint={readsOnly() ? "Reads the project folder, never edits it" : "Edits files in a worktree of its own"} checked={readsOnly()} onChange={setReadsOnly} />
+        <Show when={advanced()}>
+          <Advanced id={`${id}-adv`} says={roleAdvancedSays(caches() ? ttl() : "", rotate())}>
+            <div class="rl-shp">
+              <Show when={caches()}>
+                <div class="rl-shr">
+                  <span class="rl-shk" id={`${id}-c`}>
+                    Prompt cache lifetime
+                  </span>
+                  <span class="rl-at">
+                    <Select aria-labelledby={`${id}-c`} value={ttl()} options={CACHE_TTLS} onChange={setTtl} />
+                  </span>
+                </div>
+              </Show>
+              <div class="rl-shr">
+                <span class="rl-shk" id={`${id}-r`}>
+                  Fresh session when idle over
+                </span>
+                <span class="rl-at">
+                  <Select aria-labelledby={`${id}-r`} value={String(rotate())} options={rotateOptions()} onChange={(v) => setRotate(Number(v))} />
+                </span>
+              </div>
+            </div>
+          </Advanced>
+        </Show>
         <Show when={why()}>
           <p class="u-note fault" role="alert">
             <Ic i="i-fault" class="u-ic" />

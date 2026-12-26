@@ -56,10 +56,10 @@ export function chromeExecutable(chrome = process.env.CHROME) {
   throw new Error(`CHROME=${chrome}: on PATH a moment ago, gone now`);
 }
 
-/** Launches `BROWSER` headless; the caller closes it. */
-export async function launchBrowser() {
+/** Launches `BROWSER` headless, Chromium with these `flags` too; the caller closes it. */
+export async function launchBrowser({ flags = [] } = {}) {
   const dir = process.env.PLAYWRIGHT_DIR;
-  const chromium = BROWSER === "chromium" ? { args: ["--no-sandbox"] } : {};
+  const chromium = BROWSER === "chromium" ? { args: ["--no-sandbox", ...flags] } : {};
   if (dir) return createRequire(join(resolve(dir), "package.json"))("playwright")[BROWSER].launch(chromium);
   if (process.env.CHROME) {
     const executablePath = chromeExecutable(process.env.CHROME);

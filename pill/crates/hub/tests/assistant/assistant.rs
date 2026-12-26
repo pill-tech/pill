@@ -343,7 +343,7 @@ mod sealed_lists {
         apply(&hub, &next(), me.clone(), Command::AssistantLineUpdate(LineUpdate { line: "side".into(), debounce: None, unknown: None, paused: Some(true) })).await;
 
         let now = t0 + 60_000;
-        let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let read = |actor: Actor, name: &'static str, args: Value| {
             let with = &with;
             let hub = &hub;
@@ -529,7 +529,7 @@ mod sealed_lists {
         grouped.conversation = Conversation::Group { key: "iMessage;+;chat1".into(), name: Some(NAME.into()), participants: vec![phone("+15550202"), phone("a\n[b]")] };
         apply(&hub, "grouped", Actor::Hub, Command::HubChannelReceived(grouped)).await;
 
-        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let read = |actor: &Actor, name: &'static str, args: Value| {
             let (with, hub, actor) = (&with, &hub, actor.clone());
             async move { pill_hub::assistant::read(&hub.record, with, &actor, name, args).await }
@@ -615,7 +615,7 @@ mod sealed_lists {
         apply(&hub, "block", me.clone(), Command::AssistantContactBlock(ContactBlock { contact: None, request: Some(id_of("+15550205")) })).await;
         let add = PlaceAdd { region: None, reach: None, kind: PlaceKind::Node, id: None, keeps_idle: None, updates: None, provider: String::new(), name: "Guests".into(), location: Where::Here, at_once: 4, when_full: WhenFull::Queue };
         let place: PlaceId = made(&apply(&hub, "place", me.clone(), Command::PlaceAdd(add)).await);
-        let approve = ContactApprove { request: id_of("+15550206"), access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(RunsAt::Place(place)), name: None, contact: None, confirm_preapproval: false, change_access: false };
+        let approve = ContactApprove { request: id_of("+15550206"), access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(RunsAt::Place(place)), name: None, contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
         let approved = contact_made(&apply(&hub, "approve", me.clone(), Command::AssistantContactApprove(approve)).await);
         let safe = format!("{SAFE_NAME}{}", "g".repeat(120 - SAFE_NAME.chars().count()));
         let change = |answer: &Value, start: &str| answer["changes"].as_array().unwrap().iter().find(|c| c["summary"].as_str().unwrap().starts_with(start)).unwrap_or_else(|| panic!("no {start}: {answer}")).clone();
@@ -692,7 +692,7 @@ mod sealed_lists {
         });
         assert_eq!(tier_now.await.unwrap(), Tier::Trusted, "unchanged");
 
-        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let changes = |actor: Actor| {
             let with = &with;
             let hub = &hub;
@@ -839,7 +839,7 @@ mod sealed_lists {
         let lena: ContactId = contact_made(&apply(&hub, &next(), me.clone(), add("Lena", vec![phone("imessage", "+15550182"), phone("side", "+15550192")], vec![launch.clone()])).await);
         // Her linked agent, reached on both lines (`#9386` Review 1 P2-1).
         let agent = LinkedAgent { addresses: vec![phone("imessage", "+15550172"), phone("side", "+15550173")], note: None };
-        let linked = Command::AssistantContactUpdate(ContactAssistantUpdate { contact: lena.clone(), name: None, runs_at: None, agent: Some(Some(agent)), add_addresses: Vec::new(), remove_addresses: Vec::new(), member_names: Vec::new() });
+        let linked = Command::AssistantContactUpdate(ContactAssistantUpdate { contact: lena.clone(), name: None, runs_at: None, agent: Some(Some(agent)), add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: Vec::new() });
         apply(&hub, &next(), me.clone(), linked).await;
         let received = |line: &str, from: &str| Command::HubChannelReceived(ChannelReceived::text(line, ChannelAddress { kind: "phone".into(), address: from.into() }, "hello", 1));
         apply(&hub, &next(), Actor::Hub, received("imessage", "+15550183")).await;
@@ -852,6 +852,7 @@ mod sealed_lists {
             name: Some("Vic".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         });
         let vic: ContactId = contact_made(&apply(&hub, &next(), me.clone(), approve).await);
@@ -881,7 +882,7 @@ mod sealed_lists {
         apply(&hub, &next(), me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed) })).await;
         apply(&hub, &next(), me.clone(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Channel { channel: "side".into() }, reach: Some(Reach { projects: ProjectReach::Only { projects: vec![vault.clone()] }, ..Reach::nowhere() }), force: true })).await;
 
-        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let read = |actor: Actor, name: &'static str, args: Value| {
             let with = &with;
             let hub = &hub;
@@ -1127,7 +1128,7 @@ mod a_conversations_helpers_sends {
 
         // Assistant -> You -> Thread: his assistant thread alone, its `sent` the same four.
         let you = hub.record.read(|store| Ok(store.all::<Contact>()?.into_iter().find(|c| c.tier() == Tier::Owner).expect("the owner's contact").id)).await.unwrap();
-        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let read = pill_hub::assistant::read(&hub.record, &with, &me, "assistant.contact.thread", json!({ "contact": you })).await.unwrap();
         let threads = read["threads"].as_array().unwrap_or_else(|| panic!("{read}"));
         let ids: Vec<&str> = threads.iter().map(|t| t["thread"].as_str().unwrap_or_else(|| panic!("{t}"))).collect();

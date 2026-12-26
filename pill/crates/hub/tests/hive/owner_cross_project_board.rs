@@ -175,7 +175,7 @@ async fn the_owners_own_threads_read_post_and_recall_on_boards_they_may_see() {
         apply(&hub, &format!("post-{n}"), Actor::Thread { thread: worker }, Command::BoardPost(post)).await;
     }
     let ghost = ProjectId::parse("prj_01JD0000000000000000000000").unwrap();
-    let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
 
     for (who, thread) in [("his assistant", &mine), ("his routine's run", &run)] {
         let mut client = as_thread(&hub, thread, t0);

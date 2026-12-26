@@ -2161,6 +2161,7 @@ version = "1.0.1"
 dependencies = [
  "libc",
  "pill-git-confine",
+ "pill-platform",
  "pill-proto",
  "pill-workspace-hack",
  "sha2 0.10.9",

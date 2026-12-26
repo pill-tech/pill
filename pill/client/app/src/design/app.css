@@ -1812,11 +1812,16 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .pz-hi .limg-w{display:block;width:min(100%,320px);aspect-ratio:4/3;border:1px solid var(--u-line);border-radius:10px;background:var(--u-panel)} /* taste-skill-ignore: the waiting frame matches the picture's */
 .pz-hi .limg-x{color:var(--u-text-2);font:var(--u-t-ui)}
 /* A picture that could not be shown (md/LocalImage.tsx), wherever words draw one (a reply, a wiki doc, a deliverable, an
-   ask): a calm hairline tile in its place, one row high, never a bare link and never a broken <img>. Its name (cut to one
-   line), why in a token (Source offline, Too large, Preview unavailable) and Retry, with Open file for a file too large
-   to show. On the unified tokens, so Dark and Light, a reply and a panel alike; its actions wrap under it on a narrow
+   ask): a calm flat tile in its place, one row high, never a bare link and never a broken <img>. Its name (cut to one
+   line), why in a token (Source offline, Preview unavailable) and Retry; one not read by itself for its size, how large it
+   is and Open. On the unified tokens, so Dark and Light, a reply and a panel alike; its actions wrap under it on a narrow
    column rather than push it wider. A finger's targets are 44px. */
-.limg-err{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;box-sizing:border-box;width:min(100%,440px);min-width:0;max-width:100%;min-height:48px;margin:0;padding-block:4px;padding-inline:12px 4px;border:1px solid var(--u-line);border-radius:10px;background:var(--u-panel);color:var(--u-text-2);font:var(--u-t-ui);text-align:start;vertical-align:middle} /* taste-skill-ignore: the waiting frame's own 1px hairline */
+/* A large picture still coming in: its bar along the foot of the frame it will fill (kit/StreamProgressBar.tsx), its track
+   a toast's own step off the frame's panel. */
+.limg-w{position:relative}
+.limg-w>.limg-w-p{position:absolute;inset:0}
+.limg-w>.limg-w-bar{--u-stream-track:color-mix(in srgb,var(--u-text) 10%,transparent);position:absolute;right:14px;bottom:12px;left:14px;width:auto}
+.limg-err{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;box-sizing:border-box;width:min(100%,440px);min-width:0;max-width:100%;min-height:48px;margin:0;padding-block:8px;padding-inline:12px 8px;border:0;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text-2);font:var(--u-t-ui);text-align:start;vertical-align:middle}
 .limg-err-i{flex:none;width:16px;height:16px;color:var(--u-text-2)}
 .limg-err-t{display:flex;flex:1 1 120px;flex-direction:column;min-width:0}
 .limg-err-n{min-width:0;overflow:hidden;color:var(--u-text);font:var(--u-t-name);white-space:nowrap;text-overflow:ellipsis}
@@ -1834,14 +1839,17 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
    positioned box of its own already (test/ask-sr-bounds.test.mjs measures it). */
 .bd article.ask.ask,.bd .main.akv{position:relative}
 .limg-err-a{display:flex;flex:none;gap:6px;margin-inline-start:auto}
-/* Twice the class: the app root's `.scr button{color:inherit}` would otherwise take its ink (as `.u-btn.u-btn`). Its
-   hairline and hover are the tile's own (`--limg-edge`, `--limg-hover`): a wiki callout, whose tile is on its step,
-   sets them from its context (wiki.css), so they never melt into the tile there. */
-.limg-err-b.limg-err-b{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:32px;margin:0;padding:0 12px;border:1px solid var(--limg-edge,var(--u-line));border-radius:var(--u-r-pill);background:transparent;color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer} /* taste-skill-ignore: a quiet hairline action, as the tile's own frame */
+/* Twice the class: the app root's `.scr button{color:inherit}` would otherwise take its ink (as `.u-btn.u-btn`). A step
+   up from the tile, and one more pointed at (`--limg-face`): a wiki callout, whose tile is on its step, sets it from its
+   context (wiki.css), so it never melts into the tile there. */
+.limg-err-b.limg-err-b{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:32px;margin:0;padding:0 14px;border:0;border-radius:var(--u-r-pill);background:var(--limg-face,var(--u-control));color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}
 .limg-err-b.limg-err-b:focus-visible{outline:2px solid var(--u-text);outline-offset:2px}
 .limg-err-b.limg-err-b[aria-disabled=true]{opacity:.6;cursor:progress}
-@media (hover:hover){.limg-err-b.limg-err-b:not([aria-disabled=true]):hover{background:var(--limg-hover,var(--u-control))}}
-@media (pointer:coarse){.limg-err-b.limg-err-b{min-width:44px;min-height:44px;padding:0 14px}}
+@media (hover:hover){.limg-err-b.limg-err-b:not([aria-disabled=true]):hover{background:color-mix(in srgb,var(--u-text) 8%,var(--limg-face,var(--u-control)))}}
+/* Under a finger, 44px to press and a 32px face, as every tool's. */
+@media (pointer:coarse){.limg-err-b.limg-err-b{min-width:44px;min-height:44px;margin-inline-end:-6px;border:6px solid transparent;background-clip:padding-box}}
+/* High Contrast paints every ground one colour: the tile and its button keep an edge. */
+@media (forced-colors:active){.limg-err,.limg-err-b.limg-err-b{outline:1px solid CanvasText;outline-offset:-1px}}
 /* Inside a link: only its words, the link's to tap, in the link's own ink and its own underline. An inline-flex box
    takes no underline from its link, so the box takes the link's underline color, thickness and offset down without
    drawing one, and only the name draws it: the status token stays muted and plain. `a .limg-x.limg-xl` (0,2,1) outranks

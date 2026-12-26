@@ -156,7 +156,8 @@ textarea.vf-in.u-input {
    state is: the hub's band stays put as the form is sent, and a short card is not left against the top edge. The room
    over it is a row of its own, the first to give way: a longer form takes it before the page scrolls. */
 .vf-page:not(.phn) {
-  grid-template-rows: minmax(0, max(0px, calc((100dvh - 872px) / 2))) 1fr auto;
+  --vf-room: minmax(0, max(0px, calc((100dvh - 872px) / 2)));
+  grid-template-rows: var(--vf-room) 1fr auto;
   padding-top: var(--u-safe-t, env(safe-area-inset-top, 0px));
 }
 .vf-page:not(.phn) > .vf-main {
@@ -170,6 +171,15 @@ textarea.vf-in.u-input {
   gap: 16px;
   padding-inline: calc(env(safe-area-inset-left, 0px) + 16px) calc(env(safe-area-inset-right, 0px) + 16px);
   padding-top: calc(var(--u-safe-t, env(safe-area-inset-top, 0px)) + 16px);
+}
+/* Until the hub says what it asks for, and once a link is no good, the card is short: the page's foot stands right under
+   it, not at the far end of an empty window. (Asked for the Vault password it has rows of its own, vault-password.css.) */
+.vf-page:not([data-vault]):has(> .vf-main > .vf-card:is([data-state="confirm"], [data-state="loading"], [data-state="fault"])) {
+  grid-template-rows: auto auto;
+  align-content: start;
+}
+.vf-page:not([data-vault], .phn):has(> .vf-main > .vf-card:is([data-state="confirm"], [data-state="loading"], [data-state="fault"])) {
+  grid-template-rows: var(--vf-room) auto auto;
 }
 /* The card's head: whom the secret goes to, in the page's largest words. A tone step across the card's top, so
    everything the hub wrote under it (title, words, requester) reads as that hub's. A mark and the two lines beside it
@@ -292,6 +302,11 @@ textarea.vf-in.u-input {
   width: 20px;
   height: 20px;
   color: var(--u-fault);
+}
+/* Over, and nothing went wrong: its mark is quiet, its edge the words' own. */
+.vf-t.vf-fault[data-tone="quiet"] > .u-ic {
+  margin-inline-start: -2px;
+  color: var(--u-text-2);
 }
 .vf-what {
   margin: -12px 0 0;
@@ -850,8 +865,8 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
   height: 16px;
 }
 .vt-c-src {
-  min-width: 164px;
-  max-width: 164px;
+  min-width: 196px;
+  max-width: 196px;
 }
 .vt-c-st {
   min-width: 96px;
@@ -929,6 +944,22 @@ html[data-u-at="phone"] .vt-strip[data-vault="connect"] > .vt-strip-m {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A phone row's name and whose agent made it: the chip goes whole to the next line where both do not fit one. */
+.vt-nc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.vt-nc > .vt-author.u-chip {
+  height: 20px;
+  max-width: 100%;
+}
+.vt-nc-t {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .vt-val {
   color: var(--u-text-2);
@@ -1110,6 +1141,107 @@ html[data-u-at="phone"] .vt-facts + dl.vt-stats.vt-stats {
   color: var(--u-text-2);
   font: var(--u-t-code);
 }
+/* Who made or wrote a secret (AVW-2): a chip, a name and a time, then its thread, each a token that wraps. */
+.vt-author.u-chip {
+  color: var(--u-text);
+}
+.vt-author-m {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--u-text-2);
+}
+.vt-by,
+.vt-by-l {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+/* As a kind's chip: its room over and under its word is taken back, so the facts keep one step. */
+.vt-facts .vt-by {
+  margin-block: -2px;
+}
+.vt-by-n {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.vt-when {
+  color: var(--u-text-2);
+  white-space: nowrap;
+}
+.vt-by > .ech {
+  min-height: 24px;
+  max-width: min(100%, 280px);
+  padding: 0 10px 0 8px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: var(--u-t-small);
+}
+/* Under a finger the thread's chip is 32 tall and reaches 6 over and under itself (inline-composer.css, `.ech::after`):
+   the fact after it stands clear of that. */
+@media (pointer: coarse) {
+  .vt-by > .ech {
+    min-height: 32px;
+    margin-block: -4px;
+    padding-inline: 10px 12px;
+  }
+  div:where(.vt-facts > *):not(:last-child):has(.vt-by > .ech) {
+    margin-bottom: 14px;
+  }
+}
+/* In a narrow column the thread goes under who and when, nearer to them than to the next fact. After the finger's rules:
+   the two are as specific as each other. */
+@container vt-col (max-width: 699px) {
+  .vt-facts .vt-by:has(> .ech) {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+  }
+  .vt-by > .ech {
+    margin-block: 0;
+  }
+  div:where(.vt-facts > *):not(:last-child):has(.vt-by > .ech) {
+    margin-bottom: 8px;
+  }
+}
+.vt-ver {
+  min-width: 28px;
+  font: var(--u-t-name);
+}
+/* What of a version was another, under its chip: each its name and its words. */
+.vt-was {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-width: 0;
+}
+.vt-set-l > .vt-was {
+  margin-top: 3px;
+  padding-inline-start: 38px;
+}
+.vt-was > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--u-text);
+}
+.vt-was-k {
+  margin-inline-end: 4px;
+  color: var(--u-text-2);
+}
+/* In Restore's own sheet the facts stand on the edge its words do, never in a panel of their own. */
+dl.vt-facts.vt-facts.vt-re,
+html[data-u-at="phone"] dl.vt-facts.vt-facts.vt-re {
+  margin-top: 4px;
+  padding: 0;
+  background: none;
+}
+dl.vt-facts.vt-re > div,
+html[data-u-at="phone"] dl.vt-facts.vt-re > div {
+  grid-template-columns: 96px minmax(0, 1fr);
+}
 .vt-sites {
   display: grid;
   gap: 2px;
@@ -1238,6 +1370,9 @@ html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
   grid-column: 1 / -1;
   color: var(--u-fault);
   font: var(--u-t-small);
+}
+.vt-scope.sel {
+  max-width: 288px;
 }
 @media (pointer: coarse) {
   .us-row.vt-set-r {

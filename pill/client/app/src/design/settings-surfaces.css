@@ -143,9 +143,9 @@ html[data-u-at="phone"] .us-page .pfn-g .pfn-g {
 html[data-u-at="phone"] .us-page .pfn-g .pfn-g > :is(summary, .pfn-gb) {
   padding-inline: 0;
 }
-/* A project page's rows stand in their section with no list round them: each is its stretch of the surface, the first
-   and the last of a run rounding it. */
-html[data-u-at="phone"] .pjp .pjs2 > .pjr {
+/* A project page's rows stand in their section (or its Advanced part) with no list round them: each is its stretch of
+   the surface, the first and the last of a run rounding it. */
+html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr {
   --u-surf: var(--u-panel);
   --u-control-g: var(--u-control);
   --u-step: var(--u-control);
@@ -159,11 +159,12 @@ html[data-u-at="phone"] .pjp .pjs2 > .pjr {
   padding-inline: 16px;
   background: var(--u-panel);
 }
-html[data-u-at="phone"] .pjp .pjs2 > :not(.pjr) + .pjr {
+html[data-u-at="phone"] .pjp .pjs2 > :not(.pjr) + .pjr,
+html[data-u-at="phone"] .pjp .adv-b > .pjr:first-child {
   border-start-start-radius: var(--u-r-window);
   border-start-end-radius: var(--u-r-window);
 }
-html[data-u-at="phone"] .pjp .pjs2 > .pjr:not(:has(+ .pjr)) {
+html[data-u-at="phone"] .pjp :is(.pjs2, .adv-b) > .pjr:not(:has(+ .pjr)) {
   border-end-start-radius: var(--u-r-window);
   border-end-end-radius: var(--u-r-window);
 }
@@ -176,7 +177,7 @@ html[data-u-at="phone"] .pjp .pjs2 > .pjr:not(:has(+ .pjr)) {
 }
 
 /* ── a phone: rows a little taller, with nothing drawn between them ────────────────────────────────────────────── */
-html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows .us-row, .u-list .u-row, .pjs2 > .pjr) {
+html[data-u-at="phone"] :is(.us-page, .pjp) :is(.us-rows .us-row, .u-list .u-row, :is(.pjs2, .adv-b) > .pjr) {
   min-height: 48px;
 }
 

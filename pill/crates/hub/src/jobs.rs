@@ -576,30 +576,38 @@ const RETRY_DESTROYS: Duration = Duration::from_secs(5 * 60);
 /// How many times a sandbox left being made is destroyed, its provider
 /// saying each time that it was and listing it still, before it is given up
 /// ([`Jobs::reconcile_creates`]).
-const ORPHAN_DESTROY_MOST: u32 = 3;
+pub(crate) const ORPHAN_DESTROY_MOST: u32 = 3;
 
 /// How many times each sandbox left being made was destroyed (its provider
 /// said so), by provider and sandbox, while its provider still lists it: one
 /// past [`ORPHAN_DESTROY_MOST`] once it was said to be given up.
-type OrphanDestroys = HashMap<(String, String), u32>;
+pub(crate) type OrphanDestroys = HashMap<(String, String), u32>;
 
 /// How sandboxes asked for and never answered are looked for
-/// ([`Jobs::reconcile_creates`]).
-#[derive(Clone, Copy)]
-struct CreatesPace {
+/// ([`Jobs::reconcile_creates`], and for threads' own
+/// [`crate::sandbox_links::SandboxLinks::reconcile_creates`]).
+#[derive(Clone, Copy, Debug)]
+pub struct CreatesPace {
     /// How often, while any is noted.
-    every: Duration,
+    pub every: Duration,
     /// How long after it was last asked one may still show at its provider
     /// (its `create` may outlive the hub that ran it, and make a fresh
     /// sandbox where its first one is gone): let go only past it.
-    settle_after: Duration,
+    pub settle_after: Duration,
     /// How long one is looked for at most: while its provider's list cannot
     /// be read whole, or goes on showing one.
-    give_up: Duration,
+    pub give_up: Duration,
+    /// How long a thread's is looked for at most while its provider's list
+    /// cannot be read at all, which says nothing of what is there: far
+    /// longer, as it has no time to live to end it. A job's, which has one
+    /// wherever its provider takes it, is given up as above.
+    pub give_up_unlisted: Duration,
 }
 
 impl CreatesPace {
-    const DEFAULT: CreatesPace = CreatesPace { every: Duration::from_secs(20), settle_after: crate::sandboxes::CREATE_WITHIN, give_up: Duration::from_secs(15 * 60) };
+    const DEFAULT: CreatesPace = CreatesPace { every: Duration::from_secs(20), settle_after: crate::sandboxes::CREATE_WITHIN, give_up: Duration::from_secs(15 * 60), give_up_unlisted: Duration::from_secs(24 * 60 * 60) };
+    /// For threads' own sandboxes.
+    pub const THREADS: CreatesPace = CreatesPace { settle_after: crate::sandboxes::THREAD_CREATE_WITHIN, ..CreatesPace::DEFAULT };
 }
 /// Where a sandbox job's files are kept in its sandbox.
 const SANDBOX_STATE_DIR: &str = "/tmp";
@@ -4470,6 +4478,38 @@ impl Jobs {
         let (of, on) = (sandbox.to_owned(), provider.id.clone());
         let kept = self.record.read(move |store| Ok(store.kept_sandbox_jobs(&of)?.iter().any(|row| row.keeps_sandbox(&on, &of)))).await.ok()?;
         Some(!kept)
+    }
+
+    /// Whether `sandbox`, which a provider names for `thread` and does not
+    /// say is a job's, is a job's all the same (of the built-in plugins only
+    /// boat.dev's is told which job a sandbox is for; every other names a
+    /// job's by its thread alone): one this hub made for a job, one the
+    /// ledger or the journal of running jobs notes, or one the record says a
+    /// job keeps. None: it cannot be told now, as a job of the thread's is
+    /// being made one, or the ledger, the journal or the record cannot be
+    /// read. Whatever provider each is noted at: two providers may
+    /// be one account, each listing what the other made.
+    pub(crate) async fn owns_or_creating_sandbox(&self, sandbox: &str, thread: &str) -> Option<bool> {
+        if let Some(setup) = self.sandboxes.get() {
+            // Asked first: a sandbox made since is held as made before its
+            // job is no longer asking.
+            if setup.creating.asking_thread(thread) {
+                return None;
+            }
+            // Let go before the disk is read.
+            let is_made = setup.made().iter().any(|(_, made)| made == sandbox);
+            if is_made || setup.ledger.try_all().ok()?.iter().any(|l| l.sandbox == sandbox) || setup.active.try_all().ok()?.iter().any(|a| a.sandbox_id == sandbox) {
+                return Some(true);
+            }
+        }
+        let of = sandbox.to_owned();
+        self.record.read(move |store| Ok(store.kept_sandbox_jobs(&of)?.iter().any(|row| row.placement.as_ref().is_some_and(|at| row.keeps_sandbox(&at.provider, &of))))).await.ok()
+    }
+
+    /// The sandboxes asked for its jobs, to be asked for one in a test.
+    #[cfg(test)]
+    pub(crate) fn creating_for_tests(&self) -> &crate::sandboxes::PendingCreates {
+        &self.sandboxes.get().expect("its sandbox jobs set up").creating
     }
 
     /// Whether this hub is asking `provider` for a sandbox for `job` now.
@@ -10000,7 +10040,7 @@ mod tests {
     /// destroy tried again soon.
     fn test_pace(at_once: usize, progress_every: Duration) -> SandboxPace {
         let placement = crate::placement::Pace { cooldown: Duration::from_millis(150), breaker_after: 3, breaker_open: Duration::from_secs(2), requeue_most: Duration::from_millis(900), tick: Duration::from_millis(20), save_every: Duration::from_millis(200), followup_at_once: crate::placement::DEFAULT_FOLLOWUP_AT_ONCE };
-        SandboxPace { look_every: Duration::from_millis(40), running_within: crate::sandboxes::RUNNING_WITHIN, at_once: Some(at_once), retry_destroys_first: Duration::from_millis(100), retry_destroys: Duration::from_millis(200), creates: CreatesPace { every: Duration::from_millis(50), settle_after: SETTLE_AFTER, give_up: SETTLE_AFTER * 5 }, progress_every, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement }
+        SandboxPace { look_every: Duration::from_millis(40), running_within: crate::sandboxes::RUNNING_WITHIN, at_once: Some(at_once), retry_destroys_first: Duration::from_millis(100), retry_destroys: Duration::from_millis(200), creates: CreatesPace { every: Duration::from_millis(50), settle_after: SETTLE_AFTER, give_up: SETTLE_AFTER * 5, ..CreatesPace::DEFAULT }, progress_every, spool_permits: PRE_SLOT_SPOOL_PERMITS, spool_per_node: PACKS_PER_NODE, placement }
     }
 
     /// A shell line that waits while `gate` is there: a job held open until
@@ -10983,6 +11023,38 @@ esac
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(lines(&plugin.join("destroyed")), made[..1], "the one it keeps is left alone");
         assert!(plugin.join("boxes").join(&made[1]).is_dir() && !w.row(&job).await.sandbox_destroyed);
+    }
+
+    #[cfg(unix)]
+    /// A sandbox a job made is known for a job's while the job runs in it,
+    /// and for as long as it is kept, by the record alone too; another is
+    /// not, and nothing is said while a job of the thread's is made one.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_a_job_made_is_known_for_a_jobs() {
+        let mut w = World::new("sandbox-owns").await;
+        let (jobs, _, machine) = w.sandboxed_listing().await;
+        jobs.sweep().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
+        jobs.start(job.clone()).await;
+        let noted = noted_running(&w, &jobs, &job, "up").await;
+        let thread = w.row(&job).await.thread.to_string();
+        assert_eq!(jobs.owns_or_creating_sandbox(&noted.sandbox_id, &thread).await, Some(true));
+        assert_eq!(jobs.owns_or_creating_sandbox("sb-nobodys", &thread).await, Some(false));
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&job).await.state, JobState::Done);
+        jobs.crash();
+        let again = w.sandboxed_again(&machine).await;
+        assert!(emptied(|| crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json")).all()).await.is_empty() && again.sandboxes.get().unwrap().made().is_empty(), "the record alone knows of it");
+        assert_eq!(again.owns_or_creating_sandbox(&noted.sandbox_id, &thread).await, Some(true));
+        let asked = crate::sandboxes::PendingCreate { provider: "sbx_01JD00000000000000000000ZZ".into(), job: job.to_string(), thread: thread.clone(), at_ms: w.clock.now(), gen: 0 };
+        let asking = again.creating_for_tests().note(asked);
+        assert_eq!(again.owns_or_creating_sandbox("sb-nobodys", &thread).await, None, "it may be the one being made");
+        assert_eq!(again.owns_or_creating_sandbox("sb-nobodys", "thr_01JD0000000000000000000009").await, Some(false));
+        asking.answered();
+        assert_eq!(again.owns_or_creating_sandbox("sb-nobodys", &thread).await, Some(false));
     }
 
     #[cfg(unix)]

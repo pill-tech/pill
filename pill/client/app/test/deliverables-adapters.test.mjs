@@ -1181,14 +1181,14 @@ test("SVG is shown only as a picture from a data: address, never blob:, never ma
   assert.deepEqual(SAFE.imagePlan("png", "image/png"), { via: "url" });
   assert.equal(SAFE.imageMime("svgz", ""), "image/svg+xml");
   assert.equal(SAFE.imageMime("jpg", ""), "image/jpeg");
-  // The app's own cap (md/imageRef), not a larger one of this layer's.
-  assert.equal(SAFE.SVG_MOST, 4 << 20);
   const c = code("ImageAdapter.tsx");
   assert.match(c, /import \{ fileUrl \} from "\.\.\/\.\.\/md\/imageRef";/);
   assert.match(c, /setSvg\(\{ s: "ok", src: fileUrl\(bytes, SVG\) \}\)/);
   // Its plan and address as words (#38144): a record read again never wakes the SVG's read or decode.
   // Read again from the same address only when asked (`again`: Try again, a re-mint that gave it back, #38144 Minor 6).
-  assert.match(c, /useBytes\(\(\) => \(via\(\) === "data" \? url\(\) : ""\), SVG_MOST, again\)/);
+  // Of any size where it is opened; a card's glimpse reads no more than a card does.
+  assert.match(c, /useStream\(\(\) => \(via\(\) === "data" \? url\(\) : ""\), read, again\)/);
+  assert.match(c, /fetchBounded\(u, untrack\(\(\) => props\.placement\) === "inline" \? CARD_MOST : Infinity, signal, onProgress\)/);
   assert.match(c, /<img[\s\S]*?src=\{u\(\)\}/);
   // No adapter ever makes a blob: address (an SVG's would carry the app's origin); rasters stream from their own.
   for (const f of readdirSync(ADAPTERS).filter((n) => /\.tsx?$/.test(n))) {
@@ -1202,25 +1202,25 @@ test("SVG is shown only as a picture from a data: address, never blob:, never ma
   const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
   assert.equal(SAFE.isSvgBytes(svg), true);
   assert.match(IR.fileUrl(svg, SAFE.SVG), /^data:image\/svg\+xml;base64,/);
-  assert.throws(() => IR.fileUrl(new Uint8Array(SAFE.SVG_MOST + 1), SAFE.SVG), /Too large to show/);
+  assert.match(IR.fileUrl(new Uint8Array(SAFE.SVG_MOST + 1), SAFE.SVG), /^data:image\/svg\+xml;base64,/, "of any size, and never a blob:");
   assert.equal(SAFE.isSvgBytes(new TextEncoder().encode("<html><body>not a drawing")), false);
 });
 
-test("an .svgz is un-gzipped within SVG_MOST before it is looked at, never shown raw", async () => {
+test("an .svgz is un-gzipped within svgzMost before it is looked at, never shown raw", async () => {
   const { gzipSync } = await import("node:zlib");
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
   const gz = new Uint8Array(gzipSync(svg));
   assert.equal(SAFE.isGzip(gz), true);
   assert.equal(SAFE.isGzip(new Uint8Array(svg)), false);
-  const out = await SAFE.gunzipBounded(gz, SAFE.SVG_MOST);
+  const out = await SAFE.gunzipBounded(gz, SAFE.svgzMost(gz.byteLength));
   assert.equal(Buffer.from(out).toString(), svg.toString());
   assert.equal(SAFE.isSvgBytes(out), true);
-  // A gzip bomb: 8 MiB of zeros in a few KB, stopped at the bound.
-  const bomb = new Uint8Array(gzipSync(Buffer.alloc(8 << 20)));
-  assert.ok(bomb.byteLength < 64 << 10);
-  await assert.rejects(SAFE.gunzipBounded(bomb, SAFE.SVG_MOST), /Too large to show/);
+  // A gzip bomb: 80 MiB of zeros in some 80 KB, stopped at the bound.
+  const bomb = new Uint8Array(gzipSync(Buffer.alloc(80 << 20)));
+  assert.ok(bomb.byteLength < 128 << 10);
+  await assert.rejects(SAFE.gunzipBounded(bomb, SAFE.svgzMost(bomb.byteLength)), /opens to more than it should/);
   const c = code("ImageAdapter.tsx");
-  assert.match(c, /isGzip\(b\.bytes\) \? gunzipBounded\(b\.bytes, SVG_MOST\)/);
+  assert.match(c, /svgBytes\(b\.bytes, untrack\(\(\) => props\.placement\) === "inline"\)/);
   assert.match(c, /if \(!isSvgBytes\(bytes\)\) return setSvg/);
 });
 
@@ -1372,16 +1372,16 @@ test("3D cleans up everything it made on the GPU and the size watcher", () => {
   // Loads only what the model embeds: any other address it names is refused.
   assert.match(c, /setURLModifier\(\(u\) => \(u\.startsWith\("data:"\) \|\| u\.startsWith\("blob:"\) \? u : "data:,"\)\)/);
   for (const l of ["GLTFLoader", "STLLoader", "OBJLoader", "PLYLoader", "OrbitControls"]) assert.match(c, new RegExp(`three/examples/jsm/[a-z]+/${l}\\.js`));
-  // Its own bytes read here (bounded, stopped on teardown) and parsed: no loader fetches the file.
-  assert.match(c, /fetchBounded\(url, MODEL_MOST, ctl\.signal\)/);
+  // Its own bytes read here (of any size, a card's bounded; stopped on teardown) and parsed: no loader fetches the file.
+  assert.match(c, /fetchBounded\(url, card \? CARD_MOST : Infinity, ctl\.signal, said\)/);
   assert.match(c, /reading\?\.abort\(\)/);
   assert.doesNotMatch(c, /loadAsync\(/);
   // Under connect-src: pictures by <img> (TextureLoader), data: buffers decoded in memory, nothing else opened.
   assert.match(c, /parser\.textureLoader = new T\.TextureLoader\(manager\)/);
   assert.match(c, /files\.load = /);
-  assert.match(c, /decodeDataUri\(url, MODEL_MOST - decoded\)/);
+  assert.match(c, /decodeDataUri\(url, bytes\.byteLength - decoded\)/);
   // A model that didn't open lets its renderer go at once; pins are moved in place, not made again each frame.
-  assert.match(c, /\.catch\(\(e: unknown\) => \{\s*if \(mine !== gen\) return;\s*teardown\(\);/);
+  assert.match(c, /\.catch\(\(e: unknown\) => \{\s*said\.stop\(\);\s*if \(mine !== gen\) return;\s*teardown\(\);/);
   assert.match(c, /<For each=\{notes\(\)\}>/);
   assert.doesNotMatch(c, /setPins\(/);
 });
@@ -1390,14 +1390,14 @@ test("data: addresses decode in memory, bounded", () => {
   const b = SAFE.decodeDataUri("data:application/octet-stream;base64,AAEC/w==", 100);
   assert.deepEqual([...b], [0, 1, 2, 255]);
   assert.deepEqual([...SAFE.decodeDataUri("data:,a%20b", 100)], [97, 32, 98]);
-  assert.throws(() => SAFE.decodeDataUri(`data:;base64,${"A".repeat(400)}`, 100), /Too large/);
+  assert.throws(() => SAFE.decodeDataUri(`data:;base64,${"A".repeat(400)}`, 100), /Past its bound/);
   assert.throws(() => SAFE.decodeDataUri("https://example.invalid/x.bin", 100), /Not a data/);
 });
 
 test("the data grid is virtualized both ways, filters a moment after typing, and quotes only real values", () => {
   const c = code("DataGridAdapter.tsx");
   // The deliverable's MIME type reaches the reader and the binary notice: a name with no extension reads by it.
-  assert.match(c, /readData\(b\.bytes, ext\(\), props\.deliverable\.name, props\.deliverable\.media_type, \{ keepSource \}\)/);
+  assert.match(c, /readData\(b\.bytes, ext\(\), props\.deliverable\.name, props\.deliverable\.media_type, \{ keepSource, start: of !== null \}\)/);
   assert.match(c, /sniffFormat\(b\.bytes\.subarray\(0, 4096\), ext\(\), props\.deliverable\.media_type\)/);
   assert.match(c, /visibleWindow\(scrollTop\(\), viewH\(\), ROW_H, order\(\)\.length\)/);
   assert.match(c, /visibleColumns\(scrollLeft\(\), Math\.max\(0, viewW\(\) - NUM_W\), edges\(\), 2\)/);
@@ -1410,9 +1410,9 @@ test("the data grid is virtualized both ways, filters a moment after typing, and
   assert.match(c, /const note = createMemo\(\(\) => noteAt\(r\(\), c\)\)/);
   assert.match(c, /setTimeout\(\(\) => setQuery\(v\), FILTER_WAIT_MS\)/);
   assert.match(c, /valueQuote: value\.trim\(\) \? value : null/);
-  // Too large, or binary: its size and Download, never a table view nothing makes (#57860 P2-A).
+  // Unreadable, or binary: Download, never a table view nothing makes (#57860 P2-A); a table of any size draws its rows.
   assert.doesNotMatch(c, /table view/);
-  assert.match(c, /data\(\)\.s === "big" \? sizeWords\(/);
+  assert.doesNotMatch(c, /s === "big" \?/);
   assert.equal((c.match(/<NoticeDownload \/>/g) ?? []).length, 2);
   const shared = code("shared.tsx");
   assert.match(shared, /function DownloadButton\([^]*?class=\{props\.primary \? "dlv-btn is-primary" : "dlv-btn"\}[^>]*?aria-disabled=\{host\?\.downloading\?\.\(\) \? "true" : undefined\}/, "the page card's own busy state");
@@ -1534,6 +1534,9 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       const livePage = f === "CodeAndDocsAdapter.tsx" && /^\.\.\/\.\.\/(viz\/HtmlView|asks\/pageKind|files\/fileLinks)$|^\.\.\/surfaceMoves$/.test(m[1]);
       // #38104: a Markdown document names its pictures as its notes do (`../imageNoteLabel`, pure: no state, no hub).
       const pictures = f === "CodeAndDocsAdapter.tsx" && m[1] === "../imageNoteLabel";
+      // How far a read has got (`../../files/progress`, pure: no page, no line) and the one bar it is said by
+      // (`../../kit/StreamProgressBar`, bytes in, a bar out, no hub): `shared.tsx` draws it for every adapter.
+      const streaming = m[1] === "../../files/progress" || (f === "shared.tsx" && m[1] === "../../kit/StreamProgressBar");
       // A Markdown document marks its notes on its own words (`../textMarks`, the layer's own: the drawn text in, ranges
       // and numbers out, no hub), as Find tints its matches.
       const noted = f === "CodeAndDocsAdapter.tsx" && m[1] === "../textMarks";
@@ -1541,12 +1544,12 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       const ok = f === "longText.ts"
         ? /^\.\.\/\.\.\/files\/stream$|^\.\.\/localBytes$/
         : /^\.\.\/\.\.\/(md\/(pierre|Words|imageRef)|wiki\/Mermaid)$|^\.\.\/(localBytes|hostContext|office\/officeFormats)$/;
-      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || noted || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
+      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || streaming || noted || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
     }
   }
   const c = code("CodeAndDocsAdapter.tsx");
   assert.doesNotMatch(c, /streamDownload/, "no way round the host's Download");
-  assert.match(c, /function wholeSaver\(host: ReturnType<typeof useDeliverableHost>\): \(\(\) => void\) \| null \{\s*const save = host\?\.download;\s*return save \? \(\) => void save\(\) : null;\s*\}/);
+  assert.match(c, /function wholeSaver\(host: ReturnType<typeof useDeliverableHost>\): \(\(\) => void\) \| null \{\s*const save = host\?\.download;\s*return save && !host\?\.downloadInBar\?\.\(\) \? \(\) => void save\(\) : null;\s*\}/);
   // R1-M1: Load more puts the place back only when the reader stayed put (within `SCROLL_NUDGE`, plus however much the
   // box grew as the busy bar's words took fewer lines); one who read on is never written to, not even to where the
   // window landed a frame ago. Review 2 #17786 #2: a reader who scrolled (a wheel, a finger, a press, a scroll key) while
@@ -1596,17 +1599,22 @@ test("text past HIGHLIGHT_MOST shows plain; diff notes sit on their line's side;
   assert.match(c, /const annotated = createMemo\(\(\) => textNotes\(\)\.length > 0\);/);
   // Decided once the text is read (ER1-M1): the notes handed in are only those the Notes filter shows, so Open or
   // Resolved never flips the document between Preview and Source.
-  assert.match(c, /const mode = createMemo\(\(\) => \{\s*if \(!previewable\(\)\) return "source";\s*return asked\(\) \?\? \(opened \?\?= large\(\) && !annotated\(\) \? "source" : "preview"\);\s*\}\);/);
+  assert.match(c, /const mode = createMemo\(\(\) => \{\s*if \(e\.text\(\) === null && !huge\(\)\) return "source";\s*if \(card\(\)\) return huge\(\) && !t\.long\(\)\?\.view \? "source" : "preview";\s*return asked\(\) \?\? \(opened \?\?= large\(\) && !annotated\(\) \? "source" : "preview"\);\s*\}\);/);
+  // A card draws a large one's first part and never asks for the whole of it.
+  assert.match(c, /if \(card\(\) && large\(\)\) return glimpseOf\(/);
+  assert.match(c, /\(\) => huge\(\) && !card\(\) && mode\(\) === "preview" && t\.whole\(\) === null,/);
   // The extension a memo too (pre-existing P2): the record comes back as a new object every 15 s re-read, and `parts`
   // reads it, so a function would draw the Preview (diagrams and all) again each time for the same name.
   assert.match(c, /const ext = createMemo\(\(\) => deliverableExt\(props\.deliverable\)\);/);
   assert.doesNotMatch(c, /const ext = \(\) =>/);
   // Every memo `parts` reads is one: nothing it depends on changes identity on a re-read.
   const parts = /const parts = createMemo\(\(\) => \{([\s\S]*?)\n  \}\);/.exec(c)?.[1] ?? "";
-  assert.match(parts, /mode\(\) !== "preview"/);
-  assert.doesNotMatch(parts, /props\.(deliverable|notes|selectedNoteId)/, "parts reads no record or notes directly");
+  // Its words are a memo of their own: the same ones asked again never draw a long document from its first part again.
+  assert.match(c, /const words = createMemo\(\(\) => \(editing\(\) \? null : doc\(\)\)\);\s*const drawnText = createMemo\(\(\) => \(mode\(\) === "preview" \? words\(\) : null\)\);/);
+  assert.match(parts, /const src = drawnText\(\);/);
+  assert.doesNotMatch(parts, /props\.(deliverable|notes|selectedNoteId)|\b(mode|editing|doc)\(\)/, "parts reads no record or notes directly, nor what its words are a memo of");
   // An HTML page past PREVIEW_MOST opens on its Preview, its Source plain, as a large Markdown document does (M2): never highlighted.
-  assert.match(c, /<Show when=\{!large\(\)\} fallback=\{<PlainText text=\{t\.text\(\)!\} label=\{props\.deliverable\.name\} hint=\{false\} \/>\}>\s*<CodeOrPlain /);
+  assert.match(c, /<Show when=\{!large\(\)\} fallback=\{<PlainText text=\{t\.text\(\)!\} label=\{props\.deliverable\.name\} \/>\}>\s*<CodeOrPlain /);
   // The file's render effect does not depend on the notes, the chosen note, or Notes opening (`#22245` n5): Notes
   // sets the drawn view's overflow in place, its highlighting kept.
   assert.match(c, /\(\) => \[diffs\.get\(\), props\.name, props\.text, props\.adapter\.readOnly, paletteKey\(\)\] as const/);
@@ -1641,10 +1649,11 @@ test("keys belong to the control that has focus; a symbol button is named by its
 
 // ------------------------------------------------------------------ sizes
 
-/** `shared.tsx`'s `sizeWords` itself (a `.tsx` module the unit loader can't import): its source, compiled and run. */
+/** The readers' `sizeWords` itself (`files/progress.ts`, which `shared.tsx` hands on): its source, compiled and run. */
 const sizeWords = (() => {
-  const fn = /export function sizeWords\(n: number\): string \{[\s\S]*?\n\}/.exec(src("shared.tsx"))?.[0];
-  assert.ok(fn, "sizeWords in shared.tsx");
+  const fn = /export function sizeWords\(n: number\): string \{[\s\S]*?\n\}/.exec(src("../../files/progress.ts"))?.[0];
+  assert.ok(fn, "sizeWords in files/progress.ts");
+  assert.match(src("shared.tsx"), /export \{ sizeWords \};/);
   const js = ts.transpileModule(fn.replace(/^export /, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function(`${js}; return sizeWords;`)();
 })();
@@ -1695,7 +1704,7 @@ test("a reader says a size as a Files row does: 1 KB is 1024 bytes, one decimal 
   for (const n of at) assert.equal(sizeWords(n), FX.bytes(n), `n = ${n}`);
   // The windowed reader's own words keep their shape.
   assert.equal(`Load more (+${sizeWords(256 << 10)})`, "Load more (+256 KB)");
-  assert.match(`Showing ${sizeWords(256 << 10)} of ${sizeWords(5_100_000)}`, /^Showing 256 KB of \d\.\d MB$/);
+  assert.match(`${sizeWords(256 << 10)} / ${sizeWords(5_100_000)}`, /^256 KB \/ \d\.\d MB$/);
 });
 
 // -------------------------------------------------------------- video: Video.js 10 (#19703)
@@ -1874,10 +1883,13 @@ test("Minor (#29492): the table's readout says 1 row and 1 column, never 1 rows"
   assert.equal(rowsWord(12, 12), "12 rows");
   assert.equal(rowsWord(1, 12), "1 of 12 rows");
   assert.equal(rowsWord(0, 1), "0 of 1 row");
+  // Only its first rows are here: said once, of them all or of those filtered.
+  assert.equal(rowsWord(12, 12, true), "First 12 rows");
+  assert.equal(rowsWord(3, 12, true), "3 of first 12 rows");
   assert.equal(columnsWord(1), "1 column");
   assert.equal(columnsWord(0), "0 columns");
   assert.equal(columnsWord(7), "7 columns");
   const c = code("DataGridAdapter.tsx");
-  assert.match(c, /<span>\{rowsWord\(order\(\)\.length, t\(\)\.table\.rows\.length\)\}<\/span>\s*<span>\{columnsWord\(t\(\)\.table\.columns\.length\)\}<\/span>/);
+  assert.match(c, /<span>\{rowsWord\(order\(\)\.length, t\(\)\.table\.rows\.length, t\(\)\.table\.truncated\)\}<\/span>\s*<span>\{columnsWord\(t\(\)\.table\.columns\.length\)\}<\/span>/);
   assert.doesNotMatch(c, /\} rows`|\} columns`/, "no count written beside a fixed plural");
 });

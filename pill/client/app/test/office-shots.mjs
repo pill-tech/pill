@@ -787,7 +787,7 @@ try {
       },
     },
     // A file that never opens: why, and the way back in, on one card in the editor's place; no View only, no tools row.
-    ...[["password-locked", "locked", "Locked with a password"], ["not-office", "foreign", "This isn't an Excel file"], ["too-large", "large", "Too large to open here"], ["unreadable", "unreadable", "This file can't be read"]].map(([name, file, why]) => ({
+    ...[["password-locked", "locked", "Locked with a password"], ["not-office", "foreign", "This isn't an Excel file"], ["too-large", "large", "Opens in Excel"], ["unreadable", "unreadable", "This file can't be read"]].map(([name, file, why]) => ({
       name,
       on: ALL,
       async open() {

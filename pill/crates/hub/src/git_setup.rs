@@ -18,6 +18,7 @@ use pill_proto::command::GitAccountAdd;
 use pill_proto::{Forge, GitAccount, GitAccountState, GitSignIn, Reach, Revision};
 use serde_json::{json, Value};
 
+use crate::registry::Machines;
 use crate::way_in::WayIn;
 
 /// `git.detect`'s arguments.
@@ -37,7 +38,7 @@ fn forge_of(name: &str) -> Option<Forge> {
 }
 
 /// The two reads.
-pub async fn read(way: &WayIn, actor: &pill_proto::Actor, name: &str, args: Value) -> Result<Value, String> {
+pub(crate) async fn read(way: &WayIn, actor: &pill_proto::Actor, machines: &Machines, name: &str, args: Value) -> Result<Value, String> {
     let args = if args.is_null() { json!({}) } else { args };
     let setup = way.setup.get().ok_or("the hub reads no machines yet")?.clone();
     // The machines the caller is told of (TP-2): a thread only those a
@@ -46,10 +47,14 @@ pub async fn read(way: &WayIn, actor: &pill_proto::Actor, name: &str, args: Valu
     match name {
         "git.detect" => {
             let asked: DetectArgs = serde_json::from_value(args).map_err(|err| format!("the arguments of `git.detect`: {err}"))?;
-            detect(way, &setup, asked.fresh, seen.as_ref()).await
+            machines.allow_some()?;
+            detect(way, &setup, asked.fresh, seen.as_ref(), machines).await
         }
         "git.verify" => {
             let asked: GitAccountAdd = serde_json::from_value(args).map_err(|err| format!("the arguments of `git.verify`: {err}"))?;
+            if let GitSignIn::Cli { node, .. } = &asked.sign_in {
+                machines.allow(node)?;
+            }
             let forges = way.forges.get().ok_or("the hub reads no forges yet")?.clone();
             verify(way, &setup, &forges, asked, actor, seen.as_ref()).await
         }
@@ -57,12 +62,12 @@ pub async fn read(way: &WayIn, actor: &pill_proto::Actor, name: &str, args: Valu
     }
 }
 
-async fn detect(way: &WayIn, setup: &crate::setup::Setup, fresh: bool, seen: Option<&std::collections::HashSet<pill_proto::NodeId>>) -> Result<Value, String> {
+async fn detect(way: &WayIn, setup: &crate::setup::Setup, fresh: bool, seen: Option<&std::collections::HashSet<pill_proto::NodeId>>, machines: &Machines) -> Result<Value, String> {
     let added: Vec<GitAccount> = way.record.read(|store| store.all::<GitAccount>()).await.map_err(|err| err.to_string())?;
     let mut nodes = way.keys.nodes();
-    nodes.retain(|node| !node.revoked && crate::files::node_told(seen, &node.id));
+    nodes.retain(|node| !node.revoked && crate::files::node_told(seen, &node.id) && machines.allow(&node.id).is_ok());
     nodes.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut machines = Vec::new();
+    let mut found_on = Vec::new();
     for node in nodes {
         let connected = way.outbox.connected(&node.id);
         let found = match (connected, fresh, setup.last(&node.id)) {
@@ -105,9 +110,9 @@ async fn detect(way: &WayIn, setup: &crate::setup::Setup, fresh: bool, seen: Opt
             Some(Err(why)) => error = Some(why),
             None => {}
         }
-        machines.push(json!({ "node": node.id, "name": node.name, "connected": connected, "clis": clis, "error": error }));
+        found_on.push(json!({ "node": node.id, "name": node.name, "connected": connected, "clis": clis, "error": error }));
     }
-    Ok(json!({ "machines": machines, "auth": ["cli", "token", "oauth", "sso"] }))
+    Ok(json!({ "machines": found_on, "auth": ["cli", "token", "oauth", "sso"] }))
 }
 
 /// The host an account is on, as `git_account.add` works it out.

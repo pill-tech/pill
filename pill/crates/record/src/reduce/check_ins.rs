@@ -217,10 +217,11 @@ fn unwrapped(mut line: &str) -> &str {
 /// something waits in it that the hub did not write (a member's message, a
 /// peer's question or answer), or a message with files (an ask answered
 /// with files): only its words would be told on, so it is kept, files and
-/// all, rather than archived without them. Grouped by the routine's run
-/// each message is (`QueuedMessage::from_routine`, or none), in the order
-/// first met, so each goes on as the run it was: never a routine's line in
-/// a turn of no routine's, nor the project's unrelated work in a routine's.
+/// all, rather than archived without them. Grouped by what each message was
+/// told as ([`ToldAs`]), in the order first met, so each goes on as it was:
+/// never a routine's line in a turn of no routine's, nor the project's
+/// unrelated work in a routine's; and one that goes back to the hub's local
+/// key still does, and marks no other.
 /// A group with no line left is left out.
 fn hubs_lines(row: &Thread) -> Option<Vec<Marked>> {
     let scope = hub::worker_scope(row);
@@ -229,21 +230,26 @@ fn hubs_lines(row: &Thread) -> Option<Vec<Marked>> {
         if !hubs_own(message) {
             return None;
         }
-        message_lines(scope.as_ref(), message, group_of(&mut groups, &message.from_routine));
+        message_lines(scope.as_ref(), message, group_of(&mut groups, message));
     }
     groups.retain(|(_, lines)| !lines.is_empty());
     Some(groups)
 }
 
-/// Lines, as the routine's run they were told as (or none).
-type Marked = (Option<RoutineId>, Vec<String>);
+/// What a line was told as: the routine's run it was (or none), and whether
+/// it goes back to the hub's local key ([`QueuedMessage::local_key`]).
+pub(crate) type ToldAs = (Option<RoutineId>, bool);
 
-/// The lines of `groups` marked `mark`, a fresh group at the end if none is.
-fn group_of<'a>(groups: &'a mut Vec<Marked>, mark: &Option<RoutineId>) -> &'a mut Vec<String> {
-    let at = match groups.iter().position(|(m, _)| m == mark) {
+/// Lines, as what they were told as.
+type Marked = (ToldAs, Vec<String>);
+
+/// The lines of `groups` told as `message` was, a fresh group at the end if
+/// none is.
+fn group_of<'a>(groups: &'a mut Vec<Marked>, message: &QueuedMessage) -> &'a mut Vec<String> {
+    let at = match groups.iter().position(|((routine, local_key), _)| *routine == message.from_routine && *local_key == message.local_key) {
         Some(at) => at,
         None => {
-            groups.push((mark.clone(), Vec::new()));
+            groups.push(((message.from_routine.clone(), message.local_key), Vec::new()));
             groups.len() - 1
         }
     };
@@ -282,9 +288,9 @@ pub(crate) const SUPERSEDED: &str = "superseded: its last turn failed and a fres
 /// to be told. One that nothing holds, waiting only on what the hub wrote,
 /// is archived. One that holds anything (an ask, an item, a watch, a
 /// helper at work) or has a message the hub did not write stays: only the
-/// hub's own messages are taken off its queue. One line for each routine's
-/// run what it was told was (or none, [`hubs_lines`]), with that mark.
-pub(crate) fn retire_failed(ctx: &mut Ctx, mut row: Thread) -> R<Vec<(Option<RoutineId>, String)>> {
+/// hub's own messages are taken off its queue. One line for each group of
+/// what it was told ([`hubs_lines`]), with what it was told as.
+pub(crate) fn retire_failed(ctx: &mut Ctx, mut row: Thread) -> R<Vec<(ToldAs, String)>> {
     let at_rest = row.turn.is_none()
         && row.cut_for.is_none()
         && row.waiting_on.is_none()
@@ -305,7 +311,7 @@ pub(crate) fn retire_failed(ctx: &mut Ctx, mut row: Thread) -> R<Vec<(Option<Rou
         if !hubs_own(message) {
             return true;
         }
-        message_lines(scope.as_ref(), message, group_of(&mut groups, &message.from_routine));
+        message_lines(scope.as_ref(), message, group_of(&mut groups, message));
         taken.push(message.id.clone());
         false
     });
@@ -323,10 +329,10 @@ pub(crate) fn retire_failed(ctx: &mut Ctx, mut row: Thread) -> R<Vec<(Option<Rou
     Ok(carried_each(&row.id, groups))
 }
 
-/// Each group's lines told on in one line ([`carried`]), with its mark: a
-/// group with none left out.
-fn carried_each(from: &ThreadId, groups: Vec<Marked>) -> Vec<(Option<RoutineId>, String)> {
-    groups.into_iter().filter(|(_, lines)| !lines.is_empty()).map(|(mark, lines)| (mark, carried(from, &lines))).collect()
+/// Each group's lines told on in one line ([`carried`]), with what it was
+/// told as: a group with none left out.
+fn carried_each(from: &ThreadId, groups: Vec<Marked>) -> Vec<(ToldAs, String)> {
+    groups.into_iter().filter(|(_, lines)| !lines.is_empty()).map(|(told_as, lines)| (told_as, carried(from, &lines))).collect()
 }
 
 /// Whether a helper under the thread is still live (not archived): it keeps
@@ -461,12 +467,13 @@ fn archive_idle(ctx: &mut Ctx, holds: &Holds, grace: Millis, carry_for: Millis, 
     // would be archived with it, unread.
     // Each group goes on as the routine's run it was (or none): the sweep
     // acts for that run meanwhile, so a routine's line never runs in a turn
-    // of no routine's, nor the project's work in a routine's.
+    // of no routine's, nor the project's work in a routine's. So with one
+    // that goes back to the hub's local key.
     for tell in to_tell {
-        for (mark, lines) in tell.groups {
-            let before = std::mem::replace(&mut ctx.acting_for, mark);
+        for ((mark, local_key), lines) in tell.groups {
+            let before = (std::mem::replace(&mut ctx.acting_for, mark), std::mem::replace(&mut ctx.local_key, local_key));
             let told = hub::tell_hive(ctx, &tell.project, tell.about.clone(), &carried(&tell.from, &lines));
-            ctx.acting_for = before;
+            (ctx.acting_for, ctx.local_key) = before;
             told?;
         }
     }

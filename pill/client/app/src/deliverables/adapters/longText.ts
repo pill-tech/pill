@@ -1,15 +1,16 @@
 // A text too large to read whole on this device (past `TEXT_MOST`), read a window at a time from its address: the
 // first window (`files/stream.ts` `TEXT_WINDOW`, cut after its last whole line) shows at once, Load more adds the next,
-// up to `TEXT_SHOWN_MOST` on screen; Download gets the rest. A window is a `Range` read of the hub's stream address,
+// to the file's end; Download saves it whole. A window is a `Range` read of the hub's stream address,
 // or a slice of bytes held on this device (`localBytes.ts`: another origin's file read in), or a range read over the
 // line (a line through a relay alone). Pure: no page, no Solid; the adapter keeps what is shown and cancels a read when the file changes or closes.
 
 import { localFileOf, localRangeOf } from "../localBytes";
-import { NotText, TEXT_SHOWN_MOST, TEXT_WINDOW, firstWindow, moreToShow, nextWindow } from "../../files/stream";
+import { NotText, TEXT_WINDOW, firstWindow, moreToShow, nextWindow } from "../../files/stream";
 import type { RangeRead, TextView } from "../../files/stream";
+import type { OnProgress } from "../../files/progress";
 import { readRanOut } from "./remint";
 
-export { NotText, TEXT_SHOWN_MOST, TEXT_WINDOW, firstWindow, moreToShow, nextWindow };
+export { NotText, TEXT_WINDOW, firstWindow, moreToShow, nextWindow };
 export type { RangeRead, TextView };
 
 /** The address no longer answers (a stream ticket that ran out: 404 or 410): a fresh one may. */
@@ -26,7 +27,7 @@ const aborted = () => new DOMException("Aborted", "AbortError");
  * Up to `length` bytes of a body, after its first `skip` (a server that ignored `Range` sends the file whole): the read
  * stops once it has them. `total`: the bytes the body held, when it ended within the read.
  */
-async function span(res: Response, skip: number, length: number, signal: AbortSignal): Promise<{ bytes: Uint8Array; total: number | null }> {
+async function span(res: Response, skip: number, length: number, signal: AbortSignal, onGot?: (got: number) => void): Promise<{ bytes: Uint8Array; total: number | null }> {
   const reader = res.body?.getReader();
   if (!reader) {
     const all = new Uint8Array(await res.arrayBuffer());
@@ -49,6 +50,7 @@ async function span(res: Response, skip: number, length: number, signal: AbortSi
       const take = value.subarray(from, from + (length - got));
       out.set(take, got);
       got += take.byteLength;
+      onGot?.(got);
     }
     if (got >= length) {
       await reader.cancel().catch(() => undefined);
@@ -70,9 +72,10 @@ function sizeSaid(res: Response): number | null {
 /**
  * How a window of the file at `url` is read, stopped by `signal`: bytes held on this device are sliced; a range read
  * held here (a file over pill.link) reads just the blocks the window is in, never fetched; an address is asked for `Range: bytes=<offset>-<end>` (a server that sends the whole file instead is read only as far as the window).
- * A refused address that ran out throws `AddressGone`; past the file's end, no bytes.
+ * A refused address that ran out throws `AddressGone`; past the file's end, no bytes. `onProgress`: how much of each
+ * window asked is in, of the bytes the window holds.
  */
-export function rangeReadOf(url: string, signal: AbortSignal): RangeRead {
+export function rangeReadOf(url: string, signal: AbortSignal, onProgress?: OnProgress): RangeRead {
   return async (offset, length) => {
     if (signal.aborted) throw aborted();
     const local = localFileOf(url);
@@ -84,7 +87,7 @@ export function rangeReadOf(url: string, signal: AbortSignal): RangeRead {
     const range = localRangeOf(url);
     if (range) {
       const { size } = await range.probe(signal);
-      return { bytes: await range.readRange(offset, offset + length, signal), size };
+      return { bytes: await range.readRange(offset, offset + length, signal, onProgress), size };
     }
     const res = await fetch(url, { signal, referrerPolicy: "no-referrer", headers: { Range: `bytes=${offset}-${offset + length - 1}` } });
     if (res.status === 416) {
@@ -101,7 +104,8 @@ export function rangeReadOf(url: string, signal: AbortSignal): RangeRead {
     }
     const partial = res.status === 206;
     const said = sizeSaid(res);
-    const { bytes, total } = await span(res, partial ? 0 : offset, length, signal);
+    const window = said === null ? null : Math.max(0, Math.min(length, said - offset));
+    const { bytes, total } = await span(res, partial ? 0 : offset, length, signal, onProgress && ((got) => onProgress({ loaded: got, total: window })));
     // Where nobody said how large it is: what the read saw, and one byte more while it stopped short of the end.
     const size = said ?? (partial ? offset + bytes.length + (bytes.length < length ? 0 : 1) : total ?? offset + bytes.length + 1);
     return { bytes, size };

@@ -37,6 +37,8 @@ tool_close() { update "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"
 
 MCP_HEAD='The MCP server '"'"'acme-logs'"'"' failed to initialize: calling \"initialize\": sending \"initialize\": rejected by transport: Post \"http://127.0.0.1:40999/mcp/acme-logs\"'
 REQFAIL='⚠ request failed (code 503): {\"error\":{\"message\":\"every target failed; last error: rate_limit_error\",\"type\":\"overloaded_error\"}}'
+STREAM_502='iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: Thu, 24 Dec 2026 07:14:47 GMT\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 20'
+POLICY='Please provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.'
 MCP_TAIL='. Fix the MCP server, or remove it from your configuration and start a new session, to continue.'
 
 OPTIONS='[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.7-flash-high","options":[{"value":"gemini-3.7-flash-high","name":"Gemini 3.7 Flash (High)"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"auto_edit","name":"Auto Edit"},{"value":"yolo","name":"YOLO"}]}]'
@@ -188,6 +190,39 @@ while read -r line; do
       chunk '429 Too Many Requests: Unable to process input: the file or media data is empty, corrupted, or malformed.'
     elif has "$line" 'scenario:media-decode'; then
       chunk 'Unable to process input: the file or media data is empty, corrupted, or malformed.'
+    elif has "$line" 'scenario:tool-then-output-blocked'; then
+      # agy's own words for a block, no reason given, after a tool call.
+      chunk 'Let me check the queue.'
+      tool_open s1
+      tool_close s1 completed 'queue empty'
+      chunk 'Agent execution error: model output error: response blocked by content safety filters.\n'
+      chunk "$POLICY"
+    elif has "$line" 'scenario:output-blocked-prompt'; then
+      chunk 'Agent execution error: model output error: response blocked by content safety filters: The prompt is blocked due to safety.\n'
+      chunk "$POLICY"
+    elif has "$line" 'scenario:output-blocked-prose'; then
+      chunk 'The last turn said: response blocked by content safety filters: The prompt is blocked due to safety.\n'
+      chunk "$POLICY"
+    elif has "$line" 'scenario:output-blocked'; then
+      chunk 'Agent execution error: model output error: response blocked by content safety filters.\n'
+      chunk "$POLICY"
+    elif has "$line" 'scenario:tool-then-stream-502'; then
+      # The gateway answered the reply stream with a 502 after a tool call.
+      chunk 'Let me check the queue.'
+      tool_open s1
+      tool_close s1 completed 'queue empty'
+      chunk "Agent execution error: $STREAM_502"
+      chunk ": $STREAM_502"
+    elif has "$line" 'scenario:prose-then-stream-502'; then
+      # The same part-way through the reply, glued onto its prose.
+      chunk 'I rebased on the'
+      chunk " delta.Agent execution error: $STREAM_502"
+      chunk ": $STREAM_502"
+    elif has "$line" 'scenario:stream-502-prose'; then
+      chunk "Agent execution error: $STREAM_502"
+      chunk '\n\nThat was the gateway; I will try again.'
+    elif has "$line" 'scenario:stream-502'; then
+      chunk "Agent execution error: $STREAM_502: $STREAM_502"
     elif has "$line" 'scenario:content-blocked-prose'; then
       chunk 'The last turn ended with `The response was blocked by content safety filters.`'
       chunk ' so I am picking the merge up again.'

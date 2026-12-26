@@ -934,7 +934,7 @@ fn slots_text(slots: &[Slot; 3]) -> String {
 }
 
 /// Minutes after midnight as `HH:MM`.
-fn clock(minute: u32) -> String {
+pub(super) fn clock(minute: u32) -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
 }
 

@@ -778,8 +778,8 @@ describe("Step 4 fix round", () => {
 
   test("P2-4, P2-5: fresh addresses, pictures from another origin, Download that never leaves the app", () => {
     // Media in the phone's app plays from its address (`canStreamCrossOriginMedia`, waves/active #22036).
-    assert.match(view, /a\.crossOrigin && disposition !== "attachment" && !canStreamCrossOriginMedia\(r\.media_type, a\.url\) && !canStreamCrossOriginPdf\(r\.media_type, a\.url\) \? localCopy\(a\.url, r\.media_type\) : a/);
-    assert.match(view, /const a = await whileReading\(r\.name, \(\) => mint\(rev, "attachment"\)\);/);
+    assert.match(view, /a\.crossOrigin && disposition !== "attachment" && !unread && !canStreamCrossOriginMedia\(r\.media_type, a\.url\) && !canStreamCrossOriginPdf\(r\.media_type, a\.url\) \? localCopy\(a\.url, r\.media_type, following\) : a/);
+    assert.match(view, /a = await whileReading\(r\.name, async \(via\) => \{\s*const made = await mint\(rev, "attachment", via, undefined, via\.onProgress\);/);
     // More → Download and an adapter's own Download full file (`host.download`) share one path: the host's.
     assert.match(surf, /value === "download"\) \{\s*void downloadFile\(\);/);
     assert.match(surf, /const downloadFile = async \(\): Promise<void> => \{\s*if \(props\.onDownload\) \{/);

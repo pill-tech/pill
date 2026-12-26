@@ -34,7 +34,7 @@ const hubFile = (body = "", extra = {}) => new Response(body, { status: 200, hea
  * hand), its fetches, and the hub's reads (`tickets`: what `files.stream_ticket` answers).
  */
 function page({ nav = { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/131" }, platform, fetched = () => hubFile("x"), ticket = { size: 1234, media_type: "video/mp4", name: "clip.mp4" }, media } = {}) {
-  const s = { clicked: [], appended: [], removed: 0, fetches: [], timers: [], revoked: [], asked: [], toasts: [], dismissed: [], now: 1_000_000 };
+  const s = { clicked: [], appended: [], removed: 0, fetches: [], timers: [], revoked: [], asked: [], toasts: [], updates: [], dismissed: [], now: 1_000_000 };
   globalThis.__dl = {
     toasts: s.toasts,
     dismissed: s.dismissed,
@@ -71,6 +71,7 @@ function page({ nav = { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/131" 
     createObjectURL: (b) => ((s.lastBlob = b), `blob:${ORIGIN}/${++blobs}`),
     revokeObjectURL: (u) => s.revoked.push(u),
     toast: (t) => s.toasts.push(t),
+    updateToast: (id, patch) => s.updates.push([id, patch]),
     dismissToast: (id) => s.dismissed.push(id),
   });
   /** Runs every timer set for `ms`, as if that long went by. */
@@ -566,19 +567,116 @@ test("an address that may say inline is never handed to Safari: read and shared,
   assert.deepEqual([s.toasts[0].text, s.toasts[0].tone], ["Couldn't save clip.mp4", "fault"]);
 });
 
-test("Preparing… shows only once a save runs past 300 ms, and goes as it ends", async () => {
+/** A hub file of `size` bytes whose body is handed out a piece at a time (`give`); `cancelled` once it is let go. */
+function pieces(size, piece) {
+  const w = { given: 0, cancelled: false };
+  let ctl;
+  const body = new ReadableStream({ start: (c) => void (ctl = c), cancel: () => void (w.cancelled = true) });
+  w.give = async (n = 1) => {
+    for (let i = 0; i < n && w.given < size; i++) {
+      const len = Math.min(piece, size - w.given);
+      ctl.enqueue(new Uint8Array(len));
+      if ((w.given += len) >= size) ctl.close();
+    }
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  w.answer = (init) => {
+    init?.signal?.addEventListener("abort", () => !w.cancelled && ((w.cancelled = true), ctl.error(Object.assign(new Error("Aborted"), { name: "AbortError" }))));
+    return new Response(body, { status: 200, headers: { "content-disposition": "attachment", "content-length": String(size) } });
+  };
+  return w;
+}
+
+test("a download Pill reads itself shows how far it has got with Cancel, once it runs a moment, and goes as it ends", async () => {
+  const nav = { userAgent: IPHONE };
+  const shared = sheet(nav);
+  const file = pieces(13 * MiB, MiB);
+  const s = page({ nav, ticket: { size: 13 * MiB, media_type: "text/html", name: "page.html" }, fetched: (u, init) => (init.method === "HEAD" ? hubFile() : file.answer(init)) });
+  const saving = D.saveStreamTarget({ kind: "attachment", attachment: "att_1" }, "page.html");
+  await file.give(4);
+  assert.deepEqual(s.toasts, [], "nothing in its first moment");
+  s.run(150);
+  const [t] = s.toasts;
+  assert.equal(t.text, "Downloading page.html");
+  assert.deepEqual(t.progress, { loaded: 4 * MiB, total: 13 * MiB });
+  assert.equal(t.duration, 0);
+  assert.deepEqual(t.actions.map((a) => a.label), ["Cancel"]);
+  await new Promise((r) => setTimeout(r, 70));
+  await file.give(1);
+  assert.deepEqual(s.updates.at(-1), [t.id, { progress: { loaded: 5 * MiB, total: 13 * MiB } }]);
+  await file.give(20);
+  assert.equal(await saving, true);
+  assert.deepEqual(s.dismissed, [t.id]);
+  assert.equal(shared.length, 1);
+  assert.equal(shared[0].files[0].size, 13 * MiB);
+});
+
+test("a download's toast put away stays away as its bytes come in, and comes back, Cancel and all, when it is asked for", () => {
+  const s = page();
+  const via = D.transfer("page.html");
+  via.onProgress({ loaded: 1 * MiB, total: 13 * MiB });
+  s.run(150);
+  assert.equal(s.toasts.length, 1);
+  s.toasts[0].onDismiss();
+  via.onProgress({ loaded: 13 * MiB - 1, total: 13 * MiB });
+  s.run(300);
+  assert.equal(s.toasts.length, 1, "put away: it says no more");
+  assert.equal(via.stopped(), false, "and the read goes on");
+  via.raise();
+  assert.equal(s.toasts.length, 2);
+  assert.equal(s.toasts[1].id, s.toasts[0].id);
+  assert.deepEqual(s.toasts[1].progress, { loaded: 13 * MiB - 1, total: 13 * MiB }, "as far as it has got by now");
+  via.raise();
+  assert.equal(s.toasts.length, 2, "up already: one toast");
+  s.toasts[1].actions[0].run();
+  assert.equal(via.stopped(), true);
+  assert.deepEqual(s.dismissed, [s.toasts[0].id]);
+  via.raise();
+  assert.equal(s.toasts.length, 2, "over: nothing to bring back");
+});
+
+test("Download pressed twice in its first moment brings no toast before its time", () => {
+  const s = page();
+  const via = D.transfer("page.html");
+  via.onProgress({ loaded: 1 * MiB, total: 13 * MiB });
+  via.raise();
+  assert.equal(s.toasts.length, 0, "the second press waits the same moment");
+  s.run(150);
+  assert.equal(s.toasts.length, 1);
+  via.raise();
+  assert.equal(s.toasts.length, 1, "up already: one toast");
+  const quick = D.transfer("small.html");
+  quick.raise();
+  quick.done();
+  s.run(1000);
+  assert.equal(s.toasts.length, 1, "over in its first moment: never one");
+});
+
+test("Cancel on a download stops its read: nothing saved, nothing handed to Safari, no failure said", async () => {
+  const nav = { userAgent: IPHONE };
+  const shared = sheet(nav);
+  const file = pieces(13 * MiB, MiB);
+  const s = page({ nav, fetched: (u, init) => (init.method === "HEAD" ? hubFile() : file.answer(init)) });
+  const saving = D.saveDirectUrl(HUB_URL, "page.html", { attachment: true, size: 13 * MiB });
+  await file.give(3);
+  s.run(150);
+  s.toasts[0].actions[0].run();
+  assert.equal(await saving, "cancelled");
+  assert.equal(file.cancelled, true);
+  assert.deepEqual([shared.length, s.clicked.length, s.toasts.length], [0, 0, 1]);
+});
+
+test("a quick download shows no bar, and a desktop browser's own download never does", async () => {
   const nav = { userAgent: IPHONE };
   sheet(nav);
-  let release;
-  const s = page({ nav, fetched: (u, init) => (init.method === "HEAD" ? hubFile() : new Promise((r) => (release = () => r(hubFile("abc"))))) });
-  const saving = D.saveStreamTarget({ kind: "attachment", attachment: "att_1" }, "clip.mp4");
-  for (let i = 0; i < 10 && !release; i++) await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(s.toasts, []);
+  let s = page({ nav });
+  await D.saveDirectUrl(HUB_URL, "a.pdf", { attachment: true, size: 3 });
+  s.run(150);
   s.run(D.PREPARING_DELAY_MS);
-  assert.deepEqual([s.toasts[0].id, s.toasts[0].text, s.toasts[0].loading], [D.PREPARING_TOAST, "Preparing clip.mp4…", true]);
-  release();
-  await saving;
-  assert.deepEqual(s.dismissed, [D.PREPARING_TOAST]);
+  assert.deepEqual(s.toasts, []);
+  s = page();
+  await D.saveDirectUrl(HUB_URL, "a.pdf", { attachment: true, size: 400 * MiB });
+  assert.deepEqual([s.clicked.length, s.fetches.length, s.toasts.length, s.timers.length], [1, 0, 0, 0], "a link the browser follows: none of it read here");
 });
 
 // ------------------------------------------------------------------ the iOS and Android apps
@@ -997,29 +1095,15 @@ test("a blob: address let go is held no longer", () => {
   assert.equal(I.blobOf(null), null);
 });
 
-test("a hub answer that says its length (within the most) is read whole, never in pieces here", async () => {
+test("a hub answer that says its length (within the most) is read a piece at a time, its size said as it comes", async () => {
   const nav = { userAgent: IPHONE };
   const shared = sheet(nav);
-  let pieces = 0;
-  let whole = 0;
-  // The answer as the page sees it: its length said, its body readable either way; which way it is read is counted.
-  const answer = () => ({
-    ok: true,
-    status: 200,
-    headers: new Headers({ "content-disposition": "attachment", "content-length": "1024" }),
-    body: {
-      getReader() {
-        pieces++;
-        throw new Error("read in pieces");
-      },
-      cancel: async () => {},
-    },
-    blob: async () => (whole++, new Blob([new Uint8Array(1024)])),
-  });
-  const s = page({ nav, fetched: (u, init) => (init.method === "HEAD" ? hubFile() : answer()), ticket: { size: 1024, media_type: "video/mp4", name: "c.mp4" } });
-  assert.equal(await D.saveStreamTarget({ kind: "attachment", attachment: "att_1" }, "c.mp4"), true);
-  assert.equal(shared[0].files[0].size, 1024);
-  assert.deepEqual([pieces, whole], [0, 1], "read whole by the browser, never a piece at a time");
-  assert.deepEqual(s.clicked, []);
+  const file = pieces(20 * MiB, MiB);
+  const s = page({ nav, fetched: (u, init) => (init.method === "HEAD" ? hubFile() : file.answer(init)), ticket: { size: 20 * MiB, media_type: "video/mp4", name: "c.mp4" } });
+  const saving = D.saveStreamTarget({ kind: "attachment", attachment: "att_1" }, "c.mp4");
+  await file.give(20);
+  assert.equal(await saving, true);
+  assert.equal(shared[0].files[0].size, 20 * MiB, "every piece, once, in one File");
+  assert.deepEqual(s.toasts, []);
 });
 

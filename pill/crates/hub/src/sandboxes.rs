@@ -3356,6 +3356,9 @@ const TTL_MARGIN_S: u32 = 15 * 60;
 pub const UNPACK_FAILED: i32 = 125;
 /// The file in a job's files that says its folder could not be unpacked.
 const UNPACK_MARK: &str = "unpack-failed";
+/// The file in a job's files that names the signal (`TERM` or `HUP`) sent
+/// to the shell that runs its command while that ran ([`start_line_inner`]).
+const SIGNAL_MARK: &str = "signalled";
 
 /// A command a sandbox job runs, as the hub runs it: in the provider's
 /// sandbox, through its plugin's `exec`, never on a machine of the
@@ -3892,7 +3895,18 @@ pub fn start_line_with_env(dir: &str, command: &str, sent: Option<&str>, plain_e
 ///
 /// Its answer also says what the sandbox was as the command started
 /// ([`START_SIGNS`], [`StartBaseline`]), read before it is, so memory it
-/// runs out of at once is counted too.
+/// runs out of at once is counted too; and which cgroup it runs in is kept
+/// in its files ([`NOTE_CGROUP`]).
+///
+/// The shell that runs the command outlives a `SIGTERM` or `SIGHUP` sent to
+/// all of the job (its session, or its cgroup, as a provider that ends an
+/// exec's does), so it still writes how the command ended, and which of the
+/// two it was sent ([`SIGNAL_MARK`]): that job was cut short, whatever its
+/// command exited with. It catches them, never ignores them: what is
+/// ignored stays so in all it runs, what is caught does not. (`SIGINT` is
+/// not caught: a shell started with `&` ignores it already.) Its muxer is
+/// chosen first, so a job ended before that never starts its command; and
+/// once the command ended, a signal marks nothing any more.
 fn start_line_inner(dir: &str, command: &str, sent: Option<&str>, prune: Option<&str>, plain_env: &[(String, String)], env: bool) -> String {
     let script = format!("{}{}{command}\n", sent.map(|sent| unpack_first(dir, sent, prune)).unwrap_or_default(), plain_exports(plain_env));
     let cmd = crate::pictures::base64_encode(script.as_bytes());
@@ -3915,8 +3929,10 @@ fn start_line_inner(dir: &str, command: &str, sent: Option<&str>, prune: Option<
         "d={dir}; rm -rf \"$d\" && mkdir -p \"$d\" || exit 1; {take}\
 {B64_DECODE_FLAG}printf %s {cmd} | base64 $_pill_b64 > \"$d/cmd\" || {fail}; \
 printf %s {mux_py} > \"$d/{MUX_PY}\" && printf %s {mux_pl} > \"$d/{MUX_PL}\" || {fail}; \
-{START_SIGNS}\
-run='{trap}cd \"$1\" || exit 1; echo $$ > \"$2/pid\"; {source}{RUN_COMMAND}; echo $? > \"$2/exit.tmp\"; mv \"$2/exit.tmp\" \"$2/exit\"'; \
+{START_SIGNS}{NOTE_CGROUP}\
+run='{trap}cd \"$1\" || exit 1; echo $$ > \"$2/pid\"; {source}{PICK_MUXER}; \
+trap \"echo TERM > \\\"\\$2/{SIGNAL_MARK}\\\"\" TERM; trap \"echo HUP > \\\"\\$2/{SIGNAL_MARK}\\\"\" HUP; \
+{RUN_COMMAND}; _pill_x=$?; trap \":\" TERM HUP; echo \"$_pill_x\" > \"$2/exit.tmp\"; mv \"$2/exit.tmp\" \"$2/exit\"'; \
 if command -v setsid > /dev/null 2>&1; then setsid sh -c \"$run\" pill-job \"$(pwd)\" \"$d\" > /dev/null 2>&1 < /dev/null & \
 elif command -v perl > /dev/null 2>&1; then perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or exit 127' sh -c \"$run\" pill-job \"$(pwd)\" \"$d\" > /dev/null 2>&1 < /dev/null & \
 else (set -m 2>/dev/null; nohup sh -c \"$run\" pill-job \"$(pwd)\" \"$d\" > /dev/null 2>&1 < /dev/null &); fi; \
@@ -3948,12 +3964,24 @@ _pill_init=$(sed 's/.*) //' /proc/1/stat 2>/dev/null | cut -d' ' -f20 | tr -cd '
 _pill_kills=$({ cat /sys/fs/cgroup/memory.events || cat /sys/fs/cgroup/memory/memory.oom_control || \
 { [ -e /sys/fs/cgroup/cgroup.controllers ] && [ ! -e /sys/fs/cgroup/cgroup.type ] && cat /proc/vmstat; }; } 2>/dev/null | sed -n 's/^oom_kill //p' | tr -cd '0-9'); "#;
 
+/// Notes in the job's files (`$d/cgroup`) the cgroup (v2) its command is
+/// about to run in, as `/proc` says it, for [`diagnose_line`]: some
+/// sandboxes run each exec in one of its own (boat.dev's in a systemd
+/// scope), whose limits and counts are nowhere else. Not written where it
+/// is the root one or cannot be read; never fails the line it is in.
+const NOTE_CGROUP: &str = r#"_pill_cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | tr -cd '0-9A-Za-z._/@:-'); \
+case "$_pill_cg" in ''|/) ;; *) { printf '%s\n' "$_pill_cg" > "$d/cgroup"; } 2>/dev/null ;; esac; "#;
+
 /// How long the look at why a command is lost or gone may take: it is
 /// asked once, of a job that has failed already.
 const DIAG_WITHIN: Duration = Duration::from_secs(10);
 
 /// The most of the kernel's line about running out of memory a job says.
 const OOM_LOG_MOST: usize = 120;
+
+/// Less room than this where jobs' files are is said of a command that
+/// never said how it ended: its exit may not have fit.
+const LOW_DISK_KIB: u64 = 512 * 1024;
 
 /// How much earlier than a command's start, by the kernel's clock, a line
 /// of its log is to be before it is said to be of something else.
@@ -3966,21 +3994,48 @@ const FRESH_UPTIME_S: u64 = 60;
 
 /// The line that looks once at why a command is lost or gone, before its
 /// sandbox is let go: the signs its start read ([`START_SIGNS`]), how long
-/// the sandbox has been up, how much memory it used and may use, whether
-/// `state_dir` (where jobs' files are) is there and has room, and the
-/// kernel's last line about running out of memory. One line of JSON, each
-/// value empty where it cannot be read; plain `sh`, and never fails.
-fn diagnose_line(state_dir: &str) -> String {
-    const SIGNS: &str = r#"_pill_up=$(cut -d. -f1 /proc/uptime 2>/dev/null | tr -cd '0-9'); \
-_pill_oom=$(cat /sys/fs/cgroup/memory.events 2>/dev/null | sed -n 's/^oom //p' | tr -cd '0-9'); \
-_pill_peak=$({ cat /sys/fs/cgroup/memory.peak || cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes; } 2>/dev/null | tr -cd '0-9'); \
-_pill_max=$({ cat /sys/fs/cgroup/memory.max || cat /sys/fs/cgroup/memory/memory.limit_in_bytes; } 2>/dev/null | tr -cd '0-9'); \
+/// the sandbox has been up, how much memory it used and may use, how often
+/// it could start no more processes, how much memory the machine has left,
+/// whether `state_dir` (where jobs' files are) is there and has room,
+/// whether the job (its files in `job_dir`) was cut short writing how it
+/// ended, the kernel's last line about running out of memory, and, where
+/// it ran in a systemd scope, what that last said of its end (but for what
+/// it used, said after why it ended). One line of JSON, each value empty
+/// where it cannot be read; plain `sh`, and never fails.
+///
+/// A cgroup's figures are read from the job's own first ([`NOTE_CGROUP`]:
+/// only a path from the root with no `..` in it, as the command may have
+/// written to that file), then the sandbox's; `own` names those that are
+/// the job's own. Its count of processes killed
+/// is apart (`job_oom_kills`): `oom_kills` is only ever the count its start
+/// read, to be compared with it.
+fn diagnose_line(state_dir: &str, job_dir: &str) -> String {
+    const SIGNS: &str = r#"_pill_cg=; [ -f "$jd/cgroup" ] && _pill_cg=$(head -n 1 "$jd/cgroup" 2>/dev/null | tr -cd '0-9A-Za-z._/@:-'); \
+case "$_pill_cg" in *..*|/) _pill_cg= ;; /*) ;; *) _pill_cg= ;; esac; \
+_pill_num() { for _pill_f in "$@"; do _pill_v=$(cat "$_pill_f" 2>/dev/null | tr -cd '0-9'); [ -z "$_pill_v" ] || break; done; printf %s "$_pill_v"; }; \
+_pill_count() { cat "$2" 2>/dev/null | sed -n "s/^$1 //p" | tr -cd '0-9'; }; \
+_pill_up=$(cut -d. -f1 /proc/uptime 2>/dev/null | tr -cd '0-9'); \
+_pill_job_kills=; [ -z "$_pill_cg" ] || _pill_job_kills=$(_pill_count oom_kill /sys/fs/cgroup"$_pill_cg"/memory.events); \
+_pill_own=; _pill_oom=; [ -z "$_pill_cg" ] || _pill_oom=$(_pill_count oom /sys/fs/cgroup"$_pill_cg"/memory.events); \
+case "$_pill_oom" in ''|0) _pill_oom=$(_pill_count oom /sys/fs/cgroup/memory.events) ;; *) _pill_own="$_pill_own oom" ;; esac; \
+_pill_peak=; [ -z "$_pill_cg" ] || _pill_peak=$(_pill_num /sys/fs/cgroup"$_pill_cg"/memory.peak); \
+if [ -n "$_pill_peak" ]; then _pill_own="$_pill_own mem_peak"; else _pill_peak=$(_pill_num /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes); fi; \
+_pill_max=$(_pill_num /sys/fs/cgroup"$_pill_cg"/memory.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes); \
+_pill_pids=; _pill_pids_max=; for _pill_c in /sys/fs/cgroup"$_pill_cg" /sys/fs/cgroup /sys/fs/cgroup/pids; do \
+_pill_pids=$(_pill_count max "$_pill_c/pids.events"); case "$_pill_pids" in ''|0) ;; *) _pill_pids_max=$(_pill_num "$_pill_c/pids.max"); \
+[ -z "$_pill_cg" ] || [ "$_pill_c" != /sys/fs/cgroup"$_pill_cg" ] || _pill_own="$_pill_own pids_max_hits"; break ;; esac; done; \
+_pill_avail=$(sed -n 's/^MemAvailable://p' /proc/meminfo 2>/dev/null | tr -cd '0-9'); \
+_pill_total=$(sed -n 's/^MemTotal://p' /proc/meminfo 2>/dev/null | tr -cd '0-9'); \
 _pill_there=false; [ -d "$sd" ] && _pill_there=true; \
 _pill_free=$(df -kP "$sd" 2>/dev/null | awk 'NR == 2 { print $4 }' | tr -cd '0-9'); \
+_pill_tmp=false; [ -e "$jd/exit.tmp" ] && _pill_tmp=true; \
 _pill_log=$(dmesg 2>/dev/null | grep -iE 'out of memory|oom-kill|killed process' | tail -n 1 | LC_ALL=C tr -cd ' -~' | tr -d '"\\' | cut -c1-160); \
-printf '{"boot_id":"%s","init_start":"%s","uptime_s":"%s","oom_kills":"%s","oom":"%s","mem_peak":"%s","mem_max":"%s","state_dir_exists":%s,"state_dir_avail_kib":"%s","dmesg_oom":"%s"}\n' \
-"$_pill_boot" "$_pill_init" "$_pill_up" "$_pill_kills" "$_pill_oom" "$_pill_peak" "$_pill_max" "$_pill_there" "$_pill_free" "$_pill_log""#;
-    format!("sd={}; {START_SIGNS}{SIGNS}", sh_quote(state_dir))
+_pill_scope=; case "$_pill_cg" in *.scope) if command -v journalctl > /dev/null 2>&1; then \
+_pill_t=; command -v timeout > /dev/null 2>&1 && _pill_t='timeout 3'; \
+_pill_scope=$($_pill_t journalctl --user -u "${_pill_cg##*/}" -n 8 --no-pager -o cat 2>/dev/null | grep -v 'Consumed ' | grep -iE 'oom|kill|stop|fail|signal|timeout|terminat|deactivat|memory' | tail -n 1 | LC_ALL=C tr -cd ' -~' | tr -d '"\\' | cut -c1-160); fi ;; esac; \
+printf '{"boot_id":"%s","init_start":"%s","uptime_s":"%s","oom_kills":"%s","job_oom_kills":"%s","oom":"%s","mem_peak":"%s","mem_max":"%s","pids_max_hits":"%s","pids_max":"%s","mem_avail_kib":"%s","mem_total_kib":"%s","state_dir_exists":%s,"state_dir_avail_kib":"%s","exit_tmp":%s,"dmesg_oom":"%s","scope_log":"%s","own":"%s"}\n' \
+"$_pill_boot" "$_pill_init" "$_pill_up" "$_pill_kills" "$_pill_job_kills" "$_pill_oom" "$_pill_peak" "$_pill_max" "$_pill_pids" "$_pill_pids_max" "$_pill_avail" "$_pill_total" "$_pill_there" "$_pill_free" "$_pill_tmp" "$_pill_log" "$_pill_scope" "$_pill_own""#;
+    format!("sd={}; jd={}; {START_SIGNS}{SIGNS}", sh_quote(state_dir), sh_quote(job_dir))
 }
 
 /// A value [`START_SIGNS`] or [`diagnose_line`] read: none where empty.
@@ -4016,14 +4071,28 @@ struct Probe {
     init_start: Option<String>,
     uptime_s: Option<u64>,
     oom_kills: Option<u64>,
+    /// As the job's own cgroup counts them, where it has one.
+    job_oom_kills: Option<u64>,
     /// How many times its memory limit was reached with nothing to free.
     oom: Option<u64>,
     mem_peak: Option<u64>,
     /// Its memory limit, none where it has none.
     mem_max: Option<u64>,
+    /// How many times a process could not be started for its limit on them.
+    pids_max_hits: Option<u64>,
+    pids_max: Option<u64>,
+    /// The memory of the machine it is on, not of its cgroup.
+    mem_avail_kib: Option<u64>,
+    mem_total_kib: Option<u64>,
     state_dir_exists: bool,
     state_dir_avail_kib: Option<u64>,
+    /// The command ended, and how was never written whole.
+    exit_tmp: bool,
     dmesg_oom: Option<String>,
+    /// What systemd last said of the end of the scope the job ran in.
+    scope_log: Option<String>,
+    /// Which figures are of the job's own cgroup, by their names here.
+    own: Vec<String>,
 }
 
 impl Probe {
@@ -4035,12 +4104,20 @@ impl Probe {
             init_start: sign(said, "init_start"),
             uptime_s: sign_number(said, "uptime_s"),
             oom_kills: sign_number(said, "oom_kills"),
+            job_oom_kills: sign_number(said, "job_oom_kills"),
             oom: sign_number(said, "oom"),
             mem_peak: sign_number(said, "mem_peak"),
             // cgroup v1 says no limit as a number near `i64::MAX`.
             mem_max: sign_number(said, "mem_max").filter(|max| *max < 1 << 50),
+            pids_max_hits: sign_number(said, "pids_max_hits"),
+            pids_max: sign_number(said, "pids_max"),
+            mem_avail_kib: sign_number(said, "mem_avail_kib"),
+            mem_total_kib: sign_number(said, "mem_total_kib"),
             state_dir_avail_kib: sign_number(said, "state_dir_avail_kib"),
+            exit_tmp: said["exit_tmp"] == true,
             dmesg_oom: sign(said, "dmesg_oom"),
+            scope_log: sign(said, "scope_log"),
+            own: said["own"].as_str().unwrap_or_default().split_whitespace().map(str::to_owned).collect(),
         })
     }
 }
@@ -4048,7 +4125,7 @@ impl Probe {
 /// What one look at a sandbox whose command is lost or gone gave.
 #[derive(Clone, Debug)]
 enum PostMortem {
-    Probed(Probe),
+    Probed(Box<Probe>),
     /// It could not be looked into: its state as its provider says it,
     /// where it does.
     Unanswered(Option<String>),
@@ -4097,8 +4174,13 @@ impl<'a> Compared<'a> {
 
     /// How many processes ran out of memory since the command started; since
     /// the kernel did, where it restarted. None where there were none, or it
-    /// cannot be told.
+    /// cannot be told. The job's own cgroup's count, never compared with
+    /// the sandbox's, stands in only where that has none, in a sandbox made
+    /// for the job that did not restart.
     fn kills(&self) -> Option<u64> {
+        if self.probe.oom_kills.is_none() && self.made && self.restart.is_none() {
+            return self.probe.job_oom_kills.filter(|n| *n > 0);
+        }
         let before = match (self.restart, self.base.and_then(|b| b.oom_kills)) {
             (Some(Restart::Kernel), _) => 0,
             (_, Some(before)) => before,
@@ -4148,34 +4230,102 @@ impl<'a> Compared<'a> {
         self.probe.uptime_s.map(|s| format!("up {s}s"))
     }
 
-    /// Said after a figure its cgroup keeps from when it was made (its peak,
-    /// how often its limit was hit): in a sandbox used before, that may be
-    /// of something before this command.
-    fn lifetime(&self) -> &'static str {
-        if self.made { "" } else { " since the sandbox started" }
+    /// Said after a figure the sandbox's cgroup keeps from when it was made
+    /// (its peak, how often its limit was hit): in a sandbox used before,
+    /// that may be of something before this command. Never after one of the
+    /// job's own cgroup ([`Probe::own`]).
+    fn lifetime(&self, figure: &str) -> &'static str {
+        if self.made || self.probe.own.iter().any(|own| own == figure) { "" } else { " since the sandbox started" }
     }
 
     fn memory_words(&self) -> Option<String> {
         let mib = |bytes: u64| bytes / (1024 * 1024);
         match (self.probe.mem_peak, self.probe.mem_max) {
-            (Some(peak), Some(max)) => Some(format!("peak {} of {} MiB{}", mib(peak), mib(max), self.lifetime())),
-            (Some(peak), None) => Some(format!("peak {} MiB{}", mib(peak), self.lifetime())),
+            (Some(peak), Some(max)) => Some(format!("peak {} of {} MiB{}", mib(peak), mib(max), self.lifetime("mem_peak"))),
+            (Some(peak), None) => Some(format!("peak {} MiB{}", mib(peak), self.lifetime("mem_peak"))),
             (None, Some(max)) => Some(format!("limit {} MiB", mib(max))),
             (None, None) => None,
         }
     }
 
-    /// `(kernel rebooted, up 12s; 1 OOM kill)`.
-    fn restart_words(&self, restart: Restart) -> String {
-        let how = match (restart, self.up()) {
+    /// How often its memory limit was hit, where something was killed for it.
+    fn limit_words(&self) -> Option<String> {
+        let n = self.probe.oom.filter(|n| *n > 0 && self.kills().is_some())?;
+        Some(format!("memory limit hit {n} time{}{}", if n == 1 { "" } else { "s" }, self.lifetime("oom")))
+    }
+
+    /// `same boot, up 100s`.
+    fn boot_words(&self) -> String {
+        ["same boot".to_owned()].into_iter().chain(self.up()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Its machine's memory left, where its cgroup says nothing of its own:
+    /// `memory: 1.2 of 16.0 GiB free`. `only_low`: only where little is.
+    fn machine_memory_words(&self, only_low: bool) -> Option<String> {
+        let (None, None, Some(avail), Some(total)) = (self.probe.mem_peak, self.probe.mem_max, self.probe.mem_avail_kib, self.probe.mem_total_kib) else {
+            return None;
+        };
+        let low = avail < total / 10;
+        let (avail, total) = (kib_words(avail), kib_words(total));
+        // The unit once where it is the same.
+        let avail = match (avail.split_once(' '), total.split_once(' ')) {
+            (Some((n, a)), Some((_, t))) if a == t => n,
+            _ => avail.as_str(),
+        };
+        (low || !only_low).then(|| format!("memory: {avail} of {total} free"))
+    }
+
+    fn pids_words(&self) -> Option<String> {
+        self.probe.pids_max_hits.filter(|n| *n > 0)?;
+        let most = self.probe.pids_max.map(|n| format!(" (max {n})")).unwrap_or_default();
+        Some(format!("pids limit hit{most}{}", self.lifetime("pids_max_hits")))
+    }
+
+    /// Why its exit may never have been written: no room, or cut short.
+    fn disk_words(&self) -> Option<String> {
+        let free = self.probe.state_dir_avail_kib;
+        if !self.probe.exit_tmp && !free.is_some_and(|kib| kib < LOW_DISK_KIB) {
+            return None;
+        }
+        let left = self.probe.exit_tmp.then(|| "exit.tmp left".to_owned());
+        let words: Vec<String> = left.into_iter().chain(free.map(|kib| format!("{} free", kib_words(kib)))).collect();
+        Some(format!("disk: {}", words.join(", ")))
+    }
+
+    fn scope_words(&self) -> Option<String> {
+        let line: String = self.probe.scope_log.as_deref()?.trim().chars().take(OOM_LOG_MOST).collect();
+        (!line.is_empty()).then(|| format!("scope: {line}"))
+    }
+
+    /// What it says beside why the command ended, in a sandbox that did not
+    /// restart: what a new boot says of its limits is not of the command.
+    fn clues(&self) -> impl Iterator<Item = String> {
+        self.pids_words().into_iter().chain(self.disk_words()).chain(self.scope_words())
+    }
+
+    /// `kernel rebooted, up 12s`.
+    fn restarted(&self, restart: Restart) -> String {
+        match (restart, self.up()) {
             (Restart::Kernel, Some(up)) => format!("kernel rebooted, {up}"),
             (Restart::Kernel, None) => "kernel rebooted".into(),
             // Its uptime is its kernel's, which did not restart.
             (Restart::Container, _) => "container restarted".into(),
             (Restart::Either, Some(up)) => format!("kernel or container, {up}"),
             (Restart::Either, None) => "kernel or container".into(),
-        };
-        in_brackets([how].into_iter().chain(self.oom_words()))
+        }
+    }
+
+    /// `(kernel rebooted, up 12s; 1 OOM kill)`, then `more`.
+    fn restart_words(&self, restart: Restart, more: impl IntoIterator<Item = String>) -> String {
+        in_brackets([self.restarted(restart)].into_iter().chain(self.oom_words()).chain(more))
+    }
+}
+
+/// `500 MiB`, or `2.0 GiB`.
+fn kib_words(kib: u64) -> String {
+    match kib as f64 / 1024.0 {
+        mib if mib < 1024.0 => format!("{mib:.0} MiB"),
+        mib => format!("{:.1} GiB", mib / 1024.0),
     }
 }
 
@@ -4202,16 +4352,12 @@ fn diagnose_lost(base: Option<&StartBaseline>, made: bool, seen: &PostMortem, st
     };
     let it = Compared::new(base, made, probe);
     if let Some(restart) = it.restart {
-        return format!("the sandbox restarted while the command ran {}", it.restart_words(restart));
+        return format!("the sandbox restarted while the command ran {}", it.restart_words(restart, None));
     }
     if it.same_boot() {
-        let boot = ["same boot".to_owned()].into_iter().chain(it.up()).collect::<Vec<_>>().join(", ");
-        let free = probe.state_dir_avail_kib.map(|kib| match kib as f64 / 1024.0 {
-            mib if mib < 1024.0 => format!(", {mib:.0} MiB free"),
-            mib => format!(", {:.1} GiB free", mib / 1024.0),
-        });
+        let free = probe.state_dir_avail_kib.map(|kib| format!(", {} free", kib_words(kib)));
         let dir = format!("{state_dir} {}{}", if probe.state_dir_exists { "present" } else { "missing" }, free.unwrap_or_default());
-        return format!("the sandbox lost the command's files while still running {}", in_brackets([boot, dir].into_iter().chain(it.oom_words())));
+        return format!("the sandbox lost the command's files while still running {}", in_brackets([it.boot_words(), dir].into_iter().chain(it.oom_words())));
     }
     match (base, probe.uptime_s) {
         (None, Some(up)) if up < FRESH_UPTIME_S => format!("the sandbox lost the command (up only {up}s: it restarted, or its files were removed)"),
@@ -4233,19 +4379,47 @@ fn diagnose_dead(base: Option<&StartBaseline>, made: bool, seen: &PostMortem) ->
     // On a kernel that restarted, or may have, what ran out of memory since
     // is not (or may not be) the command: that ended with the kernel before.
     if !oom.is_empty() && matches!(it.restart, None | Some(Restart::Container)) {
-        let limit = probe.oom.filter(|n| *n > 0 && it.kills().is_some()).map(|n| format!("memory limit hit {n} time{}{}", if n == 1 { "" } else { "s" }, it.lifetime()));
         let container = it.restart.map(|_| "container restarted".to_owned());
-        let words = ["OOM-killed".to_owned()].into_iter().chain(oom).chain(it.memory_words()).chain(limit).chain(container);
+        let words = ["OOM-killed".to_owned()].into_iter().chain(oom).chain(it.memory_words()).chain(it.limit_words()).chain(container).chain(it.machine_memory_words(true)).chain(it.clues());
         return gone(&format!("ran out of memory {}", in_brackets(words)));
     }
     if let Some(restart) = it.restart {
-        return gone(&format!("the sandbox restarted {}", it.restart_words(restart)));
+        return gone(&format!("the sandbox restarted {}", it.restart_words(restart, it.disk_words().into_iter().chain(it.scope_words()))));
     }
     if it.counted_none() {
-        let boot = ["same boot".to_owned()].into_iter().chain(it.up()).collect::<Vec<_>>().join(", ");
-        return gone(&format!("killed without an OOM event {}", in_brackets([boot].into_iter().chain(it.memory_words()))));
+        return gone(&format!("killed without an OOM event {}", in_brackets([it.boot_words()].into_iter().chain(it.memory_words()).chain(it.machine_memory_words(false)).chain(it.clues()))));
     }
-    gone(UNKNOWN)
+    let words: Vec<String> = it.machine_memory_words(true).into_iter().chain(it.clues()).collect();
+    if words.is_empty() {
+        return gone(UNKNOWN);
+    }
+    gone(&format!("{UNKNOWN} {}", in_brackets(words)))
+}
+
+/// Why a job sent `signal` ([`SIGNAL_MARK`]) from outside its command was
+/// cut short, in words: how the command `ended`, and what its sandbox says.
+fn diagnose_signalled(base: Option<&StartBaseline>, made: bool, seen: &PostMortem, signal: &str, ended: String) -> String {
+    let by = if matches!(signal, "TERM" | "HUP") { format!("SIG{signal}") } else { "a signal".into() };
+    let mut words = vec![ended];
+    match seen {
+        PostMortem::Probed(probe) => {
+            let it = Compared::new(base, made, probe);
+            // As [`diagnose_dead`]: never of a kernel started since.
+            if matches!(it.restart, None | Some(Restart::Container)) {
+                words.extend(it.oom_words());
+            }
+            if let Some(restart) = it.restart {
+                words.push(it.restarted(restart));
+                words.extend(it.disk_words().into_iter().chain(it.scope_words()));
+            } else {
+                let same_boot = it.same_boot();
+                words.extend(same_boot.then(|| it.boot_words()));
+                words.extend(it.memory_words().into_iter().chain(it.limit_words()).chain(it.machine_memory_words(!same_boot)).chain(it.clues()));
+            }
+        }
+        PostMortem::Unanswered(state) => words.extend(ended_state(state.as_deref()).map(str::to_owned)),
+    }
+    format!("the job was killed by {by} {}", in_brackets(words))
 }
 
 /// Looks once, briefly, into a sandbox whose command is lost or gone, while
@@ -4254,13 +4428,15 @@ fn diagnose_dead(base: Option<&StartBaseline>, made: bool, seen: &PostMortem) ->
 /// ends it early, as a job out of time has failed for its command's sake
 /// already.
 async fn post_mortem(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant) -> Result<PostMortem, Halt> {
-    match halting(job_exec(run, id, diagnose_line(&run.state_dir), None, DIAG_WITHIN, Vec::new()), stop, until).await {
+    match halting(job_exec(run, id, diagnose_line(&run.state_dir, &run.dir()), None, DIAG_WITHIN, Vec::new()), stop, until).await {
         Ok(Ok(c)) if c.code == Some(0) => {
             if let Some(mut probe) = Probe::read(&c.out) {
                 // What another wrote in the sandbox: a secret in it hidden
                 // before any of it is cut, one already cut short held back.
-                probe.dmesg_oom = probe.dmesg_oom.map(|line| Redactor::new(&run.hidden).push(line.as_bytes(), false));
-                return Ok(PostMortem::Probed(probe));
+                let redacted = |line: String| Redactor::new(&run.hidden).push(line.as_bytes(), false);
+                probe.dmesg_oom = probe.dmesg_oom.map(redacted);
+                probe.scope_log = probe.scope_log.map(redacted);
+                return Ok(PostMortem::Probed(Box::new(probe)));
             }
         }
         Ok(_) => {}
@@ -4289,18 +4465,25 @@ const JOB_LOG: &str = "log";
 const MUX_PY: &str = "mux.py";
 const MUX_PL: &str = "mux.pl";
 
+/// Chooses the muxer [`RUN_COMMAND`] runs the command under, into a
+/// variable the command is not given (`_pill_mux`). Python 3 where it runs
+/// with every module its muxer takes (`-I`: no `PYTHON*` variable or site
+/// folder changes it); else Perl with its `POSIX`; else none. Inside
+/// `run='...'`: never a single quote.
+const PICK_MUXER: &str = "if command -v python3 > /dev/null 2>&1 && python3 -I -c \"import os,select,signal,struct,sys\" > /dev/null 2>&1; then _pill_mux=py; \
+elif command -v perl > /dev/null 2>&1 && perl -MPOSIX -e 1 > /dev/null 2>&1; then _pill_mux=pl; else _pill_mux=; fi";
+
 /// How the job's own shell runs its command (`$2` is the job's files):
 /// under a muxer that writes what it prints to [`JOB_LOG`] as it prints
 /// it, stdout and stderr in the order they came, so a run's last stdout is
-/// never read before the stderr it printed first. Python 3 where it runs
-/// with every module its muxer takes (`-I`: no `PYTHON*` variable or site
-/// folder changes it), given whether `LC_CTYPE` is set and to what, so the
+/// never read before the stderr it printed first. The one [`PICK_MUXER`]
+/// chose: Python's, given whether `LC_CTYPE` is set and to what, so the
 /// command gets it as it was (Python's own start sets a `C` one to
-/// `C.UTF-8`); else Perl with its `POSIX`; else, as before, stdout and
-/// stderr each to a file of its own. A muxer exits as the command did (128 and the signal's number where
-/// a signal ended it). Inside `run='...'`: never a single quote.
-const RUN_COMMAND: &str = "if command -v python3 > /dev/null 2>&1 && python3 -I -c \"import os,select,signal,struct,sys\" > /dev/null 2>&1; then python3 -I \"$2/mux.py\" \"$2\" \"${LC_CTYPE+1}\" \"${LC_CTYPE-}\" < /dev/null; \
-elif command -v perl > /dev/null 2>&1 && perl -MPOSIX -e 1 > /dev/null 2>&1; then perl \"$2/mux.pl\" \"$2\" < /dev/null; \
+/// `C.UTF-8`); or Perl's; with neither, stdout and stderr each to a file of
+/// its own. A muxer exits as the command did (128 and the signal's number
+/// where a signal ended it). Inside `run='...'`: never a single quote.
+const RUN_COMMAND: &str = "if [ \"$_pill_mux\" = py ]; then python3 -I \"$2/mux.py\" \"$2\" \"${LC_CTYPE+1}\" \"${LC_CTYPE-}\" < /dev/null; \
+elif [ \"$_pill_mux\" = pl ]; then perl \"$2/mux.pl\" \"$2\" < /dev/null; \
 else sh \"$2/cmd\" > \"$2/out\" 2> \"$2/err\" < /dev/null; fi";
 
 /// The Python muxer ([`RUN_COMMAND`]): runs `sh $1/cmd` with stdout and
@@ -4489,7 +4672,9 @@ pub fn env_file(env: &[(String, String)]) -> Vec<u8> {
 /// folder could not be unpacked ([`UNPACK_MARK`]), whether it is gone
 /// without saying (killed, out of memory: its session leader is not there,
 /// or is a zombie no one reaps, as where the sandbox's first process is no
-/// init, and no exit was written), and what it printed past `out` and
+/// init, and no exit was written), the signal it was cut short by, empty
+/// where none ([`SIGNAL_MARK`]; `?` where its file does not name one, as on
+/// a full disk), and what it printed past `out` and
 /// `err` bytes, at most `most` of each, in base64. A zombie is told by
 /// `/proc` where there is one (Linux), so `ps` (not in every image, and
 /// slow in a busy one) runs only where there is none.
@@ -4508,11 +4693,12 @@ p=$(cat \"$d/pid\" 2>/dev/null); if [ -n \"$p\" ] && {{ ! kill -0 \"$p\" 2>/dev/
 if [ -r \"/proc/$p/stat\" ]; then [ \"$(sed 's/.*) //' \"/proc/$p/stat\" 2>/dev/null | cut -c1)\" = Z ]; else [ \"$(ps -o stat= -p \"$p\" 2>/dev/null | cut -c1)\" = Z ]; fi; }}; then \
 if [ -f \"$d/exit\" ]; then done=true; x=$(cat \"$d/exit\"); else dead=true; fi; fi; fi; \
 u=false; [ -f \"$d/{UNPACK_MARK}\" ] && u=true; \
+s=; [ -e \"$d/{SIGNAL_MARK}\" ] && {{ {{ read -r s < \"$d/{SIGNAL_MARK}\"; }} 2>/dev/null; case \"$s\" in TERM|HUP) ;; *) s=?;; esac; }}; \
 l=; o=; e=; if [ -f \"$d/{JOB_LOG}\" ]; then \
 l=$(tail -c +{l} \"$d/{JOB_LOG}\" 2>/dev/null | head -c {most} | base64 | tr -d '\\n\\r'); else \
 o=$(tail -c +{o} \"$d/out\" 2>/dev/null | head -c {most} | base64 | tr -d '\\n\\r'); \
 e=$(tail -c +{e} \"$d/err\" 2>/dev/null | head -c {most} | base64 | tr -d '\\n\\r'); fi; \
-printf '{{\"done\":%s,\"dead\":%s,\"unpack_failed\":%s,\"exit\":\"%s\",\"log\":\"%s\",\"out\":\"%s\",\"err\":\"%s\"}}\\n' \"$done\" \"$dead\" \"$u\" \"$x\" \"$l\" \"$o\" \"$e\"",
+printf '{{\"done\":%s,\"dead\":%s,\"unpack_failed\":%s,\"signalled\":\"%s\",\"exit\":\"%s\",\"log\":\"%s\",\"out\":\"%s\",\"err\":\"%s\"}}\\n' \"$done\" \"$dead\" \"$u\" \"$s\" \"$x\" \"$l\" \"$o\" \"$e\"",
         dir = sh_quote(dir),
         l = log + 1,
         o = out + 1,
@@ -4983,6 +5169,16 @@ pub struct ActiveJob {
     pub exited: Option<i32>,
 }
 
+/// What a file of the hub's notes at `path` holds: nothing where there is
+/// none yet. Err where it could not be read, or is not one.
+fn read_notes<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<Vec<T>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The hub's journal of the sandbox jobs it runs ([`ActiveJob`]), kept on
 /// its disk beside the [`Ledger`]: each noted right before its command's
 /// start is asked, kept as its output is read, and let go once its end is
@@ -5003,7 +5199,7 @@ impl ActiveJobs {
     }
 
     fn read(&self) -> Vec<ActiveJob> {
-        std::fs::read(&self.path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        read_notes(&self.path).unwrap_or_default()
     }
 
     fn write(&self, all: &[ActiveJob]) {
@@ -5059,6 +5255,13 @@ impl ActiveJobs {
     pub fn all(&self) -> Vec<ActiveJob> {
         let _held = self.guard();
         self.read()
+    }
+
+    /// As [`ActiveJobs::all`]; Err where they could not be read, never
+    /// taken for none.
+    pub(crate) fn try_all(&self) -> Result<Vec<ActiveJob>, String> {
+        let _held = self.guard();
+        read_notes(&self.path)
     }
 }
 
@@ -5447,7 +5650,7 @@ impl Ledger {
     }
 
     fn read(&self) -> Vec<Leased> {
-        std::fs::read(&self.path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        read_notes(&self.path).unwrap_or_default()
     }
 
     fn write(&self, all: &[Leased]) {
@@ -5518,6 +5721,13 @@ impl Ledger {
     pub fn all(&self) -> Vec<Leased> {
         let _held = self.guard();
         self.read()
+    }
+
+    /// As [`Ledger::all`]; Err where they could not be read, never taken
+    /// for none.
+    pub(crate) fn try_all(&self) -> Result<Vec<Leased>, String> {
+        let _held = self.guard();
+        read_notes(&self.path)
     }
 
     /// The folder the hub's upload manifests are kept in, beside the
@@ -5806,11 +6016,14 @@ struct Upload<'a> {
     started: std::sync::OnceLock<u64>,
 }
 
-/// A sandbox asked of a provider for a job (`create`), its answer not known
-/// to have come: a sandbox may have been made that nothing else notes.
+/// A sandbox asked of a provider for a job, or for a thread to run in
+/// (`create`), its answer not known to have come: a sandbox may have been
+/// made that nothing else notes.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingCreate {
     pub provider: String,
+    /// The job it is for; its thread again, for one a thread runs in
+    /// ([`PendingCreate::of_thread`]).
     pub job: String,
     pub thread: String,
     /// When it was last asked, or its answer was lost.
@@ -5822,19 +6035,32 @@ pub struct PendingCreate {
     pub gen: u64,
 }
 
+impl PendingCreate {
+    /// `thread`'s own sandbox, asked of `provider` at `at_ms`.
+    pub fn of_thread(provider: &str, thread: &str, at_ms: i64) -> PendingCreate {
+        PendingCreate { provider: provider.to_owned(), job: thread.to_owned(), thread: thread.to_owned(), at_ms, gen: 0 }
+    }
+}
+
+/// The `create`s a hub is asking now: each one's thread, by its provider
+/// and job ([`PendingCreates::asking`]).
+type Asking = std::collections::HashMap<(String, String), String>;
+
 /// The sandboxes asked of providers and not known to be made or refused
 /// ([`PendingCreate`]), kept on the hub's disk beside the [`Ledger`] (a file
 /// of its own, so the ledger reads as it always did): each noted before its
-/// `create` is asked, and let go only once the ledger notes the sandbox it
-/// made, or the provider refused to make one. One left is looked for at its
-/// provider by its job and destroyed (`Jobs::reconcile_creates`). At most
-/// one a job and provider. Written whole through a file of its own renamed
+/// `create` is asked, and let go only once the sandbox it made is noted (in
+/// the ledger, or as its thread's), or the provider refused to make one. One
+/// left is looked for at its provider by its job or its thread and destroyed
+/// (`Jobs::reconcile_creates`, `SandboxLinks::reconcile_creates`). Jobs' and
+/// threads' are kept apart, each in a file of its own. At most one a job (or
+/// a thread) and provider. Written whole through a file of its own renamed
 /// over the last.
 pub struct PendingCreates {
     path: PathBuf,
-    /// Those whose `create` this hub is asking now, by provider and job:
-    /// never looked for meanwhile. Its lock is the file's too.
-    asking: Mutex<std::collections::HashSet<(String, String)>>,
+    /// Those whose `create` this hub is asking now: never looked for
+    /// meanwhile. Its lock is the file's too.
+    asking: Mutex<Asking>,
     /// What each is noted by the time of.
     clock: Arc<dyn crate::clock::Clock>,
 }
@@ -5849,12 +6075,19 @@ impl PendingCreates {
         PendingCreates { path, asking: Mutex::default(), clock }
     }
 
-    fn guard(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<(String, String)>> {
+    fn guard(&self) -> std::sync::MutexGuard<'_, Asking> {
         self.asking.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn read(&self) -> Vec<PendingCreate> {
-        std::fs::read(&self.path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        read_notes(&self.path).unwrap_or_default()
+    }
+
+    /// Whether any noted was asked of `provider`, its `create` running
+    /// still or not. Err where they could not be read, never taken for none.
+    pub(crate) fn any_at(&self, provider: &str) -> Result<bool, String> {
+        let _held = self.guard();
+        Ok(read_notes::<PendingCreate>(&self.path)?.iter().any(|p| p.provider == provider))
     }
 
     /// Changes what is noted; its caller holds [`PendingCreates::guard`].
@@ -5871,25 +6104,36 @@ impl PendingCreates {
         let tmp = self.path.with_extension("tmp");
         let written = serde_json::to_vec(&all).map_err(|e| e.to_string()).and_then(|bytes| std::fs::write(&tmp, bytes).map_err(|e| e.to_string())).and_then(|_| std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string()));
         if let Err(err) = written {
-            eprintln!("pill-hub: the sandboxes being made for jobs could not be noted at {}: {err}", self.path.display());
+            eprintln!("pill-hub: the sandboxes being made could not be noted at {}: {err}", self.path.display());
         }
     }
 
     /// Notes that `run`'s sandbox is about to be asked, before it is.
     pub fn note_creating(&self, run: &JobRun) -> Creating<'_> {
+        self.note(PendingCreate { provider: run.provider_id.clone(), job: run.job.clone(), thread: run.thread.clone(), at_ms: self.clock.now(), gen: 0 })
+    }
+
+    /// Notes that `provider` is about to be asked for `thread`'s own
+    /// sandbox, before it is.
+    pub fn note_creating_thread(&self, provider: &str, thread: &str) -> Creating<'_> {
+        self.note(PendingCreate::of_thread(provider, thread, self.clock.now()))
+    }
+
+    /// Notes `asked` as about to be asked now, as of its `at_ms`.
+    pub(crate) fn note(&self, asked: PendingCreate) -> Creating<'_> {
+        let (provider, job) = (asked.provider.clone(), asked.job.clone());
         let mut asking = self.guard();
-        asking.insert((run.provider_id.clone(), run.job.clone()));
-        let now = self.clock.now();
+        asking.insert((provider.clone(), job.clone()), asked.thread.clone());
         let mut earlier = false;
         self.change(|all| {
-            if let Some(p) = all.iter_mut().find(|p| p.provider == run.provider_id && p.job == run.job) {
+            if let Some(p) = all.iter_mut().find(|p| p.provider == asked.provider && p.job == asked.job) {
                 earlier = true;
-                (p.at_ms, p.gen) = (now, next_gen(Some(p.gen)));
+                (p.at_ms, p.gen) = (asked.at_ms, next_gen(Some(p.gen)));
             } else {
-                all.push(PendingCreate { provider: run.provider_id.clone(), job: run.job.clone(), thread: run.thread.clone(), at_ms: now, gen: next_gen(None) });
+                all.push(PendingCreate { gen: next_gen(None), ..asked });
             }
         });
-        Creating { all: self, provider: run.provider_id.clone(), job: run.job.clone(), earlier }
+        Creating { all: self, provider, job, earlier }
     }
 
     /// Notes one that was being made as an earlier hub stopped, unless it is
@@ -5905,21 +6149,28 @@ impl PendingCreates {
 
     /// Whether this hub is asking `provider` for `job`'s sandbox now.
     pub fn asking(&self, provider: &str, job: &str) -> bool {
-        self.guard().contains(&(provider.to_owned(), job.to_owned()))
+        self.guard().contains_key(&(provider.to_owned(), job.to_owned()))
+    }
+
+    /// Whether this hub is asking any provider for a sandbox for `thread`
+    /// now, its own or a job's of its. Any: two providers may be one
+    /// account, each listing what the other made.
+    pub(crate) fn asking_thread(&self, thread: &str) -> bool {
+        self.guard().values().any(|t| t == thread)
     }
 
     /// Those whose answer is not coming to this hub any more: to be looked
     /// for at their providers.
     pub fn unanswered(&self) -> Vec<PendingCreate> {
         let asking = self.guard();
-        self.read().into_iter().filter(|p| !asking.contains(&(p.provider.clone(), p.job.clone()))).collect()
+        self.read().into_iter().filter(|p| !asking.contains_key(&(p.provider.clone(), p.job.clone()))).collect()
     }
 
     /// `pending` was looked for, and needs no more looking: let go, unless
     /// it was asked again, or its answer lost again, since it was read.
     pub fn settle(&self, pending: &PendingCreate) {
         let asking = self.guard();
-        if !asking.contains(&(pending.provider.clone(), pending.job.clone())) {
+        if !asking.contains_key(&(pending.provider.clone(), pending.job.clone())) {
             self.change(|all| all.retain(|p| p != pending));
         }
     }
@@ -5931,13 +6182,14 @@ pub struct Creating<'a> {
     all: &'a PendingCreates,
     provider: String,
     job: String,
-    /// An earlier `create` of the same job there was never answered: noted
+    /// An earlier `create` for the same there was never answered: noted
     /// still, whatever this one's answer is.
     earlier: bool,
 }
 
 impl Creating<'_> {
-    /// Its sandbox is noted in the [`Ledger`], or none was made.
+    /// Its sandbox is noted elsewhere (in the [`Ledger`], or as its
+    /// thread's), or none was made.
     pub fn answered(self) {
         if !self.earlier {
             let _held = self.all.guard();
@@ -7464,11 +7716,26 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
             continue;
         }
         if seen["done"] == true {
-            flush(&mut out, &mut err);
+            let at = crate::job_output::now_ms();
+            err_nl = flush(&mut out, &mut err).unwrap_or(err_nl);
+            let code = seen["exit"].as_str().and_then(|x| x.trim().parse::<i32>().ok());
+            // Cut short from outside it, whatever it exited with (0 too, of
+            // one that cleans up): failed as its sandbox's doing, never as
+            // the command's own result.
+            if let Some(signal) = seen["signalled"].as_str().filter(|s| !s.is_empty()) {
+                let ended = match code {
+                    _ if seen["unpack_failed"] == true => "its folder was not unpacked".into(),
+                    Some(code) => format!("command exited {code}"),
+                    None => "command gave no exit code".into(),
+                };
+                return match post_mortem(run, id, stop, until).await {
+                    Ok(seen) => gone("killed", at, &diagnose_signalled(baseline, made, &seen, signal, ended), err_nl),
+                    Err(halt) => (StartPhase::Running, Came::Halted(halt)),
+                };
+            }
             if seen["unpack_failed"] == true {
                 return (StartPhase::Running, Came::NotUnpacked);
             }
-            let code = seen["exit"].as_str().and_then(|x| x.trim().parse::<i32>().ok());
             return (StartPhase::Running, code.map(Came::Exited).unwrap_or_else(|| Came::failed("the command ended and gave no exit code".into())));
         }
         if seen["dead"] == true {
@@ -8687,6 +8954,46 @@ esac
         creating.settle(&left[0]);
         assert!(on_disk().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread's own sandbox is noted as a job's is, by its thread; and a
+    /// thread being made one, its own or its job's at any provider, is
+    /// known to be, until each is answered or let go.
+    #[test]
+    fn a_thread_being_made_a_sandbox_is_known_until_it_is_answered() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-creating-thread-{}-{}", std::process::id(), crate::now_ms()));
+        let run = job_run(&dir.join("pill-sandbox-mock"), "true", pill_proto::JobSandbox::default());
+        let creating = PendingCreates::new(dir.join("data/pending.json"));
+        let (own, jobs) = (creating.note_creating_thread("sbx_a", &run.thread), creating.note_creating(&run));
+        assert!(creating.asking_thread(&run.thread) && !creating.asking_thread("thr_other"));
+        own.answered();
+        assert!(creating.asking_thread(&run.thread) && !creating.asking("sbx_a", &run.thread), "its job's still");
+        jobs.answered();
+        assert!(!creating.asking_thread(&run.thread) && creating.unanswered().is_empty());
+        drop(creating.note_creating_thread("sbx_a", &run.thread));
+        let left = creating.unanswered();
+        assert!(!creating.asking_thread(&run.thread));
+        assert_eq!(left.iter().map(|p| (p.provider.as_str(), p.job.as_str(), p.thread.as_str())).collect::<Vec<_>>(), [("sbx_a", run.thread.as_str(), run.thread.as_str())]);
+        // Noted already: a binding found left says nothing more.
+        creating.add(PendingCreate::of_thread("sbx_a", &run.thread, left[0].at_ms + 1));
+        assert_eq!(creating.unanswered(), left);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the hub noted is none where nothing was ever noted, and never
+    /// where it cannot be read or is not whole.
+    #[test]
+    fn notes_that_cannot_be_read_are_never_taken_for_none() {
+        let dir = tempdir::Dir::new("unread-notes");
+        let at = dir.0.join("notes.json");
+        let (ledger, journal, creating) = (Ledger::new(at.clone()), ActiveJobs::new(at.clone()), PendingCreates::new(at.clone()));
+        let read = || (ledger.try_all().map(|l| l.len()), journal.try_all().map(|j| j.len()), creating.any_at("sbx_a"));
+        assert_eq!(read(), (Ok(0), Ok(0), Ok(false)), "none noted yet");
+        std::fs::write(&at, "[{\"provider\":").unwrap();
+        assert!(matches!(read(), (Err(_), Err(_), Err(_))), "cut short");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        assert!(matches!(read(), (Err(_), Err(_), Err(_))), "not a file");
     }
 
     /// Only a refusal in a provider's own code, given before it makes
@@ -10930,6 +11237,117 @@ esac
         assert!(line.contains("else sh \"$2/cmd\" > \"$2/out\" 2> \"$2/err\" < /dev/null; fi"), "{line}");
     }
 
+    /// A signal sent to all of a job (its session, as a provider ending its
+    /// exec sends) ends its command, not the shell that says how it ended:
+    /// the job is done, with its command's exit and the signal, never dead.
+    /// Its command starts ignoring neither signal, under either muxer or
+    /// none; one sent to that shell alone never ends a command still
+    /// running; and one no signal was sent says none. In every `sh` here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_job_sent_a_signal_says_which_and_how_its_command_ended() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir::Dir::new("signalled");
+        let look = |job: &Path| -> Value {
+            let out = std::process::Command::new("sh").arg("-c").arg(look_line(&job.to_string_lossy(), 0, 0, 1024)).output().unwrap();
+            serde_json::from_slice(&out.stdout).unwrap()
+        };
+        let wait = |what: &str, until: &dyn Fn() -> bool| {
+            let begun = Instant::now();
+            while !until() {
+                assert!(begun.elapsed() < Duration::from_secs(20), "never {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let plain = "grep SigIgn /proc/self/status; echo up; sleep 2; echo slept";
+        let cleans = "trap 'echo cleaned; exit 0' TERM; echo up; sleep 2; echo slept";
+        let all = [
+            (plain, "TERM", true, "143", "TERM"),
+            (plain, "HUP", true, "129", "HUP"),
+            (cleans, "TERM", true, "0", "TERM"),
+            (plain, "TERM", false, "0", "TERM"),
+            (plain, "", false, "0", ""),
+        ];
+        let mut shells = 0;
+        for shell in ["sh", "dash", "bash", "busybox", "mksh"] {
+            let Ok(found) = std::process::Command::new("sh").arg("-c").arg(format!("command -v {shell}")).output() else { continue };
+            if !found.status.success() {
+                eprintln!("no {shell} here: not tried");
+                continue;
+            }
+            shells += 1;
+            // This `sh` first on the `PATH`, then what hides a muxer.
+            let at = dir.0.join(shell);
+            std::fs::create_dir_all(at.join("bin")).unwrap();
+            let sh_at = at.join("bin/sh");
+            std::os::unix::fs::symlink(String::from_utf8_lossy(&found.stdout).trim(), &sh_at).unwrap();
+            assert!(std::fs::metadata(&sh_at).unwrap().permissions().mode() & 0o111 != 0);
+            let mut runs = muxers(&at);
+            runs.push(("none", Some(no_muxers(&at.join("none"), true))));
+            for (muxer, bin) in runs {
+                // Every case in the usual one; those of the exit elsewhere.
+                for (n, (command, signal, whole, exit, mark)) in all.iter().enumerate().filter(|(n, _)| shell == "sh" || *n < 3) {
+                    let case = format!("{shell}-{muxer}-{n}");
+                    let job = at.join(&case);
+                    let hides = bin.as_ref().map(|b| format!("{}:", b.display())).unwrap_or_default();
+                    let path = format!("{hides}{}:{}", at.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+                    let out = std::process::Command::new(&sh_at).arg("-c").arg(start_line(&job.to_string_lossy(), command, None, false)).current_dir(&at).env("PATH", path).output().unwrap();
+                    assert!(said_started(&out.stdout), "{case}: {}", String::from_utf8_lossy(&out.stderr));
+                    let printed = || looked_said(&job).0.into_iter().map(|(_, text)| text).collect::<String>();
+                    wait("up", &|| printed().contains("up\n"));
+                    let pid = std::fs::read_to_string(job.join("pid")).unwrap();
+                    if !signal.is_empty() {
+                        let to = format!("kill -{signal} {}{}", if *whole { "-" } else { "" }, pid.trim());
+                        assert!(std::process::Command::new("bash").arg("-c").arg(&to).status().unwrap().success(), "{case}");
+                    }
+                    wait("ended", &|| {
+                        let seen = look(&job);
+                        seen["done"] == true || seen["dead"] == true
+                    });
+                    let seen = look(&job);
+                    assert_eq!((&seen["done"], &seen["dead"], &seen["exit"], &seen["signalled"]), (&json!(true), &json!(false), &json!(exit), &json!(mark)), "{case}: {seen}");
+                    assert_eq!(job.join(SIGNAL_MARK).exists(), !mark.is_empty(), "{case}");
+                    let said = printed();
+                    assert_eq!((said.contains("slept"), said.contains("cleaned")), (!whole, *command == cleans), "{case}: {said}");
+                    if let Some(ignored) = said.lines().find_map(|l| l.strip_prefix("SigIgn:")) {
+                        let ignored = u64::from_str_radix(ignored.trim(), 16).unwrap();
+                        assert_eq!(ignored & (1 << 14 | 1), 0, "{case}: its command ignores SIGTERM or SIGHUP: {said}");
+                    }
+                    // A mark that names neither is still one.
+                    if n == 0 {
+                        for (held, says) in [("HUP\n", "HUP"), ("", "?"), ("a\"b\n", "?"), ("TERMS", "?"), ("TERM", "TERM")] {
+                            std::fs::write(job.join(SIGNAL_MARK), held).unwrap();
+                            assert_eq!(look(&job)["signalled"], says, "{case}: {held:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shells > 1, "a shell beside the usual one");
+    }
+
+    /// A job ended while its muxer is still being chosen never starts its
+    /// command.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_job_ended_before_its_muxer_is_chosen_never_starts_its_command() {
+        let dir = tempdir::Dir::new("ended-early");
+        let bin = no_muxers(&dir.0, true);
+        for name in ["python3", "perl"] {
+            std::fs::write(bin.join(name), "#!/bin/sh\nsleep 1\nexit 1\n").unwrap();
+        }
+        let job = dir.0.join("job");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let ran = dir.0.join("ran");
+        let line = start_line(&job.to_string_lossy(), &format!("echo ran > {}", sh_quote(&ran.to_string_lossy())), None, false);
+        let out = std::process::Command::new("sh").arg("-c").arg(line).current_dir(&dir.0).env("PATH", path).output().unwrap();
+        assert!(said_started(&out.stdout), "{}", String::from_utf8_lossy(&out.stderr));
+        let pid = std::fs::read_to_string(job.join("pid")).unwrap();
+        assert!(std::process::Command::new("bash").arg("-c").arg(format!("kill -TERM -{}", pid.trim())).status().unwrap().success());
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!ran.exists() && !job.join("exit").exists() && !job.join(SIGNAL_MARK).exists());
+    }
+
     /// As [`run_to_exit`] with none of this process's environment: only a
     /// plain `PATH` (`bin` first) and `env`.
     fn run_to_exit_bare(job: &Path, command: &str, bin: Option<&Path>, env: &[(&str, &str)], within: Duration) -> Option<String> {
@@ -11519,7 +11937,7 @@ esac
     }
 
     fn probed(over: Value) -> PostMortem {
-        PostMortem::Probed(Probe::read(&probe_said(over)).unwrap())
+        PostMortem::Probed(Box::new(Probe::read(&probe_said(over)).unwrap()))
     }
 
     const OOM_LINE: &str = "[   95.250000] Out of memory: Killed process 42 (chrome) total-vm:9000kB";
@@ -11627,6 +12045,95 @@ esac
         assert_eq!(dead(Some(&base), true, json!({ "boot_id": "", "oom_kills": "3" })), gone("it was killed, or ran out of memory"));
     }
 
+    /// What else a look found is said beside why, each only where it tells
+    /// something: a limit on processes, memory left where no cgroup says
+    /// any, no room or a half-written exit, and what systemd said.
+    #[test]
+    fn a_dead_command_is_told_with_what_else_its_sandbox_says() {
+        let gone = |why: &str| format!("the command is gone and never said how it ended: {why}");
+        let base = base_of("b1", "7", "3", 30);
+        let dead = |base: Option<&StartBaseline>, made: bool, over: Value| diagnose_dead(base, made, &probed(over));
+        let same = |over: Value| {
+            let mut all = json!({ "oom_kills": "3" });
+            all.as_object_mut().unwrap().extend(over.as_object().unwrap().clone());
+            dead(Some(&base), true, all)
+        };
+        let killed = |words: &str| gone(&format!("killed without an OOM event (same boot, up 100s{words})"));
+        assert_eq!(same(json!({ "pids_max_hits": "4", "pids_max": "512" })), killed("; pids limit hit (max 512)"));
+        assert_eq!(same(json!({ "pids_max_hits": "1" })), killed("; pids limit hit"));
+        assert_eq!(same(json!({ "pids_max_hits": "0", "pids_max": "512" })), killed(""));
+        assert_eq!(dead(Some(&base), false, json!({ "oom_kills": "3", "pids_max_hits": "1", "pids_max": "9" })), killed("; pids limit hit (max 9) since the sandbox started"));
+        // Its machine's memory, only where its cgroup says nothing.
+        let gib = |n: f64| ((n * 1024.0 * 1024.0) as u64).to_string();
+        assert_eq!(same(json!({ "mem_avail_kib": gib(1.2), "mem_total_kib": gib(16.0) })), killed("; memory: 1.2 of 16.0 GiB free"));
+        assert_eq!(same(json!({ "mem_avail_kib": gib(0.5), "mem_total_kib": gib(16.0) })), killed("; memory: 512 MiB of 16.0 GiB free"));
+        assert_eq!(same(json!({ "mem_avail_kib": "204800", "mem_total_kib": "512000" })), killed("; memory: 200 of 500 MiB free"));
+        assert_eq!(same(json!({ "mem_avail_kib": gib(1.2) })), killed(""));
+        assert_eq!(same(json!({ "mem_peak": "1048576", "mem_avail_kib": gib(1.2), "mem_total_kib": gib(16.0) })), killed("; peak 1 MiB"));
+        // Room, only where there is little, or an exit was cut short.
+        assert_eq!(same(json!({ "state_dir_avail_kib": "524288" })), killed(""));
+        assert_eq!(same(json!({ "state_dir_avail_kib": "524287" })), killed("; disk: 512 MiB free"));
+        assert_eq!(same(json!({ "state_dir_avail_kib": "0", "exit_tmp": true })), killed("; disk: exit.tmp left, 0 MiB free"));
+        assert_eq!(same(json!({ "state_dir_avail_kib": "2097152", "exit_tmp": true })), killed("; disk: exit.tmp left, 2.0 GiB free"));
+        assert_eq!(same(json!({ "exit_tmp": true })), killed("; disk: exit.tmp left"));
+        assert_eq!(same(json!({ "scope_log": "x.scope: Killing process 7 (sh) with signal SIGKILL." })), killed("; scope: x.scope: Killing process 7 (sh) with signal SIGKILL."));
+        assert_eq!(same(json!({ "scope_log": "y".repeat(160) })), killed(&format!("; scope: {}", "y".repeat(OOM_LOG_MOST))));
+        // Where why is not known, memory only where little is left.
+        let all = |avail: f64| {
+            json!({ "boot_id": "", "oom_kills": "", "pids_max_hits": "2", "pids_max": "64", "mem_avail_kib": gib(avail), "mem_total_kib": gib(16.0),
+                "state_dir_avail_kib": "1024", "exit_tmp": true, "scope_log": "x.scope: Stopping timed out." })
+        };
+        let clues = "pids limit hit (max 64); disk: exit.tmp left, 1 MiB free; scope: x.scope: Stopping timed out.";
+        assert_eq!(dead(None, true, all(8.0)), gone(&format!("it was killed, or ran out of memory ({clues})")));
+        assert_eq!(dead(None, true, all(1.0)), gone(&format!("it was killed, or ran out of memory (memory: 1.0 of 16.0 GiB free; {clues})")));
+        // Out of memory by the job's own cgroup's count, only where the
+        // sandbox has none, all of it the job's.
+        let mut own = all(8.0);
+        own["job_oom_kills"] = json!("1");
+        assert_eq!(dead(None, true, own.clone()), gone(&format!("ran out of memory (OOM-killed; 1 OOM kill; {clues})")));
+        assert_eq!(dead(None, false, own), gone(&format!("it was killed, or ran out of memory ({})", clues.replace("64)", "64) since the sandbox started"))));
+        assert_eq!(same(json!({ "job_oom_kills": "1" })), killed(""));
+        // A new boot's limits and memory are not the command's.
+        let mut restarted = all(1.0);
+        restarted["boot_id"] = json!("b2");
+        assert_eq!(dead(Some(&base), true, restarted), gone("the sandbox restarted (kernel rebooted, up 100s; disk: exit.tmp left, 1 MiB free; scope: x.scope: Stopping timed out.)"));
+    }
+
+    /// Why a job was cut short by a signal from outside it says how its
+    /// command ended first, then what its sandbox says.
+    #[test]
+    fn a_job_cut_short_by_a_signal_is_told_with_what_its_sandbox_says() {
+        let base = base_of("b1", "7", "3", 30);
+        let said = |made: bool, signal: &str, seen: &PostMortem| diagnose_signalled(Some(&base), made, seen, signal, "command exited 143".into());
+        let mib = |n: u64| (n * 1024 * 1024).to_string();
+        let oom = json!({ "oom_kills": "4", "oom": "2", "mem_peak": mib(80), "mem_max": mib(100), "pids_max_hits": "1", "pids_max": "9" });
+        assert_eq!(
+            said(true, "TERM", &probed(oom.clone())),
+            "the job was killed by SIGTERM (command exited 143; 1 OOM kill; same boot, up 100s; peak 80 of 100 MiB; memory limit hit 2 times; pids limit hit (max 9))"
+        );
+        // Each of the sandbox's own figures, and none of the job's, may be
+        // of before it in a sandbox used before.
+        let mut own = oom;
+        let since = " since the sandbox started";
+        for (figures, peak, limit, pids) in [("", since, since, since), (" mem_peak", "", since, since), (" oom", since, "", since), (" oom mem_peak pids_max_hits", "", "", "")] {
+            own["own"] = json!(figures);
+            assert_eq!(
+                said(false, "TERM", &probed(own.clone())),
+                format!("the job was killed by SIGTERM (command exited 143; 1 OOM kill; same boot, up 100s; peak 80 of 100 MiB{peak}; memory limit hit 2 times{limit}; pids limit hit (max 9){pids})")
+            );
+        }
+        let low = json!({ "oom_kills": "3", "mem_avail_kib": "1048576", "mem_total_kib": "16777216" });
+        assert_eq!(said(true, "HUP", &probed(low.clone())), "the job was killed by SIGHUP (command exited 143; same boot, up 100s; memory: 1.0 of 16.0 GiB free)");
+        // A new boot's memory and limits are not of the job.
+        let mut restarted = low;
+        for (key, value) in [("boot_id", "b2"), ("uptime_s", "4"), ("oom_kills", "1"), ("pids_max_hits", "1"), ("scope_log", "x.scope: Stopping")] {
+            restarted[key] = json!(value);
+        }
+        assert_eq!(said(true, "TERM", &probed(restarted)), "the job was killed by SIGTERM (command exited 143; kernel rebooted, up 4s; scope: x.scope: Stopping)");
+        assert_eq!(said(true, "?", &PostMortem::Unanswered(None)), "the job was killed by a signal (command exited 143)");
+        assert_eq!(said(true, "TERM", &PostMortem::Unanswered(Some("stopped".into()))), "the job was killed by SIGTERM (command exited 143; the sandbox stopped while the command ran)");
+    }
+
     #[test]
     fn a_sandbox_that_cannot_be_looked_into_is_told_by_its_state() {
         let said = |state: Option<&str>| {
@@ -11669,12 +12176,13 @@ esac
         shim("dmesg", "printf '[    1.0] Killed process 1 (old)\\n[   95.2] Out of memory: Killed process 42 (\"a\\\\b\\t\\303\\251) %0200d\\n[   96.0] eth0: up\\n' 7");
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let state = dir.0.join("it's state");
+        let job = dir.0.join("it's job");
         let run = |line: String, path: &str| -> Value {
             let out = std::process::Command::new("/bin/sh").arg("-c").arg(line).env("PATH", path).current_dir(&dir.0).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             serde_json::from_slice(&out.stdout).unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&out.stdout)))
         };
-        let look = |path: &str| run(diagnose_line(&state.to_string_lossy()), path);
+        let look = |path: &str| run(diagnose_line(&state.to_string_lossy(), &job.to_string_lossy()), path);
         let write = |name: &str, text: &str| {
             let to = files.join(name);
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
@@ -11683,7 +12191,7 @@ esac
         // Neither: the kernel's own count, only at its root cgroup, whatever
         // this machine's is (its cgroup files looked for in `files`).
         write("vmstat", "pgfault 12\noom_kill 6\n");
-        let kills = || Probe::read(&run(diagnose_line(&state.to_string_lossy()).replace("/sys/fs/cgroup", &quoted), &path)).unwrap().oom_kills;
+        let kills = || Probe::read(&run(diagnose_line(&state.to_string_lossy(), &job.to_string_lossy()).replace("/sys/fs/cgroup", &quoted), &path)).unwrap().oom_kills;
         assert_eq!(kills(), None, "no cgroup v2");
         write("cgroup.controllers", "memory\n");
         assert_eq!(kills(), Some(6), "a root cgroup");
@@ -11708,7 +12216,6 @@ esac
         let log = v2.dmesg_oom.clone().unwrap();
         assert!(log.starts_with("[   95.2] Out of memory: Killed process 42 (ab) 000") && log.len() == 160, "{log}");
         // The same signs at a start, none of them given to its command.
-        let job = dir.0.join("job");
         let said = run(start_line(&job.to_string_lossy(), "env | grep -c _pill_", None, false), &path);
         let base = StartBaseline::read(tokio::time::Instant::now(), &said);
         assert_eq!((said["started"].clone(), base.oom_kills), (json!(true), Some(2)), "{said}");
@@ -11723,6 +12230,106 @@ esac
         let bare = look("/nowhere");
         let none = Probe::read(&bare).unwrap();
         assert!(none.state_dir_exists && none.boot_id.is_none() && none.oom_kills.is_none() && none.dmesg_oom.is_none(), "{bare}");
+    }
+
+    /// The cgroup a job started in is noted, and its figures are read first
+    /// at a look; but for a path that leads out of it, or none, the
+    /// sandbox's are, as before. By real `sh`, on files of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_jobs_own_cgroup_is_noted_and_read_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir::Dir::new("job-cgroup");
+        let (bin, root, job) = (dir.0.join("bin"), dir.0.join("it's cgroup"), dir.0.join("it's job"));
+        let write = |to: PathBuf, text: &str| {
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, text).unwrap();
+        };
+        write(
+            bin.join("journalctl"),
+            &format!("#!/bin/sh\necho \"$*\" >> {}\nprintf 'Started x.\\nx.scope: Killed by \"\\\\signal\\303\\251 9\\nx.scope: Consumed 3min 12s CPU time, 15.8G memory peak.\\nbye\\n'\n", sh_quote(&dir.0.join("asked").to_string_lossy())),
+        );
+        std::fs::set_permissions(bin.join("journalctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let own = dir.0.join("proc-cgroup");
+        let run = |line: String| -> Value {
+            let line = line
+                .replace("/sys/fs/cgroup", &sh_quote(&root.to_string_lossy()))
+                .replace("/proc/meminfo", &sh_quote(&dir.0.join("meminfo").to_string_lossy()))
+                .replace("/proc/self/cgroup", &sh_quote(&own.to_string_lossy()));
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+            let out = std::process::Command::new("/bin/sh").arg("-c").arg(line).env("PATH", path).current_dir(&dir.0).output().unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&out.stdout)))
+        };
+        let start = || {
+            assert_eq!(run(start_line(&job.to_string_lossy(), "true", None, false))["started"], true);
+            // Ended, so the next one's start finds nothing written there.
+            let begun = Instant::now();
+            while !job.join("exit").exists() {
+                assert!(begun.elapsed() < Duration::from_secs(20), "never ended");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::fs::read_to_string(job.join("cgroup")).ok()
+        };
+        // None to note: unread, v1 only, or the root one.
+        assert_eq!(start(), None);
+        for none in ["", "4:memory:/a\n", "0::/\n"] {
+            write(own.clone(), none);
+            assert_eq!(start(), None, "{none:?}");
+        }
+        let scope = "/user.slice/user@1000.service/ascii-cmd-1:2.scope";
+        write(own.clone(), &format!("4:memory:/a\n0::{scope}\n"));
+        assert_eq!(start(), Some(format!("{scope}\n")));
+
+        let look = || Probe::read(&run(diagnose_line(&dir.0.to_string_lossy(), &job.to_string_lossy()))).unwrap();
+        let in_scope = |name: &str| root.join(&scope[1..]).join(name);
+        write(dir.0.join("meminfo"), "MemTotal:       16777216 kB\nMemFree:  5 kB\nMemAvailable:    1258291 kB\n");
+        write(root.join("memory.events"), "low 0\noom 7\noom_kill 5\n");
+        write(root.join("memory.peak"), "900\n");
+        write(root.join("memory.max"), "1000\n");
+        write(root.join("pids.events"), "max 0\n");
+        // Its own gone already (a scope is, once all in it ended).
+        let p = look();
+        assert_eq!((p.oom_kills, p.job_oom_kills, p.oom, p.mem_peak, p.mem_max), (Some(5), None, Some(7), Some(900), Some(1000)), "{p:?}");
+        assert_eq!((p.pids_max_hits, p.pids_max, p.mem_avail_kib, p.mem_total_kib), (None, None, Some(1_258_291), Some(16_777_216)), "{p:?}");
+        assert_eq!(p.scope_log.as_deref(), Some("x.scope: Killed by signal 9"));
+        assert!(p.own.is_empty(), "{p:?}");
+        assert_eq!(lines(&dir.0.join("asked")), ["--user -u ascii-cmd-1:2.scope -n 8 --no-pager -o cat"]);
+        // Its own first; one it has none of, or no limit, the sandbox's. The
+        // count its start read is still the sandbox's.
+        write(in_scope("memory.events"), "oom 2\noom_kill 1\n");
+        write(in_scope("memory.peak"), "80\n");
+        write(in_scope("memory.max"), "max\n");
+        write(in_scope("pids.events"), "max 3\n");
+        write(in_scope("pids.max"), "64\n");
+        let p = look();
+        assert_eq!((p.oom_kills, p.job_oom_kills, p.oom, p.mem_peak, p.mem_max), (Some(5), Some(1), Some(2), Some(80), Some(1000)), "{p:?}");
+        assert_eq!((p.pids_max_hits, p.pids_max), (Some(3), Some(64)), "{p:?}");
+        assert_eq!(p.own, ["oom", "mem_peak", "pids_max_hits"]);
+        write(in_scope("memory.max"), "100\n");
+        write(in_scope("memory.events"), "oom 0\noom_kill 0\n");
+        write(in_scope("pids.events"), "max 0\n");
+        write(root.join("pids.events"), "max 6\n");
+        write(root.join("pids.max"), "max\n");
+        let p = look();
+        assert_eq!((p.job_oom_kills, p.oom, p.mem_max, p.pids_max_hits, p.pids_max), (Some(0), Some(7), Some(100), Some(6), None), "{p:?}");
+        assert_eq!(p.own, ["mem_peak"]);
+        // A path that leads out of it is never read, nor its scope asked of.
+        write(dir.0.join("out.scope/memory.peak"), "666\n");
+        for bad in ["/../out.scope", "/user.slice/../../out.scope", "../out.scope", "user.slice", "/.\\./out.scope", "/", ""] {
+            write(job.join("cgroup"), &format!("{bad}\n"));
+            let p = look();
+            assert_eq!((p.mem_peak, p.job_oom_kills, p.scope_log.as_deref()), (Some(900), None, None), "{bad:?}: {p:?}");
+        }
+        assert_eq!(lines(&dir.0.join("asked")).len(), 3);
+        // Why it ended, never what systemd (v255 on) says it used after.
+        write(bin.join("journalctl"), "#!/bin/sh\necho 'x.scope: Failed with result '\\''oom-kill'\\''.'\necho 'x.scope: Consumed 3min 12s CPU time, 15.8G memory peak.'\n");
+        write(job.join("cgroup"), &format!("{scope}\n"));
+        assert_eq!(look().scope_log.as_deref(), Some("x.scope: Failed with result 'oom-kill'."));
+        // An exit cut short.
+        assert!(!p.exit_tmp);
+        write(job.join("exit.tmp"), "1");
+        assert!(look().exit_tmp);
     }
 
     /// The one line on stderr that says when a command was lost or died,
@@ -11826,11 +12433,79 @@ esac
         assert_eq!((end.state, end.reason.as_deref()), (JobState::Failed, Some(why.as_str())), "{}", seen.all());
         said_gone(&seen, "died", &end);
         assert!(!seen.all().contains(hidden), "{}", seen.all());
+        // In what systemd said too, hidden before it is cut.
+        let log = format!("{} {hidden} end", "x".repeat(OOM_LOG_MOST - 5));
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "1", "scope_log": log })).to_string()).unwrap();
+        let mut run = dying(&plugin);
+        run.hidden.push(hidden.into());
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        let why = end.reason.clone().unwrap_or_default();
+        assert!(why.contains("killed without an OOM event (same boot, up 100s; scope: xxx") && why.contains(&format!("x {}", &REDACTED[..4])), "{why}");
+        assert!(!seen.all().contains(&hidden[..4]) && !why.contains(&hidden[..4]), "{}", seen.all());
         std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "1" })).to_string()).unwrap();
         let (end, seen) = run_seen(&dying(&plugin), no_stop(), None).await;
         let why = "the command is gone and never said how it ended: killed without an OOM event (same boot, up 100s)";
         assert_eq!((end.state, end.reason.as_deref()), (JobState::Failed, Some(why)), "{}", seen.all());
         said_gone(&seen, "died", &end);
+    }
+
+    /// A job that sends `signal` to all of itself, as from outside, once its
+    /// muxer reads what it prints.
+    #[cfg(target_os = "linux")]
+    fn signalled(plugin: &Path, before: &str, signal: &str) -> JobRun {
+        let mut run = job_run(plugin, "", pill_proto::JobSandbox::default());
+        run.command = format!("{before}sleep 0.5; kill -{signal} -$(cat {}/pid); sleep 5", sh_quote(&run.dir()));
+        run
+    }
+
+    /// All of a job sent `SIGTERM` or `SIGHUP` from outside it fails as its
+    /// sandbox's doing, with no exit code of its own: never as passed, of a
+    /// command that cleans up and exits 0. Why says the signal, how the
+    /// command exited and what its sandbox says, looked into once.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_whose_session_is_ended_from_outside_fails_saying_so() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let start = json!({ "started": true, "boot_id": "b1", "init_start": "7", "oom_kills": "0" });
+        std::fs::write(dir.0.join("start-says"), start.to_string()).unwrap();
+        let hidden = "a-kept-key-only-the-job-hides";
+        let log = format!("x.scope: Stopping ({hidden})");
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "scope_log": log })).to_string()).unwrap();
+        for (n, (before, signal, exit)) in [("", "TERM", 143), ("trap 'exit 0' TERM; ", "TERM", 0), ("", "HUP", 129)].into_iter().enumerate() {
+            let mut run = signalled(&plugin, before, signal);
+            run.hidden.push(hidden.into());
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            let why = format!("the job was killed by SIG{signal} (command exited {exit}; same boot, up 100s; scope: x.scope: Stopping ({REDACTED}))");
+            assert_eq!((end.state, end.exit_code, end.reason.as_deref()), (JobState::Failed, None, Some(why.as_str())), "{}", seen.all());
+            assert!(!end.fail_over && !end.timed_out, "{end:?}");
+            said_gone(&seen, "killed", &end);
+            assert_eq!(lines(&dir.0.join("diagnosed")).len(), n + 1, "looked into once");
+        }
+        // One no signal was sent is passed, and never looked into.
+        let (end, seen) = run_seen(&job_run(&plugin, "true", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        assert_eq!((end.state, end.exit_code), (JobState::Done, Some(0)), "{}", seen.all());
+        assert_eq!(lines(&dir.0.join("diagnosed")).len(), 3);
+    }
+
+    /// A stop asked of a job already cut short from outside, while its
+    /// sandbox is looked into, ends it as stopped, never as failed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_asked_of_a_job_ended_from_outside_is_a_stop() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("diag-hangs"), "").unwrap();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let diagnosed = dir.0.join("diagnosed");
+        tokio::spawn(async move {
+            while !diagnosed.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let _ = stop.send(true);
+            // Held open until the job has seen it.
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        });
+        let (end, seen) = run_seen(&signalled(&plugin, "", "TERM"), stopped, None).await;
+        assert_eq!(end, JobEnd::stopped(), "{}", seen.all());
     }
 
     /// A look into it that never answers: a stop asked meanwhile ends the

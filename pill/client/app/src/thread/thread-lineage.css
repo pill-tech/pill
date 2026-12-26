@@ -187,6 +187,14 @@ button.lnr-x:hover{background:var(--u-hover,var(--control));color:var(--u-text,v
 .dlc-crop .dla-image .dla-viewport{background:var(--u-panel)}
 .dlc-crop :is(.dla-marks,.dla-quotes){display:none}
 .phn .dlc-crop{height:132px}
+/* A file a card says the size of alone (`hubBridge.ts` `cardSaysSize`) has no picture to crop: a strip as tall as its two
+   lines, on every size, once the hub has said its bytes (`deliverables.get`); a full crop until then: the card's own row
+   carries no size. One nothing draws has no crop at all (`data-compact`). */
+.dlc[data-bare] .dlc-crop{height:72px}
+.dlc[data-bare] .dlv-state{padding-block:0}
+/* A file not opened at all for its size (`FileTile`, no surface round it): as a surface's own card says it. */
+.dlc-crop-in>.dla-tile{box-sizing:border-box;width:auto;max-width:none;height:100%;margin:0;padding:16px;align-content:center;border-radius:0}
+.dlc-crop-in>.dla-tile>.dlv-fallback-why{font:var(--u-t-ui)}
 /* While a crop's file opens (or waits to come near the screen): its bars centred in the crop, which never changes size. */
 .dlc-crop-in>.dlv-state{box-sizing:border-box;height:100%;margin:0;padding:16px;align-content:center;background:var(--u-ground)}
 /* In its turn: the turn's own 12px gap stands between the card and what came before it. */
