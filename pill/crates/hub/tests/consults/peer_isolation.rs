@@ -179,7 +179,7 @@ async fn the_owners_own_untagged_or_tagged_is_his_to_every_check_and_absent_to_w
         assert!(row.assistant.is_none() && row.project.is_none(), "the premise: {thread} is untagged, outside any project: {row:?}");
     }
 
-    let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let check = |stage: &'static str| {
         let (hub, with, routine) = (&hub, &with, routine.clone());
         let (mine, helper, run, ledger, home) = (mine.clone(), helper.clone(), run.clone(), ledger.clone(), home.clone());

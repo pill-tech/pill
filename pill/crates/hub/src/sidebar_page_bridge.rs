@@ -1200,9 +1200,10 @@ async fn call_unboxed(record: &Record, with: &ReadWith<'_>, actor: &Actor, args:
     };
     let id = format!("spg:{}:v{version}:{call}", page.id);
     // What a page sends as itself goes as the page ("via page"), never as
-    // the member viewing it; the rest goes as the member.
+    // the member viewing it; the rest goes as the member. Either way from one
+    // who showed the hub what the page's viewer did.
     let sender = if pill_proto::SIDEBAR_PAGE_SENDS.contains(&name) { Actor::Page { page: page.id.clone(), member: member.clone() } } else { actor.clone() };
-    let applied = Box::pin(way.send(sender, Some(id.clone()), name, inner, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
+    let applied = Box::pin(way.send_shown(with.shown.clone(), sender, Some(id.clone()), name, inner, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
     // And noted on the page in words: the hub's own, straight to the record.
     let noted = SidebarPageCallNoted { page: page.id.clone(), version, tool: name.to_owned(), command: id.clone(), member: Some(member.clone()) };
     if let Err(why) = record.hub(format!("spg-note:{}:v{version}:{call}", page.id), pill_proto::Command::HubSidebarPageCalled(noted)).await {
@@ -1265,7 +1266,7 @@ async fn call_as_thread(record: &Record, with: &ReadWith<'_>, actor: &Actor, arg
     // the member's own as one already used.
     let Actor::Thread { thread } = actor else { return Err("a View is called through as a thread by a thread".into()) };
     let id = format!("spg:{}:v{version}:t:{thread}:{call}", page.id);
-    let applied = Box::pin(way.send(actor.clone(), Some(id.clone()), name, inner, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
+    let applied = Box::pin(way.send_shown(with.shown.clone(), actor.clone(), Some(id.clone()), name, inner, Vec::new())).await.map_err(|rejected| crate::tools::refusal(&rejected))?;
     let noted = SidebarPageCallNoted { page: page.id.clone(), version, tool: name.to_owned(), command: id.clone(), member: None };
     if let Err(why) = record.hub(format!("spg-note:{}:v{version}:t:{thread}:{call}", page.id), pill_proto::Command::HubSidebarPageCalled(noted)).await {
         eprintln!("pill-hub: a call a thread made through page {}'s bridge ({name}) was not noted: {why}", page.id);

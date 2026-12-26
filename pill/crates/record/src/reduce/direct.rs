@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use pill_proto::command::{ChannelUpdate, JobStart};
+use pill_proto::command::{ChannelUpdate, HarnessAdd, JobStart};
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
@@ -168,23 +168,220 @@ pub(crate) fn by_local_key(ctx: &Ctx) -> R<bool> {
     }
 }
 
-/// Why a change that would let the local key speak as the owner, or run
-/// something on another machine, is refused it ([`held_to_a_device`]).
+/// Why a change that would let the local key speak as the owner, reach or
+/// run something on another machine, or widen what may, is refused it
+/// ([`held_to_a_device`]).
 pub const DEVICE_ONLY: &str = "a device is already paired with this hub, so this is done in Pill on a signed-in device, not with this machine's local key. If every paired device is lost, stop the hub and run `pill-hub reset-devices` on its machine";
 
-/// Refuses a command that [`speaks_for_him`] where it goes back to the
-/// hub's local key alone while a device is paired ([`by_local_key`]),
-/// weighed in the change itself (`reduce::run`) so no way in, and no device
-/// paired meanwhile, gets past it. With no device paired
-/// nothing is held: a first launch is set up from the command line.
+/// Refuses a command that is a paired device's to send ([`for_a_device`])
+/// where it goes back to the hub's local key alone while a device is paired
+/// ([`by_local_key`]), weighed in the change itself (`reduce::run`) so no
+/// way in, and no device paired meanwhile, gets past it. With no device
+/// paired nothing is held: a first launch is set up from the command line.
+///
+/// Folders a thread's own call asks for (`thread.allow_paths`) are asked of
+/// the member first, whatever set its turn off, so only the key's own
+/// command is refused them here.
 pub(crate) fn held_to_a_device(ctx: &Ctx, command: &Command) -> R<()> {
-    if !by_local_key(ctx)? || !speaks_for_him(ctx.conn, command)? {
+    let by_the_key = match command {
+        Command::ThreadAllowPaths(_) => ctx.local_key,
+        _ => by_local_key(ctx)?,
+    };
+    if !by_the_key || !for_a_device(ctx.conn, command)? {
         return Ok(());
     }
+    debug_assert!(LOCAL_KEY_HOLDS.iter().any(|(name, _)| *name == command.name()), "`{}` is held to a device and not in LOCAL_KEY_HOLDS", command.name());
     // His assistant, on a turn that goes back to that key, is told so.
     match &ctx.actor {
         Actor::Thread { .. } => not_allowed(LOCAL_KEY_REFUSED),
         _ => not_allowed(DEVICE_ONLY),
+    }
+}
+
+/// Whether `command` is a paired device's to send, never the local key's
+/// alone while one is paired: it would let another speak as the owner
+/// ([`speaks_for_him`]), or widen what may be reached, or run, or be read in
+/// his name ([`widens`]). The hub's socket asks the same before it keeps a
+/// pasted secret or asks a machine anything
+/// (`SqliteStore::asks_for_a_device`).
+pub(crate) fn for_a_device(conn: &Connection, command: &Command) -> R<bool> {
+    Ok(speaks_for_him(conn, command)? || widens(conn, command)?)
+}
+
+/// Every command [`held_to_a_device`] may refuse the hub's local key, and
+/// where: on every machine, or on any but the hub's own. A command
+/// [`for_a_device`] holds and this does not name fails the first test that
+/// sends one (`held_to_a_device`), and each named here is refused by the
+/// suite (`tests/local_key.rs`), so the hub's own table of what the local
+/// key may do (`pill_hub`'s `local_key`) and `SECURITY.md` say what is so.
+pub const LOCAL_KEY_HOLDS: &[(&str, LocalKeyHold)] = &[
+    ("agent_node.attach", LocalKeyHold::DeviceOnly),
+    ("assistant.audit.undo", LocalKeyHold::DeviceOnly),
+    ("assistant.contact.add_owner_line", LocalKeyHold::DeviceOnly),
+    ("card.set_public_links", LocalKeyHold::DeviceOnly),
+    ("channel.add", LocalKeyHold::DeviceOnly),
+    ("channel.pair_start", LocalKeyHold::DeviceOnly),
+    ("channel.update", LocalKeyHold::DeviceOnly),
+    ("composer_draft.put", LocalKeyHold::DeviceOnly),
+    ("connection.make", LocalKeyHold::HubsMachineOnly),
+    ("connection.test", LocalKeyHold::HubsMachineOnly),
+    ("connection.update", LocalKeyHold::HubsMachineOnly),
+    ("contact.update", LocalKeyHold::DeviceOnly),
+    ("harness.add", LocalKeyHold::DeviceOnly),
+    ("harness.set", LocalKeyHold::DeviceOnly),
+    ("harness.set_version", LocalKeyHold::DeviceOnly),
+    ("integration.resolve_access_request", LocalKeyHold::DeviceOnly),
+    ("mcp_server.add", LocalKeyHold::DeviceOnly),
+    ("mcp_server.set_access", LocalKeyHold::DeviceOnly),
+    ("mcp_server.test", LocalKeyHold::HubsMachineOnly),
+    ("mcp_server.update", LocalKeyHold::DeviceOnly),
+    ("node.cua_configure", LocalKeyHold::DeviceOnly),
+    ("node.join_token", LocalKeyHold::DeviceOnly),
+    ("node.pair", LocalKeyHold::DeviceOnly),
+    ("node.set_folder_access", LocalKeyHold::DeviceOnly),
+    ("node.set_mcp_servers", LocalKeyHold::DeviceOnly),
+    ("plugin.attach", LocalKeyHold::DeviceOnly),
+    ("plugin.update", LocalKeyHold::DeviceOnly),
+    ("project.set_folder_access", LocalKeyHold::DeviceOnly),
+    ("project.set_sent", LocalKeyHold::DeviceOnly),
+    ("sandbox_provider.add", LocalKeyHold::DeviceOnly),
+    ("sidebar_page.action_approve", LocalKeyHold::DeviceOnly),
+    ("sidebar_page.upsert", LocalKeyHold::DeviceOnly),
+    ("snippet.save", LocalKeyHold::DeviceOnly),
+    ("source.add", LocalKeyHold::HubsMachineOnly),
+    ("source.rescan", LocalKeyHold::HubsMachineOnly),
+    ("thread.allow_paths", LocalKeyHold::DeviceOnly),
+    ("workspace.move_hub", LocalKeyHold::DeviceOnly),
+    ("workspace.set_folder_access", LocalKeyHold::DeviceOnly),
+];
+
+/// How a command of [`LOCAL_KEY_HOLDS`] is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalKeyHold {
+    /// A paired device's to send, where it opens, widens or runs what it is
+    /// held for; what only closes that is let by.
+    DeviceOnly,
+    /// The local key's on the hub's own machine alone, and nowhere on a hub
+    /// that runs no node there.
+    HubsMachineOnly,
+}
+
+/// Whether `command` widens what the workspace lets others reach or run: a
+/// card's public links turned on, the folders threads read, what is sent
+/// with a project's work, another machine let in or taken over by the hub,
+/// an MCP server's command, address, secrets or audience, or one run on
+/// another machine than the hub's; a View published, whose page runs in the
+/// owner's app as him, or a yes to an action of one; a connection's check or
+/// a scan of past sessions on another machine;
+/// how every machine runs or installs a harness, but for one added as Pill
+/// offers it ([`adds_as_offered`]); an integration a thread asked for given
+/// to it; a plugin or a sandbox
+/// provider's own program added to the hub; a machine's desktop let be
+/// driven; or leaves words where the owner's own are taken from (a `/`
+/// snippet, a draft in his composer). What only closes a way in is not:
+/// public links turned off, a move called off, an MCP server or a snippet
+/// removed, less sent with a project's work, a desktop no longer driven.
+fn widens(conn: &Connection, command: &Command) -> R<bool> {
+    Ok(match command {
+        Command::CardSetPublicLinks(a) => a.allow,
+        // Whichever way it is set: cleared, it takes the wider one's, which
+        // may be every folder.
+        Command::WorkspaceSetFolderAccess(_) | Command::NodeSetFolderAccess(_) | Command::ProjectSetFolderAccess(_) | Command::ThreadAllowPaths(_) => true,
+        // What its threads may read there, too, and the secrets and the
+        // connections they are given: any it did not send. Fewer is let by.
+        Command::ProjectSetSent(a) => match ctx::get::<Project>(conn, a.project.as_str())? {
+            Some(row) => {
+                let had = &row.settings.sent;
+                a.sent.folders.iter().any(|folder| !had.folders.contains(folder))
+                    || a.sent.credentials.iter().any(|name| !had.credentials.contains(name))
+                    || a.sent.connections.iter().any(|connection| !had.connections.contains(connection))
+            }
+            None => false,
+        },
+        Command::WorkspaceMoveHub(a) => a.to.is_some() || a.dest.is_some(),
+        // A machine let in: by a token, by its key, or a server a project is
+        // given. The hub's own node pairs as the hub (`hub::local`).
+        Command::NodeJoinToken(_) | Command::NodePair(_) | Command::AgentNodeAttach(_) => true,
+        Command::NodeSetMcpServers(_) | Command::McpServerAdd(_) | Command::McpServerUpdate(_) | Command::McpServerSetAccess(_) => true,
+        // Tried on its host: a command started there, or its address asked
+        // from there.
+        Command::McpServerTest(a) => match ctx::get::<McpServerRow>(conn, a.id.as_str())? {
+            Some(row) => !is_own(conn, Some(&row.host_node))?,
+            None => false,
+        },
+        // A View's page runs in his app as him: what it asks (his files on
+        // any machine, the actions he approved for it) is asked as his. And
+        // his own publish approves its actions, with no more asked. Whatever
+        // it changes, it is his to publish, and so is the yes that lets an
+        // action run on a machine of his.
+        Command::SidebarPageUpsert(_) | Command::SidebarPageActionApprove(_) => true,
+        // A connection's reader, CLI or MCP server is started where it runs,
+        // as soon as it is made or changed: any node of a kind may be another.
+        Command::ConnectionMake(a) => !runs_on_own(conn, &a.runs_on)?,
+        Command::ConnectionUpdate(a) => match (&a.runs_on, ctx::get::<pill_proto::Connection>(conn, a.connection.as_str())?) {
+            (Some(runs_on), _) => !runs_on_own(conn, runs_on)?,
+            (None, Some(row)) => !runs_on_own(conn, &row.reader.runs_on)?,
+            (None, None) => false,
+        },
+        Command::ConnectionTest(a) => match ctx::get::<pill_proto::Connection>(conn, a.connection.as_str())? {
+            Some(row) => !runs_on_own(conn, &row.reader.runs_on)?,
+            None => false,
+        },
+        // A harness's settings and version are every machine's: its setup
+        // script, environment, files, tools, home and the build installed.
+        // Held whichever setting it is, so one added later is held too. One
+        // Pill offers is added as it is offered: the setup the app hands an
+        // agent does so, on a screen that is a paired device already.
+        Command::HarnessAdd(a) => !adds_as_offered(conn, a)?,
+        Command::HarnessSet(_) | Command::HarnessSetVersion(_) => true,
+        // The owner's yes to what a thread asks for: a no is let by.
+        Command::IntegrationResolveAccessRequest(a) => a.decision != IntegrationAccessDecision::Deny,
+        // Code of the sender's choosing run by the hub itself, with a kept
+        // secret beside it.
+        Command::PluginAttach(_) => true,
+        Command::SandboxProviderAdd(a) => a.kind == SandboxKind::Custom,
+        // Another machine's files read into Memory.
+        Command::SourceAdd(a) => !is_own(conn, Some(&a.node))?,
+        Command::SourceRescan(a) => !is_own(conn, Some(&a.node))?,
+        // A desktop let be driven, by its own threads or another machine's.
+        Command::NodeCuaConfigure(a) => a.enabled == Some(true) || a.remote_enabled == Some(true),
+        Command::SnippetSave(_) | Command::ComposerDraftPut(_) => true,
+        _ => false,
+    })
+}
+
+/// The hub's own machine: the node beside it, if it runs one.
+fn own_machine(conn: &Connection) -> R<Option<NodeId>> {
+    Ok(ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.and_then(|workspace| workspace.local_node))
+}
+
+/// Whether `a` adds a harness only as Pill offers it: one the record holds
+/// as available (the hub puts there each harness it ships, with its own
+/// settings, which nothing the local key may send changes), its newest
+/// version, with no source or picture of the caller's and no setting that is
+/// not already the row's. One not offered now (taken out by the owner, say)
+/// is not: whatever it came with would be the caller's word for it.
+fn adds_as_offered(conn: &Connection, a: &HarnessAdd) -> R<bool> {
+    let given = |text: &str| !text.trim().is_empty();
+    if a.version != "latest" || given(&a.from) || a.icon.as_deref().is_some_and(given) {
+        return Ok(false);
+    }
+    Ok(ctx::get::<Harness>(conn, &a.name)?
+        .is_some_and(|row| row.state == HarnessStatus::Available && !given(&row.from) && a.settings.iter().all(|(key, value)| row.settings.get(key) == Some(value))))
+}
+
+/// Whether `node` is the hub's own machine: never one not named, nor any for
+/// a hub that runs no node beside it.
+fn is_own(conn: &Connection, node: Option<&NodeId>) -> R<bool> {
+    Ok(node.is_some() && node == own_machine(conn)?.as_ref())
+}
+
+/// Whether a connection that runs on `runs_on` runs on the hub's own machine
+/// and no other. Any node of a kind may be another.
+fn runs_on_own(conn: &Connection, runs_on: &RunsOn) -> R<bool> {
+    match runs_on {
+        RunsOn::Node { node } => is_own(conn, Some(node)),
+        RunsOn::Kind { .. } => Ok(false),
     }
 }
 
@@ -205,10 +402,8 @@ pub(crate) fn note_held(ctx: &Ctx, note: Option<&str>) -> R<()> {
 /// owner's own word from then on: a handle or an address made his, a line
 /// added, or an existing one moved to another account, sign-in, plugin or
 /// plugin's code, or a past change of either put back. His In-app channel
-/// is none: it takes only what he sends inside Pill. The hub's socket asks
-/// the same before it reads a pasted key
-/// (`SqliteStore::speaks_for_the_owner`).
-pub(crate) fn speaks_for_him(conn: &rusqlite::Connection, command: &Command) -> R<bool> {
+/// is none: it takes only what he sends inside Pill.
+fn speaks_for_him(conn: &Connection, command: &Command) -> R<bool> {
     let owners = |contact: &Contact| contact.tier() == Tier::Owner;
     Ok(match command {
         Command::AssistantContactAddOwnerLine(_) | Command::ChannelPairStart(_) => true,
@@ -260,8 +455,7 @@ fn moves_line(row: &Channel, a: &ChannelUpdate) -> bool {
 /// Whether `node` is the hub's own machine. One not known is not, nor is
 /// any for a hub that runs no node beside it.
 fn on_hubs_machine(ctx: &Ctx, node: Option<&NodeId>) -> R<bool> {
-    let own = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|workspace| workspace.local_node);
-    Ok(node.is_some() && node == own.as_ref())
+    is_own(ctx.conn, node)
 }
 
 /// Refuses a job the member starts with the hub's local key alone while a

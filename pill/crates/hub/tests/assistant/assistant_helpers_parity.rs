@@ -207,7 +207,7 @@ async fn the_owners_helpers_routine_runs_and_untagged_thread_are_held_from_work_
     let his = [mine.to_string(), helper.to_string(), run.to_string()];
     let work = [ledger.to_string(), home.to_string()];
 
-    let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let as_thread = |thread: &ThreadId| connect_thread(&hub, thread, t0);
     let rows = |client: &mut Client| -> Vec<String> {
         let answer = client.ask(json!({ "do": "read", "name": "record.rows", "args": { "collection": "threads", "limit": 1000 } }));

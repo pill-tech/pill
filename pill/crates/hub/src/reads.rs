@@ -1473,7 +1473,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "lifecycle.preflight" => built_on_heap(|| answer_lifecycle_preflight(record, sight, actor, name, args)),
         // A plugin the member built, checked as attaching it would check
         // it, and nothing attached.
-        "plugin.validate" => built_on_heap(|| answer_plugin_validate(with, sight, name, args)),
+        "plugin.validate" => built_on_heap(|| answer_plugin_validate(record, with, sight, actor, name, args)),
         "channels.catalog" => built_on_heap(|| answer_channels_catalog(record, sight, name, args)),
         // Ids of any kind, read at once, as a chip shows each.
         "entities.resolve" => built_on_heap(|| answer_entities_resolve(record, with, sight, actor, name, args)),
@@ -1881,6 +1881,8 @@ async fn answer_thread_changes(record: &Record, with: &ReadWith<'_>, sight: Box<
     if withheld_server(record, &sight, &thread, &node).await {
         return Err(on_none());
     }
+    // What changed is the files' own lines.
+    with.machines(record, actor).await?.allow(&node)?;
     let files = way.files.get().ok_or("this hub reads no files yet")?;
     let changes = files.changes_at(&node, thread.clone(), asked.scope, asked.base, asked.turn_seq).await?;
     if let Some(folder) = &changes.not_git {
@@ -1939,6 +1941,7 @@ async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sigh
     let (files, unavailable) = match runner {
         _ if target.steer => (pill_proto::wire::RewindFrame::to(String::new(), thread.clone()), Some("steer")),
         Some(node) => {
+            with.machines(record, actor).await?.allow(&node)?;
             let files = way.files.get().ok_or("this hub reads no files yet")?;
             (files.rewind_preview(&node, thread.clone(), asked.message_seq, row.versions.clone(), Some(target.version)).await?, None)
         }
@@ -2173,10 +2176,15 @@ async fn answer_lifecycle_preflight(record: &Record, sight: Box<Sight>, actor: &
 }
 
 /// `plugin.validate`, for [`read_seen_here`].
-async fn answer_plugin_validate(with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+async fn answer_plugin_validate(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::PluginValidateArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
     if sight.thread.is_some() {
         return Err("checking a plugin to attach is the member's".into());
+    }
+    // It runs the program the caller names, with a kept secret it names: as
+    // `plugin.attach` is, a paired device's once there is one.
+    if with.machines(record, actor).await? != crate::registry::Machines::Any {
+        return Err(pill_record::DEVICE_ONLY.into());
     }
     let way = with.way.ok_or("plugins are checked on the hub")?;
     let validation = match asked.kind {
@@ -8716,7 +8724,7 @@ mod release_whats_new_callers {
     use super::*;
 
     fn with() -> ReadWith<'static> {
-        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None }
+        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid }
     }
 
     /// `release.whats_new` is a lazy tool since TP-2: a routine or someone
@@ -8829,7 +8837,7 @@ mod held_from_threads {
         }
         // Through the reads themselves: a sealed thread is refused a look at
         // the machines before anything is asked of them.
-        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", pill_proto::reads::DOWNLOAD_LINK_READ] {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
@@ -8886,7 +8894,7 @@ mod thread_member_messages_callers {
     use std::time::Duration;
 
     fn bare() -> ReadWith<'static> {
-        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None }
+        ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid }
     }
 
     /// The composer's past messages are a member's or a thread's: the hub,
@@ -8957,7 +8965,7 @@ mod thread_member_messages_callers {
             transcripts.write(&node, piece).await;
         }
         transcripts.flush().await;
-        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let me = Actor::Member { member: owner.clone() };
         let name = pill_proto::reads::THREAD_MEMBER_MESSAGES_READ;
         let page = crate::board::read(&record, &with, &me, name, json!({ "thread": thread, "limit": 1 })).await.unwrap();
@@ -12157,7 +12165,7 @@ mod tp2_record_rows_walls {
 
         /// `record.rows` as `actor` reads it.
         async fn rows(&self, actor: &Actor, args: Value) -> Value {
-            let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+            let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
             read(&self.record, &with, actor, "record.rows", args).await.unwrap_or_else(|why| panic!("record.rows refused: {why}"))
         }
 
@@ -12565,7 +12573,7 @@ mod tp2_record_rows_walls {
 
         let missing = "itm_01JD0000000000000000000098".to_owned();
         let every = [&plain, &owed, &walled, &loosely, &nobodys, &closed, &root, &first, &hidden, &past, &releasing, &parked[0], &crowded, &told, &ran, &his_errand, &his_own, &by_thread, &orphan, &lost, &later, &reported, &missing];
-        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         // The revision aside: the record's own tick may move it between two.
         let compared = |answer: Result<Value, String>| {
             answer.map(|mut answer| {
@@ -12737,7 +12745,7 @@ mod tp2_record_rows_walls {
         let parked = file(&mut w, &launch, "Paint the walls").await;
         w.member("hold.set", json!({ "reason": "No keys yet", "releases": { "kind": "item", "item": releasing }, "items": [parked] })).await;
 
-        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let reader = thread_actor(&ours);
         let (to_see, whole_sight) = w.reads_of(sight(&w.record, &reader)).await;
         let whole_sight = whole_sight.unwrap();
@@ -13879,7 +13887,7 @@ mod bounded_parity_reads {
             (&at_worker, "reply.formats", json!({ "kind": "choice" })),
             (&at_gone, "reply.formats", json!({ "section": "charts" })),
         ];
-        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
 
         // (1) Alike: each answered as the caller's whole sight answers it.
         let mut expected = Vec::with_capacity(cases.len());

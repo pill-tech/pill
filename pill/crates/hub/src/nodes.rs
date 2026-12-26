@@ -11977,7 +11977,7 @@ mod silent_cut_tests {
                 crate::file_save::prepare(&world.hub.way, files, thread, "a.md").await.map(|_| ()),
                 crate::deliverables::thread_reach_for(&world.hub.way, thread, "/srv/site/app.apk").await.map(|(node, _)| assert_eq!(node, self.amn)),
                 files.thread_file(record, thread, "a.md", false, 1 << 20).await.map(|_| ()).map_err(|err| err.to_string()),
-                files.agent_pieces(record, &me, "a.md", None, None).await.map(|_| ()),
+                files.agent_pieces(record, &me, &crate::registry::Machines::Any, "a.md", None, None).await.map(|_| ()),
             ]
         }
     }
@@ -12271,7 +12271,7 @@ mod silent_cut_tests {
         let changes = |actor: Actor, of: &ThreadId| {
             let args = serde_json::json!({ "thread": of });
             async move {
-                let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(way), stores: None, decider: None, outbox: None };
+                let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
                 crate::reads::read(record, &with, &actor, "thread.changes", args).await
             }
         };
@@ -12427,7 +12427,7 @@ mod silent_cut_tests {
             assert!(crate::runner::server_refuses(record, &talk, &walled.amn).await, "connected: {connected}");
             assert!(!crate::runner::server_refuses(record, &talk, &world.node).await, "a machine is no server");
             world.hub.transcripts.set(&talk, crate::transcripts::Meta::Node(walled.amn.clone()));
-            let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&world.hub.way), stores: None, decider: None, outbox: None };
+            let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&world.hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
             let changes = crate::reads::read(record, &with, &Actor::Member { member: world.owner.clone() }, "thread.changes", serde_json::json!({ "thread": talk })).await;
             assert_eq!(changes, Err(format!("thread {talk} is on no machine yet")), "connected: {connected}");
             assert!(matches!(walled.deliverable_read(&world, &maya).await, Err(ByteSourceError::Refused(_))), "connected: {connected}");
@@ -12452,7 +12452,7 @@ mod silent_cut_tests {
 
         let files = world.nodes.files();
         for named in [Some(world.node.as_str()), None] {
-            let linked = files.agent_pieces(&world.hub.record, &inside, "/Users/me/.aws/credentials", named, None).await.map(|(_, size)| size);
+            let linked = files.agent_pieces(&world.hub.record, &inside, &crate::registry::Machines::Any, "/Users/me/.aws/credentials", named, None).await.map(|(_, size)| size);
             assert_eq!(linked, Err(crate::files::VM_READS_NO_MACHINE.to_owned()), "{named:?}");
         }
         let deliverable: pill_proto::Deliverable = serde_json::from_value(serde_json::json!({

@@ -397,7 +397,7 @@ impl<'a> NodeSource<'a> {
                 }
             }
         }
-        let answer = Box::pin(self.files.agent_read_with(&self.way.record, Some(self.way), &self.actor, "files.read_from_node", args, Some(&mut self.granted))).await?;
+        let answer = Box::pin(self.files.agent_read_with(&self.way.record, Some(self.way), &self.actor, &crate::registry::Machines::Any, "files.read_from_node", args, Some(&mut self.granted))).await?;
         let node = answer.get("node").and_then(Value::as_str).unwrap_or_default().to_owned();
         let piece: FilePiece = serde_json::from_value(answer.get("piece").cloned().unwrap_or(Value::Null)).map_err(|_| "the machine answered something else".to_owned())?;
         if let Some(why) = piece.error {
@@ -693,7 +693,7 @@ async fn attachment_save(way: &WayIn, thread: &ThreadId, asked: AttachmentSaveAr
     let files = way.files.get().ok_or("this hub saves no files yet")?;
     let stores = way.stores.get().ok_or(NOT_KEPT)?;
     let uploads = stores.uploads.clone();
-    let with = crate::registry::ReadWith { now: way.clock.now(), transcripts: None, past: None, places: None, way: Some(way), stores: None, decider: None, outbox: None };
+    let with = crate::registry::ReadWith { now: way.clock.now(), transcripts: None, past: None, places: None, way: Some(way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     // Read by the thread itself: held as `attachment.file` holds it
     // (`by_thread`), never one carried into a project it does not see.
     crate::visual_render::shown_in(&with, &uploads, &asked.attachment, Some(thread), true, NOT_KEPT).await?;

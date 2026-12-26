@@ -200,7 +200,7 @@ async fn apply(hub: &Hub, id: &str, actor: Actor, command: pill_proto::Command) 
 }
 
 fn with<'a>(hub: &'a Hub, past: Option<&'a Arc<Past>>, decider: Option<&'a Arc<Decider>>, now: i64) -> ReadWith<'a> {
-    ReadWith { now, transcripts: Some(&hub.transcripts), past, places: None, way: None, stores: None, decider, outbox: None }
+    ReadWith { now, transcripts: Some(&hub.transcripts), past, places: None, way: None, stores: None, decider, outbox: None, shown: pill_proto::Shown::Unsaid }
 }
 
 /// The evidence a model was sent, from inside its `<evidence_json>` block.
@@ -2589,7 +2589,7 @@ fn every_read_a_thread_of_work_makes_holds_the_assistants_conversations_from_it(
         assert!(!refused.to_string().contains(&assistant.to_string()), "{refused}");
         // The filter itself, read as her conversation behind the tools: its own
         // row, never the owner's.
-        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let as_maya = Actor::Thread { thread: maya_thread.clone() };
         let given = Box::pin(pill_hub::board::read(&hub.record, &with, &as_maya, "record.rows", json!({ "collection": "threads", "limit": 1000 }))).await.unwrap_or_else(|why| panic!("{why}"));
         let ids: Vec<String> = given["rows"].as_array().unwrap_or_else(|| panic!("{given}")).iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();

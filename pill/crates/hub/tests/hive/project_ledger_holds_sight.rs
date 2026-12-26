@@ -466,7 +466,7 @@ async fn a_routine_only_the_callers_own_read_holds_is_not_due_to_it() {
         .expect("Maya's conversation");
 
     let owner = hub.record.read(|store| Ok(store.all::<Member>()?.into_iter().find(|m| m.role == MemberRole::Owner).map(|m| m.id))).await.unwrap().expect("the owner");
-    let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None };
+    let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let callers = [
         (Actor::Member { member: owner }, "the member", 2),
         (Actor::Thread { thread: ThreadId::parse(&hive).unwrap() }, "the Hive", 2),

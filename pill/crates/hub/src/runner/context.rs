@@ -2249,7 +2249,7 @@ pub(super) async fn home_memory(record: &Record, past: &Arc<crate::past::Past>, 
         .ok()
         .flatten();
     let Some(owner) = owner else { return Vec::new() };
-    let with = crate::registry::ReadWith { now, transcripts: None, past: Some(past), places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = crate::registry::ReadWith { now, transcripts: None, past: Some(past), places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let filter = crate::decisions::home_memory_filter();
     let owner = Actor::Member { member: owner };
     let direct = |source: &pill_proto::Attribution| source.context != pill_proto::SessionContext::MessageAssistant && source.contact.is_none();

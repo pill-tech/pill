@@ -37,14 +37,14 @@ use std::collections::{HashMap, HashSet};
 
 use pill_proto::reads::{RecallAskArgs, RecallReadArgs, RecallSearchArgs, RegistryHit, SessionRef, SessionThread, ThreadsIndexArgs, TimeRange};
 use pill_proto::wire::PastEntry;
-use pill_proto::{Actor, Attribution, ContextFilter, GROUP_SPEAKER, MemoryHit, Millis, NodeId, ProjectId, Recall, RecallFilter, RecalledFrom, SessionContext, ThreadId};
+use pill_proto::{Actor, Attribution, ContextFilter, Device, GROUP_SPEAKER, Member, MemoryHit, Millis, NodeId, ProjectId, Recall, RecallFilter, RecalledFrom, SessionContext, Shown, ThreadId, Workspace, WORKSPACE_KEY};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::calendar::AsOf;
 use crate::past::{origin_of, Held, Past};
 use crate::record::Record;
-use pill_record::{CuratedHit, CuratedReach};
+use pill_record::{CuratedHit, CuratedReach, DEVICE_ONLY};
 use crate::transcripts::said::{self, SaidHit};
 use crate::transcripts::Transcripts;
 
@@ -68,6 +68,70 @@ pub struct ReadWith<'a> {
     /// The nodes' outboxes, to read a past session from its node when the
     /// hub does not hold it whole. None: only what the hub holds is read.
     pub outbox: Option<&'a crate::outbox::Outbox>,
+    /// What the caller showed the hub to be let in, as a command's envelope
+    /// says it (`Envelope::shown`): one who showed the hub's local key alone
+    /// reads files on the hub's own machine and no other once a device is
+    /// paired ([`ReadWith::machines`]), and what a read sends on goes as he
+    /// came.
+    pub shown: Shown,
+}
+
+/// The machines a read may be answered from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Machines {
+    /// Any the caller may otherwise read on.
+    #[default]
+    Any,
+    /// The hub's own alone (`Workspace::local_node`), or none where it runs
+    /// no node: all that the hub's local key alone reads on once a device is
+    /// paired.
+    HubsOwn(Option<NodeId>),
+}
+
+impl Machines {
+    /// Those `actor`, who showed the hub `shown`, may read on. The local
+    /// key is a file any program of the hub's user can read, on a machine
+    /// it is on already: it reaches no other of the owner's.
+    pub(crate) async fn of(record: &Record, shown: &Shown, actor: &Actor) -> Result<Machines, String> {
+        if *shown != Shown::LocalKey {
+            return Ok(Machines::Any);
+        }
+        let member = actor.member().cloned();
+        record
+            .read(move |store| {
+                if !pill_record::device_holds(&store.all::<Device>()?, &store.all::<Member>()?, member.as_ref()) {
+                    return Ok(Machines::Any);
+                }
+                Ok(Machines::HubsOwn(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|workspace| workspace.local_node)))
+            })
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    /// Refuses a read on `node`, where it is not one of these.
+    pub(crate) fn allow(&self, node: &NodeId) -> Result<(), String> {
+        match self {
+            Machines::Any => Ok(()),
+            Machines::HubsOwn(own) if own.as_ref() == Some(node) => Ok(()),
+            Machines::HubsOwn(_) => Err(DEVICE_ONLY.to_owned()),
+        }
+    }
+
+    /// Refuses a read of a machine, whichever it would be, where there is
+    /// none of these to read on.
+    pub(crate) fn allow_some(&self) -> Result<(), String> {
+        match self {
+            Machines::HubsOwn(None) => Err(DEVICE_ONLY.to_owned()),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl ReadWith<'_> {
+    /// The machines this read may be answered from.
+    pub(crate) async fn machines(&self, record: &Record, actor: &Actor) -> Result<Machines, String> {
+        Machines::of(record, &self.shown, actor).await
+    }
 }
 
 /// The most transcript pieces given of one thread.
@@ -2501,7 +2565,11 @@ async fn read_session(
         _ => return Err("that past session is not this caller's to read: its project's memory is off or began after it, or it is in a sealed compartment this thread does not reach".into()),
     }
     let limit = Some(limit.unwrap_or(pill_proto::reads::RECALL_READ_DEFAULT).clamp(1, 500));
-    let mut page = match with.outbox {
+    let machines = with.machines(record, actor).await?;
+    // One kept on a machine the caller may not read on is given only as far
+    // as the hub holds it.
+    let outbox = with.outbox.filter(|_| machines.allow(&session.node).is_ok());
+    let mut page = match outbox {
         Some(outbox) => past.read(outbox, &session.node, &session.source, &session.id, from, limit).await?,
         None => {
             let (past, node, source, id) = (past.clone(), session.node.clone(), session.source.clone(), session.id.clone());
@@ -4000,7 +4068,7 @@ pub async fn ask(record: &Record, with: &ReadWith<'_>, actor: &Actor, question: 
     // question are.
     let mut first_found = 0usize;
     if !words.is_empty() {
-        let live_only = ReadWith { past: None, ..*with };
+        let live_only = ReadWith { past: None, shown: with.shown.clone(), ..*with };
         let none = HashMap::new();
         let counted = docs.as_ref().unwrap_or(&none);
         // The whole question first; a long one by its most telling few, as

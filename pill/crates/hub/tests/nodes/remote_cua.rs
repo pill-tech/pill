@@ -73,9 +73,15 @@ impl FeedClient {
 
 async fn machine(hub: &HubProcess, name: &str) -> (String, StandIn) {
     let (id, key) = hub.pair(name);
-    match StandIn::hello_full(&hub.address(), &id, &key, None, false, FEATURES).await {
-        Greeted::Welcomed(node, _) => (id, node),
-        Greeted::Refused(why) => panic!("{name} not welcomed: {why}"),
+    let node = connects(hub, &id, &key).await;
+    (id, node)
+}
+
+/// A machine paired before, on its line now.
+async fn connects(hub: &HubProcess, id: &str, key: &str) -> StandIn {
+    match StandIn::hello_full(&hub.address(), id, key, None, false, FEATURES).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("{id} not welcomed: {why}"),
     }
 }
 
@@ -284,6 +290,10 @@ async fn a_thread_drives_another_machine_through_the_hub_and_only_as_the_hub_all
     assert_eq!((action.node.as_ref().map(|n| n.to_string()), action.machine.as_deref()), (Some(mac_id.clone()), Some("MacBook Pro")));
 
     // Live frames of the thread: from the machine it drives, never another.
+    // Two machines that connect later are paired before the phone is: the
+    // command line lets no machine in after.
+    let (lab_id, lab_key) = hub.pair("Lab Mac");
+    let (twin_id, twin_key) = hub.pair("MacBook Pro");
     let paired = hub.cli(&["device", "A phone"]);
     let token = paired["token"].as_str().unwrap().to_owned();
     let address = client.get("status", json!({}))["clients_address"].as_str().expect("where clients dial").to_owned();
@@ -386,12 +396,12 @@ async fn a_thread_drives_another_machine_through_the_hub_and_only_as_the_hub_all
     // A machine sealed away from the thread, and one that shares the
     // MacBook's name.
     let sealed = client.created("compartment.create", json!({ "name": "Lab work", "sealed": true }));
-    let (lab_id, mut lab) = machine(&hub, "Lab Mac").await;
+    let mut lab = connects(&hub, &lab_id, &lab_key).await;
     lab.send(&NodeFrame::Cua(status(true))).await;
     let rows = client.get("rows", json!({ "kind": "place" }));
     let place_of = |node: &str| rows.as_array().unwrap().iter().find(|r| r["row"]["node"] == node).map(|r| r["row"]["id"].as_str().unwrap().to_owned()).expect("the machine's place");
     client.done("reach.set", json!({ "target": { "kind": "place", "place": place_of(&lab_id) }, "reach": { "projects": { "kind": "compartments", "compartments": [sealed] }, "threads": { "kind": "none" } } }));
-    let (twin_id, mut twin) = machine(&hub, "MacBook Pro").await;
+    let mut twin = connects(&hub, &twin_id, &twin_key).await;
     twin.send(&NodeFrame::Cua(status(true))).await;
     let mac_place = place_of(&mac_id);
     let (_, t3) = running(&mut client, &mut studio, &studio_id, "Picks a machine", json!({})).await;

@@ -114,7 +114,7 @@ fn read(client: &mut Client, name: &str, args: Value) -> Value {
 /// refused there too.
 async fn read_past_tools(w: &World, thread: &ThreadId, name: &str, args: Value) -> Result<Value, String> {
     let way = &w.hub.way;
-    let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(way.as_ref()), stores: None, decider: None, outbox: None };
+    let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(way.as_ref()), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     Box::pin(pill_hub::board::read(&w.hub.record, &with, &Actor::Thread { thread: thread.clone() }, name, args)).await
 }
 
@@ -349,7 +349,7 @@ async fn a_thread_in_a_vm_has_no_machine_run_anything_for_it() {
     w.member.done("thread.set_target", json!({ "thread": w.home, "target": format!("node:{}", w.node_id) }));
     let (record, way, home, node_id) = (w.hub.record.clone(), w.hub.way.clone(), w.home.clone(), w.node_id.clone());
     let asked = tokio::spawn(async move {
-        let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(way.as_ref()), stores: None, decider: None, outbox: None };
+        let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(way.as_ref()), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let args = json!({ "forge": "github", "login": "octo", "sign_in": { "kind": "cli", "node": node_id, "program": "gh" } });
         Box::pin(pill_hub::board::read(&record, &with, &Actor::Thread { thread: home }, "git.verify", args)).await
     });

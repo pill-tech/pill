@@ -3802,6 +3802,29 @@ fn item_wake_claimer(ctx: &Ctx, wake: &Wake) -> R<Option<Thread>> {
     live_claimer(ctx, &row)
 }
 
+/// A thread told of a job's end ([`job_ended_reached`]).
+struct JobEndTold {
+    thread: ThreadId,
+    /// The routine whose run's doing it is told as (invariant 9).
+    mark: Option<RoutineId>,
+    /// The thread the job's end wakes of itself (`Job::notify_thread`).
+    subscriber: bool,
+    /// A wake it is told by was set with the hub's local key alone
+    /// ([`Wake::local_key`]). Never on the job's own subscriber, which is
+    /// told whatever wake was set beside: the job says whose it is
+    /// ([`Job::local_key`]).
+    local_key: bool,
+}
+
+/// Whether `thread` is told of the job's end already, so `wake` brings it no
+/// message more: only that it was set with the hub's local key, where a wake
+/// is all it is told by.
+fn told_already(tell: &mut [JobEndTold], thread: &ThreadId, wake: &Wake) -> bool {
+    let Some(told) = tell.iter_mut().find(|told| &told.thread == thread) else { return false };
+    told.local_key |= wake.local_key && !told.subscriber;
+    true
+}
+
 /// The ended jobs of `names` (each a name whose waiters the job's end may
 /// reach) told and fired: the thread its end wakes, and every thread with
 /// a wake it reaches, is told once in a `job-ended:` message
@@ -3837,8 +3860,9 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
         }
     }
     // Who is told: the thread its end wakes, then each thread a wake of
-    // its reaches, each with the routine whose run it is (invariant 9).
-    let mut tell: Vec<(ThreadId, Option<RoutineId>, bool)> = Vec::new();
+    // its reaches, each with the routine whose run it is (invariant 9), and
+    // whether a wake it is told by goes back to the hub's local key.
+    let mut tell: Vec<JobEndTold> = Vec::new();
     // The thread its end wakes is told only while the end still reaches it
     // across no sealed wall (one moved since, or gone, is not), as a wake
     // it set on `job.ended:<job>` would be. Not of an end that is its own
@@ -3850,13 +3874,13 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
     let own_stop = job.state == JobState::Stopped && job.self_stopped;
     if let (true, false, Some(subscriber)) = (job.notify_on_end, own_stop, &job.notify_thread) {
         if job_reaches(ctx, &job, true, &WakeTarget::Thread { thread: subscriber.clone() })? {
-            tell.push((subscriber.clone(), job.from_routine.clone(), true));
+            tell.push(JobEndTold { thread: subscriber.clone(), mark: job.from_routine.clone(), subscriber: true, local_key: false });
         }
     }
     for (_, wake) in &thread_wakes {
         if let WakeTarget::Thread { thread } = &wake.target {
-            if !tell.iter().any(|(t, _, _)| t == thread) {
-                tell.push((thread.clone(), job.from_routine.clone().or_else(|| wake.from_routine.clone()), false));
+            if !told_already(&mut tell, thread, wake) {
+                tell.push(JobEndTold { thread: thread.clone(), mark: job.from_routine.clone().or_else(|| wake.from_routine.clone()), subscriber: false, local_key: wake.local_key });
             }
         }
     }
@@ -3867,14 +3891,14 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
         let Some(row) = item_wake_claimer(ctx, wake)? else {
             continue;
         };
-        if tell.iter().any(|(t, _, _)| *t == row.id) || thread_held(ctx, &row)? || !viewer_sees_job(ctx, &Viewer::thread(ctx, &row)?, &job)? {
+        if thread_held(ctx, &row)? || !viewer_sees_job(ctx, &Viewer::thread(ctx, &row)?, &job)? || told_already(&mut tell, &row.id, wake) {
             continue;
         }
-        tell.push((row.id, job.from_routine.clone().or_else(|| wake.from_routine.clone()), false));
+        tell.push(JobEndTold { thread: row.id, mark: job.from_routine.clone().or_else(|| wake.from_routine.clone()), subscriber: false, local_key: wake.local_key });
     }
     let entry = job_ended_entry(&job);
     let mut told_now = false;
-    for (thread, mark, subscriber) in tell {
+    for JobEndTold { thread, mark, subscriber, local_key } in tell {
         if job.notified_threads.contains(&thread) {
             continue;
         }
@@ -3895,14 +3919,18 @@ fn job_ended_reached(ctx: &mut Ctx, id: &str, names: &[String]) -> R<()> {
                         Some(routine) => ctx.acting_for.replace(routine),
                         None => ctx.acting_for.clone(),
                     };
+                    // Set on the job's own doing, so it goes back to the
+                    // hub's local key only where the job does.
+                    let local_key = std::mem::replace(&mut ctx.local_key, job.local_key);
                     let added = add_wake(ctx, None, WakeTarget::Thread { thread: thread.clone() }, None, Some(named.clone()));
+                    ctx.local_key = local_key;
                     ctx.acting_for = before;
                     added?;
                 }
             }
             continue;
         }
-        queue_job_ended(ctx, row, entry.clone(), mark)?;
+        queue_job_ended(ctx, row, entry.clone(), mark, local_key)?;
         job.notified_threads.push(thread);
         told_now = true;
     }
@@ -3982,17 +4010,19 @@ pub(crate) fn job_end_waits(conn: &rusqlite::Connection, job: &Job, thread: &Thr
 /// are one turn; else one is queued. Never steered into a turn that runs:
 /// it waits for the next. `mark` is the routine whose run the job is
 /// (invariant 9): the message, and every event it makes, say so.
-fn queue_job_ended(ctx: &mut Ctx, row: Thread, entry: JobEndedEntry, mark: Option<RoutineId>) -> R<()> {
+/// `by_the_key`: it is told by a wake set with the hub's local key alone, so
+/// the message goes back to that key, whoever's the job is.
+fn queue_job_ended(ctx: &mut Ctx, row: Thread, entry: JobEndedEntry, mark: Option<RoutineId>, by_the_key: bool) -> R<()> {
     let before = match mark.clone() {
         Some(routine) => ctx.acting_for.replace(routine),
         None => ctx.acting_for.clone(),
     };
-    let queued = queue_job_ended_as(ctx, row, entry, mark);
+    let queued = queue_job_ended_as(ctx, row, entry, mark, by_the_key);
     ctx.acting_for = before;
     queued
 }
 
-fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark: Option<RoutineId>) -> R<()> {
+fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark: Option<RoutineId>, by_the_key: bool) -> R<()> {
     let job = entry.job.clone();
     let mark = match mark {
         Some(mark) => Some(mark),
@@ -4002,11 +4032,11 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
     // with its end to the thread its end wakes alone (`notify_thread`, the
     // one that started or asked for it; never one only watching it, nor
     // the thread it ran in when another started it), and never on a
-    // routine's run's doing.
+    // routine's run's doing, nor on a wake set with the hub's local key.
     let started = ctx.get::<Job>(job.as_str())?;
-    let local_key = started.as_ref().is_some_and(|started| started.local_key);
+    let local_key = by_the_key || started.as_ref().is_some_and(|started| started.local_key);
     let directed = match (&mark, started) {
-        (None, Some(started)) if started.notify_thread.as_ref() == Some(&row.id) => crate::reduce::direct::back_to_asker(ctx, &row, started.directed_by.as_ref())?,
+        (None, Some(started)) if !by_the_key && started.notify_thread.as_ref() == Some(&row.id) => crate::reduce::direct::back_to_asker(ctx, &row, started.directed_by.as_ref())?,
         _ => None,
     };
     let open = (0..row.queued.len()).rev().find(|&at| job_ended_waiting(&row, &row.queued[at]) && !crate::reduce::run::target_after(&row.queued, at));
@@ -9673,16 +9703,18 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
     let apart = scope_separates_marks(&scope);
     let standing_scope = scope.clone();
     let opener_mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    let opener_told_as = (opener_mark.clone(), crate::reduce::direct::by_local_key(ctx)?);
     // A worker of this scope whose last turn failed is superseded now: it
     // is retired, and what it was told goes on in this one, each line as
-    // the routine's run it was (or no routine's).
-    let mut carried: Vec<(Option<RoutineId>, String)> = Vec::new();
+    // the routine's run it was (or no routine's), and as the hub's local
+    // key's where it was.
+    let mut carried: Vec<(crate::reduce::check_ins::ToldAs, String)> = Vec::new();
     for prev in scope_workers(ctx, &project.id, &scope)? {
         if failed_last(&prev) {
             carried.extend(crate::reduce::check_ins::retire_failed(ctx, prev)?);
         }
     }
-    let (same, other): (Vec<_>, Vec<_>) = carried.into_iter().partition(|(mark, _)| *mark == opener_mark);
+    let (same, other): (Vec<_>, Vec<_>) = carried.into_iter().partition(|(told_as, _)| *told_as == opener_told_as);
     // What its opener told it, before anything carried from a worker it
     // supersedes: only that says what to do with what waited for it.
     let told_by_opener = !lines.is_empty();
@@ -9730,7 +9762,13 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
     // line never is. On an item's worker it joins the opener's message, as
     // any line there does ([`same_mark`]): a routine's run's line makes all
     // of it that run's, and none of no routine's ever unmarks it.
-    for (mark, line) in &other {
+    // Told on as the hub, and not as its opener, so each is the local key's
+    // only where it was: an opener whose own turn goes back to that key
+    // (`direct::by_local_key` reads the thread that acts, too) marks nothing
+    // it did not say. One that joins a message of the opener's own waits in
+    // a message that key marked, and that mark stays: never cleared by what
+    // joins it.
+    for ((mark, local_key), line) in &other {
         let mut whys: Vec<&str> = vec![line.as_str()];
         if apart && told_by_opener {
             let row: Thread = ctx.need(thread.as_str())?;
@@ -9738,7 +9776,12 @@ pub(crate) fn open_check_in_for_with_attachments(ctx: &mut Ctx, project: &Projec
                 whys.push(react_line(&standing_scope, mark.as_ref()));
             }
         }
-        told_with_mark(ctx, &thread, &whys, &[], None, mark.clone())?;
+        let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
+        let before = std::mem::replace(&mut ctx.local_key, *local_key);
+        let told = told_with_mark(ctx, &thread, &whys, &[], None, mark.clone());
+        ctx.actor = by;
+        ctx.local_key = before;
+        told?;
     }
     Ok(thread)
 }
@@ -14865,8 +14908,9 @@ pub(crate) fn try_start_worker(ctx: &mut Ctx, item: &Item, role: &Role, trigger:
             WorkerStart::Hub => false,
         };
     let mark = Mark::take(ctx)?;
-    let local_key_was = ctx.local_key;
-    ctx.local_key |= local_key;
+    // Only the work's own mark: an item started as another change settles
+    // (`WorkerStart::Hub`) is not that change's doing.
+    let local_key_was = std::mem::replace(&mut ctx.local_key, local_key);
     let acting_for = match routine {
         Some(routine) => ctx.acting_for.replace(routine),
         None => ctx.acting_for.clone(),
@@ -19134,6 +19178,47 @@ mod unblock_flush_tests {
                 assert!(marks.iter().all(Option::is_none), "nobody's: {marks:?}");
                 assert_eq!(lines.last().map(String::as_str), Some(super::DISPATCH_LINE), "{lines:?}");
             }
+        }
+    }
+
+    /// A thread whose own turn goes back to the hub's local key opens a
+    /// fresh worker over one whose turn failed: what that one had been told
+    /// by others goes on as it was told, never as the key's, though the
+    /// thread that opens it is; what the opener says itself is the key's.
+    #[test]
+    fn what_a_thread_of_the_local_keys_carries_on_is_not_the_keys() {
+        for key_was in [false, true] {
+            let mut s = Scene::new();
+            let routine = s.routine();
+            let (project, outcome, hive) = (s.project.clone(), s.outcome.clone(), s.hive.clone());
+            let told = s
+                .store
+                .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                    let row: Project = ctx.need(project.as_str())?;
+                    let scope = ReactionScope::Outcome { outcome: outcome.clone() };
+                    ctx.acting_for = Some(routine.clone());
+                    ctx.local_key = key_was;
+                    let gone = super::open_check_in_for(ctx, &row, scope.clone(), &["Earlier word"])?;
+                    (ctx.acting_for, ctx.local_key) = (None, false);
+                    let mut gone: Thread = ctx.need(gone.as_str())?;
+                    assert_eq!(gone.queued.iter().map(|m| m.local_key).collect::<Vec<_>>(), [key_was], "the premise");
+                    gone.state = ThreadState::Asleep;
+                    gone.last_turn = Some(serde_json::from_value(json!({ "turn": "trn_01JD00000000000000000000ZZ", "how": "failed", "at": NOW })).unwrap());
+                    ctx.put(&mut gone)?;
+                    // The opener is the thread itself, on a turn of the key's.
+                    let mut opener: Thread = ctx.need(hive.as_str())?;
+                    opener.local_key = true;
+                    ctx.put(&mut opener)?;
+                    ctx.actor = Actor::Thread { thread: hive.clone() };
+                    let fresh = super::open_check_in_for(ctx, &row, scope, &["Word of the key's"])?;
+                    assert_eq!(ctx.actor, Actor::Thread { thread: hive.clone() }, "who acts is put back");
+                    assert!(!ctx.local_key && ctx.acting_for.is_none(), "and what it acts on");
+                    Ok(ctx.need::<Thread>(fresh.as_str())?.queued)
+                })
+                .unwrap();
+            let marks = |words: &str| told.iter().filter(|m| m.text.contains(words)).map(|m| (m.from_routine.clone(), m.local_key)).collect::<Vec<_>>();
+            assert_eq!(marks("Word of the key's"), [(None, true)], "{told:?}");
+            assert_eq!(marks("Earlier word"), [(Some(routine), key_was)], "{told:?}");
         }
     }
 

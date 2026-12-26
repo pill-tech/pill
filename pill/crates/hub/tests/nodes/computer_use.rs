@@ -216,6 +216,8 @@ async fn a_nodes_computer_use_is_set_ordered_and_its_live_pictures_reach_only_th
     assert!(refused.to_string().contains("without computer use"), "{refused}");
 
     // Two screens: one has thread A open, the other thread B.
+    // Paired before the phone is: the command line lets no machine in after.
+    let (other_id, other_key) = hub.pair("Mac mini");
     let paired = hub.cli(&["device", "A phone"]);
     let token = paired["token"].as_str().unwrap().to_owned();
     let address = client.get("status", json!({}))["clients_address"].as_str().expect("where clients dial").to_owned();
@@ -225,7 +227,6 @@ async fn a_nodes_computer_use_is_set_ordered_and_its_live_pictures_reach_only_th
     on_b.open(&b_id).await;
 
     // A live picture from a node that does not run the thread is dropped.
-    let (other_id, other_key) = hub.pair("Mac mini");
     let mut other = match StandIn::hello_full(&hub.address(), &other_id, &other_key, None, false, &["computer_use"]).await {
         Greeted::Welcomed(node, _) => node,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),

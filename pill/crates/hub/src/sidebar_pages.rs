@@ -751,7 +751,9 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             };
             let asked: pill_proto::SidebarPageActionRunArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             let actions = with.way.and_then(|way| way.page_actions.get()).ok_or("this hub runs no page's actions")?;
-            actions.run(&asked.page, &asked.action, asked.args, asker).await
+            // By the hub's local key alone once a device is paired, only an
+            // action of the hub's own machine.
+            actions.run(&asked.page, &asked.action, asked.args, asker, &with.machines(record, actor).await?).await
         }
         "sidebar_page.action_preflight" => {
             let asked: pill_proto::SidebarPageActionPreflightArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
@@ -768,6 +770,14 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             if let Some(only) = &asked.action {
                 if page.action(only).is_none() {
                     return Err(format!("the page has no action `{only}`"));
+                }
+            }
+            // Checked where it would run: a machine the caller may not have
+            // asked refuses the check, before any is asked.
+            let machines = with.machines(record, actor).await?;
+            for action in page.actions.iter().filter(|action| asked.action.as_ref().is_none_or(|only| action.name == *only)) {
+                if let Some(node) = &action.target_node {
+                    machines.allow(node)?;
                 }
             }
             let pages = way.sidebar_pages.clone();

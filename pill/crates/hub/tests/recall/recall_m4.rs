@@ -65,7 +65,7 @@ async fn apply(hub: &Hub, id: &str, actor: Actor, command: pill_proto::Command) 
 /// What a read is answered with: the hub's transcripts and pages, and past
 /// sessions where given. No model: the evidence is the answer.
 fn with<'a>(hub: &'a Hub, past: Option<&'a Arc<Past>>, now: i64) -> ReadWith<'a> {
-    ReadWith { now, transcripts: Some(&hub.transcripts), past, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None }
+    ReadWith { now, transcripts: Some(&hub.transcripts), past, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid }
 }
 
 async fn read(hub: &Hub, past: Option<&Arc<Past>>, now: i64, actor: &Actor, name: &str, args: Value) -> Value {

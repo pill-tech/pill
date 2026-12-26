@@ -560,26 +560,29 @@ hub from a phone or an iPad, use Tailscale, an address of your own, or a pill.li
 
 ### Add a machine
 
-Restart the hub with `PILL_HUB_NODES=<address>:<port>` on an address the other machine can reach,
-then:
+Restart the hub with `PILL_HUB_NODES=<address>:<port>` on an address the other machine can reach.
+Then make a join token in Pill under Settings, Places, Add machine, and use it on the other machine:
 
 ```bash
-./pill/target/release/pill-hub cmd node.join_token '{}'
-# on the other machine, with the token it printed:
 printf '%s' '<token>' | pill-node join --join-stdin --hub ws://<address>:<port>
 ```
 
+Before any device is paired, `pill-hub cmd node.join_token '{}'` makes one too.
+
 ### Move the hub
 
-The hub is not tied to the machine it started on. This moves it to a new machine and starts a node
-for it there:
+The hub is not tied to the machine it started on. Start the move in Pill under Settings, Places, Move
+hub: choose New machine, then Hub + machine. It gives you a token and the commands to run, which move
+the hub to the new machine and start a node for it there:
 
 ```bash
-./pill/target/release/pill-hub cmd workspace.move_hub '{"dest":{"kind":"new","mode":"with_node"}}'
 ./pill/target/release/pill-hub snapshot export ./hub-snapshot
 # copy ./hub-snapshot to the new machine; carry the master key separately
 ./pill/target/release/pill-hub move-in ./hub-snapshot --token <hm_...> --with-node --data ~/.local/share/pill-hub
 ```
+
+Before any device is paired, `pill-hub cmd workspace.move_hub '{"dest":{"kind":"new","mode":"with_node"}}'`
+starts the move too.
 
 ---
 

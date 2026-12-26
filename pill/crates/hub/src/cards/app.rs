@@ -60,6 +60,9 @@ pub const APPROVE_READ: &str = "cards.approve";
 /// The seven, as `pill_proto::reads::APP_ONLY_READS` lists them.
 pub const READS: [&str; 7] = [GET_READ, LIST_READ, SHARE_READ, REVOKE_READ, ACTION_READ, APPROVAL_READ, APPROVE_READ];
 
+/// Those that make a card's link public, or say yes to one that is asked.
+pub const OPENS_LINKS: [&str; 2] = [SHARE_READ, APPROVE_READ];
+
 /// The most bytes of files a page takes in as `data:` URLs; past it, the
 /// rest are left as they are named (and do not load in the app's frame).
 pub const PAGE_INLINE_MOST: usize = 8 << 20;

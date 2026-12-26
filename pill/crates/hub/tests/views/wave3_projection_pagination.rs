@@ -46,7 +46,7 @@ async fn start(name: &str) -> Started {
 }
 
 fn with(hub: &Hub, now: i64) -> ReadWith<'_> {
-    ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None }
+    ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid }
 }
 
 async fn read(hub: &Hub, now: i64, actor: &Actor, name: &str, args: Value) -> Value {

@@ -745,7 +745,7 @@ async fn a_wiki_picture_out_of_reach_is_neither_seen_nor_saved() {
             assert!(w.call(&chat, "wiki_asset_save", save.clone()).await.is_err(), "tagged {tagged}: {save}");
             let (_, why, _) = Box::pin(pill_hub::file_save::call(&w.hub.way, &chat, "wiki_asset_save", &save)).await;
             assert_eq!(why.as_deref(), Some("`wiki.asset_save` is refused to a contact's conversation"), "tagged {tagged}: {save}");
-            let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(w.hub.way.as_ref()), stores: None, decider: None, outbox: None };
+            let with = pill_hub::registry::ReadWith { now: T0, transcripts: None, past: None, places: None, way: Some(w.hub.way.as_ref()), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
             let why = Box::pin(pill_hub::board::read(&w.hub.record, &with, &actor, "wiki.asset_read", read.clone())).await.unwrap_err();
             assert_eq!(why, "`wiki.asset_read` is refused to a contact's conversation", "tagged {tagged}: {read}");
         }

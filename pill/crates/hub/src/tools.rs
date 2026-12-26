@@ -8107,6 +8107,7 @@ impl Tools {
                 stores: None,
                 decider: Some(&self.decider),
                 outbox: Some(&self.outbox),
+                shown: pill_proto::Shown::Unsaid,
             };
             let reading = crate::board::read(&self.way.record, &with, &actor, read, arguments);
             // Memory's answer for a thread whose harness gives up on a tool

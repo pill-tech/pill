@@ -80,7 +80,7 @@ impl Hubbed {
 
     async fn read(&self, name: &str) -> Value {
         use pill_hub::clock::Clock as _;
-        let with = pill_hub::registry::ReadWith { now: self.clock.now(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = pill_hub::registry::ReadWith { now: self.clock.now(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         Box::pin(pill_hub::board::read(&self.hub.record, &with, &self.member(), name, json!({}))).await.unwrap()
     }
 

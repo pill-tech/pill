@@ -36,10 +36,11 @@ built in, and it uses this same contract.
 named so manifests and the catalog can say what a place is; their protocols
 come with their hosts.
 
-A program may also be added on its own, with no folder:
-`pill-hub cmd sandbox_provider.add '{"kind":"custom","name":"<Name>","plugin":"/path/to/pill-sandbox-<name>"}'`,
-or in Settings, Places, Sandbox providers, Custom plugin. It then says
-everything in `describe`.
+A program may also be added on its own, with no folder, in Settings,
+Places, Cloud sandboxes, Add cloud sandboxes, Attach a plugin. It then
+says everything in `describe`. On a hub with no device paired yet, the
+command line adds one too:
+`pill-hub cmd sandbox_provider.add '{"kind":"custom","name":"<Name>","plugin":"/path/to/pill-sandbox-<name>"}'`.
 
 ## The package
 

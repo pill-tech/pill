@@ -1237,8 +1237,8 @@ async fn a_views_record_rows_reads_its_own_collections_alone_f0b() {
 
     // Rows the member keeps in blocked collections.
     let node = member.created("node.pair", json!({ "name": "Studio", "public_key": format!("sha256:{}", "b".repeat(64)) }));
-    let device = member.created("device.pair", json!({ "name": "Ana's phone", "public_key": pill_hub::keys::digest("a-token-for-anas-phone-f0b") }));
     let connection = member.created("connection.make", json!({ "name": "a-tool", "runs_on": { "on": "kind", "kind": "any" }, "backend": { "type": "cli", "program": "a-tool" } }));
+    let device = member.created("device.pair", json!({ "name": "Ana's phone", "public_key": pill_hub::keys::digest("a-token-for-anas-phone-f0b") }));
     let contact = member.created("contact.add", json!({ "name": "A buyer" }));
     let integration = member.created("integration.connect", json!({ "integration_id": "github" }));
     let profile = member.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work", "slug": "work", "account_label": "octo-f0b" }));

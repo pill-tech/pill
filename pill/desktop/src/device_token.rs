@@ -312,9 +312,13 @@ fn one_at_a_time<T: Send + 'static>(turn: &'static std::sync::Mutex<()>, within:
             let _ = send.send(ask());
         }
     });
-    receive.recv_timeout(within).unwrap_or_else(|_| {
+    receive.recv_timeout(within).unwrap_or_else(|why| {
         waiting.lock().unwrap_or_else(PoisonError::into_inner).take();
-        Err(Fault::Refused(format!("it gave no answer in {} s", within.as_secs())))
+        Err(Fault::Refused(match why {
+            mpsc::RecvTimeoutError::Timeout => format!("it gave no answer in {} s", within.as_secs()),
+            // Its thread ended without a word: it panicked.
+            mpsc::RecvTimeoutError::Disconnected => "asking it stopped partway, with no answer".to_owned(),
+        }))
     })
 }
 
@@ -1224,7 +1228,7 @@ mod tests {
             })
         });
         begun.recv().unwrap();
-        assert!(matches!(hung.join().unwrap(), Err(Fault::Refused(_))));
+        assert_eq!(hung.join().unwrap(), Err(Fault::Refused("it gave no answer in 0 s".into())));
         // The next cannot have it, and is given up on before it is done.
         let (late, was_late) = mpsc::channel();
         let next = one_at_a_time(&TURN, Duration::from_millis(50), move || {
@@ -1237,8 +1241,9 @@ mod tests {
         assert_eq!(one_at_a_time(&TURN, long, alone), Ok(()));
         assert!(was_late.recv_timeout(Duration::from_secs(10)).is_err_and(|end| end == mpsc::RecvTimeoutError::Disconnected), "done late");
 
-        // One that panics lets the next in.
-        assert!(one_at_a_time::<()>(&TURN, long, || panic!("on purpose")).is_err());
+        // One that panics lets the next in, and is said at once to have
+        // stopped, never to have taken too long.
+        assert_eq!(one_at_a_time::<()>(&TURN, long, || panic!("on purpose")), Err(Fault::Refused("asking it stopped partway, with no answer".into())));
         assert_eq!(one_at_a_time(&TURN, long, alone), Ok(()));
     }
 

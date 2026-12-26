@@ -94,7 +94,7 @@ impl World {
     }
 
     async fn find(&self, actor: &Actor, args: Value) -> Result<Value, String> {
-        let with = ReadWith { now: T0 + 3_600_000, transcripts: Some(&self.hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: T0 + 3_600_000, transcripts: Some(&self.hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         // On the heap, as the hub's way in keeps every read's future
         // (`board::read`'s own `Box::pin`s, `way_in::future_sizes`): awaited
         // in place, the read's whole future rode inside the test's, which
@@ -124,7 +124,7 @@ impl World {
     }
 
     async fn search(&self, actor: &Actor, args: Value) -> Result<Value, String> {
-        let with = ReadWith { now: T0 + 3_600_000, transcripts: Some(&self.hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: T0 + 3_600_000, transcripts: Some(&self.hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         // On the heap, as `find` keeps its read.
         Box::pin(pill_hub::board::read(&self.hub.record, &with, actor, "threads.search", args)).await
     }

@@ -108,6 +108,8 @@ pub mod helper;
 pub mod integrations;
 pub mod keys;
 pub mod limit;
+#[cfg(test)]
+mod local_key;
 pub mod limit_watch;
 pub mod local;
 pub mod mcp_proxy;

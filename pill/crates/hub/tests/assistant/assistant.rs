@@ -343,7 +343,7 @@ mod sealed_lists {
         apply(&hub, &next(), me.clone(), Command::AssistantLineUpdate(LineUpdate { line: "side".into(), debounce: None, unknown: None, paused: Some(true) })).await;
 
         let now = t0 + 60_000;
-        let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let read = |actor: Actor, name: &'static str, args: Value| {
             let with = &with;
             let hub = &hub;
@@ -529,7 +529,7 @@ mod sealed_lists {
         grouped.conversation = Conversation::Group { key: "iMessage;+;chat1".into(), name: Some(NAME.into()), participants: vec![phone("+15550202"), phone("a\n[b]")] };
         apply(&hub, "grouped", Actor::Hub, Command::HubChannelReceived(grouped)).await;
 
-        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let read = |actor: &Actor, name: &'static str, args: Value| {
             let (with, hub, actor) = (&with, &hub, actor.clone());
             async move { pill_hub::assistant::read(&hub.record, with, &actor, name, args).await }
@@ -692,7 +692,7 @@ mod sealed_lists {
         });
         assert_eq!(tier_now.await.unwrap(), Tier::Trusted, "unchanged");
 
-        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let changes = |actor: Actor| {
             let with = &with;
             let hub = &hub;
@@ -881,7 +881,7 @@ mod sealed_lists {
         apply(&hub, &next(), me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed) })).await;
         apply(&hub, &next(), me.clone(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Channel { channel: "side".into() }, reach: Some(Reach { projects: ProjectReach::Only { projects: vec![vault.clone()] }, ..Reach::nowhere() }), force: true })).await;
 
-        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let read = |actor: Actor, name: &'static str, args: Value| {
             let with = &with;
             let hub = &hub;
@@ -1127,7 +1127,7 @@ mod a_conversations_helpers_sends {
 
         // Assistant -> You -> Thread: his assistant thread alone, its `sent` the same four.
         let you = hub.record.read(|store| Ok(store.all::<Contact>()?.into_iter().find(|c| c.tier() == Tier::Owner).expect("the owner's contact").id)).await.unwrap();
-        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let read = pill_hub::assistant::read(&hub.record, &with, &me, "assistant.contact.thread", json!({ "contact": you })).await.unwrap();
         let threads = read["threads"].as_array().unwrap_or_else(|| panic!("{read}"));
         let ids: Vec<&str> = threads.iter().map(|t| t["thread"].as_str().unwrap_or_else(|| panic!("{t}"))).collect();

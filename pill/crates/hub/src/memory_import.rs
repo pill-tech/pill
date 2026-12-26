@@ -26,6 +26,7 @@ use pill_proto::NodeId;
 use serde_json::{Map, Value};
 
 use crate::past::Past;
+use crate::registry::Machines;
 
 /// The node uploaded sessions are kept under: no machine's.
 pub const UPLOADED_NODE: &str = "nod_00000000000000000000000000";
@@ -382,7 +383,7 @@ pub fn import(past: &Past, files: &[ImportFile], now: i64, namespace: Option<&st
 }
 
 /// The two reads: `memory.detect` and `memory.import_sessions`.
-pub async fn read(way: &crate::way_in::WayIn, actor: &pill_proto::Actor, name: &str, args: Value) -> Result<Value, String> {
+pub(crate) async fn read(way: &crate::way_in::WayIn, actor: &pill_proto::Actor, machines: &Machines, name: &str, args: Value) -> Result<Value, String> {
     let args = if args.is_null() { Value::Object(Map::new()) } else { args };
     let shape = |err: serde_json::Error| format!("the arguments of `{name}`: {err}");
     let past = way.past.get().ok_or("the hub keeps no past sessions yet")?.clone();
@@ -403,7 +404,8 @@ pub async fn read(way: &crate::way_in::WayIn, actor: &pill_proto::Actor, name: &
             let setup = way.setup.get().ok_or("the hub reads no machines yet")?.clone();
             // A thread is told of the machines a place it may see runs on.
             let seen = crate::files::nodes_seen(&way.record, actor).await?;
-            detect(way, &setup, &past, asked.fresh, seen.as_ref()).await
+            machines.allow_some()?;
+            detect(way, &setup, &past, asked.fresh, seen.as_ref(), machines).await
         }
         other => Err(format!("`{other}` is not a read of Memory's")),
     }
@@ -411,11 +413,11 @@ pub async fn read(way: &crate::way_in::WayIn, actor: &pill_proto::Actor, name: &
 
 /// What each connected machine has to bring into Memory: its harnesses and
 /// the past sessions each keeps, and what was uploaded already.
-async fn detect(way: &crate::way_in::WayIn, setup: &crate::setup::Setup, past: &std::sync::Arc<Past>, fresh: bool, seen: Option<&std::collections::HashSet<pill_proto::NodeId>>) -> Result<Value, String> {
-    let mut machines = Vec::new();
+async fn detect(way: &crate::way_in::WayIn, setup: &crate::setup::Setup, past: &std::sync::Arc<Past>, fresh: bool, seen: Option<&std::collections::HashSet<pill_proto::NodeId>>, machines: &Machines) -> Result<Value, String> {
+    let mut found_on = Vec::new();
     let (mut sessions, mut bytes) = (0u64, 0u64);
     let mut nodes = way.keys.nodes();
-    nodes.retain(|node| !node.revoked && crate::files::node_told(seen, &node.id));
+    nodes.retain(|node| !node.revoked && crate::files::node_told(seen, &node.id) && machines.allow(&node.id).is_ok());
     nodes.sort_by(|a, b| a.name.cmp(&b.name));
     // Only the workspace's harnesses: an older node's others never shown.
     let known = crate::setup::Known::read(&way.record).await;
@@ -458,12 +460,12 @@ async fn detect(way: &crate::way_in::WayIn, setup: &crate::setup::Setup, past: &
         if !apps.is_empty() {
             machine["apps"] = apps.into();
         }
-        machines.push(machine);
+        found_on.push(machine);
     }
     let past = past.clone();
     let (uploaded, _) = tokio::task::spawn_blocking(move || past.ingested(&uploaded_node(), UPLOADED_SOURCE)).await.unwrap_or((0, 0));
     Ok(serde_json::json!({
-        "machines": machines,
+        "machines": found_on,
         "sessions": sessions,
         "bytes": bytes,
         "uploaded": uploaded,

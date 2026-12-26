@@ -5,8 +5,9 @@ command per call, and reads one JSON object from its stdout. Exit 0 means
 success. Any other exit code is an error, with
 `{"error": {"code": "...", "message": "..."}}` on stdout.
 
-Name the binary `pill-sandbox-<name>`. Add it in Settings, Places, Sandbox
-providers, Custom plugin, or with
+Name the binary `pill-sandbox-<name>`. Add it in Settings, Places, Cloud
+sandboxes, Add cloud sandboxes, Attach a plugin. On a hub with no device
+paired yet, the command line adds one too:
 `pill-hub cmd sandbox_provider.add '{"kind":"custom","name":"<Name>","plugin":"/path/to/pill-sandbox-<name>"}'`.
 
 ## How pill runs it

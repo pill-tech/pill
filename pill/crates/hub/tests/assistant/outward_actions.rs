@@ -189,7 +189,7 @@ async fn an_outward_action_is_listed_and_recalled_at_once_and_never_across_a_sea
     }
     let (banner, hushed, kept) = (&recorded[0], &recorded[1], &recorded[2]);
     let ghost = ProjectId::parse("prj_01JD0000000000000000000000").unwrap();
-    let with = ReadWith { now: t0 + 1_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + 1_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
 
     for (who, thread) in [("his assistant", &mine), ("his routine's run", &run)] {
         let mut client = as_thread(&hub, thread, t0);
@@ -272,7 +272,7 @@ async fn memory_finds_no_outward_action_across_a_wall_or_held_from_work() {
     record("ledger", &books, json!({ "kind": "payment", "counterparty": "Ledger Vendor", "references": ["4242"], "summary": "Paid the ledger fee" })).await;
     record("dentist", &mine, json!({ "kind": "booking", "counterparty": "Example Dental", "references": ["CONF-12"], "summary": "Booked the dentist for Tuesday" })).await;
     record("seeds", &home, json!({ "kind": "order", "counterparty": "Example Garden", "references": ["ORD-77"], "summary": "Ordered seeds" })).await;
-    let with = ReadWith { now: t0 + 1_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + 1_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let found = |actor: Actor, query: &'static str| {
         let (hub, with) = (&hub, &with);
         async move {

@@ -139,7 +139,7 @@ fn a_contacts_conversation_draws_and_sends_only_its_own_files() {
         let project = member.created("project.create", json!({ "name": "Shop" }));
         let work: ThreadId = member.created("thread.create", json!({ "project": project, "title": "Restock" })).parse().unwrap();
         let stores = Stores::under(&data);
-        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None };
+        let with = ReadWith { now: t0, transcripts: Some(&hub.transcripts), past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let draw = |thread: &ThreadId| {
             let actor = Actor::Thread { thread: thread.clone() };
             let with = &with;

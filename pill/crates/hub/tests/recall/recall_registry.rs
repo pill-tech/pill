@@ -289,7 +289,7 @@ async fn a_past_session_found_brings_the_thread_that_went_on_from_it() {
     member.done("thread.register", json!({ "thread": thread, "title": "Went further", "short_desc": "Now on the exporter." }));
 
     let me = Actor::Member { member: MemberId::parse(&owner).unwrap() };
-    let with = ReadWith { now: t0 + 30 * MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + 30 * MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let answer = registry_read(&hub.record, &with, &me, "recall.search", json!({ "query": "zebra" })).await.unwrap();
     let sessions = answer["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 1, "{answer}");

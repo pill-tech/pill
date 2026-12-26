@@ -366,7 +366,7 @@ pub const DETECTED_MOST: usize = 1000;
 /// folders on its own disk, never changing them, and answers within
 /// [`DETECT_WAIT`]; each is said with whether the hub keeps a live skill of
 /// its slug already (`already_on_hub`).
-pub async fn detect_local_skills(way: Option<&crate::way_in::WayIn>, record: &Record, actor: &Actor, args: Value) -> Result<Value, String> {
+pub(crate) async fn detect_local_skills(way: Option<&crate::way_in::WayIn>, record: &Record, actor: &Actor, machines: &crate::registry::Machines, args: Value) -> Result<Value, String> {
     let asked: pill_proto::DetectLocalSkillsArgs = serde_json::from_value(args).map_err(|err| format!("the arguments of `node.detect_local_skills`: {err}"))?;
     // A thread (a lazy tool since TP-2) is held before it gets here: never
     // a contact's conversation, nor one with a side of its work in a sealed
@@ -374,6 +374,7 @@ pub async fn detect_local_skills(way: Option<&crate::way_in::WayIn>, record: &Re
     if !matches!(actor, Actor::Member { .. } | Actor::Thread { .. }) {
         return Err("a node's own skill folders are read by a member or a thread".into());
     }
+    machines.allow(&asked.node)?;
     let node = asked.node.clone();
     let paired = record.read(move |store| Ok(store.find::<pill_proto::Node>(node.as_str())?.is_some_and(|n| !n.revoked && n.sandbox.is_none()))).await.map_err(|err| err.to_string())?;
     // A machine a thread is not told of (TP-2: no place it may see runs on

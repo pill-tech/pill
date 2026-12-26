@@ -2597,7 +2597,7 @@ async fn answer_skill_get_file(record: &Record, with: &crate::registry::ReadWith
 async fn answer_node_detect_local_skills(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
     crate::reads::held_from_vm(record, actor, name).await?;
-    crate::skills::detect_local_skills(with.way, record, actor, args).await
+    crate::skills::detect_local_skills(with.way, record, actor, &with.machines(record, actor).await?, args).await
 }
 
 /// `git.detect` and `git.verify`, for [`read_here`].
@@ -2609,7 +2609,7 @@ async fn answer_git(record: &Record, with: &crate::registry::ReadWith<'_>, actor
     // Either may have a machine's own CLI asked who is signed in.
     crate::reads::held_from_vm(record, actor, name).await?;
     let way = with.way.ok_or("Git accounts are checked on the hub")?;
-    crate::git_setup::read(way, actor, name, args).await
+    crate::git_setup::read(way, actor, &with.machines(record, actor).await?, name, args).await
 }
 
 /// `memory.detect` and `memory.import_sessions`, for [`read_here`].
@@ -2620,15 +2620,16 @@ async fn answer_memory(record: &Record, with: &crate::registry::ReadWith<'_>, ac
         crate::reads::held_from_vm(record, actor, name).await?;
     }
     let way = with.way.ok_or("Memory is filled on the hub")?;
-    crate::memory_import::read(way, actor, name, args).await
+    crate::memory_import::read(way, actor, &with.machines(record, actor).await?, name, args).await
 }
 
 /// `files.list_on_node` and `files.read_from_node` and `files.grep` and `files.volumes` and `files.find` and `files.recent` and `files.reveal`, for [`read_here`].
 async fn answer_node_files(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let way = with.way.ok_or("files on a node are read on the hub")?;
     let files = way.files.get().ok_or("this hub reads no files yet")?;
+    let machines = with.machines(record, actor).await?;
     // On the heap: its walls and its answers stay out of every read's future.
-    built_on_heap(|| files.agent_read(record, Some(way), actor, name, args)).await
+    built_on_heap(|| files.agent_read_with(record, Some(way), actor, &machines, name, args, None)).await
 }
 
 /// `attachment.picture` and `attachment.file`, for [`read_here`].
@@ -2674,6 +2675,11 @@ async fn answer_cloud_document(with: &crate::registry::ReadWith<'_>, actor: &Act
 /// pill.link cards (`cards::app::READS`), for [`read_here`].
 async fn answer_cards(with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let way = with.way.ok_or("cards are kept on the hub")?;
+    // The member's own press makes a link public: never the hub's local
+    // key's alone once a device is paired, no more than an answer is.
+    if crate::cards::app::OPENS_LINKS.contains(&name) && with.machines(&way.record, actor).await? != crate::registry::Machines::Any {
+        return Err(pill_record::DEVICE_ONLY.to_owned());
+    }
     built_on_heap(|| crate::cards::app::read(way, actor, name, args)).await
 }
 
@@ -3843,7 +3849,7 @@ mod tests {
         let all: Vec<(&str, SandboxProviderId)> = ["Harbor", "Quay", "Crypt", "Safe"].into_iter().zip(ids).collect();
         let (outside, inside) = all.split_at(2);
 
-        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: Some(hub.places.as_ref()), way: None, stores: None, decider: None, outbox: None };
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: Some(hub.places.as_ref()), way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let why = async |actor: &Actor, args: Value| read(&hub.record, &with, actor, "sandboxes.list", args).await.unwrap_err();
         let names = |why: &str, those: &[(&str, SandboxProviderId)]| those.iter().all(|(name, id)| why.contains(name) && why.contains(id.as_str()));
         let silent = |why: &str, those: &[(&str, SandboxProviderId)]| those.iter().all(|(name, id)| !why.contains(name) && !why.contains(id.as_str()));
@@ -5651,7 +5657,7 @@ mod tests {
         let register = json!({ "project": project, "name": "Plan", "media_type": "application/pdf", "source": { "kind": "provider", "provider": "docs.example", "external_id": "plan-1" } });
         record.apply(Envelope::new("fast-register", me.clone(), Command::DeliverableRegister(serde_json::from_value(register).unwrap()))).await.unwrap();
         let plan = record.read(|store| Ok(store.all::<pill_proto::Deliverable>()?.into_iter().next().expect("the deliverable").id)).await.unwrap();
-        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         // Answered when nothing holds the readers, as the fast ones read it.
         let head = read(&record, &with, &me, "deliverables.get", json!({ "deliverable": plan })).await.unwrap();
         assert_eq!(head["deliverable"]["id"], json!(plan), "{head}");
@@ -5794,7 +5800,7 @@ mod tests {
         for (n, body) in ["One step", "A needle in it", "Another step"].into_iter().enumerate() {
             record.apply(post(&format!("board-fast-reply-{n}"), body, Some(root))).await.unwrap();
         }
-        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let member_page = json!({ "project": project, "thread": root, "after": root, "view": "full" });
         let agent_page = json!({ "thread": root, "after": root, "view": "full" });
         // Answered when nothing holds the readers.
@@ -5946,7 +5952,7 @@ mod tests {
             }
             roots.push(root);
         }
-        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let member_batch = json!({ "project": project, "threads": roots, "view": "full" });
         let agent_batch = json!({ "threads": roots, "view": "full" });
         // Answered when nothing holds the readers.
@@ -6073,7 +6079,7 @@ mod tests {
         let poll = {
             let (record, me, a) = (record.clone(), me.clone(), a.clone());
             tokio::spawn(async move {
-                let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+                let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
                 read(&record, &with, &me, "board.read", json!({ "project": a, "channel": "dev/hub", "after": root, "wait": 5 })).await
             })
         };

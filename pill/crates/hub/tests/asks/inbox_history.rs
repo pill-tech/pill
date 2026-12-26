@@ -262,7 +262,7 @@ async fn filters_search_and_the_cursor_read_as_the_page_asks() {
 /// thread's sight is the handler's to hold (`inbox_history` is a lazy tool
 /// of the member's own threads, the Home and owner tiers).
 async fn read_as(hub: &Hub, actor: &Actor, args: Value) -> Result<Value, String> {
-    let with = pill_hub::registry::ReadWith { now: T0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = pill_hub::registry::ReadWith { now: T0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     pill_hub::board::read(&hub.record, &with, actor, "inbox.history", args).await
 }
 

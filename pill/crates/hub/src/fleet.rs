@@ -4242,7 +4242,7 @@ pub(crate) mod tests {
         let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
         let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
-        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         let status = status(&record, &with, &Actor::Hub, Value::Null).await.unwrap();
         assert_eq!(status["redpill_enabled"], json!(false), "{status}");
         assert_eq!(status["channel"], json!("stable"), "{status}");

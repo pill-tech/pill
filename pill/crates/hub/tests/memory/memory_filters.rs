@@ -93,7 +93,7 @@ async fn past_sessions_are_tagged_and_filtered_by_their_threads_project() {
     member.done("project.set_memory_filters", json!({ "project": books, "default_excluded": true }));
 
     let me = Actor::Member { member: MemberId::parse(&owner).unwrap() };
-    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let search = |args: Value| {
         let (record, with, me) = (&hub.record, &with, &me);
         async move { registry_read(record, with, me, "recall.search", args).await.unwrap() }
@@ -169,7 +169,7 @@ async fn a_filtered_out_project_never_crowds_out_older_past_sessions() {
     member.done("project.set_memory_filters", json!({ "project": books, "default_excluded": true }));
 
     let me = Actor::Member { member: MemberId::parse(&owner).unwrap() };
-    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let found = registry_read(&hub.record, &with, &me, "recall.search", json!({ "query": "zebra", "limit": 2 })).await.unwrap();
     assert_eq!(session_ids(&found), ["loose-a", "loose-b"], "{found}");
     let named = registry_read(&hub.record, &with, &me, "recall.search", json!({ "query": "zebra", "limit": 2, "project": "Books" })).await.unwrap();
@@ -205,7 +205,7 @@ async fn a_session_no_thread_went_on_from_is_its_folders_projects() {
     past.take(&node, &SessionsFrame { source: "/sessions".into(), rows: vec![row("loose", "Loose zebra notes")], bodies: None }).unwrap();
 
     let me = Actor::Member { member: MemberId::parse(&owner).unwrap() };
-    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let search = |args: Value| {
         let (record, with, me) = (&hub.record, &with, &me);
         async move { registry_read(record, with, me, "recall.search", args).await.unwrap() }
@@ -265,7 +265,7 @@ async fn a_project_search_keeps_the_newest_of_its_own_matches() {
     past.take(&node, &SessionsFrame { source: "/sessions".into(), rows: loose, bodies: None }).unwrap();
 
     let me = Actor::Member { member: MemberId::parse(&owner).unwrap() };
-    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let named = registry_read(&hub.record, &with, &me, "recall.search", json!({ "query": "zebra", "limit": 6, "project": "Books" })).await.unwrap();
     let ids = session_ids(&named);
     assert_eq!(ids.len(), 6, "{named}");
@@ -309,7 +309,7 @@ async fn a_past_sessions_first_message_is_a_short_preview_in_search_and_ask() {
     past.take(&node, &SessionsFrame { source: "/sessions".into(), rows, bodies: None }).unwrap();
 
     let me = Actor::Member { member: MemberId::parse(&owner).unwrap() };
-    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: t0 + MINUTE, transcripts: None, past: Some(&past), places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let check = |answer: &Value, what: &str| {
         let sessions = answer["sessions"].as_array().unwrap_or_else(|| panic!("{what}: {answer}"));
         let dump = sessions.iter().find(|s| s["id"] == "dump").unwrap_or_else(|| panic!("{what} found the long session: {answer}"));

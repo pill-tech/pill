@@ -213,6 +213,7 @@ async fn answer(hub: &Hub, past: Option<&Arc<pill_hub::past::Past>>, decider: &A
         stores: None,
         decider: Some(decider),
         outbox: None,
+        shown: pill_proto::Shown::Unsaid,
     };
     registry_read(&hub.record, &with, &Actor::Member { member }, name, asked["args"].clone()).await
 }

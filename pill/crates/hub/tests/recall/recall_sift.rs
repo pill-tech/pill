@@ -64,7 +64,7 @@ fn past_sessions(at: &Path, member: &mut Client, books: &str, others: usize) -> 
 /// `recall.search` as a thread asks it, with what it read of the record.
 async fn search(hub: &Hub, past: &Arc<Past>, by: &str, args: Value) -> (Value, CallTimes, Duration) {
     let me = Actor::Thread { thread: ThreadId::parse(by).unwrap() };
-    let with = ReadWith { now: T0, transcripts: None, past: Some(past), places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: T0, transcripts: None, past: Some(past), places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let timing = Arc::new(CallTiming::new());
     let began = Instant::now();
     let found = CALL_TIMING.scope(timing.clone(), registry_read(&hub.record, &with, &me, "recall.search", args)).await.unwrap();

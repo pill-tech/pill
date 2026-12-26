@@ -93,13 +93,13 @@ impl Hubbed {
     /// makes it: what the hub keeps (pill-router's key) is within reach.
     async fn read_through_hub(&self, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
         use pill_hub::clock::Clock as _;
-        let with = pill_hub::registry::ReadWith { now: self.clock.now(), transcripts: None, past: None, places: None, way: Some(&*self.hub.way), stores: None, decider: None, outbox: None };
+        let with = pill_hub::registry::ReadWith { now: self.clock.now(), transcripts: None, past: None, places: None, way: Some(&*self.hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         Box::pin(pill_hub::board::read(&self.hub.record, &with, actor, name, args)).await
     }
 
     async fn read_with(&self, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
         use pill_hub::clock::Clock as _;
-        let with = pill_hub::registry::ReadWith { now: self.clock.now(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+        let with = pill_hub::registry::ReadWith { now: self.clock.now(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
         Box::pin(pill_hub::board::read(&self.hub.record, &with, actor, name, args)).await
     }
 

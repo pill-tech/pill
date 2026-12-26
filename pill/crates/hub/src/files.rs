@@ -30,6 +30,7 @@ use tokio::sync::oneshot;
 use crate::keys::Keys;
 use crate::outbox::{Outbox, Speaks};
 use crate::record::Record;
+use crate::registry::Machines;
 
 /// The harnesses whose own account a member signs in on his machines from
 /// the app ([`Files::harness_sign_in`]): those that keep a sign-in of their
@@ -1816,6 +1817,41 @@ impl Files {
         }
     }
 
+    /// [`Files::node_resolved`], refused where that is none of `machines`.
+    async fn node_resolved_among(&self, record: &Record, actor: &Actor, machines: &Machines, named: Option<&str>, place: Option<&Place>) -> Result<NodeId, String> {
+        self.named_among(machines, named, place)?;
+        let node = self.node_resolved(record, actor, named, place).await?;
+        machines.allow(&node)?;
+        Ok(node)
+    }
+
+    /// [`Files::named_among`], for a read that something else may refuse
+    /// before its machine is found.
+    pub(crate) async fn names_one_of(&self, record: &Record, actor: &Actor, machines: &Machines, named: Option<&str>, place: Option<&pill_proto::PlaceId>) -> Result<(), String> {
+        if *machines == Machines::Any {
+            return Ok(());
+        }
+        self.named_among(machines, named, find_place(record, actor, place).await?.as_ref())
+    }
+
+    /// Refuses the machine a read names (by its id or its name, else by a
+    /// place) where it is none of `machines`, before it is said whether it is
+    /// away. What it names by nothing, or by a name no machine has, is
+    /// weighed once it is found.
+    fn named_among(&self, machines: &Machines, named: Option<&str>, place: Option<&Place>) -> Result<(), String> {
+        machines.allow_some()?;
+        if *machines == Machines::Any {
+            return Ok(());
+        }
+        let paired = |by: &str| self.keys.nodes().into_iter().find(|node| !node.revoked && (node.id.as_str() == by || node.name == by)).map(|node| node.id);
+        let node = match (named.map(str::trim).filter(|named| !named.is_empty()), place) {
+            (Some(named), _) => paired(named),
+            (None, Some(place)) => place.node.clone().or_else(|| paired(&place.name)),
+            (None, None) => None,
+        };
+        node.map_or(Ok(()), |node| machines.allow(&node))
+    }
+
     /// The machine a place reads on: the node it names, else the paired one
     /// named like it, connected; never another. A server away that is not
     /// `actor`'s to know of is none named like it ([`Files::unsaid`]).
@@ -1913,14 +1949,21 @@ impl Files {
     /// a node's 1 MiB a piece, so a pill.link block of [`RELAY_BLOCK`] comes
     /// in one round trip. Any other caller gets the piece as ever.
     pub async fn read(&self, record: &Record, wanted: Wanted) -> Result<Read, String> {
-        let mut read = self.read_any(record, wanted).await;
+        self.read_on_any_of(record, wanted, &Machines::Any).await
+    }
+
+    /// [`Files::read`], on one of `machines` alone: where it would go to
+    /// any other, or be looked for on several, it is refused with nothing
+    /// asked of them. A file the hub keeps is its own.
+    pub(crate) async fn read_on_any_of(&self, record: &Record, wanted: Wanted, machines: &Machines) -> Result<Read, String> {
+        let mut read = self.read_any(record, wanted, machines).await;
         if let Ok(Read::Piece(piece)) = &mut read {
             offer_piece_bytes(piece);
         }
         read
     }
 
-    async fn read_any(&self, record: &Record, wanted: Wanted) -> Result<Read, String> {
+    async fn read_any(&self, record: &Record, wanted: Wanted, machines: &Machines) -> Result<Read, String> {
         if let Wanted::File { thread: Some(thread), path, offset, length, .. } = &wanted {
             if let Some(read) = self.kept_piece(thread, path, *offset, *length).await {
                 return read;
@@ -1978,7 +2021,7 @@ impl Files {
             Wanted::File { thread: Some(thread), path, offset, length, .. } if crate::reply_media::is_picture_name(path) => Some((thread.clone(), path.clone(), *offset, *length, [looked.folder.clone(), looked.works.clone()].into_iter().flatten().collect::<Vec<String>>())),
             _ => None,
         };
-        let read = self.read_looked(record, wanted, named, thread, looked).await;
+        let read = self.read_looked(record, wanted, named, thread, looked, machines).await;
         // A read that failed may have gone by a stale look-up (the thread
         // moved, its place changed): the next one looks again.
         let failed = match &read {
@@ -2072,8 +2115,14 @@ impl Files {
 
     /// The rest of [`Files::read`], once the thread, place and project it
     /// names are looked up: routed to a machine, and read there.
-    async fn read_looked(&self, record: &Record, wanted: Wanted, named: Option<NodeId>, thread: Option<ThreadId>, looked: Looked) -> Result<Read, String> {
+    async fn read_looked(&self, record: &Record, wanted: Wanted, named: Option<NodeId>, thread: Option<ThreadId>, looked: Looked, machines: &Machines) -> Result<Read, String> {
         let Looked { thread_node, place, project, folder, works } = looked;
+        // The machine named, or the thread's or the place's own: refused
+        // before it is said whether it is away.
+        machines.allow_some()?;
+        if let Some(node) = named.as_ref().or(thread_node.as_ref()).or(place.as_ref().and_then(|place| place.node.as_ref())) {
+            machines.allow(node)?;
+        }
         let for_thread = matches!(&wanted, Wanted::File { thread: Some(_), .. });
         // A thread in a cloud sandbox (its own, or a helper over its
         // parent's link), with no machine of its own: its file is read on
@@ -2125,6 +2174,12 @@ impl Files {
                 }
             }
         };
+        match (&route, machines) {
+            (_, Machines::Any) => {}
+            (Route::One(node), _) => machines.allow(node)?,
+            // Looked for on several: never on the hub's own alone.
+            (Route::AskAll(_) | Route::PlaceThenAll(..), Machines::HubsOwn(_)) => return Err(pill_record::DEVICE_ONLY.into()),
+        }
         // The folders a restricted read is held to: only a machine from
         // before `unrestricted` reads inside them (`files_v2` is newer), so
         // they are worked out (every project, thread and item looked
@@ -2279,13 +2334,15 @@ impl Files {
     /// ask. A contact's conversation reads nothing here: the owner's
     /// machines are never theirs to look at.
     pub async fn agent_read(&self, record: &Record, way: Option<&crate::way_in::WayIn>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
-        self.agent_read_with(record, way, actor, name, args, None).await
+        self.agent_read_with(record, way, actor, &Machines::Any, name, args, None).await
     }
 
-    /// [`Files::agent_read`], for a caller that reads one file in several
-    /// (`files_save_from_node`): `once` holds what the member said yes to,
-    /// so he is asked for the file whole, never for each piece.
-    pub(crate) async fn agent_read_with(&self, record: &Record, way: Option<&crate::way_in::WayIn>, actor: &Actor, name: &str, args: Value, once: Option<&mut Option<HostGrant>>) -> Result<Value, String> {
+    /// [`Files::agent_read`], on one of `machines` alone (or of the hub's
+    /// kept files). `once`, for a caller that reads one file in several
+    /// (`files_save_from_node`), holds what the member said yes to, so he is
+    /// asked for the file whole, never for each piece.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn agent_read_with(&self, record: &Record, way: Option<&crate::way_in::WayIn>, actor: &Actor, machines: &Machines, name: &str, args: Value, once: Option<&mut Option<HostGrant>>) -> Result<Value, String> {
         let args = if args.is_null() { json!({}) } else { args };
         let shape = |err: serde_json::Error| format!("the arguments of `{name}`: {err}");
         // Who reads: never a contact's conversation, nor a caller that is
@@ -2301,14 +2358,14 @@ impl Files {
             return Err(VM_READS_NO_MACHINE.into());
         }
         if matches!(name, "files.volumes" | "files.find" | "files.recent") {
-            return self.node_files(record, actor, name, args).await;
+            return self.node_files(record, actor, machines, name, args).await;
         }
         if name == "files.grep" {
-            return Box::pin(self.grep(record, actor, args)).await;
+            return Box::pin(self.grep(record, actor, machines, args)).await;
         }
         if name == "files.reveal" {
             let asked: NodeRevealArgs = serde_json::from_value(args).map_err(shape)?;
-            return self.reveal(record, actor, asked).await;
+            return self.reveal(record, actor, machines, asked).await;
         }
         let (node, place, path, order) = match name {
             "files.list_on_node" => {
@@ -2382,7 +2439,7 @@ impl Files {
             Actor::Thread { thread } => Some(Box::pin(self.piece_walls(record, thread, &path, matches!(order, Order::List { .. }))).await?),
             _ => None,
         };
-        let node = self.node_resolved(record, actor, node.as_deref(), found.as_ref()).await?;
+        let node = self.node_resolved_among(record, actor, machines, node.as_deref(), found.as_ref()).await?;
         self.managed_read_ok(record, actor, &node).await?;
         // Outside the folders it is allowed there: refused before the member
         // is asked anything of it, and looked at again once he answered.
@@ -2734,12 +2791,13 @@ impl Files {
     /// has and `actor` sees ([`find_place`]), checked before anything else.
     /// Asked of the member first, where the caller's approvals say so (`op`,
     /// of `paths`).
-    async fn node_of(&self, record: &Record, actor: &Actor, named: Option<&str>, place: Option<&pill_proto::PlaceId>, op: HostOp, paths: &[&str]) -> Result<NodeId, String> {
+    #[allow(clippy::too_many_arguments)]
+    async fn node_of(&self, record: &Record, actor: &Actor, machines: &Machines, named: Option<&str>, place: Option<&pill_proto::PlaceId>, op: HostOp, paths: &[&str]) -> Result<NodeId, String> {
         let found = find_place(record, actor, place).await?;
         if self.names_hub(named) {
             return Err("the hub's own machine has no volumes or index here: name a connected machine".into());
         }
-        let node = self.node_resolved(record, actor, named, found.as_ref()).await?;
+        let node = self.node_resolved_among(record, actor, machines, named, found.as_ref()).await?;
         self.managed_read_ok(record, actor, &node).await?;
         self.confirm_host_file_access(record, actor, op, &node, paths).await?;
         Ok(node)
@@ -2856,7 +2914,7 @@ impl Files {
     /// node from before agent reads is never asked: it would search with
     /// no walls (it is told to update). Waited on for [`GREP_WAIT`] at most,
     /// then stopped, what it found given.
-    async fn grep(&self, record: &Record, actor: &Actor, args: Value) -> Result<Value, String> {
+    async fn grep(&self, record: &Record, actor: &Actor, machines: &Machines, args: Value) -> Result<Value, String> {
         let asked: pill_proto::NodeGrepArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `files.grep`: {err}"))?;
         if asked.query.is_empty() || asked.query.chars().count() > pill_proto::GREP_QUERY_CHARS_MOST || asked.query.chars().any(|c| c == '\n' || c == '\r' || c == '\0') {
             return Err(format!("a query is one line of 1 to {} characters", pill_proto::GREP_QUERY_CHARS_MOST));
@@ -2877,7 +2935,7 @@ impl Files {
             }
             _ => None,
         };
-        let node = self.node_resolved(record, actor, asked.node.as_deref(), found.as_ref()).await?;
+        let node = self.node_resolved_among(record, actor, machines, asked.node.as_deref(), found.as_ref()).await?;
         self.managed_read_ok(record, actor, &node).await?;
         // Under fine-grained folder access: only in the folders the thread
         // is allowed there, before the member is asked anything of another,
@@ -2995,13 +3053,13 @@ impl Files {
     /// `files.volumes`, `files.find` and `files.recent`: asked of the node,
     /// and what it says of threads' own folders held to what the caller
     /// may see ([`crate::reads::Sight`]) before it is answered.
-    async fn node_files(&self, record: &Record, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    async fn node_files(&self, record: &Record, actor: &Actor, machines: &Machines, name: &str, args: Value) -> Result<Value, String> {
         let shape = |err: serde_json::Error| format!("the arguments of `{name}`: {err}");
         let id = self.order_id("files");
         match name {
             "files.volumes" => {
                 let asked: NodeVolumesArgs = crate::tool_args::from_args(args).map_err(shape)?;
-                let node = self.node_of(record, actor, asked.node.as_deref(), asked.place.as_ref(), HostOp::Volumes, &[]).await?;
+                let node = self.node_of(record, actor, machines, asked.node.as_deref(), asked.place.as_ref(), HostOp::Volumes, &[]).await?;
                 self.takes_files_v2(&node)?;
                 match self.ask(&node, id.clone(), HubFrame::ListVolumes(ListVolumes { id, fresh: asked.fresh })).await? {
                     NodeFrame::VolumesPage(page) => match page.error {
@@ -3028,7 +3086,7 @@ impl Files {
                         return Err(pill_proto::node_files::host_never_read(never));
                     }
                 }
-                let node = self.node_of(record, actor, asked.node.as_deref(), asked.place.as_ref(), HostOp::Find, &[&query]).await?;
+                let node = self.node_of(record, actor, machines, asked.node.as_deref(), asked.place.as_ref(), HostOp::Find, &[&query]).await?;
                 self.takes_files_v2(&node)?;
                 // A warm or fresh find, or a node due them: the project
                 // folders, and what the caller sees, read whole. A key typed:
@@ -3081,7 +3139,7 @@ impl Files {
             }
             "files.recent" => {
                 let asked: NodeRecentArgs = crate::tool_args::from_args(args).map_err(shape)?;
-                let node = self.node_of(record, actor, asked.node.as_deref(), asked.place.as_ref(), HostOp::Recent, &[]).await?;
+                let node = self.node_of(record, actor, machines, asked.node.as_deref(), asked.place.as_ref(), HostOp::Recent, &[]).await?;
                 self.takes_files_v2(&node)?;
                 let scope = self.scope(record, actor).await?;
                 let groups = asked.limit.unwrap_or(pill_proto::RECENT_THREADS).clamp(1, pill_proto::RECENT_THREADS_MOST) as usize;
@@ -3147,7 +3205,7 @@ impl Files {
     /// only of a thread it sees, at a place it sees ([`place_seen_in`]).
     /// Refused at once for a machine that does not show paths
     /// ([`Files::takes_reveal`]) or is offline.
-    async fn reveal(&self, record: &Record, actor: &Actor, asked: NodeRevealArgs) -> Result<Value, String> {
+    async fn reveal(&self, record: &Record, actor: &Actor, machines: &Machines, asked: NodeRevealArgs) -> Result<Value, String> {
         // Held to who may show files here as well as to the tool list: a
         // thread only when its tools hold `files_reveal` (the owner's and
         // Home's), whichever way it calls.
@@ -3200,7 +3258,12 @@ impl Files {
             })
             .await
             .map_err(|err| err.to_string())?;
-        let node = match asked.node.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        let named = asked.node.as_deref().map(str::trim).filter(|n| !n.is_empty());
+        match (named, &thread_node) {
+            (None, Some(node)) => machines.allow(node)?,
+            _ => self.named_among(machines, named, place.as_ref())?,
+        }
+        let node = match named {
             Some(named) => self.node_named_for(record, actor, Some(named), None).await?,
             // Never a file looked for on several (`for_thread` false): one
             // machine, or why not, in a reveal's words.
@@ -3218,6 +3281,7 @@ impl Files {
                 }
             },
         };
+        machines.allow(&node)?;
         self.managed_read_ok(record, actor, &node).await?;
         self.takes_reveal(&node)?;
         // A key or a login is never shown for an agent either.
@@ -3491,8 +3555,9 @@ impl Files {
     /// `files.read_from_node` reads. A thread's every piece is held to its
     /// walls again before its machine is asked ([`Files::allowed_now`]).
     /// The first byte is read here, so the file is known to be there and its
-    /// size known: the reader and the size.
-    pub(crate) async fn agent_pieces(self: &Arc<Self>, record: &Record, actor: &Actor, path: &str, node: Option<&str>, place: Option<&pill_proto::PlaceId>) -> Result<(AgentPieces, u64), String> {
+    /// size known: the reader and the size. On one of `machines` alone: its
+    /// every piece is read on the machine found here.
+    pub(crate) async fn agent_pieces(self: &Arc<Self>, record: &Record, actor: &Actor, machines: &Machines, path: &str, node: Option<&str>, place: Option<&pill_proto::PlaceId>) -> Result<(AgentPieces, u64), String> {
         // Never for a thread in an Isolated VM, a machine named or not.
         if crate::file_write::actor_in_vm(record, actor).await? {
             return Err(VM_READS_NO_MACHINE.into());
@@ -3513,7 +3578,7 @@ impl Files {
                     Actor::Thread { thread } => Some(Box::pin(self.piece_walls(record, thread, &path, false)).await?),
                     _ => None,
                 };
-                let node = self.node_resolved(record, actor, named, found.as_ref()).await?;
+                let node = self.node_resolved_among(record, actor, machines, named, found.as_ref()).await?;
                 self.managed_read_ok(record, actor, &node).await?;
                 // As [`Files::agent_read`]: before the member is asked, and
                 // again for each piece.
@@ -3526,6 +3591,7 @@ impl Files {
             }
             _ => return Err("only the member, the hub or a thread reads files on a node".into()),
         };
+        machines.allow(&node)?;
         let name = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or("file").to_owned();
         let mut pieces = AgentPieces { files: self.clone(), record: record.clone(), actor: actor.clone(), node, path, within, thread: on_thread, walls: tokio::sync::Mutex::new(walls), name, expected_size: None };
         let (_, size) = pieces.read(0, 1).await?;
@@ -6905,7 +6971,7 @@ mod waiting_tests {
             assert!(files.member_route(None, None, Some(&named), true, &[]).is_err() && files.member_route(None, None, None, true, &[]).is_err(), "nor asked for the member's file");
             for thread in [&w.ours, &w.other, &w.home] {
                 assert_eq!(files.managed_read_ok(&w.record, thread, node).await, Err("no machine is paired as that".to_owned()), "refused to a thread");
-                assert_eq!(files.node_of(&w.record, thread, Some(node.as_str()), None, super::HostOp::Volumes, &[]).await, Err("no machine is paired as that".to_owned()));
+                assert_eq!(files.node_of(&w.record, thread, &crate::registry::Machines::Any, Some(node.as_str()), None, super::HostOp::Volumes, &[]).await, Err("no machine is paired as that".to_owned()));
             }
             assert_eq!(files.managed_read_ok(&w.record, &Actor::Hub, node).await, Ok(()), "the hub's own is never held");
         }
@@ -6946,14 +7012,14 @@ mod waiting_tests {
             if let Some(managed) = mark.clone() {
                 w.files.note_agent_managed(&w.node, managed);
             }
-            let refused = w.files.reveal(&w.record, &w.home, asked()).await;
+            let refused = w.files.reveal(&w.record, &w.home, &crate::registry::Machines::Any, asked()).await;
             assert_eq!(refused, Err("no machine is paired as that".to_owned()), "{mark:?}");
         }
         assert!(w.sent.try_recv().is_err(), "nothing went to it");
 
         for (mark, actor) in [(None, &w.home), (server, &pill_proto::Actor::Hub)] {
             w.files.note_agent_managed(&w.node, mark);
-            let asked = w.files.reveal(&w.record, actor, asked());
+            let asked = w.files.reveal(&w.record, actor, &crate::registry::Machines::Any, asked());
             let answer = async {
                 let HubFrame::RevealFile(reveal) = next_order(&mut w.sent).await else { panic!("not a reveal") };
                 w.files.answered(&w.node, NodeFrame::FileRevealed(FileRevealed { id: reveal.id, path: Some("/srv/a.txt".into()), error: None }));
@@ -8025,9 +8091,9 @@ mod waiting_tests {
         let record = crate::record::Record::stopped();
         let place: pill_proto::PlaceId = pill_proto::IdGen::new().id(2);
 
-        assert_eq!(files.node_of(&record, &pill_proto::Actor::Hub, Some("studio"), None, super::HostOp::Volumes, &[]).await.as_ref(), Ok(&node));
-        assert_eq!(files.node_of(&record, &pill_proto::Actor::Hub, None, None, super::HostOp::Volumes, &[]).await.as_ref(), Ok(&node), "the one connected");
-        assert!(files.node_of(&record, &pill_proto::Actor::Hub, Some("studio"), Some(&place), super::HostOp::Volumes, &[]).await.is_err(), "a place named is looked up");
+        assert_eq!(files.node_of(&record, &pill_proto::Actor::Hub, &crate::registry::Machines::Any, Some("studio"), None, super::HostOp::Volumes, &[]).await.as_ref(), Ok(&node));
+        assert_eq!(files.node_of(&record, &pill_proto::Actor::Hub, &crate::registry::Machines::Any, None, None, super::HostOp::Volumes, &[]).await.as_ref(), Ok(&node), "the one connected");
+        assert!(files.node_of(&record, &pill_proto::Actor::Hub, &crate::registry::Machines::Any, Some("studio"), Some(&place), super::HostOp::Volumes, &[]).await.is_err(), "a place named is looked up");
 
         let asked = files.agent_read(&record, None, &pill_proto::Actor::Hub, "files.read_from_node", serde_json::json!({ "node": "studio", "path": "/srv/a.txt" }));
         let answer = async {
@@ -9870,7 +9936,7 @@ mod download_pieces_tests {
         let project = w.made("p", json!({ "name": "project.create", "args": { "name": "Builds" } })).await;
         let thread: ThreadId = w.made("t", json!({ "name": "thread.create", "args": { "project": project, "title": "Ship" } })).await.parse().unwrap();
         for actor in [Actor::Thread { thread }, w.me.clone()] {
-            let why = w.files.agent_pieces(&w.record, &actor, "/uploads/app.zip", Some("hub"), None).await.err().expect("refused");
+            let why = w.files.agent_pieces(&w.record, &actor, &crate::registry::Machines::Any, "/uploads/app.zip", Some("hub"), None).await.err().expect("refused");
             assert!(why.contains("`attachment`"), "{why}");
         }
         assert!(w.sent.iter_mut().all(|sent| sent.try_recv().is_err()), "no machine was asked");
@@ -9889,7 +9955,7 @@ mod download_pieces_tests {
         let actor = Actor::Thread { thread: thread.clone() };
         let files = w.files.clone();
         let sent = &mut w.sent[2];
-        let (made, read) = within(async { tokio::join!(files.agent_pieces(&w.record, &actor, "build/app.zip", None, None), answer(&files, &link, sent, 10, "a")) }).await;
+        let (made, read) = within(async { tokio::join!(files.agent_pieces(&w.record, &actor, &crate::registry::Machines::Any, "build/app.zip", None, None), answer(&files, &link, sent, 10, "a")) }).await;
         let (pieces, size): (AgentPieces, u64) = made.expect("found");
         assert_eq!(size, 10);
         assert_eq!(pieces.name, "app.zip");
@@ -9922,7 +9988,7 @@ mod download_pieces_tests {
         let actor = Actor::Thread { thread: reader.clone() };
         let files = w.files.clone();
         let sent = &mut w.sent[0];
-        let (made, read) = within(async { tokio::join!(files.agent_pieces(&w.record, &actor, &path, Some("studio"), None), answer(&files, &studio, sent, 10, "a")) }).await;
+        let (made, read) = within(async { tokio::join!(files.agent_pieces(&w.record, &actor, &crate::registry::Machines::Any, &path, Some("studio"), None), answer(&files, &studio, sent, 10, "a")) }).await;
         let (pieces, _) = made.expect("seen: read");
         assert_eq!(read.path, path);
         let mut allowed = read.allowed_threads.clone().unwrap_or_default();

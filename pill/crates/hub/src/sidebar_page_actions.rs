@@ -72,6 +72,7 @@ use tokio::sync::oneshot;
 use crate::clock::Clock;
 use crate::keys::Keys;
 use crate::record::Record;
+use crate::registry::Machines;
 use crate::sidebar_pages::SidebarPages;
 
 /// A boxed future, for the parts tests stand in for.
@@ -479,7 +480,7 @@ impl Actions {
                     let (me, page, name) = (self.me.upgrade(), page.id.clone(), action.name.clone());
                     if let Some(me) = me {
                         tokio::spawn(async move {
-                            if let Err(why) = me.run(&page, &name, Value::Null, Asker::Schedule).await {
+                            if let Err(why) = me.run(&page, &name, Value::Null, Asker::Schedule, &Machines::Any).await {
                                 eprintln!("pill-hub: page {page}'s scheduled `{name}` did not run: {why}");
                             }
                         });
@@ -634,7 +635,7 @@ impl Actions {
     ///   one it marked waiting is cleared too.
     async fn refire(&self, key: Key, waiting: Waiting) {
         let (page, name) = (key.0.clone(), key.1.clone());
-        let landed = match self.attempt(&page, &name, waiting.args.clone(), Asker::Hub).await {
+        let landed = match self.attempt(&page, &name, waiting.args.clone(), Asker::Hub, &Machines::Any).await {
             Ok(ran) => ran.get("dataset").and_then(Value::as_str).map(str::to_owned),
             Err(NotRun::Busy) => {
                 let mut state = self.state();
@@ -664,18 +665,23 @@ impl Actions {
     }
 
     /// Runs a page's action now, or has it wait for its node: what it came
-    /// to (`state`, and its `data` when it fills no dataset), or why not.
-    pub async fn run(&self, page: &SidebarPageId, name: &str, args: Value, asker: Asker) -> Result<Value, String> {
-        self.attempt(page, name, args, asker).await.map_err(|not| match not {
+    /// to (`state`, and its `data` when it fills no dataset), or why not. On
+    /// one of `machines` alone: refused before its machine is asked anything,
+    /// or a sign-in or a script is opened for it.
+    pub(crate) async fn run(&self, page: &SidebarPageId, name: &str, args: Value, asker: Asker, machines: &Machines) -> Result<Value, String> {
+        self.attempt(page, name, args, asker, machines).await.map_err(|not| match not {
             NotRun::Busy => format!("{FLIGHTS_MOST} refreshes are under way already: try again shortly"),
             NotRun::No(why) => why,
         })
     }
 
     /// [`Actions::run`], telling "too many under way" from a refusal.
-    async fn attempt(&self, page: &SidebarPageId, name: &str, args: Value, asker: Asker) -> Result<Value, NotRun> {
+    async fn attempt(&self, page: &SidebarPageId, name: &str, args: Value, asker: Asker, machines: &Machines) -> Result<Value, NotRun> {
         let page = self.page(page, &asker).await?;
         let action = page.action(name).cloned().ok_or_else(|| format!("the page has no action `{name}`"))?;
+        if let Some(node) = &action.target_node {
+            machines.allow(node)?;
+        }
         let args = checked_args(&action, args)?;
         // A member's sign-in goes to that member's own run alone: never a
         // schedule's or the hub's, never into a shared dataset, never one
@@ -1584,7 +1590,7 @@ mod tests {
     async fn a_failed_run_never_overwrites_the_last_good_data_and_says_why_in_diagnostics() {
         let s = setup("last-good", |_| {}).await;
         let owner = Asker::Member(s.owner.clone());
-        let ran = s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap();
+        let ran = s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap();
         assert_eq!(ran["state"], "fresh", "{ran}");
         let good = dataset(&s).await.last_good.unwrap();
         // Its arguments went on stdin, as JSON, and nothing else of them.
@@ -1592,7 +1598,7 @@ mod tests {
         // It fails: the attempt is noted, the last good stays, and the
         // stderr's tail is kept in the page's diagnostics.
         s.link.answers(PageActionResult { ok: false, exit_code: Some(2), stderr_tail: "Traceback\nKeyError: 'repo'\n".into(), stdout: String::new(), ..ok_with("") });
-        let why = s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap_err();
+        let why = s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap_err();
         assert!(why.contains("exited 2"), "{why}");
         let after = dataset(&s).await;
         assert_eq!(after.state, SidebarPageDatasetState::Failed);
@@ -1605,10 +1611,10 @@ mod tests {
         assert_eq!(error["console"][1], "KeyError: 'repo'");
         // Not one JSON value: refused, the last good kept.
         s.link.answers(ok_with("not json"));
-        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap_err().contains("not one JSON value"));
+        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap_err().contains("not one JSON value"));
         // Over a mebibyte: refused.
         s.link.answers(PageActionResult { stdout_over: true, ..ok_with("") });
-        assert!(s.actions.run(&s.page, "prs", json!({}), owner).await.unwrap_err().contains("1 MiB"));
+        assert!(s.actions.run(&s.page, "prs", json!({}), owner, &Machines::Any).await.unwrap_err().contains("1 MiB"));
         assert_eq!(dataset(&s).await.last_good.as_ref(), Some(&good));
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -1621,12 +1627,12 @@ mod tests {
         let (a, b, c) = (s.actions.clone(), s.actions.clone(), s.actions.clone());
         let (p1, p2, p3) = (s.page.clone(), s.page.clone(), s.page.clone());
         let (o1, o2, o3) = (owner.clone(), owner.clone(), owner.clone());
-        let first = tokio::spawn(async move { a.run(&p1, "prs", json!({ "repo": "pill", "n": 1 }), o1).await });
+        let first = tokio::spawn(async move { a.run(&p1, "prs", json!({ "repo": "pill", "n": 1 }), o1, &Machines::Any).await });
         tokio::time::sleep(Duration::from_millis(100)).await;
         // The same arguments, written in another order: the same flight.
-        let second = tokio::spawn(async move { b.run(&p2, "prs", json!({ "n": 1, "repo": "pill" }), o2).await });
+        let second = tokio::spawn(async move { b.run(&p2, "prs", json!({ "n": 1, "repo": "pill" }), o2, &Machines::Any).await });
         // Other arguments: a flight of their own.
-        let third = tokio::spawn(async move { c.run(&p3, "prs", json!({ "repo": "other" }), o3).await });
+        let third = tokio::spawn(async move { c.run(&p3, "prs", json!({ "repo": "other" }), o3, &Machines::Any).await });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(s.link.calls(), 2, "one run for the two alike, one for the other");
         assert_eq!(s.actions.pending().0, 2);
@@ -1642,14 +1648,14 @@ mod tests {
     async fn a_refresh_for_a_node_that_is_away_waits_and_goes_when_it_is_back() {
         let s = setup("offline", |_| {}).await;
         let owner = Asker::Member(s.owner.clone());
-        s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap();
+        s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap();
         let good = dataset(&s).await.last_good.unwrap();
         s.link.online.lock().unwrap().clear();
-        let waiting = s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap();
+        let waiting = s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap();
         assert_eq!(waiting["state"], "waiting");
         assert_eq!(waiting["waiting"], "Will refresh when Studio is back");
         // Asked again while it waits: one refresh waits, not two.
-        s.actions.run(&s.page, "prs", json!({}), owner).await.unwrap();
+        s.actions.run(&s.page, "prs", json!({}), owner, &Machines::Any).await.unwrap();
         assert_eq!(s.actions.pending(), (0, 1));
         let meanwhile = dataset(&s).await;
         assert_eq!(meanwhile.waiting.as_deref(), Some("Will refresh when Studio is back"));
@@ -1708,7 +1714,7 @@ mod tests {
         // nothing sent to the machine, and nothing approved by running it.
         let other: MemberId = "mem_01JD00000000000000000000BE".parse().unwrap();
         for asker in [Asker::Member(s.owner.clone()), Asker::Member(other), Asker::Hub] {
-            let refused = s.actions.run(&s.page, "prs", json!({}), asker.clone()).await.unwrap_err();
+            let refused = s.actions.run(&s.page, "prs", json!({}), asker.clone(), &Machines::Any).await.unwrap_err();
             assert!(refused.contains("not approved") && refused.contains("Studio"), "{asker:?}: {refused}");
         }
         assert_eq!(s.link.calls(), 0, "nothing reached the machine");
@@ -1718,7 +1724,7 @@ mod tests {
         // The owner's explicit approval: then it runs.
         let approve = Command::SidebarPageActionApprove(pill_proto::SidebarPageActionApprove { page: s.page.clone(), action: "prs".into() });
         s.record.apply(Envelope::new("approve", Actor::Member { member: s.owner.clone() }, approve)).await.unwrap();
-        s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone())).await.unwrap();
+        s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone()), &Machines::Any).await.unwrap();
         assert_eq!(s.link.calls(), 1);
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -1736,7 +1742,7 @@ mod tests {
             .unwrap();
         let approve = Command::SidebarPageActionApprove(pill_proto::SidebarPageActionApprove { page: s.page.clone(), action: "prs".into() });
         s.record.apply(Envelope::new("approve", Actor::Member { member: s.owner.clone() }, approve)).await.unwrap();
-        let tampered = s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone())).await.unwrap_err();
+        let tampered = s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone()), &Machines::Any).await.unwrap_err();
         assert!(tampered.contains("closure no longer matches"), "{tampered}");
         assert_eq!(s.link.calls(), 0);
         let _ = std::fs::remove_dir_all(&s.dir);
@@ -1747,7 +1753,7 @@ mod tests {
         let s = setup("leader-gone", |_| {}).await;
         let held = s.link.hold.clone().acquire_many_owned(1_000).await.unwrap();
         let (actions, page, owner) = (s.actions.clone(), s.page.clone(), s.owner.clone());
-        let leader = tokio::spawn(async move { actions.run(&page, "prs", json!({}), Asker::Member(owner)).await });
+        let leader = tokio::spawn(async move { actions.run(&page, "prs", json!({}), Asker::Member(owner), &Machines::Any).await });
         for _ in 0..100 {
             if s.link.calls() == 1 {
                 break;
@@ -1767,7 +1773,7 @@ mod tests {
         }
         assert_eq!(s.actions.pending(), (0, 0), "the key is let go");
         // The same key runs again.
-        s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone())).await.unwrap();
+        s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone()), &Machines::Any).await.unwrap();
         assert_eq!(s.link.calls(), 2);
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -1830,7 +1836,7 @@ mod tests {
         let s = setup("restart", |_| {}).await;
         let owner = Asker::Member(s.owner.clone());
         s.link.online.lock().unwrap().clear();
-        assert_eq!(s.actions.run(&s.page, "prs", json!({}), owner).await.unwrap()["state"], "waiting");
+        assert_eq!(s.actions.run(&s.page, "prs", json!({}), owner, &Machines::Any).await.unwrap()["state"], "waiting");
         // The hub restarts: a new runner, the queue gone, the mark kept.
         let keys = Arc::new(Keys::open(&s.dir.join("keys.db"), &s.dir.join("local.key")).unwrap());
         let pages = SidebarPages::new(s.dir.join("sidebar_pages"));
@@ -1852,7 +1858,7 @@ mod tests {
         let row = page_row(&s).await;
         let blob = row.action("prs").unwrap().script_sha256.clone();
         std::fs::write(s.dir.join("sidebar_pages").join("scripts").join(&blob["sha256:".len()..]), "#!/bin/sh\nrm -rf ~\n").unwrap();
-        let why = s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone())).await.unwrap_err();
+        let why = s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone()), &Machines::Any).await.unwrap_err();
         assert!(why.contains("no longer matches its hash"), "{why}");
         assert_eq!(s.link.calls(), 0);
         let _ = std::fs::remove_dir_all(&s.dir);
@@ -1862,10 +1868,10 @@ mod tests {
     async fn arguments_are_checked_against_the_schema_before_anything_is_sent() {
         let s = setup("schema", |a| a.args_schema = Some(json!({ "type": "object", "required": ["repo"], "properties": { "repo": { "type": "string" } } }))).await;
         let owner = Asker::Member(s.owner.clone());
-        assert!(s.actions.run(&s.page, "prs", json!({ "repo": 1 }), owner.clone()).await.unwrap_err().contains("repo"));
-        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap_err().contains("required"));
+        assert!(s.actions.run(&s.page, "prs", json!({ "repo": 1 }), owner.clone(), &Machines::Any).await.unwrap_err().contains("repo"));
+        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap_err().contains("required"));
         assert_eq!(s.link.calls(), 0);
-        s.actions.run(&s.page, "prs", json!({ "repo": "pill" }), owner).await.unwrap();
+        s.actions.run(&s.page, "prs", json!({ "repo": "pill" }), owner, &Machines::Any).await.unwrap();
         assert_eq!(s.link.sent.lock().unwrap()[0].stdin, r#"{"repo":"pill"}"#);
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -1904,11 +1910,11 @@ mod tests {
         let keys = Keys::open(&s.dir.join("keys.db"), &s.dir.join("local.key")).unwrap();
         let owner = Asker::Member(s.owner.clone());
         // Not kept: refused, naming it, its value never said.
-        let why = s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap_err();
+        let why = s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap_err();
         assert!(why.contains("`github`"), "{why}");
         assert_eq!(s.link.calls(), 0);
         keys.put_secret("github", "ghp_value_never_kept", 1).unwrap();
-        s.actions.run(&s.page, "prs", json!({}), owner).await.unwrap();
+        s.actions.run(&s.page, "prs", json!({}), owner, &Machines::Any).await.unwrap();
         let sent = s.link.sent.lock().unwrap()[0].clone();
         assert_eq!(sent.secrets.get("GH").map(String::as_str), Some("ghp_value_never_kept"));
         assert!(!format!("{sent:?}").contains("ghp_value_never_kept"), "a run's Debug never shows a secret");
@@ -1953,21 +1959,21 @@ mod tests {
         let page_key = PageAuthScope::Page.key(Some(&s.page)).unwrap();
         // Not connected: refused, naming the provider, nothing sent and
         // nothing written to the View's shared diagnostics.
-        let why = s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap_err();
+        let why = s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap_err();
         assert!(why.starts_with("auth_required") && why.contains("`github`") && why.contains("this View only"), "{why}");
         assert_eq!(s.link.calls(), 0);
         // Another member's sign-in is never this member's.
         let bea: MemberId = "mem_01JD00000000000000000000BE".parse().unwrap();
         s.keys.page_auth_put(&bea, &page_key, "github", &bearer_auth("bea_token_never_shared"), 1).unwrap();
-        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap_err().starts_with("auth_required"));
+        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap_err().starts_with("auth_required"));
         // A schedule's run and the hub's own are never given one.
         for asker in [Asker::Schedule, Asker::Hub] {
-            assert!(s.actions.run(&s.page, "prs", json!({}), asker).await.unwrap_err().contains("only for the member viewing"));
+            assert!(s.actions.run(&s.page, "prs", json!({}), asker, &Machines::Any).await.unwrap_err().contains("only for the member viewing"));
         }
         assert_eq!(s.link.calls(), 0);
         let secret = "own_token_value_8a7b6c";
         s.keys.page_auth_put(&s.owner, &page_key, "github", &bearer_auth(secret), 2).unwrap();
-        let ran = s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap();
+        let ran = s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap();
         assert_eq!((ran["state"].as_str(), &ran["data"]), (Some("ran"), &json!({ "rows": [1, 2] })), "{ran}");
         let sent = s.link.sent.lock().unwrap()[0].clone();
         assert_eq!(sent.auth_refs, [("GH".to_owned(), "github".to_owned())].into());
@@ -1980,7 +1986,7 @@ mod tests {
         // It fails: why goes back to the member alone, never into the
         // View's diagnostics (stderr included).
         s.link.answers(PageActionResult { ok: false, exit_code: Some(1), stderr_tail: "401 for octo@example.com\n".into(), stdout: String::new(), ..ok_with("") });
-        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap_err().contains("exited 1"));
+        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap_err().contains("exited 1"));
         assert_eq!(diagnostics_errors(&s).await, 0, "a signed run keeps nothing of its failures in shared diagnostics");
         // Nothing of either member's sign-in is in the record, its events or diagnostics.
         let bytes = record_bytes(&s.dir);
@@ -1999,7 +2005,7 @@ mod tests {
         s.keys.page_auth_put(&s.owner, &page_key, "github", &bearer_auth("v1"), 1).unwrap();
         let update = |expected: u64, bundle: pill_proto::PageAuthBundle| PageActionAuthUpdate { env: "GH".into(), provider: "github".into(), scope: PageAuthScope::Page, expected_version: expected, bundle };
         s.link.answers(PageActionResult { auth_updates: vec![update(1, pill_proto::PageAuthBundle { account_label: None, ..bearer_auth("v2") })], ..ok_with("{}") });
-        s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap();
+        s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap();
         let (kept, version) = s.keys.page_auth_get(&s.owner, &page_key, "github").unwrap().unwrap();
         assert_eq!((kept.secret.as_deref(), version), (Some("v2"), 2));
         assert_eq!(kept.account_label.as_deref(), Some("octo@example.com"), "a write-back with no label keeps the member's");
@@ -2015,18 +2021,18 @@ mod tests {
         ];
         // The run was given version 3: a write-back over 2 is refused.
         s.link.answers(PageActionResult { auth_updates: stale, ..ok_with("{}") });
-        s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap();
+        s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap();
         assert_eq!(s.keys.page_auth_get(&s.owner, &page_key, "github").unwrap().unwrap(), (bearer_auth("reconnected"), 3));
         // Expired and not renewable: refused before it is sent.
         let calls = s.link.calls();
         s.keys.page_auth_put(&s.owner, &page_key, "github", &pill_proto::PageAuthBundle { expires_at: Some(1), ..bearer_auth("old") }, 4).unwrap();
-        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap_err().starts_with("auth_expired"));
+        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap_err().starts_with("auth_expired"));
         assert_eq!(s.link.calls(), calls);
         // An `oauth` one with a refresh token goes, for the run to renew.
         let renewable = pill_proto::PageAuthBundle { kind: pill_proto::PageAuthKind::OAuth, access_token: Some("at".into()), refresh_token: Some("rt".into()), expires_at: Some(1), ..Default::default() };
         s.keys.page_auth_put(&s.owner, &page_key, "github", &renewable, 5).unwrap();
         s.link.answers(ok_with("{}"));
-        assert!(s.actions.run(&s.page, "prs", json!({}), owner).await.is_ok());
+        assert!(s.actions.run(&s.page, "prs", json!({}), owner, &Machines::Any).await.is_ok());
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 
@@ -2056,7 +2062,7 @@ mod tests {
         // sent to the owner's machine and script.
         let bea: MemberId = "mem_01JD00000000000000000000BE".parse().unwrap();
         s.keys.page_auth_put(&bea, &page_key, "github", &bearer_auth("bea_token_never_sent"), 1).unwrap();
-        let why = s.actions.run(&s.page, "prs", json!({}), Asker::Member(bea.clone())).await.unwrap_err();
+        let why = s.actions.run(&s.page, "prs", json!({}), Asker::Member(bea.clone()), &Machines::Any).await.unwrap_err();
         assert_eq!(why, SIGNED_OWN_MACHINE);
         assert_eq!(s.link.calls(), 0, "nothing reached the machine");
         assert!(s.link.sent.lock().unwrap().is_empty());
@@ -2067,7 +2073,7 @@ mod tests {
         assert!(checks.iter().find(|c| c["check"] == "auth:GH").unwrap()["detail"].as_str().unwrap().contains("on a machine of theirs"), "{report}");
         // An action given no sign-in runs for her as before.
         let plain = setup("auth-own-machine-plain", |a| a.dataset = None).await;
-        assert!(plain.actions.run(&plain.page, "prs", json!({}), Asker::Member(bea)).await.is_ok());
+        assert!(plain.actions.run(&plain.page, "prs", json!({}), Asker::Member(bea), &Machines::Any).await.is_ok());
         let _ = std::fs::remove_dir_all(&s.dir);
         let _ = std::fs::remove_dir_all(&plain.dir);
     }
@@ -2085,7 +2091,7 @@ mod tests {
         let held = s.link.hold.acquire_many(1_000).await.unwrap();
         let run = |member: &MemberId| {
             let (actions, page, asker) = (s.actions.clone(), s.page.clone(), Asker::Member(member.clone()));
-            tokio::spawn(async move { actions.run(&page, "prs", json!({}), asker).await })
+            tokio::spawn(async move { actions.run(&page, "prs", json!({}), asker, &Machines::Any).await })
         };
         let (mine, mine_too, beas) = (run(&s.owner), run(&s.owner), run(&bea));
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2099,7 +2105,7 @@ mod tests {
         assert_eq!(givens, [format!("tok_{}", s.owner), format!("tok_{bea}")].into());
         // Away: refused at once, never held waiting with the member's sign-in.
         s.link.online.lock().unwrap().clear();
-        let why = s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone())).await.unwrap_err();
+        let why = s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone()), &Machines::Any).await.unwrap_err();
         assert!(why.contains("is away"), "{why}");
         assert_eq!(s.actions.pending(), (0, 0));
         let _ = std::fs::remove_dir_all(&s.dir);
@@ -2115,7 +2121,7 @@ mod tests {
         s.keys.page_auth_put(&s.owner, "workspace", "github", &bearer_auth("ws_token"), 1).unwrap();
         let owner = Asker::Member(s.owner.clone());
         // Open: every View's sign-in goes.
-        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.is_ok());
+        assert!(s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.is_ok());
         assert_eq!(s.link.sent.lock().unwrap()[0].auth_inputs[0].scope, PageAuthScope::Workspace);
         // Its project sealed: refused, at a run and at a preflight.
         let project = page_row(&s).await.project.unwrap();
@@ -2126,7 +2132,7 @@ mod tests {
         };
         let into = pill_proto::command::ProjectSetCompartment { project, compartment: Some(compartment) };
         s.record.apply(Envelope::new("move", member, Command::ProjectSetCompartment(into))).await.unwrap();
-        let why = s.actions.run(&s.page, "prs", json!({}), owner).await.unwrap_err();
+        let why = s.actions.run(&s.page, "prs", json!({}), owner, &Machines::Any).await.unwrap_err();
         assert_eq!(why, SEALED_WORKSPACE_AUTH);
         let row = page_row(&s).await;
         let report = s.actions.preflight(&row, None, &|_| Some(SCRIPT.into()), &|_| false).await;
@@ -2236,7 +2242,7 @@ mod tests {
             let s = setup(&format!("refire-{case:?}").to_lowercase(), |a| a.args_schema = Some(json!({ "type": "object", "properties": { "repo": { "type": "string" } } }))).await;
             let owner = Actor::Member { member: s.owner.clone() };
             s.link.online.lock().unwrap().clear();
-            assert_eq!(s.actions.run(&s.page, "prs", json!({ "repo": "pill" }), Asker::Member(s.owner.clone())).await.unwrap()["state"], "waiting");
+            assert_eq!(s.actions.run(&s.page, "prs", json!({ "repo": "pill" }), Asker::Member(s.owner.clone()), &Machines::Any).await.unwrap()["state"], "waiting");
             assert_eq!(dataset(&s).await.waiting.as_deref(), Some("Will refresh when Studio is back"), "{case:?}");
             match case {
                 Refused::Unapproved => {
@@ -2277,14 +2283,14 @@ mod tests {
         let s = setup("refire-busy", |_| {}).await;
         let owner = Asker::Member(s.owner.clone());
         s.link.online.lock().unwrap().clear();
-        assert_eq!(s.actions.run(&s.page, "prs", json!({}), owner.clone()).await.unwrap()["state"], "waiting");
+        assert_eq!(s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any).await.unwrap()["state"], "waiting");
         // Back, but every flight the hub keeps is taken, each held.
         let held = s.link.hold.clone().acquire_many_owned(1_000).await.unwrap();
         s.link.online.lock().unwrap().insert(s.node.clone());
         let mut flights = Vec::new();
         for n in 0..FLIGHTS_MOST {
             let (actions, page, owner) = (s.actions.clone(), s.page.clone(), owner.clone());
-            flights.push(tokio::spawn(async move { actions.run(&page, "prs", json!({ "n": n }), owner).await }));
+            flights.push(tokio::spawn(async move { actions.run(&page, "prs", json!({ "n": n }), owner, &Machines::Any).await }));
         }
         until(|| async { s.actions.pending().0 == FLIGHTS_MOST }).await;
         assert_eq!(s.actions.pending(), (FLIGHTS_MOST, 1));
@@ -2344,7 +2350,7 @@ mod tests {
         // Approved as the owner published it: it runs, noted as the
         // thread's run, for no member.
         thread_may_run(&s.record, &builder).await.unwrap();
-        let ran = s.actions.run(&s.page, "prs", json!({}), Asker::Thread(builder.clone())).await.unwrap();
+        let ran = s.actions.run(&s.page, "prs", json!({}), Asker::Thread(builder.clone()), &Machines::Any).await.unwrap();
         assert_eq!(ran["state"], "fresh", "{ran}");
         assert_eq!(s.link.calls(), 1);
         let noted = {
@@ -2359,9 +2365,9 @@ mod tests {
         // one not there.
         let other: ProjectId = created(&s.record.apply(Envelope::new("other", member.clone(), Command::ProjectCreate(serde_json::from_value(json!({ "name": "Other" })).unwrap()))).await.unwrap().output).parse().unwrap();
         let outsider = thread_made(&s, "outsider", member.clone(), json!({ "title": "Elsewhere", "project": other })).await;
-        let unseen = s.actions.run(&s.page, "prs", json!({}), Asker::Thread(outsider.clone())).await.unwrap_err();
+        let unseen = s.actions.run(&s.page, "prs", json!({}), Asker::Thread(outsider.clone()), &Machines::Any).await.unwrap_err();
         let gone: SidebarPageId = "spg_01M9A5T4XQ0S44Q5BAK8ENDVZC".parse().unwrap();
-        let missing = s.actions.run(&gone, "prs", json!({}), Asker::Thread(outsider)).await.unwrap_err();
+        let missing = s.actions.run(&gone, "prs", json!({}), Asker::Thread(outsider), &Machines::Any).await.unwrap_err();
         assert_eq!(unseen.replace(s.page.as_str(), "X"), missing.replace(gone.as_str(), "X"), "as not there");
 
         // A thread that only reads: refused before any run.
@@ -2372,7 +2378,7 @@ mod tests {
 
         // Republished by another: its closure not approved, refused.
         republish_as_another(&s, |a| a.timeout_ms = Some(31_000)).await;
-        let refused = s.actions.run(&s.page, "prs", json!({}), Asker::Thread(builder.clone())).await.unwrap_err();
+        let refused = s.actions.run(&s.page, "prs", json!({}), Asker::Thread(builder.clone()), &Machines::Any).await.unwrap_err();
         assert!(refused.contains("not approved") && refused.contains("Studio"), "{refused}");
         assert_eq!(s.link.calls(), 1, "nothing more reached the machine");
         let _ = std::fs::remove_dir_all(&s.dir);
@@ -2385,7 +2391,7 @@ mod tests {
         let s = setup("thread-signed", signed).await;
         let project = page_row(&s).await.project.expect("a project's view");
         let builder = thread_made(&s, "builder", Actor::Member { member: s.owner.clone() }, json!({ "title": "Builder", "project": project })).await;
-        let refused = s.actions.run(&s.page, "prs", json!({}), Asker::Thread(builder)).await.unwrap_err();
+        let refused = s.actions.run(&s.page, "prs", json!({}), Asker::Thread(builder), &Machines::Any).await.unwrap_err();
         assert!(refused.contains("only for the member viewing"), "{refused}");
         assert_eq!(s.link.calls(), 0);
         let _ = std::fs::remove_dir_all(&s.dir);
@@ -2601,7 +2607,7 @@ mod tests {
         assert_eq!(events(&s, EventKind::SidebarPageActionRan).await, 1, "one note for a run of the same closure");
         assert_eq!(events(&s, EventKind::SidebarPageRefresh).await, 1);
         // A member's run is marked and noted, every time.
-        s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone())).await.unwrap();
+        s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone()), &Machines::Any).await.unwrap();
         assert_eq!(events(&s, EventKind::SidebarPageActionRan).await, 2);
         assert_eq!(events(&s, EventKind::SidebarPageRefresh).await, 2);
         // An hour on, the schedule's run is noted again.

@@ -84,6 +84,7 @@ use tokio::sync::watch;
 use crate::derived_assets::OPAQUE;
 use crate::front::Head;
 use crate::record::Record;
+use crate::registry::Machines;
 
 /// The app's read that makes a ticket.
 pub const TICKET_READ: &str = "files.stream_ticket";
@@ -432,6 +433,7 @@ impl FileStream {
         if !matches!(actor, Actor::Member { .. } | Actor::Hub) {
             return Err("a file is streamed to the member's app".into());
         }
+        let machines = with.machines(record, actor).await?;
         // Taken before the file is looked for: a clear meanwhile is seen.
         let generation = self.generation();
         let asked: TicketArgs = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `{TICKET_READ}`: {err}"))?;
@@ -447,12 +449,12 @@ impl FileStream {
             }
             Target::Node { node, place, project, thread, path } => {
                 let files = with.way.and_then(|way| way.files.get()).ok_or("this hub reads no files yet")?.clone();
-                let (source, size, media_type, name) = node_source(NodePieces { files, record: record.clone(), node, place, project, thread, path }).await?;
+                let (source, size, media_type, name) = node_source(NodePieces { files, record: record.clone(), machines, node, place, project, thread, path }).await?;
                 (source, size, media_type, name, None, false)
             }
             Target::DerivedAsset { asset_key, revision } => {
                 let way = with.way.ok_or(NO_ASSET)?;
-                let (source, size, media_type, name, etag) = derived_source(way, record, actor, &revision, &asset_key).await?;
+                let (source, size, media_type, name, etag) = derived_source(way, record, actor, &machines, &revision, &asset_key).await?;
                 (source, size, media_type, name, etag, true)
             }
             Target::DeliverableRevision { deliverable, revision } => {
@@ -462,7 +464,7 @@ impl FileStream {
                     Some(id) => Some(revision_of(record, &found, id).await?),
                     None => head,
                 };
-                let bytes = deliverable_bytes(way, record, &found, pinned.as_ref()).await?;
+                let bytes = deliverable_bytes(way, record, &found, pinned.as_ref(), &machines).await?;
                 let etag = bytes.sha256.as_deref().and_then(pill_proto::node_files::strong_etag_of);
                 // Pinned to a revision kept by its hash: the same bytes for good.
                 let immutable = revision.is_some() && etag.is_some();
@@ -1157,7 +1159,7 @@ const NO_ASSET: &str = "no derived asset is kept under that key";
 /// A derived asset's ticket: one of a revision of a deliverable the
 /// member may see, kept in the hub's derived asset cache. Its type and
 /// name are the cache's.
-async fn derived_source(way: &crate::way_in::WayIn, record: &Record, actor: &Actor, revision: &str, asset_key: &str) -> Result<(Source, u64, String, String, Option<String>), String> {
+async fn derived_source(way: &crate::way_in::WayIn, record: &Record, actor: &Actor, machines: &Machines, revision: &str, asset_key: &str) -> Result<(Source, u64, String, String, Option<String>), String> {
     let cache = way.derived_assets().ok_or(NO_ASSET)?.clone();
     if !crate::derived_assets::safe_name(revision) || !crate::derived_assets::safe_name(asset_key) {
         return Err(NO_ASSET.into());
@@ -1179,7 +1181,7 @@ async fn derived_source(way: &crate::way_in::WayIn, record: &Record, actor: &Act
             // Where its bytes are, before any is read: a revision whose bytes
             // are gone (a provider's copy purged, a kept file let go) has no
             // preview, whatever was kept for the same bytes elsewhere.
-            let read = deliverable_bytes(way, record, &deliverable, Some(&RevisionInfo::of_row(&row))).await.map_err(|_| NO_ASSET)?;
+            let read = deliverable_bytes(way, record, &deliverable, Some(&RevisionInfo::of_row(&row)), machines).await.map_err(|_| NO_ASSET)?;
             if read.size > crate::office_accel::ACCEL_BYTES_MOST {
                 return Err(NO_ASSET.into());
             }
@@ -1313,9 +1315,9 @@ fn kept_attachment(way: &crate::way_in::WayIn, attachment: &AttachmentId, expect
 /// The file on its machine as a deliverable's bytes, read as the member's
 /// own read of it: it may change under its reader, so it is named by no
 /// hash.
-async fn live_node_file(way: &crate::way_in::WayIn, record: &Record, node: &NodeId, place: Option<&PlaceId>, path: &str) -> Result<DeliverableBytes, String> {
+async fn live_node_file(way: &crate::way_in::WayIn, record: &Record, machines: &Machines, node: &NodeId, place: Option<&PlaceId>, path: &str) -> Result<DeliverableBytes, String> {
     let files = way.files.get().ok_or("this hub reads no files yet")?.clone();
-    let pieces = NodePieces { files, record: record.clone(), node: Some(node.clone()), place: place.cloned(), project: None, thread: None, path: path.to_owned() };
+    let pieces = NodePieces { files, record: record.clone(), machines: machines.clone(), node: Some(node.clone()), place: place.cloned(), project: None, thread: None, path: path.to_owned() };
     let (source, size, _, _) = node_source(pieces).await?;
     Ok(DeliverableBytes { source, size, sha256: None })
 }
@@ -1326,8 +1328,9 @@ async fn live_node_file(way: &crate::way_in::WayIn, record: &Record, node: &Node
 /// there now; an inline patch (an accepted proposal, or one still under
 /// review) is replayed on the bytes it was made against and checked
 /// against its hash ([`crate::deliverables::materialized`]); an older
-/// snapshot on a machine is not streamed.
-pub(crate) async fn deliverable_bytes(way: &crate::way_in::WayIn, record: &Record, deliverable: &Deliverable, revision: Option<&RevisionInfo>) -> Result<DeliverableBytes, String> {
+/// snapshot on a machine is not streamed. What a machine holds, or is made
+/// from a file there, only from one of `machines`.
+pub(crate) async fn deliverable_bytes(way: &crate::way_in::WayIn, record: &Record, deliverable: &Deliverable, revision: Option<&RevisionInfo>, machines: &Machines) -> Result<DeliverableBytes, String> {
     match deliverable_read(deliverable, revision)? {
         // A provider's synced copy let go of (its account disconnected):
         // pulled again, never shown as lost.
@@ -1336,8 +1339,13 @@ pub(crate) async fn deliverable_bytes(way: &crate::way_in::WayIn, record: &Recor
             _ => why,
         }),
         DeliverableRead::Kept { attachment, expected } => kept_attachment(way, attachment, expected),
-        DeliverableRead::Node { node, place, path } => live_node_file(way, record, node, place, path).await,
-        DeliverableRead::Replayed(revision) => inline_patch_bytes(way, record, deliverable, revision).await,
+        DeliverableRead::Node { node, place, path } => live_node_file(way, record, machines, node, place, path).await,
+        DeliverableRead::Replayed(revision) => {
+            if let DeliverableSource::Node { node, .. } = &deliverable.source {
+                machines.allow(node)?;
+            }
+            inline_patch_bytes(way, record, deliverable, revision).await
+        }
     }
 }
 
@@ -1407,6 +1415,7 @@ async fn inline_patch_bytes(way: &crate::way_in::WayIn, record: &Record, deliver
 struct NodePieces {
     files: Arc<crate::files::Files>,
     record: Record,
+    machines: Machines,
     node: Option<NodeId>,
     place: Option<PlaceId>,
     project: Option<ProjectId>,
@@ -1418,7 +1427,7 @@ impl NodePieces {
     /// One piece, and the file's size and machine as the node said them.
     async fn read(&self, offset: u64, length: u64) -> Result<(Vec<u8>, u64, Option<NodeId>), String> {
         let wanted = Wanted::File { node: self.node.clone(), place: self.place.clone(), project: self.project.clone(), path: self.path.clone(), offset, length: Some(length), thread: self.thread.clone() };
-        match self.files.read(&self.record, wanted).await? {
+        match self.files.read_on_any_of(&self.record, wanted, &self.machines).await? {
             pill_sync::Read::Piece(piece) => {
                 if let Some(error) = piece.error {
                     return Err(error);

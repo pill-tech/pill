@@ -87,7 +87,7 @@ fn pieces(hub: &Hub, thread: &ThreadId) -> usize {
 
 /// The threads a member's `recall.search` finds `words` in.
 async fn recalled(hub: &Hub, member: &MemberId, words: &str) -> Vec<String> {
-    let with = ReadWith { now: T0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None };
+    let with = ReadWith { now: T0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     let found = registry_read(&hub.record, &with, &Actor::Member { member: member.clone() }, "recall.search", json!({ "query": words, "project": "all", "limit": 50 }))
         .await
         .unwrap();

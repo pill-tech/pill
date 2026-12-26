@@ -3389,6 +3389,9 @@ impl WayIn {
         self.keep_page(&mut envelope.command)?;
         // So is a reader's text.
         self.keep_reader(&mut envelope.command)?;
+        // A View from a thread on a turn that goes back to the hub's local
+        // key: refused before its file is read or any machine is asked.
+        Box::pin(self.publish_held(&envelope)).await?;
         // A View published from a file in the thread's folder (`path`):
         // read as it is into `html` first, so it is linted, checked against
         // `expected_sha256` and staged exactly as inline `html` would be.
@@ -4790,6 +4793,22 @@ impl WayIn {
                     "no picture is kept there; upload it with `picture.upload` and use the `at` it gives",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Refuses a View published by a thread on a turn that goes back to the
+    /// hub's local key ([`pill_proto::Thread::local_key`]), in the record's
+    /// own words. The record refuses it too, as it weighs the change
+    /// (`reduce::direct`): here it is before the page's file is read on the
+    /// thread's machine, its bundle tried, or its actions' machines asked. A
+    /// member's own is refused at the socket (`socket::WEIGHED`).
+    async fn publish_held(&self, envelope: &Envelope) -> Result<(), Rejected> {
+        let (Command::SidebarPageUpsert(_), Actor::Thread { thread }) = (&envelope.command, &envelope.actor) else { return Ok(()) };
+        let id = thread.clone();
+        let marked = self.record.read(move |store| Ok(store.find::<pill_proto::Thread>(id.as_str())?.is_some_and(|row| row.local_key))).await.map_err(failed)?;
+        if marked {
+            return Err(Rejected::not_allowed(pill_record::LOCAL_KEY_REFUSED));
         }
         Ok(())
     }

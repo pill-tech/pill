@@ -27,8 +27,11 @@
 //! the workspace to whoever holds it: pair another device, open the hub to
 //! the outside, turn a machine's remote commands on or run a command on
 //! another machine, answer an ask or make a standing approval
-//! ([`asks_a_device`]), or make another's messages arrive as the owner's
-//! (`SqliteStore::speaks_for_the_owner`). Those are done from a signed-in
+//! ([`asks_a_device`]), or make another's messages arrive as the owner's, let
+//! a machine in, or widen what threads, MCP servers or cards reach
+//! (`SqliteStore::asks_for_a_device`). Nor does it read, list, search or send
+//! on a file of any machine but the hub's own
+//! ([`crate::registry::Machines`]). Those are done from a signed-in
 //! device, whose commands come in by `clients` and never here. With no device paired yet
 //! (a first launch, or after `pill-hub reset-devices`) all of it is open.
 //!
@@ -98,6 +101,7 @@ use crate::keys::Keys;
 use crate::nodes::Nodes;
 use crate::outbox::Outbox;
 use crate::record::Record;
+use crate::registry::Machines;
 use crate::runner::Msg;
 use crate::tokens::Tokens;
 use crate::transcripts::Transcripts;
@@ -141,6 +145,17 @@ fn seats_open() -> bool {
     std::env::var("PILL_HUB_DEMO_SEATS").is_ok_and(|v| v == "1")
 }
 
+/// What `actor`, let in here, showed the hub. A member showed the local key
+/// and nothing more: a paired device's commands and reads come in by
+/// `clients`. So did an outside caller, whose words are no better than a
+/// member's sent the same way.
+fn shown_by(actor: &Actor) -> Shown {
+    match actor {
+        Actor::Member { .. } | Actor::Outside { .. } if !seats_open() => Shown::LocalKey,
+        _ => Shown::Unsaid,
+    }
+}
+
 /// Why the local key alone is not enough, and what is. `data` is the hub's
 /// folder, which the way back in is told.
 fn paired_refused(data: &Path) -> String {
@@ -155,9 +170,9 @@ fn paired_refused(data: &Path) -> String {
 /// reached now), is not.
 ///
 /// What the record weighs itself, as it makes the change, is not here
-/// (`reduce::direct`): what would let another speak as the owner (asked
-/// here first all the same, before a pasted key is kept:
-/// [`WEIGHED`]), a job, watcher, gate or script that may run on another
+/// (`reduce::direct`): what would let another speak as the owner, or widens
+/// what is reached (asked here first all the same where a pasted key would
+/// be kept, or a machine asked, before the record is: [`WEIGHED`]), a job, watcher, gate or script that may run on another
 /// machine, the revoke of the last device
 /// (`reduce::pairing::device_revoke`), and what a message sent with the
 /// local key may have an agent do (`by_local_key`).
@@ -180,9 +195,10 @@ fn asks_a_device(command: &Command, connection: &HubConnection) -> bool {
 
 /// The commands [`asks_a_device`] is about, and those the record holds to a
 /// device itself that are asked here first too
-/// ([`SqliteStore::speaks_for_the_owner`]), by name: any other is sent on
-/// without a look at the record.
-const WEIGHED: &[&str] = &[
+/// ([`SqliteStore::asks_for_a_device`]: those that keep a pasted key, or ask
+/// a machine something, before the record sees them), by name: any other is
+/// sent on without a look at the record.
+pub(crate) const WEIGHED: &[&str] = &[
     "device.pair",
     "device.pair_link",
     "device.approve_pairing",
@@ -200,6 +216,37 @@ const WEIGHED: &[&str] = &[
     "channel.update",
     "channel.pair_start",
     "plugin.update",
+    // Its secrets are kept, or its host is asked, before the record is.
+    "mcp_server.add",
+    "mcp_server.update",
+    "mcp_server.test",
+    // Its key is kept and its program run by the hub.
+    "plugin.attach",
+    "sandbox_provider.add",
+    // Its page is read from a file and kept, and its machine is asked about
+    // its actions (`before_publish`).
+    "sidebar_page.upsert",
+    // Its reader's text is kept.
+    "connection.make",
+    "connection.update",
+    // Named with them: its machine is asked by the check the record starts.
+    "connection.test",
+];
+
+/// The hub's own commands, no record's (`integrations::UNRECORDED_COMMANDS`),
+/// that say yes as the owner or act at a service as him. None is read as a
+/// record command, so each is held by its name, whatever its arguments,
+/// before the hub does any of it: a render approved, or put down whole as if
+/// it were; a pull request approved or merged, with the ask that pins it
+/// answered; Production rolled back; a vault unlocked for a lease; a plugin
+/// of the owner's let be used by agents.
+pub(crate) const HELD_BY_NAME: &[&str] = &[
+    pill_proto::media_render::MEDIA_RENDER_APPROVE_COMMAND,
+    pill_proto::media_render::MEDIA_RENDER_UPSERT_COMMAND,
+    pill_proto::integrations_exec::PR_ACTION_COMMAND,
+    pill_proto::integrations_exec::WEB_DEPLOY_ROLLBACK_COMMAND,
+    pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND,
+    crate::integrations::PLUGIN_APPROVE_COMMAND,
 ];
 
 pub(crate) struct Socket {
@@ -740,6 +787,10 @@ impl Socket {
                 let Some(Ok(node)) = request["node"].as_str().map(NodeId::parse) else {
                     return no("name the node: `node`");
                 };
+                // What is on another machine is a paired device's to look at.
+                if let Err(why) = self.machines(&actor).await.and_then(|machines| machines.allow(&node)) {
+                    return no(self.with_the_way_back(why));
+                }
                 // The folders to look in for repositories: those the member
                 // names now (first run), else those the projects send.
                 let named: Option<Vec<String>> = request["folders"].as_array().map(|folders| folders.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect());
@@ -802,6 +853,10 @@ impl Socket {
                 };
                 let from = request["from"].as_u64().unwrap_or(0);
                 let limit = request["limit"].as_u64().map(|limit| limit.min(u32::MAX as u64) as u32);
+                // One another machine keeps is read there by a paired device.
+                if let Err(why) = self.machines(&actor).await.and_then(|machines| machines.allow(&node)) {
+                    return no(self.with_the_way_back(why));
+                }
                 match self.past.read(&self.outbox, &node, &source, &session, from, limit).await {
                     Ok(page) => ok(json!({ "from": page.from, "entries": page.entries, "next": page.next })),
                     Err(err) => no(err),
@@ -988,10 +1043,11 @@ impl Socket {
                     stores: self.way.stores.get(),
                     decider: Some(&self.decider),
                     outbox: Some(&self.outbox),
+                    shown: shown_by(&actor),
                 };
                 match Box::pin(crate::board::read(&self.record, &with, &actor, name, request["args"].clone())).await {
                     Ok(answer) => ok(answer),
-                    Err(why) => no(why),
+                    Err(why) => no(self.with_the_way_back(why)),
                 }
             }
             // Every setting, with the schemas of the commands that change it.
@@ -1041,6 +1097,19 @@ impl Socket {
     /// A row as a reader is to see it.
     fn current(&self, row: AnyRow) -> AnyRow {
         self.transcripts.current(row)
+    }
+
+    /// The machines `actor` may have asked or read here
+    /// ([`Machines::of`]), or why they cannot be told.
+    async fn machines(&self, actor: &Actor) -> Result<Machines, String> {
+        Machines::of(&self.record, &shown_by(actor), actor).await
+    }
+
+    /// `why`, a refusal's words, with the way back in for this hub where it
+    /// is the record's own that a paired device is asked for
+    /// ([`paired_refused`]).
+    fn with_the_way_back(&self, why: String) -> String {
+        if why.contains(DEVICE_ONLY) { why.replace(DEVICE_ONLY, &paired_refused(&self.data)) } else { why }
     }
 
     // --------------------------------------------------------------- commands
@@ -1141,14 +1210,8 @@ impl Socket {
         if !expect.is_empty() && !matches!(actor, Actor::Member { .. } | Actor::Hub) {
             return Err(Rejected::not_allowed(EXPECT_REFUSED));
         }
-        // A member here showed the local key and nothing more: a paired
-        // device's commands come in by `clients`. So did an outside caller,
-        // whose words are no better than a member's sent the same way.
-        let shown = match &actor {
-            Actor::Member { .. } | Actor::Outside { .. } if !seats_open() => Shown::LocalKey,
-            _ => Shown::Unsaid,
-        };
-        if let (Actor::Member { member }, Shown::LocalKey, true) = (&actor, &shown, WEIGHED.contains(&name)) {
+        let shown = shown_by(&actor);
+        if let (Actor::Member { member }, Shown::LocalKey, true) = (&actor, &shown, WEIGHED.contains(&name) || HELD_BY_NAME.contains(&name)) {
             self.held_to_a_device(member, name, &args).await?;
         }
         // The record's own refusal, with the way back in for this hub.
@@ -1162,8 +1225,15 @@ impl Socket {
     /// when it asks for a paired device and one holds them to it. What the
     /// record cannot say now is refused too.
     async fn held_to_a_device(&self, member: &MemberId, name: &str, args: &Value) -> Result<(), Rejected> {
-        // Read as the way in reads it: one it cannot read, it refuses itself.
-        let Ok(command) = crate::tool_args::command(name, args.clone()) else { return Ok(()) };
+        // One held by its name is not read: most are no record command.
+        let command = match HELD_BY_NAME.contains(&name) {
+            true => None,
+            // Read as the way in reads it: one it cannot read, it refuses itself.
+            false => match crate::tool_args::command(name, args.clone()) {
+                Ok(command) => Some(command),
+                Err(_) => return Ok(()),
+            },
+        };
         let member = member.clone();
         let refused = self
             .record
@@ -1171,7 +1241,8 @@ impl Socket {
                 if !device_holds(&store.all::<Device>()?, &store.all::<Member>()?, Some(&member)) {
                     return Ok(false);
                 }
-                Ok(store.speaks_for_the_owner(&command)? || asks_a_device(&command, &store.find::<Workspace>(WORKSPACE_KEY)?.map(|row| row.connection).unwrap_or_default()))
+                let Some(command) = command else { return Ok(true) };
+                Ok(store.asks_for_a_device(&command)? || asks_a_device(&command, &store.find::<Workspace>(WORKSPACE_KEY)?.map(|row| row.connection).unwrap_or_default()))
             })
             .await
             .map_err(|err| Rejected::Failed { error: err.to_string() })?;
