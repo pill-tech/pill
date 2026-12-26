@@ -426,6 +426,8 @@ function layer(cls: string, box: Rect | null, parent: Element): HTMLElement {
 // ------------------------------------------------------------------------------------------------ 1. phone push / pop
 
 interface Running {
+  /** The frame it plays on. */
+  app: HTMLElement;
   anims: Animation[];
   layers: HTMLElement[];
   frame: number;
@@ -433,6 +435,8 @@ interface Running {
   pane?: HTMLElement;
   /** Puts away the list held under a push (`holdList`), if one is. */
   letGo: (() => void) | null;
+  /** A push between two screens that both have the dock: it stands still over them. */
+  stands?: boolean;
 }
 let running: Running | null = null;
 
@@ -441,6 +445,7 @@ function clearOff(r: Running): void {
   if (running === r) running = null;
   for (const l of r.layers) l.remove();
   if (r.pane && running?.pane !== r.pane) delete r.pane.dataset.txIn;
+  delete r.app.dataset.txDock;
   const letGo = r.letGo;
   r.letGo = null;
   letGo?.();
@@ -482,7 +487,7 @@ export interface PhoneMove {
   /** The thread a pop leaves: its row in the list gone back to is lit until the list has landed. */
   left?: string | null;
 }
-export type StillOf = (app: HTMLElement, parts: HTMLElement[]) => Still;
+export type StillOf = (app: HTMLElement, parts: HTMLElement[]) => Still | null;
 /** A still picture: `el` to put on the page, then `settle` (its scrollers put back where they were). */
 export interface Still {
   el: HTMLElement;
@@ -519,13 +524,33 @@ function holdList(app: HTMLElement, parts: HTMLElement[], onPeek?: (on: boolean)
   };
 }
 
-/** The sheet a pop slides away: beside the frame, never in it, so the frame's own change of screen never styles it again. */
-function sheetOf(app: HTMLElement, pane: HTMLElement | null, still: StillOf | undefined): { ghost: HTMLElement; settle(): void } {
-  // Pictured before anything is put on the page, so the page is measured as it stands and laid out no second time.
-  const shot = still?.(app, pane ? [pane] : []);
-  const ghost = layer("u-tx-ghost u-tx-pane", null, app.parentElement ?? app);
-  if (shot) ghost.append(shot.el);
-  return { ghost, settle: () => shot?.settle() };
+/** A still copy of the dock, for a layer it goes with: nothing in it is found by an id, pressed or read. */
+function dockCopy(dock: HTMLElement): HTMLElement {
+  const el = dock.cloneNode(true) as HTMLElement;
+  for (const e of [el, ...el.querySelectorAll("[id]")]) e.removeAttribute("id");
+  el.setAttribute("aria-hidden", "true");
+  el.setAttribute("inert", "");
+  return el;
+}
+
+/** The frame alone, nothing on it: its ground and its lift in its own mode, for a sheet with no picture. */
+function bareFrame(app: HTMLElement): HTMLElement {
+  const el = app.cloneNode(false) as HTMLElement;
+  for (const t of ["id", "data-screen", "data-tx-peek", "data-tx-dock", "inert", "aria-hidden"]) el.removeAttribute(t);
+  el.classList.add("u-tx-frame");
+  return el;
+}
+
+/**
+ * What the sheet a pop slides away shows: the frame as it stands, pictured (or bare), with its `dock` where it has one.
+ * Made before anything is put on the page, so the page is measured as it stands and laid out no second time.
+ */
+function sheetOf(app: HTMLElement, pane: HTMLElement, dock: HTMLElement | null, still: StillOf | undefined): { frame: HTMLElement; dock: HTMLElement | null; settle(): void } {
+  const shot = still?.(app, [pane]) ?? null;
+  const frame = shot?.el ?? bareFrame(app);
+  const copy = dock && dockCopy(dock);
+  if (copy) frame.append(copy);
+  return { frame, dock: copy, settle: () => shot?.settle() };
 }
 /** How far (px) an element is moved across by its transform now: 0 when none. */
 function shiftOf(el: Element | null | undefined): number {
@@ -548,8 +573,8 @@ function shiftOf(el: Element | null | undefined): number {
  * the sheet's own time and curve, so the three never come apart; a move that cuts another short starts from its `p`.
  *
  * What is under a push is the list itself, held (`move.under`), else a still picture of the screen left. What a pop takes
- * away is a still picture of the screen left. The dock stands still over both where both screens have it, and drifts with
- * what is under where only that one does.
+ * away is a still picture of the screen left. The dock stands still over both where both screens have it; where only one
+ * does it goes with that one: on the sheet in front, or drifting with what is under.
  */
 export function playPhoneTransition(dir: NavDir, app: HTMLElement | null | undefined, move: PhoneMove = {}): void {
   const plays = dir !== "none" && typeof document !== "undefined" && typeof requestAnimationFrame === "function" && !!app?.classList.contains("phn") && !reducedMotion() && !(dir === "push" && hasOrigin());
@@ -562,13 +587,15 @@ export function playPhoneTransition(dir: NavDir, app: HTMLElement | null | undef
   const leaving = visibleKids(app, PANE_SEL)[0] ?? null;
   // A pop slides a pane away: the phone's list is no pane, and nothing is under it.
   if (dir === "pop" && !leaving) return cancelPhoneTransition();
+  // The dock of a push cut short stood still, and is the screen's gone back to as well: it stays there, never on the sheet.
+  const stood = dir === "pop" && !!running?.stands;
   const p = running && dir === "pop" ? Math.max(0, Math.min(1, 1 - (sign * shiftOf(leaving)) / vw)) : 1;
   cancelPhoneTransition();
   const left = leaving ? [leaving] : app.classList.contains("side") ? visibleKids(app, LIST_SEL) : [];
   const wasDock = visibleKids(app, DOCK_SEL)[0] ?? null;
   const screen = app.dataset.screen;
   const list = dir === "push" && move.under && app.classList.contains("side") ? visibleKids(app, LIST_SEL) : [];
-  const r: Running = { anims: [], layers: [], frame: 0, letGo: null };
+  const r: Running = { app, anims: [], layers: [], frame: 0, letGo: null };
   running = r;
   const put = (cls: string, inside?: Node | null): HTMLElement => {
     const el = layer(cls, null, app);
@@ -579,24 +606,29 @@ export function playPhoneTransition(dir: NavDir, app: HTMLElement | null | undef
   // What moves is put on the page now, over the screen it pictures, so the one gone to is laid out once and with it; a
   // screen slow to come finds the one left still there, never bare ground. Every layer comes after the live screen in the
   // page: whatever looks a part up by its class or its id finds the live one.
-  let settle = (): void => {};
+  const sheet = dir === "pop" && leaving ? sheetOf(app, leaving, stood ? null : wasDock, move.still) : null;
+  let settle = (): void => sheet?.settle();
   let still: HTMLElement | null = null;
-  if (dir === "push" && !list.length && left.length && move.still) {
-    const shot = move.still(app, left);
+  const shot = dir === "push" && !list.length && left.length ? move.still?.(app, left) : null;
+  if (shot) {
     still = put("u-tx-still", shot.el);
     settle = () => shot.settle();
   }
   // The dock goes with what is under where the screen gone to has none: a still copy of it, taken before it does.
-  const dock = dir === "push" && left.length && wasDock ? put("u-tx-dock", wasDock.cloneNode(true)) : null;
+  const dock = dir === "push" && left.length && wasDock ? put("u-tx-dock", dockCopy(wasDock)) : null;
+  // One only the screen gone to has is not drawn before its pane is: it comes in on it, never up over the screen left.
+  if (dir === "push" && !wasDock) app.dataset.txDock = "wait";
   const scrim = put(dir === "push" ? "u-tx-scrim" : "u-tx-scrim u-tx-pop");
   const plate = dir === "push" ? put("u-tx-plate") : null;
   let ghost: HTMLElement | null = null;
-  if (dir === "pop") {
-    const sheet = sheetOf(app, leaving, move.still);
-    ghost = sheet.ghost;
-    settle = sheet.settle;
+  if (sheet) {
+    // Beside the frame, never in it, so the frame's own change of screen never styles it again.
+    ghost = layer("u-tx-ghost u-tx-pane", null, app.parentElement ?? app);
+    ghost.append(sheet.frame);
     r.layers.push(ghost);
   }
+  const low = () => r.layers.forEach((l) => l.classList.add("u-tx-low"));
+  if (stood && wasDock) low();
   const x = (px: number): Keyframe => ({ transform: `translate3d(${Math.round(sign * px * 100) / 100}px, 0, 0)` });
   if (plate) Object.assign(plate.style, x(vw));
   if (ghost) Object.assign(ghost.style, x((1 - p) * vw));
@@ -640,6 +672,26 @@ export function playPhoneTransition(dir: NavDir, app: HTMLElement | null | undef
       add(plate, [x(vw), x(0)], time);
       add(scrim, [{ opacity: 0 }, { opacity: SCRIM_MAX }], time);
       if (isDock) dock?.remove();
+      r.stands = !!(wasDock && isDock);
+      const slide = r.anims[0];
+      const board = (el: HTMLElement): void => {
+        app.dataset.txDock = "in";
+        add(el, [x(vw), x(0)], time);
+      };
+      // One that comes up later than this (the keyboard going away) gets on where the pane is by then, on the pane's own
+      // clock, once that runs. Its move begins only when it is drawn: WebKit holds one begun before that where it first shows.
+      const late = (): void => {
+        r.frame = 0;
+        if (running !== r) return;
+        const el = visibleKids(app, DOCK_SEL)[0];
+        const from = slide?.startTime ?? null;
+        if (!el || from === null) return void (r.frame = requestAnimationFrame(late));
+        board(el);
+        const on = r.anims.at(-1);
+        if (on && on !== slide) on.startTime = from;
+      };
+      if (isDock && !wasDock) board(isDock);
+      else if (!wasDock) r.frame = requestAnimationFrame(late);
       for (const el of [...list, still, isDock ? null : dock]) add(el, [x(0), x(-POP_PARALLAX * vw)], time);
       if (!r.anims.length) finish();
       return;
@@ -650,7 +702,10 @@ export function playPhoneTransition(dir: NavDir, app: HTMLElement | null | undef
     settle();
     const time = { duration: POP_MS, easing };
     // The dock both screens have stands still over the sheet; one that comes back with the list is under it, and drifts.
-    if (wasDock && isDock) for (const l of r.layers) l.classList.add("u-tx-low");
+    if (wasDock && isDock) {
+      sheet?.dock?.remove();
+      low();
+    }
     for (const el of isDock && !wasDock ? [...arriving, isDock] : arriving) add(el, [x(-POP_PARALLAX * vw * p), x(0)], time);
     add(scrim, [{ opacity: SCRIM_MAX * p }, { opacity: 0 }], time);
     // It rests past the edge, so its last frame never shows it home again.

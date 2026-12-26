@@ -960,7 +960,7 @@ export function frameStill(app: HTMLElement, parts: readonly HTMLElement[]): { e
     return to;
   };
   const el = untied(app);
-  for (const t of ["id", "data-screen", "data-tx-peek", "inert"]) el.removeAttribute(t);
+  for (const t of ["id", "data-screen", "data-tx-peek", "data-tx-dock", "inert"]) el.removeAttribute(t);
   // The room the dock takes is the page's to say, and gone with the dock: the picture keeps what it had.
   el.style.setProperty("--u-dock", getComputedStyle(app).getPropertyValue("--u-dock"));
   el.classList.add("u-tx-frame");

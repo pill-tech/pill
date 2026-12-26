@@ -466,6 +466,9 @@ test("the engine: Web Animations with fill none, transform/opacity/clip-path alo
   assert.match(css, /\.u-tx-ghost\{[^}]*pointer-events:none/);
   assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{\s*\.u-tx-scrim,\.u-tx-ghost,\.u-tx-plate,\.u-tx-still,\.u-tx-dock\{display:none\}/);
   assert.doesNotMatch(css, /will-change|transform\s*:/, "no transform or will-change left standing");
+  assert.match(css, /\[data-tx-dock=wait\]>\.u-dock\{visibility:hidden\}/, "a dock coming in is never drawn before its pane");
+  assert.match(css, /\[data-tx-dock\]>\.u-dock\{pointer-events:none\}/);
+  assert.match(css, /\.u-tx-ghost\.u-tx-pane>\.u-tx-frame\{background:var\(--ground\);box-shadow:var\(--_tx-lift\)\}/);
 });
 
 test("reflow engine: a row back with Undo fades in and opens its gap; a brand-new row arriving moves nothing", () => {
@@ -831,18 +834,22 @@ function phoneFrame({ side = false, screen = "#/a" } = {}) {
       drawn: true,
       vars,
       style: { setProperty: (k, v) => vars.set(k, v), removeProperty: (k) => vars.delete(k) },
-      setAttribute() {},
+      attrs: {},
+      setAttribute: (k, v) => void (el.attrs[k] = v),
+      removeAttribute: (k) => (delete el.attrs[k], delete el.dataset[k.replace(/^data-/, "").replace(/-(.)/g, (_, c) => c.toUpperCase())]),
+      querySelectorAll: () => [],
+      cloneNode: () => node(`${name} copy`, { className: el.className, attrs: { ...el.attrs }, dataset: { ...el.dataset } }),
       box: { top: 0, left: 0, width: 390, height: 844 },
       getClientRects: () => (el.drawn ? [1] : []),
       getBoundingClientRect: () => el.box,
       animate(kf, opts) {
-        const a = { el: el.className ?? name, kf, opts, playState: "running", pending: false, cancel() { a.playState = "idle"; a.oncancel?.(); } };
+        const a = { el: el.className ?? name, kf, opts, playState: "running", pending: false, startTime: null, cancel() { a.playState = "idle"; a.oncancel?.(); } };
         played.push(a);
         return a;
       },
-      append: (kid) => void (el.kids = [...(el.kids ?? []), kid]),
+      append: (kid) => ((kid.on = el), void (el.kids = [...(el.kids ?? []), kid])),
       classList: { add: (c) => void (el.className += ` ${c}`) },
-      remove: () => void (app.layers = app.layers.filter((l) => l !== el)),
+      remove: () => ((app.layers = app.layers.filter((l) => l !== el)), el.on && (el.on.kids = el.on.kids.filter((k) => k !== el))),
       ...more,
     };
     return el;
@@ -1139,6 +1146,251 @@ test("a screen left with no list to hold is pictured: under a push, and as the s
     assert.ok(f.app.layers.every((l) => /u-tx-low/.test(l.className)));
     f.end();
     assert.equal(f.app.layers.length, 0);
+  } finally {
+    f.done();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------ the dock, and a bare sheet (#58817)
+
+const IN = ["translate3d(390px, 0, 0)", "translate3d(0px, 0, 0)"];
+const OUT = ["translate3d(0px, 0, 0)", "translate3d(390px, 0, 0)"];
+const movesOf = (f, name) => f.played.filter((a) => a.el === name).map((a) => a.kf.map((k) => k.transform));
+const sheetOn = (f) => f.app.layers.find((l) => /u-tx-ghost/.test(l.className));
+
+test("Minor 1: a push to a screen with a dock, from one with none: the dock comes in on the pane, and is not drawn before it", async () => {
+  const f = phoneFrame();
+  try {
+    const wiki = f.node("wiki");
+    const dock = f.node("dock");
+    f.app.screens = [f.node("th")];
+    T.playPhoneTransition("push", f.app);
+    assert.equal(f.app.dataset.txDock, "wait", "held back before the app has drawn anything");
+    // The dock is up at once, its screen two frames later.
+    queueMicrotask(() => (f.app.docks = [dock]));
+    await turn();
+    f.frame(8);
+    f.frame(8);
+    assert.equal(f.played.length, 0);
+    assert.equal(f.app.dataset.txDock, "wait", "still not drawn over the screen left");
+    f.draw("#/wiki", [wiki]);
+    f.frame(8);
+    assert.equal(f.app.dataset.txDock, "in");
+    assert.deepEqual(movesOf(f, "dock"), [IN]);
+    for (const part of ["wiki", "u-tx-plate"]) assert.deepEqual(movesOf(f, part), [IN], part);
+    assert.deepEqual([...new Set(f.played.map((a) => `${a.opts.duration} ${a.opts.easing} ${a.opts.fill}`))], [`${T.PUSH_MS} ${T.EASE_NAV} none`], "one time, one curve");
+    f.end();
+    assert.equal(f.app.dataset.txDock, undefined);
+    assert.equal(f.app.layers.length, 0);
+
+    // Let go of (its screen never drawn), or cut short: the dock is drawn again.
+    for (const stop of [() => { for (let i = 0; i < 30; i++) f.frame(10); }, () => T.cancelPhoneTransition()]) {
+      f.app.docks = [];
+      T.playPhoneTransition("push", f.app);
+      await turn();
+      assert.equal(f.app.dataset.txDock, "wait");
+      stop();
+      assert.equal(f.app.dataset.txDock, undefined);
+    }
+
+    // Both have it: it stands still, drawn throughout.
+    f.played.length = 0;
+    f.app.docks = [dock];
+    T.playPhoneTransition("push", f.app);
+    assert.equal(f.app.dataset.txDock, undefined);
+    queueMicrotask(() => f.draw("#/page", [f.node("page")]));
+    await turn();
+    assert.deepEqual(movesOf(f, "dock"), []);
+  } finally {
+    f.done();
+  }
+});
+
+test("Minor 1: a dock that comes up once its pane is sliding (the keyboard gone) gets on it, on the pane's own clock once that runs, and never before it is drawn", async () => {
+  /** A push from a thread to a wiki page, sliding, its dock not up yet. */
+  const sliding = async (f) => {
+    f.played.length = 0;
+    f.app.screens = [f.node("th")];
+    f.app.docks = [];
+    f.app.dataset.screen = "#/t";
+    T.playPhoneTransition("push", f.app);
+    queueMicrotask(() => f.draw("#/wiki", [f.node("wiki")]));
+    await turn();
+    const pane = f.played.find((a) => a.el === "wiki");
+    assert.ok(pane, "the pane slides");
+    assert.equal(f.app.dataset.txDock, "wait");
+    return pane;
+  };
+  const f = phoneFrame();
+  try {
+    const dock = f.node("dock");
+    const on = () => f.played.filter((a) => a.el === "dock");
+    const pane = await sliding(f);
+    // Up, but the pane's clock is not running yet (a null start copied would leave the dock off the screen for good).
+    f.app.docks = [dock];
+    f.frame(8);
+    assert.deepEqual([on().length, f.app.dataset.txDock], [0, "wait"], "not before the pane's clock runs");
+    // Running, but the dock is not drawn (WebKit holds a move begun then where it first shows).
+    pane.startTime = 1016;
+    dock.drawn = false;
+    f.frame(8);
+    f.frame(100);
+    assert.deepEqual([on().length, f.app.dataset.txDock], [0, "wait"], "not before it is drawn");
+    dock.drawn = true;
+    f.frame(8);
+    assert.equal(f.app.dataset.txDock, "in");
+    assert.deepEqual(movesOf(f, "dock"), [IN]);
+    assert.deepEqual([on()[0].startTime, on()[0].opts], [1016, pane.opts], "where the pane is by then: its clock, its time, its curve");
+    assert.equal(f.queued(), 0, "looked for no more");
+    f.frame(8);
+    assert.equal(on().length, 1, "once");
+    f.end();
+    assert.deepEqual([f.app.dataset.txDock, f.app.layers.length, T.phoneTransitionRunning()], [undefined, 0, false]);
+
+    // Never up while the pane slides: drawn as the move is over, and looked for no longer.
+    (await sliding(f)).startTime = 2000;
+    f.frame(8);
+    f.end();
+    assert.equal(f.app.dataset.txDock, undefined);
+    f.app.docks = [dock];
+    f.frame(8);
+    assert.deepEqual([on().length, f.queued(), f.app.dataset.txDock], [0, 0, undefined]);
+
+    // Cut short while it is looked for: nothing of it comes after.
+    (await sliding(f)).startTime = 3000;
+    T.cancelPhoneTransition();
+    f.app.docks = [dock];
+    f.frame(8);
+    assert.deepEqual([on().length, f.queued(), f.app.dataset.txDock], [0, 0, undefined]);
+  } finally {
+    f.done();
+  }
+});
+
+test("Review 1, Minor 1: Back mid-push after a dock both screens had has gone: the sheet stays over the one that comes back, which drifts in under it", async () => {
+  const f = phoneFrame();
+  try {
+    const dock = f.node("dock");
+    f.app.screens = [f.node("list")];
+    f.app.docks = [dock];
+    T.playPhoneTransition("push", f.app);
+    queueMicrotask(() => f.draw("#/form", [f.node("form")]));
+    await turn();
+    f.app.docks = [];
+    f.played.length = 0;
+    T.playPhoneTransition("pop", f.app);
+    queueMicrotask(() => (f.draw("#/list", [f.node("list")]), (f.app.docks = [dock])));
+    await turn();
+    assert.ok(f.app.layers.length > 0 && !f.app.layers.some((l) => /u-tx-low/.test(l.className)), f.app.layers.map((l) => l.className).join());
+    assert.deepEqual(movesOf(f, "dock"), [["translate3d(-93.6px, 0, 0)", "translate3d(0px, 0, 0)"]]);
+    f.end();
+  } finally {
+    f.done();
+  }
+});
+
+test("Review 1, Minor 3: a picture of the frame never keeps its dock held back (a file opened mid-push, shell/behind.ts)", () => {
+  assert.match(source("kit/motion.ts"), /for \(const t of \["id", "data-screen", "data-tx-peek", "data-tx-dock", "inert"\]\) el\.removeAttribute\(t\);/);
+});
+
+test("Minor 1: Back from a screen with a dock to one with none takes a still copy of it out on the sheet; where both have it there is one dock, standing still", async () => {
+  const f = phoneFrame();
+  try {
+    const dock = f.node("dock", { attrs: { id: "dk" } });
+    const still = () => ({ el: f.node("picture"), settle() {} });
+    f.app.screens = [f.node("wiki")];
+    f.app.docks = [dock];
+    T.playPhoneTransition("pop", f.app, { still });
+    const picture = sheetOn(f).kids[0];
+    assert.deepEqual(picture.kids.map((k) => [k.name, k.attrs]), [["dock copy", { "aria-hidden": "true", inert: "" }]], "with the page, out of reach, no id twice");
+    queueMicrotask(() => (f.draw("#/t", [f.node("th")]), (f.app.docks = [])));
+    await turn();
+    assert.equal(picture.kids.length, 1, "it leaves on the sheet");
+    assert.deepEqual(movesOf(f, "u-tx-ghost u-tx-pane"), [OUT]);
+    assert.deepEqual(movesOf(f, "dock"), [], "the live one is never moved");
+    f.end();
+    assert.equal(f.app.layers.length, 0);
+
+    f.app.screens = [f.node("wiki")];
+    f.app.docks = [dock];
+    T.playPhoneTransition("pop", f.app, { still });
+    const shared = sheetOn(f).kids[0];
+    queueMicrotask(() => f.draw("#/list", [f.node("list")]));
+    await turn();
+    assert.equal(shared.kids.length, 0, "no second dock");
+    assert.ok(f.app.layers.every((l) => /u-tx-low/.test(l.className)), "the live one over the sheet");
+    f.end();
+  } finally {
+    f.done();
+  }
+});
+
+test("Minor 1: Back pressed mid-push: a dock on its way in leaves on the sheet, from where it is; one that stood still stays, with no copy", async () => {
+  for (const both of [false, true]) {
+    const f = phoneFrame();
+    try {
+      const wiki = f.node("wiki");
+      const dock = f.node("dock");
+      f.app.screens = [f.node("left")];
+      f.app.docks = both ? [dock] : [];
+      T.playPhoneTransition("push", f.app);
+      queueMicrotask(() => (f.draw("#/wiki", [wiki]), (f.app.docks = [dock])));
+      await turn();
+      f.played.length = 0;
+      transformOf.set(wiki, "matrix(1, 0, 0, 1, 120, 0)");
+      T.playPhoneTransition("pop", f.app);
+      transformOf.delete(wiki);
+      assert.equal(f.app.dataset.txDock, undefined);
+      const ghost = sheetOn(f);
+      assert.equal(ghost.style.transform, "translate3d(120px, 0, 0)");
+      assert.equal((ghost.kids[0].kids ?? []).length, both ? 0 : 1);
+      assert.equal(/u-tx-low/.test(ghost.className), both, "before the screen gone back to is drawn, too");
+      f.end();
+    } finally {
+      f.done();
+    }
+  }
+});
+
+test("Minor 3: Back with no picture given (or none to give) slides away the bare frame: its own mode and way of reading, nothing that names it", async () => {
+  for (const still of [undefined, () => null]) {
+    const f = phoneFrame();
+    try {
+      f.app.className = "scr pd app r27 phn";
+      f.app.dataset.mode = "paper";
+      Object.assign(f.app.attrs, { id: "x", dir: "rtl", inert: "", "aria-hidden": "true" });
+      f.app.screens = [f.node("wiki")];
+      f.app.docks = [f.node("dock")];
+      T.playPhoneTransition("pop", f.app, { still });
+      const [frame, ...more] = sheetOn(f).kids;
+      assert.equal(more.length, 0);
+      assert.equal(frame.className, "scr pd app r27 phn u-tx-frame");
+      assert.deepEqual(frame.dataset, { mode: "paper" });
+      assert.deepEqual(frame.attrs, { dir: "rtl" });
+      assert.deepEqual(frame.kids.map((k) => k.name), ["dock copy"]);
+      queueMicrotask(() => (f.draw("#/t", [f.node("th")]), (f.app.docks = [])));
+      await turn();
+      f.end();
+      assert.equal(f.app.layers.length, 0);
+    } finally {
+      f.done();
+    }
+  }
+});
+
+test("Minor 4: a screen Back leaves is pictured before any layer is on the page, so it is measured as it stands", async () => {
+  const f = phoneFrame();
+  try {
+    f.app.parentElement = f.node("bd", { kids: [] });
+    f.app.screens = [f.node("wiki")];
+    f.app.docks = [f.node("dock")];
+    let seen = null;
+    T.playPhoneTransition("pop", f.app, { still: () => ((seen = [f.app.layers.length, f.app.parentElement.kids.length]), { el: f.node("picture"), settle() {} }) });
+    assert.deepEqual(seen, [0, 0]);
+    assert.deepEqual(f.app.layers.map((l) => l.className), ["u-tx-scrim u-tx-pop"]);
+    assert.deepEqual(f.app.parentElement.kids.map((l) => l.className), ["u-tx-ghost u-tx-pane"], "then both");
+    T.cancelPhoneTransition();
+    assert.deepEqual([f.app.layers.length, f.app.parentElement.kids.length], [0, 0]);
   } finally {
     f.done();
   }
