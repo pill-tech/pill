@@ -1727,6 +1727,113 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Whether this run must be on a real Windows (`windows-smoke.yml` says so): what a stand-in (Wine) or a person's
+    /// own machine may lack is then a failure, never a skip.
+    #[cfg(windows)]
+    fn needs_real_windows() -> bool {
+        std::env::var_os("PILL_REQUIRE_REAL_WINDOWS").is_some_and(|said| said == "1")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_staged_file_is_refused_through_this_computers_own_share() {
+        // `C:\a` as `\\localhost\C$\a`: another real name of the same file, which no resolving takes back to the drive's.
+        let shared = |path: &Path| {
+            let real = std::fs::canonicalize(path).unwrap();
+            let plain = explorer_path(real.to_str().unwrap()).into_owned();
+            let (drive, rest) = plain.split_once(r":\").unwrap();
+            PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"))
+        };
+        let dir = scratch("own-share");
+        let mine = dir.join("report.pdf");
+        std::fs::write(&mine, b"%PDF").unwrap();
+        // An administrator's alone, and not there under Wine.
+        if let Err(e) = std::fs::metadata(shared(&mine)) {
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(!needs_real_windows(), "this computer's own share cannot be read: {e}");
+            eprintln!("skipped: this computer's own share cannot be read: {e}");
+            return;
+        }
+        let root = stage_root().unwrap();
+        let staged = stage(&StageRequest { filename: "report.pdf".to_owned(), stream_url: None, bytes_b64: Some("JVBERg==".to_owned()) }, 7420, &root).unwrap();
+        // As the command resolves it: still the share's name, so nothing but what the folder is tells it.
+        let resolved = |path: &Path| resolve_local_path(shared(path).to_str().unwrap(), true).unwrap();
+        let file = resolved(Path::new(&staged.path));
+        assert!(file.to_str().unwrap().to_ascii_lowercase().starts_with(r"\\?\unc\localhost\"), "{}", file.display());
+        assert_eq!(std::fs::read(&file).unwrap(), b"%PDF");
+        assert_eq!(folder_id(&shared(&root)).unwrap(), folder_id(&root).unwrap(), "one folder, one identity");
+        assert_eq!(refuse_staged(&file, &stage_root_path()).unwrap_err(), "that path is not allowed");
+        // A file of the person's own opens through the same share: the one above is refused for where it is, not for
+        // a share whose folders cannot be told.
+        assert_eq!(refuse_staged(&resolved(&mine), &stage_root_path()), Ok(()));
+        forget(Path::new(&staged.path).parent().unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An ending of this test's own, opened for this user by a command that copies the file it is given to `to` and
+    /// ends: no window to close, no app to wait for. Taken out of the registry however the test ends.
+    #[cfg(windows)]
+    struct Opener {
+        ending: String,
+        keys: [String; 2],
+    }
+
+    #[cfg(windows)]
+    impl Opener {
+        fn new(to: &Path) -> Opener {
+            let ending = format!("pillsmoke{}", std::process::id());
+            let keys = [format!(r"HKCU\Software\Classes\.{ending}"), format!(r"HKCU\Software\Classes\Pill.{ending}")];
+            let opener = Opener { keys, ending };
+            let command = format!("cmd.exe /d /s /c \"copy /y \"%1\" \"{}\" >nul\"", explorer_path(to.to_str().unwrap()));
+            Opener::reg(&["add", &opener.keys[0], "/ve", "/d", &format!("Pill.{}", opener.ending), "/f"]);
+            Opener::reg(&["add", &format!(r"{}\shell\open\command", opener.keys[1]), "/ve", "/d", &command, "/f"]);
+            opener
+        }
+
+        fn reg(args: &[&str]) {
+            let out = std::process::Command::new("reg.exe").args(args).output().unwrap();
+            assert!(out.status.success(), "reg {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Opener {
+        fn drop(&mut self) {
+            for key in &self.keys {
+                let _ = std::process::Command::new("reg.exe").args(["delete", key, "/f"]).output();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_shell_itself_opens_a_file_in_its_default_app() {
+        // It writes to this user's registry and starts a program: only where it is asked for.
+        if !needs_real_windows() {
+            eprintln!("skipped: PILL_REQUIRE_REAL_WINDOWS is not 1");
+            return;
+        }
+        let dir = scratch("shell-open");
+        let opened = dir.join("opened");
+        let opener = Opener::new(&opened);
+        // A space and an `&` in its name: one file, handed over whole.
+        let file = dir.join(format!("a report & more.{}", opener.ending));
+        std::fs::write(&file, b"handed to its app").unwrap();
+        let file = resolve_local_path(file.to_str().unwrap(), true).unwrap();
+        refuse_programs(&file).unwrap();
+        // On a thread of its own: a dialog nobody is there to answer fails the test rather than holding it.
+        let (said, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(open_default(&file)));
+        assert_eq!(answer.recv_timeout(Duration::from_secs(60)).expect("the shell answers"), Ok(()));
+        let start = std::time::Instant::now();
+        while std::fs::read(&opened).ok().as_deref() != Some(b"handed to its app") {
+            assert!(start.elapsed() < Duration::from_secs(60), "the app was given the file");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(opener);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn explorer_is_given_a_path_without_the_verbatim_prefix() {
         assert_eq!(explorer_path(r"\\?\C:\Users\me\a b.txt"), r"C:\Users\me\a b.txt");

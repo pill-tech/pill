@@ -1,0 +1,106 @@
+name: windows-smoke
+
+# The desktop shell's Windows tests, run on a real Windows: windows-msvc.yml
+# only compiles them, and Wine has no administrative share (`\\localhost\C$`)
+# and a shell of its own. Here a staged file is refused through that share, by
+# what its folder is (its volume's serial number and its index there); the
+# mark of the web is written and kept; a junction is never a staging folder;
+# and ShellExecuteW opens a file in its default app.
+#
+# PILL_REQUIRE_REAL_WINDOWS=1: a test that skips where Windows itself is
+# missing something fails here instead, and the step below checks that each
+# of those four ran and passed, so one renamed or left out is a red run too.
+#
+# GitHub's hosted runner alone, so only while the repository is public (Boat
+# has no Windows): private, the job is skipped. It holds no secret and only
+# reads, so a fork's pull request and a bot's run it too.
+#
+# Never make it a required check: a pull request its paths leave out gets no
+# run, and would wait for one forever.
+
+on:
+  pull_request:
+    paths:
+      - "pill/desktop/src/files_native.rs"
+      - "pill/desktop/src/win_os.rs"
+      - "pill/desktop/Cargo.toml"
+      - "pill/desktop/Cargo.lock"
+      - ".github/workflows/windows-smoke.yml"
+  push:
+    branches: [main]
+    # As above.
+    paths:
+      - "pill/desktop/src/files_native.rs"
+      - "pill/desktop/src/win_os.rs"
+      - "pill/desktop/Cargo.toml"
+      - "pill/desktop/Cargo.lock"
+      - ".github/workflows/windows-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As windows-msvc.yml: the latest run wins, on a pull request and on main alike.
+concurrency:
+  group: windows-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  # Nothing here is debugged: no debug info, for the disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+defaults:
+  run:
+    # Git for Windows' bash.
+    shell: bash
+
+jobs:
+  desktop:
+    name: Desktop file tests (real Windows)
+    if: ${{ !github.event.repository.private }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      # The runner's Git checks files out with CRLF; the tests that read this
+      # crate's own source look for the LF it is committed with.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner's own rustup, not setup-rust.sh: that hands bash's paths
+      # (/c/Users/…) on as CARGO_HOME, which the cache step cannot read.
+      - name: Toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: pill/desktop -> target
+          key: windows-smoke
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Placeholders
+        run: bash pill/desktop/scripts/placeholders.sh --target x86_64-pc-windows-msvc
+      - name: Files (files_native)
+        env:
+          PILL_REQUIRE_REAL_WINDOWS: "1"
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path pill/desktop/Cargo.toml files_native | tee "$RUNNER_TEMP/files_native.txt"
+          for t in \
+            on_windows_a_staged_file_is_refused_through_this_computers_own_share \
+            on_windows_the_shell_itself_opens_a_file_in_its_default_app \
+            a_staged_file_has_the_mark_of_the_web_and_one_there_is_kept \
+            on_windows_a_junction_is_never_a_staging_folder; do
+            grep -Eq "^test files_native::tests::$t \.\.\. ok"$'\r?$' "$RUNNER_TEMP/files_native.txt" || { echo "::error::$t did not run and pass"; exit 1; }
+          done
+      # Links, private files and the watchdog's lifecycle, whatever came of
+      # the step above.
+      - name: Windows calls (win_os)
+        if: ${{ !cancelled() }}
+        env:
+          PILL_REQUIRE_REAL_WINDOWS: "1"
+        run: cargo test --locked --manifest-path pill/desktop/Cargo.toml win_os
