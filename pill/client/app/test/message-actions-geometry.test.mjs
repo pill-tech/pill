@@ -94,7 +94,9 @@ test("a member's message draws its words in a bubble of their own (.me-b), its r
   // A message on its way is drawn as it will settle: its words in the same bubble, so nothing moves when it lands.
   const thread = readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8");
   // (Its words, or a discussion's first message's brief drawn as its copy's will be: `BriefedWords`, #39137 N1.)
-  assert.match(thread, /<article class="me me-snt" data-bub="" data-pending=\{p\(\)\.id\}(?: ref=\{[^{}]*\})?>\s*<h3 class="sr">You<\/h3>[\s\S]*?<div class="me-b" data-dict=\{[^{}]*\}>\s*<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s/);
+  // Its words come in as the reader sends it: rising under the top of the thread (`me-in`, Prompt-to-Top), or its bubble
+  // growing (`arriveSent`, on `.me-b`). Never its own box, which the thread reads its place from.
+  assert.match(thread, /<article class=\{entering \? "me me-snt me-in" : "me me-snt"\} data-bub="" data-pending=\{p\(\)\.id\}>\s*<h3 class="sr">You<\/h3>[\s\S]*?<div class="me-b" data-dict=\{[^{}]*\} ref=\{[^{}]*\}>\s*<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s/);
   const css = readFileSync(resolve(SRC, "design/message-actions.css"), "utf8");
   assert.match(css, /^article\.me\[data-bub\]\{display:flex;flex-direction:column;align-items:flex-end;padding:0;border-radius:0;background:none;/m);
   assert.match(css, /^\.me-b\{max-width:100%;min-width:0;padding:12px 16px;border-radius:12px;background:var\(--panel\);/m);

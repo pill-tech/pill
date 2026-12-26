@@ -38,12 +38,15 @@ const touched = new WeakSet();
 /**
  * Scroll `el` (an expression) to the middle of the list till it stays inside the list's own box (16px clear at its
  * foot, for a row's boxes hanging past it) three reads running: a thread just opened keeps its list at its end for a
- * moment, undoing an early scroll, and the window is not the list (the thread's header covers its top).
+ * moment, undoing an early scroll, and the window is not the list (the thread's header covers its top). Where the Desk's
+ * band is laid over the list's foot on its own ground (`.desk-band.over`, scrolled away from the end), the list ends at
+ * the band's top: a row under the band is not on screen. A band with no ground (the button alone, in a wide pane's
+ * gutter) covers nothing.
  */
 export async function bringIn(app, el) {
   let held = 0;
   for (let i = 0; i < 20 && held < 3; i++) {
-    const inside = await app.run(`(() => { const e = ${el}; const s = e.closest('.msgs'); const a = s ? s.getBoundingClientRect() : { top: 0, bottom: innerHeight }; const r = e.getBoundingClientRect(); if (r.top >= a.top && r.bottom + 16 <= a.bottom) return true; e.scrollIntoView({ block: 'center' }); return false; })()`);
+    const inside = await app.run(`(() => { const e = ${el}; const s = e.closest('.msgs'); const a = s ? s.getBoundingClientRect() : { top: 0, bottom: innerHeight }; const over = s?.closest('.th')?.querySelector(':scope > .desk > .desk-band.over'); const foot = over && getComputedStyle(over).backgroundColor !== 'rgba(0, 0, 0, 0)' ? Math.min(a.bottom, over.getBoundingClientRect().top) : a.bottom; const r = e.getBoundingClientRect(); if (r.top >= a.top && r.bottom + 16 <= foot) return true; e.scrollIntoView({ block: 'center' }); return false; })()`);
     held = inside ? held + 1 : 0;
     await new Promise((r) => setTimeout(r, 300));
   }

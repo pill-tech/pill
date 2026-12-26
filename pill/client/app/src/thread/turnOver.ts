@@ -17,6 +17,9 @@ const marked = new Set<HTMLElement>();
 let frame = 0;
 let settle: ReturnType<typeof setTimeout> | undefined;
 let sizes: ResizeObserver | undefined;
+/** Turns drawn since the last frame, their size watched from the next one (`watchOver`). */
+const drawn = new Set<HTMLElement>();
+let drawnFrame = 0;
 let inside: MutationObserver | undefined;
 
 function read(): void {
@@ -77,11 +80,19 @@ export function watchOver(el: HTMLElement): void {
     if (typeof MutationObserver !== "undefined") inside = new MutationObserver(changed);
   }
   turns.add(el);
-  sizes?.observe(el);
+  // Its size from the next frame: a turn can be drawn while the thread is being told of a resize (follow.ts), and one
+  // watched in that step, as deep as those being told, has the browser raise a ResizeObserver loop error.
+  drawn.add(el);
+  drawnFrame ||= requestAnimationFrame(() => {
+    drawnFrame = 0;
+    for (const n of drawn) sizes?.observe(n);
+    drawn.clear();
+  });
 }
 
 export function leaveOver(el: HTMLElement | undefined): void {
   if (!el || !turns.delete(el)) return;
+  drawn.delete(el);
   sizes?.unobserve(el);
   if (marked.delete(el)) watchInside();
   if (turns.size) return changed();
@@ -89,6 +100,7 @@ export function leaveOver(el: HTMLElement | undefined): void {
   sizes?.disconnect();
   inside?.disconnect();
   cancelAnimationFrame(frame);
+  cancelAnimationFrame(drawnFrame);
   clearTimeout(settle);
-  frame = 0;
+  frame = drawnFrame = 0;
 }

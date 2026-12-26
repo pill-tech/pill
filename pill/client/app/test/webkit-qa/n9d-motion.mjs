@@ -588,11 +588,22 @@ try {
     await p.press(RTE);
     // The tap puts the keyboard up on a device; here the field is given the focus the tap asked for.
     await p.run(`(${RTE}.focus(), true)`);
+    // Into no turn: held at the top, its own entrance (`me-in`), nothing of the engine's. Into the turn that then runs:
+    // at the end, its bubble grows.
+    await p.page.keyboard.type("show me a long stream 600");
+    await p.until(`!${RTE}.hasAttribute('data-empty')`, 3000);
+    await p.forget();
+    await p.press(`document.querySelector('.th form.comp .snd')`);
+    await p.until(`!!document.querySelector('.th .msgs > article.me.me-in')`, 5000).catch(() => null);
+    await sleep(500);
+    const top = await p.seen();
+    check("sent: held at the top, the engine plays nothing on it", !top.some((a) => /\bme\b/.test(a.on)), top);
+    await p.run(`(${RTE}.focus(), true)`);
     await p.page.keyboard.type("Ship it when it is green.");
     await p.until(`!${RTE}.hasAttribute('data-empty')`, 3000);
     await p.forget();
     await p.press(`document.querySelector('.th form.comp .snd')`);
-    await p.until(`window.__n9d.some((a) => /me-snt/.test(a.on))`, 5000).catch(() => null);
+    await p.until(`window.__n9d.some((a) => /\\bme-b\\b/.test(a.on))`, 5000).catch(() => null);
     await sleep(500);
     const seen = await p.seen();
     check("sent: the bubble grows once", seen.filter((a) => /\bme\b/.test(a.on)).length === 1, seen);

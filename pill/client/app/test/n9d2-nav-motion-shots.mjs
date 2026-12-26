@@ -244,7 +244,7 @@ for (const [device, width, height, finger, pad] of [
         if (!pid) throw new Error("the demo's machine was not found to pause");
         process.kill(pid, "SIGSTOP");
         try {
-          await strip("sent-from-home", `${RTE}.closest('.comp').querySelector('.snd')`, { x: 330, y: 0, width: 1110, height: 900 }, { mark: false, grows: "me-snt", rest: false, cols: 2, late: 600 });
+          await strip("sent-from-home", `${RTE}.closest('.comp').querySelector('.snd')`, { x: 330, y: 0, width: 1110, height: 900 }, { mark: false, grows: "me-b", rest: false, cols: 2, late: 600 });
         } finally {
           process.kill(pid, "SIGCONT");
         }

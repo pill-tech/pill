@@ -462,3 +462,33 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
 @media (forced-colors:active){
   .vm,.vd{forced-color-adjust:none}
 }
+
+/* ------------------------------------------------------------ prompt-to-top (thread/promptAnchor.ts)
+   The room below a message just sent: how far down the thread may scroll, from the scroller's top, an empty box out
+   of the turns' flow (`.th-reach`, the scroller's last child; the thread is positioned), so the reply grows into it
+   with nothing moving. Its height is written on it alone (Thread.tsx `markAnchor`), never a value it inherits: nothing
+   else is restyled, and every engine lays it out at its new height the frame it is written (WebKit 26 kept a pseudo
+   element's inherited height a frame or more stale). Unseen (`.sr`, so the turns' "last" skips it, as message-actions.css
+   does), never clipped to its middle, and nothing until a room is drawn.
+   The message comes in under the top of the thread: its words alone rise a little and fade in, never the list around
+   it, and never its own box (where the thread reads it from to hold it at the top). They rise as far as the breath over
+   them (BREATH, 8px) on the app's arriving curve, nearly all of it in the first few frames: its copy, come in its place
+   before the end, takes over with nothing seen to jump. */
+.msgs>.th-reach{position:absolute;top:0;left:0;width:1px;height:0;clip-path:none;visibility:hidden;pointer-events:none}
+@keyframes me-in{from{opacity:0;transform:translateY(8px)}}
+.th .msgs>article.me-in>:not(.sr){animation:me-in var(--u-move) var(--u-ease) both}
+@media (prefers-reduced-motion:reduce){.th .msgs>article.me-in>:not(.sr){animation:none}}
+/* The fold: the words fade out just above the Desk (thread-reading.css, `.desk::before`). With Jump to latest offered, a
+   band laid over the thread's foot on a ground of its own (thread-unified.css `.over`) covers that fade, so the band
+   carries the same one at its own top edge: one fade seen, never two. Never on the band that is the button alone,
+   floating in a wide pane's gutter with no ground (thread-reading.css): the Desk's own shows there. It reaches 4px past
+   the rail, as a turn's icons do; on the phone, the screen's width past the Desk's inset. */
+@media (forced-colors:none){
+  .th:not(.home-th,.fresh)>.desk:not(.term~*):not([data-wide])>.desk-band.over::before,
+  .th:not(.home-th,.fresh)>.desk:not(.term~*)>.desk-band.over[data-says]::before{content:"";position:absolute;inset-inline:-4px;bottom:100%;height:28px;background:linear-gradient(to top,var(--u-ground),transparent);pointer-events:none;animation:desk-dn-in var(--u-fast) linear}
+  .bd .app.r27.phn>.th>.desk>.desk-band.over::before{inset-inline:calc(-1 * var(--phx))}
+}
+/* The Desk as high as a hovered turn (message-actions.css) and after it, wherever Jump to latest is offered: a hovered
+   turn running on under the foot is never drawn over the fade, the band or the button, and Jump to latest takes the
+   press of a pointer come from that turn. Still under the composer's strips, after it (app.css, `.acs`). */
+.bd .app.r27>.th>.desk[data-jump]{z-index:2}

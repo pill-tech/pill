@@ -910,11 +910,12 @@ export function Composer(props: {
    */
   moreHistory?: (beforeSeq: number | null) => Promise<{ items: readonly string[]; oldestSeq: number | null } | null> | null;
   /**
-   * The reader's own Send that the thread draws no `pnd` bubble for (one carrying notes, references or parts placed in
-   * its words; Send now on a queued message): the thread goes to its end, as for any Send of theirs. Never a Queue or
-   * an edit of a queued message.
+   * The reader's own Send that the thread draws no `pnd` bubble for (one of no words, carrying notes or references alone;
+   * one the thread's queue holds; Send now on a queued message): the thread goes to its end, as for any Send of theirs.
+   * Never a Queue or an edit of a queued message. `resent`: a steer refused because no turn runs any more, sent as a
+   * message instead: the reader was taken to the end as it was sent, and it now waits for a turn of its own.
    */
-  onSent?: () => void;
+  onSent?: (resent?: boolean) => void;
 }): JSX.Element {
   // Written from the draft's effect too.
   const [text, setText] = createSignal("", { ownedWrite: true });
@@ -2720,9 +2721,6 @@ export function Composer(props: {
       };
       // A reference refused as nothing is said as what could not be reached, never by its id.
       const reason = (a: unknown) => attachReason(a, { inProject: inProject(), isAssistant, receiver: thread });
-      // Sent (not queued): the thread goes to its end as for any Send of the reader's, whether a bubble is drawn for it
-      // there or not (none for one of no words, nor for one that waits behind the thread's queue).
-      if (how === "send" && !queuesInstead()) props.onSent?.();
       // As a message: it waits for the thread's turn, or starts one. Drawn as sent at Send when a turn takes it now, in
       // the composer's words, chips and all, and known in the hub's once queued (`carriedKey`): never a cleared
       // composer with nothing in the thread while the hub's answer is on its way (#24966). Waiting, the queue lists it
@@ -2736,6 +2734,10 @@ export function Composer(props: {
         if (steered) (steerResent(steered, now), (shown = now ? steered : null));
         // Its comments and references listed under the words from the start, as its copy will list them.
         else if (now && words.trim()) shown = sentNow(thread, words, tagged as unknown as Row[], true, x.notes.length + x.refs.length ? previewAttached(words, x.notes, x.refs, inProject()) : undefined);
+        // Its bubble tells the thread its reader sent it. With none (no words, or one the queue holds), it is told here
+        // and goes to its end, as for a plain Send below; a steer resent is told it waits for a turn of its own.
+        if (steered !== undefined) props.onSent?.(true);
+        else if (!shown && how === "send" && !queuesInstead()) props.onSent?.();
         // Queued in the device's copy under this command's id until the hub's row holds it; refused, it was never on its
         // way to a turn.
         const sent = attached(false);
@@ -2758,6 +2760,8 @@ export function Composer(props: {
         // Refused as a conflict (the turn ended or went back to wait while the page showed it running), it is sent as a
         // message instead, the same bubble standing for it while a turn takes it at once.
         const shown = words.trim() ? steeredNow(thread, words, tagged as unknown as Row[], true) : null;
+        // One of no words is drawn by no bubble: the thread is told here, and goes to its end.
+        if (!shown) props.onSent?.();
         void steerAttached(
           (steer) => (attached(steer).answer as unknown as Promise<SteerAnswer>).then(pinOnOk),
           shown,
@@ -2811,7 +2815,9 @@ export function Composer(props: {
         // a blocking ask, settled with a queue; a running turn is steered instead): no `pnd` bubble tells the thread its
         // reader sent it, so it is told here and goes to its end, as for any Send of theirs (`thread.send_attached`
         // above). Queue, or a pick staged elsewhere, is no Send: it stays where the reader is.
-        if (!shown && !steered && how === "send" && !queuesInstead()) props.onSent?.();
+        // A steer resent had one: the thread is told it waits for a turn of its own now.
+        if (steered) props.onSent?.(true);
+        else if (!shown && how === "send" && !queuesInstead()) props.onSent?.();
         // Queued in the device's copy under this command's id until the hub's row holds it; refused, it was never on its
         // way to a turn.
         sentHere(thread);
