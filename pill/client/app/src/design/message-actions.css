@@ -14,9 +14,10 @@
 .ag[data-over]>.ag-tl{opacity:1}
 @media (any-hover:none){.ag-tl{opacity:1}}
 .ag-tl .ib{width:28px;height:28px}
-/* The thread's last reply (the list's last child but its screen reader's line): its row's box ends 4px over the list's
+/* The thread's last reply (`data-last`, set on the list's last child but its screen reader's line by thread/paneMarks.ts,
+   which says why it is never asked here with `:nth-last-child()`; twice for that one's weight): its row's box ends 4px over the list's
    end, so the icons sit ~19px over the composer, not 35. On a finger's screen it ends on the list's end, whole. */
-.msgs>.ag:nth-last-child(1 of :not(.sr))>.ag-tl{margin-bottom:-16px}
+.msgs>.ag[data-last][data-last]>.ag-tl{margin-bottom:-16px}
 .ma-copy[data-copied]{color:var(--text)}
 .ib.ma-fork[aria-disabled="true"]{opacity:.45;cursor:default}
 
@@ -75,7 +76,7 @@ article.me[data-bub]>.me-tl{margin:0 -7px -8px 0}
 @media (pointer:coarse){
   .me-tl .ib,.ag-tl .ib{width:44px;height:44px}
   .msgs .ag>.ag-tl{margin:-15px 0 0 calc(var(--ag-tl-x,0px) - var(--g))}
-  .msgs>.ag:nth-last-child(1 of :not(.sr))>.ag-tl{margin-bottom:-20px}
+  .msgs>.ag[data-last][data-last]>.ag-tl{margin-bottom:-20px}
   .ag-tl>.ib{--in:calc(var(--g) - var(--j,0) * (40px - var(--p)));place-items:start;padding:14px 0 0 var(--in)}
   .ag-tl>.ib+.ib{--j:1;margin-left:-4px}
   .me-tl>.ib{--in:calc(var(--g) - var(--j,0) * (40px - var(--p)));justify-items:end;padding:0 var(--in) 0 0}
@@ -94,7 +95,7 @@ article.me[data-bub]>.me-tl{margin:0 -7px -8px 0}
 }
 .phn .me-tl .ib,.phn .ag-tl .ib{width:44px;height:44px}
 .phn .msgs .ag>.ag-tl{margin:-15px 0 0 calc(var(--ag-tl-x,0px) - var(--g))}
-.phn .msgs>.ag:nth-last-child(1 of :not(.sr))>.ag-tl{margin-bottom:-16px}
+.phn .msgs>.ag[data-last][data-last]>.ag-tl{margin-bottom:-16px}
 .phn .ag-tl>.ib{--in:calc(var(--g) - var(--j,0) * (40px - var(--p)));place-items:start;padding:14px 0 0 var(--in)}
 .phn .ag-tl>.ib+.ib{--j:1;margin-left:-4px}
 .phn .me-tl>.ib{--in:calc(var(--g) - var(--j,0) * (40px - var(--p)));justify-items:end;padding:0 var(--in) 0 0}
@@ -130,7 +131,10 @@ article.me[data-bub]>.me-tl{margin:0 -7px -8px 0}
    ends 20px under it; a message's starts on its bubble's edge, its glyphs 6px down. The pointer so crosses no gap on
    the way down, and the next row's words stay clear. A pointer needs no finger's 44px. The last turn's row stays in
    the flow (its room over the composer is kept, whole inside the list), as does a versioned message's row, which
-   always shows. A dictated message's row is a typed one's: only its mark, in the bubble, shows at rest. */
+   always shows. A dictated message's row is a typed one's: only its mark, in the bubble, shows at rest.
+   Here the last is asked of the page itself, never of `data-last`: that is told just after the change that drew it, and
+   whatever reads the page in between would find a reply just ended with its row out of the flow, the thread 12px short,
+   and pull up the screen of a reader parked near its end. Elsewhere the row is in the flow either way. */
 @media (any-hover:hover){
   .th .msgs>:is(.ag,article.me[data-bub]):not(:nth-last-child(1 of :not(.sr))){position:relative}
   .th .msgs>:is(.ag,article.me[data-bub]):not(:nth-last-child(1 of :not(.sr))):is(:hover,:focus-within){z-index:2}

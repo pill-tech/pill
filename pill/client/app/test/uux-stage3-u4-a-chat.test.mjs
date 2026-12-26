@@ -193,7 +193,7 @@ test("R4 the transcript: one log named Messages, opening at its foot, in one 760
   assert.match(CHAT, /role="log"\s+aria-label="Messages"/);
   assert.match(CHAT, /class="cccol"/);
   assert.match(CSS, /\.s10k \.cccol\{[^}]*max-width:var\(--u-read\)[^}]*margin-inline:auto/);
-  assert.match(CSS, /\.s10k \.cccol>\*\+\*\{margin-top:14px\}/, "14px between one speaker's cluster and the next");
+  assert.match(CSS, /\.s10k \.cccol>:where\(:not\(:first-child\)\)\{margin-top:14px\}/, "14px between one speaker's cluster and the next");
   assert.match(CSS, /\.s10k \.cccol>\.rn\[data-cont\]\{margin-top:2px\}/, "2px between the runs of one cluster");
   assert.match(CSS, /\.s10k \.rn\{[^}]*gap:2px/, "2px between the bubbles of one run");
   assert.match(CSS, /@media \(any-hover:hover\)\{\.s10k \.cccol>\.rn\+\.rn:not\(\[data-cont\]\):has\(>\.by\)\{margin-top:18px\}\}/, "4px more over a name where the time comes up on hover");

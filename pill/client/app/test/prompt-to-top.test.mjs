@@ -921,3 +921,55 @@ test("a steer no turn took, sent again as a message, still waits for its reply: 
     await app.close();
   }
 });
+
+test("a held prompt lets go of a scroll up that no input made (find in the page, a screen reader), an earlier turn drawn again a while before it; never put back (desktop 1440x900)", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await longThread(app, "Held, and scrolled by the page");
+    // Kept from the hub: no reply comes, so the prompt stays held for as long as this looks.
+    await app.run(HOLD());
+    await sayIn(app, "held while a turn is drawn again");
+    await app.until(AT_TOP("held while a turn is drawn again"), 10_000);
+    // Past the reader's own input (follow.ts `own`, 1.2s): what scrolls from here on is not theirs.
+    await sleep(1_500);
+    assert.equal(await app.run(`${MSGS}.dataset.anchor`), "anchored", "still held");
+    // An earlier turn drawn again, its size the same.
+    assert.ok(
+      await app.run(`(() => {
+        const turn = [...${MSGS}.querySelectorAll(':scope > .ag[data-k]')].pop(), box = turn?.firstElementChild;
+        if (!box) return false;
+        const n = document.createElement('span');
+        n.hidden = true;
+        box.append(n);
+        n.remove();
+        return true;
+      })()`),
+      "a turn drawn again",
+    );
+    await sleep(500);
+    const from = await app.run(`(() => { const s = ${MSGS}, top = s.scrollTop; s.scrollTop = top - 300; return Math.round(top); })()`);
+    await sleep(600);
+    const now = await app.run(STATE("held while a turn is drawn again"));
+    assert.ok(now.anchor !== "anchored" && Math.abs(now.top - (from - 300)) <= 2, `let go of, and left where it was scrolled to: ${J({ from, now })}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a reply parked a little past the screen stays where it is, to the pixel, as its turn ends: its row of actions never out of the thread for a moment, which would pull the screen up (desktop 1440x900, mouse)", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    const id = await longThread(app, "Parked near the end");
+    const mark = `${STREAM_ASK} 600`;
+    await sayIn(app, mark);
+    const parked = await app.until(`(() => { const s = ${STATE(mark)}; return s.anchor === 'parked' && s.jump && s; })()`, 60_000);
+    // Stopped at once: the end is only just past the screen, so a thread shorter for a moment would clamp the scroll.
+    await rest(app.hub, id);
+    await app.until(`!${RUNS(id)} && !!${MSGS}.querySelector(':scope > .ag:last-of-type > .ag-tl')`, 15_000);
+    await sleep(800);
+    const end = await app.run(STATE(mark));
+    assert.ok(end.jump && Math.abs(end.top - parked.top) <= 1, `still parked where it was: ${J({ parked, end })}`);
+  } finally {
+    await app.close();
+  }
+});

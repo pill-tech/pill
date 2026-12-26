@@ -271,7 +271,7 @@ test("C1: a computer step is a work line with a laptop, opened for its kept pict
   const th = source("thread/Thread.tsx");
   assert.match(th, /step\(\) \? "i-laptop"/);
   assert.match(th, /<Show when=\{props\.step\.thumb\}>/);
-  assert.match(th, /return withCua\(withOwnModels\(read\([^;]*\), cuaRead\(\)\.steps, cuaRead\(\)\.notes\);/);
+  assert.match(th, /return keepTurns\(was, withCua\(withOwnModels\(read\([^;]*\), cuaRead\(\)\.steps, cuaRead\(\)\.notes\)\);/);
 });
 
 // ── C3: the wait line, the screen line and the stop for this turn ────────────────────────────────────────────────────

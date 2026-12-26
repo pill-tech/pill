@@ -13,7 +13,7 @@ import { createEffect, createSignal, getOwner, onSettled, runWithOwner } from "s
 import type { Owner } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
-import type { HtmlOptions, PluginConfig, createDomRenderer } from "@pierre/words/html";
+import type { HtmlOptions, PluginConfig, createDomRenderer, createHtmlRenderer } from "@pierre/words/html";
 import "@pierre/words/styles.css";
 import "../design/thread-reading.css";
 import { FILE_HASH, fileHref, filesHashOf, filesPlaceOf, isFileHref, isPillFileHref, parseFileHash } from "../files/threadFile";
@@ -31,16 +31,21 @@ import { announce } from "../shell/Announcer";
 import { codeStop } from "./codeStop";
 import { lessMotion } from "../appearance/motion";
 import { activePalette, activePaletteKey, onPalette } from "../appearance/active";
+import { keptFormatter, resetWordsCache, wordsCacheState } from "./wordsCache";
 
 type Renderer = ReturnType<typeof createDomRenderer>;
-type Make = typeof createDomRenderer;
+/** The renderer that draws on the page, and the formatter it draws from (`keptFormatter` stands before it). */
+interface Make {
+  dom: typeof createDomRenderer;
+  html: typeof createHtmlRenderer;
+}
 
 // The renderer, asked for once; `make()` is set when it is here.
 const [make, setMake] = createSignal<Make | null>(null);
 let asked: Promise<unknown> | undefined;
 /** Starts loading the renderer; called as the app starts, and by the first text drawn. */
 export function loadWords(): void {
-  asked ??= import("@pierre/words/html").then((m) => setMake(() => m.createDomRenderer)).catch(() => (asked = undefined));
+  asked ??= import("@pierre/words/html").then((m) => setMake({ dom: m.createDomRenderer, html: m.createHtmlRenderer })).catch(() => (asked = undefined));
 }
 
 /**
@@ -331,19 +336,22 @@ const HIDDEN_LEAST = 8;
 /**
  * A long code block says how long it is: cut at its height with "Show all 41 lines" under it, in place of a scroller
  * inside the thread's own that ended on what looked like the last line and caught the wheel on its way past. `whole`: the
- * blocks shown whole, by their place, so a repaint keeps them. Measured once laid out, never on a paint.
+ * blocks shown whole, by their place, so a repaint keeps them. Measured once laid out, never on a paint: every block read
+ * first, then every one marked, so a reply of many blocks is laid out once for them all.
  */
 export function foldCode(root: HTMLElement, whole: Set<number>): void {
-  let at = -1;
-  for (const block of root.querySelectorAll<HTMLElement>('[data-markdown="code-block"]')) {
-    const n = ++at;
+  const blocks: Array<{ block: HTMLElement; pre: HTMLElement; open: boolean }> = [];
+  root.querySelectorAll<HTMLElement>('[data-markdown="code-block"]').forEach((block, n) => {
     const pre = block.querySelector<HTMLElement>(":scope > pre");
-    if (!pre) continue;
-    const lines = (pre.querySelector("code")?.textContent ?? "").replace(/\n$/, "").split("\n").length;
-    const line = parseFloat(getComputedStyle(pre).lineHeight) || 18;
+    if (!pre) return;
     const open = whole.has(n);
-    if (!open) block.removeAttribute("data-whole");
-    const hidden = open ? 0 : Math.round((pre.scrollHeight - pre.clientHeight) / line);
+    // Read as it is when cut: one shown whole before is let go of first.
+    if (!open && block.hasAttribute("data-whole")) block.removeAttribute("data-whole");
+    blocks.push({ block, pre, open });
+  });
+  const read = blocks.map(({ pre, open }) => (open ? 0 : Math.round((pre.scrollHeight - pre.clientHeight) / (parseFloat(getComputedStyle(pre).lineHeight) || 18))));
+  blocks.forEach(({ block, pre, open }, i) => {
+    const hidden = read[i]!;
     const long = open || hidden >= HIDDEN_LEAST;
     // A few lines over: shown whole, with nothing to press.
     block.toggleAttribute("data-whole", open || (hidden > 0 && !long));
@@ -351,7 +359,7 @@ export function foldCode(root: HTMLElement, whole: Set<number>): void {
     let more = block.querySelector<HTMLButtonElement>(":scope > .pz-more");
     if (!long) {
       more?.remove();
-      continue;
+      return;
     }
     if (!more) {
       more = document.createElement("button");
@@ -367,10 +375,11 @@ export function foldCode(root: HTMLElement, whole: Set<number>): void {
       });
       block.append(more);
     }
-    const says = open ? "Show less" : `Show all ${lines} lines`;
+    const lines = () => (pre.querySelector("code")?.textContent ?? "").replace(/\n$/, "").split("\n").length;
+    const says = open ? "Show less" : `Show all ${lines()} lines`;
     if (more.textContent !== says) more.textContent = says;
     more.setAttribute("aria-expanded", open ? "true" : "false");
-  }
+  });
 }
 
 // The code highlighter, once: every renderer made before it is ready is
@@ -573,7 +582,11 @@ export function Words(props: {
         ...(wiki ? WIKI : (hub ?? (pictures ? PICTURES : BASE))),
         ...(props.id ? { idPrefix: `${props.id}-` } : {}),
       };
-      r = m(root, { ...options, ...(plugins ? { plugins } : {}) });
+      // How these words are read, for what is kept of them (`wordsCache.ts`): the options above by name, and whether a
+      // project's wiki pictures may be drawn, as that is asked on each paint.
+      const kind = () => (wiki ? "wiki" : hub ? `hub${props.project ? "+" : ""}` : pictures ? "thread" : "words");
+      const given = { ...options, ...(plugins ? { plugins } : {}) };
+      r = m.dom(root, given, keptFormatter(kind, given, m.html));
       r.connect();
       live.set(r, { paint: () => paint(), options });
       paint();
@@ -590,7 +603,10 @@ export function Words(props: {
   // their Copy again, whether each table scrolls (and so takes the focus), the tables watched as they resize, and
   // `onPaint` told again. What the renderer drew is marked as it is drawn (`paint`): it patches its DOM there and then,
   // and nothing adds to it before this frame (its fades only unwrap the words they wrapped), so the chips, links, cells
-  // and lists are not looked for twice.
+  // and lists are not looked for twice. Only for words with something to read once laid out: most of a thread's have no
+  // code, no table and no `onPaint`, and a frame asked for each would be one more per turn as a fling draws them.
+  const LAID = '[data-markdown="code-block"], .pz-tw';
+  const lays = () => !!props.onPaint || watched.size > 0 || !!root.querySelector(LAID);
   let laid = 0;
   const layout = () => {
     laid = 0;
@@ -630,7 +646,7 @@ export function Words(props: {
     markLists(root);
     pictures?.sync(root);
     props.onPaint?.(root);
-    laid ||= requestAnimationFrame(layout);
+    if (!laid && lays()) laid = requestAnimationFrame(layout);
   };
   createEffect(
     () => [props.text, props.live] as const,
@@ -681,5 +697,7 @@ if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
     },
     resetImageCache,
     imageCacheState,
+    resetWordsCache,
+    wordsCacheState,
   };
 }

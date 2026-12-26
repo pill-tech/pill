@@ -110,6 +110,21 @@ describe("the Turn Scrubber's landmarks", () => {
     assert.equal(S.firstWords("```js\nconst a = 1\n```"), "const a = 1", "a fence's own line is no label");
   });
 
+  test("the labels kept are bounded: so many, so many characters in all, one very long never kept, each the same as read afresh", () => {
+    const read = (text) => S.firstWords(text, S.LABEL_MOST + 1).slice(0, 40);
+    const same = (text) => assert.equal(S.firstWords(text).slice(0, 40), read(text));
+    let most = 0;
+    let chars = 0;
+    const seen = () => ((most = Math.max(most, S.labelsState().labels)), (chars = Math.max(chars, S.labelsState().chars)));
+    for (let i = 0; i < S.LABELS_KEPT + 50; i++) (same(`message ${i}`), seen());
+    assert.equal(most, S.LABELS_KEPT, "many short ones: started again at the count");
+    for (let i = 0; i < 60; i++) (same(`long ${i} ${"x".repeat(S.LABEL_EACH - 200)}`), seen());
+    assert.ok(chars > S.LABELS_CHARS / 2 && chars <= S.LABELS_CHARS, `long ones: started again at the characters: ${chars}`);
+    const had = S.labelsState();
+    same(`huge ${"y".repeat(S.LABEL_EACH)}`);
+    assert.deepEqual(S.labelsState(), had, "one very long is not kept");
+  });
+
   test("an empty message and one with nothing are no landmark", () => {
     assert.ok(!all.some((l) => l.id === "p:m2"));
   });

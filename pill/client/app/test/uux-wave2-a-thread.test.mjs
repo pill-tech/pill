@@ -860,9 +860,9 @@ test("S6: a discussion this thread opened is one quiet line after the action tha
 test("#5, #9, #10 and the kept dismissed ask: how the pane reads and shows", () => {
   const thread = source("thread/Thread.tsx");
   // #5: the transcript is read apart from the lines laid over it.
-  assert.match(thread, /const readTurns = createMemo\(/);
+  assert.match(thread, /const readTurns = createMemo<Turn\[\]>\(/);
   // Wave S3b: a working set pairs discussion lines only once every discussion is known (`whole`).
-  assert.match(thread, /const turns = createMemo\(\(\) => withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\);/);
+  assert.match(thread, /const turns = createMemo<Turn\[\]>\(\(was\) => keepTurns\(was, withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\)\);/);
   assert.match(thread, /const jobs = createMemo<BgJob\[\]>\(\(\) => bgJobs\(jobRows\(\)\), \{ equals:/);
   // #9: the ask a discussion was opened about never holds this thread's turn.
   const holds = thread.slice(thread.indexOf("const askHoldsNow"), thread.indexOf("useTrayRows({"));

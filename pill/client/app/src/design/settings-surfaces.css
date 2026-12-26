@@ -256,8 +256,10 @@ html[data-u-at="phone"] .us-page .u-set-col {
 html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec:is(:first-child, :is(.sr, .u-sr):first-child + *) {
   margin-top: 0;
 }
-/* 32 over every part but the first, whatever is over it (a section, or Transcription's switch), as on the desk. */
-html[data-u-at="phone"] .us-page .u-set-col > :not(.sr, .u-sr) ~ * {
+/* 32 over every part but the first, whatever is over it (a section, or Transcription's switch), as on the desk. The first
+   is said by its place: a sibling rule with no class on either side has every long list on the page styled again as one of
+   its children comes or goes (long-thread-scroll-perf.test.mjs). */
+html[data-u-at="phone"] .us-page .u-set-col > :not(:first-child):where(:not(:is(.sr, .u-sr):first-child + *)) {
   margin-top: 32px;
 }
 html[data-u-at="phone"] .us-page .u-set-col > .u-set-lead + .u-set-sec {

@@ -249,9 +249,9 @@ test("the pane draws the wait only with nothing open, and the composer's Stop st
   assert.match(thread, /const currentPieces = createMemo\(\(\) => \{[\s\S]*?pieces\.filter\(\(p\) => shows\(vs, current\(\), p\.seq\)\)/);
   assert.match(thread, /const version = \(\) => picked\(\) \?\? current\(\);/);
   // The transcript is read in its own memo (`readTurns`); the background and discussion lines are laid over it apart.
-  assert.match(thread, /const readTurns = createMemo\(\(\) => \{[\s\S]*?const n = version\(\);[\s\S]*?shows\(vs, n, p\.seq\)/);
+  assert.match(thread, /const readTurns = createMemo<Turn\[\]>\(\(was\) => \{[\s\S]*?const n = version\(\);[\s\S]*?shows\(vs, n, p\.seq\)/);
   // Wave S3b: a working set pairs discussion lines only once every discussion is known (`whole`).
-  assert.match(thread, /const turns = createMemo\(\(\) => withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\);/);
+  assert.match(thread, /const turns = createMemo<Turn\[\]>\(\(was\) => keepTurns\(was, withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\)\);/);
   // The live end: the wait only when the thread waits with nothing open; else Live, running while a turn streams.
   assert.match(thread, /const openSeq = createMemo\(\(\) => openTurnStart\(currentPieces\(\)\)\);/);
   assert.match(thread, /liveEndOf\(row\(\), running\(\), queued\(\) && openSeq\(\) !== null\)/);

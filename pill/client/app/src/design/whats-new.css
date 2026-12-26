@@ -104,7 +104,7 @@
 .plc .pfn-l>li{display:grid;gap:2px;min-width:0}
 .plc .pfn-l b{color:var(--text);font:var(--t-name);overflow-wrap:anywhere}
 .plc .pfn-l span{color:var(--text-2);font:var(--t-ui);text-wrap:pretty;overflow-wrap:anywhere}
-.plc .pfn-l b+span{max-width:62ch}
+.plc .pfn-l span:is(span):where(:not(:first-child)){max-width:62ch}
 /* Tinted from the text colour, so the fold shows on the notes' panel in Dark and in Light alike. */
 .plc .pfn-g{min-width:0;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);border-radius:10px;background:color-mix(in srgb,var(--text) 3%,transparent)}
 .plc .pfn-g>summary{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 10px 0 12px;border-radius:10px;color:var(--text);font:var(--t-name);cursor:pointer;list-style:none}

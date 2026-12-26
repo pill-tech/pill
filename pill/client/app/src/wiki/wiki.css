@@ -374,7 +374,7 @@
 /* a block, never a grid: quotes nest as deep as the words do (a page written to stall the app nests hundreds), and a
    grid inside a grid is laid out again for each level above it */
 .wk .wk-md.pz-w [data-markdown=blockquote]{display:block;margin:0;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-title);font-weight:500;opacity:1}
-.wk .wk-md.pz-w [data-markdown=blockquote]>*+*{margin-top:4px}
+.wk .wk-md.pz-w [data-markdown=blockquote]>:where(:not(:first-child)){margin-top:4px}
 .wk .wk-md.pz-w [data-markdown=blockquote]>:first-child::before{content:"\201C"}
 .wk .wk-md.pz-w [data-markdown=blockquote]>:last-child::after{content:"\201D"}
 

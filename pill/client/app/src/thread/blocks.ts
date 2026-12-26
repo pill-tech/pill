@@ -2054,6 +2054,72 @@ export function headWord(f: HeadFacts): string {
   return STATE.idle!;
 }
 
+/** Whether two pieces of plain data (what the wire carries: lists, objects, words, numbers) say the same. */
+export function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return Number.isNaN(a) && Number.isNaN(b);
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameData(a[i], b[i])) return false;
+    return true;
+  }
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const k of keys) if (!Object.hasOwn(b, k) || !sameData((a as Row)[k], (b as Row)[k])) return false;
+  return true;
+}
+
+/** `now`, each of its members the one `was` held under the same key where `keep` says it still is; `was` itself where all are. */
+function keepEach<T extends { key: string }>(was: readonly T[], now: readonly T[], keep: (old: T, now: T) => T): T[] {
+  let places: Map<string, number> | null = null;
+  // How far the list moved (members read in before these, or let go of), so most are found with no map of them made.
+  let by = 0;
+  let all = was.length === now.length;
+  const out = now.map((t, i) => {
+    let at = i + by;
+    if (was[at]?.key !== t.key) {
+      places ??= new Map(was.map((x, n) => [x.key, n] as const));
+      const found = places.get(t.key);
+      if (found === undefined) return (all = false), t;
+      by = found - i;
+      at = found;
+    }
+    const kept = keep(was[at]!, t);
+    if (kept !== was[i]) all = false;
+    return kept;
+  });
+  return all ? (was as T[]) : out;
+}
+
+const keepItem = (old: WorkItem, now: WorkItem): WorkItem => (sameData(old, now) ? old : now);
+
+function keepBlock(old: Block, now: Block): Block {
+  if (old.kind === "work" && now.kind === "work") {
+    const items = keepEach(old.items, now.items, keepItem);
+    const kept = { ...now, items };
+    return sameData(old, kept) ? old : kept;
+  }
+  return sameData(old, now) ? old : now;
+}
+
+function keepTurn(old: Turn, now: Turn): Turn {
+  if (old.kind === "ag" && now.kind === "ag") {
+    const kept = { ...now, blocks: keepEach(old.blocks, now.blocks, keepBlock) };
+    return sameData(old, kept) ? old : kept;
+  }
+  return sameData(old, now) ? old : now;
+}
+
+/**
+ * The turns just read, each one, each of its blocks and each action in a run of work the very object it was before where
+ * it says the same (`was` itself where nothing changed). The transcript is read whole each time a piece streams in, every
+ * turn made anew: without this, one word at the end redraws, and guesses the height of, every turn above it. Neither list
+ * given is changed.
+ */
+export function keepTurns(was: readonly Turn[] | undefined, now: Turn[]): Turn[] {
+  return was?.length ? keepEach(was, now, keepTurn) : now;
+}
+
 /** A tool call in the background, as a thread's job row says it. */
 export interface BgJob {
   id: string;

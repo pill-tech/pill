@@ -82,6 +82,35 @@ export function withoutIds(text: string): string {
  * (a heading's `#`, a list's `-`, a quote's `>`, emphasis) and any entity id taken off, cut at `most` characters.
  */
 export function firstWords(text: string, most = LABEL_MOST): string {
+  // Every message of a thread is asked again for each piece that streams into its last reply (`buildLandmarks`).
+  if (most !== LABEL_MOST) return readWords(text, most);
+  const had = labels.get(text);
+  if (had !== undefined) return had;
+  const said = readWords(text, most);
+  const size = text.length + said.length;
+  if (size > LABEL_EACH) return said;
+  if (labels.size >= LABELS_KEPT || labelChars + size > LABELS_CHARS) {
+    labels.clear();
+    labelChars = 0;
+  }
+  labels.set(text, said);
+  labelChars += size;
+  return said;
+}
+
+/**
+ * Labels already read, by their message's words: a thread's worth, then started again. At most this many, of at most this
+ * many characters in all (the messages and their labels); one longer than `LABEL_EACH` is read each time.
+ */
+const labels = new Map<string, string>();
+let labelChars = 0;
+export const LABELS_KEPT = 2_000;
+export const LABELS_CHARS = 1 << 20;
+export const LABEL_EACH = LABELS_CHARS >> 4;
+/** How much is kept now: for the tests. */
+export const labelsState = () => ({ labels: labels.size, chars: labelChars });
+
+function readWords(text: string, most: number): string {
   for (const raw of text.split("\n")) {
     let line = raw.trim();
     if (!line) continue;

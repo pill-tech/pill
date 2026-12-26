@@ -246,6 +246,97 @@ test("a new discussion, and a thread with nothing in it yet, take the focus in t
   }
 });
 
+test("held at its end, a turn drawn again that pulls the scroll up unseen never lets go of it; a scroll up with nothing drawn again does, a reply streaming or not", { timeout: 600_000 }, async (t) => {
+  // WebKit lays a turn with a card or a table in it out twice in one layout, short and then whole, and leaves the scroll
+  // where the short one clamped it: a phone opening a long thread was left short of its end, Jump to latest offered. The
+  // clamp is made here by hand, in the same task as the turn is drawn again, so any browser meets it every time.
+  const app = await openApp({ width: 390, height: 844, long: 1, entries: 200, signal: t.signal });
+  try {
+    const id = app.world.long[0];
+    const at = async (what) => {
+      await sleep(400);
+      return { what, ...(await app.run(`(() => { const s = ${MSGS}; return { gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), away: !!document.querySelector('.th .desk-dn') }; })()`)) };
+    };
+    const rest = async () => {
+      for (let i = 0; ; i++) {
+        const r = rows(app.hub, "thread").find((x) => x.id === id);
+        if (r && Number(r.last_seq ?? 0) >= 200 && !r.turn && r.state !== "running") break;
+        if (i > 600) throw new Error("the long history was not told in time");
+        await sleep(500);
+      }
+    };
+    await rest();
+    await app.run(`(__pill.go({ project: __pill.the().row('thread', ${J(id)})?.project ?? null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
+    await app.until(`${MSGS} && ${MSGS}.querySelectorAll(':scope > [data-k]').length > 3 && ${MSGS}.scrollHeight - ${MSGS}.clientHeight - ${MSGS}.scrollTop <= 1`, 60_000);
+    // Opened, and well past it: while a thread opens nothing but the reader's input lets go of its end.
+    await sleep(4_000);
+    // Up by `px` as the browser scrolls, with (`again`) the third turn from the end drawn again in the same task.
+    const pull = (px, again) => app.run(`(() => { const s = ${MSGS}; const all = [...s.querySelectorAll(':scope > [data-k]')]; const c = all[all.length - 3].firstElementChild; if (${again}) c.replaceWith(c.cloneNode(true)); s.scrollTop -= ${px}; return true; })()`);
+    for (const px of [136, 272]) {
+      await pull(px, true);
+      const r = await at(`drawn again, pulled up ${px}`);
+      assert.deepEqual([r.gap <= 1, r.away], [true, false], J(r));
+    }
+    await pull(272, false);
+    const left = await at("scrolled up, nothing drawn again");
+    assert.deepEqual([left.gap > 200, left.away], [true, true], J(left));
+    await app.run(`(document.querySelector('.th .desk-dn').click(), true)`);
+    await app.until(`!document.querySelector('.th .desk-dn') && ${MSGS}.scrollHeight - ${MSGS}.clientHeight - ${MSGS}.scrollTop <= 1`, 15_000);
+    // The reply's own pieces are no turn drawn again: scrolled up just after one, the end is let go of.
+    await sleep(1_500);
+    cmd(app.hub, "thread.send", { thread: id, text: STREAM_LONG });
+    await app.until(`(() => { const a = [...${MSGS}.querySelectorAll(':scope > .ag')].at(-1); return /Part 3/.test(a?.textContent ?? ''); })()`, 60_000);
+    await app.run(`new Promise((done) => { const s = ${MSGS}; const a = [...s.querySelectorAll(':scope > .ag')].at(-1); const m = new MutationObserver((l) => { if (!l.some((r) => r.type === 'childList')) return; m.disconnect(); s.scrollTop -= 300; done(true); }); m.observe(a, { childList: true, subtree: true }); })`);
+    const live = await at("scrolled up as a piece streamed in");
+    assert.deepEqual([live.gap > 200, live.away], [true, true], J(live));
+  } finally {
+    await app.close();
+  }
+});
+
+test("held at its end, a row at the foot gone in the very frame the reader first scrolls up: let go of there, never put back at the end; gone alone, it is held", { timeout: 600_000 }, async (t) => {
+  // A wheel's scroll runs on the compositor and is told to the page before the wheel is: with the thread shorter by a
+  // status row in the same frame, it was taken for the end clamping, and the reader written back to the end for a frame
+  // (thread-scroll.test.mjs' fling on 844x390, now and then). Both made here in one task, with no input told at all.
+  const app = await openApp({ width: 844, height: 390, long: 1, entries: 200, signal: t.signal });
+  try {
+    const id = app.world.long[0];
+    for (let i = 0; ; i++) {
+      const r = rows(app.hub, "thread").find((x) => x.id === id);
+      if (r && Number(r.last_seq ?? 0) >= 200 && !r.turn && r.state !== "running") break;
+      if (i > 600) throw new Error("the long history was not told in time");
+      await sleep(500);
+    }
+    await app.run(`(__pill.go({ project: __pill.the().row('thread', ${J(id)})?.project ?? null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
+    await app.until(`${MSGS} && ${MSGS}.querySelectorAll(':scope > [data-k]').length > 2 && ${MSGS}.scrollHeight - ${MSGS}.clientHeight - ${MSGS}.scrollTop <= 1`, 60_000);
+    await sleep(4_000);
+    // The row in and settled at the end; then out, the scroll up by `px` in the same task: where each frame leaves it.
+    const go = async (px) => {
+      await app.run(`(() => { const s = ${MSGS}; const d = document.createElement('div'); d.id = 'foot-row'; d.style.cssText = 'height:60px;flex:none'; s.append(d); return true; })()`);
+      await app.until(`${MSGS}.scrollHeight - ${MSGS}.clientHeight - ${MSGS}.scrollTop <= 1`, 5_000);
+      await sleep(400);
+      return app.run(`new Promise((done) => {
+        const s = ${MSGS}, h0 = s.scrollHeight;
+        document.getElementById('foot-row').remove();
+        if (${px}) s.scrollTop -= ${px};
+        const want = s.scrollTop, tops = [];
+        (function look() {
+          tops.push(Math.round(s.scrollTop - want));
+          if (tops.length < 20) return void requestAnimationFrame(look);
+          setTimeout(() => done({ shorter: h0 - s.scrollHeight, off: tops.filter((x) => Math.abs(x) > 2), gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), away: !!document.querySelector('.th .desk-dn') }), 200);
+        })();
+      })`);
+    };
+    const alone = await go(0);
+    assert.ok(alone.shorter > 40, `the thread shorter by the row: ${J(alone)}`);
+    assert.deepEqual([alone.gap <= 1, alone.away], [true, false], `the row gone alone: ${J(alone)}`);
+    const up = await go(236);
+    assert.deepEqual([up.off, up.gap > 100, up.away], [[], true, true], `the row gone as the reader scrolls up: ${J(up)}`);
+  } finally {
+    await app.close();
+  }
+});
+
 // --- A fling coasting down to the end, on a clock and frames told by hand ---------------------------------------------
 // thread-scroll.test.mjs flings with one wheel, then only scrolls for about 2 s. Where a message's menu stood open over the
 // thread its scrim took that wheel, the thread never heard the reader, and rightly never held the end the scroll came to.

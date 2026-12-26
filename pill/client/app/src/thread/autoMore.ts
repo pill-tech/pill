@@ -19,8 +19,8 @@ export const NEAR_TOP = 200;
  * How far ahead of the window's top older pieces are asked for while turns are still above those drawn: within this many
  * screens of turns above the range, and never less than `AHEAD_MIN` (px).
  */
-export const AHEAD_VIEWS = 4;
-export const AHEAD_MIN = 3000;
+export const AHEAD_VIEWS = 6;
+export const AHEAD_MIN = 5000;
 
 /** Where the screen is in a thread scrolled up, for an ask ahead of the window's top. */
 export interface Ahead {

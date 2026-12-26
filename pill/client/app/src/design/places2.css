@@ -199,7 +199,7 @@ html[data-u-at="phone"] .upu .upst{grid-auto-columns:auto;justify-content:space-
 :is(.upa,.upr,.upw) .pfn-l>li{display:grid;gap:2px;min-width:0}
 :is(.upa,.upr,.upw) .pfn-l b{color:var(--u-text,var(--text));font:var(--u-t-name,var(--t-name));overflow-wrap:anywhere}
 :is(.upa,.upr,.upw) .pfn-l span{color:var(--u-text-2,var(--text-2));font:var(--u-t-ui,var(--t-ui));text-wrap:pretty;overflow-wrap:anywhere}
-:is(.upa,.upr,.upw) .pfn-l b+span{max-width:62ch}
+:is(.upa,.upr,.upw) .pfn-l span:is(span):where(:not(:first-child)){max-width:62ch}
 /* A folded part is a row of its page that opens in place, never a box: its words on the column's edge, open or closed,
    its count and chevron at the row's end. The desktop draws no lines; on the phone each is a soft panel of its own, as
    every list there is (settings-surfaces.css). */
@@ -270,7 +270,7 @@ html[data-u-at] .us-page .us-col>.us-sec.upw-head>.us-sec-h+.upw-is{margin-top:1
 .us-col>.us-sec+.upr{margin-top:36px}
 html[data-u-at="phone"] .us-page .us-col>:is(.us-sec+.upr,.upr+.us-sec){margin-top:32px}
 .upr .upnb{display:grid}
-.upr .pfnb.upnb>*+*{margin-top:12px}
+.upr .pfnb.upnb>:where(:not(:first-child)){margin-top:12px}
 .upr .pfnb.upnb>.pfn-t+.pfn-p{max-width:64ch;margin-top:8px;font:var(--u-t-read)}
 .upr .pfnb.upnb>:is(*+.pfn-h,.pfn-p+.pfn-l,:not(.pfn-g,.pfn-h)+.pfn-g){margin-top:24px}
 .upr .pfnb.upnb>.pfn-t+.pfn-l{margin-top:16px}

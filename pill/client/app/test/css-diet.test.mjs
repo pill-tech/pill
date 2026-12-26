@@ -183,6 +183,85 @@ test("a thread's turns are contained, and let go while they hold what covers the
   assert.doesNotMatch(css, /\.msgs>\[data-k\]:has\([^)]*\.vhv/, "no rule waits for a full screen that is never in a turn");
 });
 
+test("nothing drawn over the whole window is mounted in a turn, and no `:has()` is asked of the turns themselves", () => {
+  // A turn is a containing block (`contain: layout style`): what fills the window is drawn beside the thread or in the
+  // app's overlay (`openBeside`, DeliverableOverlay), and a file in a turn is only ever its card's crop.
+  const card = readFileSync(join(SRC, "thread/DeliverableCard.tsx"), "utf8");
+  const placed = [...card.matchAll(/placement=(\S+)/g)].map((m) => m[1]);
+  assert.deepEqual(placed, ['"inline"'], "a card in a turn draws its file inline alone");
+  const css = sheets().map(([, c]) => c).join("\n");
+  assert.ok(/\.th \.msgs>\[data-k\]\{contain:layout style\}/.test(css), "turns are contained");
+  assert.doesNotMatch(css, /\.msgs>\[data-k\][^{,]*:has\(/, "a turn drawn or let go of is asked no `:has()` of its own");
+});
+
+/** Every sheet under src, its comments taken out, as `[file, css]`. */
+function sheets(dir = SRC) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? sheets(join(dir, d.name)) : d.name.endsWith(".css") ? [[join(dir, d.name).slice(SRC.length + 1), readFileSync(join(dir, d.name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")]] : []));
+}
+/** Splits at the characters `at` says, outside brackets. */
+function outside(text, at) {
+  const out = [];
+  let cur = "";
+  let depth = 0;
+  for (const c of text) {
+    if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth--;
+    if (depth === 0 && at.test(c)) {
+      out.push([cur, c]);
+      cur = "";
+    } else cur += c;
+  }
+  return [...out, [cur, ""]];
+}
+/** A selector's compounds, each with how it stands to the one before it (` `, `>`, `+`, `~`). */
+function compounds(sel) {
+  const out = [];
+  let how = " ";
+  for (const [c, sep] of outside(sel.trim(), /[\s>+~]/)) {
+    if (c) {
+      out.push([how, c]);
+      how = " ";
+    }
+    if (/[>+~]/.test(sep)) how = sep;
+  }
+  return out;
+}
+
+test("no sheet has every turn on the page styled again as one is drawn or let go of", () => {
+  // Three ways a rule, wherever it is meant for, does that to every list on the page (what each costs was measured with the
+  // thread's own rules and turns, one turn put in and taken out: waves/active #55513):
+  // - Chrome: a sibling rule with no class, id or attribute on either side (`.dph>*+*`, `tr+tr>*`). It is kept as one
+  //   that any added child may match, and what it styles as anything at all: all of the list. `>:where(:not(:first-child))`
+  //   says the same, at the same weight, and is asked of the first child alone.
+  // - Chrome: the thread's own pane asked what it holds with `:has()`. A new discussion's and Home's hold no turns: theirs may.
+  // - WebKit: how far from the end a child is, asked of the thread's own children (thread/paneMarks.ts marks the last).
+  //   Only where nothing hovers (a phone, a tablet): with a pointer the last reply's row is in the flow by it, which must
+  //   be so in the very change that draws it (design/message-actions.css).
+  const FROM_END = /:(?:nth-last-child|nth-last-of-type|last-of-type|only-of-type)\b/;
+  const without = (c) => c.replace(/:not\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, "");
+  const held = (c) => /[.#[]/.test(without(c));
+  const asked = (c) => /^\.th(?![\w-])/.test(c) && /:has\(/.test(c) && !/\.(?:fresh|home-th)(?![\w-])/.test(without(c));
+  for (const c of [".th:has(>.term)", ".th:not(.fresh):has(>.term)", ".th:not(.home-th,.fresh):not(:has(>.term))"]) assert.ok(asked(c), c);
+  for (const c of [".th.fresh[data-calm]:has(>.sy-off:not([hidden]))", ".th.home-th:has(.x)", ".th:not(.fresh)", ".thh:has(.x)"]) assert.ok(!asked(c), c);
+  const bad = [];
+  for (const [file, css] of sheets()) {
+    const hovers = [...css.matchAll(/@media \(any-hover:hover\)\{((?:[^{}]|\{[^{}]*\})*)\}/g)].flatMap(([, b]) => [...b.matchAll(/([^{};]+)\{/g)].flatMap(([, l]) => split(l).map((x) => x.trim())));
+    for (const [, list] of css.matchAll(/([^{};]+)\{/g)) {
+      if (list.trim().startsWith("@")) continue;
+      for (const sel of split(list)) {
+        const parts = compounds(sel);
+        for (const [, c] of parts) if (asked(c)) bad.push(`${file}: asked of the pane: ${sel.trim().slice(0, 140)}`);
+        const subject = parts.at(-1)?.[1] ?? "";
+        parts.forEach(([how, c], i) => {
+          if (i && /[+~]/.test(how) && !held(parts[i - 1][1]) && !held(subject) && !/^(?::is\()?[a-z]/i.test(subject)) bad.push(`${file}: any child, anything: ${sel.trim().slice(0, 140)}`);
+          if (i && how === ">" && /\.msgs\b/.test(parts[i - 1][1]) && FROM_END.test(c) && !hovers.includes(sel.trim())) bad.push(`${file}: from the end, of a turn: ${sel.trim().slice(0, 140)}`);
+        });
+      }
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
 test("the screens off the first screen's path are chunks of their own, preloaded once the app is idle", () => {
   const app = readFileSync(join(SRC, "App.tsx"), "utf8");
   const LAZY = { NeedsYou: "asks/NeedsYou", AskView: "asks/AskView", Outcome: "outcome/Outcome", Board: "board/Board", Usage: "usage/Usage", Assistant: "assistant/Assistant", Files: "files/Files", Queue: "queue/Queue", AgentDiscussions: "agents/AgentDiscussions", ChannelChat: "chat/ChannelChat" };

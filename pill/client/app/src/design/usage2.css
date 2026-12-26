@@ -303,7 +303,7 @@ html[data-u-at="phone"] .uu-notes .uu-link {
   color: var(--u-text-2);
   font: var(--u-t-small);
 }
-.uu-t tbody tr + tr > * {
+.uu-t tbody tr:is(tr):where(:not(:first-child)) > * {
   border-top: 1px solid var(--u-rule);
 }
 .uu-t tfoot > tr > * {

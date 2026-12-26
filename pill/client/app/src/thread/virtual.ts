@@ -19,6 +19,11 @@
 // (`reserve`): read in while turns are still above the range, what it adds
 // above the turn read is taken up there too, so a fling across the window's
 // top runs on untouched as well.
+//
+// A fling outruns turns drawn only as they come near: a phone's flick covers a screen in a tenth of a second, and one
+// slow frame then puts the bare spacer on screen. So how fast the reader scrolls is followed (`pace`): the turns ahead
+// of a fast scroll are drawn further out, those behind it are let go of only once it rests, and a frame's look moves the
+// range once, leaving the rest to the next frame.
 
 import { createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -68,8 +73,54 @@ const HYST = 240;
  * screen (`OVERSCAN_VIEWS` of it), so a fling is drawn and painted ahead of the screen rather than as it comes on. Turns
  * are let go of past half as much again (`HYST` at least).
  */
-const OVERSCAN = 900;
-const OVERSCAN_VIEWS = 1.25;
+const OVERSCAN = 1600;
+const OVERSCAN_VIEWS = 2.25;
+
+/**
+ * With older history still to read in, the window's first turn is drawn only once the screen is this near it (screens, and
+ * px at least), however far ahead the others are: with it drawn there is no spacer left, and a page read in then is put
+ * right by writing the scroll, mid-fling.
+ */
+const FIRST_VIEWS = 1.25;
+const FIRST_MIN = 900;
+
+/** Following the end, how much further up turns are drawn than the overscan: a screen, and never less than this (px). */
+const SLACK_MIN = 900;
+
+/**
+ * How fast the reader scrolls (px a ms) before turns are drawn further ahead (`SLOW`), before it is a fling (`FAST`: a
+ * thumb's flick runs at 4 to 9, reading at well under 1), and from where on they are drawn as far ahead as ever (`FULL`).
+ */
+const SLOW = 0.5;
+const FAST = 1.5;
+const FULL = 4;
+/** How far ahead of a fling at full speed turns are drawn: this many screens, `LEAD_MAX` at most (px). */
+const LEAD_VIEWS = 4.5;
+const LEAD_MAX = 4000;
+/** How much further ahead one look may reach than the look before it (px): the turns ahead come a few a frame. */
+const LEAD_STEP = 700;
+/**
+ * What a look mid-fling draws at once: the screen, as far on as the fling goes in a frame and a half (this many screens
+ * ahead at least, `NEXT_BACK` behind), and `LEAD_STEP` more; the rest of what is wanted comes a step a frame. A frame held
+ * up lets the fling get far: all that is wanted there drawn in one look is another frame held up, and so on for ever.
+ */
+const NEXT_VIEWS = 0.75;
+const NEXT_BACK = 0.25;
+/**
+ * Until a fling rests, the turns behind it are kept this far (screens, and px at least): taking them off the page is work
+ * for a frame that has none to spare, and a flick back finds them there. Past `MOST_DRAWN` turns in all they are let go of
+ * as it goes. That is when the letting go starts, not the most there ever are: what the screen and the fling ahead of it
+ * want is always drawn, so a thread of very short turns has a few more.
+ */
+const TRAIL_VIEWS = 6;
+const TRAIL_MIN = 6000;
+const MOST_DRAWN = 140;
+/**
+ * With no scroll for this long a fling is over (ms), if the next frame finds the scroll where it was; and once it has been
+ * slower than one for `SLOWED_MS`, the reader dragging on from it.
+ */
+const COOL_MS = 160;
+const SLOWED_MS = 600;
 
 /** The screen's height before the pane is laid out (px), and the least it is taken to be. */
 const VIEW = 800;
@@ -104,8 +155,13 @@ const RESERVE_MAX = 80_000;
 const RESERVE_SHARE = 4;
 const RESERVE_TALL = 1.25;
 
-/** How long the scroll is still (no scroll seen, no hand on it) before what the spacer took up is given back (ms). */
-const IDLE_MS = 180;
+/**
+ * How long the scroll is still (no scroll seen, no hand on it) before what the spacer took up is given back (ms), and how
+ * many frames in a row must then find it where it was: a page held up mid-fling hears no scroll for a while either, and
+ * its fling's next scroll comes with the first frame after.
+ */
+const IDLE_MS = 320;
+const CALM_FRAMES = 2;
 
 /**
  * The width the turns' estimates are asked at, in steps this wide (px): a pane dragged wider or narrower a pixel at a
@@ -184,6 +240,8 @@ export function useVirtual<T>(o: {
   bias(): number;
   /** The room made in the spacer above for older history not read in yet (px). */
   reserve(): number;
+  /** The reader is flinging it (`FAST`): what can wait for the scroll to slow should. */
+  flinging(): boolean;
 } {
   // The height of a turn not measured yet. A thread opened at its end, with no guess said, learns it once from the first
   // turns measured there (`record`): short turns (a run of quick messages) are then drawn for the screen in one pass or
@@ -197,10 +255,12 @@ export function useVirtual<T>(o: {
   // Following the end, turns are drawn a screen further up again (and kept that far once let go of): the end let go of
   // by a fling, the first turns drawn above are a screen and more from the end. Drawn closer, a turn shorter than its
   // estimate (they err tall) takes more off the page than the screen is from its end, the end clamps the scroll, and
-  // only a write puts the turn read back: mid-fling, on the frame the end is let go of. Never less than `OVERSCAN`: a
+  // only a write puts the turn read back: mid-fling, on the frame the end is let go of. Never less than `SLACK_MIN`: a
   // short pane (a phone on its side, a keyboard up) is no less far off one turn's estimate than a tall one.
-  const slackFor = (height: number) => (o.overscan === undefined ? Math.max(height, OVERSCAN) : 0);
+  const slackFor = (height: number) => (o.overscan === undefined ? Math.max(height, SLACK_MIN) : 0);
   const sizes = new Map<string, number>();
+  // Counts every change to the heights held (measured, guessed or scaled): what is worked out from them is kept until then.
+  let heights = 0;
   const [version, setVersion] = createSignal(0, { ownedWrite: true });
   const first0 = o.scroller();
   const [view, setView] = createSignal({ top: 0, height: Math.max(MIN_VIEW, first0?.clientHeight || VIEW) }, { ownedWrite: true });
@@ -232,6 +292,7 @@ export function useVirtual<T>(o: {
     const next = Math.max(SCALE_MIN, Math.min(SCALE_MAX, (measured.actual / measured.estimated) * TALL));
     if (Math.abs(next - scale) <= scale * 0.02) return false;
     scale = next;
+    heights++;
     return true;
   };
   // What the spacer above is drawn taller (or shorter) than the turns it stands for: what moved above the turn read,
@@ -299,14 +360,27 @@ export function useVirtual<T>(o: {
   // so the next one still there says how far the list moved.
   let shift = 0;
   let heads: Array<{ k: string; at: number }> = [];
-  // Every turn's key and where it started, as the range was last found: for a front let go of past all of `heads`.
-  let lastKeys: string[] = [];
+  // The turns and where each started, as the range was last found: for a front let go of past all of `heads`.
+  let lastItems: T[] = [];
   let lastOff = new Float64Array(1);
-  // Where each turn starts, from the heights held now.
+  // Where each turn starts, from the heights held now: worked out again only for other turns or other heights, never for
+  // a scroll (a frame of a fling asks several times, over every turn of a long thread).
+  let offAt: { items: T[]; heights: number; off: Float64Array<ArrayBuffer> } | null = null;
   const offsets = (items: T[]) => {
+    if (offAt && offAt.items === items && offAt.heights === heights) return offAt.off;
     const off = new Float64Array(items.length + 1);
     for (let i = 0; i < items.length; i++) off[i + 1] = off[i]! + size(items[i]!);
+    offAt = { items, heights, off };
     return off;
+  };
+  // Where the turn of key `k` is in the list, or -1: where it was last time (`near`) if it still is, else by a map of
+  // them all, made once a list and only when asked.
+  let placesAt: { items: T[]; at: Map<string, number> } | null = null;
+  const indexOf = (items: T[], k: string, near: number) => {
+    const t = items[near];
+    if (t !== undefined && o.key(t) === k) return near;
+    if (placesAt?.items !== items) placesAt = { items, at: new Map(items.map((x, i) => [o.key(x), i] as const)) };
+    return placesAt.at.get(k) ?? -1;
   };
   // What is drawn above the first turn (Show earlier, an ask, the first turn's own margin after them), as last read with
   // the first turn drawn; and what each turn has before it drawn first after the spacer (the gap, its margin: a reply's
@@ -314,7 +388,15 @@ export function useVirtual<T>(o: {
   // where it is with all of them drawn: drawing the first turn or letting it go moves nothing.
   let head = 0;
   const leads = new Map<string, number>();
-  const lead = (item: T | undefined) => (item ? (leads.get(o.key(item)) ?? between()) : between());
+  // What a turn not drawn first yet is taken to have before it once it is (`expect`): scrolled down, the turns above it
+  // let go of, the spacer is then drawn in one go as tall as they were, not a few pixels off and put right after.
+  const expected = new Map<string, number>();
+  const leadOf = (k: string) => leads.get(k) ?? expected.get(k) ?? between();
+  const lead = (item: T | undefined) => (item ? leadOf(o.key(item)) : between());
+  // What each kind of turn (its element's name and class) had before it, drawn first after the spacer: the page may set
+  // two turns closer or further apart than it sets either from the spacer.
+  const kinds = new Map<string, number>();
+  const kindOf = (n: HTMLElement) => (n.className ? `${n.tagName}.${n.className}` : "");
   // A range by the turns it draws, not their places: turns read in above (every index moved) are no other range.
   const pair = (s: Span) => {
     const items = o.items();
@@ -323,7 +405,15 @@ export function useVirtual<T>(o: {
     return `${a ? o.key(a) : ""}:${b ? o.key(b) : ""}`;
   };
   // The first turn drawn and the one after the last, last time, by key: turns read in above or gone keep them.
-  let held: { first: string; last: string } | null = null;
+  let held: { first: string; last: string; start: number; end: number } | null = null;
+  // What was drawn as the last look began: a fling's step is taken from there (`LEAD_STEP`), once a look, however often the
+  // range is found again within it (its spacer put right, what it drew settled). Taken from what is drawn by then, each
+  // time would draw a step more, above the screen, with nothing left to take up what those turns come to but the scroll.
+  let stepFrom: { first: string; last: string; start: number; end: number } | null = null;
+  // The spacer alone is being drawn again, for what moved above (`restore`): the turns drawn stay the ones drawn. Found
+  // again then, at the speed the look just read, the range would draw turns above the screen whose heights nothing but
+  // the scroll is left to take up.
+  let spacing = false;
   // The first turn the look under way drew above the ones drawn as it began (`rangeOf`).
   let keep: string | null = null;
   // A cycle seen (the list moving the range back and forth on its own): until the reader scrolls, the range only grows.
@@ -331,15 +421,99 @@ export function useVirtual<T>(o: {
   // still drawn as they come near, so the screen is never left on a spacer.
   let frozen = false;
   // The first index from which the turns start past `from`, and the first one past `to`.
+  // Both found by halves: where the turns start only ever goes up.
   const startPast = (off: Float64Array, n: number, from: number) => {
-    let i = 0;
-    while (i < n - 1 && off[i + 1]! <= from) i++;
-    return i;
+    let lo = 0;
+    let hi = Math.max(0, n - 1);
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (off[mid + 1]! <= from) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
   };
   const stopPast = (off: Float64Array, n: number, start: number, to: number) => {
-    let i = start + 1;
-    while (i < n && off[i]! < to) i++;
-    return Math.min(i, n);
+    let lo = Math.min(start + 1, n);
+    let hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (off[mid]! < to) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  // How fast the reader scrolls (px a ms, up below 0), smoothed over a few looks; where the scroll was at the last look
+  // and when; how much further than the overscan turns are drawn that way (px).
+  let speed = 0;
+  let paceTop = NaN;
+  let paceAt = 0;
+  // How long the last frame it moved in took (ms).
+  let frameMs = 16;
+  // How many looks in a row found it moved: one alone (a wheel's notch, a key) is no fling, however far it went.
+  let moves = 0;
+  let ahead = 0;
+  // How much further at the most, on a pane `height` tall.
+  const leadFor = (height: number) => Math.max(0, Math.min(LEAD_MAX, Math.round(height * LEAD_VIEWS)) - overFor(height));
+  // A fling under way, from its first fast look until it rests (`cooled`); and which way the last one went (up below 0):
+  // what was drawn ahead of it stays at rest too, for the reader going on that way.
+  let flying = false;
+  let went = 0;
+  let fastAt = 0;
+  let cooled = false;
+  let cooling: ReturnType<typeof setTimeout> | undefined;
+  const flinging = () => flying && Math.abs(speed) >= FAST;
+  // Read at the start of each look. Only the reader's own scroll counts: the list's writes are taken out as they are made
+  // (`go`). True once a fling was over with this look: what was kept behind it is let go of now.
+  const pace = (el: HTMLElement): boolean => {
+    // A caller that says how much is drawn beyond the screen is given that, however fast it is scrolled.
+    if (o.overscan !== undefined) return false;
+    const now = performance.now();
+    const top = el.scrollTop;
+    const by = Number.isFinite(paceTop) ? top - paceTop : 0;
+    const took = now - paceAt;
+    const still = !(Math.abs(by) > STILL);
+    const rest = cooled && still;
+    // Another look in the same frame says nothing of how fast it goes.
+    if (still && !rest && took < 8) return false;
+    paceTop = top;
+    paceAt = now;
+    cooled = false;
+    moves = still ? 0 : moves + 1;
+    if (moves > 1) frameMs = took;
+    const was = flying;
+    if (rest || following()) {
+      speed = ahead = 0;
+      flying = false;
+      moves = 0;
+      if (following()) went = 0;
+    } else if (still) speed *= 0.6;
+    else if (speed === 0 && took > 100) {
+      // The first scroll after a rest (a notch of a wheel, a key, a finger setting off): how long it took is not known.
+      speed = Math.max(-SLOW * 2, Math.min(SLOW * 2, by / 100));
+    } else {
+      // As far as it went in the time it took, however long the frame: a page held up mid-fling is flung on no faster.
+      const v = by / Math.max(4, took);
+      speed = v * speed < 0 ? v / 2 : (speed + v) / 2;
+    }
+    if (moves > 1 && Math.abs(speed) >= FAST) {
+      flying = true;
+      fastAt = now;
+    } else if (now - fastAt > SLOWED_MS) flying = false;
+    if (Math.abs(speed) >= SLOW) went = flying ? Math.sign(speed) : went * speed < 0 ? 0 : went;
+    if (!following()) {
+      const want = (moves > 1 || flying ? leadFor(el.clientHeight) : 0) * Math.max(0, Math.min(1, (Math.abs(speed) - SLOW) / (FULL - SLOW)));
+      ahead = Math.min(want, ahead + LEAD_STEP);
+    }
+    clearTimeout(cooling);
+    cooling = undefined;
+    if (flying) {
+      cooling = setTimeout(() => {
+        cooling = undefined;
+        cooled = true;
+        soon();
+      }, COOL_MS);
+    }
+    return was && !flying;
   };
   const spanOf = (items: T[], off: Float64Array, start: number, end: number): Span => {
     const n = off.length - 1;
@@ -353,28 +527,63 @@ export function useVirtual<T>(o: {
     const total = off[n]!;
     let was: { start: number; end: number } | null = null;
     if (held && !end) {
-      const a = items.findIndex((t) => o.key(t) === held!.first);
-      const b = items.findIndex((t) => o.key(t) === held!.last);
+      const a = indexOf(items, held.first, held.start);
+      const b = indexOf(items, held.last, held.end - 1);
       if (a >= 0 && b >= a) was = { start: a, end: b + 1 };
     }
+    if (spacing && was) return spanOf(items, off, was.start, was.end);
     const over = overFor(height);
-    const from = end ? total - height - over - slackFor(height) : top - over;
-    const to = end ? total : top + height + over;
+    const from = end ? total - height - over - slackFor(height) : top - over - (speed < 0 ? ahead : 0);
+    const to = end ? total : top + height + over + (speed > 0 ? ahead : 0);
     let start = startPast(off, n, from);
     let stop = stopPast(off, n, start, to);
     if (was && frozen) {
       start = Math.min(start, was.start);
       stop = Math.max(stop, was.end);
-    } else if (was) {
+    } else if (was && was.start < stop && was.end > start) {
+      // Kept only where the two meet: past a gap (a jump, a fling a held-up frame let get far) none of what lies between
+      // was drawn, and keeping up to there would draw it.
       const band = Math.max(hystFor(height), head + 200, slackFor(height));
-      start = Math.min(start, Math.max(was.start, startPast(off, n, from - band)));
-      stop = Math.max(stop, Math.min(was.end, stopPast(off, n, start, to + band)));
+      // Flung, neither side is let go of until it rests: only what is a long way behind it, and what is past the band
+      // there once too many are drawn. At rest, what was drawn ahead of the last one is kept.
+      const far = flying ? Math.max(band, TRAIL_MIN, height * TRAIL_VIEWS) : band;
+      const lead = band + leadFor(height);
+      const kept = (up: number, down: number) => {
+        const a = Math.min(start, Math.max(was!.start, startPast(off, n, from - up)));
+        return { a, b: Math.max(stop, Math.min(was!.end, stopPast(off, n, a, to + down))) };
+      };
+      let { a, b } = kept(went < 0 ? Math.max(far, lead) : far, went > 0 ? Math.max(far, lead) : far);
+      if (flying && b - a > MOST_DRAWN) ({ a, b } = kept(speed > 0 ? band : far, speed > 0 ? far : band));
+      start = a;
+      stop = b;
+    }
+    if (!end && !frozen && flinging()) {
+      let a = stepFrom ? indexOf(items, stepFrom.first, stepFrom.start) : -1;
+      let b = stepFrom ? indexOf(items, stepFrom.last, stepFrom.end - 1) : -1;
+      // One of its ends gone (let go of from the window, or drawn again under another key): as many as were drawn, from the
+      // other. Else what is on the page past the screen would be let go of, to be drawn again a step a look.
+      const most = stepFrom ? stepFrom.end - stepFrom.start - 1 : 0;
+      if (a < 0 && b >= 0) a = Math.max(0, b - most);
+      else if (b < 0 && a >= 0) b = Math.min(n - 1, a + most);
+      const next = Math.min(over + ahead, Math.max(height * NEXT_VIEWS, Math.abs(speed) * frameMs * 1.5));
+      const back = height * NEXT_BACK;
+      const up = top - (speed < 0 ? next : back);
+      const down = top + height + (speed > 0 ? next : back);
+      const met = a >= 0 && b >= a && a < stop && b >= start;
+      start = Math.max(start, startPast(off, n, Math.min(met ? off[a]! : up, up) - (speed < 0 ? LEAD_STEP : 0)));
+      stop = Math.min(stop, stopPast(off, n, start, Math.max(met ? off[b + 1]! : down, down) + (speed > 0 ? LEAD_STEP : 0)));
+    }
+    if (start === 0 && n > 1 && (o.older?.() ?? 0) > 0) {
+      const near = o.overscan ?? Math.max(FIRST_MIN, Math.round(height * FIRST_VIEWS));
+      // Drawn already, it is let go of only well past that, as any other is.
+      const past = was?.start === 0 ? Math.max(hystFor(height), head + 200, slackFor(height)) : 0;
+      if (off[1]! <= (end ? total - height - slackFor(height) : top) - near - past) start = 1;
     }
     // A turn this look drew above the screen is never let go of in the same look: drawn taller than it was taken to be,
     // it moves where the screen is among the turns down by as much, and the next pass would let it go (and the one
     // after draw it again).
     if (!end && keep !== null) {
-      const k = items.findIndex((t) => o.key(t) === keep);
+      const k = indexOf(items, keep, start);
       if (k >= 0 && k < start) start = k;
     }
     return spanOf(items, off, start, Math.max(stop, Math.min(start + 1, n)));
@@ -388,7 +597,7 @@ export function useVirtual<T>(o: {
       if (heads.length && now !== heads[0]!.k) {
         let found = false;
         for (const h of heads) {
-          const was = items.findIndex((t) => o.key(t) === h.k);
+          const was = indexOf(items, h.k, 0);
           if (was < 0) continue;
           shift += off[was]! - h.at;
           found = true;
@@ -398,7 +607,8 @@ export function useVirtual<T>(o: {
         // cutting a view held at the live tail back in one step). Where the first turns now were before says how far.
         if (!found) {
           for (let i = 0; i < HEADS && i < items.length; i++) {
-            const was = lastKeys.indexOf(o.key(items[i]!));
+            const k = o.key(items[i]!);
+            const was = lastItems.findIndex((t) => o.key(t) === k);
             if (was < 0) continue;
             shift += off[i]! - lastOff[was]!;
             break;
@@ -406,13 +616,13 @@ export function useVirtual<T>(o: {
         }
       }
       heads = items.slice(0, HEADS).map((t, i) => ({ k: o.key(t), at: off[i]! }));
-      lastKeys = items.map((t) => o.key(t));
+      lastItems = items;
       lastOff = off;
       total = off[items.length]!;
       const end = following();
       if (end) frozen = false;
       const s = rangeOf(items, off, view().top + shift, view().height, end);
-      held = s.end > s.start ? { first: o.key(items[s.start]!), last: o.key(items[s.end - 1]!) } : null;
+      held = s.end > s.start ? { first: o.key(items[s.start]!), last: o.key(items[s.end - 1]!), start: s.start, end: s.end } : null;
       return s;
     },
     // The same range is no change: nothing is drawn again, and no look is asked for.
@@ -460,8 +670,8 @@ export function useVirtual<T>(o: {
   const place = (turn: HTMLElement, n: Element) => (n === turn ? turn.offsetTop : turn.offsetTop + (n.getBoundingClientRect().top - turn.getBoundingClientRect().top));
   // Something that moves on its own (a running row's orbiting dot, anything transformed or animated): its place on
   // screen changes with no turn moving, so it is never what the screen is held by.
-  // Asked once an element in a look (its passes ask again of the same ones): a computed style read in a loop is a
-  // restyle each time anything was drawn in between.
+  // Asked once an element in a look (its passes ask again of the same ones), and once in a whole fling: a computed style
+  // read in a loop is a restyle each time anything was drawn in between.
   let still: WeakMap<Element, boolean> | null = null;
   const moving = (c: Element) => {
     if (typeof getComputedStyle !== "function") return false;
@@ -488,7 +698,17 @@ export function useVirtual<T>(o: {
     let n: Element = a;
     for (let depth = 0; depth < 12; depth++) {
       let next: Element | null = null;
-      for (const c of n.children) {
+      const all = n.children;
+      // Down the page in order: the ones wholly above are passed over by halves, a long reply's paragraphs many (one
+      // out of the flow among them may answer for the wrong half: what is found is then a little further down).
+      let lo = 0;
+      for (let hi = all.length; hi - lo > 8; ) {
+        const mid = (lo + hi) >>> 1;
+        if (all[mid]!.getBoundingClientRect().bottom <= edge) lo = mid + 1;
+        else hi = mid + 1;
+      }
+      for (let i = lo; i < all.length; i++) {
+        const c = all[i]!;
         const r = c.getBoundingClientRect();
         if (r.height <= 0 || r.bottom <= edge || moving(c)) continue;
         next = c;
@@ -571,9 +791,12 @@ export function useVirtual<T>(o: {
   let wrote = NaN;
   // Scrolls to `to`, only if it is a move at all; `height` and `view`, what the write was worked out from, if read for it.
   const go = (el: HTMLElement, to: number, height?: number, view?: number) => {
-    if (!(Math.abs(to - el.scrollTop) > STILL)) return;
+    const was = el.scrollTop;
+    if (!(Math.abs(to - was) > STILL)) return;
     el.scrollTop = to;
     wrote = el.scrollTop;
+    // The list's own write is no part of how fast the reader scrolls (`pace`).
+    paceTop += wrote - was;
     o.onAdjust?.(el.scrollTop, height, view);
   };
   // Put back where the screen was before the page was brought up to date (`flush`), if that alone pulled it up. This
@@ -614,15 +837,18 @@ export function useVirtual<T>(o: {
   };
   // The page brought up to date with what the list says now (the spacer's height), outside a look too: the list's own
   // watch of what it draws is not told (it would put back what this is putting back).
-  const apply = () => {
+  // `only`: the spacer alone (`spacing`).
+  const apply = (only = false) => {
     const el = o.scroller();
     const before = el && !following() && shown(el) ? el.scrollTop : NaN;
     setVersion((x) => x + 1);
     const was = looking;
     looking = true;
+    spacing = only;
     try {
       flush();
     } finally {
+      spacing = false;
       looking = was;
       if (!was) lineAt = null;
     }
@@ -661,14 +887,16 @@ export function useVirtual<T>(o: {
     }
     const a = anchor;
     let to = a ? target(el, a) : undefined;
-    // Taken away with none of the turns held still drawn: the screen had come down in that room, far from them (a
-    // scrollbar's track clicked, its thumb dragged fast, an indicator scrubbed). The window's top is put on screen:
-    // never left for the end to clamp the scroll, the page that much shorter. Only with a turn held (`anchor`): none
+    // Taken away with none of the turns held still drawn: the screen had come down far from them, in that room (a
+    // scrollbar's track clicked, its thumb dragged fast, an indicator scrubbed) or past it (a fling that outran the turns
+    // drawn). It is put where it is among the turns (`view`, as the range was found from it), the room gone from above
+    // them: in the room itself, the window's top; past it, the turns the reader flung to, never the top for them.
+    // Never left for the end to clamp the scroll, the page that much shorter. Only with a turn held (`anchor`): none
     // held, the list was following the end, and the screen is left where it is.
     // Never as the window's oldest pieces are let go of (`after` rose, the run keeping to its bound): with `after` told,
     // `target` already answers then (by what the page grew or shrank), so this only guards a `target` that ever gives
     // nothing after `after` rose; the top of the thread is no place the reader went.
-    if (to === undefined && dropped && a && !(o.after && afterNow() > a.after)) to = 0;
+    if (to === undefined && dropped && a && !(o.after && afterNow() > a.after)) to = Math.max(0, Math.round(view().top + shift + head + padTop(el)));
     if (to === undefined) return;
     const d = to - el.scrollTop;
     if (!(Math.abs(d) > STILL)) return;
@@ -684,7 +912,7 @@ export function useVirtual<T>(o: {
       const want = sp ? Math.max(0, Math.round(sp.offsetHeight - d)) : 0;
       const by = sp ? want - s.spacer : -d;
       bias += by;
-      if (absorb === "flush") apply();
+      if (absorb === "flush") apply(true);
       else {
         if (sp) sp.style.height = `${want}px`;
         setVersion((x) => x + 1);
@@ -720,16 +948,24 @@ export function useVirtual<T>(o: {
     return hold(el);
   };
 
-  // Where the thread's content starts in what scrolls (its padding).
+  // Where the thread's content starts in what scrolls (its padding), read again once the pane is another size or a resize
+  // is told (its padding alone changed, too: Find opened over it, follow.ts): a style read in each pass of each frame is a
+  // restyle each time a turn was drawn in between.
+  let padAt: { el: HTMLElement; w: number; h: number; top: number } | null = null;
   const padTop = (el: HTMLElement) => {
     if (typeof getComputedStyle !== "function") return 0;
+    const w = el.clientWidth;
+    const h = el.clientHeight;
+    if (padAt && padAt.el === el && padAt.w === w && padAt.h === h) return padAt.top;
     const p = parseFloat(getComputedStyle(el).paddingTop);
-    return Number.isFinite(p) ? p : 0;
+    padAt = { el, w, h, top: Number.isFinite(p) ? p : 0 };
+    return padAt.top;
   };
   // Each drawn turn's height is the distance to the next one's top, so the
   // gap and margins between turns are counted once. With the first turn
   // drawn, what is above it is read too; with the spacer above, what the
-  // first turn drawn has before it after the spacer.
+  // first turn drawn has before it after the spacer. What each turn after it
+  // would have there is taken from its kind, or from what it has now.
   const record = (el: HTMLElement, nodes: NodeListOf<HTMLElement> = drawn(el)) => {
     let changed = false;
     // Opened at its end with nothing measured yet: the guess is learned from what this measures (`guess`).
@@ -738,7 +974,6 @@ export function useVirtual<T>(o: {
     const s = span();
     const first = nodes[0];
     const items = o.items();
-    let byKey: Map<string, T> | undefined;
     if (first && items[s.start] && first.dataset.k === o.key(items[s.start]!)) {
       if (s.start === 0) {
         const h = first.offsetTop - padTop(el);
@@ -752,10 +987,10 @@ export function useVirtual<T>(o: {
         // A gap and a margin, never more: a spacer drawn otherwise than said is not learned from look after look.
         const l = Math.max(-2 * BETWEEN, Math.min(4 * BETWEEN, read));
         const k = first.dataset.k!;
-        if (Math.abs((leads.get(k) ?? between()) - l) > STILL) {
-          leads.set(k, l);
-          changed = true;
-        }
+        if (Math.abs(leadOf(k) - l) > STILL) changed = true;
+        leads.set(k, l);
+        const kind = kindOf(first);
+        if (kind) kinds.set(kind, l);
       }
     }
     for (let i = 0; i < nodes.length; i++) {
@@ -767,8 +1002,7 @@ export function useVirtual<T>(o: {
       const had = sizes.get(k);
       // Its first measurement against its estimate (not the last turn drawn: its height is only its box's).
       if (had === undefined && o.estimateItem && b) {
-        byKey ??= new Map(items.map((t) => [o.key(t), t] as const));
-        const item = byKey.get(k);
+        const item = items[indexOf(items, k, s.start + i)];
         if (item !== undefined) {
           measured.actual += h;
           measured.estimated += estimated(item);
@@ -778,7 +1012,16 @@ export function useVirtual<T>(o: {
       // Measured for the first time: kept whatever it is (a turn's own estimate is not the one guess), and a change unless
       // it is as tall as the one guess was.
       if (had === undefined ? o.estimateItem !== undefined || Math.abs(guess - h) > STILL : Math.abs(had - h) > STILL) changed = true;
-      if (had === undefined || Math.abs(had - h) > STILL) sizes.set(k, h);
+      if (had === undefined || Math.abs(had - h) > STILL) {
+        sizes.set(k, h);
+        heights++;
+      }
+      if (b && !leads.has(b.dataset.k!) && !expected.has(b.dataset.k!)) {
+        // A member's message sets the turn after it closer than the spacer will (design/message-actions.css, on a finger's
+        // screen or with its versions): what that turn has before it now says nothing of what it will have.
+        const gap = kinds.get(kindOf(b)) ?? (a.classList?.contains("me") ? undefined : Math.max(-2 * BETWEEN, Math.min(4 * BETWEEN, h - a.offsetHeight)));
+        if (gap !== undefined) expected.set(b.dataset.k!, gap);
+      }
     }
     // Following the end, the scroll is written each look: the estimates' scale is learned there.
     if (following() && relearn()) changed = true;
@@ -788,6 +1031,7 @@ export function useVirtual<T>(o: {
         const mean = Math.max(LEARN_MIN, Math.min(LEARN_MAX, sum / nodes.length));
         if (Math.abs(mean - guess) > STILL) {
           guess = mean;
+          heights++;
           changed = true;
         }
       }
@@ -808,13 +1052,20 @@ export function useVirtual<T>(o: {
   // The summed heights before turn `start`, as the list holds them now.
   const heightTo = (start: number) => {
     const items = o.items();
-    let h = 0;
-    for (let i = 0; i < start && i < items.length; i++) h += size(items[i]!);
-    return h;
+    return offsets(items)[Math.min(start, items.length)]!;
   };
   // A thread not laid out (its pane hidden) has nothing to hold or measure: the list leaves it alone until it is shown
   // again.
   const shown = (el: HTMLElement) => el.clientHeight > 0 && el.clientWidth > 0;
+  // Part of the screen past the turns drawn, with turns there to draw: a spacer on screen.
+  const bare = (el: HTMLElement, nodes: NodeListOf<HTMLElement>) => {
+    const s = span();
+    const top = el.scrollTop;
+    const first = nodes[0];
+    const last = nodes[nodes.length - 1];
+    if (!first || !last) return o.items().length > 0;
+    return (s.start > 0 && first.offsetTop > top) || (s.end < o.items().length && last.offsetTop + last.offsetHeight < top + el.clientHeight);
+  };
   // Where the screen's top is among the turns (0 at the first turn's top), as drawn now: the first turn drawn is where
   // the heights held put it (`spacer`), so what the spacer or the head is made up of never moves the range.
   const listTop = (el: HTMLElement, nodes: NodeListOf<HTMLElement> = drawn(el)) => {
@@ -830,7 +1081,7 @@ export function useVirtual<T>(o: {
     const el = o.scroller();
     if (!el || !shown(el)) return;
     looking = true;
-    still = new WeakMap();
+    if (!still || !flying) still = new WeakMap();
     try {
       // Scrolled by the reader (or the page) since the list last put it: whatever cycle was seen is over.
       if (!(Math.abs(el.scrollTop - wrote) <= STILL)) {
@@ -841,6 +1092,9 @@ export function useVirtual<T>(o: {
           setVersion((x) => x + 1);
         }
       }
+      // A fling over: what was kept behind it is let go of (`rangeOf`), the turn read still.
+      let trim = pace(el);
+      stepFrom = held;
       // What the spacer took up given back, the scroll at rest: the spacer drawn as tall as the turns it stands for, and
       // the turn read put back by one write (`restore`, told not to take it up again).
       let absorb: Absorb = "flush";
@@ -856,7 +1110,11 @@ export function useVirtual<T>(o: {
         // The scroll moved since it was asked for (its scroll event not heard yet), or a hand came on it: not given
         // back now, the wait started again.
         if (owed() && !following() && (o.hand?.() || !(Math.abs(el.scrollTop - dueTop) <= STILL))) arm();
-        else if (owed() && !following()) {
+        // Still where it was in this frame: and in the next one, then it is a rest.
+        else if (owed() && !following() && ++calm < CALM_FRAMES) {
+          due = true;
+          soon();
+        } else if (owed() && !following()) {
           const want = reserveWant();
           const kept = reserve + bias;
           // Still about as much room as older history wants, with what the spacer took up (older pieces read in take
@@ -896,7 +1154,10 @@ export function useVirtual<T>(o: {
         // The measurements against the estimates start again at any other width (each turn is measured again); the
         // estimates themselves only at another step of it (`estimateWidth`).
         if (Math.abs(w - width) > STILL) measured = { actual: 0, estimated: 0, n: 0 };
-        if (estimateWidth(w) !== estimateWidth(width || width0)) estimates = new WeakMap();
+        if (estimateWidth(w) !== estimateWidth(width || width0)) {
+          estimates = new WeakMap();
+          heights++;
+        }
         width = w;
         width0 = 0;
       }
@@ -907,17 +1168,27 @@ export function useVirtual<T>(o: {
         measured = { actual: 0, estimated: 0, n: 0 };
         estimates = new WeakMap();
         leads.clear();
+        kinds.clear();
+        padAt = null;
       }
       // Another size of pane: the range held as it was may no longer cover it.
       if (stale || Math.abs(view().height - el.clientHeight) > STILL) frozen = false;
+      // Flung, the range moves once a frame, the turns it draws measured in the next: they are drawn well ahead of the
+      // screen, and every pass more is the page laid out again within this frame. Not with a spacer on screen: then as
+      // many as at rest.
+      let most = flinging() && !stale ? 1 : PASSES;
       let pass = 0;
-      for (; pass < PASSES; pass++) {
+      for (; pass < most; pass++) {
         // Where the screen is among the turns, from the heights held once measured again: turns above the screen measured
         // again change the spacer once drawn, and the screen with it (put back after), so the range is found from where
         // the screen will be, not where it was.
-        if (stale) sizes.clear();
-        const grew = record(el, nodes) || stale;
-        stale = false;
+        if (stale) {
+          sizes.clear();
+          expected.clear();
+          heights++;
+        }
+        const grew = record(el, nodes) || stale || trim;
+        stale = trim = false;
         const top = listTop(el, nodes);
         const height = el.clientHeight;
         const v = view();
@@ -958,6 +1229,7 @@ export function useVirtual<T>(o: {
           break;
         }
         seen.add(k);
+        if (pass + 1 === most && most < PASSES && bare(el, nodes)) most = PASSES;
       }
       // The list moving the range back to one it moved it from on its own, look after look (each one's write to the
       // scroll asking for the next), is a cycle too.
@@ -967,14 +1239,16 @@ export function useVirtual<T>(o: {
       if (cycle && !following()) {
         frozen = true;
         frames = 0;
-      } else if (pass === PASSES) {
+      } else if (pass === most) {
         // Still moving: the rest in the next frame, for so many frames; then the next scroll or resize looks again.
         if (++frames < FRAMES) soon();
         else frames = 0;
       } else frames = 0;
+      // Whatever moved the scroll within a look was the list, or the page clamping it: none of it the reader's (`pace`).
+      paceTop = el.scrollTop;
     } finally {
       looking = false;
-      still = null;
+      if (!flying) still = null;
       lineAt = null;
       keep = null;
     }
@@ -989,6 +1263,8 @@ export function useVirtual<T>(o: {
     idle = undefined;
     clearTimeout(fresh);
     fresh = undefined;
+    clearTimeout(cooling);
+    cooling = undefined;
   });
 
   // The member's text size, density or reading width changed: every turn stands otherwise, seen by the next look.
@@ -1002,10 +1278,13 @@ export function useVirtual<T>(o: {
   // Where the scroll was as the give-back was asked for: moved by the look that would give it back, it is no rest (a
   // fling's scroll held up behind a long task, heard only after the wait ran out).
   let dueTop = NaN;
+  // How many frames in a row have found it there since (`CALM_FRAMES`).
+  let calm = 0;
   let idle: ReturnType<typeof setTimeout> | undefined;
   const idleMs = o.idleMs ?? IDLE_MS;
   const ask = () => {
     due = true;
+    calm = 0;
     dueTop = o.scroller()?.scrollTop ?? NaN;
     soon();
   };
@@ -1038,6 +1317,7 @@ export function useVirtual<T>(o: {
   const resized = () => {
     const el = o.scroller();
     if (!el || looking || !shown(el)) return;
+    padAt = null;
     if (!following()) settle(el);
     soon();
   };
@@ -1127,5 +1407,5 @@ export function useVirtual<T>(o: {
     soon();
   };
 
-  return { span, scrolled, measure: soon, resized, capture, rested, guessed: () => guess, bias: () => bias, reserve: () => reserve };
+  return { span, scrolled, measure: soon, resized, capture, rested, guessed: () => guess, bias: () => bias, reserve: () => reserve, flinging };
 }

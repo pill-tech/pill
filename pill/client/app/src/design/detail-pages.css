@@ -32,7 +32,7 @@
 /* Its summary: name, state and the controls that act on the whole of it on one line; what it is for under the name;
    then what goes wrong with its fix, then the facts. */
 .dph{display:grid;gap:0;min-width:0}
-.dph>*+*{margin-top:12px}
+.dph>:where(:not(:first-child)){margin-top:12px}
 .dph .dpt{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-height:32px;min-width:0}
 .dph .dpn{flex:0 1 auto;min-width:0;margin:0;overflow-wrap:anywhere;font:var(--t-title);letter-spacing:-.01em}
 .dph .dpc{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-left:auto}

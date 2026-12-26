@@ -162,6 +162,8 @@ import {
   turnFailure,
   unlistedLine,
   waitsByAction,
+  keepTurns,
+  sameData,
   withBackground,
   withDiscussions,
   hasDiscussionAction,
@@ -204,6 +206,7 @@ import { OPEN_MS, createThreadFollow } from "./follow";
 import { leaveOver, watchOver } from "./turnOver";
 import { BREATH, IDLE, awaits as anchorAwaits, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
 import type { PromptAnchor, SentUnheld } from "./promptAnchor";
+import { markLast } from "./paneMarks";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
@@ -2694,7 +2697,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const version = () => picked() ?? current();
   // The thread's tool calls in the background (T4): its job rows, the member's own terminal runs left out (`bgJobs`).
   const { rows: jobRows, loaded: jobsLoaded } = useRowsLoaded("job", () => ({ kind: "job", where: { thread: props.id }, order: [{ field: "at" }] }));
-  const jobs = createMemo<BgJob[]>(() => bgJobs(jobRows()), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  const jobs = createMemo<BgJob[]>(() => bgJobs(jobRows()), { equals: sameData });
   // The threads it started (S6, T4): its discussions with Hive get a line in the flow (gap G32), in the order they were
   // made; what runs of them is counted in the background group.
   const { rows: startedRows, loaded: startedLoaded } = useChildThreadsLoaded(
@@ -2722,7 +2725,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       const n = version();
       return readCua(vs.length ? pieces.filter((p) => shows(vs, n, p.seq)) : pieces, props.id);
     },
-    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+    { equals: sameData },
   );
   // The transcript read once per window or version; the background and discussion lines laid over it apart, so a job
   // row or a child thread that moves never reads the whole transcript again.
@@ -2730,12 +2733,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // thread itself, and stay the member's side; anywhere else such a message is one the thread sent itself.
   // Read from the device's copy at once, as `messageable` is: the watched row comes an effect later.
   const legacyChannel = createMemo(() => isLegacyChannelThread(row() ?? the().row("thread", props.id)));
-  const readTurns = createMemo(() => {
+  // Every turn that says what it said before is the object it was (`keepTurns`), here and once the lines are laid over
+  // them: a piece streamed in changes the turn it is in, and nothing is drawn or guessed again for the ones above it.
+  const readTurns = createMemo<Turn[]>((was) => {
     const pieces = (window() as Window | undefined)?.pieces ?? [];
     const vs = versions();
     const n = version();
     // Computer use's steps and notes (C1, C2) laid in by time: the turn reader leaves their entries out.
-    return withCua(withOwnModels(read(vs.length ? pieces.filter((p) => shows(vs, n, p.seq)) : pieces, props.id, { legacyChannel: legacyChannel() })), cuaRead().steps, cuaRead().notes);
+    return keepTurns(was, withCua(withOwnModels(read(vs.length ? pieces.filter((p) => shows(vs, n, p.seq)) : pieces, props.id, { legacyChannel: legacyChannel() })), cuaRead().steps, cuaRead().notes));
   });
   // On a hub that narrows pages (Wave S3c, `threads_page_filters`), once a turn opened a discussion the threads this one
   // started are read from the hub (`originThread`): settled ones and another project's too, which no id the device holds
@@ -2747,7 +2752,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const s = originPage.state();
     return s.started && !s.loading && !s.stale && s.error === null && !s.hasMore && openedRows().length >= s.loaded;
   });
-  const turns = createMemo(() => withDiscussions(withBackground(readTurns(), jobs()), started(), { whole: !workingSetActive() || originComplete() }));
+  const turns = createMemo<Turn[]>((was) => keepTurns(was, withDiscussions(withBackground(readTurns(), jobs()), started(), { whole: !workingSetActive() || originComplete() })));
   // The pieces of the version that runs (`current`), whichever the reader looks at: whether a turn is open is that
   // version's, so an older version opened at a switcher neither hides a turn that streams nor opens one left behind.
   const currentPieces = createMemo(() => {
@@ -3922,6 +3927,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     // The page let go of the end itself (Find revealing a match, a card or a reading walked to, a row kept in place): a
     // prompt held at the top is let go of with it, its room left to ebb, so nothing streaming in puts the screen back.
     onLetGo: () => anchorLetGo(),
+    streaming: () => untrack(live),
     onStuckChange: (stuck) => {
       // The reader scrolled away from a prompt held at the top: let go of, the room below left to ebb as they read up.
       // Back down to the end of a reply parked below the fold: followed again.
@@ -4196,6 +4202,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     if (anchorFrame) cancelAnimationFrame(anchorFrame);
     if (arming) cancelAnimationFrame(arming);
     anchorFrame = arming = 0;
+  });
+  // Before the look below: the last turn is marked first, so a held prompt is measured with the turns as they are drawn.
+  onSettled(() => {
+    const list = scroller;
+    if (!list) return;
+    return markLast(list);
   });
   // The thread's own children come and go (the bubble drawn as sent taken away as its copy comes, drawn elsewhere in
   // the list): looked at before the frame is drawn, while a prompt is held, so its copy is held at the top from the
@@ -5031,18 +5043,33 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const top = id === null ? undefined : r.tops.get(id);
     return at(id, top !== undefined && top >= r.land - 24);
   };
-  // Read once a frame as the pane scrolls, only while the rail or the Outline is drawn.
+  // Read once a frame as the pane scrolls, only while the rail or the Outline is drawn; flung, a few times a second (every
+  // landmark's place is read for it), and once more as the fling ends.
+  const MARK_FLING_MS = 120;
   let markFrame = 0;
+  let markWait: ReturnType<typeof setTimeout> | undefined;
+  let markedAt = -Infinity;
   const scheduleActive = () => {
-    if (markFrame || !(untrack(railOn) || untrack(outlineOpen))) return;
+    if (markFrame || markWait !== undefined || !(untrack(railOn) || untrack(outlineOpen))) return;
+    const wait = list.flinging() ? markedAt + MARK_FLING_MS - performance.now() : 0;
+    if (wait > 0) {
+      markWait = setTimeout(() => {
+        markWait = undefined;
+        scheduleActive();
+      }, wait);
+      return;
+    }
     markFrame = requestAnimationFrame(() => {
       markFrame = 0;
+      markedAt = performance.now();
       readActive();
     });
   };
   onCleanup(() => {
     if (markFrame) cancelAnimationFrame(markFrame);
     markFrame = 0;
+    clearTimeout(markWait);
+    markWait = undefined;
   });
   onSettled(() => {
     const el = scroller;
@@ -5695,6 +5722,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             };
             // Its row holds the versions' switcher: the next turn takes no margin of its own (message-actions.css).
             const [versioned, setVersioned] = createSignal(false, { ownedWrite: true });
+            // Read from the messages before it, so asked again with every piece that streams in: told only as it changes.
+            const tagged = createMemo(() => taggedModels(turns(), t()), { equals: (a, b) => a.size === b.size && [...a].every((x) => b.has(x)) });
             return (
               <Switch
                 fallback={
@@ -5777,7 +5806,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                     harness={str(row()?.harness) || null}
                     model={str(row()?.model) || null}
                     messageable={messageable()}
-                    tagged={taggedModels(turns(), t())}
+                    tagged={tagged()}
                     workOpen={(key) => openWork().has(key)}
                     onToggleWork={toggleWork}
                     onInspect={openRun}

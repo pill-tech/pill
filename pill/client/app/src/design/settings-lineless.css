@@ -92,7 +92,7 @@ html[data-u-at="desk"] .us-page .us-col > .us-lead + .us-sec {
 html[data-u-at="desk"] .us-page .u-set-col {
   gap: 0;
 }
-html[data-u-at="desk"] .us-page .u-set-col > * + * {
+html[data-u-at="desk"] .us-page .u-set-col > :where(:not(:first-child)) {
   margin-top: 32px;
 }
 html[data-u-at="desk"] .us-page .u-set-col > * + .u-set-sec {

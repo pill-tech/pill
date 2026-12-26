@@ -17,8 +17,8 @@
 :where(.th .ask) input:is(.md :where(input)){position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 :where(.th .ask) span:is(.md :where(span)){display:grid;place-items:center;min-height:36px;padding:0 14px;border-radius:var(--u-r-pill);opacity:.7;font:500 13px/1.25 var(--font-sans,system-ui,sans-serif);white-space:nowrap}
 :where(.th .ask) span:is(.md label:hover :where(span)){opacity:1}
-:where(.th .ask) span:is(.md input:checked+:where(span)){background:var(--muted,rgba(128,128,128,.2));opacity:1}
-:where(.th .ask) span:is(.md input:focus-visible+:where(span)){outline:2px solid var(--primary,currentColor);outline-offset:-2px}
+:where(.th .ask) span:is(:where(.md) input[type]:checked+:where(span)){background:var(--muted,rgba(128,128,128,.2));opacity:1}
+:where(.th .ask) span:is(:where(.md) input[type]:focus-visible+:where(span)){outline:2px solid var(--primary,currentColor);outline-offset:-2px}
 
 :where(.th .ask) .box,.box:where(.th .ask){background:var(--muted,rgba(128,128,128,.16));padding:16px;border-radius:var(--radius,12px);min-width:0}
 :where(.th .ask) .scroll,.scroll:where(.th .ask){overflow-x:auto;border-radius:var(--u-r-panel);scrollbar-width:thin}
@@ -99,8 +99,8 @@
 :where(.th .ask) input:is(.seg :where(input)){position:absolute;inset:-6px 0;width:100%;height:calc(100% + 12px);margin:0;opacity:0;cursor:pointer}
 :where(.th .ask) span:is(.seg :where(span)){display:grid;place-items:center;height:20px;padding:0 8px;border-radius:var(--u-r-pill);font:var(--u-t-ui);color:var(--u-text-2);white-space:nowrap}
 :where(.th .ask) span:is(.seg label:hover :where(span)){color:var(--u-text)}
-:where(.th .ask) span:is(.seg input:checked+:where(span)){background:var(--surf);color:var(--u-text);font:var(--u-t-name)}
-:where(.th .ask) span:is(.seg input:focus-visible+:where(span)){outline:2px solid var(--u-text);outline-offset:2px}
+:where(.th .ask) span:is(:where(.seg) input[type]:checked+:where(span)){background:var(--surf);color:var(--u-text);font:var(--u-t-name)}
+:where(.th .ask) span:is(:where(.seg) input[type]:focus-visible+:where(span)){outline:2px solid var(--u-text);outline-offset:2px}
 
 :where(.th .ask) .sh,.sh:where(.th .ask){grid-area:sh;display:flex;align-items:center;gap:4px;padding:12px 0 8px 8px}
 

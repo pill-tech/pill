@@ -23,6 +23,13 @@ export type FollowList = Pick<ReturnType<typeof useVirtual>, "capture" | "scroll
 export const TOUCH_SLOP = 8;
 /** Scrolled down to within this of the end by the reader's own input, the thread is held there again at once. */
 export const NEAR_END = 8;
+/**
+ * Let go of its end, a scroll this far short of it (px) reads no more of the page than where the scroll is: nothing at the
+ * end is near, so how tall the turns and the pane are is taken as last read (a frame ago, by the list's own look).
+ */
+const FAR_FROM_END = 200;
+/** Higher than the end clamping would leave the scroll by more than this (px), something else scrolled it up. */
+const PAST_CLAMP = 40;
 /** How long since the thread last scrolled before it is at rest (a fling's frames come one a frame apart). */
 export const SCROLL_REST_MS = 150;
 
@@ -89,6 +96,8 @@ export function createThreadFollow(o: {
   list: () => FollowList;
   /** A window jumped to, away from the live tail: its foot is not the thread's end. */
   detached?: () => boolean;
+  /** A reply is streaming in at the end. */
+  streaming?: () => boolean;
   /** Told whether it is held at its end each time the reader's scroll or input settles it (Jump to latest). */
   onStuckChange?: (stuck: boolean) => void;
   /** After each scroll is told to the list. */
@@ -155,7 +164,7 @@ export function createThreadFollow(o: {
   // redrawn, about to grow back) clamp the scroll then, so the lowest read is kept for the next scroll to know that
   // clamp for what it is (`onScroll`), never the reader scrolling up.
   const tall = (el: HTMLElement) => {
-    const h = el.scrollHeight;
+    const h = (known = el.scrollHeight);
     lowest = Math.min(lowest, h);
     return h;
   };
@@ -177,11 +186,12 @@ export function createThreadFollow(o: {
   // up as the end clamping, however long after, and put it back at the end.
   const seen = (top: number, height: number, view: number) => {
     lastTop = Math.max(0, Math.min(top, height - view));
-    lastHeight = height;
+    lastHeight = known = height;
     laidOut = height;
     lastView = view;
     lowest = Infinity;
     viewMoved = false;
+    redrawn = false;
   };
   // The thread's pane as last laid out had room: told by the resize watch (`mount`), never read here. A thread
   // whose pane is hidden is not put at its end until it is shown again (the watch then does it).
@@ -229,10 +239,17 @@ export function createThreadFollow(o: {
   // or the long list measured them (`noteMeasure`).
   // The end as it stood a frame ago, where `lastHeight` can be one from long before (no scroll since).
   let laidOut = 0;
+  // How tall the turns were when last read by anyone, the last of them (`laidOut` keeps the most since the last scroll).
+  let known = 0;
   // The shortest the turns were, and whether the pane resized, at any layout since the last scroll: scroll events come
   // once a frame, so the turns can get shorter (clamping the scroll) and grow back between two of them.
   let lowest = Infinity;
   let viewMoved = false;
+  // A turn drawn again (its code coloured, a table or a card put in its words' place), or turns drawn or let go
+  // of above it, since the scroll was last read (`mount`'s watch of every change). WebKit can lay such a turn out twice in one
+  // layout, short and then whole, and leave the scroll where the short one clamped it: no read ever finds the turns
+  // shorter (`lowest`), and the scroll it tells of reads as the reader going up.
+  let redrawn = false;
   // When the thread last scrolled, by anyone: a fling coasts on long after the reader's input stops counting (`own`).
   let scrolledAt = -Infinity;
   const onScroll = () => {
@@ -240,19 +257,31 @@ export function createThreadFollow(o: {
     if (!scroller) return;
     scrolledAt = performance.now();
     const list = o.list();
-    const height = scroller.scrollHeight;
-    const view = scroller.clientHeight;
+    // A fling up in a long thread, scroll after scroll, a frame apart: the end is nowhere near, and what it would be read
+    // against is what the list's look read since the last one. Never with a prompt's room drawn: it ebbs as the reader goes
+    // up, so the end comes nearer than was last read.
+    const at = scroller.scrollTop;
+    const far = !stuck && !held() && !viewMoved && lastView > 0 && at + lastView < Math.min(known, lastHeight) - FAR_FROM_END;
+    const height = far ? known : scroller.scrollHeight;
+    const view = far ? lastView : scroller.clientHeight;
     // Pulled past either end (a WebKit rubber band, past the end or the top) is read as at it: the spring back to it
     // is no scroll up, nor down to the end.
-    const top = Math.max(0, Math.min(scroller.scrollTop, height - view));
-    const gap = height - scroller.scrollTop - view;
+    const top = Math.max(0, Math.min(at, height - view));
+    const gap = height - at - view;
     // The turns or the pane changed size since the last scroll: a turn streaming in, turns drawn and measured, the
     // composer growing or shrinking as it is typed in (B21).
-    const resized = height !== lastHeight || view !== lastView || lowest !== Infinity || viewMoved;
+    const again = redrawn;
+    const resized = height !== lastHeight || view !== lastView || lowest !== Infinity || viewMoved || again;
     // Only the turns getting shorter or the pane resizing pulls the scroll back (the end clamping it): content growing
     // below never moves it up, so a scroll up while a turn streams is the reader's, however it came (a held scrollbar,
     // keys, find in the page, a screen reader).
-    const clamped = Math.min(height, lowest) < lastHeight || view !== lastView || viewMoved;
+    // Nor does it pull the scroll higher than the end the shortest of them left: well past that (a wheel scrolled on the
+    // compositor, told before the wheel itself is, in the frame a status row at the foot goes), it is the reader's. Taken
+    // for the clamp, they would be put back at the end for a frame. Not with a turn just drawn again (`redrawn`), whose
+    // shortest was never read.
+    const shortest = Math.min(height, lowest);
+    const past = !again && view === lastView && !viewMoved && top < shortest - view - PAST_CLAMP;
+    const clamped = !past && (shortest < lastHeight || view !== lastView || viewMoved);
     // Moved up and away from the end by anything but the end clamping (the reader, or the app bringing something into
     // sight): let go.
     const fell = top < lastTop - 2;
@@ -283,8 +312,8 @@ export function createThreadFollow(o: {
     if (stuck) {
       // With no input of theirs, only the screen itself going up and away lets go (find in the page, a screen reader):
       // a turn streaming in below widens the gap with every piece, and a scroll pulled back a few pixels then (a clamp
-      // the thread never saw laid out) is not that.
-      if (own() ? up || (pressed && fell && gap >= 40) : up && !opening() && (rose >= 40 || (!grew && gap >= 40))) stuck = false;
+      // the thread never saw laid out) is not that; nor is one just after a turn was drawn again (`redrawn`).
+      if (own() ? up || (pressed && fell && gap >= 40) : up && !again && !opening() && (rose >= 40 || (!grew && gap >= 40))) stuck = false;
     } else if (down && (own() || coasting()) && (pressed || !goingUp())) {
       // Still going down since the reader's own input (a fling coasting on, longer than their input is remembered):
       // theirs for as long as it goes on, so reaching the very end holds it there: the end now, or the end as it stood
@@ -432,11 +461,15 @@ export function createThreadFollow(o: {
       if (!paneShown) return;
       // Only ever higher between two scrolls (`seen` starts it again): a turn shorter for a moment and grown back is
       // no end the reader reached, as with `noteMeasure`.
-      laidOut = Math.max(laidOut, el.scrollHeight);
-      lowest = Math.min(lowest, el.scrollHeight);
+      known = el.scrollHeight;
+      laidOut = Math.max(laidOut, known);
+      lowest = Math.min(lowest, known);
       if (el.clientHeight !== lastView) viewMoved = true;
-      if (follows()) endNow();
-      else if (!self && !own() && !coasting() && performance.now() - scrolledAt > SCROLL_REST_MS && below(entries)) {
+      if (follows()) {
+        endNow();
+        // The pane's own box: another size, or its padding alone (Find opened over it), which the list keeps as last read.
+        if (self) o.list().resized();
+      } else if (!self && !own() && !coasting() && performance.now() - scrolledAt > SCROLL_REST_MS && below(entries)) {
         // Scrolled up and reading (no input of the reader's under way, the scroll at rest: a fling, a drag or its momentum
         // coasting on past the input still measures as it goes),
         // and only turns that start below the top of the screen resized (the reply streaming under the reader):
@@ -496,10 +529,32 @@ export function createThreadFollow(o: {
     let looking = 0;
     const look = () => {
       looking = 0;
-      if (follows() && paneShown) endNow();
+      if (!paneShown) return;
+      if (follows()) endNow();
+      // A prompt held at the top (Prompt-to-Top): never put at its end, so the redraw is settled here, for this frame alone
+      // as `endNow` settles it. Kept, the next scroll up with no input (find in the page, a screen reader), however long
+      // after, would be taken for that redraw's, and the prompt put back over it.
+      else if (redrawn && held()) seen(el.scrollTop, tall(el), el.clientHeight);
     };
-    const changed = new MutationObserver(() => {
-      if (stuck && !looking) looking = requestAnimationFrame(look);
+    // Whether a change drew a turn again, or put one in or out above another. While a reply streams, not from that reply on:
+    // it is drawn piece by piece, and a scroll up meanwhile (find in the page, a screen reader) is the reader's.
+    const redrew = (records: MutationRecord[]) => {
+      let live: Element | null | undefined;
+      const told = (n: Element | null) => {
+        if (live === undefined) live = o.streaming?.() ? ([...el.querySelectorAll(":scope > .ag[data-k]")].at(-1) ?? null) : null;
+        return !live || (n !== live && !!(n && n.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING));
+      };
+      return records.some((r) => {
+        if (r.type !== "childList" || ![...r.removedNodes, ...r.addedNodes].some((n) => n instanceof Element)) return false;
+        const at = r.target === el ? r.nextSibling : r.target;
+        const turn = (at instanceof Element ? at : at?.parentElement)?.closest("[data-k]") ?? null;
+        return !!turn && told(turn);
+      });
+    };
+    const changed = new MutationObserver((records) => {
+      if (!stuck) return;
+      redrawn ||= redrew(records);
+      if (!looking) looking = requestAnimationFrame(look);
     });
     // Watched only while held at its end: scrolled up, a streaming reply makes no records for it.
     let watching = false;
@@ -514,7 +569,9 @@ export function createThreadFollow(o: {
     // moment was laid out by a read the thread knows of: its own (`tall`), the long list's measuring (virtual.ts
     // `onMeasure`), the pane's (`noteMeasure`), or seen by its resize watch. A layout forced by anything else in that
     // moment still reads as a scroll up once the thread has opened: as find in the page or a screen reader moving it
-    // does, it lets go, and Jump to latest is offered.
+    // does, it lets go, and Jump to latest is offered. So it does where the turn grew back only in part (`past` in
+    // `onScroll`): 200 shorter unseen, then 100 back, the scroll stands 100 above any end the thread knows of, where one
+    // grown back by no more than `PAST_CLAMP` is still taken for the clamp.
     const events = ["wheel", "touchstart", "touchmove", "pointerdown"] as const;
     for (const e of events) el.addEventListener(e, reader, { passive: true });
     // A finger's moves are all aimed at what it first touched, even once that is gone from the page (a streaming reply's
@@ -709,6 +766,8 @@ export function createThreadFollow(o: {
     tall,
     noteMeasure: (h) => {
       lowest = Math.min(lowest, h);
+      // Told as none (the spacers drawn shorter, virtual.ts), it is no height read: the next scroll reads it.
+      known = h;
       // Only ever higher between two scrolls: a turn shorter for a moment (one redrawn, about to grow back) is no end.
       if (h > laidOut) laidOut = h;
     },

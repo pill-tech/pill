@@ -63,7 +63,7 @@
 @media (pointer:coarse){.s10k .cc-err>button{min-height:44px;margin-block:-10px}}
 .s10k .emp{margin:0;color:var(--u-text-2);font:var(--u-t-read)}
 /* 14px between one speaker's cluster and the next; 2px between the runs of one cluster (ChannelChat `head`) */
-.s10k .cccol>*+*{margin-top:14px}
+.s10k .cccol>:where(:not(:first-child)){margin-top:14px}
 .s10k .cccol>.rn[data-cont]{margin-top:2px}
 .s10k .dy,.s10k .tm{margin:14px 0 4px;color:var(--u-text-2);font:var(--u-t-small);text-align:center}
 .s10k .cccol>:is(.dy,.tm)+.rn{margin-top:4px}
