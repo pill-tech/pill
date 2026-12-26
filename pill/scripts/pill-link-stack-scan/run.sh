@@ -6,9 +6,9 @@
 #   TARGETS="x86_64-unknown-linux-musl aarch64-unknown-linux-musl" \
 #     bash pill/scripts/pill-link-stack-scan/run.sh
 #
-# Exits 0 when every scan ran and nothing was left on the stack, 1 when
-# something was, and 2 when a scan could not do its job or did not run,
-# whatever the others found.
+# Exits 0 when every scan ran, every wipe was seen and nothing was left on the
+# stack, 1 when something was left or a wipe was not seen, and 2 when a scan
+# could not do its job or did not run, whatever the others found.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 2
 host="$(rustc -vV | sed -n 's/^host: //p')"
@@ -52,22 +52,25 @@ for target in ${TARGETS:-$host}; do
   [ -n "$native$emulator" ] || { skip "$target" "no qemu-$arch"; continue; }
 
   cargo build --locked --release --target "$target" "$@" || exit 2
-  [ -z "$native" ] || run "$target, this CPU" "$built/$scan"
-  if [ "$arch" = x86_64 ] && ! { [ -n "$native" ] && grep -qw avx512f /proc/cpuinfo && grep -qw vaes /proc/cpuinfo; }; then
-    skip "$target, AVX-512" "this CPU has none and qemu does not emulate it"
-  fi
+  # Each scan is told which AES backend it is there for, and exits 2 on another.
+  avx512=
+  [ -z "$native" ] || ! grep -qw avx512f /proc/cpuinfo || ! grep -qw vaes /proc/cpuinfo || avx512=vaes512
+  [ -z "$native" ] || run "$target, this CPU" "$built/$scan" $avx512
+  [ "$arch$avx512" != x86_64 ] || skip "$target, AVX-512" "this CPU has none and qemu does not emulate it"
   [ -n "$emulator" ] || { skip "$target, other CPUs" "no qemu-$arch"; continue; }
   case "$arch" in
     x86_64)
-      run "$target, VAES without AVX-512" "$emulator" -cpu max "$built/$scan"
-      run "$target, AES-NI" "$emulator" -cpu max,vaes=off,vpclmulqdq=off "$built/$scan"
-      run "$target, software AES" "$emulator" -cpu max,aes=off,vaes=off,pclmulqdq=off,vpclmulqdq=off "$built/$scan"
+      run "$target, VAES without AVX-512" "$emulator" -cpu max "$built/$scan" vaes256
+      run "$target, AES-NI" "$emulator" -cpu max,vaes=off,vpclmulqdq=off "$built/$scan" aes
+      run "$target, software AES" "$emulator" -cpu max,aes=off,vaes=off,pclmulqdq=off,vpclmulqdq=off "$built/$scan" software
       ;;
     aarch64)
-      run "$target, AES" "$emulator" -cpu max "$built/$scan"
-      RUSTFLAGS="${RUSTFLAGS:-} --cfg aes_backend=\"soft\" --cfg polyval_backend=\"soft\"" \
+      run "$target, AES" "$emulator" -cpu max "$built/$scan" aes
+      # Cargo ignores RUSTFLAGS while CARGO_ENCODED_RUSTFLAGS is set, so this
+      # build does without that one.
+      env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="${RUSTFLAGS:-} --cfg aes_backend=\"soft\" --cfg polyval_backend=\"soft\"" \
         cargo build --locked --release --target "$target" --target-dir "$built/software-aes" "$@" || exit 2
-      run "$target, software AES" "$emulator" -cpu max "$built/software-aes/$scan"
+      run "$target, software AES" "$emulator" -cpu max "$built/software-aes/$scan" software
       ;;
   esac
 done

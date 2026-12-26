@@ -109,20 +109,34 @@ impl Needles {
         needles
     }
 
-    /// An X25519 secret as making its public key spells it: 64 signed base-16
-    /// digits (curve25519-dalek's `as_radix_16`).
-    pub fn digits(self, name: &'static str, secret: &[u8; 32]) -> Self {
-        let mut digits: Vec<i8> = clamped(secret)
-            .iter()
-            .flat_map(|b| [(b & 15) as i8, (b >> 4) as i8])
-            .collect();
+    /// An X25519 secret as making its public key holds it: clamped, and as 64
+    /// signed base-16 digits (curve25519-dalek's `as_radix_16`). Of the
+    /// clamped form only what clamping changed, so that a copy of the secret
+    /// itself, which a caller may hold, is not taken for it.
+    pub fn scalar(self, name: &'static str, secret: &[u8; 32]) -> Self {
+        let scalar = clamped(secret);
+        let pieces = scalar.as_chunks::<8>().0.iter().zip(secret.as_chunks::<8>().0);
+        let changed: Vec<u8> = pieces.filter(|(a, b)| a != b).flat_map(|(a, _)| *a).collect();
+        let mut digits: Vec<i8> = scalar.iter().flat_map(|b| [(b & 15) as i8, (b >> 4) as i8]).collect();
         for i in 0..63 {
             let carry = (digits[i] + 8) >> 4;
             digits[i] -= carry << 4;
             digits[i + 1] += carry;
         }
         let digits: Vec<u8> = digits.into_iter().map(|d| d as u8).collect();
-        self.add(name, &digits)
+        self.add(name, &changed).add(name, &digits)
+    }
+
+    /// A key HMAC-SHA256 is keyed with, as it is and as HMAC keeps it: padded
+    /// (the key XOR `0x36` or `0x5C`), and SHA-256's state once it has taken
+    /// that in.
+    pub fn hmac(self, name: &'static str, key: &[u8; 32]) -> Self {
+        [0x36, 0x5C].into_iter().fold(self.secret(name, key), |needles, pad| {
+            let block = padded(key, pad);
+            needles
+                .secret("HMAC padded key", &block)
+                .secret(name, &state_after(block))
+        })
     }
 
     /// The hub's long-term key: its seed, and what signing expands it to.
@@ -228,10 +242,7 @@ impl Handshake<'_> {
 
         let mut needles = Needles::default()
             .secret("dh", dh.as_bytes())
-            .secret("HKDF state", &prk);
-        for pad in [0x36, 0x5C] {
-            needles = needles.secret("HKDF state", &hmac_state(&prk, pad));
-        }
+            .hmac("HKDF state", &prk.into());
         for key in [c2h, h2c] {
             needles = needles.secret("key", &key);
             if v2 {
@@ -242,9 +253,16 @@ impl Handshake<'_> {
     }
 }
 
-/// SHA-256's state once HMAC has taken in its padded key, which is as good as
-/// the key; as big-endian words.
-fn hmac_state(key: &[u8], pad: u8) -> Vec<u8> {
+/// The first block HMAC-SHA256 hashes, inside (`0x36`) or outside (`0x5C`).
+fn padded(key: &[u8; 32], pad: u8) -> [u8; 64] {
+    let mut block = [pad; 64];
+    block.iter_mut().zip(key).for_each(|(b, k)| *b ^= k);
+    block
+}
+
+/// SHA-256's state after its first block, as big-endian words. After HMAC's
+/// padded key it is as good as the key.
+fn state_after(block: [u8; 64]) -> Vec<u8> {
     let mut state = [
         0x6a09e667u32,
         0xbb67ae85,
@@ -255,8 +273,6 @@ fn hmac_state(key: &[u8], pad: u8) -> Vec<u8> {
         0x1f83d9ab,
         0x5be0cd19,
     ];
-    let mut block = [pad; 64];
-    block.iter_mut().zip(key).for_each(|(b, k)| *b ^= k);
     sha2::compress256(&mut state, &[block.into()]);
     state.iter().flat_map(|word| word.to_be_bytes()).collect()
 }

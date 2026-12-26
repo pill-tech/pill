@@ -16,41 +16,61 @@ use std::hint::black_box;
 
 use needles::{Handshake, Needles, secret_for};
 use pill_link_crypto::{HubIdentity, Initiator, MAX_FRAGMENT_V2};
-use stack::scan;
+use stack::{Shot, scan};
+
+/// The zeros in a row that show a wipe ran. It writes 16 KiB of them
+/// (`STACK_WIPE` in `channel.rs`); unwinding on from a panic writes over all
+/// but 9 KiB. Without a wipe no case left more than about 1 KiB.
+const WIPED: usize = 4 * 1024;
 
 #[derive(Default)]
 struct Report {
     left: usize,
+    unwiped: usize,
     broken: usize,
 }
 
 impl Report {
-    /// A case that should leave nothing.
+    /// A case that should leave nothing, though it wipes nothing.
     fn clean(&mut self, name: &str, needles: &Needles, case: impl FnMut()) {
         let shot = scan(case);
-        let found = needles.find(&shot);
-        self.say(name, shot.touched(), found);
+        self.line(name, needles.find(&shot), &format!("used {} B", shot.touched()));
     }
 
-    fn say(&mut self, name: &str, touched: usize, found: Option<String>) {
+    /// A case that should wipe the stack, and leave nothing.
+    fn wiped(&mut self, name: &str, needles: &Needles, case: impl FnMut()) {
+        let shot = scan(case);
+        self.say(name, &shot, needles.find(&shot));
+    }
+
+    /// Finding nothing does not show that a wipe ran, so its zeros are looked
+    /// for too.
+    fn say(&mut self, name: &str, shot: &Shot, found: Option<String>) {
+        let zeros = shot.zeros();
+        let unwiped = zeros < WIPED;
+        self.unwiped += usize::from(unwiped);
+        let wiped = if unwiped { "NOT WIPED, zeros" } else { "wiped" };
+        self.line(name, found, &format!("used {} B, {wiped} {zeros} B", shot.touched()));
+    }
+
+    fn line(&mut self, name: &str, found: Option<String>, stack: &str) {
         self.left += usize::from(found.is_some());
         let result = found.map_or("clean".into(), |found| format!("LEFT   {found}"));
-        println!("  {name:<34} {result} (used {touched} B)");
+        println!("  {name:<34} {result} ({stack})");
     }
 
     /// A case that leaves something on purpose: if it is not found, the scan
     /// itself does not work.
     fn control(&mut self, name: &str, needles: &Needles, case: impl FnMut()) {
-        let found = needles.find(&scan(case)).is_some();
-        self.broken += usize::from(!found);
-        println!(
-            "  {name:<34} {}",
-            if found {
-                "found, as it should be"
-            } else {
-                "NOT FOUND: the scan is broken"
-            }
-        );
+        self.found(name, needles.find(&scan(case)));
+    }
+
+    fn found(&mut self, name: &str, found: Option<String>) {
+        self.broken += usize::from(found.is_none());
+        let result = found.map_or("NOT FOUND: the scan is broken".into(), |found| {
+            format!("found, as it should be: {found}")
+        });
+        println!("  {name:<34} {result}");
     }
 }
 
@@ -78,18 +98,33 @@ fn controls(report: &mut Report) {
     let needles = Needles::default().secret("key", &key);
     report.control("a copy left", &needles, || leave(&key));
     let public = *x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(key)).as_bytes();
-    let found = secret_for(&scan(|| leave(&key)), &public).is_some();
-    report.broken += usize::from(!found);
-    println!(
-        "  a private key, by its public key   {}",
-        if found {
-            "found, as it should be"
-        } else {
-            "NOT FOUND: the scan is broken"
-        }
-    );
+    let shot = scan(|| leave(&key));
+    report.found("a private key, by its public key", secret_for(&shot, &public));
+    let zeros = shot.zeros();
+    let few = (zeros < WIPED).then(|| format!("{zeros} zeros in a row"));
+    report.found("no wipe, where there was none", few);
 
-    // The ciphers themselves, with nothing to wipe up after them.
+    // What the crate does with keys, with nothing to wipe up after it.
+    let scalar = Needles::default().scalar("scalar", &key);
+    let name = "X25519 public key, no wipe";
+    let found = scalar.find(&scan(|| {
+        let secret = x25519_dalek::StaticSecret::from(key);
+        black_box(x25519_dalek::PublicKey::from(&secret));
+    }));
+    if found.is_none() && !matches!(env!("LTO"), "false" | "off") {
+        println!("  {name:<34} nothing, as LTO may have it: \"device: make\" shows only that it wiped");
+    } else {
+        report.found(name, found);
+    }
+    let prk = Needles::default().hmac("key", &key);
+    report.control("HKDF expanding, no wipe", &prk, || {
+        let mut out = [0; 32];
+        hkdf::Hkdf::<sha2::Sha256>::from_prk(&key)
+            .unwrap()
+            .expand(b"label", &mut out)
+            .unwrap();
+        black_box(out);
+    });
     use aes_gcm::aead::Aead;
     let nonce = [0; 12];
     let aes = Needles::default().aes(&key);
@@ -114,7 +149,7 @@ fn controls(report: &mut Report) {
     report.control("a panic, no wipe", &needles, || {
         _ = std::panic::catch_unwind(panics);
     });
-    report.clean("a panic in with_stack_wiped", &needles, || {
+    report.wiped("a panic in with_stack_wiped", &needles, || {
         _ = std::panic::catch_unwind(|| channel::with_stack_wiped(panics));
     });
     _ = std::panic::take_hook();
@@ -132,7 +167,7 @@ fn sessions(report: &mut Report, name: &str, suite: channel::Suite) {
     let receiver = || Session::with_suite(suite, &b, &a, [0; 16]);
 
     let mut made = None;
-    report.clean("make", &needles, || made = Some(sender()));
+    report.wiped("make", &needles, || made = Some(sender()));
     let mut halves = None;
     report.clean("split and move", &needles, || {
         let (sealer, opener) = made.take().unwrap().split();
@@ -149,15 +184,15 @@ fn sessions(report: &mut Report, name: &str, suite: channel::Suite) {
         let data = vec![7; size];
         let (mut x, mut y) = (sender(), receiver());
         let mut sealed = Vec::new();
-        report.clean(&format!("seal {size}"), &needles, || {
+        report.wiped(&format!("seal {size}"), &needles, || {
             sealed = x.seal(KIND_FINAL, &data).unwrap()
         });
-        report.clean(&format!("open {size}"), &needles, || {
+        report.wiped(&format!("open {size}"), &needles, || {
             drop(black_box(y.open(&sealed).unwrap()))
         });
         sealed[0] ^= 1;
         let mut y = receiver();
-        report.clean(&format!("refuse {size}"), &needles, || {
+        report.wiped(&format!("refuse {size}"), &needles, || {
             assert!(y.open(&sealed).is_err())
         });
     }
@@ -188,27 +223,39 @@ fn handshakes(report: &mut Report, name: &str, v2: Option<usize>) {
     // The test-only entry points take the secret by value, so their caller
     // always holds a copy: the secrets themselves are looked for below, where
     // the crate makes them.
-    let of_device = shared.clone().digits("device secret's digits", &device_secret);
-    let of_hub = shared.digits("hub secret's digits", &hub_secret).identity(&seed);
+    let of_device = shared.clone().scalar("device secret's scalar", &device_secret);
+    let of_hub = shared.scalar("hub secret's scalar", &hub_secret).identity(&seed);
 
     let mut made = Some(device());
     let of_finish = of_device.clone().secret("device secret", &device_secret);
     let mut finished = None;
-    report.clean("device: finish", &of_finish, || {
+    report.wiped("device: finish", &of_finish, || {
         finished = Some(made.take().unwrap().finish(&reply).unwrap())
     });
     let mut forged = reply.clone();
     *forged.last_mut().unwrap() ^= 1;
     let mut made = Some(device());
-    report.clean("device: refuse a forged reply", &of_finish, || {
+    report.wiped("device: refuse a forged reply", &of_finish, || {
         assert!(made.take().unwrap().finish(&forged).is_err());
     });
-    report.clean("device: make", &of_device, || drop(black_box(device())));
+    report.wiped("device: make", &of_device, || drop(black_box(device())));
     let mut answered = None;
-    report.clean("hub: respond", &of_hub, || answered = Some(respond(&hello).unwrap()));
+    report.wiped("hub: respond", &of_hub, || answered = Some(respond(&hello).unwrap()));
+    // Making a cipher wipes too, which hides whether the handshake's own wipe
+    // ran. This is refused once the secret is used, before a cipher is made.
+    // A forged reply does the same for `finish`.
+    let mut weak = hello.clone();
+    weak[5..37].fill(0);
+    report.wiped("hub: refuse a weak key", &of_hub, || {
+        assert!(matches!(respond(&weak), Err(CryptoError::WeakKey)));
+    });
+    report.wiped("hub: refuse a weak key, random", &of_hub, || {
+        let refused = pill_link_crypto::respond_limited(&hub, &weak, fragment);
+        assert!(matches!(refused, Err(CryptoError::WeakKey)));
+    });
 
     let mut opener = finished.unwrap().split().1;
-    report.clean("hub: respond, seal, drop", &of_hub, || {
+    report.wiped("hub: respond, seal, drop", &of_hub, || {
         let (session, _) = respond(&hello).unwrap();
         let (sealer, _) = session.split();
         let frames = pill_link_crypto::MessageSealer::new(sealer)
@@ -230,7 +277,7 @@ fn handshakes(report: &mut Report, name: &str, v2: Option<usize>) {
     let hello = made.as_ref().unwrap().hello();
     report.say(
         "device: make, random secret",
-        shot.touched(),
+        &shot,
         secret_for(&shot, hello[5..37].try_into().unwrap()),
     );
 
@@ -238,29 +285,47 @@ fn handshakes(report: &mut Report, name: &str, v2: Option<usize>) {
     let shot = scan(|| reply = pill_link_crypto::respond_limited(&hub, &hello, fragment).unwrap().1);
     report.say(
         "hub: respond, random secret",
-        shot.touched(),
+        &shot,
         secret_for(&shot, reply[5..37].try_into().unwrap()),
     );
 
     let shot = scan(|| drop(black_box(made.take().unwrap().finish(&reply).unwrap())));
     report.say(
         "device: finish, random secret",
-        shot.touched(),
+        &shot,
         secret_for(&shot, hello[5..37].try_into().unwrap()),
     );
 }
 
-fn main() {
-    println!("arch {}, opt-level {}", std::env::consts::ARCH, env!("OPT_LEVEL"));
+/// The AES code this build uses on this CPU, chosen as `aes` chooses it.
+fn aes_backend() -> &'static str {
+    if !aes_gcm::aes::hardware_accelerated() {
+        return "software";
+    }
     #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("vaes") {
+        return if is_x86_feature_detected!("avx512f") {
+            "vaes512"
+        } else {
+            "vaes256"
+        };
+    }
+    "aes"
+}
+
+/// Takes the AES backend this run is meant to scan, if it matters which.
+fn main() {
+    let backend = aes_backend();
     println!(
-        "aes {}, vaes {}, avx512f {}",
-        is_x86_feature_detected!("aes"),
-        is_x86_feature_detected!("vaes"),
-        is_x86_feature_detected!("avx512f"),
+        "arch {}, opt-level {}, LTO {}, AES backend {backend}",
+        std::env::consts::ARCH,
+        env!("OPT_LEVEL"),
+        env!("LTO")
     );
-    let hardware = aes_gcm::aes::hardware_accelerated();
-    println!("AES in {}", if hardware { "hardware" } else { "software" });
+    if let Some(wanted) = std::env::args().nth(1).filter(|wanted| wanted != backend) {
+        println!("WRONG BACKEND: this was to scan {wanted}");
+        std::process::exit(2);
+    }
     let report = std::thread::Builder::new()
         .stack_size(4 * stack::REGION)
         .spawn(|| {
@@ -281,8 +346,11 @@ fn main() {
         .unwrap()
         .join()
         .unwrap();
-    println!("{} cases left something", report.left);
-    std::process::exit(match (report.broken, report.left) {
+    println!(
+        "{} cases left something, {} were not wiped",
+        report.left, report.unwiped
+    );
+    std::process::exit(match (report.broken, report.left + report.unwiped) {
         (0, 0) => 0,
         (0, _) => 1,
         _ => 2,
