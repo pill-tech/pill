@@ -494,7 +494,6 @@ test("a cold working-set device: a quiet project's older notice comes in the Inb
     assert.equal(seen, true, "the Inbox's mark moved past every notice");
     step("the device starts cold: its copy let go, so the hub sends the working set");
     await reloadCold(app);
-    await sleep(2_500);
     await app.until(`!!window.__pill?.the?.().status?.caughtUp && window.__pill.the().workingSetActive === true`, 30_000);
     const held = await app.run(`new Promise((done) => { let keys = []; const stop = window.__pill.the().watchList({ kind: 'notice', order: [{ field: 'at', desc: true }] }, (k) => (keys = k)); setTimeout(() => { stop(); done(keys); }, 1500); })`);
     assert.ok(held.length === 100 && !held.includes(old), `the working set holds the newest 100, never the quiet notice: ${J({ held: held.length, old: held.includes(old) })}`);

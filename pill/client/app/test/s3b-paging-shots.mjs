@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { reloadCold } from "./cold-device.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -91,8 +92,7 @@ for (const device of devices) {
     const s = seed(app.hub);
     if (touch) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     // Start cold: the copy this device kept is let go, so the hub sends it the working set, not every row.
-    await app.run(`(async () => { for (const d of (await indexedDB.databases?.()) ?? []) if (d.name) indexedDB.deleteDatabase(d.name); location.reload(); return true; })()`);
-    await wait(2500);
+    await reloadCold(app);
     await app.until(`!!window.__pill?.the?.().status?.caughtUp`, 30_000);
     notes.push(`${device}: workingSetActive=${await app.run(`window.__pill.the().workingSetActive`)}`);
     const go = async (project, screen = { kind: "none" }) => {

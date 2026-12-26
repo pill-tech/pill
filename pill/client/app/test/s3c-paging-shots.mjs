@@ -18,6 +18,7 @@ import { dirname, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { openAppWithRoom as openApp } from "./browser.mjs";
+import { reloadCold } from "./cold-device.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -122,8 +123,7 @@ for (const device of devices) {
     };
     // Start cold on Cobalt: the copy this device kept is let go, so the hub sends a working set (Home's first few alone).
     await go(s.cobalt);
-    await app.run(`(async () => { for (const d of (await indexedDB.databases?.()) ?? []) if (d.name) indexedDB.deleteDatabase(d.name); location.reload(); return true; })()`);
-    await wait(2500);
+    await reloadCold(app);
     await app.until(`!!window.__pill?.the?.().status?.caughtUp`, 30_000);
     notes.push(`${device}: workingSetActive=${await app.run(`window.__pill.the().workingSetActive`)} threadsPageFilters=${await app.run(`window.__pill.the().threadsPageFilters`)}`);
     const drawer = async () => {
