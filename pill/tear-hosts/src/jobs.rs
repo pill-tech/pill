@@ -450,7 +450,7 @@ impl JobApp {
                 let mut order: Vec<SandboxProviderId> = self.rec.providers().into_iter().map(|p| p.id).collect();
                 order.rotate_left(1);
                 let actor = self.rec.member();
-                Some(self.rec.send(actor, Command::SandboxProviderReorder(SandboxProviderReorder { providers: order, jobs_at_once: None })))
+                Some(self.rec.send(actor, Command::SandboxProviderReorder(SandboxProviderReorder { providers: order, sandboxes_at_once: None, threads_at_once: None, jobs_at_once: None })))
             }
             JobAct::ToggleHeavy { p } => {
                 let heavy = self.rec.providers().iter().find(|row| row.id == self.providers[p]).is_some_and(|row| row.use_for_heavy_jobs);
