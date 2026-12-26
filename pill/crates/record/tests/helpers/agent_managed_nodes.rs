@@ -340,7 +340,9 @@ fn a_thread_on_an_agent_managed_server_approves_page_actions_for_no_other_server
     connected(&mut w);
     let mut servers = Vec::new();
     for n in [1, 2] {
-        w.ok(w.member(), attach(n, Some(&ops), AgentManagedTransport::OutboundJoin));
+        let Command::AgentNodeAttach(mut server) = attach(n, Some(&ops), AgentManagedTransport::OutboundJoin) else { unreachable!() };
+        server.label = format!("Staging web {n}");
+        w.ok(w.member(), Command::AgentNodeAttach(server));
         servers.push(joins(&mut w, n, 10 + n));
     }
     let machine: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(40) })));
