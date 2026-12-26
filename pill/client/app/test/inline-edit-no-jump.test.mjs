@@ -244,7 +244,8 @@ test("a document's table cell the same, and a sheet's name in its own tab", () =
   for (const d of ["position:absolute", "min-width:0", "height:1lh", "font:inherit"]) assert.ok(box.split(";").includes(d), `${d} in ${box}`);
   // The words held are the ones drawn at rest, a figure's own direction (`<bdi>`) with them.
   const doc = read("src/deliverables/office/DocumentEditor.tsx");
-  assert.match(doc, /const words = \(\) => \(\s*<Show when=\{look\(\)\.isolate\} fallback=\{cell\(\)\.text\}>\s*<bdi dir="ltr">\{cell\(\)\.text\}<\/bdi>\s*<\/Show>\s*\);/);
+  assert.match(doc, /const said = \(\) => \(\s*<Show when=\{inline\(\)\} fallback=\{cell\(\)\.text\}>/, "with its tracked changes marked, where they are");
+  assert.match(doc, /const words = \(\) => \(\s*<Show when=\{look\(\)\.isolate\} fallback=\{said\(\)\}>\s*<bdi dir="ltr">\{said\(\)\}<\/bdi>\s*<\/Show>\s*\);/);
   assert.match(doc, /<Show when=\{on\(\)\} fallback=\{words\(\)\}>/);
   assert.match(doc, /<span class="dlv-office-cell-hold" aria-hidden="true">\s*\{words\(\)\}\s*<\/span>/);
   assert.match(read("src/deliverables/office/SpreadsheetEditor.tsx"), /<span class="dlv-tab dlv-tab-edit">\s*<span class="dlv-tab-sizer" aria-hidden="true">/);

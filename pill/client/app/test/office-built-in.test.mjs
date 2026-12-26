@@ -653,6 +653,22 @@ describe("edit session", () => {
     assert.deepEqual(session.view.inspection.applied, ["A1", "A3"]);
   });
 
+  test("a step looked at before it stands is kept only where nothing is said against it", async () => {
+    const { engine, enc } = fakeEngine();
+    const { session } = await S.OfficeEditSession.open(enc([]), engine, new J.OpJournal(KEY, memoryStorage()));
+    const seen = [];
+    const look = (say) => async (was, now) => {
+      seen.push([was.inspection.applied, now.inspection.applied]);
+      return typeof say === "function" ? say() : say;
+    };
+    assert.deepEqual(await session.stage({ label: "Edit A1", ops: [setOp("A1")] }, look("Not this one.")), { ok: false, message: "Not this one." });
+    assert.deepEqual([session.view.inspection.applied, session.state.staged, session.dirty], [[], 0, false], "as if never made");
+    assert.equal((await session.stage({ label: "Edit A1", ops: [setOp("A1")] }, look(() => Promise.reject(new Error("unread"))))).ok, false, "one that cannot be looked at is not kept");
+    assert.equal((await session.stage({ label: "Edit A1", ops: [setOp("A1")] }, look(null))).ok, true);
+    assert.deepEqual(session.view.inspection.applied, ["A1"]);
+    assert.deepEqual(seen, [[[], ["A1"]], [[], ["A1"]], [[], ["A1"]]]);
+  });
+
   test("a refusal stages nothing and is said in plain words", async () => {
     const { engine, enc } = fakeEngine({ refuse: (b) => (b.ops[0].cell === "Z9" ? { code: "unsupported", op_index: 0, op: "xlsx_set_cell_value", message: "patch 0: unsupported: the cell holds tracked changes" } : null) });
     const { session } = await S.OfficeEditSession.open(enc([]), engine, new J.OpJournal(KEY, memoryStorage()));
@@ -2035,6 +2051,8 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
       say: (t) => said.push(t),
       notice: () => null,
       setNotice: () => undefined,
+      // No review of tracked changes (`redlineOps`: docs-redline-ui.test.mjs): each edit is staged as it is given.
+      redline: () => false,
     };
     env.flow = new F.OfficeSaveFlow({ session: () => session, saveNow: async () => true, confirmDrop: async () => false });
     const view = closureOf("OfficeView.tsx", "let asks = 0;", "/** Open drafts, the save by itself", env, ["stage", "history", "asked", "refused"]);

@@ -369,7 +369,7 @@ test("an edit draws again only what it changed: every block that reads as it did
   // A table's block says its cells' words: the page keeps it by its place, or a word typed would make its cells anew.
   const src = code("DocumentEditor.tsx");
   assert.match(src, /b\.kind === "table" && shownBlocks\[i\]\?\.kind === "table" && shownBlocks\[i\]!\.block_index === b\.block_index \? shownBlocks\[i\]! : b/);
-  assert.match(src, /<For each=\{grid\(\)\} keyed=\{false\}>[\s\S]{0,80}<For each=\{row\(\)\} keyed=\{false\}>/);
+  assert.match(src, /<For each=\{grid\(\)\} keyed=\{false\}>[\s\S]{0,100}<For each=\{row\(\)\} keyed=\{false\}>/);
   // The last drawing stays until the next is whole; what acts on the document never reads it meanwhile.
   assert.doesNotMatch(src, /setEngineBlocks\(\[\]\)/);
   assert.match(src, /await c\.call\("docx\.start"\)\.catch\(\(\) => undefined\);\s*if \(t !== turn\) return;\s*finished = true;\s*setEngineBlocks\(\(prev\) => keepSame\(prev, coming\)\);/);

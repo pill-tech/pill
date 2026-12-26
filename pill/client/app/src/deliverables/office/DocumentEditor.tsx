@@ -3,7 +3,11 @@
 // splits it, Backspace on an empty one removes it; a selection takes bold, italic, underline and strike, and anchors a
 // note. Every edit is staged as typed operations on the session (`officeOps.ts`): only the changed span of a
 // paragraph is replaced, so the runs around it keep their formatting. Places the capability map keeps as they are
-// (fields, locked content controls, tracked changes) are drawn but never edited.
+// (fields, locked content controls) are drawn but never edited.
+//
+// Where the hub offers it (`docx_track_changes_ui`), a file's tracked changes and margin comments are drawn on the page
+// and reviewed beside it (`RedlineRail.tsx`, `redlineModel.ts`). Words struck are drawn by the stylesheet from an
+// attribute, never as text of the page: every offset, selection, copy, Find and note counts the document's own words.
 //
 // Beside it, Pages (`PaginatedDocView.tsx`): the same bytes as Word prints them, page by page, drawn by F-Office in a
 // worker of its own, fetched only when Pages is first chosen. Edit (Text, where nothing can be edited) stays the
@@ -31,6 +35,7 @@ import { noteSelectorFor } from "../types";
 import { blockFor, compareTarget, markChange, selectorKey } from "../compareMark";
 import { stepMatch } from "../findInFile";
 import { revealRange } from "../../thread/search/highlight";
+import { lessMotion } from "../../appearance/motion";
 import { isRtl } from "../../kit/ContextMenu";
 import { anchorFromText } from "./anchors";
 import { altPanelPlace, dragCorner, pictureToolsPlace, shiftInside, type AltPlace } from "./pictureChrome";
@@ -131,6 +136,7 @@ import {
   type DocxFacts,
   type DocTableWithCells,
   type EngineDocBlock,
+  type LinkedPiece,
 } from "./docModel";
 import { SESSION_MOST_OPS } from "./editSession";
 import { createEngineProjection } from "./engineProjection";
@@ -185,18 +191,56 @@ import {
   tableColOps,
   tableRowOps,
 } from "./officeOps";
-import type { DocBlock, OfficePatch, RunFormat } from "./officeTypes";
+import type { DocBlock, DocComment, OfficePatch, RunFormat } from "./officeTypes";
+import RedlineRail, { type ReviewTab } from "./RedlineRail";
+import {
+  REDLINE_WORDS,
+  addCommentOps,
+  authorColours,
+  authorName,
+  cardAgain,
+  cellParaAt,
+  changeCards,
+  commentPlace,
+  commentThreads,
+  redlineMarks,
+  redlinePieces,
+  replyOps,
+  sameMarks,
+  settleAllOps,
+  settleCardOps,
+  stampOf,
+  stepCard,
+  summaryTokens,
+  type ChangeCard,
+  type CommentPlace,
+  type CommentThread,
+  type Mark,
+  type MarkupView,
+  type PlaceMarks,
+  type RedlinePiece,
+  type TableMarks,
+} from "./redlineModel";
 import { SESSION_WORDS } from "./refusalWords";
 import { blockNotes, headingLevel } from "./sheetModel";
 import PaginatedDocView, { type PagesPosition } from "./PaginatedDocView";
 import MobileFind from "./MobileFind";
 import "./css/document.css";
 import "./docs-parity.css";
+import "./css/redline.css";
 
 /** Blocks drawn at most; longer documents say so. */
 export const DOC_BLOCKS_MOST = 5000;
 /** From this surface width the outline, once shown, stands beside the page; under it, it is a list over the page. */
 export const OUTLINE_BESIDE_MIN = 900;
+/** From this surface width the review stands beside the page (`css/redline.css`); under it, over the page. */
+export const REVIEW_BESIDE_MIN = 1120;
+/** Up to this surface width it is a sheet from the foot (`css/redline.css`). */
+export const REVIEW_SHEET_MAX = 599;
+/** Up to this surface width, and under a finger at any, the menu bar is one button in the strip (`docs-parity.css`). */
+export const MENUS_FOLD_MAX = 1024;
+/** From this surface width a file opened in full, under a mouse, opens its review when it holds changes or open comments. */
+export const REVIEW_OPENS_MIN = 1280;
 
 const KEPT_WORDS = "Kept as it is; edit it in Word";
 
@@ -348,6 +392,18 @@ function repaintLinkTarget(): void {
   const all = [...linkPainted.values()];
   if (all.length) reg.set("dlv-doclink-target", new H(...all));
   else reg.delete("dlv-doclink-target");
+}
+
+/** The words a new margin comment is being written on, painted meanwhile (`dlv-doccomment-target`), per editor too. */
+const commentPainted = new Map<string, Range>();
+function repaintCommentTarget(): void {
+  const g = globalThis as { CSS?: { highlights?: HighlightRegistry }; Highlight?: new (...r: Range[]) => unknown };
+  const reg = g.CSS?.highlights;
+  const H = g.Highlight;
+  if (!reg || !H) return;
+  const all = [...commentPainted.values()];
+  if (all.length) reg.set("dlv-doccomment-target", new H(...all));
+  else reg.delete("dlv-doccomment-target");
 }
 
 /** A table's row and column tools, in Docs' order: what each stages, its words and its glyph. */
@@ -512,6 +568,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const commits = commitChain(() => syncDraft());
   /** The edit box's selection, taken as a tool is pressed (before the box loses focus and commits). */
   let captured: Range16 | null = null;
+  /** The same for a table cell's box: what Comment goes on. */
+  let capturedCell: { block: number; row: number; col: number; from: number; to: number } | null = null;
   /** Words just formatted, selected again as the engine draws them anew, until the person selects or types elsewhere. */
   let pendingSel: { r: Range16; until: number } | null = null;
   /**
@@ -1096,6 +1154,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   let cellPressed: object | null = null;
   async function pressCell(block: number, row: number, col: number): Promise<void> {
     if (cellNow && cellNow.block === block && cellNow.row === row && cellNow.col === col) return;
+    if (struckPressed) return;
     const text = () => editableCellText(liveTable(block), row, col);
     const press = {};
     cellPressed = press;
@@ -1283,7 +1342,21 @@ export default function DocumentEditor(props: OfficeEditorProps) {
    * click into those words would read as the selection again, never the caret, and open no box on the first click.
    */
   let pressInSel: { x: number; y: number; anchor: Node | null; anchorOffset: number; focus: Node | null; focusOffset: number } | null = null;
+  /**
+   * What a press went down on. A press closes the box typed in before it, and that paragraph's tracked changes are drawn
+   * again: a line longer, it moves the page under the finger before it is up. The press stays with what it went down on.
+   */
+  let pressOn: { x: number; y: number; el: Element } | null = null;
+  /** The press now ending was spent on words struck: the click it makes on their cell opens no box. */
+  let struckPressed = false;
+  const pressedElement = (ev: MouseEvent): Element | null => {
+    const at = pressOn;
+    pressOn = null;
+    const steady = at && at.el.isConnected && Math.abs(ev.clientX - at.x) <= 3 && Math.abs(ev.clientY - at.y) <= 3;
+    return steady ? at.el : (ev.target as Element | null);
+  };
   const onDocMouseDown = (ev: MouseEvent) => {
+    pressOn = redlineOn() && ev.button === 0 && ev.target instanceof Element ? { x: ev.clientX, y: ev.clientY, el: ev.target } : null;
     pressInSel = null;
     cellPressed = null;
     if (ev.button !== 0 || ev.detail > 1 || ev.shiftKey) return;
@@ -1316,7 +1389,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const onDocMouseUp = (ev: MouseEvent) => {
     captured = null;
     pendingSel = null;
-    const target = ev.target as Element | null;
+    const target = pressedElement(ev);
+    // A cell the page moved from under the press gets no click of its own: this is it.
+    const cell = target !== ev.target ? target?.closest<HTMLElement>("td[data-cell]") : null;
+    if (cell && !cell.contains(ev.target as Node)) return target!.closest("del[data-rev]") && pressMark(target!) ? undefined : cell.click();
     // A bare click into words still selected (Review 2 note 4): the selection goes to a caret where it landed first, so
     // the click opens the paragraph's box at once, as it does anywhere else on the page.
     // Never a press on what keeps its own clicks (a box, a button, a note's marker, a table): the words stay selected
@@ -1339,6 +1415,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       followLink(link.getAttribute("data-link"));
       return;
     }
+    if (ev.button === 0 && target && (window.getSelection()?.isCollapsed ?? true) && pressMark(target)) return;
     if (!target || target.closest(OWN_CLICKS)) return;
     // Anywhere on the page but a table: its row and column tools go.
     setTableAt(null);
@@ -1442,6 +1519,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   const capture = () => {
     const at = editNow;
     if (at && editor) captured = { block: at.block, from: editor.selectionStart, to: editor.selectionEnd };
+    capturedCell = cellNow ? { ...cellNow, ...(untrack(cellSel) ?? { from: 0, to: 0 }) } : null;
   };
 
   /**
@@ -1931,6 +2009,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       else findStep(fk === "next" ? 1 : -1);
       return;
     }
+    if (reviewKey(e)) return;
     // The editor itself has the keys (a press on the paper's margin or the ground beside it, or Find just closed): as on
     // the page's body, only Find's are its own unless words are selected. ⌘K is the app's Search, ⌘\ the sidebar's.
     if (e.target === wrap && !wordsPicked()) return;
@@ -2102,6 +2181,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   function openFindBar(replace: boolean): void {
     if (!ownFind()) return hostFind();
     if (untrack(linkTarget)) closeLink(false);
+    // A drawer or a sheet would stand over Find's bar and the matches: it gives way.
+    if (untrack(reviewShown) && !untrack(reviewBeside)) closeReview(false);
     const withReplace = replace && editable();
     // ⌘F again in the bar itself: its query stays as typed, never the page's older selection.
     const inBar = inFind(document.activeElement);
@@ -2389,7 +2470,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
    */
   const linkKeyWanted = (t: Element): boolean => {
     if (untrack(linkOff)) return false;
-    if (t.closest?.(".dlv-office-tools, .dlv-docs-menubar, .dlv-office-outline, [role=menu]")) return false;
+    if (t.closest?.(".dlv-office-tools, .dlv-docs-menubar, .dlv-office-outline, [role=menu], .dlv-rl-bar")) return false;
     const r = editNow && editor ? { block: editNow.block, from: editor.selectionStart, to: editor.selectionEnd } : untrack(sel);
     if (!r) return false;
     const b = blockAt(r.block);
@@ -2630,6 +2711,486 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       )}
     </For>
   );
+
+  // ------------------------------------------------------------------------------------------------ the review (tracked changes, margin comments)
+
+  /** Changes and comments are read here at all: the hub offers it, and this is no card. */
+  const redlineOn = createMemo(() => props.api.redline?.() === true && !props.compact);
+  /** They are reviewed here: Compare draws the changes alone, with nothing to press. */
+  const reviewable = () => redlineOn() && ownFind();
+  const [reviewOpen, setReviewOpen] = createSignal(false, { ownedWrite: true });
+  const [reviewTab, setReviewTab] = createSignal<ReviewTab>("changes", { ownedWrite: true });
+  const [markupPicked, setMarkup] = createSignal<MarkupView>("all", { ownedWrite: true });
+  /** Compare always shows what changed. */
+  const markup = (): MarkupView => (ownFind() ? markupPicked() : "all");
+  const [reviewAuthor, setReviewAuthor] = createSignal<string | null>(null, { ownedWrite: true });
+  const [activeChange, setActiveChange] = createSignal<string | null>(null, { ownedWrite: true });
+  const [activeComment, setActiveComment] = createSignal<string | null>(null, { ownedWrite: true });
+  const [showResolved, setShowResolved] = createSignal(false, { ownedWrite: true });
+  const [commentOn, setCommentOn] = createSignal<CommentPlace | null>(null, { ownedWrite: true });
+  /**
+   * What is being written in the review, by the thread it answers ("" for a comment of its own): kept here, past the
+   * field it is typed in, until it is sent or cancelled. The list is drawn again at every save, and goes with its tab.
+   */
+  const drafts = new Map<string, string>();
+  const drafted = (key: string) => !!drafts.get(key)?.trim();
+  /** The thread being answered. */
+  const [replying, setReplying] = createSignal<string | null>(null, { ownedWrite: true });
+  /** The field just asked for, which takes the keys once: drawn again for any other reason, it leaves them where they are. */
+  const [writing, setWriting] = createSignal<{ key: string } | null>(null, { ownedWrite: true });
+  let written: { key: string } | null = null;
+  const takesKeys = (key: string): boolean => {
+    const asked = untrack(writing);
+    if (!asked || asked === written || asked.key !== key) return false;
+    written = asked;
+    return true;
+  };
+  function answer(id: string | null): void {
+    const was = untrack(replying);
+    if (id === null && was !== null) drafts.delete(was);
+    setReplying(id);
+    if (id !== null) setWriting({ key: id });
+  }
+  /** Nothing begun for a comment stays once it is deleted: the next one made may be given its id. */
+  function forget(id: string): void {
+    drafts.delete(id);
+    if (untrack(replying) === id) setReplying(null);
+  }
+  /** The surface's own width: whether the review stands beside the page, or over it. */
+  const [surfaceW, setSurfaceW] = createSignal(0, { ownedWrite: true });
+  const reviewBeside = () => surfaceW() >= REVIEW_BESIDE_MIN;
+  /** The menu bar is drawn, and has the room: Review, Track and Comment stand at its end, and the strip keeps its own. */
+  const reviewInBar = () => reviewable() && !phone() && !coarse() && surfaceW() > MENUS_FOLD_MAX;
+  const reviewShown = () => reviewOpen() && reviewable() && !pagesOn();
+
+  const tracked = () => (redlineOn() ? (doc()?.tracked_changes ?? null) : null);
+  let readCards: ChangeCard[] = [];
+  const cards = createMemo<ChangeCard[]>(() => (readCards = keepSame(readCards, changeCards(tracked()))));
+  let readThreads: CommentThread[] = [];
+  const threads = createMemo<CommentThread[]>(() => (readThreads = keepSame(readThreads, redlineOn() ? commentThreads(doc()?.comments) : [])));
+  const openComments = () => threads().filter((t) => !t.root.resolved).length;
+  const colours = createMemo(
+    () => {
+      const said = redlineOn() ? (doc()?.comments ?? []).map((c) => authorName(c.author)) : [];
+      return [...authorColours([...cards().map((c) => c.author), ...said])];
+    },
+    { equals: sameMarks },
+  );
+  const colourMap = createMemo(() => new Map(colours()));
+  const marks = createMemo(() => {
+    const of = shownOf();
+    return redlineOn() ? redlineMarks(doc(), cards(), ownFind() ? threads() : [], colourMap(), (k) => of.get(k) ?? undefined, activeComment()) : null;
+  });
+  /** An author whose last change was settled filters nothing any more. */
+  const authorShown = createMemo(() => (cards().some((c) => c.author === reviewAuthor()) ? reviewAuthor() : null));
+  // The one chosen stays the one chosen when its words are put right: its card is a new one then.
+  let chosenCard: ChangeCard | null = null;
+  let chosenAmong: readonly ChangeCard[] = [];
+  createEffect(
+    () => ({ list: cards(), key: activeChange() }),
+    ({ list, key }) => {
+      const was = chosenCard?.key === key ? chosenCard : null;
+      chosenCard = was ? cardAgain(list, was, chosenAmong) : (list.find((c) => c.key === key) ?? null);
+      chosenAmong = list;
+      if (key !== null && was && chosenCard?.key !== key) setActiveChange(chosenCard?.key ?? null);
+    },
+  );
+  const trackOn = () => tracked()?.track_revisions_enabled === true;
+  const liveCards = () => changeCards(liveDoc()?.tracked_changes);
+
+  createEffect(
+    () => !props.compact,
+    (on) => {
+      if (!on || !wrap || typeof ResizeObserver === "undefined") return;
+      const w = wrap;
+      const read = () => {
+        setSurfaceW(w.clientWidth);
+        w.style.setProperty("--dlv-docs-h", `${w.clientHeight}px`);
+      };
+      read();
+      const ro = new ResizeObserver(read);
+      ro.observe(w);
+      // A file with changes or comments to settle opens with its review beside it, once, where there is room for both.
+      const raf = requestAnimationFrame(() => {
+        read();
+        if (untrack(reviewable) && props.placement === "fullpage" && !untrack(coarse) && w.clientWidth >= REVIEW_OPENS_MIN && (untrack(cards).length > 0 || untrack(openComments) > 0)) {
+          setReviewTab(untrack(cards).length > 0 ? "changes" : "comments");
+          setReviewOpen(true);
+        }
+      });
+      return () => {
+        ro.disconnect();
+        cancelAnimationFrame(raf);
+      };
+    },
+  );
+
+  // From beside the page to over it (Expanded taken beside a thread, a window drawn in): it would cover the page nobody
+  // asked it to, so it is put away, and comes back with the room. Never with a comment being written in it.
+  let tucked = false;
+  createEffect(createMemo(reviewBeside), (beside, was) => {
+    const busy = untrack(reviewTab) === "comments" && (untrack(commentOn) !== null || untrack(threads).some((t) => t.root.id === untrack(replying)));
+    if (was && !beside && untrack(reviewOpen) && !busy) {
+      tucked = true;
+      closeReview();
+    } else if (beside && tucked) {
+      tucked = false;
+      setReviewOpen(true);
+    }
+  });
+
+  let reviewButton: HTMLButtonElement | undefined;
+  /** Opened over Pages, the review goes back to Edit (or Text): it reads the page's own words. */
+  function openReview(tab?: ReviewTab): void {
+    if (!untrack(reviewable)) return;
+    tucked = false;
+    if (untrack(pagesOn)) showFlow();
+    if (untrack(findOpen) && !untrack(reviewBeside)) closeFind();
+    if (tab) setReviewTab(tab);
+    else if (!untrack(cards).length && untrack(threads).length) setReviewTab("comments");
+    setReviewOpen(true);
+  }
+  /** `back`: the keys go to what opened it, never the page's body. */
+  function closeReview(back = true): void {
+    const inside = !!wrap?.querySelector(".dlv-redline")?.contains(document.activeElement);
+    setReviewOpen(false);
+    // Words begun are there when it opens again; a field with none goes with it.
+    if (!drafted("")) setCommentOn(null);
+    if (!drafted(untrack(replying) ?? "")) setReplying(null);
+    if (back && inside) keepKeys(() => (reviewButton?.isConnected ? reviewButton : (wrap ?? null)));
+  }
+  const toggleReview = () => (untrack(reviewShown) ? closeReview() : openReview());
+
+  /** The part of the surface the review covers at its foot (a sheet), which a place gone to is kept clear of. */
+  const reviewCovers = (): number => {
+    const rail = wrap?.querySelector<HTMLElement>(".dlv-redline");
+    if (!rail || !wrap) return 0;
+    // Its height as laid out, not where it is on its way up: a sheet just opened covers all it will.
+    return rail.offsetWidth >= wrap.clientWidth - 40 ? rail.offsetHeight : 0;
+  };
+  /** Brings what is drawn on the page into sight, clear of the head, the foot and the review. */
+  function reveal(el: Element): void {
+    if (!wrap) return;
+    const r = document.createRange();
+    r.selectNode(el);
+    const head = wrap.querySelector(".dlv-docs-head")?.getBoundingClientRect().height ?? 0;
+    const foot = wrap.querySelector(".dlv-docs-status")?.getBoundingClientRect().height ?? 0;
+    revealRange(r, wrap, head + 8, Math.max(foot, reviewCovers()));
+  }
+  /** Brings a change or a comment on the page into sight and flashes its paragraph or cell once, as soon as it is drawn. */
+  function showOnPage(at: { block_index?: number; row?: number; col?: number }, selector: string, colour: number): void {
+    if (at.block_index === undefined) return;
+    if (untrack(pagesOn)) showFlow();
+    let tries = 0;
+    const go = () => {
+      if (!wrap) return;
+      const place = at.row === undefined ? `[data-block="${at.block_index}"]` : `[data-table="${at.block_index}"] ${at.col === undefined ? `tr:nth-child(${at.row + 1})` : `td[data-cell="${at.row}:${at.col}"]`}`;
+      const host = article?.querySelector<HTMLElement>(place) ?? article?.querySelector<HTMLElement>(`[data-table="${at.block_index}"]`);
+      if (!host?.isConnected) {
+        if (tries++ < 30) requestAnimationFrame(go);
+        return;
+      }
+      // A place not drawn in this view (struck whole, and gone in Clean): what stands where it was.
+      const drawn = (e: Element | null | undefined) => !!e?.getClientRects().length;
+      if (!drawn(host)) {
+        let near: Element | null | undefined = host;
+        while (near && !drawn(near)) near = near.nextElementSibling;
+        if (!near) for (near = host; near && !drawn(near); ) near = near.previousElementSibling;
+        near ??= host.closest("[data-table]");
+        if (near) reveal(near);
+        return;
+      }
+      const el = host.querySelector<HTMLElement>(selector) ?? host;
+      if (at.row !== undefined) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      reveal(el);
+      if (lessMotion()) return;
+      const tint = `color-mix(in srgb, var(--rl-${colour}) 22%, transparent)`;
+      host.animate?.([{ backgroundColor: tint }, { backgroundColor: tint, offset: 0.4 }, { backgroundColor: "transparent" }], { duration: 1100, easing: "ease-out" });
+    };
+    requestAnimationFrame(go);
+  }
+  function goToChange(c: ChangeCard): void {
+    setActiveChange(c.key);
+    setActiveComment(null);
+    if (!c.part) showOnPage(c.at, `[data-rev="${CSS.escape(c.key)}"]`, untrack(colourMap).get(c.author) ?? 0);
+  }
+  function goToComment(t: CommentThread): void {
+    setActiveComment(t.root.id);
+    setActiveChange(null);
+    if (t.root.anchor) showOnPage(t.root.anchor, `[data-comment="${CSS.escape(t.root.id)}"]`, untrack(colourMap).get(authorName(t.root.author)) ?? 0);
+  }
+  function stepChange(dir: 1 | -1): void {
+    const by = untrack(authorShown);
+    const list = untrack(cards).filter((c) => by === null || c.author === by);
+    const next = stepCard(list, untrack(activeChange), dir);
+    if (!next) return;
+    setReviewTab("changes");
+    goToChange(next);
+  }
+
+  /** A mark, or a change bar, is chosen: its card comes up in the review. */
+  function choose(what: { change: string } | { comment: string }, open: boolean): void {
+    const tab = "change" in what ? "changes" : "comments";
+    setActiveChange("change" in what ? what.change : null);
+    setActiveComment("comment" in what ? what.comment : null);
+    if ("change" in what && untrack(authorShown) !== null && !untrack(cards).some((c) => c.key === what.change && c.author === untrack(authorShown))) setReviewAuthor(null);
+    if (open) {
+      openReview(tab);
+      if (untrack(reviewBeside)) return;
+      // A drawer or a sheet comes up over the page: what was pressed is kept in sight, over a sheet's top edge.
+      const card = "change" in what ? untrack(cards).find((c) => c.key === what.change) : undefined;
+      const thread = "comment" in what ? untrack(threads).find((t) => t.root.id === what.comment) : undefined;
+      if (card) goToChange(card);
+      else if (thread) goToComment(thread);
+    } else if (!untrack(commentOn)) setReviewTab(tab); // Closed, Review opens on it next.
+  }
+  /**
+   * A press on a mark. Its card comes up, and the review opens for it wherever the press does nothing else: beside the
+   * page, on words struck (no caret goes there) and where nothing is edited. Over the page, a press on words that can be
+   * typed in puts the caret there and leaves the review as it is: a drawer never comes up over someone typing. True
+   * where the press is spent.
+   */
+  function pressMark(target: Element): boolean {
+    if (!reviewable()) return false;
+    const mark = target.closest<HTMLElement>("[data-rev], [data-comment]");
+    if (!mark || !article?.contains(mark)) return false;
+    const struck = mark.tagName === "DEL";
+    const rev = mark.closest<HTMLElement>("[data-rev]")?.dataset.rev;
+    const comment = mark.closest<HTMLElement>("[data-comment]")?.dataset.comment;
+    const onComments = untrack(reviewTab) === "comments" && untrack(reviewShown);
+    choose(comment !== undefined && (rev === undefined || onComments) ? { comment } : { change: rev! }, struck || !editable() || reviewBeside());
+    if (struck) {
+      struckPressed = true;
+      setTimeout(() => (struckPressed = false));
+    }
+    return struck || !editable();
+  }
+
+  /** The review's own keys: the next and the previous change (Alt+] and Alt+[), and a comment (⌘⌥M). True where taken. */
+  function reviewKey(e: KeyboardEvent): boolean {
+    if (!reviewable() || e.shiftKey || !e.altKey || e.getModifierState?.("AltGraph")) return false;
+    const mac = apple();
+    const field = (e.target as Element | null)?.closest?.("input, textarea");
+    const command = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    const dir = e.metaKey || e.ctrlKey ? 0 : e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
+    if (dir) {
+      // On a Mac, Option and a bracket type a curly quote: a field being typed in keeps them. A comment's always does.
+      if (!untrack(cards).length || (field && (mac || !field.closest(".dlv-office-doc")))) return false;
+    } else if (!command || e.code !== "KeyM" || !editable() || (field && !field.closest(".dlv-office-doc"))) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    if (dir) stepChange(dir);
+    else if (!e.repeat) {
+      capture();
+      void startComment();
+    }
+    return true;
+  }
+
+  /** What the open boxes hold staged first, then this edit's own turn (`behindWords`, a cell's box too). */
+  async function behindBoxes(): Promise<number | undefined> {
+    if (cellNow) commitCell();
+    // Taken as this was pressed: no tool pressed later formats by offsets this edit moves.
+    captured = null;
+    capturedCell = null;
+    return behindWords();
+  }
+  async function toggleTrack(): Promise<void> {
+    const on = !trackOn();
+    await keep(async () => {
+      const entered = await behindBoxes();
+      return props.api.stage(REDLINE_WORDS.trackTip, [{ op: "docx_set_track_revisions", enabled: on }], entered);
+    });
+  }
+  /** The keys stay in the review once what held them is gone with its card: on the next card, else the review itself. */
+  const keepInReview = (key: string | null) =>
+    requestAnimationFrame(() => {
+      if (!focusOnBody()) return;
+      const rail = wrap?.querySelector<HTMLElement>(".dlv-redline");
+      const next = key === null ? undefined : [...(rail?.querySelectorAll<HTMLElement>("[data-card]") ?? [])].find((c) => c.dataset.card === key);
+      (next?.querySelector<HTMLElement>(".dlv-rl-go") ?? rail)?.focus({ preventScroll: true });
+    });
+  async function settleChange(card: ChangeCard, accept: boolean): Promise<void> {
+    const by = untrack(authorShown);
+    const before = untrack(cards);
+    const list = before.filter((c) => by === null || c.author === by);
+    const rest = list.slice(list.findIndex((c) => c.key === card.key) + 1);
+    const chosen = untrack(activeChange) === card.key;
+    const entered = await behindBoxes();
+    // Words just staged may have moved it on: read as the document has it now.
+    const live = cardAgain(liveCards(), card, before);
+    if (!live) {
+      props.api.refused?.(entered);
+      return props.api.say(REDLINE_WORDS.changeGone);
+    }
+    if (!(await props.api.stage(accept ? REDLINE_WORDS.accept : REDLINE_WORDS.reject, settleCardOps(live, accept), entered))) return;
+    // The next one still there: those linked to it went with it.
+    const left = new Set(liveCards().map((c) => c.key));
+    const after = rest.find((c) => left.has(c.key)) ?? null;
+    if (chosen) setActiveChange(after?.key ?? null);
+    keepInReview(after?.key ?? null);
+  }
+  async function settleAll(accept: boolean): Promise<void> {
+    const by = untrack(authorShown);
+    const entered = await behindBoxes();
+    const ops = settleAllOps(liveCards(), by, accept);
+    if (!ops.length) {
+      props.api.refused?.(entered);
+      return props.api.say(REDLINE_WORDS.settleInWord);
+    }
+    if (!(await props.api.stage(accept ? REDLINE_WORDS.acceptAll : REDLINE_WORDS.rejectAll, ops, entered))) return;
+    setActiveChange(null);
+    keepInReview(null);
+  }
+
+  const stamp = () => props.api.stamp?.() ?? stampOf(null);
+  /** Where a comment would go now: the words selected, or all of the paragraph or cell the caret is in. */
+  const commentSpot = (): { block: number; cell: { row: number; col: number } | null; from: number; to: number } | null => {
+    if (capturedCell) return { block: capturedCell.block, cell: { row: capturedCell.row, col: capturedCell.col }, from: capturedCell.from, to: capturedCell.to };
+    const r = captured ?? untrack(sel);
+    if (r) return { block: r.block, cell: null, from: r.from, to: r.to };
+    const t = untrack(tableAt);
+    if (t) return { block: t.block, cell: { row: t.row, col: t.col }, from: 0, to: 0 };
+    const k = untrack(current);
+    return untrack(chosen) && k !== null ? { block: k, cell: null, from: 0, to: 0 } : null;
+  };
+  const commentOff = () => !reviewable() || !editable() || props.api.busy() || pagesOn() || !(editing() || cellEdit() || sel() || tableAt() || chosen());
+  /** The text a comment's place counts in, as the session holds it now: a paragraph's, or one paragraph of a cell's. */
+  const commentText = (block: number, cell: CommentPlace["cell"]): string | null => {
+    if (!cell) return blockAt(block)?.kind === "paragraph" ? blockAt(block)!.text : null;
+    const text = editableCellText(liveTable(block), cell.row, cell.col);
+    return text === null ? null : (cellParaAt(engineOf().get(block) ?? undefined, cell.row, cell.col, text, cell.para)?.text ?? null);
+  };
+  async function startComment(): Promise<void> {
+    if (untrack(commentOff)) return;
+    const at = commentSpot();
+    captured = null;
+    capturedCell = null;
+    if (!at) return;
+    // The words are staged first, so what is quoted is what the file holds.
+    await behindBoxes();
+    if (editNow || cellNow) return;
+    let place: CommentPlace | null = null;
+    if (!at.cell) {
+      const text = commentText(at.block, null);
+      place = text === null ? null : commentPlace(at.block, blockAt(at.block)?.para_id ?? null, null, text, at.from, at.to);
+    } else {
+      // The paragraph of the cell the caret is in, the words kept to it.
+      const whole = editableCellText(liveTable(at.block), at.cell.row, at.cell.col);
+      for (let para = 0; whole !== null && !place; para++) {
+        const p = cellParaAt(engineOf().get(at.block) ?? undefined, at.cell.row, at.cell.col, whole, para);
+        if (!p) break;
+        if (Math.min(at.from, at.to) <= p.start + p.text.length) place = commentPlace(at.block, null, { ...at.cell, para }, p.text, at.from - p.start, at.to - p.start);
+      }
+    }
+    if (!place) return props.api.say(REDLINE_WORDS.wordsMoved);
+    setCommentOn(place);
+    openReview("comments");
+    setWriting({ key: "" });
+  }
+  async function addComment(said: string): Promise<boolean> {
+    const place = untrack(commentOn);
+    if (!place) return false;
+    const entered = await behindBoxes();
+    // The paragraph found again by its own id (another put in above it moves its place), its words where they were.
+    const block = (place.paraId && !place.cell ? liveDoc()?.blocks.find((b) => b.para_id === place.paraId)?.block_index : undefined) ?? place.block;
+    const text = commentText(block, place.cell);
+    if (text === null || text.slice(place.from, place.to) !== place.quote) {
+      props.api.refused?.(entered);
+      props.api.say(REDLINE_WORDS.wordsMoved);
+      return false;
+    }
+    const before = new Set((liveDoc()?.comments ?? []).map((c) => c.id));
+    if (!(await props.api.stage(REDLINE_WORDS.comment, addCommentOps({ ...place, block }, text, said, stamp()), entered))) return false;
+    drafts.delete("");
+    setCommentOn(null);
+    const made = (liveDoc()?.comments ?? []).find((c) => !before.has(c.id));
+    if (made) {
+      forget(made.id);
+      setActiveComment(made.id);
+    }
+    setActiveChange(null);
+    keepInReview(made?.id ?? null);
+    return true;
+  }
+  /** A reply, resolved, reopened or deleted: one step each, on the comment's own id. */
+  async function onThread(label: string, ops: OfficePatch[], then: string | null): Promise<boolean> {
+    const ok = await props.api.stage(label, ops, await behindBoxes());
+    if (ok) keepInReview(then);
+    return ok;
+  }
+  async function replyTo(t: CommentThread, said: string): Promise<boolean> {
+    const id = t.root.id;
+    if (!(await onThread(REDLINE_WORDS.reply, replyOps(t.root, said, stamp()), id))) return false;
+    forget(id);
+    return true;
+  }
+  const resolveThread = (t: CommentThread, resolved: boolean) => void onThread(resolved ? REDLINE_WORDS.resolve : REDLINE_WORDS.reopen, [{ op: "docx_resolve_comment", comment_id: t.root.id, resolved }], t.root.id);
+  async function deleteComment(c: DocComment, cascade: boolean): Promise<void> {
+    if (await onThread(REDLINE_WORDS.remove, [{ op: "docx_delete_comment", comment_id: c.id, ...(cascade ? { cascade } : {}) }], c.parent_id ?? null)) forget(c.id);
+  }
+
+  // The words a comment is being written on, painted on the page meanwhile, again whenever they are drawn again.
+  createEffect(
+    () => ({ at: reviewShown() ? commentOn() : null, page: blocks(), cells: tables(), drawn: engineBlocks(), view: markup(), box: editing(), cell: cellEdit() }),
+    ({ at }) => {
+      const clear = () => {
+        if (commentPainted.delete(findKey)) repaintCommentTarget();
+      };
+      if (!at) return clear();
+      const raf = requestAnimationFrame(() => {
+        const host = at.cell ? article?.querySelector(`[data-table="${at.block}"] td[data-cell="${at.cell.row}:${at.cell.col}"]`) : article?.querySelector(`[data-block="${at.block}"] [data-text]`);
+        const whole = at.cell ? editableCellText(liveTable(at.block), at.cell.row, at.cell.col) : "";
+        const base = at.cell && whole !== null ? (cellParaAt(engineOf().get(at.block) ?? undefined, at.cell.row, at.cell.col, whole, at.cell.para)?.start ?? 0) : 0;
+        const r = host ? rangeIn(host, base + at.from, base + at.to) : null;
+        if (!r) return clear();
+        commentPainted.set(findKey, r);
+        repaintCommentTarget();
+      });
+      return () => cancelAnimationFrame(raf);
+    },
+  );
+  onCleanup(() => {
+    if (commentPainted.delete(findKey)) repaintCommentTarget();
+  });
+
+  /** What a change, or a comment, on the page has of its own: its card, its author's colour, and whether it is the one chosen. */
+  const markOn = (m: Mark) => (m.what === "comment" ? activeComment() : activeChange()) === m.key;
+  /** The change bar at a place's side: in Simple wherever something changed, in All where nothing marks it in the words. */
+  const barOf = (m: PlaceMarks | null) => (m && reviewable() && m.cards.length > 0 && (markup() === "simple" || (markup() === "all" && m.wordless)) ? m.cards[0]! : null);
+  const changeBar = (card: () => string) => (
+    <button
+      type="button"
+      class="dlv-rl-changebar"
+      aria-label={REDLINE_WORDS.review}
+      data-on={activeChange() === card() ? "" : undefined}
+      onClick={(e) => {
+        e.stopPropagation();
+        choose({ change: card() }, true);
+      }}
+    />
+  );
+  /** A piece of a paragraph or a cell with what stands on it: `words` draws its own text, as it is drawn with no change. */
+  const marked = (r: RedlinePiece, words: () => JSX.Element) => {
+    if (r.struck) return <del class={{ "dlv-rl-del": true, "is-move": r.struck.what === "move-from", "is-on": markOn(r.struck) }} data-rev={r.struck.key} data-author={String(r.struck.colour)} style={r.css || undefined} data-words={r.struck.text} />;
+    // Comments that overlap: the one that starts last is on top, and is the one a press takes.
+    const on = r.comments[r.comments.length - 1];
+    const by = () => threads().find((t) => t.root.id === on)?.root.author;
+    const inner = () =>
+      on === undefined ? (
+        words()
+      ) : (
+        <span class={{ "dlv-rl-com": true, "is-on": r.comments.includes(activeComment() ?? "") }} data-comment={on} data-author={String(colourMap().get(authorName(by())) ?? 0)}>
+          {words()}
+        </span>
+      );
+    if (!r.added) return inner();
+    return (
+      <ins class={{ "dlv-rl-ins": true, "is-move": r.added.what === "move-to", "is-on": markOn(r.added) }} data-rev={r.added.key} data-author={String(r.added.colour)}>
+        {inner()}
+      </ins>
+    );
+  };
 
   // ------------------------------------------------------------------------------------------------ pictures (Layer 2)
 
@@ -3366,11 +3927,35 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const pics = () => pictures().get(b.block_index);
     const look = createMemo(() => directionOf(b), { equals: (was, now) => was.dir === now.dir && was.isolate === now.isolate });
     const marker = createMemo(() => listMarker(engine()));
+    /** Its tracked changes and comments: drawn again only for its own that changed. */
+    const redline = createMemo(() => marks()?.paragraphs.get(b.block_index) ?? null, { equals: sameMarks });
+    const inline = () => (markup() === "all" && redline()?.marks.length ? redline() : null);
+    /** Struck with its mark, no words left: gone once accepted. Clean draws it so; Simple keeps its change bar's place. */
+    const struckWhole = () => !b.text && !!redline()?.struck && !isEditing();
+    /** The document's body text, for a paragraph with no words left but struck ones; a heading keeps its style's own. */
+    const bodyFace = () => (level ? "" : [bodyFont() && `font-family:${bodyFont()}`, bodySize() && `font-size:${bodySize()}pt`].filter(Boolean).join(";"));
+    const drawnRun = (r: LinkedPiece) => (
+            <span
+              style={r.css}
+              class={r.link ? "dlv-doc-link" : undefined}
+              data-link={r.link?.safe ?? undefined}
+              title={r.link?.safe ?? undefined}
+              role={followTap() && r.link?.safe ? "link" : undefined}
+              tabindex={followTap() && r.link?.safe ? "0" : undefined}
+              onKeyDown={(e) => {
+                if (!followTap() || !r.link?.safe || (e.key !== "Enter" && e.key !== " ")) return;
+                e.preventDefault();
+                followLink(r.link.safe);
+              }}
+            >
+              {r.text}
+            </span>
+    );
     /** Set against its end or the middle: its bar stands there with its words, and a list's marker joins their line. */
     const aside = () => setAside(engine(), look().dir === "rtl");
     return (
       <div
-        class={["dlv-para", { [`is-h${level}`]: level > 0, "is-kept": kept(), "is-current": current() === b.block_index && editable() && picSel()?.block !== b.block_index, "is-editing": isEditing(), "is-list": !!engine()?.lst, "has-long-marker": !!marker()?.long, "is-set-end": aside() === "end", "is-set-center": aside() === "center", "is-rule": isRule(b, engine()) }]}
+        class={["dlv-para", { [`is-h${level}`]: level > 0, "is-kept": kept(), "is-current": current() === b.block_index && editable() && picSel()?.block !== b.block_index, "is-editing": isEditing(), "is-list": !!engine()?.lst, "has-long-marker": !!marker()?.long, "is-set-end": aside() === "end", "is-set-center": aside() === "center", "is-rule": isRule(b, engine()), "is-rl-gone": struckWhole() && markup() === "clean", "is-rl-folded": struckWhole() && markup() === "simple", "is-rl-mark": markup() === "all" && !b.text && !redline()?.marks.length && !!(redline()?.added || redline()?.struck) }]}
         data-block={String(b.block_index)}
         dir={look().dir}
         role={level ? "heading" : undefined}
@@ -3380,6 +3965,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       >
         {/* Its pictures (Track 5A), at their size on the page, never wider than it; outside the words, so offsets hold. */}
         <Show when={pics()}>{(list) => pictureRow(b, list)}</Show>
+        <Show when={barOf(redline())}>{(card) => changeBar(card)}</Show>
         {/* Its marker holds no text of its own (the stylesheet draws `data-marker`): the words' offsets, copies and Find
             never meet it. */}
         <Show when={marker()}>
@@ -3395,26 +3981,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           when={isEditing()}
           fallback={
             <span data-text dir={look().isolate ? "ltr" : undefined}>
-              <Show when={runs().length > 0} fallback={b.text}>
-                <For each={runs()}>
-                  {(r) => (
-                    <span
-                      style={r.css}
-                      class={r.link ? "dlv-doc-link" : undefined}
-                      data-link={r.link?.safe ?? undefined}
-                      title={r.link?.safe ?? undefined}
-                      role={followTap() && r.link?.safe ? "link" : undefined}
-                      tabindex={followTap() && r.link?.safe ? "0" : undefined}
-                      onKeyDown={(e) => {
-                        if (!followTap() || !r.link?.safe || (e.key !== "Enter" && e.key !== " ")) return;
-                        e.preventDefault();
-                        followLink(r.link.safe);
-                      }}
-                    >
-                      {r.text}
-                    </span>
-                  )}
-                </For>
+              <Show when={inline()} fallback={<Show when={runs().length > 0} fallback={b.text}><For each={runs()}>{drawnRun}</For></Show>}>
+                {(m) => <For each={redlinePieces(runs(), b.text, m().marks, bodyFace())}>{(r) => marked(r, () => drawnRun(r))}</For>}
               </Show>
             </span>
           }
@@ -3476,6 +4044,17 @@ export default function DocumentEditor(props: OfficeEditorProps) {
      */
     const columns = createMemo(() => columnsRtl(texts(), bidiAt));
     const numbersRtl = createMemo(() => rtl() || (leansRtl(texts().flat()) ?? docRtl()));
+    /** Its changes' marks, held with its words while an open cell's box saves itself (`tables`): those unseen under the box keep its width. */
+    let shownRedline: TableMarks | null = null;
+    const redline = createMemo(() => {
+      const now = marks()?.tables.get(b.block_index) ?? null;
+      return (shownRedline = heldBlock() === b.block_index ? shownRedline : now);
+    });
+    /** A row put in or struck whole; one struck is gone in Simple and Clean, as it will be once accepted. */
+    const rowMark = (r: number) => {
+      const what = redline()?.rows.get(r);
+      return what && (markup() === "all" ? `is-rl-${what}` : what === "struck" ? "is-rl-gone" : undefined);
+    };
     return (
       // The scroller runs as its table does, so a wide one opens at its first column; the count under it, as the app does.
       <div class={["dlv-office-tablewrap", { "is-kept": kept(), "is-at": tableAt()?.block === b.block_index, "has-more": !!tableOverflowWords(overflow()) }]} dir={rtl() ? "rtl" : "ltr"} data-table={String(b.block_index)} title={kept() && editable() ? KEPT_WORDS : undefined}>
@@ -3483,7 +4062,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           <tbody>
             <For each={grid()} keyed={false}>
               {(row, r) => (
-                <tr>
+                <tr class={rowMark(r)}>
                   <For each={row()} keyed={false}>
                     {(cell, c) => {
                       const on = () => {
@@ -3495,10 +4074,18 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                         return !!t && t.block === b.block_index && t.row === r && t.col === c;
                       };
                       const look = createMemo(() => textDirection(bidiAt(r, c), on() ? cellDraft() : cell().text, columns()[c] ?? numbersRtl()));
+                      const redlined = createMemo(() => redline()?.cells.get(`${r}:${c}`) ?? null, { equals: sameMarks });
+                      const inline = () => (markup() === "all" && redlined()?.marks.length ? redlined() : null);
+                      /** Its text, with what was put in, struck or commented on in it marked. */
+                      const said = () => (
+                        <Show when={inline()} fallback={cell().text}>
+                          {(m) => <For each={redlinePieces([], cell().text, m().marks)}>{(p) => marked(p, () => p.text)}</For>}
+                        </Show>
+                      );
                       // The cell's words as the page draws them: at rest, and unseen under its open box.
                       const words = () => (
-                        <Show when={look().isolate} fallback={cell().text}>
-                          <bdi dir="ltr">{cell().text}</bdi>
+                        <Show when={look().isolate} fallback={said()}>
+                          <bdi dir="ltr">{said()}</bdi>
                         </Show>
                       );
                       return (
@@ -3570,6 +4157,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                               {words()}
                             </span>
                           </Show>
+                          <Show when={!on() && barOf(redlined())}>{(card) => changeBar(card)}</Show>
                         </td>
                       );
                     }}
@@ -3941,7 +4529,29 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   );
   const toolsItems = () => (
     <>
+          <Show when={reviewable()}>
+            <Show when={chromeEdit()}>
+              <MenuCheckboxItem class="mi" value="track" checked={trackOn()} disabled={!editable() || props.api.busy()} onCheckedChange={() => void toggleTrack()}>
+                {check()}
+                {REDLINE_WORDS.trackTip}
+              </MenuCheckboxItem>
+            </Show>
+            <MenuCheckboxItem class="mi" value="review" checked={reviewShown()} onCheckedChange={toggleReview}>
+              {check()}
+              {REDLINE_WORDS.review}
+            </MenuCheckboxItem>
+            <Show when={chromeEdit()}>
+              <MenuItem class="mi" shortcut="mod+alt+m" disabled={commentOff()} onSelect={() => void startComment()}>
+                <span class="dlv-docs-check" aria-hidden="true" />
+                {REDLINE_WORDS.comment}
+              </MenuItem>
+            </Show>
+            <MenuSeparator class="sep" />
+          </Show>
           <MenuItem class="mi" shortcut="mod+shift+c" onSelect={() => setWordCountOpen(true)}>
+            <Show when={reviewable()}>
+              <span class="dlv-docs-check" aria-hidden="true" />
+            </Show>
             {DOCS_WORDS.wordCount}
           </MenuItem>
     </>
@@ -4015,6 +4625,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       onMouseDown={(e) => {
         // A tool pressed while words are being typed keeps the box's focus (and its selection) until the tool has read it.
         if (editNow && (e.target as Element).closest("button")) e.preventDefault();
+        // Comment, Track and Review keep a cell's too: left, it would be staged first, and the press find its button off.
+        if (cellNow && (e.target as Element).closest(".dlv-rl-tools button")) e.preventDefault();
       }}
     >
       {/* The tools' own block, between the strip (what scrolls) and them: the switch is pinned inside it. Pinned as the
@@ -4024,6 +4636,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       <Show when={props.placement !== "compare"}>{menusButton()}</Show>
       {/* Undo, Redo and Save (OfficeView's): this strip's lead, never a row of their own over it. */}
       {props.strip?.lead()}
+      <Show when={!reviewInBar()}>{reviewTools(false)}</Show>
       {zoomMenu()}
       <Show
         when={pagesOn()}
@@ -4058,7 +4671,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       </Show>
       {/* What the file keeps as it is, or why it is view only (OfficeView's eye), comes before the switch: the switch
           ends the strip in every state, and under a mouse it is pinned there (document.css). */}
-      {props.strip?.trail()}
+      <Show when={!reviewInBar()}>{props.strip?.trail()}</Show>
       {viewSwitch()}
       </div>
     </div>
@@ -4117,6 +4730,70 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     <button type="button" class="dlv-tool is-icon dlv-docs-linktool" aria-label={DOCS_WORDS.link} title={keyTip(DOCS_WORDS.link, "mod+k")} aria-pressed={linkTarget() || linkHere() ? "true" : "false"} disabled={linkOff()} onClick={() => void openLink()}>
       <Ic i="i-link" />
     </button>
+  );
+
+  /**
+   * Track, Comment and Review. Review says how much there is to settle; with nothing to settle it says its own word, and
+   * only where something could be. At the menu bar's end where that is drawn, in full words, Review last: over the rail
+   * it opens. Else first in the strip, so none of the three is ever scrolled out of sight.
+   */
+  const reviewCount = () => cards().length + openComments();
+  const reviewTools = (bar: boolean) => {
+    const review = () => (
+      <button
+        ref={(el) => (reviewButton = el)}
+        type="button"
+        class="dlv-tool dlv-rl-open"
+        aria-expanded={reviewShown() ? "true" : "false"}
+        aria-label={reviewCount() ? `${REDLINE_WORDS.review}, ${countWord(reviewCount())}` : REDLINE_WORDS.review}
+        title={REDLINE_WORDS.review}
+        onClick={toggleReview}
+      >
+        <Ic i="i-diff" />
+        <Show when={bar || !reviewCount()}>{REDLINE_WORDS.review}</Show>
+        <Show when={reviewCount() > 0}>
+          <span class="dlv-docs-num">{countWord(reviewCount())}</span>
+        </Show>
+      </button>
+    );
+    const track = () => (
+      <button type="button" class="dlv-tool dlv-rl-track" aria-pressed={trackOn() ? "true" : "false"} title={REDLINE_WORDS.trackTip} disabled={!editable() || props.api.busy()} onClick={() => void toggleTrack()}>
+        {bar ? REDLINE_WORDS.trackTip : REDLINE_WORDS.track}
+      </button>
+    );
+    const comment = () => (
+      <button type="button" class={["dlv-tool", "dlv-rl-comment", { "is-icon": !bar }]} aria-label={REDLINE_WORDS.comment} title={keyTip(REDLINE_WORDS.comment, "mod+alt+m")} disabled={commentOff()} onClick={() => void startComment()}>
+        <Ic i="i-bubble" />
+        {bar ? REDLINE_WORDS.comment : null}
+      </button>
+    );
+    return (
+      <Show when={reviewable() && (chromeEdit() || reviewCount() > 0 || threads().length > 0)}>
+        <ToolGroup label={REDLINE_WORDS.review} class="dlv-rl-tools">
+          {bar ? null : review()}
+          <Show when={chromeEdit()}>
+            {bar ? comment() : track()}
+            {bar ? track() : comment()}
+          </Show>
+          {bar ? review() : null}
+        </ToolGroup>
+        {bar ? null : <ToolSep />}
+      </Show>
+    );
+  };
+  const reviewBar = () => (
+    <div
+      class="dlv-rl-bar"
+      onPointerDown={capture}
+      onMouseDown={(e) => {
+        // As in the strip: a press keeps the open box's keys, and its selection, until the tool has read them.
+        if ((editNow || cellNow) && (e.target as Element).closest("button")) e.preventDefault();
+      }}
+    >
+      {/* What the file keeps as it is stands with them: at a laptop's width the strip has no room for it. */}
+      {props.strip?.trail()}
+      {reviewTools(true)}
+    </div>
   );
 
   const editTools = () => (
@@ -4659,6 +5336,19 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             <span class="dlv-docs-dot" aria-hidden="true">·</span>
             <span class="dlv-docs-num"><bdi dir="ltr">{plural(stats().tables, "table")}</bdi></span>
           </Show>
+          {/* Not on a narrow foot, which has no room for them: Review in the strip says them there. */}
+          <Show when={reviewCount() > 0}>
+          <span class="dlv-rl-stats">
+            <Show when={cards().length > 0}>
+              <span class="dlv-docs-dot" aria-hidden="true">·</span>
+              <span class="dlv-docs-num"><bdi dir="ltr">{plural(cards().length, "change")}</bdi></span>
+            </Show>
+            <Show when={openComments() > 0}>
+              <span class="dlv-docs-dot" aria-hidden="true">·</span>
+              <span class="dlv-docs-num"><bdi dir="ltr">{plural(openComments(), "comment")}</bdi></span>
+            </Show>
+          </span>
+          </Show>
           </span>
         </PopoverTrigger>
         <PopoverContent class="upop u-on-float dlv-cap-pop dlv-docs-wc" side="top" align="start" sideOffset={6} collisionPadding={8} aria-label={DOCS_WORDS.wordCount}>
@@ -4710,11 +5400,13 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       data-docs={props.compact ? undefined : "paper"}
       data-outline={outlineHidden() ? "off" : undefined}
       data-ruler={rulerOn() && !pagesOn() ? "on" : undefined}
+      data-review={reviewShown() ? "on" : undefined}
       style={props.compact ? undefined : { "--dlv-docs-zoom": String(zoom()) }}
     >
       <div class="dlv-docs-head" data-readonly-chrome={!props.compact && props.placement !== "compare" && !chromeEdit() ? "true" : undefined}>
         {/* In Compare each side is a page to read beside the other: the menus and the counts stay the main view's. */}
         <Show when={!props.compact && props.placement !== "compare" && !phone()}>{menubar()}</Show>
+        <Show when={reviewInBar()}>{reviewBar()}</Show>
         <Show when={!props.compact}>{tools()}</Show>
       </div>
       <Show when={findOpen() && ownFind() && !mobileFind()}>{findBar()}</Show>
@@ -4722,6 +5414,54 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       <Show when={linkTarget() && ownFind()}>{linkBar()}</Show>
       <Show when={altOpen() && !altFoot()}>{altPanel(false)}</Show>
       <Show when={altOpen() && altFoot()}>{(mount) => <Portal mount={mount()}>{altPanel(true)}</Portal>}</Show>
+      <Show when={reviewShown()}>
+        <div class="dlv-redline-dock" data-find-skip onPointerDown={capture}>
+          <RedlineRail
+            tab={reviewTab()}
+            onTab={setReviewTab}
+            onClose={() => closeReview()}
+            canEdit={chromeEdit()}
+            busy={props.api.busy() || !editable()}
+            over={!reviewBeside()}
+            sheet={surfaceW() <= REVIEW_SHEET_MAX}
+            cards={cards()}
+            summary={summaryTokens(cards(), tracked())}
+            colours={colourMap()}
+            markup={markupPicked()}
+            onMarkup={setMarkup}
+            author={authorShown()}
+            onAuthor={setReviewAuthor}
+            activeChange={activeChange()}
+            onChange={goToChange}
+            onStep={stepChange}
+            onSettle={(card, accept) => void settleChange(card, accept)}
+            onSettleAll={(accept) => void settleAll(accept)}
+            threads={threads()}
+            showResolved={showResolved()}
+            onShowResolved={setShowResolved}
+            activeComment={activeComment()}
+            onComment={goToComment}
+            composing={commentOn()?.quote ?? null}
+            canCompose={!commentOff()}
+            onCompose={() => void startComment()}
+            draft={(key) => drafts.get(key) ?? ""}
+            onDraft={(key, text) => void drafts.set(key, text)}
+            asked={writing()}
+            takesKeys={takesKeys}
+            replying={replying()}
+            onReplying={answer}
+            onCancelCompose={() => {
+              drafts.delete("");
+              setCommentOn(null);
+              keepInReview(null);
+            }}
+            onAdd={addComment}
+            onReply={replyTo}
+            onResolve={resolveThread}
+            onDelete={(comment, cascade) => void deleteComment(comment, cascade)}
+          />
+        </div>
+      </Show>
       <div class="dlv-office-docbody">
         <Show
           when={!pagesOn()}

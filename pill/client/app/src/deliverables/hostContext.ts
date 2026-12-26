@@ -105,6 +105,8 @@ export interface DeliverableHost {
   /** The surface's own bar shows Download now (Expanded, with the room for it): a view beside it offers no second one. */
   downloadInBar?: () => boolean;
   saveSink: DeliverableSaveSink | null;
+  /** The member's own display name, for what a file records an author for (a Word file's changes and comments); null until known. */
+  memberName?: () => string | null;
   /** Asks the person before unsaved edits are dropped; without one, the browser's own confirm is used. */
   confirmDiscard?: ConfirmDiscard;
   /**

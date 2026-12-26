@@ -14,6 +14,7 @@ import { Ic } from "../../ui";
 import type { DeliverableAdapterProps } from "../adapterContract";
 import { keptWords } from "../adapterContract";
 import { ChromeTools, IconTool, ToolGroup, ToolSep } from "../ChromeTools";
+import { hasFeature } from "../../features";
 import { confirmDiscard, useDeliverableHost } from "../hostContext";
 import FallbackCard from "../FallbackCard";
 import { localFileOf, localRangeOf, readHeldBounded } from "../localBytes";
@@ -23,7 +24,8 @@ import { isSafeFileUrl } from "../types";
 import { CapabilityDisclosure } from "./CapabilityDisclosure";
 import { changeLine, officeCompareChanges } from "./diffWords";
 import DocumentEditor from "./DocumentEditor";
-import { HELD_WORDS, OfficeEditSession, restoreNotice, type SessionState } from "./editSession";
+import { documentXml } from "./docModel";
+import { HELD_WORDS, OfficeEditSession, restoreNotice, type SessionState, type SessionView } from "./editSession";
 import type { OfficeEditorApi } from "./officeEditor";
 import { deliverableExt } from "./officeFormats";
 import { disclosureItems, lockedTargets } from "./officeOps";
@@ -33,6 +35,7 @@ import { DROPPED, FileTile, Streaming, useReread } from "../adapters/shared";
 import { CARD_MOST } from "../adapters/safety";
 import { OfficeSaveFlow } from "./saveFlow";
 import PresentationEditor from "./PresentationEditor";
+import { REDLINE_WORDS, planRedline, refusalSaid, rewritesKept, stampOf } from "./redlineModel";
 import { failureWords, REFUSAL_WORDS, SESSION_WORDS, unopenedBy, unopenedWords, type UnopenedWhy } from "./refusalWords";
 import SpreadsheetEditor from "./SpreadsheetEditor";
 import { sharedOfficeWasm } from "./wasmClient";
@@ -177,6 +180,11 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   const dirty = () => state()?.dirty ?? false;
 
   const say = (text: string) => setNotice(text);
+
+  /** A Word file's tracked changes and comments are reviewed here: the hub offers it, and the file is one. */
+  const redline = createMemo(() => hasFeature("docx_track_changes_ui") && inspection()?.kind === "docx");
+  /** Who writes a tracked edit or a comment here, and now. */
+  const stamp = () => stampOf(host?.memberName?.());
 
   /**
    * The state the bar is told for what is staged now (it says no word for edits waiting or a save landing). While a
@@ -365,12 +373,22 @@ export default function OfficeView(props: DeliverableAdapterProps) {
     setInFlight((n) => n + 1);
     const turn = ++asks;
     try {
-      const r = await s.stage({ label, ops });
+      // Every edit of a Word file goes by here, so none goes round Track (`redlineModel.ts` `planRedline`).
+      const who = untrack(redline) ? stamp() : null;
+      const plan = who && planRedline(ops, s.view.inspection.document, who);
+      // Words of the member's own withdrawn and typed again: looked at before they stand, so nothing else goes with them.
+      const kept = async (was: SessionView, now: SessionView) => {
+        const [a, b] = await Promise.all([documentXml(was.bytes), documentXml(now.bytes)]);
+        return rewritesKept(plan!, { doc: was.inspection.document, xml: a }, { doc: now.inspection.document, xml: b }, who!.author) ? null : REDLINE_WORDS.holdsMore;
+      };
+      let r = await s.stage({ label, ops: plan?.ops ?? ops }, plan && (plan.rewrites.length || plan.withdrawn.length) ? kept : undefined);
+      // A paragraph of their own that holds more than its words: struck, as anyone's is.
+      if (!r.ok && plan?.withdrawn.length && !plan.rewrites.length && r.message === REDLINE_WORDS.holdsMore) r = await s.stage({ label, ops: plan.struck });
       heard += 1;
       if (r.ok) landed = { asked: at ?? turn, turn };
       else if (at === undefined) lost.turn = Math.max(lost.turn, turn);
       else lost.asked = Math.max(lost.asked, at);
-      if (!r.ok) say(r.message);
+      if (!r.ok) say(plan ? refusalSaid(r.message, { settling: ops.some((o) => o.op === "docx_accept_revisions" || o.op === "docx_reject_revisions"), blocked: plan.blocked }) : r.message);
       else if (untrack(notice) === SESSION_WORDS.restored) setNotice(null);
       if (r.ok && !s.state.kept) say(SESSION_WORDS.notKept);
       return r.ok;
@@ -669,8 +687,10 @@ export default function OfficeView(props: DeliverableAdapterProps) {
     onStageOpen,
     locked: createMemo(() => lockedTargets(inspection()?.capabilities)),
     say,
+    redline,
+    stamp,
   };
-  const items = createMemo(() => disclosureItems(inspection()?.capabilities));
+  const items = createMemo(() => disclosureItems(inspection()?.capabilities, redline()));
   const readOnlyWhy = () => (protectedFile() ? OFFICE_WORDS.protected : inspection() && inspection()!.capabilities.level !== "editable" ? (inspection()!.capabilities.reason ?? REFUSAL_WORDS.unsupported) : null);
   const needsPassword = () => inspection()?.audit.is_encrypted === true;
   /** The editor that draws the file; null for one that never opens (even where the engine still told its kind, #56074). */

@@ -76,6 +76,7 @@ export const PRODUCT_FEATURE_IDS = [
   "roles_ux_v2",
   "deliverables_library_v2",
   "discussions_answers_only",
+  "docx_track_changes_ui",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

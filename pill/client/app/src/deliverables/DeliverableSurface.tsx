@@ -262,6 +262,8 @@ export interface DeliverableSurfaceProps {
   /** Hands the host what waits to be sent here, live (`DeliverablePending`). Null once the surface is gone. */
   pendingCheck?: (pending: DeliverablePending | null) => void;
   saveSink?: DeliverableSaveSink | null;
+  /** The member's own display name: who a Word file's changes and comments made here are by. */
+  memberName?: string | null;
   /** Asks before unsaved edits are dropped (a revision switch, Discard edits); the browser's confirm otherwise. */
   confirmDiscard?: ConfirmDiscard;
   /** Who wrote a note or reply, in words, for the Notes rail. */
@@ -663,6 +665,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     get saveSink() {
       return ownSink();
     },
+    memberName: () => props.memberName ?? null,
     get confirmDiscard() {
       return props.confirmDiscard;
     },

@@ -394,7 +394,7 @@ export class OfficeEditSession {
    * undone are dropped (a saved cursor among them is then reached by no step). A refusal stages nothing and says why.
    * A crash is tried once more on the engine's fresh worker.
    */
-  stage(step: JournalStep): Promise<StageResult> {
+  stage(step: JournalStep, refuse?: (was: SessionView, now: SessionView) => Promise<string | null>): Promise<StageResult> {
     return this.serial(async () => {
       if (step.ops.length === 0) return { ok: true } as StageResult;
       if (this.held) return { ok: false, message: SESSION_WORDS.held };
@@ -412,6 +412,8 @@ export class OfficeEditSession {
           return { ok: false, message: failureWords(again, "edit") };
         }
       }
+      const why = refuse ? await refuse(this.view, view).catch(() => SESSION_WORDS.editFailed) : null;
+      if (why !== null) return { ok: false, message: why };
       this.view = await this.after(view, { prev: this.view, ops: step.ops, incremental: true });
       if (this.savedCursor > this.cursor) this.savedCursor = UNREACHABLE;
       this.history = [...this.done(), { label: step.label, ops: [...step.ops] }];

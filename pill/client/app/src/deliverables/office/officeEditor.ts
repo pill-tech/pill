@@ -8,6 +8,7 @@ import type { JSX } from "@solidjs/web";
 import type { DeliverableAdapterProps } from "../adapterContract";
 import type { OfficeEditSession, SessionView } from "./editSession";
 import type { OfficePatch } from "./officeTypes";
+import type { Stamp } from "./redlineModel";
 
 export interface OfficeEditorApi {
   session: OfficeEditSession;
@@ -50,6 +51,13 @@ export interface OfficeEditorApi {
   locked: Accessor<ReadonlySet<string>>;
   /** Says one calm line in the surface's notice. */
   say: (text: string) => void;
+  /**
+   * A Word file's tracked changes and margin comments are reviewed here (`docx_track_changes_ui`): the hub offers it.
+   * `stage` then writes every edit as a tracked one while Track is on.
+   */
+  redline?: Accessor<boolean>;
+  /** Who a comment or a tracked change made here is by (the member's own name), and the time now. */
+  stamp?: () => Stamp;
   /**
    * Registers what commits this editor's open draft (a cell, a paragraph or a shape's text being typed, speaker notes):
    * Save, Cmd/Ctrl+S and the close guard run it, then wait for every edit in flight, before deciding what is unsaved.

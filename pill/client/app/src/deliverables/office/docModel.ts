@@ -785,6 +785,13 @@ async function zipEntryBytes(bytes: Uint8Array, e: ZipEntry, most: number): Prom
   return e.method === 8 ? inflateRaw(data, most).catch(() => null) : null;
 }
 
+/** The document part of a `.docx` as text (Word numbers it in some files: `document2.xml`); null where it cannot be read. */
+export async function documentXml(bytes: Uint8Array): Promise<string | null> {
+  const found = zipEntries(bytes, (name) => /^word\/document\d*\.xml$/.test(name)) ?? [];
+  const xml = found.length === 1 ? await zipEntryBytes(bytes, found[0]!, PICTURES_MOST.document) : null;
+  return xml && decodeText(xml);
+}
+
 const STYLES_PART = "word/styles.xml";
 const NUMBERING_PART = "word/numbering.xml";
 const DOCUMENT_PART = "word/document.xml";

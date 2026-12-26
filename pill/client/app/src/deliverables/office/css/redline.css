@@ -1,0 +1,255 @@
+/* The review of a Word file's tracked changes and margin comments (DocumentEditor.tsx, RedlineRail.tsx): the marks on the
+   paper, and the rail, drawer or sheet beside it. Flat tone steps and pills throughout: no line, no ring, no shadow. A
+   drawer or a sheet stands on paper, which its panel is a clear step from in Dark, in Light and on the dimmed page.
+
+   An author's colour is a number (`data-author`, `redlineModel.ts` `authorColours`). On the paper it has three tunings:
+   the white paper in Light, the same white in Dark (surrounded by ink, its washes a little stronger), and the dimmed one,
+   whose filter takes light from paper and ink alike, so its inks start darker to keep 4.5:1. Colour is never the only
+   sign: words put in are underlined, words struck are struck through, moved ones doubly so. */
+
+.dlv-office-doc{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6E;--rl-3:#A3256A;--rl-4:#2E6B2F;--rl-5:#5F6300;--rl-struck:#9B2F3A;--rl-wash:13%;--rl-wash-on:30%}
+html:not([data-mode="paper"]) .dlv-office-doc{--rl-wash:16%;--rl-wash-on:34%}
+.dlv-office-doc[data-paper=dim]{--rl-0:#174C9C;--rl-1:#632F97;--rl-2:#085757;--rl-3:#871D58;--rl-4:#235224;--rl-5:#4B4E00;--rl-struck:#7F2530;--rl-wash:18%;--rl-wash-on:36%}
+.dlv-redline{--rl-0:#79A8F2;--rl-1:#BC93F0;--rl-2:#55BDBD;--rl-3:#F08CC0;--rl-4:#7FC581;--rl-5:#C0C45C}
+html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6E;--rl-3:#A3256A;--rl-4:#2E6B2F;--rl-5:#5F6300}
+[data-author="0"]{--rl-ink:var(--rl-0)}
+[data-author="1"]{--rl-ink:var(--rl-1)}
+[data-author="2"]{--rl-ink:var(--rl-2)}
+[data-author="3"]{--rl-ink:var(--rl-3)}
+[data-author="4"]{--rl-ink:var(--rl-4)}
+[data-author="5"]{--rl-ink:var(--rl-5)}
+
+/* ------------------------------------------------------------------------------------------------ on the paper */
+
+.dlv-office-doc .dlv-rl-ins{color:var(--rl-ink);text-decoration:underline solid var(--rl-ink) 1.5px;text-underline-offset:2px}
+.dlv-office-doc .dlv-rl-del{color:var(--rl-struck);text-decoration:line-through solid var(--rl-ink) 1.5px}
+/* Words struck are no text of the page: drawn from their attribute, so no offset, copy, Find or note ever counts them. */
+.dlv-rl-del::before{content:attr(data-words);white-space:pre-wrap}
+.dlv-office-doc :is(.dlv-rl-ins,.dlv-rl-del).is-move{text-decoration-style:double;text-decoration-thickness:1px}
+.dlv-office-doc .dlv-rl-del.is-move{color:var(--rl-ink)}
+/* Words struck and the words put in for them never touch: a hair of paper between the two, no character of the page. It is
+   the first one's, after its last word: where the line breaks there it falls off the line's end, and indents no line. */
+.dlv-office-doc :is(.dlv-rl-del:has(+.dlv-rl-ins),.dlv-rl-ins:has(+.dlv-rl-del),.dlv-rl-del:has(+.dlv-rl-del)){margin-inline-end:.22em}
+.dlv-office-doc .dlv-rl-com{background-color:color-mix(in srgb,var(--rl-ink) var(--rl-wash),transparent)}
+.dlv-office-doc :is(.dlv-rl-ins,.dlv-rl-del,.dlv-rl-com).is-on{background-color:color-mix(in srgb,var(--rl-ink) var(--rl-wash-on),transparent)}
+.dlv-office:not([data-placement=compare]) .dlv-office-doc:not([data-editable=true]) :is(.dlv-rl-ins,.dlv-rl-com),.dlv-office:not([data-placement=compare]) .dlv-office-doc .dlv-rl-del{cursor:pointer}
+/* What a press takes to its card says so under a pointer; words to type in keep the text's own caret, and no tint. */
+@media (hover:hover){.dlv-office:not([data-placement=compare]) .dlv-office-doc:not([data-editable=true]) :is(.dlv-rl-ins,.dlv-rl-com):hover:not(.is-on),.dlv-office:not([data-placement=compare]) .dlv-office-doc .dlv-rl-del:hover:not(.is-on){background-color:color-mix(in srgb,var(--rl-ink) var(--rl-wash),transparent)}}
+/* A paragraph put in, or struck, with no words of its own to say so: its mark. In Clean one struck whole is
+   gone, as it will be once accepted; in Simple its change bar alone is left, in the space between its neighbours. */
+.dlv-office-doc .dlv-para.is-rl-mark [data-text]::after{content:"\00B6";color:var(--rl-struck)}
+.dlv-office-doc .is-rl-gone{display:none}
+.dlv-office-doc .dlv-para.is-rl-folded{display:block;min-height:0;height:14px;margin:0!important;padding:0!important;pointer-events:none}
+.dlv-office-doc .dlv-para.is-rl-folded>:not(.dlv-rl-changebar){display:none}
+.dlv-office-doc .dlv-para.is-rl-folded>.dlv-rl-changebar{pointer-events:auto}
+.dlv-office-doc .dlv-doc-table tr.is-rl-added>td{background-color:color-mix(in srgb,var(--rl-4) 10%,transparent)}
+.dlv-office-doc .dlv-doc-table tr.is-rl-struck>td{background-color:color-mix(in srgb,var(--rl-struck) 10%,transparent);text-decoration:line-through}
+
+/* The change bar: a slim mark in the page's margin, its press as wide as the margin allows. A cell has no margin: its bar
+   stands on the cell's own leading rule, clear of the words by all of the cell's padding, and moves none of them. The
+   table's outer rule is its scroller's edge, so a first cell's stands just inside it. */
+.dlv-office-doc .dlv-rl-changebar{position:absolute;inset-block:0;inset-inline-start:-34px;width:20px;min-width:0;margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:none;cursor:pointer}
+.dlv-office-doc .dlv-rl-changebar::before{content:"";position:absolute;inset-block:2px;inset-inline-start:8px;width:3px;border-radius:var(--u-r-pill);background:var(--rl-struck);opacity:.6}
+.dlv-office-doc .dlv-rl-changebar:is([data-on],:focus-visible)::before{opacity:1;width:5px;inset-inline-start:7px}
+.dlv-office-doc .dlv-rl-changebar:focus-visible{outline:0}
+@media (hover:hover){.dlv-office-doc .dlv-rl-changebar:hover::before{opacity:1}}
+.dlv-office-doc .dlv-doc-table td:has(>.dlv-rl-changebar){position:relative}
+.dlv-office-doc .dlv-doc-table .dlv-rl-changebar{inset-inline-start:-6px;width:12px}
+.dlv-office-doc .dlv-doc-table .dlv-rl-changebar::before{inset-block:3px;inset-inline-start:4px;opacity:.75}
+.dlv-office-doc .dlv-doc-table .dlv-rl-changebar:is([data-on],:focus-visible)::before{width:3px;inset-inline-start:4px;opacity:1}
+.dlv-office-doc .dlv-doc-table td:first-child>.dlv-rl-changebar{inset-inline-start:0;width:8px}
+.dlv-office-doc .dlv-doc-table td:first-child>.dlv-rl-changebar::before{inset-inline-start:0}
+@container (max-width: 599px){
+  .dlv-office-doc .dlv-para>.dlv-rl-changebar{inset-inline-start:-20px}
+  .dlv-office-doc .dlv-para>.dlv-rl-changebar::before{inset-inline-start:3px}
+}
+/* The words a comment is being written on. */
+::highlight(dlv-doccomment-target){background-color:rgba(17,85,204,0.22)}
+
+/* ------------------------------------------------------------------------------------------------ its tools */
+
+.dlv-office-tools .dlv-tool.dlv-rl-open{min-width:0;gap:6px;padding-inline:10px 12px}
+.dlv-office-tools .dlv-tool.dlv-rl-track{min-width:0;padding-inline:12px}
+/* Where the menu bar is drawn they stand at its end, in its own 28px row, and the strip under it fits unscrolled. */
+.dlv-docs-head:has(>.dlv-rl-bar){display:flex;flex-wrap:wrap;align-items:center}
+.dlv-docs-head:has(>.dlv-rl-bar)>.dlv-docs-menubar{flex:1 1 0}
+.dlv-docs-head:has(>.dlv-rl-bar)>.dlv-office-tools{flex:0 0 100%;min-width:0}
+.dlv .dlv-rl-bar{--u-step:transparent;--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control));flex:none;display:flex;align-items:center;padding:2px 8px 0}
+html[data-mode="paper"] .dlv .dlv-rl-bar{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+.dlv-rl-bar>.dlv-rl-tools{gap:4px}
+.dlv-rl-bar .dlv-tool{min-height:28px;gap:6px;padding:0 10px}
+.dlv-rl-bar .dlv-tool:is(.dlv-rl-comment,.dlv-rl-open){padding-inline-start:8px}
+.dlv-rl-bar .dlv-tool.is-icon{width:28px;min-width:28px;padding:0}
+.dlv .dlv-rl-bar .dlv-tool[aria-expanded=true]{background-color:var(--dlv-on);color:var(--u-text)}
+.dlv-rl-bar>.dlv-tool-sep{display:none}
+.dlv-docs-head:has(>.dlv-rl-bar)>.dlv-office-tools .dlv-tool-sep{margin-inline:4px}
+/* What is drawn apart from the rest of the foot's counts keeps their rhythm. */
+.dlv-rl-stats>.dlv-docs-dot{margin-inline:6px}
+
+/* ------------------------------------------------------------------------------------------------ the review */
+
+/* It hangs from the head's foot, as Find's bar does, with no height of its own: the page scrolls under it, and it stays.
+   `--dlv-docs-h` is the surface's height (DocumentEditor.tsx), less the head over it and the status bar under it. */
+.dlv-redline-dock{position:sticky;top:var(--dlv-docs-head,0px);z-index:4;flex:none;height:0;pointer-events:none}
+.dlv-redline{--_soft:color-mix(in srgb,var(--u-text) 50%,var(--u-text-2));--u-step:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-over:color-mix(in srgb,var(--u-text) 12%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 18%,var(--u-control));
+  pointer-events:auto;position:absolute;top:8px;inset-inline-end:8px;display:flex;flex-direction:column;box-sizing:border-box;width:344px;height:calc(var(--dlv-docs-h,600px) - var(--dlv-docs-head,0px) - 26px - 16px);border-radius:var(--u-r-window);background:var(--u-panel);color:var(--u-text);font:var(--u-t-ui);text-align:start;overflow:hidden}
+.dlv-redline:focus{outline:0}
+.dlv-rl-grab{display:none}
+.dlv-rl-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:4px;padding:10px 8px 0 12px}
+.dlv-rl-head-end,.dlv-rl-steps{display:inline-flex;flex:none;align-items:center;gap:2px}
+/* The list passes under the head, and past the foot, through a short fade: never a card cut by a straight edge. At rest
+   the fades fall on the list's own padding, so nothing is dimmed by them. */
+.dlv-rl-scroll{flex:1 1 0;min-height:0;padding:10px 12px 16px;overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:12px 16px;
+  -webkit-mask-image:linear-gradient(to bottom,transparent,#000 10px,#000 calc(100% - 16px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 10px,#000 calc(100% - 16px),transparent)}
+.dlv-rl-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+/* Its tracks stand on the panel, so a track is the ground's tone and its thumb a step up, as in Notes' sheet. */
+.dlv .dlv-redline .seg.dlv-seg{background:var(--u-ground)}
+html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
+/* Counts in the thousands on the narrowest phone: the track gives way, never Close beside it. */
+.dlv .dlv-redline .seg.dlv-rl-tabs{flex:0 1 auto;min-width:0;overflow:hidden;font-variant-numeric:tabular-nums}
+.dlv .dlv-redline .dlv-rl-tabs>[role=radio]{flex:none}
+/* The review's two tabs lead; how the page is marked, and which comments are listed, is a smaller choice under them. */
+.dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg{padding:2px}
+.dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg>[role=radio]{height:24px;padding:0 10px}
+.dlv-rl-n{color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-rl-sum{display:flex;flex-wrap:wrap;margin:10px 0 0;padding-inline:12px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-rl-sum>span:not(:last-child)::after{content:"\00B7";margin-inline:6px}
+.dlv-rl-none{margin:24px 12px;color:var(--u-text-2)}
+/* The authors: one line, edge to edge, scrolled sideways, its ends faded while there is more past them. */
+.dlv-rl-chips{--_fade-s:0px;--_fade-e:0px;display:flex;gap:6px;margin:8px -12px 0;padding-inline:12px;overflow:auto hidden;overscroll-behavior-x:contain;scrollbar-width:none;scroll-padding-inline:32px;
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 var(--_fade-s),#000 calc(100% - var(--_fade-e)),transparent);mask-image:linear-gradient(to right,transparent,#000 var(--_fade-s),#000 calc(100% - var(--_fade-e)),transparent)}
+.dlv-rl-chips::-webkit-scrollbar{display:none}
+.dlv-rl-chips[data-scrolled]{--_fade-s:28px}
+.dlv-rl-chips[data-more]{--_fade-e:28px}
+.dlv-rl-chips:is([dir=rtl],[dir=rtl] *){-webkit-mask-image:linear-gradient(to left,transparent,#000 var(--_fade-s),#000 calc(100% - var(--_fade-e)),transparent);mask-image:linear-gradient(to left,transparent,#000 var(--_fade-s),#000 calc(100% - var(--_fade-e)),transparent)}
+.dlv-rl-bulk{display:flex;gap:6px;margin-top:8px}
+.dlv-rl-row>.dlv-rl-bulk{margin-top:0}
+/* On the panel itself a pill rests a step up from it. */
+.dlv-redline :is(.dlv-rl-chips,.dlv-rl-bulk,.dlv-rl-row)>.dlv-tool{--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control))}
+.dlv-redline .dlv-tool.dlv-rl-chip{flex:none;max-width:220px;min-height:28px;gap:6px;padding:0 10px}
+.dlv-rl-chip-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dlv-redline .dlv-tool.dlv-rl-act{min-height:28px;padding:0 12px}
+.dlv-redline .dlv-tool.dlv-rl-act:has(>.ic){padding-inline-start:10px}
+.dlv-redline .dlv-tool.dlv-rl-act.is-quiet{background-color:transparent}
+@media (hover:hover){.dlv-redline .dlv-tool.dlv-rl-act.is-quiet:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]){background-color:var(--dlv-over)}}
+.dlv-redline .dlv-tool.dlv-rl-act.is-danger{color:var(--u-fault)}
+/* The one filled button keeps its fill under a pointer, a step toward the ground: the grey step would take its dark words. */
+@media (hover:hover){.dlv-redline .dlv-tool.dlv-rl-act.is-primary:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]){background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}}
+.dlv-rl-swatch{flex:none;width:4px;height:14px;border-radius:var(--u-r-pill);background:var(--rl-ink)}
+
+/* A card: who, when and what kind; the words, marked as they are on the paper; its two answers. The one chosen takes a
+   wash of its author's colour, as its words do on the page. */
+.dlv-rl-cards,.dlv-rl-replies{margin:0;padding:0;list-style:none}
+.dlv-rl-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:8px}
+.dlv-rl-card{padding:4px;border-radius:var(--u-r-panel);background:var(--u-control);content-visibility:auto;contain-intrinsic-size:auto 92px}
+.dlv-rl-card[data-on]{--_on:color-mix(in srgb,var(--rl-ink) 10%,var(--u-control));--u-step:color-mix(in srgb,var(--u-text) 10%,var(--_on));--dlv-over:color-mix(in srgb,var(--u-text) 16%,var(--_on));background:var(--_on)}
+@media (hover:hover){.dlv-rl-card:not([data-on]):has(>.dlv-rl-go:hover){background:color-mix(in srgb,var(--u-text) 4%,var(--u-control))}}
+.dlv-rl-go{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;width:100%;padding:4px 8px;border:0;border-radius:var(--u-r-hover);background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.dlv-rl-go:focus-visible{outline:0;background:var(--u-step)}
+.dlv-rl-by{display:flex;align-items:center;gap:6px;min-width:0}
+.dlv-rl-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--u-t-name)}
+.dlv-rl-day{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.dlv-rl-kind{flex:none;margin-inline-start:auto;padding:2px 8px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-rl-text,.dlv-rl-what,.dlv-rl-said,.dlv-rl-quote{display:block;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.dlv-rl-what{color:var(--u-text-2)}
+.dlv-rl-text:is([data-kind=insertion],[data-kind=move_to]){text-decoration:underline solid var(--rl-ink) 1.5px;text-underline-offset:3px}
+.dlv-rl-text:is([data-kind=deletion],[data-kind=move_from]){color:var(--u-text-2);text-decoration:line-through solid var(--rl-ink) 1.5px}
+.dlv-rl-text:is([data-kind=move_to],[data-kind=move_from]){text-decoration-style:double;text-decoration-thickness:1px}
+/* Three lines of a long change, all of it once it is the one chosen. */
+.dlv-rl-card[data-on] :is(.dlv-rl-day,.dlv-rl-kind,.dlv-rl-what,.dlv-rl-text:is([data-kind=deletion],[data-kind=move_from])){color:var(--_soft)}
+.dlv-rl-card:not([data-on]) .dlv-rl-text,.dlv-rl-quote{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.dlv-rl-quote{-webkit-line-clamp:2;margin:0;color:var(--_soft);font:var(--u-t-small)}
+/* The words a comment is on, washed as they are on the page. */
+.dlv-rl-quote>mark{padding:1px 0;background:color-mix(in srgb,var(--rl-ink) 16%,transparent);color:inherit}
+.dlv-rl-card[data-on] .dlv-rl-go>.dlv-rl-quote{-webkit-line-clamp:6}
+/* One resolved is quiet, its words' wash gone with it, until it is the one chosen. */
+.dlv-rl-card[data-resolved]:not([data-on]) :is(.dlv-rl-said,.dlv-rl-quote,.dlv-rl-by){color:var(--u-text-2)}
+.dlv-rl-card[data-resolved]:not([data-on]) .dlv-rl-quote>mark{background:none}
+.dlv-rl-acts{display:flex;align-items:center;gap:6px;padding:2px 8px 4px}
+.dlv-redline .dlv-tool.dlv-rl-del-btn{width:28px;min-width:28px;min-height:28px;margin-inline:auto -4px}
+.dlv-rl-replies{display:grid;gap:8px;margin:4px 8px 6px;padding-inline-start:10px}
+/* A reply's Delete stands in its line and adds none of its own height to it. Under a mouse it comes with the pointer. */
+.dlv-rl-reply-head{display:flex;align-items:center;gap:6px;min-height:20px}
+.dlv-redline .dlv-rl-reply-head>.dlv-tool.dlv-rl-del-btn{margin-block:-4px}
+@media (hover:hover){.dlv-rl-reply-head>.dlv-rl-del-btn:not(:focus-visible){opacity:0}
+  .dlv-rl-replies>li:hover>.dlv-rl-reply-head>.dlv-rl-del-btn{opacity:1}
+  .dlv-rl-replies>li:hover>.dlv-rl-reply-head>.dlv-rl-del-btn:disabled{opacity:.52}}
+
+/* Writing: one flat field, its words and its two actions inside it, no line round either. */
+.dlv-rl-composer{display:grid;gap:6px;margin-top:8px;padding:10px 6px 6px 12px;border-radius:var(--u-r-window);background:var(--u-control)}
+.dlv-rl-card .dlv-rl-composer{margin:4px;background:var(--u-panel)}
+.dlv-rl-composer .dlv-rl-field{display:block;box-sizing:border-box;width:100%;min-width:0;min-height:40px;max-height:200px;margin:0;padding:0;border:0;outline:0;background:transparent;box-shadow:none;color:inherit;font:var(--u-t-ui);resize:none;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;unicode-bidi:plaintext}
+.dlv-rl-field::placeholder{color:var(--u-text-2);opacity:1}
+.dlv-rl-composer>.dlv-rl-acts{justify-content:flex-end;padding:0}
+
+/* ------------------------------------------------------------------------------------------------ by the surface's width */
+
+/* Beside the page (`REVIEW_BESIDE_MIN`): the page, its ruler and Find's bar keep clear of it. */
+@container (min-width: 1120px){
+  .dlv-office-docwrap[data-docs][data-review=on] .dlv-office-docbody{padding-inline-end:360px}
+  .dlv-office-docwrap[data-review=on] .dlv-docfind-dock{padding-inline-end:368px}
+}
+/* Less room (a tablet, a side panel wide enough): a drawer over the page's side. The ruler is the panel's own tone, so the
+   drawer starts under it, where the paper does. */
+@container (min-width: 600px) and (max-width: 1119px){
+  .dlv-redline{width:min(360px,calc(100% - 56px))}
+  .dlv-office-docwrap[data-ruler=on] .dlv-redline{--_ruler:calc(6px + 16px*var(--dlv-docs-zoom,1));top:calc(8px + var(--_ruler));height:calc(var(--dlv-docs-h,600px) - var(--dlv-docs-head,0px) - 26px - 16px - var(--_ruler))}
+}
+/* A phone, a narrow side panel: a sheet from the foot, three fifths of the surface or all but its top edge. Its corners
+   and its grab are the kit's. The page can be scrolled clear of it to its last line. What stands under it (a phone's
+   strip) keeps clear of the home bar; where nothing does, it does. */
+@container (max-width: 599px){
+  .dlv-redline{--_h:calc(var(--dlv-docs-h,600px)*.6);top:calc(var(--dlv-docs-h,600px) - var(--dlv-docs-head,0px) - var(--_h));inset-inline:0;width:auto;height:var(--_h);border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0}
+  .dlv-redline[data-tall],html[data-u-kb] .dlv-redline:focus-within{--_h:calc(var(--dlv-docs-h,600px) - 8px)}
+  .dlv-office-docwrap[data-docs][data-review=on] .dlv-office-docbody{padding-bottom:calc(var(--dlv-docs-h,600px)*.6)}
+  .dlv-rl-grab{display:block;position:relative;flex:none;align-self:stretch;height:18px;margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:none;touch-action:none;cursor:pointer}
+  .dlv-rl-grab::after{content:"";position:absolute;inset-inline-start:calc(50% - 18px);top:8px;width:36px;height:4px;border-radius:var(--u-r-pill);background:var(--_sheet-grab,var(--u-text-2))}
+  .dlv-rl-head{padding-block-start:0;padding-inline-end:4px}
+  .dlv-rl-stats{display:none}
+  .dlv-rl-scroll{padding-bottom:max(16px,var(--u-safe-b,0px))}
+  .dlv[data-placement=mobile]:has(>.dlv-bottom:not(:empty)) .dlv-rl-scroll{padding-bottom:16px}
+}
+/* The narrowest: the two tabs and Close; a change is stepped to by its card. */
+@container (max-width: 339px){.dlv-rl-head-end>.dlv-rl-steps{display:none}}
+/* It rises as the kit's sheets do, and a press on its grab eases it to its other height; never while a reply is being
+   written, whose height comes with the keyboard's own slide. */
+@media (prefers-reduced-motion:no-preference){
+  @container (max-width: 599px){
+    .dlv-redline:not([data-settled]){animation:u-up var(--_sheet-t,320ms) var(--u-ease-nav) both}
+    html:not([data-u-kb]) .dlv-redline:not(:has(textarea:focus)){transition:top var(--_sheet-t,320ms) var(--u-ease-nav),height var(--_sheet-t,320ms) var(--u-ease-nav)}
+  }
+}
+
+/* Under a finger: every target 44px, its face a 32px pill held in by a clear edge, as the strip's are (deliverables.css),
+   so a card's two answers are pills and not blobs, and the clear edges are most of the room between rows. */
+@media (pointer:coarse){
+  .dlv-redline .dlv-tool:is(.dlv-rl-act,.dlv-rl-chip,.dlv-rl-del-btn),.dlv-rl-head-end .dlv-tool,.dlv-rl-steps .dlv-tool{box-sizing:border-box;min-height:44px;border:solid 6px transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlv-redline .dlv-tool:is(.dlv-rl-act,.dlv-rl-chip){margin-inline:-6px;padding-inline:12px}
+  .dlv-redline .dlv-tool.dlv-rl-act:has(>.ic){padding-inline-start:10px}
+  .dlv-redline .dlv-tool.dlv-rl-del-btn{width:44px;min-width:44px;margin-inline:auto -10px}
+  .dlv-redline .dlv-rl-reply-head>.dlv-tool.dlv-rl-del-btn{margin-block:-12px}
+  .dlv-rl-head{padding-inline-end:4px}
+  .dlv-rl-head-end,.dlv-rl-steps{gap:0}
+  .dlv-rl-steps{margin-inline-end:-6px}
+  .dlv-rl-head-end>.dlv-rl-steps{margin-inline-end:0}
+  .dlv-rl-scroll{padding-top:4px}
+  .dlv-rl-row{gap:0 8px}
+  .dlv-rl-chips,.dlv-rl-bulk{gap:8px;margin-top:0}
+  .dlv-rl-sum{margin-top:4px}
+  .dlv .dlv-redline .seg.dlv-seg>:is(button,[data-slot=segmented-control-item]){min-width:44px}
+  /* A track and its thumb are drawn inside their 44px too: 36px and 32px for the two tabs, 32px and 28px for the rest. */
+  .dlv .dlv-redline .seg.dlv-seg{--_in:4px;position:relative;isolation:isolate;gap:0;padding:0;background:none}
+  .dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg{--_in:6px;padding:0}
+  .dlv .dlv-redline .seg.dlv-seg::before{content:"";position:absolute;z-index:-1;inset:var(--_in) 0;border-radius:var(--u-r-pill);background:var(--u-ground)}
+  html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg{background:none}
+  html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg::before{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
+  .dlv .dlv-redline .seg.dlv-seg>[role=radio],.dlv .dlv-redline .dlv-rl-row>.seg.dlv-seg>[role=radio]{box-sizing:border-box;height:44px;padding:0 10px;border-block:solid calc(var(--_in) + 2px) transparent;border-inline:solid 2px transparent;background-clip:padding-box}
+  /* Said again for the one chosen: Light's own thumb is a whole `background`, which takes the clear edge back. */
+  html .dlv .dlv-redline .seg.dlv-seg>[role=radio][role=radio][aria-checked=true]{background-clip:padding-box}
+  .dlv-rl-go{min-height:44px}
+  .dlv-rl-acts{gap:8px;padding-block:0}
+  .dlv-rl-acts:not(.dlv-rl-composer>*){margin-block:-4px -2px}
+  .dlv-rl-composer{padding-bottom:0}
+  .dlv-rl-composer .dlv-rl-field{min-height:48px}
+  .dlv-rl-grab::before{content:"";position:absolute;inset:0 0 -8px}
+}

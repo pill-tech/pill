@@ -51,8 +51,8 @@ test("the bar's name takes its own direction, figures are isolated left to right
   assert.match(read("office/OfficeView.tsx"), /<span class="dlv-office-diff-sum"><bdi dir="ltr">\{d\(\)\.summary\}<\/bdi><\/span>/);
   assert.match(docs, /<bdi dir="ltr">Showing the first \{DOC_BLOCKS_MOST/);
   const foot = docs.slice(docs.indexOf("const statusBar = () => ("), docs.indexOf("const page = () => ("));
-  assert.equal((foot.match(/dlv-docs-num"/g) ?? []).length, 12);
-  assert.equal((foot.match(/dlv-docs-num"><bdi dir="ltr">/g) ?? []).length, 12, "every count, and the zoom");
+  assert.equal((foot.match(/dlv-docs-num"/g) ?? []).length, 14);
+  assert.equal((foot.match(/dlv-docs-num"><bdi dir="ltr">/g) ?? []).length, 14, "every count, the review's two too, and the zoom");
   const compare = read("CompareView.tsx");
   for (const words of ["{h().name}", "{stepperWords(props.at, total())}", "{here()!.where} {here()!.how}", "{`${x.c.where} ${x.c.how}`}"]) assert.ok(compare.includes(`<bdi dir="ltr">${words}</bdi>`), words);
   assert.doesNotMatch(foot + compare, /<(?:footer|p|div|dl|dd)[^>]* dir=/, "no readout of its own turned");

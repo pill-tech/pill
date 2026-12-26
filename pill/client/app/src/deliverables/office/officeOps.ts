@@ -522,8 +522,8 @@ export interface DisclosureItem {
 }
 
 /**
- * What the engine edits (for agents) and the editor here has no controls for yet: still said to be kept, until the
- * redline review and comments ship in `DocumentEditor`.
+ * What the engine edits (for agents) and the editor here has no controls for: still said to be kept, except where the
+ * hub offers the review of both in `DocumentEditor` (`docx_track_changes_ui`; `disclosureItems`' `redline`).
  */
 const NOT_HERE_YET: Readonly<Record<string, string>> = {
   tracked_changes: "Tracked changes are kept; accept or reject them in Word.",
@@ -532,11 +532,11 @@ const NOT_HERE_YET: Readonly<Record<string, string>> = {
 
 /**
  * What the disclosure lists: each feature kept but not editable here, view-only first. Empty when everything in the
- * file is editable (then nothing is shown).
+ * file is editable (then nothing is shown). `redline`: tracked changes and comments are reviewed here.
  */
-export function disclosureItems(map: CapabilityMap | null | undefined): DisclosureItem[] {
+export function disclosureItems(map: CapabilityMap | null | undefined, redline = false): DisclosureItem[] {
   const items = (map?.features ?? [])
-    .map((f): Capability => (f.level === "editable" && Object.hasOwn(NOT_HERE_YET, f.feature) ? { ...f, level: "preview_only", reason: NOT_HERE_YET[f.feature] } : f))
+    .map((f): Capability => (!redline && f.level === "editable" && Object.hasOwn(NOT_HERE_YET, f.feature) ? { ...f, level: "preview_only", reason: NOT_HERE_YET[f.feature] } : f))
     .filter((f) => f.level !== "editable")
     .map((f) => ({ feature: f.feature, label: featureWords(f.feature), level: f.level, count: f.count, reason: f.reason?.trim() || null }));
   return items.sort((a, b) => (a.level === b.level ? a.label.localeCompare(b.label) : a.level === "preview_only" ? -1 : 1));

@@ -263,7 +263,7 @@ test("a bare click into words still selected opens the box where it landed (note
   const view = read("DocumentEditor.tsx");
   assert.match(view, /onMouseDown=\{onDocMouseDown\} onMouseUp=\{onDocMouseUp\}/);
   // The press notes the selection it found, a plain left press only (never a double click or Shift-extend).
-  assert.match(view, /const onDocMouseDown = \(ev: MouseEvent\) => \{\s*pressInSel = null;\s*cellPressed = null;\s*if \(ev\.button !== 0 \|\| ev\.detail > 1 \|\| ev\.shiftKey\) return;/);
+  assert.match(view, /const onDocMouseDown = \(ev: MouseEvent\) => \{\s*pressOn = [^\n]*\n\s*pressInSel = null;\s*cellPressed = null;\s*if \(ev\.button !== 0 \|\| ev\.detail > 1 \|\| ev\.shiftKey\) return;/);
   // A drag or a new selection is never taken for a click: the pointer stayed within 3px and the selection is the same.
   assert.match(view, /Math\.abs\(ev\.clientX - press\.x\) > 3 \|\| Math\.abs\(ev\.clientY - press\.y\) > 3/);
   assert.match(view, /s\.anchorNode === press\.anchor && s\.anchorOffset === press\.anchorOffset && s\.focusNode === press\.focus && s\.focusOffset === press\.focusOffset/);

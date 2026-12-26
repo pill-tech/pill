@@ -875,6 +875,11 @@ export function DeliverableView(props: DeliverableViewProps) {
   /** A file that is no deliverable, with somewhere for its notes to go (an ask's answer, a thread's draft). */
   const noteSinkNow = createMemo(() => (isDeliverable() || !props.noteSink ? null : props.noteSink), { equals: (a, b) => noteSinkKey(a) === noteSinkKey(b) });
   /** Who the surface lists notes as: with a sink, a note made here is the member's own even before the app knows them. */
+  const memberRow = useRow("member", () => status()?.member ?? null);
+  const memberName = () => {
+    const name = (memberRow() as { name?: unknown } | null)?.name;
+    return typeof name === "string" && name.trim() ? name.trim() : null;
+  };
   const surfaceMe = () => me() ?? (noteSinkNow() ? LOCAL_AUTHOR : null);
   /** The sink's notes on this file, as the surface reads notes. */
   const bridged = createMemo(() => {
@@ -1432,6 +1437,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         downloading={downloading()}
         line={link()}
         saveSink={sink()}
+        memberName={memberName()}
         edits={edits()}
         onEditsReturned={(rev, seq) => {
           const r = untrack(record);

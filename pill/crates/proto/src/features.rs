@@ -288,6 +288,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // hub takes whatever is said here: unsaid, the app neither offers it,
     // reads it nor folds a thing.
     redpill("discussions_answers_only", "Answers only: a thread's finished replies with their work folded to one line"),
+    // The hub and its agents' tools read and write a Word file's tracked
+    // changes and margin comments whatever is said here: unsaid, the app
+    // draws neither on the page, and says both are kept as they are.
+    redpill("docx_track_changes_ui", "A Word file's tracked changes and margin comments, reviewed in the app"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -594,6 +598,16 @@ mod tests {
         for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some("inbox_row_chooser")), "{public}");
         }
+    }
+
+    /// Signed off for Redpill: offered on Redpill builds, and on public builds only when named.
+    #[test]
+    fn docx_track_changes_ui_is_offered_on_redpill_and_not_stable() {
+        let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == "docx_track_changes_ui").expect("in the table");
+        assert_eq!(feature.stage, FeatureStage::Redpill);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:docx_track_changes_ui");
+        assert!(says(Redpill, None) && !says(Redpill, Some("-docx_track_changes_ui")));
+        assert!(!says(Stable, None) && says(Stable, Some("docx_track_changes_ui")) && says(Stable, Some("redpill")));
     }
 
     #[test]

@@ -115,7 +115,11 @@ test("the switch is pinned inside the tools' own block, never as the scroller's 
 
 test("the switch ends the strip: the host's eye is drawn before it, and the two are led to the strip's end together", () => {
   // The editor draws the trail (the eye and its rule), then the switch, then closes the strip.
-  assert.match(EDITOR, /\{props\.strip\?\.trail\(\)\}\s*\{viewSwitch\(\)\}\s*<\/div>\s*<\/div>\s*<\/StripHome>/, "the trail, then the switch, then the end of the tools' block and the strip's");
+  assert.match(EDITOR, /<Show when=\{!reviewInBar\(\)\}>\{props\.strip\?\.trail\(\)\}<\/Show>\s*\{viewSwitch\(\)\}\s*<\/div>\s*<\/div>\s*<\/StripHome>/, "the trail, then the switch, then the end of the tools' block and the strip's");
+  // Where a Word file's review stands at the menu bar's end, the eye stands there with it: in one of the two, never both.
+  assert.equal((EDITOR.match(/props\.strip\?\.trail\(\)/g) ?? []).length, 2);
+  assert.match(EDITOR, /const reviewBar = \(\) => \([\s\S]{0,700}?\{props\.strip\?\.trail\(\)\}\s*\{reviewTools\(true\)\}/);
+  assert.match(EDITOR, /<Show when=\{reviewInBar\(\)\}>\{reviewBar\(\)\}<\/Show>/);
   assert.equal((EDITOR.match(/\{viewSwitch\(\)\}/g) ?? []).length, 1, "the switch is drawn once");
   const all = rules(DOCUMENT);
   assert.equal(all.find((r) => r.sel === ".dlv-office-viewswitch+.dlv-tool-sep"), undefined, "no rule left for a rule after the switch");
