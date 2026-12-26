@@ -29,9 +29,14 @@
 # before anything is checksummed, nightly against the newest upstream
 # releases (latest: drift shows up before a pin moves), and by hand
 # (workflow_dispatch; a Redpill release's exact-commit pinned run is started
-# this way: gh workflow run harness-smoke.yml --ref <branch at the commit>
-# -f mode=pinned). Never on a push or a pull request. Every run needs
-# OPENROUTER_API_KEY and fails closed without it.
+# this way: gh workflow run harness-smoke.yml --ref main -f mode=pinned, or
+# --ref release/vX.Y.Z, whichever is at the commit). Never on a push or a
+# pull request. Every run needs OPENROUTER_API_KEY, a secret of the
+# harness-smoke environment (Settings, Environments; "Selected branches and
+# tags: main, v*.*.*, release/v*", no reviewer), and fails closed without it:
+# a run from any other branch is refused by GitHub before its first step. A
+# caller still names the secret (required, below), but the environment's is
+# the one the job is given.
 
 name: harness-smoke
 
@@ -85,6 +90,7 @@ jobs:
     name: Live harness smoke (${{ inputs.mode || (github.event_name == 'schedule' && 'latest') || 'pinned' }})
     runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}
     timeout-minutes: 120
+    environment: harness-smoke
     env:
       MODE: ${{ inputs.mode || (github.event_name == 'schedule' && 'latest') || 'pinned' }}
       HARNESSES: ${{ github.event_name == 'workflow_dispatch' && inputs.harnesses || 'all' }}
@@ -102,7 +108,7 @@ jobs:
         run: |
           set +x
           if [ -z "${OPENROUTER_API_KEY:-}" ]; then
-            echo "::error::OPENROUTER_API_KEY is not set: the live harness smoke gate cannot run, and fails closed"
+            echo "::error::OPENROUTER_API_KEY is not set in the harness-smoke environment: the live harness smoke gate cannot run, and fails closed"
             exit 1
           fi
           case "$MODE" in pinned | latest) ;; *) echo "::error::mode must be pinned or latest, not $MODE"; exit 1 ;; esac
