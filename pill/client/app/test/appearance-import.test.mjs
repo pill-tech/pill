@@ -183,6 +183,9 @@ test("a copy's name and a new theme's id are ones no other has", () => {
 test("what the hub or this device kept is read as untrusted: a field not known is its default, a bad theme is dropped", () => {
   assert.deepEqual(S.cleanPrefs({ theme: "nord", accent: "#a1b2c3", ui_font: "comic", code_font: "fira_code", reading_font: "same", code_wrap: "yes", terminal_sync: true, later: 1 }), { theme: "nord", accent: "#A1B2C3", code_font: "fira_code" });
   assert.deepEqual(S.cleanPrefs({ theme: "x;}", accent: "url(x)", custom_themes: [{ id: "A B", ...NORD }, { id: "ok", ...NORD }, { id: "ok", ...NORD }, { id: "bad", ...NORD, dark: { ...DARK, text: "red" } }] }), { custom_themes: [{ id: "ok", ...NORD }] });
+  // One color that does not read is dropped alone, as the hub drops it: the theme stays, that color worked out again.
+  const odd = S.cleanTheme({ id: "odd", ...NORD, dark: { ...DARK, float: "red", fault: "#abcdef", syntax: { key: "url(x)", string: "#112233" } } });
+  assert.deepEqual([odd.dark.float, odd.dark.fault, odd.dark.syntax], [undefined, "#ABCDEF", { string: "#112233" }]);
   for (const v of [null, 3, "x", [], undefined]) assert.deepEqual(S.cleanPrefs(v), {});
   const mine = { theme: "custom:ok", custom_themes: [{ id: "ok", ...NORD }] };
   assert.deepEqual(S.patched(mine, { accent: "rose" }), { ...mine, accent: "rose" });

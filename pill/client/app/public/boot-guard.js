@@ -15,7 +15,9 @@
     var mode = asked === "paper" || asked === "ink" ? asked : light ? "paper" : "ink";
     root.setAttribute("data-mode", mode);
 
-    var text = localStorage.getItem("pill.appearance.boot");
+    // None on a hub known not to offer the choices (src/appearance/store.ts `OFF_KEY`): the page is at its defaults there,
+    // whatever another window's write left behind.
+    var text = localStorage.getItem("pill.appearance.off") === null ? localStorage.getItem("pill.appearance.boot") : null;
     var boot = text ? JSON.parse(text) : null;
     var ground = mode === "paper" ? "#f4f4f1" : "#121311";
     if (boot && boot.v === 1) {

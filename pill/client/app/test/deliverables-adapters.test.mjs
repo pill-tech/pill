@@ -1522,9 +1522,9 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       // `#38144` P2-1: the picture asks whether this browser draws HEIC, HEIF, TIFF and JPEG XL (`mayDrawHeic`, WebKit only)
       // before it mints a failed address again; `../../files/fileLinks` is pure (no imports, no side effects), and only
       // `imageDraw.ts` (the picture's pure `mayDraw`) reads it.
-      // The Appearance choices (`appearance/active`, `appearance/motion`): which palette code is highlighted in and whether
-      // things move, both only read, by the code and data views.
-      const looks = f === "CodeAndDocsAdapter.tsx" && /^\.\.\/\.\.\/appearance\/(active|motion)$/.test(m[1]);
+      // The Appearance choices (`appearance/active`, `appearance/motion`, `appearance/store`): which palette code is
+      // highlighted in, whether things move and whether long lines wrap, all only read, by the code and data views.
+      const looks = f === "CodeAndDocsAdapter.tsx" && /^\.\.\/\.\.\/appearance\/(active|motion|store)$/.test(m[1]);
       const heic = f === "imageDraw.ts" && m[1] === "../../files/fileLinks";
       // waves/active #41301 (M5), #61110: a web page is drawn in Preview by the app's own interactive view
       // (`viz/HtmlView`: its frame scripts-only, never the app's origin, the one the ask draws it in), named by

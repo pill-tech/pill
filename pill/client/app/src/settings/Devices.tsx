@@ -24,6 +24,7 @@ import { DeviceConnections, connectionWord } from "./DeviceConnections";
 import { Btn } from "../kit/Button";
 import { Code } from "../kit/Code";
 import { Field } from "../kit/Field";
+import { appearanceListed } from "../appearance/store";
 import { Row as LRow, Sec } from "../kit/Row";
 import { Confirm, Sheet } from "../kit/Sheet";
 import { phone } from "../kit/frame";
@@ -1133,7 +1134,7 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
           <Sec title="Kept on this device" id={uid("dk")} class="u-set-sec">
             <ul class="u-list">
               <li>
-                <LRow name="Appearance" chevron onClick={() => props.go("general")} />
+                <LRow name="Appearance" chevron onClick={() => props.go(appearanceListed() ? "appearance" : "general")} />
               </li>
               <li>
                 <LRow name="Snooze intervals" chevron onClick={() => props.go("general", ["snooze"])} />

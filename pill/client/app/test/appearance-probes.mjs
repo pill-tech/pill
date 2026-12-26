@@ -33,7 +33,7 @@ export const CHECKS = [
     },
   },
   {
-    name: "text size: the app's and the boards' words both, code and reading each their own, a field under a finger 16px or more",
+    name: "text size: the app's and the boards' words both, code and reading each their own, a field under a finger never blown up to 16px",
     async run(app) {
       const size = (font) => app.run(`(() => { const e = document.createElement('i'); e.style.font = 'var(${font})'; document.querySelector('.scr.pd').append(e); const c = getComputedStyle(e); const v = c.fontSize + '/' + c.lineHeight; e.remove(); return v; })()`);
       await device(app, { fontScale: 125 });
@@ -42,7 +42,7 @@ export const CHECKS = [
       assert.deepEqual([await size("--u-t-ui"), await size("--u-t-read"), await size("--u-t-code"), await size("--u-t-dock")], ["11px/17px", "19.5px/31px", "13px/20px", "10px/13px"]);
       if (app.touch) {
         const field = await app.run(`(() => { const e = document.createElement('input'); document.querySelector('.scr.pd').append(e); const v = parseFloat(getComputedStyle(e).fontSize); e.remove(); return v; })()`);
-        assert.ok(field >= 16, `a field at 85% is ${field}px`);
+        assert.ok(field < 16, `a field at 85% is ${field}px`);
       }
       await device(app, DEFAULTS);
       assert.equal(await size("--u-t-ui"), "13px/20px");

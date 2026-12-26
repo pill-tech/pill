@@ -89,7 +89,7 @@ test("S4: every shipped address still resolves as shipped (old deep links keep w
 
 test("S4: Settings as a place (7.12): areas, things and deeper, a project's page; a project's shipped settings lead to it", async () => {
   const { parseHash, hashOf, settingsAt, settingsPageOf, moved, SETTINGS_AREAS } = await loadRoute();
-  assert.deepEqual([...SETTINGS_AREAS], ["general", "notifications", "models", "skills", "integrations", "memory", "vault", "voice", "places", "devices", "updates", "projects"]);
+  assert.deepEqual([...SETTINGS_AREAS], ["general", "appearance", "notifications", "models", "skills", "integrations", "memory", "vault", "voice", "places", "devices", "updates", "projects"]);
   const S = (screen) => ({ project: null, screen: { kind: "settings-page", ...screen } });
   const cases = [
     ["#/settings", S({})],

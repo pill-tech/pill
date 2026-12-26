@@ -65,6 +65,7 @@ import { uniqueImageLabels } from "../imageNoteLabel";
 import { pressOf, textNotesOn, useTextMarks } from "../textMarks";
 import { lessMotion } from "../../appearance/motion";
 import { paletteKey } from "../../appearance/active";
+import { prefsInForce } from "../../appearance/store";
 
 /** A text too large to read whole, as shown so far: none yet while its first window is read; a read that failed says why. */
 type Long = { view: TextView | null; busy: boolean; error: string | null };
@@ -513,8 +514,8 @@ function LongText(props: { t: TextState; label: string; opening: string; title: 
     >
       {(v) => (
         <div class="dla-long">
-          <div class="dla-long-scroll" data-scroll-x="">
-            <pre class="out dla-plain" tabindex="0" role="group" aria-label={props.label} ref={(el) => (pre = el)}>
+          <div class="dla-long-scroll" data-scroll-x={plainWraps() === undefined ? "" : undefined}>
+            <pre class="out dla-plain" data-wrap={plainWraps()} tabindex="0" role="group" aria-label={props.label} ref={(el) => (pre = el)}>
               <For each={windows()} keyed={false}>
                 {(w) => <span class="dla-window">{w()}</span>}
               </For>
@@ -599,6 +600,9 @@ function DocTools(props: { label: string; preview: boolean; size: number | null;
 /** How many bytes a text is, as UTF-8. */
 const byteLength = (text: string): number => new Blob([text]).size;
 
+/** Whether a text shown plain wraps its long lines: as code does, where the member chose it (Settings, Appearance). */
+const plainWraps = (): "" | undefined => (prefsInForce().code_wrap === true ? "" : undefined);
+
 /** Whether a text is small enough to highlight whole. */
 const highlightable = (text: string): boolean => text.length <= HIGHLIGHT_MOST;
 
@@ -614,7 +618,7 @@ function PlainText(props: { text: string; label: string; facts?: boolean }): JSX
           <span>Plain text</span>
         </p>
       </Show>
-      <pre class="out dla-plain" tabindex="0" role="group" aria-label={props.label}>
+      <pre class="out dla-plain" data-wrap={plainWraps()} tabindex="0" role="group" aria-label={props.label}>
         {props.text}
       </pre>
     </>
@@ -706,8 +710,9 @@ function CodeFile(props: { name: string; text: string; path: string; adapter: De
   };
   /** Sets the drawn view's `overflow` in place (`#22245` n5); none until a view is drawn. */
   let setOverflow: ((overflow: "wrap" | "scroll") => void) | undefined;
-  /** With Notes open beside it, long lines wrap rather than run off under the rail (`#19158` V4). */
-  const overflowFor = (notesOpen: boolean) => (notesOpen ? "wrap" : "scroll");
+  /** With Notes open beside it, long lines wrap rather than run off under the rail (`#19158` V4); so they do wherever the
+   *  member has long lines wrap (Settings, Appearance). */
+  const overflowFor = (notesOpen: boolean) => (notesOpen || prefsInForce().code_wrap === true ? "wrap" : "scroll");
   // The file drawn (and highlighted) when it, its name or read-only change: never for a note, nor for Notes opening.
   createEffect(
     () => [diffs.get(), props.name, props.text, props.adapter.readOnly, paletteKey()] as const,
@@ -720,7 +725,7 @@ function CodeFile(props: { name: string; text: string; path: string; adapter: De
         ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
-        overflow: overflowFor(!!untrack(() => props.adapter.notesOpen)),
+        overflow: untrack(() => overflowFor(!!props.adapter.notesOpen)),
         onPostRender: (node: HTMLElement, _v: unknown, phase: string) => {
           if (phase === "unmount") return;
           noShadowRing(node);
@@ -1168,6 +1173,9 @@ function DiffFile(props: { file: unknown; name: string; style: "unified" | "spli
   /** The notes the view was last drawn with. */
   let drawnMarks: unknown;
   const noteEls = useNoteMarks(props.adapter);
+  /** Its long lines scroll sideways, or wrap where the member chose it (Settings, Appearance). */
+  const overflow = createMemo((): "wrap" | "scroll" => (prefsInForce().code_wrap === true ? "wrap" : "scroll"));
+  let setOverflow: ((to: "wrap" | "scroll") => void) | undefined;
   onCleanup(() => {
     view?.cleanUp();
     view = undefined;
@@ -1196,7 +1204,7 @@ function DiffFile(props: { file: unknown; name: string; style: "unified" | "spli
         ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: false,
-        overflow: "scroll",
+        overflow: untrack(overflow),
         diffStyle: style,
         diffIndicators: "bars",
         lineDiffType: "word-alt",
@@ -1215,9 +1223,16 @@ function DiffFile(props: { file: unknown; name: string; style: "unified" | "spli
             }),
       });
       view = fd as unknown as PierreView;
+      setOverflow = (to) => {
+        if ((fd.options.overflow ?? "scroll") === to) return;
+        fd.setOptions({ ...fd.options, overflow: to });
+        fd.rerender();
+      };
       fd.render({ fileDiff: file as never, containerWrapper: host, lineAnnotations: (drawnMarks = untrack(marks)) });
     },
   );
+  // The same view wraps or scrolls in place, as a file's does.
+  createEffect(overflow, (to) => setOverflow?.(to), { defer: true });
   createEffect(marks, (m) => {
     if (!view || m === drawnMarks) return;
     drawnMarks = m;

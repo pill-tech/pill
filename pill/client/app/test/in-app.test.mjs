@@ -183,7 +183,7 @@ test("Open on: kept on the device, read back whole, and where it opens, falling 
   }
   const row = source("settings/OpenOnRow.tsx");
   assert.match(row, /bareAddress\(COLD_HASH\)/, "only a start on no address of its own");
-  assert.match(source("settings/Settings.tsx"), /name="Appearance"[^\n]*\n\s*<OpenOnRow \/>/, "right below Appearance, under This device");
+  assert.match(source("settings/Settings.tsx"), /name="Appearance"[^\n]*\n\s*(?:<\/Show>\s*)?<OpenOnRow \/>/, "right below Appearance, under This device");
 });
 
 // ------------------------------------------------------------------ the new thread's place

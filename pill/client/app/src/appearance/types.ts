@@ -5,65 +5,17 @@
 /** The drawn mode's word in this engine: the preset tables' and a theme file's own, never the page's `ink` / `paper`. */
 export type Shade = "dark" | "light";
 
-export type UiFont = "instrument_sans" | "system" | "inter" | "atkinson";
-export type ReadingFont = "same" | "instrument_sans" | "system" | "inter" | "newsreader" | "atkinson";
-export type CodeFont = "jetbrains_mono" | "system_mono" | "ibm_plex_mono" | "fira_code";
+// The member's half is the hub's record, so its types are the ones the hub's rows are read by (`@pill/sync`).
+import type { AppearancePrefs as Prefs, AppearancePrefsPatch as Patch, CodeFont, CustomSyntaxPalette, CustomTheme, CustomThemePalette, ReadingFont, UiFont } from "@pill/sync/uiPrefs";
+
+export type { CodeFont, CustomSyntaxPalette, CustomTheme, CustomThemePalette, ReadingFont, UiFont };
+/** What the hub keeps for the member: every field left out is its default. */
+export type AppearancePrefs = Prefs;
+/** A change to it: what is left out stays, `null` puts a field back to its default. */
+export type AppearancePatch = Patch;
 
 /** `#RRGGBB`, uppercase wherever the engine made it. */
 export type Hex = string;
-
-export interface CustomSyntaxPalette {
-  key?: Hex;
-  string?: Hex;
-  number?: Hex;
-  name?: Hex;
-  added?: Hex;
-  deleted?: Hex;
-  modified?: Hex;
-  renamed?: Hex;
-}
-
-/** One mode of a member's own theme: five colors said, the rest worked out when left out. */
-export interface CustomThemePalette {
-  ground: Hex;
-  panel: Hex;
-  control: Hex;
-  text: Hex;
-  text_muted: Hex;
-  float?: Hex;
-  line?: Hex;
-  button?: Hex;
-  on_button?: Hex;
-  fault?: Hex;
-  syntax?: CustomSyntaxPalette;
-}
-
-export interface CustomTheme {
-  id: string;
-  name: string;
-  /** The preset it was started from: its syntax style is that preset's. Left out: `hued`. */
-  base?: string;
-  dark: CustomThemePalette;
-  light: CustomThemePalette;
-}
-
-/** What the hub keeps for the member: every field left out is its default. */
-export interface AppearancePrefs {
-  /** A preset's id, or `custom:<id>`. */
-  theme?: string;
-  /** A named accent, or `#RRGGBB`. */
-  accent?: string;
-  ui_font?: UiFont;
-  reading_font?: ReadingFont;
-  code_font?: CodeFont;
-  code_wrap?: boolean;
-  /** Only `false` is kept: the Terminal follows the theme unless told not to. */
-  terminal_sync?: boolean;
-  custom_themes?: CustomTheme[];
-}
-
-/** A change to it: what is left out stays, `null` puts a field back to its default. */
-export type AppearancePatch = { [K in keyof AppearancePrefs]?: AppearancePrefs[K] | null };
 
 export type Density = "compact" | "default" | "comfortable";
 export type ReadingWidth = "narrow" | "default" | "wide" | "full";

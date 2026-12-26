@@ -153,8 +153,8 @@ test("Settings 1: the areas are made once, with the whole record; U5-C's areas f
   assert.match(fn(settings, "SettingsPlace"), /<SettingsAt path=\{path\(\)\} go=\{goTo\} leave=\{leaveSettings\} areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\} routed \/>/);
   assert.match(fn(settings, "SettingsSide"), /areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\}/);
   // An area no slot fills is not listed and is not searched.
-  assert.match(fn(settings, "SettingsAreaList"), /SETTINGS_AREAS\.filter\(\(a\) => a\.group === group && !!defs\(\)\[a\.id\]\)/);
-  assert.match(fn(settings, "settingsFinds"), /if \(!defs\[a\.id\]\) continue;/);
+  assert.match(fn(settings, "SettingsAreaList"), /SETTINGS_AREAS\.filter\(\(a\) => a\.group === group && shownArea\(defs\(\)\[a\.id\]\)\)/);
+  assert.match(fn(settings, "settingsFinds"), /if \(!shownArea\(defs\[a\.id\]\)\) continue;/);
 });
 
 test("Settings 1: a project's page is a page of the place, New project's old address opens the sheet; Back goes where it was opened from, else the list", () => {

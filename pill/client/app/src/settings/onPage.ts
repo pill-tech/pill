@@ -25,6 +25,14 @@ export interface PageSections {
   show: (name: string) => void;
 }
 
+/**
+ * What may be pinned over the pane's top: Appearance's preview; the theme builder's bar, and its preview where that is
+ * over the colors and not beside them.
+ */
+const COVERS = [`${PAGE} > .u-bar`, `${PAGE} .ap-pin`, `${PAGE}:not([data-ap-wide]) .ap-build-pv`].join(", ");
+/** How much of the pane's top is covered by what is pinned there, one under the other, in pixels. */
+const pinned = (): number => [...document.querySelectorAll<HTMLElement>(COVERS)].reduce((sum, el) => sum + (getComputedStyle(el).position === "sticky" ? el.offsetHeight : 0), 0);
+
 export function usePageSections(path: Accessor<string>): PageSections {
   const [names, setNames] = createSignal<readonly string[]>([], { ownedWrite: true });
   const [at, setAt] = createSignal("", { ownedWrite: true });
@@ -34,7 +42,7 @@ export function usePageSections(path: Accessor<string>): PageSections {
   let frame = 0;
   const mark = () => {
     if (!pane || performance.now() < held) return;
-    const top = pane.getBoundingClientRect().top + READING;
+    const top = pane.getBoundingClientRect().top + pinned() + READING;
     const end = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2;
     let now = "";
     for (const [name, el] of heads) if (!now || end || el.getBoundingClientRect().top <= top) now = name;
@@ -94,7 +102,7 @@ export function usePageSections(path: Accessor<string>): PageSections {
     if (!h) return;
     held = performance.now() + SETTLE_MS;
     setAt(name);
-    scrollWithin(h, { block: "start", margin: 16 });
+    scrollWithin(h, { block: "start", margin: pinned() + 16 });
   };
   return { names, at, show };
 }

@@ -49,11 +49,13 @@ export const MOVED: ReadonlySet<string> = new Set(["Channels", "Plugins", "Conta
 /** Whether the record names a setting, wherever the hub files it (a system setting: not a project's). */
 const named = (list: Row[], name: string) => list.some((s) => str(s.scope) !== "project" && str(s.name) === name);
 
-/** One find of a page: its row's name, the words a member might type instead, its page, and the Advanced part it is in. */
+/** One find of a page: its row's name, the words a member might type instead, its page, and the Advanced part it is in.
+ *  `run`: a find that acts as its page opens, not one row of it. */
 export interface PageFind extends Partial<Pick<AdvancedFind, "adv" | "or">> {
   name: string;
   words: string;
   path: string[];
+  run?: () => void;
 }
 
 /** Which of General's rows the page draws: each one the hub's record names, on whichever tab the hub files it. */
@@ -76,9 +78,10 @@ export function generalDrawn(list: Row[]) {
  * whether General draws "Disconnect & sign out this device" here (`offersSignOutHere`: never in the desktop app).
  * `companion`: whether it draws "Menu bar & shortcut" (a desktop shell with the companion alone). `connected`: its
  * Connected to row, where it draws one (`connectedToDrawn`: the desktop app alone). `advanced`: whether the hub offers
- * the Advanced parts (`token_efficiency_settings_ui`).
+ * the Advanced parts (`token_efficiency_settings_ui`). `appearance`: whether it draws the mode's row: not where the hub
+ * has an Appearance area.
  */
-export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; advanced?: boolean } = {}): PageFind[] {
+export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; advanced?: boolean; appearance?: boolean } = {}): PageFind[] {
   const d = generalDrawn(list);
   const out: PageFind[] = [];
   if (d.yourName) out.push({ name: "Your name", words: "name member profile", path: [] });
@@ -92,7 +95,7 @@ export function generalFinds(list: Row[], opts: { signOutHere?: boolean; compani
   if (opts.advanced && d.autoCompactIdle) out.push(...GENERAL_ADVANCED_FINDS.map((f) => ({ ...f, path: [] })));
   out.push({ name: "Setup guide", words: "setup guide onboarding welcome tour get started", path: [] });
   if (opts.connected) out.push(opts.connected);
-  out.push({ name: "Appearance", words: "appearance theme dark light mode", path: [] });
+  if (opts.appearance !== false) out.push({ name: "Appearance", words: "appearance theme dark light mode", path: [] });
   out.push({ name: "Snooze intervals", words: "snooze intervals later", path: ["snooze"] });
   if (opts.companion) {
     out.push({ name: "Menu bar", words: "menu bar system tray icon status bar", path: [] });

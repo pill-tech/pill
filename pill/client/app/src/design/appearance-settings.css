@@ -1,0 +1,1087 @@
+/* Settings' Appearance and its theme builder (settings/appearance/; wiki design/appearance-and-theming/ui-and-palettes/
+   screens). Kit tokens only, but for the colors a palette or an accent is shown by, which are its own and said inline.
+   The page's column is its own container: a part's columns follow the column's width, never the window's. */
+
+.us-col.ap-page {
+  container: ap / inline-size;
+}
+/* The page scrolls in the app's pane, not in its own body, which grows with what it holds: a part pinned here is pinned
+   there only once the body holds no scroll of its own. */
+.us-page > .u-body:has(> .u-col > .ap-page) {
+  overflow: visible;
+}
+html[data-u-at="desk"] .us-page .us-col.ap-page > .ap-pin + .us-sec {
+  margin-top: 12px;
+}
+
+/* ── The preview: a tray, and the app in small on it ───────────────────────────────────────────────────────────── */
+
+/* The tray's corner is the stage's and the room between them (12 + 8), so the two curves run side by side. */
+.ap-pv {
+  min-width: 0;
+  padding: 8px;
+  border-radius: calc(var(--u-r-panel) + 8px);
+  background: var(--u-panel);
+}
+/* What is worked out from the roles is worked out again here, from the roles said on this element. */
+.ap-pv-s {
+  --u-rule: color-mix(in srgb, var(--u-text) 10%, transparent);
+  --u-surf: var(--u-ground);
+  --u-step: var(--u-control-g);
+  --u-hover: color-mix(in srgb, var(--u-control-g) 60%, transparent);
+  --u-switch-track: color-mix(in srgb, var(--u-text) var(--u-switch-mix), transparent);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow: hidden;
+  padding: 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-ground);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ap-pv-th {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: 12px;
+  min-width: 0;
+}
+.ap-pv p {
+  margin: 0;
+  text-wrap: pretty;
+  font: var(--u-t-read);
+  font-family: var(--u-read-font, var(--u-sans));
+}
+.ap-pv .ap-pv-me {
+  justify-self: end;
+  max-width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+}
+.ap-pv-ag > code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--u-control-g);
+  font: var(--u-t-code);
+}
+.ap-pv-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* The kit's button, drawn by its own rules at a mouse's height: nothing here is pressed. */
+.ap-pv-acts > .u-btn.u-btn {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: max(32px, calc(var(--u-ls-20, 20px) + 8px));
+  min-height: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background-color: var(--u-step);
+  white-space: nowrap;
+}
+.ap-pv-acts > .u-btn.u-btn.pri {
+  background-color: var(--u-button);
+  color: var(--u-on-button);
+}
+.ap-pv-acts > .u-switch {
+  margin-inline-start: 4px;
+}
+.ap-pv-acts > .u-switch::before,
+.ap-pv-acts > .u-switch::after {
+  content: none;
+}
+/* Over the rules a palette of the page says for changed code (appearance.css): these are the preview's own. */
+.ap-pv.ap-pv.ap-pv .ap-pv-code.pz-d.pz-d {
+  --diffs-font-family: var(--u-mono);
+  --diffs-dark: var(--u-text);
+  --diffs-light: var(--u-text);
+  --diffs-dark-bg: var(--u-panel);
+  --diffs-light-bg: var(--u-panel);
+  --diffs-dark-addition-color: var(--u-added);
+  --diffs-light-addition-color: var(--u-added);
+  --diffs-dark-deletion-color: var(--u-deleted);
+  --diffs-light-deletion-color: var(--u-deleted);
+  --diffs-dark-modified-color: var(--u-modified);
+  --diffs-light-modified-color: var(--u-modified);
+  --diffs-bg-addition-override: var(--u-tint-added);
+  --diffs-bg-deletion-override: var(--u-tint-deleted);
+  /* A picture scrolls nowhere: no scrollbar, and no room kept for one under the last line. */
+  --diffs-overflow-override: hidden;
+  --diffs-scrollbar-gutter-override: 0px;
+  min-width: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+}
+.ap-pv.ap-pv.ap-pv [data-mode="ink"] .ap-pv-code {
+  color-scheme: dark;
+}
+.ap-pv.ap-pv.ap-pv [data-mode="paper"] .ap-pv-code {
+  color-scheme: light;
+}
+/* The lines' own height before they are highlighted, so nothing under the card moves as they come: `--_pv-rows` lines and
+   the panel's 8 over and under them. */
+.ap-pv {
+  --_pv-rows: 6;
+}
+.ap-pv-code {
+  min-height: calc(var(--_pv-rows) * var(--diffs-line-height, 18px) + 16px);
+}
+/* A line that goes on past the panel fades out at its edge; code runs left to right on every page. */
+.ap-pv-code[data-cut] > * {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+
+/* 8 past the column at each side, as far as a hovered row's fill goes; what scrolls under it fades out in the last 12. */
+:is(.ap-pin, .ap-build-pv) {
+  background: var(--u-ground);
+}
+html[data-u-at="desk"] .ap-pin {
+  padding: 12px 8px;
+  margin: -12px -8px 8px;
+}
+:is(.ap-pin, .ap-build-pv)::after,
+html[data-u-at="desk"] .us-page:has(> .u-body > .u-col > .ap-build) > .u-bar::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  display: none;
+  height: 12px;
+  background: linear-gradient(var(--u-ground), transparent);
+  pointer-events: none;
+}
+@media (min-height: 804px) {
+  html[data-u-at="desk"]:not([data-u-kb]) .ap-pin {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+  }
+  html[data-u-at="desk"]:not([data-u-kb]) .ap-pin::after {
+    display: block;
+  }
+  /* A control the keyboard goes to is brought in under the card, never behind it. */
+  html[data-u-at="desk"]:not([data-u-kb]) .ap-pin ~ * :is(button, input, select, textarea) {
+    scroll-margin-block: 300px 24px;
+  }
+}
+@container ap (min-width: 680px) {
+  .ap-pin .ap-pv-s {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    align-items: center;
+    gap: 20px;
+  }
+}
+/* One over the other, and pinned: the buttons beside the reply, and four whole rows of the change. Its height is what it
+   holds, at every text size: never a height of its own, which cut a row through its middle. */
+@container ap (max-width: 679.98px) {
+  html[data-u-at="desk"] .ap-pin .ap-pv {
+    --_pv-rows: 4;
+  }
+  html[data-u-at="desk"] .ap-pin .ap-pv-s {
+    gap: 8px;
+    padding: 12px;
+  }
+  html[data-u-at="desk"] .ap-pin .ap-pv-th {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 12px;
+  }
+  html[data-u-at="desk"] .ap-pin .ap-pv .ap-pv-me {
+    grid-column: 1 / -1;
+    padding-block: 4px;
+  }
+  html[data-u-at="desk"] .ap-pin .ap-pv-code {
+    padding-bottom: 8px;
+  }
+  html[data-u-at="desk"] .ap-pin .ap-pv-code > * {
+    height: calc(var(--_pv-rows) * var(--diffs-line-height, 18px) + 8px);
+    overflow: clip;
+  }
+}
+
+/* ── Palettes ──────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.us-rows > li.ap-pal {
+  display: grid;
+  gap: 12px;
+  padding: 12px 0;
+}
+.ap-tray {
+  padding: 8px;
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+}
+.ap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+/* (An iPad on its end leaves the column some 460 beside the sidebar: three still fit it.) */
+@container ap (min-width: 440px) {
+  .ap-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container ap (min-width: 680px) {
+  .ap-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+/* On the phone a section's rows are on a panel already (settings-surfaces.css): the tray is that one. */
+html[data-u-at="phone"] .ap-tray {
+  padding: 0;
+  background: none;
+}
+.ap-tile-w {
+  position: relative;
+  min-width: 0;
+}
+.ap-tile.ap-tile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-align: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.ap-tile.ap-tile[aria-checked="true"] {
+  background: var(--u-float);
+  color: var(--u-text);
+}
+.ap-tile.ap-tile:focus-visible {
+  background: color-mix(in srgb, var(--u-float) 60%, transparent);
+  color: var(--u-text);
+}
+.ap-tile.ap-tile[aria-checked="true"]:focus-visible {
+  background: var(--u-float);
+}
+@media (hover: hover) {
+  .ap-tile.ap-tile:not([aria-checked="true"], :disabled):hover {
+    background: color-mix(in srgb, var(--u-float) 60%, transparent);
+    color: var(--u-text);
+  }
+}
+.ap-cap {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 40px;
+  overflow: hidden;
+  border-radius: var(--u-r-pill);
+  /* Dark on the left on every page, as the two are always said. */
+  direction: ltr;
+  forced-color-adjust: none;
+}
+.ap-half {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ap-loz {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 14px;
+  border-radius: var(--u-r-pill);
+}
+.ap-loz > i {
+  width: 12px;
+  height: 3px;
+  border-radius: var(--u-r-pill);
+}
+.ap-bars {
+  display: flex;
+  flex: none;
+  gap: 3px;
+}
+.ap-bars > i {
+  width: 5px;
+  height: 14px;
+  border-radius: var(--u-r-pill);
+}
+.ap-tile-n {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ap-tile-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ap-tile[aria-checked="true"] .ap-tile-t {
+  font: var(--u-t-name);
+}
+.ap-tile-n > .u-ic {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+/* A theme of the member's own: its More on the name's line, at the tile's end; the name keeps clear of it. */
+.ap-tile-w > .us-more {
+  position: absolute;
+  inset-block-end: calc(8px + (var(--u-ls-20, 20px) - var(--u-tap)) / 2);
+  inset-inline-end: 2px;
+}
+.ap-tile-w:has(> .us-more) .ap-tile-n {
+  padding-inline: calc(var(--u-tap) - 8px);
+}
+.ap-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ap-full {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Accents ───────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.us-row.ap-acc-h {
+  min-height: 0;
+  padding: 12px 0 0;
+}
+.ap-accs {
+  display: flex;
+  align-items: center;
+  padding: 4px 0 8px;
+  margin-inline: -4px;
+}
+.ap-accs-r {
+  display: flex;
+}
+.ap-acc.ap-acc {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: max(32px, var(--u-tap));
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.ap-acc-c {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 24px;
+  border-radius: var(--u-r-pill);
+  forced-color-adjust: none;
+}
+.ap-acc-c > .u-ic {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.4;
+}
+/* Default's two halves: the check stands on the text's. */
+.ap-acc-c[data-split] {
+  justify-items: start;
+}
+.ap-acc-c[data-split] > .u-ic {
+  margin-inline-start: 4px;
+}
+.ap-acc-c[data-own] {
+  background: var(--u-step);
+  color: var(--u-text-2);
+}
+.ap-acc.ap-acc:focus-visible > .ap-acc-c {
+  scale: 1.12;
+}
+@media (hover: hover) {
+  .ap-acc:not(:disabled):hover > .ap-acc-c {
+    scale: 1.06;
+  }
+}
+/* Not to be changed while the hub is out of reach: dimmed as every control that cannot be pressed is. */
+:is(.ap-tile.ap-tile, .ap-acc.ap-acc):disabled {
+  opacity: var(--u-dim, 0.45);
+  cursor: default;
+}
+/* A column too narrow for eight in a row, the phone's and a split view's, takes two rows of four, edge to edge: the seven
+   are the group, and the member's own stands in the eighth place, over the group's empty one. (Eight need 384, and a
+   phone's panel takes 32 of its column.) */
+@container ap (max-width: 419.98px) {
+  .ap-accs,
+  .ap-accs-r {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: repeat(2, max(44px, var(--u-tap)));
+    gap: 0 8px;
+  }
+  .ap-accs {
+    margin-inline: 0;
+  }
+  .ap-accs-r {
+    grid-area: 1 / 1 / -1 / -1;
+  }
+  .ap-accs > .ap-acc.ap-acc {
+    grid-area: 2 / 4;
+  }
+  .ap-acc.ap-acc,
+  .ap-acc-c {
+    width: 100%;
+  }
+  .ap-acc-c {
+    height: 32px;
+  }
+  .ap-acc-c[data-split] > .u-ic {
+    margin-inline-start: calc(25% - 7px);
+  }
+}
+
+/* ── What opens beside a row ───────────────────────────────────────────────────────────────────────────────────── */
+
+.u-menu.ap-pop {
+  width: 320px;
+  max-width: calc(100vw - 16px);
+}
+.u-menu.ap-pop-faces {
+  width: 344px;
+}
+.ap-faces {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ap-face.ap-face {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: max(44px, var(--u-row-2));
+  /* The check's room is kept on every row, so no specimen changes as it is chosen. */
+  padding-block: 6px;
+  padding-inline: 12px 40px;
+  border: 0;
+  border-radius: var(--u-r-hover);
+  background: none;
+  color: var(--u-text);
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.ap-face-w {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.ap-face-n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ap-face-n {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 22px;
+}
+.ap-face-s {
+  color: var(--u-text-2);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  /* A wide face takes a second line: a specimen is never cut. */
+  text-wrap: balance;
+}
+.ap-face > .u-ic {
+  position: absolute;
+  inset-block-start: calc(50% - 8px);
+  inset-inline-end: 12px;
+  width: 16px;
+  height: 16px;
+}
+.ap-face.ap-face:focus-visible {
+  background: var(--u-hover);
+  outline: 0;
+}
+@media (hover: hover) {
+  .ap-face.ap-face:hover {
+    background: var(--u-hover);
+  }
+}
+/* A row that opens a list is a button of the page: its trigger keeps the row's look. */
+.us-row.us-long > .us-row-e > .us-row-v {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ap-cust {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+}
+.ap-cust-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ap-cust-m {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.ap-cust-f {
+  display: grid;
+  place-items: center;
+  min-width: 96px;
+  height: 28px;
+  margin-inline-start: auto;
+  padding: 0 12px;
+  border-radius: var(--u-r-pill);
+  font: var(--u-t-code);
+  forced-color-adjust: none;
+}
+.ap-sheet .ap-cust {
+  padding: 0;
+}
+
+.ap-hex.u-input.u-input {
+  flex: none;
+  width: 104px;
+  font: var(--u-t-code);
+  text-transform: uppercase;
+}
+.ap-hex.u-input.u-input[data-auto] {
+  color: var(--u-text-2);
+}
+.ap-cust-r > .ap-hex.u-input {
+  flex: 1;
+}
+/* The capsule of a color, over the system's picker, which takes the press in a target of its own. It lies on a wash
+   of the text, a step from the page and from a panel in every palette, so a color the same as either is still seen. */
+.ap-well {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: var(--u-tap);
+}
+.ap-well::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 32px;
+  border-radius: var(--u-r-pill);
+  background: color-mix(in srgb, var(--u-text) 12%, transparent);
+}
+.ap-well-c {
+  position: relative;
+  width: 40px;
+  height: 24px;
+  border-radius: var(--u-r-pill);
+  forced-color-adjust: none;
+}
+.ap-well > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.ap-well:focus-within > .ap-well-c {
+  scale: 1.12;
+}
+
+/* ── The text size ─────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.us-step > .ap-step-n {
+  min-width: 5ch;
+  padding: 0 2px;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+/* A choice that does not fit beside its name goes under it. */
+.ap-page .us-row.us-segrow {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.ap-page .us-row.us-segrow > .us-row-t {
+  flex: 1 1 max-content;
+}
+html[data-u-at="phone"] .ap-page .us-row.us-segrow > .us-row-t {
+  flex-basis: 100%;
+}
+html[data-u-at="phone"] .ap-page .us-row.us-segrow > .us-row-e,
+html[data-u-at="phone"] .ap-page .us-row.us-segrow > .us-row-e > .u-seg {
+  flex: 1 1 auto;
+}
+
+/* ── The builder ───────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.ap-build {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* Its rows fold by its own width, in its words' size: larger text folds them sooner. */
+.ap-build-c {
+  container: ap-colors / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+}
+.ap-build-c > .us-sec {
+  margin-top: 20px;
+}
+.ap-build-pv {
+  min-width: 0;
+}
+/* The page is long and its Save is in its bar: the bar stays, and the preview stands under it. */
+.us-page:has(> .u-body > .u-col > .ap-build) {
+  --_ap-bar: 56px;
+}
+html[data-u-at="phone"] .us-page:has(> .u-body > .u-col > .ap-build) {
+  --_ap-bar: calc(var(--u-bar) + var(--u-safe-t));
+}
+.us-page:has(> .u-body > .u-col > .ap-build) > .u-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--u-ground);
+}
+/* The phone's bar holds the name in its middle: Draft is a small line under it, no chip. */
+html[data-u-at="phone"] .u-chip.ap-draft {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.ap-build-c :is(button, input, select) {
+  scroll-margin-block: calc(var(--_ap-bar) + 300px) 24px;
+}
+/* The card's column first in reading order and last on screen. `data-ap-wide` (Builder.tsx `followWidth`) is the width of
+   the page's own column, as every switch below and the bar's tools take it: never the window's, of which the sidebar has
+   its part. */
+.us-page[data-ap-wide] .ap-build {
+  grid-template-columns: minmax(0, 1fr) 416px;
+  align-items: start;
+  column-gap: 40px;
+}
+.us-page[data-ap-wide] .ap-build > .ap-build-pv {
+  grid-area: 1 / 2;
+  position: sticky;
+  top: calc(var(--_ap-bar) + 12px);
+}
+.us-page[data-ap-wide] .ap-build > .ap-build-c {
+  grid-area: 1 / 1;
+}
+html[data-u-at="desk"] .us-page[data-ap-wide] > .u-bar::after {
+  display: block;
+}
+/* As Appearance's own where it is narrow: four whole rows, and no height of its own. */
+.us-page:not([data-ap-wide]) {
+  .ap-build-pv {
+    padding-block: 12px;
+    margin-block: -12px 8px;
+  }
+  .ap-build-pv .ap-pv {
+    --_pv-rows: 4;
+  }
+  .ap-build-pv .ap-pv-s {
+    gap: 8px;
+    padding: 12px;
+  }
+  .ap-build-pv .ap-pv-th {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 12px;
+  }
+  .ap-build-pv .ap-pv .ap-pv-me {
+    grid-column: 1 / -1;
+    padding-block: 4px;
+  }
+  .ap-build-pv .ap-pv-code {
+    padding-bottom: 8px;
+  }
+  .ap-build-pv .ap-pv-code > * {
+    height: calc(var(--_pv-rows) * var(--diffs-line-height, 18px) + 8px);
+    overflow: clip;
+  }
+  .ap-build-pv .ap-pv-more {
+    display: none;
+  }
+}
+/* The preview lets go while the keys are up, or in a pane with no room for it. */
+@media (min-height: 560px) {
+  html:not([data-u-kb]) .us-page:not([data-ap-wide]) .ap-build-pv {
+    position: sticky;
+    top: var(--_ap-bar);
+    z-index: 3;
+  }
+  html:not([data-u-kb]) .us-page:not([data-ap-wide]) .ap-build-pv::after {
+    display: block;
+  }
+}
+html[data-u-at="phone"] .ap-build-pv :is(.ap-pv-ag, .ap-pv-acts) {
+  display: none;
+}
+.ap-pv-more {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.ap-pv-menu {
+  display: grid;
+  padding: 4px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-float);
+  box-shadow: 0 8px 16px -8px var(--u-shade);
+}
+.ap-pv-menu > span {
+  padding: 6px 10px;
+  border-radius: var(--u-r-pill);
+}
+.ap-pv-menu > [data-at] {
+  background: var(--u-float-step);
+}
+.ap-pv-menu > .fault {
+  color: var(--u-fault);
+}
+.ap-pv-files {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ap-pv-files > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  border-top: 1px solid var(--u-line);
+}
+.ap-pv-files > li:first-child {
+  border-top: 0;
+}
+.ap-pv-files > li > .u-ic {
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+.ap-pv-files > li > :last-child {
+  margin-inline-start: auto;
+}
+/* The field gives way, never its name. */
+.us-row.ap-name > .us-row-t {
+  flex: none;
+}
+.us-row.ap-name > .u-input.u-input {
+  flex: 0 1 280px;
+  min-width: 0;
+  margin-inline-start: auto;
+}
+html[data-u-at="phone"] .us-row.ap-name > .u-input.u-input {
+  flex: 1 1 auto;
+}
+.ap-build-m {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 20px;
+}
+.ap-build-l {
+  margin-inline-start: auto;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+/* A name is whole on its line, whatever stands beside it: what has no room then goes under it. */
+.us-row.ap-color {
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+.us-row.ap-color > .us-row-t {
+  flex: 1 0 auto;
+  max-width: 100%;
+}
+.us-row.ap-color .us-row-n {
+  white-space: nowrap;
+}
+.ap-color-c,
+.ap-color-e {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+.ap-color-c {
+  margin-inline-start: auto;
+}
+.ap-color-e {
+  gap: 4px;
+}
+.ap-chip.ap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ap-chip > b {
+  color: var(--u-text);
+  font: inherit;
+}
+.ap-chip[data-level="Low"] > b {
+  color: var(--u-fault);
+}
+button.ap-chip.ap-chip {
+  position: relative;
+  cursor: pointer;
+}
+/* A color of the member's own that the theme could work out: the chip that says so becomes the way back. */
+.ap-chip.ap-auto {
+  color: var(--u-text);
+}
+.ap-auto > .u-ic {
+  width: 14px;
+  height: 14px;
+  color: var(--u-text-2);
+}
+button.ap-chip.ap-chip::after {
+  content: "";
+  position: absolute;
+  inset: calc((24px - var(--u-tap)) / 2) 0;
+}
+/* Under a finger the chip is a whole target itself, its pill painted in the middle of it. */
+@media (pointer: coarse) {
+  button.ap-chip.ap-chip {
+    box-sizing: border-box;
+    min-width: 44px;
+    min-height: 44px;
+    border-block: 8px solid transparent;
+    border-radius: 14px / 22px;
+    background-clip: padding-box;
+  }
+}
+.u-btn.ap-fix {
+  padding: 0 10px;
+}
+.u-menu.ap-pop-pairs {
+  width: auto;
+  min-width: 180px;
+}
+.ap-pop.ap-pop-pairs > dl {
+  display: grid;
+  gap: 2px;
+  padding: 6px 10px;
+}
+.ap-pop-pairs > dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  line-height: var(--u-ls-24, 24px);
+}
+.ap-pop-pairs dt {
+  color: var(--u-text-2);
+}
+.ap-pop-pairs dd {
+  font-variant-numeric: tabular-nums;
+}
+.ap-pop-pairs [data-low] > dd {
+  color: var(--u-fault);
+}
+/* A narrow column, every row of it alike: the name and how it reads over the color itself. Under it one line has no room
+   for the longest row, `Button text` set by the member and too low to read. A name's line is as high with no chip in it as
+   with one, so the fields stand evenly down the page. */
+@container ap-colors (max-width: 34.99em) {
+  .us-row.ap-color {
+    row-gap: 4px;
+  }
+  .us-row.ap-color > .ap-color-c {
+    min-height: var(--u-tap);
+  }
+  .us-row.ap-color > .ap-color-e {
+    flex: 1 0 100%;
+    justify-content: flex-end;
+  }
+  .us-row.ap-color > .ap-color-e > .ap-hex.u-input {
+    flex: 1;
+  }
+}
+/* (Under a finger the field and the targets are wider, so it folds sooner.) */
+@media (pointer: coarse) {
+  @container ap-colors (max-width: 38.99em) {
+    .us-row.ap-color {
+      row-gap: 0;
+    }
+    .us-row.ap-color > .ap-color-c {
+      min-height: var(--u-tap);
+    }
+    .us-row.ap-color > .ap-color-e {
+      flex: 1 0 100%;
+      justify-content: flex-end;
+    }
+    .us-row.ap-color > .ap-color-e > .ap-hex.u-input {
+      flex: 1;
+    }
+  }
+}
+/* Under a finger a color's field is wider; its words keep their own size, as every field's do (design/app.css). */
+@media (pointer: coarse) {
+  .ap-hex.u-input.u-input {
+    width: 124px;
+  }
+}
+
+/* ── In and out as a file ──────────────────────────────────────────────────────────────────────────────────────── */
+
+.ap-drop {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--u-r-window);
+  background: var(--u-step);
+}
+.ap-drop[data-over] {
+  background: color-mix(in srgb, var(--u-text) 12%, var(--u-step));
+}
+.ap-paste.u-input.u-input.mono {
+  min-height: 160px;
+  padding: 4px;
+  border-radius: 0;
+  background: none;
+  font: var(--u-t-code);
+  resize: none;
+}
+.ap-paste.u-input:focus-visible {
+  outline: 0;
+}
+.ap-drop-f {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ap-drop .u-btn {
+  --u-step: var(--u-surf);
+}
+.ap-drop-w {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.ap-why.ap-why {
+  margin-top: 12px;
+  color: var(--u-fault);
+}
+.ap-got {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  container: ap / inline-size;
+}
+.ap-got .ap-pv {
+  background: var(--u-step);
+}
+.ap-got-h,
+.ap-got-f {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: var(--u-tap);
+}
+.ap-got-n {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: var(--u-t-name);
+}
+.ap-got-f > .u-seg {
+  margin-inline-start: auto;
+}
+@container ap (min-width: 600px) {
+  .ap-got .ap-pv-s {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    align-items: center;
+  }
+}
+.ap-out {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+.ap-out-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px 0 12px;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.ap-out-h > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ap-out > pre {
+  max-height: 320px;
+  margin: 0;
+  padding: 8px 12px 12px;
+  overflow: auto;
+  font: var(--u-t-code);
+}
+
+/* ── Windows' High Contrast: the system's colors, and its highlight for what is chosen ─────────────────────────── */
+
+@media (forced-colors: active) {
+  .ap-tile.ap-tile[aria-checked="true"] {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+  .ap-acc.ap-acc[aria-checked="true"] {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}

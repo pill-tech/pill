@@ -11,7 +11,7 @@ import { load } from "./ts.mjs";
 
 // Everything Words.tsx imports that needs a page or the app's store, stood in for: only its plain functions are read.
 const STUBS = {
-  "solid-js": "const createEffect = () => {}, createSignal = (v) => [() => v, () => {}], getOwner = () => null, onSettled = () => {}, runWithOwner = (_o, f) => f();",
+  "solid-js": "const createEffect = () => {}, createMemo = (f) => f, createSignal = (v) => [() => v, () => {}], getOwner = () => null, onSettled = () => {}, runWithOwner = (_o, f) => f();",
   "@solidjs/web": "const render = () => () => {};",
   "../files/threadFile": "const FILE_HASH = '#/files', fileHref = (u) => u, filesHashOf = () => '', filesPlaceOf = () => null, isFileHref = () => false, isPillFileHref = () => false, parseFileHash = () => null;",
   "./imageRef": "const imageRef = () => null, imageSrc = () => null, imgHook = () => '', mayDraw = () => false;",
@@ -20,6 +20,7 @@ const STUBS = {
   "../attach/entityMarks": "const hashRefLinks = () => {}, markEntities = () => {}, refreshChip = () => {};",
   "../attach/entities": "const entityLeft = () => false;",
   "../sync": "const the = () => null;",
+  "../appearance/store": "const prefsInForce = () => ({});",
   "../kit/Code": "const CopyButton = () => null, WrapButton = () => null;",
   "../shell/Announcer": "const announce = () => {};",
 };

@@ -367,9 +367,9 @@ export function DangerZone(props: {
 
 /** One Settings page's column, with its optional first sentence (64 characters wide at most). `wide`: a list or a
  *  table, on the 1200 measure rather than the 760 one (ruling 25). */
-export function LPage(props: { lead?: string; label?: string; wide?: boolean; children: JSX.Element }): JSX.Element {
+export function LPage(props: { lead?: string; label?: string; wide?: boolean; class?: string; children: JSX.Element }): JSX.Element {
   return (
-    <div class="us-col" data-wide={props.wide ? "" : undefined} aria-label={props.label}>
+    <div class={props.class ? `us-col ${props.class}` : "us-col"} data-wide={props.wide ? "" : undefined} aria-label={props.label}>
       <Show when={props.lead}>
         <p class="us-lead">{iso(props.lead)}</p>
       </Show>

@@ -503,7 +503,7 @@ test("what waits on a stalled read is free the moment it is let go of", async ()
 
 test("no viewer, card or trouble says a file is too large, nor sends a reader to a gate", () => {
   /** Words about something sent up or brought in, an icon, a theme, a drag or a dictation: a most of its own, never a file being opened or edited. */
-  const UPLOADS = new Set(["pictures.ts", "dictation/session.ts", "files/desktopNative.ts", "wiki/editing.ts", "viz/view.ts", "settings/integrations/iconParse.ts", "settings/integrations/roster.gen.ts", "appearance/importExport.ts"]);
+  const UPLOADS = new Set(["pictures.ts", "dictation/session.ts", "files/desktopNative.ts", "wiki/editing.ts", "viz/view.ts", "settings/integrations/iconParse.ts", "settings/integrations/roster.gen.ts", "appearance/importExport.ts", "settings/appearance/ThemeFiles.tsx"]);
   const found = [];
   const walk = (dir) => {
     for (const f of readdirSync(dir)) {

@@ -3,9 +3,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { load } from "./ts.mjs";
+import { loadMany } from "./ts.mjs";
 
-const { textHeight, turnHeight, turnEstimator } = await load("thread/turnHeight");
+const [{ textHeight, turnHeight, turnEstimator }, { setMetrics }, { DEVICE_DEFAULTS }] = await loadMany(["thread/turnHeight", "appearance/metrics", "appearance/device"]);
 
 const ag = (key, blocks) => ({ kind: "ag", key, head: key, harness: null, model: null, at: 0, end: 0, blocks, live: false, how: null, error: null, ended: null });
 const text = (t) => ({ kind: "text", key: "x", text: t, open: true, at: 0, end: 0 });
@@ -17,10 +17,26 @@ test("longer words and a narrower pane are taller; a blank line is a gap, not a 
   assert.ok(textHeight("a\n\nb", 700) < textHeight("a\nx\nb", 700));
 });
 
-test("code lines are never wrapped, each its own line", () => {
+test("code lines are not wrapped unless the member has them wrap, each its own line", () => {
   const code = "```\n" + Array.from({ length: 30 }, () => "x".repeat(300)).join("\n") + "\n```";
   const h = textHeight(code, 400);
   assert.ok(h >= 30 * 20 && h < 30 * 20 + 80, `${h}`);
+});
+
+test("with long lines wrapped a long line of code is as many lines as the block is wide for, and an estimate kept is worked out again", (t) => {
+  const code = (n) => "```\n" + Array.from({ length: 30 }, () => "x".repeat(n)).join("\n") + "\n```";
+  const est = turnEstimator();
+  const long = ag("long", [text(code(300))]);
+  const [flat, short, kept] = [textHeight(code(300), 400), textHeight(code(20), 400), est(long, 400)];
+  t.after(() => setMetrics(DEVICE_DEFAULTS));
+  setMetrics(DEVICE_DEFAULTS, false, true);
+  // 376px between the block's paddings holds 48 characters of 7.8px: 300 take 7 lines.
+  assert.equal(textHeight(code(300), 400) - flat, 30 * 6 * 20);
+  assert.equal(textHeight(code(20), 400), short, "a line that fits is one line");
+  assert.ok(textHeight(code(300), 800) < textHeight(code(300), 400), "a wider pane, fewer");
+  assert.ok(est(long, 400) > kept + 30 * 5 * 20);
+  setMetrics(DEVICE_DEFAULTS);
+  assert.equal(est(long, 400), kept);
 });
 
 test("a reply with cards and work is taller than its words alone, and each estimate errs tall of the words", () => {

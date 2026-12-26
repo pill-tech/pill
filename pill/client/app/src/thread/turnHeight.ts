@@ -15,13 +15,19 @@ const GAP = 12;
  */
 const LINE = 23;
 const CHAR = 7.4;
-/** Code, output: a line's height (never wrapped: a long one scrolls sideways), and a block's padding. */
+/**
+ * Code, output: a line's height, and the width of its every character (px; `--t-code`, 13/20, in the mono face). A long
+ * line scrolls sideways, or goes on below where the member has long lines wrap (`metrics().wrap`).
+ */
 const CODE_LINE = 20;
+const CODE_CHAR = 7.8;
 /** A row of the interface's own (a folded run of work, a line of a system turn), at the member's text size. */
 const scaled = (px: number): number => px * (linePx(20, metrics().text) / 20);
 const lineNow = (): number => LINE * (linePx(24, metrics().read) / 24);
 const charNow = (): number => CHAR * (fontPx(15, metrics().read) / 15);
 const codeLineNow = (): number => CODE_LINE * (linePx(20, metrics().mono) / 20);
+const codeCharNow = (): number => CODE_CHAR * (fontPx(13, metrics().mono) / 13);
+/** A block's padding, over and under its lines and at their two ends. */
 const CODE_PAD = 24;
 /** The pane's padding and scrollbar beside the turns (px), and its width before it is laid out. */
 const PANE_PAD = 24;
@@ -42,6 +48,7 @@ const READ_MAX = 40_000;
 export function textHeight(text: string, width: number): number {
   const [line, codeLine] = [lineNow(), codeLineNow()];
   const cols = Math.max(16, Math.floor(Math.max(1, width) / charNow()));
+  const codeCols = metrics().wrap ? Math.max(8, Math.floor((width - CODE_PAD) / codeCharNow())) : Infinity;
   const cut = text.length > READ_MAX ? text.slice(0, READ_MAX) : text;
   let h = 0;
   let code = false;
@@ -56,7 +63,7 @@ export function textHeight(text: string, width: number): number {
       continue;
     }
     if (code) {
-      h += codeLine;
+      h += Math.max(1, Math.ceil(words.length / codeCols)) * codeLine;
       continue;
     }
     if (words.trim() === "") {

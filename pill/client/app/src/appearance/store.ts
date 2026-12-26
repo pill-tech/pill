@@ -1,30 +1,24 @@
 // The Appearance choices as the app holds them (wiki design/appearance-and-theming): the member's, synced by their hub,
 // and this device's own. One way in for each (`changeAppearance`, `changeDevice`), one place they are drawn from (`draw`).
 //
-// The synced half comes through an adapter (`connectAppearance`) the app hands in where it knows its hub: what the hub
-// keeps, how to change it, and whether this hub offers it at all. Until one is connected the choices are held here, on
-// this device. So a screen reads and writes the same functions either way, and joining the two is the adapter alone:
-//
-//   connectAppearance({
-//     offered: () => (status()?.features ? hasFeature("appearance_customization") : null),
-//     prefs: () => {
-//       const m = me();
-//       return m ? (resolveMemberUiPrefs(m).appearance ?? null) : undefined;
-//     },
-//     save: (patch) => setUiPrefs({ appearance: patch }),
-//   });
+// The synced half comes through an adapter (`connectAppearance`) that knows the member's hub: what the hub keeps, how to
+// change it, and whether this hub offers it at all (`hub.ts` joins the app's own). Until one is connected the choices
+// are held here, on this device. So a screen reads and writes the same functions either way.
 //
 // `prefs` says two things apart. The member's record not here yet is `undefined`: what this device last knew stays. The
 // record here is whatever it holds, and one with no choices in it (null, or {}) is every choice at its default: that is
 // how a hub says a reset made on another device, as it keeps no field for it.
 //
 // A hub that does not offer it (older than this app) is sent nothing, and the page is at its defaults: with no screen
-// to change a choice, none may stay in force.
+// to change a choice, none may stay in force. It is remembered (`OFF_KEY`), so the next start on it is at its defaults
+// from its first frame, never the kept choices until the hub answers. So is a hub that does (`ON_KEY`): started with that
+// hub out of reach, the choices still have their page, and this device's half can be changed there.
 
 import { createEffect, createRoot, createSignal, untrack } from "solid-js";
 import { setGrounds } from "../theme";
 import { setActive, setSizesDrawn } from "./active";
 import { BOOT_KEY, bootOf, drawOn, hashOf } from "./apply";
+import { clearDrafts } from "./drafts";
 import { DEVICE_DEFAULTS, DEVICE_KEY, cleanDevice, keptDevice, readDevice } from "./device";
 import { metrics, metricsDrawn, setMetrics } from "./metrics";
 import { motionChanged } from "./motion";
@@ -78,13 +72,21 @@ const parsed = (text: string | null): unknown => {
 let deviceNow: DevicePrefs = readDevice(read(DEVICE_KEY));
 let syncedNow: AppearancePrefs = cleanPrefs(parsed(read(SYNCED_KEY)));
 let sync: AppearanceSync | null = null;
-let off = false;
+/** Kept while the hub this device is on is known not to offer the choices. */
+export const OFF_KEY = "pill.appearance.off";
+let off = read(OFF_KEY) !== null;
+/** Kept while it is known to. */
+export const ON_KEY = "pill.appearance.on";
+/** What the hub said of it, read back at once: null before it has said. */
+let on: boolean | null = null;
 
 const [device, setDeviceNow] = createSignal<DevicePrefs>(deviceNow, { ownedWrite: true });
 const [synced, setSyncedNow] = createSignal<AppearancePrefs>(syncedNow, { ownedWrite: true });
 const [offered, setOffered] = createSignal<boolean | null>(null, { ownedWrite: true });
-const [prefsInForce, setPrefsInForce] = createSignal<AppearancePrefs>(syncedNow, { ownedWrite: true });
-const [deviceInForce, setDeviceInForce] = createSignal<DevicePrefs>(deviceNow, { ownedWrite: true });
+/** Whether the choices have a page: the hub offers them, or has not said yet and last did. */
+const [listed, setListed] = createSignal(!off && read(ON_KEY) !== null, { ownedWrite: true });
+const [prefsInForce, setPrefsInForce] = createSignal<AppearancePrefs>(off ? {} : syncedNow, { ownedWrite: true });
+const [deviceInForce, setDeviceInForce] = createSignal<DevicePrefs>(off ? DEVICE_DEFAULTS : deviceNow, { ownedWrite: true });
 
 /** This device's own choices, and the member's synced ones, as they are kept: signals, for the screen that changes them. */
 export { device, synced };
@@ -95,6 +97,11 @@ export { device, synced };
 export { deviceInForce, prefsInForce };
 /** Whether the hub this screen is on keeps the member's choices: null before it has said, or with no hub joined. */
 export const appearanceOffered = offered;
+/**
+ * Whether the choices have a page: on a hub that offers them, and on one not heard from yet that last did. This device's
+ * half is changed there either way; the synced half waits for `appearanceOffered`, as nothing would be sent before.
+ */
+export const appearanceListed = listed;
 
 const coarse = (): boolean => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 
@@ -110,7 +117,7 @@ function draw(): void {
   const at = off ? DEVICE_DEFAULTS : deviceNow;
   const palette = paletteFor(prefs);
   const drawn = { palette, prefs, device: at };
-  setMetrics(at, coarse());
+  setMetrics(at, coarse(), prefs.code_wrap === true);
   setActive({ palette, key: keyOf(palette), accent: prefs.accent ?? null, terminal: prefs.terminal_sync === false ? PILL : palette });
   if (typeof document !== "undefined" && document.documentElement) drawOn(drawn);
   setGrounds(palette.id === "pill" ? null : { ink: palette.dark.ground, paper: palette.light.ground });
@@ -149,6 +156,8 @@ interface Change {
   taken: boolean;
 }
 let going: Change[] = [];
+/** How often what was on its way was let go of: a change sent before the last of them has nothing more to say. */
+let drops = 0;
 
 function takeHub(next: AppearancePrefs): void {
   hubHas = next;
@@ -158,19 +167,26 @@ function takeHub(next: AppearancePrefs): void {
 /**
  * Changes the member's synced choices: drawn at once, then sent. Refused, that change alone is taken back (what the hub
  * holds is drawn again, with any other change still on its way) and the refusal is the caller's to say. A field left out
- * stays; null puts it back to its default. A hub that does not offer them is sent nothing, and nothing is kept here.
+ * stays; null puts it back to its default. A hub that does not offer them, or has not said yet that it does, is sent
+ * nothing, and nothing is kept here.
+ *
+ * True once it is taken. False when it is not and there is nothing to say: never sent, or let go of on the way
+ * (`dropUnanswered`), so what its hub answers late is no news of the hub this screen is on by then.
  */
-export async function changeAppearance(patch: AppearancePatch): Promise<void> {
-  if (off) return;
-  if (!sync) return takeHub(patched(hubHas, patch));
+export async function changeAppearance(patch: AppearancePatch): Promise<boolean> {
+  if (sync ? on !== true : off) return false;
+  if (!sync) return takeHub(patched(hubHas, patch)), true;
+  const sentAt = drops;
   const mine: Change = { patch, taken: false };
   going.push(mine);
   takeHub(hubHas);
   try {
     await sync.save(patch);
     mine.taken = true;
+    return sentAt === drops;
   } catch (e) {
     going = going.filter((c) => c !== mine);
+    if (sentAt !== drops) return false;
     throw e;
   } finally {
     // In the order they were sent: one taken early waits for those before it, so an older change never lands over it.
@@ -179,40 +195,63 @@ export async function changeAppearance(patch: AppearancePatch): Promise<void> {
   }
 }
 
-/** Joins the choices to the member's hub. Returns the way out, which leaves what was last drawn. */
+/**
+ * What was sent and not answered yet is let go of: it was for the hub this screen was on, never for the next. What that
+ * hub last said stays drawn until another speaks; an answer still to come changes nothing here.
+ */
+export function dropUnanswered(): void {
+  drops++;
+  going = [];
+  takeHub(hubHas);
+}
+
+/** Joins the choices to the member's hub. Returns the way out, which leaves what the hub last said. */
 export function connectAppearance(adapter: AppearanceSync): () => void {
   sync = adapter;
   const stop = createRoot((dispose) => {
     createEffect(
       () => [adapter.offered(), adapter.prefs()] as const,
-      ([on, prefs]) => {
+      ([said, prefs]) => {
+        on = said;
         setOffered(on);
-        // Not said yet: what this device last knew stays, so a reload never flashes the defaults.
-        const gone = on === false;
-        if (gone !== off) {
-          off = gone;
+        // Not said yet: what this device last knew stays, so a reload never flashes the defaults, nor a hub that
+        // offers no choices the kept ones.
+        if (on !== null && off === on) {
+          off = !on;
+          keep(OFF_KEY, off ? "1" : null);
           untrack(draw);
         }
+        if (on !== null) {
+          keep(ON_KEY, on ? "1" : null);
+          setListed(on);
+        }
         if (on !== true || prefs === undefined) return;
-        const said = cleanPrefs(prefs);
+        const has = cleanPrefs(prefs);
         // The record holds what the hub took, answered or not yet: only what is not in it stands over it. A change seen
         // here is done with, so its answer, come late, is never drawn over what another device chose since.
         going = going.filter((c) => !c.taken);
-        while (going[0] && same(patched(said, going[0].patch), said)) going.shift();
-        untrack(() => takeHub(said));
+        while (going[0] && same(patched(has, going[0].patch), has)) going.shift();
+        untrack(() => takeHub(has));
       },
     );
     return dispose;
   });
   return () => {
     stop();
-    if (sync === adapter) sync = null;
+    if (sync !== adapter) return;
+    sync = null;
+    on = null;
+    setOffered(null);
+    dropUnanswered();
   };
 }
 
-/** A sign-out: the member's own choices are not the next member's. This device's stay. */
+/** A sign-out: the member's own choices, and themes they were still making, are not the next member's. This device's stay. */
 export function forgetAppearance(): void {
+  drops++;
   going = [];
+  clearDrafts();
+  keep(ON_KEY, null);
   takeHub({});
 }
 

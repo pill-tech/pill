@@ -124,7 +124,8 @@ import { Show, createSignal, flush, untrack } from "solid-js";
 import { mode as themeMode, onBeforeMode } from "./theme";
 import { stillFrame } from "./appearance/apply";
 import { installTextKeys } from "./appearance/keys";
-import { appearanceOffered, changeAppearance, changeDevice, connectAppearance, device, startAppearance, synced } from "./appearance/store";
+import { appearanceListed, appearanceOffered, changeAppearance, changeDevice, connectAppearance, device, startAppearance, synced } from "./appearance/store";
+import { joinAppearance } from "./appearance/hub";
 import { render } from "@solidjs/web";
 import { App } from "./App";
 import { DesktopCompanionSync } from "./tray/CompanionSync";
@@ -172,14 +173,14 @@ const stopMotion = startMotion();
 import.meta.hot?.dispose(stopMotion);
 // Cmd or Ctrl with +, − and 0 step the text size, where the window is Pill's own: a browser tab keeps its own zoom.
 const stopTextKeys = installTextKeys(window, () => document.activeElement, isApplePlatform(), {
-  offered: () => untrack(appearanceOffered) === true && (getPlatform().kind === "desktop" || window.matchMedia("(display-mode: standalone)").matches),
+  offered: () => untrack(appearanceListed) && (getPlatform().kind === "desktop" || window.matchMedia("(display-mode: standalone)").matches),
   now: () => untrack(device).fontScale,
   set: (fontScale) => changeDevice({ fontScale }),
   say: (percent) => void toast({ id: "text-size", text: `Text size ${percent}%` }),
 });
 import.meta.hot?.dispose(stopTextKeys);
-// For the tests: the choices, with no screen yet to make them on.
-if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) (globalThis as { __pillAppearance?: unknown }).__pillAppearance = { changeAppearance, changeDevice, connectAppearance, device, synced };
+// For the tests: the choices, made with no screen.
+if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) (globalThis as { __pillAppearance?: unknown }).__pillAppearance = { changeAppearance, changeDevice, connectAppearance, device, offered: appearanceOffered, synced };
 // Whether this page refuses plain ways to other machines, as the platform reads it: a browser's https page does, the
 // iOS and Android apps never (`sync.ts` tells the engine, and Settings' Connections offers those ways).
 readPageSecureWith(refusesPlain);
@@ -439,6 +440,8 @@ function upgraded(c: Config): HubConfig {
 
 async function begin(c: Config, mode: "ink" | "paper") {
   await start(upgraded(c), place().project);
+  // The member's Appearance choices, followed and sent on this line from here on.
+  joinAppearance();
   // Markdown's renderer, its own chunk: asked for now, so the first message needs no wait.
   loadWords();
   // The desktop app's Menu Bar popover (`#/tray`, a window of its own) is drawn alone, with no app around it; the main

@@ -1,6 +1,7 @@
 // This device let go of the Pill it is signed in to: from Settings, the health panel, a first sync that cannot reach it,
 // or for another device's. One way, whoever asks.
 
+import { forgetAppearance } from "../appearance/store";
 import { clearAllDrafts } from "../drafts";
 import { forgetPictures } from "../pictures";
 import { getPlatform } from "../platform";
@@ -23,8 +24,8 @@ export function selfDevice(): string {
 
 /**
  * Signs this device out: the hub asked to revoke it (best effort; `told`: it has said so already), then everything
- * kept here of it let go of (`signOutHere`): its token, its copy and outbox, the drafts, the pictures and the palette's
- * Recent, so a pairing after starts from nothing. Then `reload` (told whether another tab signed this device in elsewhere
+ * kept here of it let go of (`signOutHere`): its token, its copy and outbox, the drafts, the pictures, the palette's
+ * Recent and the member's Appearance choices, so a pairing after starts from nothing. Then `reload` (told whether another tab signed this device in elsewhere
  * meanwhile), or the page again.
  */
 export function signOutThisDevice(opts: { told?: boolean; reload?: (another: boolean) => void } = {}): Promise<void> {
@@ -40,6 +41,7 @@ export function signOutThisDevice(opts: { told?: boolean; reload?: (another: boo
     clearDrafts: clearAllDrafts,
     clearCaches: forgetPictures,
     clearFrecency: clearAllFrecency,
+    clearLook: forgetAppearance,
     ...(opts.reload ? { reload: opts.reload } : {}),
   });
 }

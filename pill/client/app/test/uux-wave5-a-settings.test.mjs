@@ -517,7 +517,8 @@ test("P2-3: SettingsAt makes its areas once and keys the page on the area's id",
   const at = fn(settings, "SettingsAt");
   assert.match(at, /const own = ownAreas\(\(\) => props\.settings \?\? \[\]\);\s*const defs = createMemo\(\(\) => \(\{ \.\.\.\(props\.areas \?\? \{\}\), \.\.\.own \}\)\);/);
   assert.match(at, /<Show when=\{area\(\)\} keyed>\s*\{\(at\) =>/);
-  assert.match(at, /<Show when=\{!!def\(\) && title\(\) !== "Not found"\} fallback=\{<SettingsNotFound go=\{props\.go\} \/>\}>/);
+  // Its title says when there is no page, but for an area that says so itself (`found`).
+  assert.match(at, /<Show when=\{def\(\)\?\.found\?\.\(rest\(\)\) \?\? \(!!def\(\) && title\(\) !== "Not found"\)\} fallback=\{<SettingsNotFound go=\{props\.go\} \/>\}>/);
   assert.ok(!/<Show when=\{title\(\) !== "Not found" \? def\(\) : null\} keyed/.test(at), "not keyed on the definition");
   assert.match(fn(settings, "SettingsAreaList"), /const own = ownAreas\(/);
   assert.ok(!/export function NotHere/.test(settings), "one Not found page");

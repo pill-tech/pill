@@ -14,6 +14,8 @@ import { useModel } from "../model";
 import { placesArea } from "./Places";
 import { integrationsArea, legacyItem } from "./Integrations";
 import { skillsArea } from "./Skills";
+import { appearanceArea } from "./appearance/Appearance";
+import { appearanceListed } from "../appearance/store";
 import { vaultArea } from "./VaultSection";
 import { DevicesArea, SignOutHere, devicesIndex, devicesSays, devicesTitle, devicesWaits } from "./Devices";
 import { LEGAL_LINKS } from "../home/legal";
@@ -871,7 +873,10 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
         <LSection name="This device" note="Not synced">
           <LRows>
             <ConnectedTo />
-            <LChoice seg name="Appearance" value={shownTheme()} options={THEMES.map(([value, name]) => ({ value, name }))} onChange={(v) => (setTheme(v as Theme), true)} />
+            {/* A hub that keeps the member's Appearance choices has an area for them, with the mode in it. */}
+            <Show when={!appearanceListed()}>
+              <LChoice seg name="Appearance" value={shownTheme()} options={THEMES.map(([value, name]) => ({ value, name }))} onChange={(v) => (setTheme(v as Theme), true)} />
+            </Show>
             <OpenOnRow />
             <LRow name="Snooze intervals" value={String(snoozePresets().length)} onOpen={() => props.go("general", ["snooze"])} detailKey="general:snooze" />
             <AppLockRow />
@@ -919,7 +924,7 @@ export function GeneralArea(props: { path: string[]; go: GoTo; settings: Row[] }
 export function generalIndex(list: Row[] = []): PageFind[] {
   return [
     // "Disconnect & sign out this device" only where General draws it: never in the desktop app (`SignOutHere`).
-    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, advanced: hasFeature("token_efficiency_settings_ui") }),
+    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, advanced: hasFeature("token_efficiency_settings_ui"), appearance: !appearanceListed() }),
     // "Sidebar", by the switches' spoken names.
     ...SECTION_SWITCHES.map((k) => ({ name: k.spoken, words: k.words, path: [] })),
     ...snoozePresets().map((p) => ({ name: p.label, words: `snooze ${p.label}`, path: ["snooze", p.id] })),
@@ -945,6 +950,7 @@ export interface SettingsArea {
 }
 export const SETTINGS_AREAS: readonly SettingsArea[] = [
   { id: "general", name: "General", group: "Workspace" },
+  { id: "appearance", name: "Appearance", group: "Workspace" },
   { id: "notifications", name: "Notifications", group: "Workspace" },
   { id: "models", name: "Models", group: "Workspace" },
   { id: "skills", name: "Skills", group: "Workspace" },
@@ -960,6 +966,7 @@ const AREA_NAME = new Map(SETTINGS_AREAS.map((a) => [a.id, a.name]));
 /** Each area's mark on the list, from the app's one sprite: a hallmark for what is Pill's own (the Vault), a line icon for the rest. */
 const AREA_ICON: Readonly<Record<string, string>> = {
   general: "i-gear",
+  appearance: "i-theme",
   notifications: "i-bell",
   models: "i-models",
   skills: "i-skills",
@@ -979,7 +986,10 @@ const AreaMark = (p: { area: string }): JSX.Element => <Ic i={AREA_ICON[p.area] 
 export interface AreaDef {
   Area: (props: { path: string[]; go: GoTo }) => JSX.Element;
   title: (path: string[]) => string;
+  /** What Settings' search finds in it. `run`: a find that acts as its page opens, not one row of it. */
   index?: () => PageFind[];
+  /** Whether the hub offers the area: not, the list and the search leave it out. Left out, it is always there. */
+  offered?: () => boolean;
   /** The phone's list: what the area says of itself ("6 machines"), or while `waits` what waits. */
   says?: () => string;
   /** How many things wait for the member there; the row then ends in the count (desktop) or the words in the fault colour (phone). */
@@ -988,9 +998,16 @@ export interface AreaDef {
   wide?: (path: string[]) => boolean;
   /** Where Back leads from a page inside the area; left out, one step up the path. */
   up?: (path: string[]) => string[];
+  /** Whether a path names something here. Left out, its title says: "Not found" when not. */
+  found?: (path: string[]) => boolean;
   /** What stands right after a page's title in its bar (a tier chip); left out, or nothing returned, none. */
   titleEnd?: (path: string[]) => JSX.Element | undefined;
+  /** The bar's tools on a page (the theme builder's Save); left out, or nothing returned, none. */
+  tools?: (path: string[], go: GoTo) => JSX.Element | undefined;
 }
+
+/** Whether an area is drawn on the list: made, and offered by this hub. */
+const shownArea = (d: AreaDef | undefined): boolean => !!d && (d.offered?.() ?? true);
 
 /** U5-A's own areas; the shell takes the rest from `areas`. */
 function ownAreas(settings: () => Row[]): Record<string, AreaDef> {
@@ -1022,7 +1039,7 @@ export function settingsFinds(q: string, defs: Record<string, AreaDef>, projects
   };
   const groups: Array<{ area: string; name: string; finds: SettingsFind[]; rank: number }> = [];
   for (const a of SETTINGS_AREAS) {
-    if (!defs[a.id]) continue;
+    if (!shownArea(defs[a.id])) continue;
     const seen = new Set<string>();
     const own: SettingsFind[] = wordsFound(a.name, q) ? [{ name: a.name, path: [] }] : [];
     const hits = [...own, ...found(defs[a.id]?.index?.() ?? [])].filter((e) => {
@@ -1158,6 +1175,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
   const openFind = (group: string, f: SettingsFind) => {
     const area = group === IN_PROJECT ? "projects" : group;
     open(area, f.path, () => openAdvanced(f.adv ?? null));
+    if (f.run) return f.run();
     if (area === "projects" && !f.adv) return;
     if (f.name !== AREA_NAME.get(area)) reveal(f.name, area === "projects" ? ".pjp" : ".us-page", { or: f.or, focus: !!f.adv });
   };
@@ -1246,7 +1264,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
               {(group) => (
                 <LSection name={group}>
                   <LRows>
-                    <For each={SETTINGS_AREAS.filter((a) => a.group === group && !!defs()[a.id])}>
+                    <For each={SETTINGS_AREAS.filter((a) => a.group === group && shownArea(defs()[a.id]))}>
                       {(a) => {
                         const waits = () => defs()[a.id]?.waits?.() ?? 0;
                         return <LRow name={a.name} lead={<AreaMark area={a.id} />} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0} onOpen={() => open(a.id)} />;
@@ -1285,7 +1303,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
           <For each={["Workspace", "System"] as const}>
             {(group) => (
               <div class="us-side-g" role="group" aria-label={group}>
-                <For each={SETTINGS_AREAS.filter((a) => a.group === group && !!defs()[a.id])}>
+                <For each={SETTINGS_AREAS.filter((a) => a.group === group && shownArea(defs()[a.id]))}>
                   {(a) => {
                     const waits = () => defs()[a.id]?.waits?.() ?? 0;
                     return (<>
@@ -1479,11 +1497,12 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
               titleId="us-t"
               titleRef={(el) => (heading = el)}
               titleEnd={def()?.titleEnd?.(rest())}
+              tools={def()?.tools?.(rest(), props.go)}
               back={up() || phone() ? backTo : undefined}
               backLabel={backWhere()}
               deskBack={!!up() && (!props.routed || wideDetailBack())}
             >
-              <Show when={!!def() && title() !== "Not found"} fallback={<SettingsNotFound go={props.go} />}>
+              <Show when={def()?.found?.(rest()) ?? (!!def() && title() !== "Not found")} fallback={<SettingsNotFound go={props.go} />}>
                 <Errored fallback={<p class="us-none" role="alert">This page did not open.</p>}>
                   {(() => {
                     const Area = def()!.Area;
@@ -1646,6 +1665,7 @@ export const settingsAreaSlots = (): Record<string, AreaDef> => (slots ??= {
   updates: updatesArea,
   skills: skillsArea,
   vault: vaultArea,
+  appearance: appearanceArea,
 });
 
 /** The areas' own titles, by area: what a Back to one of their pages says ("Back to Claude Code"), never its address's words. */

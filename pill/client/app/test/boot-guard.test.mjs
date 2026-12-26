@@ -235,3 +235,20 @@ test("main.tsx turns the guard off once it runs, before main", () => {
   const start = MAIN.lastIndexOf("void main().catch(bootFailed);");
   assert.ok(off > 0 && start > off);
 });
+
+/** The look the guard gives the root from what is kept, before the app runs. */
+function look(kept) {
+  const attrs = {};
+  const root = { setAttribute: (k, v) => void (attrs[k] = v), style: { setProperty: (k, v) => void (attrs[k] = v) } };
+  const store = new Map(Object.entries(kept));
+  const window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false }) };
+  const document = { documentElement: root, head: { append() {} }, createElement: element, querySelector: () => null, getElementById: () => null, addEventListener() {} };
+  vm.runInNewContext(GUARD, { window, document, location: { search: "", href: ORIGIN }, localStorage: { getItem: (k) => store.get(k) ?? null }, URLSearchParams, URL, console });
+  return attrs;
+}
+
+test("the look kept is drawn before the app, but never on a hub known not to offer the choices", () => {
+  const boot = JSON.stringify({ v: 1, attrs: { "data-u-theme": "nord" }, vars: { "--u-scale": "1.25" } });
+  assert.deepEqual(look({ "pill.appearance.boot": boot }), { "data-mode": "ink", "data-u-theme": "nord", "--u-scale": "1.25" });
+  assert.deepEqual(look({ "pill.appearance.boot": boot, "pill.appearance.off": "1", "pill.theme": "light" }), { "data-mode": "paper" });
+});

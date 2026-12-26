@@ -445,7 +445,7 @@ test("code scrolls under its gutter; writing, and a change asked for approval, w
       scrollX: h.hasAttribute('data-scroll-x'),
       hidden: Math.max(0, ...code.map((c) => c.scrollWidth - c.clientWidth)),
       marks: [...root.querySelectorAll('[data-diff-span]')].map((m) => { const r = m.getBoundingClientRect(), c = h.getBoundingClientRect(); return r.right <= c.right + 1 && r.left >= c.left - 1; }),
-      size: getComputedStyle(h).getPropertyValue('--diffs-font-size').trim(),
+      size: getComputedStyle(pre).fontSize,
       wider: Math.round(h.getBoundingClientRect().width - h.parentElement.getBoundingClientRect().width),
       width: Math.round(h.getBoundingClientRect().width),
     };

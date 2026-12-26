@@ -493,6 +493,7 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-plain{margin:0;padding:12px;font:var(--u-t-code);white-space:pre;overflow:auto}
 /* Opened, its words start where the row over it and the bar under it do. */
 .dla:not([data-placement="inline"]) .dla-plain{padding-inline:16px}
+.dla-plain[data-wrap]{white-space:pre-wrap;overflow-wrap:anywhere}
 /* A text too large to read whole: shown a window at a time, its bar under it (outside its scroll, so a window added on
    never moves the place being read or the button pressed). */
 .dla-long{display:flex;flex-direction:column;flex:1;min-height:0}

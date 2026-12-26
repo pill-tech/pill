@@ -39,8 +39,8 @@ const LINES_PAGES: ReadonlySet<string> = new Set(["plugins", "setup"]);
  * a project's shipped settings (`#/p/<project>/settings/<tab>`, the `settings` screen), which stay as they are until
  * Settings 1 mounts the pages; `settingsPageOf` gives the address a project's settings move to.
  */
-export type SettingsArea = "general" | "notifications" | "models" | "skills" | "integrations" | "memory" | "vault" | "voice" | "places" | "devices" | "updates" | "projects";
-export const SETTINGS_AREAS: readonly SettingsArea[] = ["general", "notifications", "models", "skills", "integrations", "memory", "vault", "voice", "places", "devices", "updates", "projects"];
+export type SettingsArea = "general" | "appearance" | "notifications" | "models" | "skills" | "integrations" | "memory" | "vault" | "voice" | "places" | "devices" | "updates" | "projects";
+export const SETTINGS_AREAS: readonly SettingsArea[] = ["general", "appearance", "notifications", "models", "skills", "integrations", "memory", "vault", "voice", "places", "devices", "updates", "projects"];
 
 /**
  * A Settings page's place: an area and the parts under it, each one address part (a thing's id, never its name). An

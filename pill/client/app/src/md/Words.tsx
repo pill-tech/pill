@@ -9,7 +9,7 @@
 // as the app starts, so the first screen does not wait for it; text drawn
 // before it is ready shows as plain lines and is rendered once it is.
 
-import { createEffect, createSignal, getOwner, onSettled, runWithOwner } from "solid-js";
+import { createEffect, createMemo, createSignal, getOwner, onSettled, runWithOwner } from "solid-js";
 import type { Owner } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
@@ -32,6 +32,7 @@ import { codeStop } from "./codeStop";
 import { lessMotion } from "../appearance/motion";
 import { activePalette, activePaletteKey, onPalette } from "../appearance/active";
 import { keptFormatter, resetWordsCache, wordsCacheState } from "./wordsCache";
+import { prefsInForce } from "../appearance/store";
 
 type Renderer = ReturnType<typeof createDomRenderer>;
 /** The renderer that draws on the page, and the formatter it draws from (`keptFormatter` stands before it). */
@@ -266,13 +267,15 @@ export const langOf = (block: HTMLElement): string => {
 
 /**
  * A code block's controls in its header: Wrap (long lines wrap instead of scrolling sideways, kept per block in `wraps`
- * by its place among the words' blocks, so a repaint keeps it) and the kit's Copy, named "Copy code".
+ * by its place among the words' blocks, so a repaint keeps it; until one is pressed, as the member has every block,
+ * `all`) and the kit's Copy, named "Copy code".
  */
-function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; at: number; say?: (words: string) => void }): JSX.Element {
-  const [on, setOn] = createSignal(!!props.wraps.get(props.at));
+function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; at: number; all: () => boolean; say?: (words: string) => void }): JSX.Element {
+  const [own, setOwn] = createSignal(props.wraps.get(props.at));
+  const on = () => own() ?? props.all();
   const toggle = () => {
     const next = !on();
-    setOn(next);
+    setOwn(next);
     props.wraps.set(props.at, next);
     props.block.toggleAttribute("data-wrap", next);
     codeStop(props.block.querySelector<HTMLElement>(":scope > pre"), next);
@@ -289,13 +292,14 @@ function CodeControls(props: { block: HTMLElement; wraps: Map<number, boolean>; 
  * Fenced code as the kit's code block, in every surface's words (K1; rulings 24 and 31; UNIFIED_SPEC 7.9): the
  * renderer's header keeps the language, and the kit's Wrap and Copy (`CodeControls`) are put at its end. Copy answers
  * in place, its icon a check for two seconds, with a polite "Copied" and no toast; a failure is the kit's one toast.
- * Wrap is a toggle, kept per block (`wraps`, by the block's place) and said again on every paint as `data-wrap`. The
+ * Wrap is a toggle, kept per block (`wraps`, by the block's place; one never pressed is as `all` says, the member's choice
+ * in Settings) and said again on every paint as `data-wrap`. The
  * block's `pre` scrolls sideways inside its frame, a tab stop named "Code, <language>" (none while wrapped: `codeStop`); a bare fence (the renderer's
  * "text") is named, and headed, "Code". `say`: where Copy says "Copied" (`CopyButton`). Run after every paint: a block the renderer drew again is given its controls
  * again, and one it dropped lets them go (`mounted`). They are drawn under `owner`, the words' own: a paint runs in an
  * effect's callback, where a root of nobody's halts Solid's development runtime.
  */
-export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void>, owner: Owner | null, wraps: Map<number, boolean>, say?: (words: string) => void): void {
+export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void>, owner: Owner | null, wraps: Map<number, boolean>, say?: (words: string) => void, all: () => boolean = () => false): void {
   for (const [host, stop] of mounted) {
     if (root.contains(host) && host.querySelector(":scope > .u-copy") && host.querySelector(":scope > .u-wrap")) continue;
     stop();
@@ -305,7 +309,7 @@ export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void
   for (const block of root.querySelectorAll<HTMLElement>('[data-markdown="code-block"]')) {
     at++;
     // Wrapped as it was left, whatever the renderer drew the block again with.
-    const wrapped = !!wraps.get(at);
+    const wrapped = wraps.get(at) ?? all();
     if (block.hasAttribute("data-wrap") !== wrapped) block.toggleAttribute("data-wrap", wrapped);
     const lang = langOf(block);
     const pre = block.querySelector<HTMLElement>(":scope > pre");
@@ -325,7 +329,7 @@ export function markCode(root: HTMLElement, mounted: Map<HTMLElement, () => void
     // Under the words' owner, as a picture drawn in place is (`inlineImages`): the buttons live as long as the header
     // part they sit in.
     const n = at;
-    const stop = runWithOwner(owner, () => render(() => <CodeControls block={block} wraps={wraps} at={n} say={say} />, host))!;
+    const stop = runWithOwner(owner, () => render(() => <CodeControls block={block} wraps={wraps} at={n} all={all} say={say} />, host))!;
     mounted.set(host, stop);
   }
 }
@@ -532,10 +536,13 @@ export function Words(props: {
   const copies = new Map<HTMLElement, () => void>();
   const wraps = new Map<number, boolean>();
   const whole = new Set<number>();
+  const wrapAll = createMemo(() => prefsInForce().code_wrap === true);
   const code = () => {
     // A wiki page's Copy says "Copied" itself; elsewhere (a thread's column, which holds no live region) the announcer does.
-    if (!gone && root) markCode(root, copies, owner, wraps, props.wiki ? undefined : announce);
+    if (!gone && root) markCode(root, copies, owner, wraps, props.wiki ? undefined : announce, wrapAll);
   };
+  // The member's choice changed: every block they did not set by hand follows where it stands.
+  createEffect(wrapAll, () => code(), { defer: true });
   onSettled(() => () => {
     gone = true;
     for (const stop of copies.values()) stop();

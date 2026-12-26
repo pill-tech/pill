@@ -8,6 +8,10 @@ import { openApp } from "./browser.mjs";
 import { CHECKS, WATCH } from "./appearance-probes.mjs";
 import { cmd, rows } from "./ask-options-probes.mjs";
 
+// The choices are the hub's to keep: this one offers them, at whatever stage they are (`features.ts`).
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "appearance_customization", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+const OFFERED = "typeof __pillAppearance !== 'undefined' && __pillAppearance.offered() === true";
+
 for (const [name, touch, mode] of [["a mouse, Dark", false, "ink"], ["a finger, Light", true, "paper"]]) {
   test(`appearance: ${name}`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width: touch ? 834 : 1440, height: touch ? 1194 : 900, hover: !touch, signal: t.signal });
@@ -15,7 +19,7 @@ for (const [name, touch, mode] of [["a mouse, Dark", false, "ink"], ["a finger, 
       let reduce = false;
       const media = () => app.send("Emulation.setEmulatedMedia", { features: [["prefers-reduced-motion", reduce ? "reduce" : "no-preference"], ...(touch ? [["pointer", "coarse"], ["hover", "none"], ["any-pointer", "coarse"], ["any-hover", "none"]] : [])].map(([n, value]) => ({ name: n, value })) });
       await app.send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH });
-      const ready = () => app.until(`typeof __pillAppearance !== 'undefined' && !!document.querySelector('.scr.pd .col')`, 30_000);
+      const ready = () => app.until(`${OFFERED} && !!document.querySelector('.scr.pd .col')`, 30_000);
       const driver = {
         touch,
         run: app.run,
@@ -57,6 +61,7 @@ test("appearance: code on the screen takes another palette where it stands: word
     const raised = cmd(app.hub, "ask.raise", { thread, title: "Which wait?", context: "Look:\n\n```js\nconst looked = 'far';\n```\n", parts: [{ kind: "choice", question: "Which one?", options }] }, thread);
     assert.notEqual(raised.ok, false, JSON.stringify(raised).slice(0, 4000));
     await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${JSON.stringify(thread)} } })`);
+    await app.until(OFFERED, 20_000);
     await app.until("typeof __pillCode !== 'undefined' && !!document.querySelector('.th .pz-w')", 20_000);
     // A file and a change as every screen draws them (md/Code.tsx), beside the thread's own words.
     await app.run(`(() => {

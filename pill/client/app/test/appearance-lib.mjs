@@ -18,6 +18,9 @@ const PLATFORM = `data:text/javascript,${encodeURIComponent('export const getPla
 registerHooks({
   resolve: (name, at, next) => {
     if (!at.parentURL?.includes("/src/")) return next(name, at);
+    // The sync package as the bundler has it: its sources, which name each other `.js`.
+    if (name.startsWith("@pill/sync/")) return next(pathToFileURL(resolve(APP, `../sync/src/${name.slice(11)}.ts`)).href, at);
+    if (at.parentURL.includes("/sync/src/")) return next(name.replace(/^(\..*)\.js$/, "$1.ts"), at);
     if (name === "solid-js") return next(browserSolid(), at);
     if (name === "./platform") return { url: PLATFORM, format: "module", shortCircuit: true };
     return next(/^\.\.?\/[\w./-]*[\w-]$/.test(name) && !/\.\w+$/.test(name) ? `${name}.ts` : name, at);

@@ -261,7 +261,7 @@ test("joined: changes refused close together all go back to what the hub holds; 
   const late = Promise.allSettled([S.changeAppearance({ theme: "one" })]);
   S.forgetAppearance();
   answers[0].no();
-  await late;
+  assert.deepEqual(await late, [{ status: "fulfilled", value: false }]);
   assert.deepEqual(held(), {});
 });
 
@@ -292,6 +292,102 @@ test("a hub that does not offer it: a change is neither drawn, sent nor kept, an
     const names = /import \{([^}]*)\} from "\.\.\/appearance\/store"/.exec(readFileSync(join(SRC, f), "utf8"))[1];
     assert.doesNotMatch(names, /\b(?:device|synced)\b/, `${f} draws what is in force, not what is kept`);
   }
+});
+
+test("what was sent to one hub never follows the member to the next: left, switched or signed out", async (t) => {
+  const answers = [];
+  const slow = (prefs) => ({ offered: () => true, prefs: () => prefs, save: () => new Promise((yes, no) => answers.push({ yes, no: () => no(new Error("refused")) })) });
+  const first = S.connectAppearance(slow({ theme: "nord" }));
+  await settle();
+  const a = Promise.allSettled([S.changeAppearance({ theme: "one", accent: "rose" })]);
+  assert.deepEqual(held(), { theme: "one", accent: "rose" });
+  first();
+  assert.deepEqual([held(), S.appearanceOffered()], [{ theme: "nord" }, null], "what the hub last said, and no answer waited on");
+  const second = S.connectAppearance(slow({ theme: "github" }));
+  t.after(second);
+  await settle();
+  assert.deepEqual(held(), { theme: "github" });
+  answers[0].yes();
+  await a;
+  await settle();
+  assert.deepEqual(held(), { theme: "github" }, "the first hub's answer, come late, changes nothing on the second");
+  // The same screen, its line now to another hub.
+  const b = Promise.allSettled([S.changeAppearance({ accent: "teal" })]);
+  S.dropUnanswered();
+  assert.deepEqual(held(), { theme: "github" });
+  answers[1].no();
+  assert.deepEqual((await b)[0], { status: "fulfilled", value: false }, "refused late by a hub left behind: no news here, so nothing is said");
+  assert.deepEqual(held(), { theme: "github" });
+});
+
+test("before the hub has said it offers the choices nothing is sent or drawn; one that does not is remembered for the next start", async (t) => {
+  await S.changeAppearance({ theme: "nord" });
+  const h = hub({ offered: null });
+  const leave = S.connectAppearance(h);
+  t.after(leave);
+  await settle();
+  await S.changeAppearance({ theme: "one" });
+  assert.deepEqual([h.sent, activePalette().id], [[], "nord"]);
+  h.setOn(false);
+  await settle();
+  assert.deepEqual([kept.get(S.OFF_KEY), activePalette().id, kept.has("pill.appearance.boot")], ["1", "pill", false]);
+  // The next start: another copy of the store over the same storage, before any hub has answered.
+  const { pathToFileURL } = await import("node:url");
+  const again = await import(`${pathToFileURL(join(SRC, "appearance/store.ts")).href}?again`);
+  const listening = heard.storage.length;
+  again.startAppearance();
+  heard.storage.length = listening;
+  assert.deepEqual([again.prefsInForce(), activePalette().id, said()], [{}, "pill", {}], "no flash of what was kept");
+  // Its line down again says nothing new.
+  h.setOn(null);
+  await settle();
+  assert.equal(activePalette().id, "pill");
+  h.setOn(true);
+  h.setRow({ theme: "nord" });
+  await settle();
+  assert.deepEqual([kept.has(S.OFF_KEY), activePalette().id], [false, "nord"]);
+});
+
+test("a hub that offers the choices is remembered: started with it out of reach they have their page, and nothing synced is sent", async (t) => {
+  const h = hub({ offered: true, prefs: { theme: "nord" } });
+  const leave = S.connectAppearance(h);
+  await settle();
+  assert.deepEqual([S.appearanceOffered(), S.appearanceListed(), kept.get(S.ON_KEY)], [true, true, "1"]);
+  leave();
+  // The next start, its hub out of reach.
+  const { pathToFileURL } = await import("node:url");
+  const again = await import(`${pathToFileURL(join(SRC, "appearance/store.ts")).href}?offline`);
+  const far = hub({ offered: null });
+  t.after(again.connectAppearance(far));
+  await settle();
+  assert.deepEqual([again.appearanceOffered(), again.appearanceListed(), again.synced().theme], [null, true, "nord"]);
+  assert.equal(await again.changeAppearance({ theme: "one" }), false);
+  again.changeDevice({ density: "compact" });
+  await settle();
+  assert.deepEqual([far.sent, again.synced().theme, again.device().density], [[], "nord", "compact"], "this device's half alone");
+  far.setOn(true);
+  far.setRow({ theme: "nord" });
+  await settle();
+  assert.equal(await again.changeAppearance({ theme: "one" }), true);
+  assert.deepEqual(far.sent, [{ theme: "one" }]);
+  // One that does not offer them takes the page away, and the start after it has none.
+  far.setOn(false);
+  await settle();
+  assert.deepEqual([again.appearanceListed(), kept.has(S.ON_KEY), kept.get(S.OFF_KEY)], [false, false, "1"]);
+  far.setOn(true);
+  await settle();
+  again.changeDevice({ density: "default" });
+  // Another member's sign-in here starts with none known.
+  S.forgetAppearance();
+  assert.equal(kept.has(S.ON_KEY), false);
+});
+
+test("Wrap long lines makes code taller: what measured the page's sizes measures again", async () => {
+  const at = metrics().revision;
+  await S.changeAppearance({ code_wrap: true });
+  assert.deepEqual([metrics().wrap, metrics().revision], [true, at + 1]);
+  await S.changeAppearance({ code_wrap: null });
+  assert.deepEqual([metrics().wrap, metrics().revision], [false, at + 2]);
 });
 
 test("a signal moves with the sizes, and only with them; a storage event where storage is refused throws nothing", async () => {

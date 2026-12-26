@@ -815,7 +815,8 @@ const AUDIT_EXPR = `(() => {
           // beside it. An ask's or a notice's answer bar (\`.akb\`, \`.akn-foot\`, the secret bar \`.um-secret-bar\`) is one
           // only while docked sticky on its pane's foot, opaque over the questions that scroll under it; laid in the flow
           // (a phone's static bar) nothing passes under it, and two controls in it still meet. The rebuilt setup guide's
-          // foot (\`.ofl-acts\`) is the same: sticky on its page's foot, over the rows that scroll under it. The Desk's band while the
+          // foot (\`.ofl-acts\`) is the same: sticky on its page's foot, over the rows that scroll under it; and so is a Settings
+          // page's bar where it stays while the page scrolls (the theme builder's, which holds Save). The Desk's band while the
           // reader is scrolled away (\`.desk-band.over\`) is one only as laid over the thread's foot (absolute), opaque over
           // the turns that scroll under it; kept in its row (over an open Terminal, or at the end too) it is not.
           const FLOATING = ':popover-open, dialog[open], [role="dialog"], [role="alertdialog"], [data-slot=popover-content][data-open], [data-slot=menu-content][data-open], [data-slot=dialog-content][data-open], .u-toasts';
@@ -824,7 +825,7 @@ const AUDIT_EXPR = `(() => {
               if (e.matches(FLOATING)) return true;
               if (e.matches('.ab-insp')) return getComputedStyle(e).position === 'absolute';
               if (e.matches('.desk-band.over')) return getComputedStyle(e).position === 'absolute';
-              if (e.matches(':is(.akb, .akn-foot, .um-secret-bar, .ofl-acts)')) return getComputedStyle(e).position === 'sticky';
+              if (e.matches(':is(.akb, .akn-foot, .um-secret-bar, .ofl-acts, .us-page > .u-bar)')) return getComputedStyle(e).position === 'sticky';
               return false;
             } catch { return false; }
           };
@@ -1080,8 +1081,9 @@ const FLOORS_EXPR = (phone) => `(() => {
   for (const el of document.querySelectorAll('body *')) {
     // A spinner's orbiting mark (.run) moves, and so does a ring that turns forever (Updating the hub's): neither is
     // a resting status dot. (A turning ring's box only reads as a dot at some angles, so it was said now and then.)
-    // The kit's switch draws its knob as an element (.u-switch > i): the switch's own state.
-    if (el.matches('input, [role=switch] > *') || el instanceof SVGElement || el.closest('.sr, .run') || brand(el) || !shown(el)) continue;
+    // The kit's switch draws its knob as an element (.u-switch > i): the switch's own state. So does the one drawn as a
+    // picture, with no role of its own, in Appearance's preview.
+    if (el.matches('input, [role=switch] > *, .ap-pv .u-switch > *') || el instanceof SVGElement || el.closest('.sr, .run') || brand(el) || !shown(el)) continue;
     // The one dot allowed: More's on the phone's dock while Health is not well,
     // its words in More's name and in the sheet's Health row; none while well. Exactly this element, nowhere else.
     if (el.matches('.u-dock-b[data-tab=more] > .u-dock-dot')) continue;
@@ -1174,6 +1176,8 @@ const FLOORS_EXPR = (phone) => `(() => {
   };
   for (const el of document.querySelectorAll('body *')) {
     if (brand(el) || !vis(el)) continue;
+    // A theme's own colors, shown to choose or to edit it (Appearance): content, as a picture's are, never Pill's own.
+    if (el.closest('.ap-cap, .ap-acc-c, .ap-well-c, .ap-cust-f, .ap-pv')) continue;
     const s = getComputedStyle(el);
     const hasText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
     const isSvg = el instanceof SVGElement;
@@ -1693,6 +1697,10 @@ const COPY_FLOOR = String.raw`(() => {
     const el = t.parentElement;
     if (!el || el.closest('svg, script, style, .sr, [aria-hidden=true], .md, .msgs, pre, code, textarea')) continue;
     const s = el.closest('${DOTTED_FACTS}') ? t.textContent.replace(/(?<=\S) \u00b7 (?=[^\s\u00b7])/g, ' ') : t.textContent;
+    // Appearance (the owner's scope, ask_01MAPVMH1QFZPNV7KHCJPX104B): Default is a choice's own name there (Density, Reading
+    // width, the accent), and the list of areas says its mode and theme as one value (Dark, a mid-dot, Nord).
+    if (el.closest('.ap-page') && s.trim() === 'Default') continue;
+    if (el.matches('.us-root .us-row-v, .us-root .us-row-v *') && /^(Dark|Light|System) \u00b7 \S/.test(s.trim())) continue;
     for (const [re, what] of [[/\u00b7/, 'a mid-dot'], [/Held by/, 'Held by'], [/^\s*(Ink|Paper)\s*$/, 'Ink or Paper as a theme'], [/\bProgram\b/, 'Program for a harness'], [/^\s*\(?Default\)?\s*$|\(default\)/, 'a Default label']])
       if (re.test(s)) seen.push(what + ': ' + s.trim().slice(0, 80));
   }
@@ -2333,11 +2341,12 @@ async function wikiViews(app, project, vp, findings, shot) {
 }
 
 // Settings is a place (UNIFIED_SPEC 7.12): `#/settings/<area>/<path>`, its list of areas the sidebar's body on the
-// desktop and `#/settings` itself, a root screen, on the phone. Its eleven areas, in order: no setting of the record's list
+// desktop and `#/settings` itself, a root screen, on the phone. Its twelve areas, in order (Appearance only on a hub
+// that offers it): no setting of the record's list
 // leaks in as an area of its own (Usage, Harnesses, Dictation and the Assistant's channels moved into Models, Voice
 // and the Assistant; MCP servers into Integrations, and `#/settings/mcp` opens it).
-const AREAS = ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"];
-const AREA_IDS = { General: "general", Notifications: "notifications", Models: "models", Skills: "skills", Integrations: "integrations", Memory: "memory", Vault: "vault", Voice: "voice", Places: "places", Devices: "devices", Updates: "updates" };
+const AREAS = ["General", "Appearance", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"];
+const AREA_IDS = { General: "general", Appearance: "appearance", Notifications: "notifications", Models: "models", Skills: "skills", Integrations: "integrations", Memory: "memory", Vault: "vault", Voice: "voice", Places: "places", Devices: "devices", Updates: "updates" };
 // The list's rows as drawn now: the desktop's sidebar body (when shown), else the phone's root sections.
 const AREA_ROWS = `[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row')].filter((e) => e.getClientRects().length).concat([...document.querySelectorAll('.us-root .us-sec:is([data-sec-name="Workspace"], [data-sec-name="System"]) button.us-row')])`;
 const AREA_NAME_OF = `((b) => (b.querySelector('.us-row-n') ?? b.querySelector(':scope > span') ?? b).textContent.trim())`;
@@ -2375,6 +2384,25 @@ async function notificationsPages(app, vp, findings, shot) {
   return n;
 }
 
+// Appearance's theme builder, on a theme with a color that does not read (so the row's Fix, Fix all and Fix and save are
+// drawn), audited, its draft let go of and left by Back.
+async function themeBuilder(app, vp, findings, shot) {
+  const view = `Settings > Appearance > New theme [${vp} ${MODE}]`;
+  await app.run(`(location.hash = '#/settings/appearance/builder', true)`);
+  if (!(await app.until(`!!document.querySelector('.ap-build .ap-color[data-token="text_muted"] .ap-hex')`, 10_000).then(() => true, () => false))) {
+    findings.push({ view, rule: "missing-view", detail: "the theme builder did not open" });
+    return 0;
+  }
+  await app.run(`(() => { const i = document.querySelector('.ap-color[data-token="text_muted"] .ap-hex'); i.value = '#77756f'; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  if (!(await app.until(`!!document.querySelector('.ap-color .ap-fix')`, 5_000).then(() => true, () => false))) findings.push({ view, rule: "missing-view", detail: "a color that does not read offers no Fix" });
+  await sleep(400);
+  await auditView(app, "Settings > Appearance > New theme", vp, findings, shot, { hash: /^#\/settings\/appearance\/builder$/, el: ".us-page .ap-build" });
+  await app.run(`(localStorage.removeItem('pill.appearance.drafts'), true)`);
+  if (!(await settingsBack(app, "Appearance"))) await openSettings(app, "appearance", "Appearance");
+  await app.until(`${usTitle} === 'Appearance'`, 5_000).catch(() => {});
+  return 1;
+}
+
 // Each area's name whose text starts left of its row's padding, ends past its right edge, or is cut off.
 const NAV_CLIPS = `(() => {
   const out = [];
@@ -2400,8 +2428,9 @@ async function systemParts(app, vp, findings, shot) {
   await sleep(300);
   const phone = Number(vp.split("x")[0]) <= PHONE_MAX;
   const names = await app.run(AREA_NAMES);
+  const appearance = await app.run(`window.__pill.the().status?.features?.includes("feat:appearance_customization") === true`);
   if (!names.length) findings.push({ view: `Settings [${vp} ${MODE}]`, rule: "missing-view", detail: "Settings did not open its list of areas" });
-  else if (JSON.stringify(names) !== JSON.stringify(AREAS)) findings.push({ view: `Settings [${vp} ${MODE}]`, rule: "fixed-tabs", detail: JSON.stringify(names) });
+  else if (JSON.stringify(names) !== JSON.stringify(AREAS.filter((a) => a !== "Appearance" || appearance))) findings.push({ view: `Settings [${vp} ${MODE}]`, rule: "fixed-tabs", detail: JSON.stringify(names) });
   // Every area's name whole: none clipped at its start or its end (a label once read "oles", "ccounts").
   for (const c of await app.run(NAV_CLIPS)) findings.push({ view: `Settings > list [${vp} ${MODE}]`, rule: "clipped-label", detail: c });
   if (phone && names.length) {
@@ -2432,6 +2461,8 @@ async function systemParts(app, vp, findings, shot) {
     await sleep(250);
     n++;
     await auditView(app, view, vp, findings, shot && `${shot}-${i}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, AT.settings(name, AREA_IDS[name] ?? ""));
+    // The theme builder, at this width.
+    if (name === "Appearance") n += await themeBuilder(app, vp, findings, shot && `${shot}-${i}-builder`);
     // Notifications' device and project pages, at this width.
     if (name === "Notifications") n += await notificationsPages(app, vp, findings, shot && `${shot}-${i}-notify`);
     // Each machine's Isolated VM and Where new runs start, at this width.
@@ -4598,10 +4629,10 @@ async function main() {
     const findings = [];
     return report(findings, await waveBWalk(findings), { partial: true });
   }
-  // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts and
-  // the redesigned Roles by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
+  // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts,
+  // the redesigned Roles and Appearance by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
   // by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --permissions-only: the setup guide's Permissions step alone (permissionsWalk).
   if (args.includes("--permissions-only")) {
     const findings = [];

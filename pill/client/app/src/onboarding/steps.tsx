@@ -21,6 +21,9 @@ import { Seal } from "../kit/Seal";
 import { REVIEW, plays, sampleReady } from "../kit/pieces";
 import { useSettings } from "../settings/Settings";
 import { generalDrawn } from "../settings/find";
+import { paletteFor } from "../appearance/palettes";
+import { appearanceOffered, synced } from "../appearance/store";
+import { settingsAt } from "../route";
 
 // ------------------------------------------------------------ the welcome
 
@@ -405,6 +408,17 @@ export function ReadyStep(props: { s: Setup }): JSX.Element {
           <Row k="Harnesses" v={and(harnesses()) || "None yet"} to="harnesses" text={harnesses().length ? "Change" : "Connect"} aria={harnesses().length ? "Change harnesses" : "Connect a harness"} />
           <Row k="Devices" v={and(["This computer", ...others()])} to="devices" text={others().length ? "Change" : "Add a phone"} aria={others().length ? "Change devices" : "Add a phone"} />
           <Row k="pill.link" v={relayOn() ? s.relay().word : "Off"} to="devices" text={relayOn() ? "Change" : "Turn on"} aria={relayOn() ? "Change pill.link" : "Turn on pill.link"} />
+          <Show when={appearanceOffered() === true}>
+            <div>
+              <dt>Appearance</dt>
+              <dd>{paletteFor(synced()).name}</dd>
+              <dd>
+                <button type="button" class="onb-lk" aria-label="Change appearance" onClick={() => void closeOnboarding(settingsAt("appearance"))}>
+                  Change
+                </button>
+              </dd>
+            </div>
+          </Show>
         </dl>
       </div>
     </Pane>
