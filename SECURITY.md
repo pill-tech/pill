@@ -920,8 +920,10 @@ start, so the key goes to `<data>/master.key`. Or keep the key elsewhere and pas
 ## Secrets agents keep
 
 An agent can keep a credential it was given or made (a service login, an API key, a one-time code's
-key) in your Vault instead of in a file or a chat. This is still being tested, so a hub offers it only
-with `agent_vault_writes` turned on in `PILL_HUB_FEATURES`.
+key) in your Vault instead of in a file or a chat. It is still being tested, so a hub on the Redpill
+track offers it (a Redpill build, or a Stable one started with `PILL_HUB_REDPILL=1` or
+`PILL_HUB_FEATURES=redpill`), and any other only when started with
+`PILL_HUB_FEATURES=agent_vault_writes`.
 
 - **What it may write.** A new secret, or a new version of one that an agent of the same project (or
   of Home) made, of the same kind. Never a payment card, and never over a secret you made, one your
@@ -958,7 +960,10 @@ with `agent_vault_writes` turned on in `PILL_HUB_FEATURES`.
     too. A placeholder (`...`, `<key>`, `$KEY`) is not. Nor are plain words with no digit or sign in
     them after a colon, which read as a sentence does: within one (`and password: hunterpass now`), as
     a phrase alone on its line (`password: correct horse battery staple`), or as one on the line below
-    `value:`.
+    `value:`. Nor is a key under a plain name there (`STRIPE_SK: ...`, or the same under `fields:`):
+    without quotes, the name reads as the next argument's. Only the first line there is judged, so a
+    key in quotes further down (`user: bo`, then `"pw": "..."`) is missed too, unless its own name is
+    one that holds a secret (`"password": "..."`).
   - The short title of a subagent, or of a background command, is hidden where it names
     `secret_store` with any word such as `token` or `value`.
   - A value found that way in the call that starts a subagent is also taken out of the rest of that

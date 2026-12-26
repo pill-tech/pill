@@ -172,7 +172,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     redpill("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item"),
     // The hub holds its tool, commands and read to this too: unsaid, no
     // thread is offered `secret_store`, and one sent is refused.
-    hidden("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
+    redpill("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
     // The hub takes and keeps each of these settings whatever is said here;
@@ -576,6 +576,19 @@ mod tests {
         let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
         assert!(offers("0.1.1-redpill.49", None) && !offers("0.1.1", None) && !offers("1.0.0", None));
         assert!(offers("1.0.0", Some(id)) && offers("1.0.0", Some("redpill")) && !offers("0.1.1-redpill.49", Some("-integration_subscriptions")));
+    }
+
+    /// Being lived with on Redpill: a public build's agents keep nothing in
+    /// Vault unless it is told to, by name or with the whole track.
+    #[test]
+    fn agent_vault_writes_are_a_redpill_hubs_alone() {
+        let id = "agent_vault_writes";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:agent_vault_writes");
+        assert!(offers("0.1.1-redpill.50", None) && !offers("0.1.1-redpill.50", Some("-agent_vault_writes")));
+        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(id)) && offers(public, Some("redpill")), "{public}");
+        }
     }
 
     #[test]

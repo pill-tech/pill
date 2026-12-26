@@ -200,6 +200,15 @@ enum Quote<'a> {
     Open(&'a str),
 }
 
+/// A name in quotes or in bold, and what a sign after it gives it.
+struct Named<'a> {
+    name: &'a str,
+    /// Marked as words about it are (`` `replace`: ``, `**Owner-only**:`), not
+    /// as data is.
+    prose: bool,
+    given: &'a str,
+}
+
 /// Whether a value may stand on the line below its argument.
 #[derive(Clone, Copy, PartialEq)]
 enum Below {
@@ -609,21 +618,120 @@ impl Reader<'_> {
             };
             return if there { self.value(item, how, 0) } else { Read::Nothing };
         }
-        // A paragraph may well begin there, or the next argument: passed over
-        // where its first word is plain and not alone on its line, nor a
-        // header's before a credential.
         let start = unmarked(item);
+        let how = Written { argued: true, listed: false, ..how };
+        if self.pairs(start, how) {
+            // Read on from here: what they are given may hold more.
+            return Read::Unread;
+        }
+        // A paragraph may well begin there, or the next argument: passed over
+        // where it starts with a letter, but for the marks of an emphasis or a
+        // bracket, and its first word is plain and not alone on its line, nor a
+        // header's before a credential.
         let (word, after) = self.word(start);
         let ends = after.is_empty() || after.starts_with(['\n', '\r']);
-        let names = word.ends_with([':', '\u{ff1a}']);
+        let lettered = |marks: &[char]| start.trim_start_matches(marks).starts_with(char::is_alphabetic);
+        let names = lettered(&['*', '(']) && word.ends_with([':', '\u{ff1a}']);
         let said = word.trim_matches(|c: char| matches!(c, '*' | '_' | '(' | ')' | '.' | ',' | ';' | ':' | '!' | '?' | '\u{ff1a}' | '\u{2026}'));
-        let plain = !said.is_empty() && !start.starts_with("-----BEGIN") && said.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '\u{2019}'));
+        let plain = lettered(&['*', '_', '(']) && !said.is_empty() && said.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '\u{2019}'));
         let scheme = SCHEMES.contains(&said.to_ascii_lowercase().as_str()) && !ends && !names;
         let passed = if names { !(has_digit(word) && word.len() >= MIN_SECRET_LEN) } else { plain && !ends && !scheme };
         if passed {
             return Read::Nothing;
         }
-        self.value(start, Written { argued: true, listed: false, ..how }, 0)
+        self.value(start, how, 0)
+    }
+
+    /// Takes note of what is given to the names in quotes or in bold that
+    /// `rest` begins with, one after another (`"STRIPE_SK": "x"`), or under one
+    /// (`"fields":`). Whether there is such a name: it is never taken for the
+    /// value, whatever it is given, unless it looks like a credential (`"x":
+    /// the new key`).
+    fn pairs(&mut self, rest: &str, how: Written) -> bool {
+        let Some(mut pair) = self.named(rest) else { return false };
+        loop {
+            let Named { name, prose, given } = pair;
+            if looks_secret(name) {
+                self.taken.keep(name);
+            }
+            let mut next = given;
+            if !given.starts_with(['\n', '\r']) {
+                let (values, quoted, held) = (self.taken.values.len(), self.taken.quoted.len(), self.taken.held);
+                let (word, _) = self.word(given);
+                // Said about a field (`` `replace`: true to write over one ``).
+                let words = prose && word.starts_with(char::is_alphabetic) && !has_digit(word) && !SCHEMES.contains(&word.to_ascii_lowercase().as_str());
+                let read = if words {
+                    let line = self.line(given);
+                    self.credentials(line);
+                    Read::Nothing
+                } else {
+                    self.block(given).unwrap_or_else(|| self.value(given, how, 0))
+                };
+                if TOLD_KEYS.contains(&plain_key(name).as_str()) {
+                    self.taken.forget(values, quoted, held);
+                }
+                let left = match read {
+                    Read::Took(left) => left,
+                    // Past a placeholder in quotes, or a kind of secret.
+                    _ => match self.quote(given) {
+                        Some(Quote::Closed(_, _, left)) => left,
+                        _ => given,
+                    },
+                };
+                // A block ends where a line begins.
+                if given[..given.len() - left.len()].ends_with('\n') {
+                    next = left;
+                } else if let Some(more) = self.named_on(left) {
+                    pair = more;
+                    continue;
+                } else {
+                    // Whatever else its line says, a comment too.
+                    next = self.find(left, "\n").map_or("", |end| &left[end..]);
+                }
+            }
+            let at = past_marker(next.trim_start());
+            self.spend(next.len() - at.len());
+            let Some(more) = self.named(at) else { return true };
+            pair = more;
+        }
+    }
+
+    /// The next name that is given something on the line `left` begins with,
+    /// past a comma.
+    fn named_on<'a>(&mut self, left: &'a str) -> Option<Named<'a>> {
+        // Most often right there.
+        if let Some(more) = left.trim_start_matches(spaces).strip_prefix(',').and_then(|more| self.named(more)) {
+            return Some(more);
+        }
+        let line = self.line(left);
+        line.match_indices(',').find_map(|(at, _)| self.named(&left[at + 1..]))
+    }
+
+    /// The name in quotes, or in bold, that `text` begins with, where a sign
+    /// after it gives it something: here, or on the lines below.
+    fn named<'a>(&mut self, text: &'a str) -> Option<Named<'a>> {
+        let text = unmarked(text);
+        let (name, prose, left) = if let Some(quote) = self.quote(text) {
+            let Quote::Closed(name, _, left) = quote else { return None };
+            (name.trim_end_matches('\\'), text.trim_start_matches('\\').starts_with('`'), left.trim_start_matches(['*', '_']))
+        } else {
+            let body = text.trim_start_matches(['*', '_']);
+            let marks = &text[..text.len() - body.len()];
+            if marks.is_empty() {
+                return None;
+            }
+            let (name, left) = (self.line(body).split_once(marks)?.0, body);
+            let left = &left[name.len() + marks.len()..];
+            // `**Name:** x`.
+            if let Some(name) = name.strip_suffix([':', '\u{ff1a}']).filter(|name| !name.is_empty()) {
+                return Some(Named { name, prose: true, given: unmarked(left) });
+            }
+            (name, true, left)
+        };
+        if name.is_empty() || name.contains(['\n', '\r']) || left.trim_start_matches(spaces).starts_with(['\n', '\r']) {
+            return None;
+        }
+        given_after(left).map(|(given, _)| Named { name, prose, given: unmarked(given) })
     }
 
     /// A value of YAML's on the lines below (`value: |`): all of it.
@@ -991,6 +1099,12 @@ impl Reader<'_> {
             }
         }
         // Words, but for a credential among them.
+        if self.credentials(line) { Read::Took(after) } else { Read::Nothing }
+    }
+
+    /// Takes note of each word of `line` that looks like a credential. Whether
+    /// one does.
+    fn credentials(&mut self, line: &str) -> bool {
         let mut any = false;
         for word in line.split_whitespace() {
             let word = word.trim_matches(|c: char| !c.is_alphanumeric());
@@ -999,7 +1113,7 @@ impl Reader<'_> {
                 any = true;
             }
         }
-        if any { Read::Took(after) } else { Read::Nothing }
+        any
     }
 
     /// Takes note of a value, as it is written, and as it reads, escaped
@@ -1130,6 +1244,13 @@ impl Taken {
             self.held += bytes;
         }
         !self.full
+    }
+
+    /// Lets go of what was kept since there were so many `values` and
+    /// `quoted`, of `held` bytes together.
+    fn forget(&mut self, values: usize, quoted: usize, held: usize) {
+        self.values.drain(values..).chain(self.quoted.drain(quoted..)).for_each(|mut kept| kept.zeroize());
+        self.held = held;
     }
 
     /// Whether there is nothing to look for.
@@ -3247,6 +3368,37 @@ mod tests {
             ("secret_store token:\nBasic dXNlcjpwYXNz".to_owned(), "dXNlcjpwYXNz"),
             ("secret_store token:\nBearer hunterpassonly\n".to_owned(), "hunterpassonly"),
             (format!("secret_store value:\n{{ \"username\": \"bo\", \"pw\": \"{KEY}\" }}"), KEY),
+            (format!("secret_store value:\n{{\"fields\": {{\"STRIPE_SK\": \"{KEY}\"}}}}"), KEY),
+            (format!("secret_store value:\n{{\"username\": \"bo\", \"pw\": \"{KEY}\"}}"), KEY),
+            (format!("secret_store value:\n\"STRIPE_SK\": \"{KEY}\""), KEY),
+            ("secret_store value:\n'correct horse battery staple'".to_owned(), "correct horse battery staple"),
+            (format!("secret_store value:\n  'STRIPE_SK': {KEY}"), KEY),
+            (format!("secret_store value:\n\"STRIPE_SK\" = \"{KEY}\""), KEY),
+            (format!("secret_store value:\n  \"fields\":\n    \"STRIPE_SK\": \"{KEY}\"\n"), KEY),
+            (format!("secret_store value:\n- \"STRIPE_SK\": |\n    {KEY}\n"), KEY),
+            (json!({ "prompt": format!("secret_store value:\n\"STRIPE_SK\": \"{KEY}\"") }).to_string(), KEY),
+            (format!("secret_store value:\n\"username\": \"bo\"\n\"pw\": \"{KEY}\""), KEY),
+            (format!("secret_store value:\n\"username\": \"bo\", \"pw\": \"{KEY}\""), KEY),
+            (format!("secret_store value:\n\"kind\": \"api_key\"\n\"pw\": \"{KEY}\""), KEY),
+            (format!("secret_store value:\n\"{KEY}\": the new one"), KEY),
+            // A name that is the credential, whatever it or another is given.
+            (format!("secret_store value:\n\"username\": \"bo\"\n\"{KEY}\": the new key"), KEY),
+            (format!("secret_store value:\n\"{KEY}\": the new key\n\"label\": \"bo\""), KEY),
+            (format!("secret_store value:\n\"{KEY}\": \"x"), KEY),
+            (format!("secret_store value:\n**{KEY}**: the new key"), KEY),
+            // Past a comment, a placeholder, a kind and words.
+            (format!("secret_store value:\n\"username\": \"bo\" # who signs in\n\"pw\": \"{KEY}\""), KEY),
+            (format!("secret_store value:\n\"username\": \"bo\", # who signs in\n\"pw\": \"{KEY}\""), KEY),
+            (format!("secret_store value:\n\"kind\": \"api_key\", \"pw\": \"{KEY}\""), KEY),
+            (format!("secret_store value:\n\"id\": \"<a, b>\", \"pw\": \"{KEY}\""), KEY),
+            (format!("secret_store value:\n\"id\": ..., \"pw\": \"{KEY}\""), KEY),
+            (format!("secret_store value:\n- `username`: who signs in, and when\n- `pw`: `{KEY}`"), KEY),
+            (format!("secret_store value:\n- **`pw`**: {KEY}"), KEY),
+            (format!("secret_store value:\n- **Key:** {KEY}"), KEY),
+            (format!("secret_store value:\n- `pw`: it is {KEY} now"), KEY),
+            (format!("secret_store value:\n\"id\": {} \n\"pw\": \"{KEY}\"", "the one you were given ".repeat(40)), KEY),
+            // An address is told, and not a key in it.
+            (format!("secret_store value:\n\"url\": \"https://acme.example/?token={KEY}\"\n\"pw\": \"4821\""), KEY),
             (format!("secret_store value:\n[ \"{KEY}\" ]"), KEY),
             (format!("secret_store value:\n-> {KEY}"), KEY),
             (format!("secret_store value:\n> {KEY}"), KEY),
@@ -3291,7 +3443,7 @@ mod tests {
             check(any && values.iter().any(|found| *found == value || *found == plain || found.trim_start_matches(['\\', '"']) == value), format!("found: {gives}: {values:?}"));
             // Nothing but the value, or a form or a part of it: no marks, no name.
             // What stands beside it in one of those that hold more than it.
-            let beside = ["bo", "line2", "name: acme", "https://acme.example/?token="];
+            let beside = ["bo", "4821", "line2", "name: acme", "https://acme.example/?token="];
             let of_it = |found: &String| beside.contains(&found.as_str()) || found.starts_with("-----") || found.contains(value) || found.contains(&plain) || (found.len() > 2 && value.contains(found.as_str()));
             check(values.iter().all(of_it), format!("only it: {gives}: {values:?}"));
             let mut text = gives.clone();
@@ -3386,6 +3538,53 @@ mod tests {
         assert!(gave.is_empty() && call["name"] == "Agent: [sealed]" && call["input"]["prompt"] == prompt, "{call}");
         let mut later = prompt.to_owned();
         assert!(!seal_message(&mut later, [&gave]) && later == prompt);
+    }
+
+    /// A list of a call's fields below `value:` seals its prompt, and what it
+    /// names them, says of them or tells anyway is no secret: all of it stays in
+    /// a title and in what is told later. A password beside them does not.
+    #[test]
+    fn the_names_of_fields_are_never_taken_for_the_value() {
+        let mut wrong = Vec::new();
+        let mut check = |ok: bool, said: String| wrong.extend((!ok).then_some(said));
+        for (fields, sealed) in [
+            ("- `username`: who signs in", true),
+            ("- `replace`: true to write over one", true),
+            ("- `replace`: true/false", true),
+            ("- `label`: optional", true),
+            ("- `vault.rs`: the types", true),
+            ("- **`username`**: who signs in", true),
+            ("\"STRIPE_SK\": \"...\"", true),
+            ("\"STRIPE_SK\": <key>", true),
+            ("\"STRIPE_SK\":\n", true),
+            ("\"kind\": \"api_key\", \"STRIPE_SK\": \"...\"", true),
+            ("**Owner-only**: ...", true),
+            ("**Owner-only:** configured", true),
+            ("- __Owner-only__: read-only", true),
+            ("**Owner-only** use", false),
+            ("_Owner-only_ use", false),
+            ("(Owner-only use)", false),
+            ("\"username\": \"deploy\"\n\"url\": \"https://acme.example\"", true),
+            ("\"username\": \"deploy\", \"url\": \"https://acme.example\" # told", true),
+        ] {
+            let later = "Then deploy it to https://acme.example, replace the old label: optional, configured, read-only or true/false. STRIPE_SK, username and vault.rs are Owner-only.";
+            for argument in ["value", "token"] {
+                let prompt = format!("secret_store {argument}:\n{fields}");
+                let (any, values) = written(&prompt);
+                check(any == sealed && values.is_empty(), format!("{prompt}: {any} {values:?}"));
+                for (prompt, given) in [(prompt.clone(), false), (format!("{prompt}\n\"pw\": \"{KEY}\""), any)] {
+                    let mut call = json!({ "kind": "unknown", "name": format!("Agent: {later}"), "input": { "description": format!("{later} {KEY}"), "prompt": prompt } });
+                    let gave = seal_spawn(&mut call).unwrap_or_default();
+                    let mut told = later.to_owned();
+                    check(!seal_message(&mut told, [&gave]) && told == later, format!("later: {prompt}: {told}"));
+                    check(call["name"] == format!("Agent: {later}"), format!("title: {prompt}: {call}"));
+                    let mut key = format!("Use {KEY}");
+                    seal_message(&mut key, [&gave]);
+                    check(!given || !(key.contains(KEY) || call.to_string().contains(KEY)), format!("the key: {prompt}: {call}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Whatever an agent writes is read without a panic: marks, quotes, escapes
@@ -3558,6 +3757,13 @@ mod tests {
             ("--value 'a ", true),
             ("- --value\n", false),
             ("--data '--data ", true),
+            ("\"key\":\n", false),
+            ("\"key\":\n          ", false),
+            ("\"key\":\n\"a\": b\n", false),
+            ("key:\n\"a\": \"b9\",", true),
+            ("\"a\":\"b9\",", false),
+            ("\"key\":\n`a`: b, c, 'd, ", false),
+            ("**key:**\n**a**: b,", false),
             ("_key", false),
             ("key", false),
             ("\\n", false),

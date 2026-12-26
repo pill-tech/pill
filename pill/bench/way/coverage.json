@@ -3806,7 +3806,7 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Offered only on a hub told to offer agents' vault writes (`agent_vault_writes`, hidden: `PILL_HUB_FEATURES`); the isolated world's hub offers it to no thread, and a call is refused before anything is kept."
+      "exempt": "Offered only on a hub that offers agents' vault writes (`agent_vault_writes`: a Redpill one, or one told to by `PILL_HUB_FEATURES`); the isolated world's hub offers it to no thread, and a call is refused before anything is kept."
     },
     "secret_totp_code": {
       "kind": "command",

@@ -143,6 +143,22 @@ async fn the_vault_password_is_said_on_redpill_and_on_stable_only_when_told() {
     }
 }
 
+/// Agents' vault writes are lived with on Redpill: a Stable hub says them
+/// only where it is told to by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agent_vault_writes_are_said_on_redpill_and_on_stable_only_when_told() {
+    let (stable, redpill) = (("PILL_APP_VERSION", "0.1.1+abc123"), ("PILL_APP_VERSION", "0.1.1-redpill.46+abc123"));
+    for (name, env, says) in [
+        ("gates-avw-stable", vec![stable], false),
+        ("gates-avw-stable-named", vec![stable, ("PILL_HUB_FEATURES", "agent_vault_writes")], true),
+        ("gates-avw-redpill", vec![redpill], true),
+        ("gates-avw-redpill-out", vec![redpill, ("PILL_HUB_FEATURES", "-agent_vault_writes")], false),
+    ] {
+        let (welcome, _) = welcomed(name, &env, &[]).await;
+        assert_eq!(offered(&welcome).iter().filter(|said| *said == "feat:agent_vault_writes").count(), usize::from(says), "{name}: {:?}", welcome.features);
+    }
+}
+
 /// The hub's own name for the setting is read too, and first; blank, it is
 /// as if it were not set.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
