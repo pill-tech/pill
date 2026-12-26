@@ -129,7 +129,12 @@
 .amng .ic{width:14px;height:14px}
 
 /* messages as they came */
-.amsgs{display:grid;gap:6px;justify-items:start}
+.amsgs,.amsg{display:grid;gap:6px;justify-items:start}
+.amsg{justify-self:stretch;min-width:0}
+/* each added by itself: its Add beside it, all in one column after the widest */
+.amsgs.aone{grid-template-columns:minmax(0,max-content) minmax(max-content,1fr);gap:8px;align-items:center}
+.amsgs.aone .abub{max-width:min(460px,100%)}
+.amsgs.aone>.out{grid-column:1/-1;max-width:min(460px,88%)}
 .abub{max-width:min(460px,88%);padding:8px 12px;border-radius:18px;background:var(--bub-in);font:var(--t-read);text-wrap:pretty;overflow-wrap:anywhere}
 .abub.out{justify-self:end;background:var(--bub-out);color:var(--on-out)}
 .abub.aatt{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px}
@@ -137,7 +142,10 @@
 .atip{max-width:240px;padding:6px 10px;border-radius:8px;background:var(--button);color:var(--on-button);font:var(--t-ui);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tooltip floats */
 .aph{flex-basis:100%;display:grid;place-items:center;min-height:120px;padding:8px;border-radius:12px;background:var(--panel)}
 .aph img{display:block;max-width:100%;max-height:320px;border-radius:8px}
-.aflag{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;padding:14px;border-radius:12px;border:1.5px solid var(--text)}
+.aflag{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;padding:14px;border-radius:12px;background:var(--step);text-wrap:pretty}
+.aflag>div{max-width:64ch}
+/* On the flag's step a plain button takes the surface under it, or it draws nothing. */
+.aflag .btn:not(.pri){background-color:var(--surf)}
 .aflag .aacts{margin-top:10px}
 .asafe{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;margin-top:12px;padding:12px 14px;border-radius:12px;background:var(--step);text-wrap:pretty}
 .asafe .ic,.aflag .ic{width:18px;height:18px;margin-top:1px}
@@ -196,7 +204,8 @@
 .adp .akv{grid-template-columns:minmax(0,1fr)} /* each row the column's width at most: a long choice ("As every channel (…)") gives way in its row, never the panel */
 .akv>div{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:6px 0;border-top:1px solid var(--line)} /* taste-skill-ignore: setting rows, a settings list (board --line, existing system) */
 .akv>div:first-child{border-top:0}
-.akv .ak{display:grid;min-width:0}
+.akv .ak{display:grid;gap:2px;min-width:0}
+.akv .ak .aq{text-wrap:balance}
 .akv .av{display:flex;align-items:center;gap:8px;flex:none;max-width:100%;min-width:0;color:var(--text-2)}
 /* a choice too wide to sit beside its words (a finger's 16px select, a long option) goes under them, from the same
    start edge, never past the detail's edge; a switch or a plain value stays beside its words. `:where(.akv>*)` stands
@@ -279,7 +288,9 @@
 .atmh{display:flex;align-items:baseline;gap:8px;margin-top:8px;color:var(--text-2)}
 .atmh b{color:var(--text);font:var(--t-name)}
 .atmh b.own{font-weight:700}
-.atmh b.prov{color:var(--text-2)}
+.atmh b:is(.prov,.sms){color:var(--text-2)}
+.atmh b.sms{min-width:0;overflow-wrap:anywhere}
+.atmh .amark{flex:none;margin-inline-start:-4px;font:var(--t-ui)}
 .atm .abub.amine{background:var(--step)}
 /* Ink's --step is the incoming bubble's own tone on the panel: there the outgoing one takes the ground, a step the other way. */
 .scr[data-mode=ink] .asx:not(.aphn) .atm .abub.amine{background:var(--ground)}

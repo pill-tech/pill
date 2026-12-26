@@ -44,7 +44,7 @@ import type { FindHit } from "../thread/search/model";
 import { shownAddress } from "../settings/channelPlugins";
 import { isGroup, listedMembers, memberNamesOf, namesMembers, sendersOf } from "../chat/parts";
 import type { Naming } from "../chat/parts";
-import { isGroup as hubGroup, memberNameArgs, membersOfRow, renameArgs, sameHandle, senderAside, senderHover, senderLabel } from "../chat/group";
+import { isGroup as hubGroup, memberNameArgs, membersOfRow, renameArgs, sameHandle, senderAside, senderHover, senderLabel, senderParts } from "../chat/group";
 
 const GROUPS: ReadonlyArray<readonly [Tier, string]> = [
   ["owner", "You"],
@@ -299,7 +299,7 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     const name = nameOf(props.c);
     const out = await act("assistant.contact.update", { contact: id(), sms: on });
     if (!out.ok) return void sayRefused(name, out.reason);
-    say(on ? `SMS from ${name}'s number let in` : `SMS from ${name}'s number held`, auditOf(out));
+    say(on ? `SMS from ${name}'s number let in` : `SMS from ${name}'s number now waits in Requests`, auditOf(out));
   };
   const block = async () => {
     const out = await act("assistant.contact.block", { contact: id() });
@@ -548,15 +548,17 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
               <div class="ads" data-sec="sms">
                 <div class="akv">
                   <div>
-                    <span class="ak">SMS from their number</span>
+                    <span class="ak">
+                      SMS from their number
+                      <span class="aq" id={`asms-${id()}`}><bdi>Reaches your assistant as them. Anyone can send an SMS in their name.</bdi></span>
+                    </span>
                     <span class="av">
-                      <Toggle class="u-switch" checked={smsIn()} disabled={offline()} aria-label={`SMS from ${first()}'s number`} aria-describedby={`asms-${id()}`} onCheckedChange={(on: boolean) => void setSms(on)}>
+                      <Toggle class="u-switch" checked={smsIn()} disabled={offline()} aria-label="SMS from their number" aria-describedby={`asms-${id()}`} onCheckedChange={(on: boolean) => void setSms(on)}>
                         <i />
                       </Toggle>
                     </span>
                   </div>
                 </div>
-                <p class="aq" id={`asms-${id()}`}><bdi>Anyone can send an SMS in their name. Off, it waits in Requests.</bdi></p>
               </div>
             </Show>
             <div class="ads" data-sec="place">
@@ -1084,6 +1086,11 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
     if (m.from === "you") return "You";
     return props.owner ? "You" : (sender(m)?.shown ?? first());
   };
+  /** An SMS in a group that nothing proves: the name it came under, and its mark, drawn beside it (`senderParts`). */
+  const bySms = (m: ThreadMessage) => {
+    const w = m.name || props.owner ? null : sender(m);
+    return w?.source === "sms" ? senderParts(w) : null;
+  };
   // Two of a group's people are two runs, even when they are called the same.
   const whoKey = (m: ThreadMessage) => `${label(m)}\u0001${sender(m)?.key ?? ""}`;
   // The reader's own side, on the right: the owner's messages on his chat, else the assistant's (or your agent's).
@@ -1212,8 +1219,8 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
                               {/* A name they gave the line themselves is marked `~` and says their handle (never a provider's own
                                   id); the owner's own is set apart. A screen reader hears it as the channel chat says it
                                   (`senderWords`): the name, unverified, the handle. */}
-                              <b class={{ own: !!sender(m())?.is_owner, prov: sender(m())?.source === "provider" }} title={senderHover(sender(m()))}>
-                                <Show when={!props.owner && sender(m())?.source === "provider" ? sender(m()) : null} fallback={label(m())}>
+                              <b class={{ own: !!sender(m())?.is_owner, prov: sender(m())?.source === "provider", sms: sender(m())?.source === "sms" }} title={senderHover(sender(m()))}>
+                                <Show when={!props.owner && sender(m())?.source === "provider" ? sender(m()) : null} fallback={bySms(m())?.[0] ?? label(m())}>
                                   {(w) => (
                                     <>
                                       <span aria-hidden="true">~</span>
@@ -1223,6 +1230,7 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
                                   )}
                                 </Show>
                               </b>
+                              <Show when={bySms(m())}>{(parts) => <span class="amark">{parts()[1]}</span>}</Show>
                               <time class="num"><bdi>{clockOf(m().at)}</bdi></time>
                             </span>
                           </Show>

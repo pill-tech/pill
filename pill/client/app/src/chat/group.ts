@@ -56,6 +56,8 @@ export function senderKey(from: ChannelAddress | null | undefined): string {
  */
 export const UNPROVEN_SENDER_KIND = "unproven_sms";
 const unproven = (from: ChannelAddress | null | undefined): boolean => from?.kind === UNPROVEN_SENDER_KIND;
+/** What follows the name over such a message, in the hub's own words (`GroupSender::unproven`). */
+const UNPROVEN_MARK = "(SMS, unverified)";
 
 /** Whether a contact is a group: reached at a group's id, and only there (`Contact::is_group`). */
 export function isGroup(contact: Bag | null | undefined): boolean {
@@ -170,7 +172,7 @@ export function resolveSender(group: Bag | null | undefined, contacts: readonly 
         : said
           ? [said, "provider"]
           : [from.address, "address"];
-  if (unproven(from)) return { display_name: `${isOwner ? from.address : display} (SMS, unverified)`, is_owner: false, contact_id: null, contact_name: null, source: "sms" };
+  if (unproven(from)) return { display_name: `${isOwner ? from.address : display} ${UNPROVEN_MARK}`, is_owner: false, contact_id: null, contact_name: null, source: "sms" };
   const contact = isOwner ? owner : known;
   return { display_name: display, is_owner: isOwner, contact_id: contact ? s(contact.id) : null, contact_name: contact ? s(contact.name) : null, source };
 }
@@ -235,6 +237,12 @@ export function senderLabel(group: Bag | null | undefined, contacts: readonly Ba
   const source = nameless ? "address" : who.source;
   return { key: senderKey(from), name, shown: source === "provider" ? `~${name}` : name, handle: opaque ? "" : from.address, is_owner: who.is_owner, source };
 }
+
+/**
+ * What a header shows, in two: the name, cut where it is too long for its line, and the mark on an SMS nothing proves,
+ * which never is. The sender may choose the name, and a long one would push the mark out of sight.
+ */
+export const senderParts = (l: SenderLabel): [name: string, mark: string] => (l.source === "sms" ? [l.shown.slice(0, -UNPROVEN_MARK.length).trimEnd(), UNPROVEN_MARK] : [l.shown, ""]);
 
 /** What a screen reader hears after a name they gave themselves: unverified, and their handle where it may be shown. */
 export const senderAside = (l: SenderLabel): string => (l.source !== "provider" ? "" : l.handle ? ` (unverified, ${l.handle})` : " (unverified)");

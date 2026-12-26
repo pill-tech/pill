@@ -372,8 +372,9 @@ function fixtureChannel({ id, name, kind, webhook, token = `demo-${channelSlug(n
   mkdirSync(to, { recursive: true });
   copyFileSync(join(from, "icon.svg"), join(to, "icon.svg"));
   const main = readFileSync(join(from, "main.mjs"), "utf8");
-  // What comes in on a phone channel is from a phone number, as the contacts' addresses on it are.
-  writeFileSync(join(to, "main.mjs"), kind === "phone" ? main.replace('from: { kind: "username"', 'from: { kind: "phone"') : main);
+  // What comes in on a phone channel is from a phone number, as the contacts' addresses on it are, and by SMS where the
+  // post says so (`transport: "basic"`).
+  writeFileSync(join(to, "main.mjs"), kind === "phone" ? main.replace('from: { kind: "username"', 'from: { kind: "phone"').replace('transport: "rich"', 'transport: posted.transport ?? "rich"') : main);
   const m = JSON.parse(readFileSync(join(from, "pill-plugin.json"), "utf8"));
   m.id = id;
   m.name = name;

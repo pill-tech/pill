@@ -93,6 +93,10 @@ html[data-mode="paper"] .s10k{--cc-out:#0068db;--cc-in:#e5e5e0}
 /* in a group, who wrote the run, once, over its first bubble; a run going on the same member's cluster keeps it for a reader only */
 .s10k .rn>.by{max-width:min(72%,520px);margin:0;padding-inline-start:14px;overflow:hidden;color:var(--u-text-2);font:var(--u-t-small);text-overflow:ellipsis;white-space:nowrap}
 .s10k .rn[data-cont]>.by{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}
+/* an SMS nothing proves they sent: a long name is cut, never the mark after it */
+.s10k .rn>.by.sms{display:flex;gap:4px}
+.s10k .rn>.by.sms>span[aria-hidden]{flex:none}
+.s10k .rn>.by.sms>span:first-child{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* the owner, writing in the group from their own phone: still on the people's side, set apart by weight */
 .s10k .rn>.by.own{color:var(--u-text,var(--text));font-weight:600}
 .s10k .bu.fl{display:inline-flex;align-items:center;gap:8px}

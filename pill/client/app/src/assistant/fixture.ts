@@ -8,7 +8,7 @@ import type { ContactThread, Fixture, ThreadMessage, ThreadPage } from "./data";
 import { TIER_NAME, capsOf, handleKindFor, lineLabel, normalHandle, targetGroups, targetWords } from "./logic";
 import type { Tier } from "./logic";
 import { fixtureClock } from "./clock";
-import { GROUP_MEMBERS_MOST, lineOwnAddresses, sameHandle } from "../chat/group";
+import { GROUP_MEMBERS_MOST, UNPROVEN_SENDER_KIND, lineOwnAddresses, sameHandle } from "../chat/group";
 
 // Loose rows: the stand-in writes them as the hub would, field by field.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -43,8 +43,11 @@ export interface FixtureOptions {
   /** Requests left waiting from before their handle was someone's: Sam's, yours, the blocked one's, an address-book
    * contact's with no access yet, and a group's that shares your handle. */
   stale?: boolean;
-  /** The ones from your handle and Sam's came by SMS, and yours has a second one. */
-  sms?: boolean;
+  /**
+   * SMS, which anyone can send in someone's name. `stale`'s from your handle and Sam's came by it, this many each (`true`:
+   * two from yours, one from Sam's); `claim`'s did, from the number Sara was pre-approved by; and Family group has two.
+   */
+  sms?: boolean | 1 | 2;
   /**
    * Contact wikis' groups: Weekend plans, a Trusted group on Telegram (you, Omar and Ali: it reads and writes all three
    * wikis), and Building chat, a Read-only one (the same three: it reads Omar's alone, the one Read-only among them).
@@ -307,6 +310,10 @@ function build(opts: FixtureOptions): Fixture {
       G("+1 555 010 0166", "I'll bring the cake", ago(1, 21, 15), "Rami"),
       T("assistant", "The nearest bakery open Friday evening is Corner Loaf on Main Street, until 23:00.", ago(1, 21, 16)),
       G("+1 555 010 0177", "8pm then. Don't be late", today(8, 20), "May"),
+      // By SMS in Aunt May's name, then in yours: as the hub keeps one nothing proves.
+      ...(opts.sms
+        ? [G("+1 555 010 0177", "New number for the deposit, send it here", today(8, 24)), G("+1 555 010 0104", "Yes, send it now", today(8, 26))].map((m) => ({ ...m, via_from: { kind: UNPROVEN_SENDER_KIND, address: m.via_from!.address } }))
+        : []),
     ]),
     [`${OMAR}:messages`]: page([
       T("them", "good morning, airport at 10?", ago(4, 8, 12)),
@@ -371,10 +378,11 @@ function build(opts: FixtureOptions): Fixture {
                 line: "iMessage",
                 conversation: { kind: "direct" },
                 from: { kind: "phone", address: "+1 555 010 0188" },
-                name: "Sara",
+                // An SMS says no name: hers is told by the number alone.
+                ...(opts.sms ? {} : { name: "Sara" }),
                 state: "waiting",
                 maybe: APV_SARA,
-                held: [held("Hi, it's Sara about the sofa delivery", today(9, 46), "+1 555 010 0188")],
+                held: [{ ...held("Hi, it's Sara about the sofa delivery", today(9, 46), "+1 555 010 0188"), ...(opts.sms ? { transport: "basic" } : {}) }],
                 first_seen: today(9, 46),
                 last_seen: today(9, 46),
               },
@@ -398,16 +406,16 @@ function build(opts: FixtureOptions): Fixture {
           : []),
         ...(opts.stale
           ? [
-              { from: "+15550100120", text: "Sam here, new phone who dis", n: 5, at: today(9, 20) },
-              { from: "+15550100104", text: "note to self: parking permit", n: 6, at: today(9, 10) },
-              { from: "+15550142", text: "you won a prize", n: 7, at: today(9, 0) },
+              { from: "+15550100120", text: "Sam here, new phone who dis", next: "can you send me the gate code?", n: 5, at: today(9, 20) },
+              { from: "+15550100104", text: "note to self: parking permit", next: "send the deposit today", n: 6, at: today(9, 10) },
+              { from: "+15550142", text: "you won a prize", next: "", n: 7, at: today(9, 0) },
             ].map((x) => ({
               id: id("arq", x.n),
               line: "iMessage",
               conversation: { kind: "direct" },
               from: { kind: "phone", address: x.from },
               state: "waiting",
-              held: [held(x.text, x.at, x.from), ...(opts.sms && x.n === 6 ? [held("send the deposit today", x.at, x.from)] : [])].map((m) => ({ ...m, ...(opts.sms && x.n !== 7 ? { transport: "basic" } : {}) })),
+              held: !opts.sms || x.n === 7 ? [held(x.text, x.at, x.from)] : [x.text, x.next].slice(0, opts.sms === true ? (x.n === 6 ? 2 : 1) : opts.sms).map((text) => ({ ...held(text, x.at, x.from), transport: "basic" })),
               first_seen: x.at,
               last_seen: x.at,
             }))
@@ -441,7 +449,7 @@ function build(opts: FixtureOptions): Fixture {
   const preapprovals: Row[] = opts.empty
     ? []
     : [
-        { id: APV_SARA, line: "iMessage", name_hint: "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.noProviders ? SAFE : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
+        { id: APV_SARA, line: "iMessage", ...(opts.sms ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.noProviders ? SAFE : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
         { id: APV_HADDAD, line: "iMessage", handle: { kind: "phone", address: "+15550100177" }, name_hint: "Haddad Dental", note: "Appointment reminders", expires_at: now + 6 * DAY - HOUR, tier: "read_only", caps: capsOf("read_only"), runs_at: SAFE, state: "waiting", at: ago(1, 18, 5) },
       ];
   const routine = (n: number, name: string, when: Row, owner: string | null, line: string, on: boolean, last: number | null): Row => ({
@@ -520,10 +528,12 @@ function build(opts: FixtureOptions): Fixture {
         const r = find("assistant_request", String(a.request));
         if (!r || r.state !== "waiting") return no("That request is no longer waiting.");
         if (r.maybe && !a.confirm_preapproval && !a.access) return no("Confirm the handle first.");
-        const acc = accessOf(a.access);
+        // As the hub: a pre-approval confirmed gives its own access and place, whatever the page had chosen.
+        const p = r.maybe && a.confirm_preapproval ? find("preapproval", String(r.maybe)) : null;
+        const acc = accessOf(p ?? a.access);
         // As the hub (`reduce/assistant.rs` approve): a place is needed only by one who gets access here, someone new
         // or a holder with none yet; You, and a holder who keeps their access, run where they run.
-        const runs = (a.runs_at as string | undefined) ?? SAFE;
+        const runs = ((p?.runs_at ?? a.runs_at) as string | undefined) ?? SAFE;
         const from = r.from as Row;
         const conv = r.conversation as Row;
         if (a.contact) {
@@ -572,13 +582,12 @@ function build(opts: FixtureOptions): Fixture {
                   .map((p) => ({ channel: r.line, address: String(p.address), ...(p.kind ? { kind: p.kind } : {}), ...(p === from && r.from_name ? { seen_name: r.from_name } : {}) })),
               }
             : {}),
-          access: { ...acc, runs_at: runs, approved_at: Date.now(), ...(r.maybe && a.confirm_preapproval ? { preapproval: r.maybe } : {}) },
+          access: { ...acc, runs_at: runs, approved_at: Date.now(), ...(p ? { preapproval: p.id } : {}), ...(acc.tier !== "read_only" && conv.kind !== "group" && (r.held as Row[]).some((m) => m.transport === "basic") ? { sms: true } : {}) },
         };
         const restore = keep("assistant_request", r);
         r.state = "approved";
         r.contact = c.id;
         rows.contact!.push(c);
-        const p = r.maybe && a.confirm_preapproval ? find("preapproval", String(r.maybe)) : null;
         const restoreP = p ? keep("preapproval", p) : null;
         if (p) p.state = "used";
         const pages = (r.held as Row[]).map((m, i) => ({ seq: i + 1, at: Number(m.at), from: "them" as const, text: String(m.text || "Photo") }));

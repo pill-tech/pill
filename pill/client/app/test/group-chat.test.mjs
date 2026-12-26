@@ -261,6 +261,9 @@ test("an SMS in a group that nothing proves is no one's: not You, a contact, or 
   const mine = sms("+15550100");
   assert.deepEqual([mine.shown, mine.is_owner, mine.source], ["+15550100 (SMS, unverified)", false, "sms"]);
   assert.equal(sms("+15550188").shown, "Coach (SMS, unverified)");
+  // Drawn in two, so a long name is cut and never the mark; a sender the line vouches for has none.
+  assert.deepEqual(G.senderParts(sms("+15550188")), ["Coach", "(SMS, unverified)"]);
+  assert.deepEqual(G.senderParts(G.senderLabel(group, [group], line, LINE, { via_from: phone("+15550199"), sender_name: "Rami (SMS, unverified)" })), ["~Rami (SMS, unverified)", ""]);
   assert.notEqual(mine.key, G.senderKey(phone("+15550100")));
 });
 
