@@ -41,7 +41,10 @@
 //! where ([`for_step`]), its return is caught as any other, on the member's
 //! machines but that one, and handed to that one alone
 //! ([`HubFrame::OauthCaptureDeliver`]), which holds it to what it read
-//! itself. One request, once: never a tunnel. No device is told of it: the
+//! itself. One request, once: never a tunnel. That machine says what came of
+//! it ([`NodeFrame::OauthCaptureDelivered`]): one its program never had, or
+//! refused, ends the sign-in as failed, since the browser was told already
+//! that it was received and brings no other. No device is told of it: the
 //! sign-in's own poll says how it ends.
 //!
 //! Kept in memory alone, bounded, never in the record or a log.
@@ -54,10 +57,10 @@ use std::time::{Duration, Instant};
 
 use pill_proto::client::{FeedFrame, OauthCaptureSaid, OAUTH_CAPTURE_CAUGHT, OAUTH_CAPTURE_NONE, OAUTH_CAPTURE_STARTING, OAUTH_CAPTURE_UNAVAILABLE};
 use pill_proto::integrations_exec::OwnerStepCallback;
-use pill_proto::wire::{oauth_loopback_of, oauth_state_of, HubFrame, NodeFrame, OauthCaptureCancel, OauthCaptureDeliver, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_LISTENING, OAUTH_CAPTURE_PORT_IN_USE, OAUTH_CAPTURE_QUERY_MOST, OAUTH_CAPTURE_TTL_MOST_MS, OAUTH_REDIRECT_PORT_LEAST};
+use pill_proto::wire::{oauth_loopback_of, oauth_state_of, HubFrame, NodeFrame, OauthCaptureCancel, OauthCaptureDeliver, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_LISTENING, OAUTH_CAPTURE_PORT_IN_USE, OAUTH_CAPTURE_QUERY_MOST, OAUTH_CAPTURE_TTL_MOST_MS, OAUTH_DELIVERY_NOT_LISTENING, OAUTH_DELIVERY_REFUSED, OAUTH_REDIRECT_PORT_LEAST};
 use pill_proto::{Applied, MemberId, NodeId, Output, Rejected};
 
-use crate::integrations::OwnerStepRegistry;
+use crate::integrations::{Lost, OwnerStepRegistry};
 use crate::remote_mcp_oauth::same;
 use crate::way_in::WayIn;
 
@@ -699,16 +702,20 @@ fn step_opened(steps: &OwnerStepRegistry, captures: &Captures, session: &str, ca
 /// machine that runs it, and to no other: only while its session is live and
 /// waits for that very order's, whose address and `state` are its program's
 /// last. One caught as the program asked anew is let go, and the new one
-/// goes on.
+/// goes on. One that could not be sent is lost, and its session told so.
 fn hand_over(way: &WayIn, id: &str, target: &Target, query: String) {
     way.oauth_capture.close_order(id);
     let Target::Step { session, node } = target else { return };
     let Some(files) = way.files() else { return };
-    let Some(callback) = way.owner_steps.hand_over(session, id, files.takes_oauth_return(node)) else { return };
-    files.send_oauth_capture(node, &HubFrame::OauthCaptureDeliver(OauthCaptureDeliver { id: session.clone(), host: callback.host, port: callback.port, path: callback.path, query }));
+    let Some(callback) = way.owner_steps.hand_over(session, id, files.takes_oauth_return(node), files.acks_oauth_return(node)) else { return };
+    let frame = HubFrame::OauthCaptureDeliver(OauthCaptureDeliver { id: session.clone(), host: callback.host, port: callback.port, path: callback.path, query });
+    if !files.send_oauth_capture(node, &frame) {
+        way.owner_steps.unsent(session);
+    }
 }
 
-/// What `node` says of a return: how its listener stands, or the return.
+/// What `node` says of a return: how its listener stands, the return, or
+/// what came of one it handed to its own program.
 pub(crate) fn heard(way: &WayIn, node: &NodeId, frame: NodeFrame) {
     match frame {
         NodeFrame::OauthCaptureState(said) => {
@@ -735,6 +742,17 @@ pub(crate) fn heard(way: &WayIn, node: &NodeId, frame: NodeFrame) {
                 }
             }
             tell(way, &frame.id);
+        }
+        NodeFrame::OauthCaptureDelivered(said) => {
+            // Its words are read for which of the hub's own to say, and never
+            // said on: a newer node's, not known, is one not taken.
+            let lost = match said.reason.as_deref() {
+                _ if said.ok => None,
+                Some(OAUTH_DELIVERY_NOT_LISTENING) => Some(Lost::NotListening),
+                Some(OAUTH_DELIVERY_REFUSED) => Some(Lost::Refused),
+                _ => Some(Lost::NotReached),
+            };
+            way.owner_steps.delivered(&said.id, node, lost);
         }
         _ => {}
     }
@@ -1072,7 +1090,7 @@ mod tests {
         let (_, _, now) = step_opened(&steps, &captures, "ostep_a", &at("s"), 4, |_| true).expect("room again");
         assert_eq!(now.order.state, "s");
         assert!(step_opened(&steps, &captures, "ostep_a", &at("s"), 5, |_| true).is_none(), "caught for already");
-        assert_eq!(steps.hand_over("ostep_a", &now.order.id, true), Some(at("s")));
+        assert_eq!(steps.hand_over("ostep_a", &now.order.id, true, true), Some(at("s")));
     }
 
     /// The program asks anew as its first return is caught: that one is
@@ -1092,11 +1110,11 @@ mod tests {
         captures.ask(&second.order.id, &nodes[1..]).unwrap();
         // The first's hand-over goes on only now.
         assert!(captures.close_order(&first.order.id).is_none());
-        assert_eq!(steps.hand_over("ostep_a", &first.order.id, true), None);
+        assert_eq!(steps.hand_over("ostep_a", &first.order.id, true, true), None);
         assert!(open("first", 2).is_none() && open("first", 4).is_none(), "an older answer");
         assert!(captures.catch(&nodes[1], &second.order.id, &query("second")).is_some(), "still waited for");
-        assert_eq!(steps.hand_over("ostep_a", &second.order.id, true), Some(at("second")));
-        assert_eq!(steps.hand_over("ostep_a", &second.order.id, true), None, "once");
+        assert_eq!(steps.hand_over("ostep_a", &second.order.id, true, true), Some(at("second")));
+        assert_eq!(steps.hand_over("ostep_a", &second.order.id, true, true), None, "once");
         assert!(open("third", 9).is_none(), "and none after it");
     }
 
@@ -1117,7 +1135,7 @@ mod tests {
             let left: Vec<(String, String)> = captures.lock().values().map(|capture| (capture.order.id.clone(), capture.order.state.clone())).collect();
             let [(id, state)] = &left[..] else { panic!("one order: {left:?}") };
             assert_eq!(state, "s4");
-            assert_eq!(steps.hand_over("ostep_a", id, true), Some(at("s4")));
+            assert_eq!(steps.hand_over("ostep_a", id, true, true), Some(at("s4")));
         }
     }
 

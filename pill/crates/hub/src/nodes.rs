@@ -5595,7 +5595,8 @@ impl Inner {
             NodeFrame::HarnessAnswer(answer) => self.asks.answered(node, answer),
             // A sign-in's return, or how its listener stands: taken only for
             // an order this very node was given (`crate::oauth_capture`).
-            frame @ (NodeFrame::OauthCaptureState(_) | NodeFrame::OauthCaptureCaught(_)) => {
+            // What came of one handed to a program: only for its own.
+            frame @ (NodeFrame::OauthCaptureState(_) | NodeFrame::OauthCaptureCaught(_) | NodeFrame::OauthCaptureDelivered(_)) => {
                 if let Some(way) = self.skills.get().and_then(|(way, _)| way.upgrade()) {
                     crate::oauth_capture::heard(&way, node, frame);
                 }

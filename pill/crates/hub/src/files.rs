@@ -286,8 +286,9 @@ pub struct Files {
     oauth_capture: Mutex<HashMap<NodeId, bool>>,
     /// Whether each node hands a sign-in's return to the program that waits
     /// for it there ([`pill_proto::wire::OAUTH_CALLBACK_DELIVER_FEATURE`]),
-    /// a cloud sandbox's included.
-    oauth_deliver: Mutex<HashMap<NodeId, bool>>,
+    /// a cloud sandbox's included; and whether it says what came of it
+    /// ([`pill_proto::wire::OAUTH_CALLBACK_ACK_FEATURE`]).
+    oauth_deliver: Mutex<HashMap<NodeId, (bool, bool)>>,
     /// Which nodes said they run integrations they keep for threads
     /// elsewhere ([`pill_proto::integrations_exec::INTEGRATION_EXEC_FEATURE`]),
     /// as each last said.
@@ -982,7 +983,7 @@ impl Files {
         self.files_reveal.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), reveal);
         let catches = !sandbox && features.iter().any(|feature| feature == pill_proto::wire::OAUTH_CAPTURE_FEATURE);
         self.oauth_capture.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), catches);
-        let delivers = features.iter().any(|feature| feature == pill_proto::wire::OAUTH_CALLBACK_DELIVER_FEATURE);
+        let delivers = [pill_proto::wire::OAUTH_CALLBACK_DELIVER_FEATURE, pill_proto::wire::OAUTH_CALLBACK_ACK_FEATURE].map(|of| features.iter().any(|feature| feature == of)).into();
         self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), delivers);
         // A sandbox's link saves nothing on the owner's machines, as it
         // reveals nothing there.
@@ -1379,13 +1380,19 @@ impl Files {
     /// Whether `node`, connected now, hands a sign-in's return to its own
     /// program that waits for it.
     pub(crate) fn takes_oauth_return(&self, node: &NodeId) -> bool {
-        self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false) && self.outbox.connected(node)
+        self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).is_some_and(|(takes, _)| *takes) && self.outbox.connected(node)
+    }
+
+    /// Whether `node` says what came of a return it was given to hand on.
+    pub(crate) fn acks_oauth_return(&self, node: &NodeId) -> bool {
+        self.oauth_deliver.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).is_some_and(|(_, acks)| *acks)
     }
 
     /// A frame of [`crate::oauth_capture`]'s, to `node`: lost where it is
-    /// away. An order is given again as it connects.
-    pub(crate) fn send_oauth_capture(&self, node: &NodeId, frame: &HubFrame) {
-        self.outbox.send(node, frame);
+    /// away, which is then said (`false`). An order is given again as it
+    /// connects; a return handed on is not.
+    pub(crate) fn send_oauth_capture(&self, node: &NodeId, frame: &HubFrame) -> bool {
+        self.outbox.send(node, frame)
     }
 
     /// Refused at once for a node that does not show paths (a headless

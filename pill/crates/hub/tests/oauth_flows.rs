@@ -201,6 +201,18 @@ async fn the_hub_runs_claudes_browser_and_device_code_sign_ins_and_keeps_every_t
     assert!(refused.as_ref().is_err_and(|r| r.to_string().contains("state")), "{refused:?}");
     assert!(seen.lock().unwrap().bodies.is_empty());
 
+    // An address on this machine, cut off before what it brings back: never
+    // sent to the provider as a code nor kept as a token, whatever is given
+    // beside it, and the sign-in waits on.
+    for (n, cut) in ["localhost:1455/auth/callback", "127.0.0.1:51121/", "[::1]:1455/auth/callback"].into_iter().enumerate() {
+        let refused = h.feed(&format!("finish-cut-{n}"), "account.finish_sign_in", json!({ "account": "Claude Max", "pasted": cut })).await;
+        assert!(refused.as_ref().is_err_and(|r| r.to_string().contains("paste the whole address")), "{cut}: {refused:?}");
+        let refused = h.feed(&format!("finish-cut-{n}-r"), "account.finish_sign_in", json!({ "account": "Claude Max", "pasted": cut, "refresh_token": "a-refresh-token" })).await;
+        assert!(refused.as_ref().is_err_and(|r| r.to_string().contains("not a token")), "{cut}: {refused:?}");
+    }
+    assert!(seen.lock().unwrap().bodies.is_empty() && !h.has("account:Claude Max"));
+    assert_eq!(h.sign_in("Claude Max").await.unwrap().state, SignInState::Waiting);
+
     // What Claude's page shows, pasted back.
     h.feed("finish-1", "account.finish_sign_in", json!({ "account": "Claude Max", "pasted": format!("the-code#{state}") })).await.expect("finished");
     assert_eq!(h.sign_in("Claude Max").await.unwrap().state, SignInState::Done);

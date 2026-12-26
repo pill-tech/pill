@@ -546,6 +546,41 @@ test("a finish really refused is over and says why once; a new sign-in starts cl
   assert.deepEqual(stood(s.view()), ["paste", ""]);
 });
 
+test("Try again that could not start keeps Try again, as often as it takes; a first start refused asks as it did", async () => {
+  for (const how of ["refused", "timed out"]) {
+    let why = "";
+    const s = signIn({ onStart: () => {} });
+    const start = () => A.startCaught(s.account, "codex", async () => (why ? { why } : { why: "", link: CODEX, lapsesAt: Date.now() + 600_000 }));
+    const view = () => A.accountCapture(s.account, CODEX);
+    const release = A.holdAccount(s.account);
+    // Nothing was over before it: its button and its field stay what they were.
+    why = "Couldn't reach your hub. Try again.";
+    assert.equal(await start(), why);
+    assert.equal(view().phase, "paste");
+    why = "";
+    assert.equal(await start(), "");
+    assert.equal(view().phase, "listening");
+    if (how === "timed out") s.bridge.end("timeout");
+    else {
+      G.hub = async () => ({ ok: false, reason: "the provider said no" });
+      s.bridge.caught("code=c&state=st-1");
+    }
+    await tick();
+    assert.equal(view().phase, "ended");
+    why = "Couldn't reach your hub. Try again.";
+    for (let i = 0; i < 2; i++) {
+      assert.equal(await start(), why);
+      assert.deepEqual([view().phase, view().why, view().asking], ["ended", "", false], `${how}: never the old link's paste, and why is the caller's to say`);
+      assert.equal(s.bridge.open().length, 0);
+    }
+    why = "";
+    assert.equal(await start(), "");
+    assert.equal(view().phase, "listening", "one that starts is a new one");
+    await A.forgetCapture(s.account);
+    release();
+  }
+});
+
 test("a machine that never says how it stands is not waited on for good", async (t) => {
   const s = signIn({ kind: "web", bridge: captureBridge({ none: true }) });
   await s.go();
@@ -807,6 +842,34 @@ test("the line opened again: what a machine was said to do is not taken for gran
   assert.deepEqual(stood(s.view()), ["paste", ""]);
 });
 
+test("the line opened again leaves an address asked for as it is, until the hub says one listens", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const stands of ["port_in_use", "unavailable", "none", "slow to start"]) {
+    const s = signIn({ kind: "web", bridge: captureBridge({ none: true }), onStart: () => s.hears(stands === "slow to start" ? "starting" : stands) });
+    await s.go();
+    if (stands === "slow to start") t.mock.timers.tick(C.STARTING_MOST_MS);
+    const before = stood(s.view());
+    assert.equal(before[0], "paste", stands);
+    A.lineOpened();
+    assert.deepEqual(stood(s.view()), before, `${stands}: its field is never folded`);
+    t.mock.timers.tick(C.STARTING_MOST_MS);
+    assert.deepEqual(stood(s.view()), before);
+    s.hears("listening");
+    assert.equal(s.view().phase, "listening");
+    await A.forgetCapture(s.account);
+  }
+  // One still starting is given its moment again.
+  const s = signIn({ kind: "web", bridge: captureBridge({ none: true }), onStart: () => s.hears("starting") });
+  await s.go();
+  t.mock.timers.tick(C.STARTING_MOST_MS - 1);
+  A.lineOpened();
+  t.mock.timers.tick(C.ANSWER_MOST_MS - 1);
+  assert.equal(s.view().phase, "starting");
+  t.mock.timers.tick(1);
+  assert.equal(s.view().phase, "paste");
+  await A.forgetCapture(s.account);
+});
+
 test("another hub: nothing of the last one's is kept, its port is let go, and an answer still out says nothing", async () => {
   const s = signIn();
   const panel = A.holdAccount(s.account);
@@ -860,6 +923,15 @@ test("a port's try answered after it was given up on is let go at once", { timeo
   assert.equal(b.open().length, 0, "free for a machine that is asked to have it");
 });
 
+test("a phone slow to answer a port's try is started for that port all the same; any other device is not", { timeout: 20_000 }, async () => {
+  const want = { host: "127.0.0.1", port: 51180, any: true };
+  const [phone, desktop] = await Promise.all([true, false].map((opens) => C.portFor(captureBridge({ silent: true, opens }).bridge, want)));
+  assert.deepEqual(phone, { port: 51180 });
+  assert.equal(desktop, null);
+  // One that says it can't is taken at its word.
+  assert.equal(await C.portFor(captureBridge({ none: true, opens: true }).bridge, want), null);
+});
+
 test("a page is opened in the browser only over https, with no user in it", () => {
   const was = globalThis.window;
   const opened = [];
@@ -873,30 +945,43 @@ test("a page is opened in the browser only over https, with no user in it", () =
   }
 });
 
+/** Every guide a manifest writes: its own (`setup_note`, `setup_steps`), and each way in's (`auth.providers[].setup_steps`). */
+const guidesOf = (m) => [{ at: "", note: m.setup_note ?? "", steps: m.setup_steps ?? [] }, ...(m.auth?.providers ?? []).filter((p) => p.setup_steps?.length).map((p) => ({ at: ` (${p.id})`, note: "", steps: p.setup_steps }))];
+
 test("a guide's words carry nothing back by hand on a hub that catches returns, whichever manifest says it", () => {
   const dir = resolve(SRC, "../../../plugins/integrations");
   const BY_HAND = /address (?:back|bar)|(?:does not|doesn't) load|paste (?:its|the|that) (?:whole )?address/i;
   const KEEPS = "Pill keeps the tokens for this profile only.";
+  /** How many of its words say to carry it back, each guide of `m` held to saying none of it once reworded. */
+  const holds = (folder, m) => {
+    let told = 0;
+    for (const { at, note, steps } of guidesOf(m)) {
+      const where = `${folder}${at}`;
+      const kept = C.caughtSteps(steps, m.name);
+      for (const said of [note, ...steps.map((s) => s.text)]) {
+        const now = C.caughtWords(said, m.name);
+        if (BY_HAND.test(said)) told++;
+        else assert.equal(now, said.replace(`Continue to ${m.name}`, `Connect ${m.name}`).split(/(?<=[.!?])\s+/).filter((one) => one !== KEEPS).join(" "), `${where}: nothing else is changed`);
+        assert.ok(!now.includes(KEEPS), where);
+        assert.doesNotMatch(now, BY_HAND, where);
+        if (now) assert.match(now, /[.!?):]$|[^\s;,]$/, `${where}: still a sentence: ${now}`);
+      }
+      assert.equal(kept.length > 0, steps.length > 0, `${where}: steps are left`);
+      assert.deepEqual(kept.flatMap((s) => [s.url, s.copy]).filter(Boolean), steps.flatMap((s) => [s.url, s.copy]).filter(Boolean), `${where}: no page or value goes with a step`);
+    }
+    return told;
+  };
   let told = 0;
   for (const folder of readdirSync(dir)) {
     const file = resolve(dir, folder, "pill-plugin.json");
-    if (!existsSync(file)) continue;
-    const m = JSON.parse(readFileSync(file, "utf8"));
-    const steps = m.setup_steps ?? [];
-    const kept = C.caughtSteps(steps, m.name);
-    for (const said of [m.setup_note ?? "", ...steps.map((s) => s.text)]) {
-      const now = C.caughtWords(said, m.name);
-      if (BY_HAND.test(said)) told++;
-      else assert.equal(now, said.replace(`Continue to ${m.name}`, `Connect ${m.name}`).split(/(?<=[.!?])\s+/).filter((one) => one !== KEEPS).join(" "), `${folder}: nothing else is changed`);
-      assert.ok(!now.includes(KEEPS), folder);
-      assert.doesNotMatch(now, BY_HAND, folder);
-      if (now) assert.match(now, /[.!?):]$|[^\s;,]$/, `${folder}: still a sentence: ${now}`);
-    }
-    assert.equal(kept.length > 0, steps.length > 0, `${folder}: steps are left`);
-    assert.deepEqual(kept.flatMap((s) => [s.url, s.copy]).filter(Boolean), steps.flatMap((s) => [s.url, s.copy]).filter(Boolean), `${folder}: no page or value goes with a step`);
+    if (existsSync(file)) told += holds(folder, JSON.parse(readFileSync(file, "utf8")));
   }
   assert.ok(told >= 14, `found where they say it: ${told}`);
   assert.equal(C.caughtWords("Click Continue to BambooHR and sign in; if the page you land on shows an error, paste its address anyway.", "BambooHR"), "Click Connect BambooHR and sign in.");
+  // A way in's own steps are held to it as the manifest's are, whether or not one writes any yet.
+  const ways = (...steps) => ({ name: "Example", auth: { providers: [{ id: "key" }, { id: "google", setup_steps: steps }] } });
+  assert.equal(holds("example", ways({ text: "Create a Desktop client.", url: "https://example.com/" }, { text: "Approve. The page does not load: copy its whole address and paste it back." })), 1);
+  assert.throws(() => holds("example", ways({ text: "Create a client." }, { text: "Paste the address back into Pill." })), /example \(google\)/);
 });
 
 test("Claude's code page has nothing to catch, and a sign-in started elsewhere asks for nothing yet", async () => {
@@ -1121,6 +1206,28 @@ test("a refusal is said in the help while it is open; one that comes once the me
   assert.deepEqual([p.draw().KitSheet.open, p.draw().Sheet.why], [false, ""]);
   p.draw().NotWorking.onClick();
   assert.deepEqual([p.draw().KitSheet.open, p.draw().PasteHelp.error, p.draw().PasteHelp.value], [true, "", ""], "nor as it is opened again");
+  await p.done();
+});
+
+test("what is wrong with a link goes as the token field is opened, whoever said it; why a token was refused stays", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const p = await panelOf({ link: CODEX, answer: async () => ({ ok: false, reason: "that address is not from this sign-in (its state differs): start the sign-in again and paste the address it lands on" }) });
+  p.hears("port_in_use");
+  const submit = async (open) => {
+    p.draw().Sheet.onSubmit();
+    await turns();
+    assert.ok(p.draw().Sheet.why);
+    p.draw().fold.onToggle({ currentTarget: { open } });
+    return p.draw().Sheet.why;
+  };
+  p.draw().landing.onInput("hunter2");
+  assert.equal(await submit(true), "", "said here");
+  assert.equal(p.sent("account.finish_sign_in").length, 0);
+  p.draw().fold.onToggle({ currentTarget: { open: false } });
+  p.draw().landing.onInput(WHOLE);
+  assert.equal(await submit(true), "", "said by the hub");
+  p.draw().token.onInput("a-token");
+  assert.ok(await submit(false), "a token's own");
   await p.done();
 });
 

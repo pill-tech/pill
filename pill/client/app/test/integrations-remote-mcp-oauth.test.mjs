@@ -1842,6 +1842,22 @@ test("a phone slow to open the vendor's page: nothing is opened beside it, and t
   assert.equal(sheet.act().label, "Open the page again");
 });
 
+test("a phone slow to answer its port's try: the vendor's page is still opened by the device, listening, never in the browser", { timeout: 20_000 }, async () => {
+  const device = captureBridge({ opens: true, one: true });
+  const start = device.bridge.oauthCaptureStart;
+  let answer;
+  device.bridge.oauthCaptureStart = (r) => (r.authorize_url ? start(r) : new Promise((done) => (answer = () => done(start(r)))));
+  const sheet = await remoteSheet({ start: comesBack(), end: never, capture: device, phone: true });
+  sheet.act().on();
+  await waitFor(() => answer, { label: "the port tried" });
+  await waitFor(() => device.open().some((c) => c.authorize_url), { label: "the page opened by the device", timeoutMs: captures.ANSWER_MOST_MS + 5_000 });
+  await tick();
+  assert.deepEqual(startsOf(sheet).map((a) => a.redirectPort), [51180], "started for the port it listens on");
+  assert.equal(sheet.hubCalls.filter(([n]) => n === "open").length, 0);
+  assert.deepEqual([sheet.act().label, sheet.act().quiet], ["Open the page again", true], "listening, the address not asked for");
+  sheet.close();
+});
+
 test("a phone's page opened again after a long wait: starting afresh, the address not asked for until that takes too long", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const turn = async (n = 60) => {

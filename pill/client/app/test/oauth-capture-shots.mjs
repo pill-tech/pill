@@ -16,6 +16,9 @@
 //   int-idle, int-listening, int-late, int-help, int-help-miss, int-finishing, int-refused, int-closed (a phone's or
 //   tablet's app), int-in-use, int-none (a browser), int-machine (a machine of the member's listens, by the hub's word: a
 //   desktop's alone), int-hub-help (a return to the hub), int-bounce-late, int-bounce-help (to the app's page), int-off
+// Google Analytics' sheet, a program put on its machine before its sign-in begins (the install held in the page):
+//   setup-quick    just pressed                        setup-slow     the install proved slow
+//   setup-done     the program there: its return waited for, in the same place
 // The rebuilt setup guide's Connect, Codex open: onb-listening, onb-late, onb-help
 //
 // The minute before "Not working?" is not waited out: the page's own timers of 60 s are kept, and run as asked
@@ -25,6 +28,7 @@
 // (Capacitor's global and a `PillNative` that opens the page itself), with an iPad's and an iPhone's user agent.
 //
 //   CHROME=… node test/oauth-capture-shots.mjs [folder]    SHOTS_PRINT=<name prefixes>: printed small, as webp
+//   SHOTS_WALKS=account,integration,program,onboarding    SHOTS_VIEWS=desktop,tablet,phone    those alone
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -77,6 +81,11 @@ const DEVICE = `(() => {
       if (m && m.op === 'cmd') T.cmds.push([m.name, m.args]);
       // On its way to the provider for as long as it is held.
       if (T.hold && m && m.op === 'cmd' && /finish(_sign_in)?$/.test(m.name)) return;
+      // A program's install, on its way for as long as it is held; done once let go.
+      if (T.install && m && m.op === 'cmd' && m.name === 'integration.install') {
+        const done = () => this.dispatchEvent(new MessageEvent('message', { data: { op: 'answer', answer: { id: m.id, ok: true, rev: 0, output: { kind: 'integration_installed', ok: true, installed: true } } } }));
+        return void T.install.push(done);
+      }
       if (T.slow && m && m.op === 'cmd' && m.name === 'account.finish_sign_in') return void set(() => super.postMessage(m, ...rest), T.slow);
       const name = m && m.op === 'cmd' && typeof m.name === 'string' && m.name.startsWith('integration.remote_mcp_oauth_') ? m.name.slice(29) : '';
       if (!name) return super.postMessage(m, ...rest);
@@ -546,9 +555,41 @@ async function integration(app, tag, mode, offered, finger) {
   check(`int-bounce-${tag}`, "opened again: back to waiting, help a minute off", again && (await app.run("__oac.windows.length")) === windows + 1, null);
 }
 
+/** A program put on its machine first (`RemoteKind`'s `SettingUp`): nothing of the sign-in is said, or begun, until it is there. */
+async function program(app, tag, mode, offered) {
+  if (!offered) return;
+  await open(app, mode, "#/settings/integrations/google-analytics");
+  await app.run(`__pill.integrations.openSetup(${J({ integration: "google-analytics" })})`);
+  await app.until("!!document.querySelector('.u-sheet input')", 15_000);
+  await wait(400);
+  for (const [found, v] of [
+    ["[...document.querySelectorAll('.u-sheet label')].filter((l) => l.textContent.trim().startsWith('OAuth client ID')).map((l) => l.control ?? l.parentElement.querySelector('input'))[0]", "1234-shots.apps.googleusercontent.com"],
+    ["document.querySelector('.u-sheet [data-k=client_secret] :is(.um-secret-in, input, textarea)')", "secret-1"],
+  ]) {
+    if (!(await app.run(`(() => { const i = ${found}; i?.scrollIntoView({ block: 'center' }); i?.focus(); return !!i; })()`))) throw new Error(`no field for ${v}`);
+    await app.send("Input.insertText", { text: v });
+    await wait(150);
+  }
+  await app.run("(__oac.install = [], __oac.mode = 'paste', true)");
+  // Its first moment is shorter than a picture takes: the page's own clock for "slow" waits for this.
+  await app.run("(() => { const set = globalThis.setTimeout; __oac.slowly = []; globalThis.setTimeout = (fn, ms, ...a) => (ms === 650 ? (__oac.slowly.push(() => fn(...a)), 0) : set(fn, ms, ...a)); return true; })()");
+  await press(app, "/^(Connect|Continue to) /");
+  if (!(await waitsFor(app, "__oac.install.length === 1"))) throw new Error("the install was not asked for");
+  const EARLY = ["Waiting for sign-in", "Waiting for Google", "Not working?", "Paste the link", COPY, "Signing in"];
+  await shot(app, "setup-quick", tag, { chip: "", paste: false, says: ["Setting up…"], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, [...EARLY, "First-time setup"]);
+  await app.run("(__oac.slowly.splice(0).forEach((f) => f()), true)");
+  await shot(app, "setup-slow", tag, { chip: "", paste: false, says: ["Setting up Google Analytics", "First-time setup on", "may take a few minutes."], buttons: ["Stop waiting"], without: ["Finish", "Not working?", "Open the page again"] }, EARLY);
+  const s = await app.run("({ starts: __oac.starts.length, begun: __oac.cmds.filter(([n]) => n === 'integration.remote_mcp_oauth_start').length, pages: __oac.windows.length, waits: document.querySelectorAll('.u-sheet .u-setup').length })");
+  check(`setup-${tag}`, "nothing is listened for, begun or opened meanwhile, and one wait is drawn", s.starts === 0 && s.begun === 0 && s.pages === 0 && s.waits === 1, s);
+  await app.run("(__oac.install.splice(0).forEach((f) => f()), true)");
+  await shot(app, "setup-done", tag, { says: ["Waiting for sign-in"], buttons: ["Stop waiting"] }, ["Setting up", "First-time setup"]);
+  await press(app, "/^Stop waiting$/");
+}
+
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1";
 const IPAD = "Mozilla/5.0 (iPad; CPU OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1";
-const VIEWS = [["desktop", 1440, 900, ""], ["tablet", 834, 1194, IPAD], ["phone", 390, 844, IPHONE]];
+const only = (env, name) => !process.env[env] || process.env[env].split(",").includes(name);
+const VIEWS = [["desktop", 1440, 900, ""], ["tablet", 834, 1194, IPAD], ["phone", 390, 844, IPHONE]].filter(([view]) => only("SHOTS_VIEWS", view));
 for (const offered of [true, false]) {
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: offered ? "oauth_loopback_capture,onboarding_flow" : " " });
   for (const [view, width, height, ua] of offered ? VIEWS : VIEWS.slice(0, 1)) {
@@ -562,7 +603,7 @@ for (const offered of [true, false]) {
       await app.send("Emulation.setScrollbarsHidden", { hidden: true });
       for (const mode of offered ? ["ink", "paper"] : ["ink"]) {
         const tag = `${view}-${mode === "ink" ? "dark" : "light"}`;
-        for (const walk of [account, integration, onboarding]) {
+        for (const walk of [account, integration, program, onboarding].filter((w) => only("SHOTS_WALKS", w.name))) {
           await walk(app, tag, mode, offered, finger).catch(async (e) => {
             missed.push(`${walk.name}-${tag}: ${String(e.message ?? e).slice(0, 300)}`);
             console.log(`  it said: ${String(await app.run(`(document.querySelector('.u-sheet') ?? document.body).innerText`).catch(() => "")).replace(/\s+/g, " ").slice(0, 900)}`);

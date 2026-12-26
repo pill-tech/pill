@@ -61,7 +61,7 @@ use pill_proto::client::{ClientFrame, FeedFrame, OauthCaptureSaid};
 use pill_proto::integrations_exec::{
     IntegrationAnswer, IntegrationOp, IntegrationResult, OwnerStepCallback, OwnerStepParsed, OwnerStepSessionState, INTEGRATION_EXEC_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE,
 };
-use pill_proto::wire::{HubFrame, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureDeliver, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CALLBACK_DELIVER_FEATURE, OAUTH_CAPTURE_FEATURE};
+use pill_proto::wire::{HubFrame, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureDeliver, OauthCaptureDeliveredFrame, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CALLBACK_ACK_FEATURE, OAUTH_CALLBACK_DELIVER_FEATURE, OAUTH_CAPTURE_FEATURE};
 use pill_proto::{NodeId, SignIn, SignInState};
 use pill_record::RecordStore as _;
 use serde_json::{json, Value};
@@ -276,6 +276,10 @@ async fn on_line(hub: &Hub, node: &str, features: &[&str]) -> StandIn {
     };
     said_connected(hub, &NodeId::parse(node).unwrap()).await;
     line
+}
+
+fn on_line_now(hub: &Hub, node: &str) -> bool {
+    hub.nodes.connected_now().iter().any(|(id, _)| id.as_str() == node)
 }
 
 async fn ordered(node: &mut StandIn) -> OauthCaptureOrder {
@@ -680,6 +684,33 @@ async fn step_polled(hub: &Hub, who: &Value, studio: &mut StandIn, session: &str
     polled
 }
 
+/// A poll of one whose return was lost, `stands` as its machine still says:
+/// ended there, and why, as the screen is told.
+async fn step_ends(hub: &Hub, who: &Value, studio: &mut StandIn, session: &str) -> String {
+    let asked = later(hub, who, "integration.owner_step_poll", json!({ "session_id": session, "wait_ms": 0 }));
+    answers(studio, |op| {
+        assert!(matches!(op, IntegrationOp::OwnerStepPoll { .. }), "{op:?}");
+        IntegrationResult::OwnerStepEvents { session_id: session.to_owned(), state: OwnerStepSessionState::Running, seq: 1, chunks: Vec::new(), parsed: OwnerStepParsed::default(), exit_code: None, error: None }
+    })
+    .await;
+    answers(studio, |op| {
+        assert!(matches!(op, IntegrationOp::OwnerStepCancel { session_id } if session_id == session), "its program is ended: {op:?}");
+        IntegrationResult::OwnerStepCancelled { session_id: session.to_owned(), cancelled: true }
+    })
+    .await;
+    let polled = asked.await.unwrap().unwrap()["output"].clone();
+    assert_eq!(polled["state"], "failed", "{polled}");
+    assert!(!polled.to_string().contains("the-code") && !polled.to_string().contains("state-lost"), "nothing of the return: {polled}");
+    let again = later(hub, who, "integration.owner_step_poll", json!({ "session_id": session, "wait_ms": 0 }));
+    assert!(again.await.unwrap().is_err(), "it is over");
+    polled["error"].as_str().unwrap().to_owned()
+}
+
+/// What `node` says came of the return it was given.
+fn came(session: &str, reason: Option<&str>) -> NodeFrame {
+    NodeFrame::OauthCaptureDelivered(OauthCaptureDeliveredFrame { id: session.into(), ok: reason.is_none(), reason: reason.map(Into::into) })
+}
+
 async fn delivered(node: &mut StandIn) -> OauthCaptureDeliver {
     node.until("its program's return", |frame| if let HubFrame::OauthCaptureDeliver(deliver) = frame { Some(deliver.clone()) } else { None }).await
 }
@@ -787,6 +818,97 @@ async fn a_programs_own_sign_in_elsewhere_is_caught_here_and_handed_to_its_machi
         left_alone(&mut laptop).await;
         hub.stop().await;
     }
+}
+
+/// A program's return that never got to it ends the sign-in at its next poll,
+/// saying why, and ends the program: refused there, nothing listening, its
+/// machine gone before it said or before it was sent. One taken goes on, as
+/// does one on a machine from before, which says nothing; and a program that
+/// ended by itself says how, whatever came of its return.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_programs_return_that_never_got_to_it_ends_its_sign_in() {
+    use OwnerStepSessionState::{Done, Running};
+    let _alone = alone().await;
+    let scratch = Scratch::new("oauth-capture-lost");
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&scratch.dir);
+    config.tick_ms = 50;
+    config.features_override = Some("oauth_loopback_capture".into());
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let who = json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() });
+    let mut member = Client::connect(&hub.config.socket, who.clone());
+    for (id, name) in [(LAPTOP, "Laptop"), (DESK, "Studio"), (OLD, "Second laptop")] {
+        member.done("node.pair", json!({ "id": id, "name": name, "public_key": pill_hub::keys::digest(&format!("key-of-{id}")) }));
+    }
+    let before: Vec<&str> = RUNS_STEPS.into_iter().chain([OAUTH_CALLBACK_DELIVER_FEATURE]).collect();
+    let runs: Vec<&str> = before.iter().copied().chain([OAUTH_CALLBACK_ACK_FEATURE]).collect();
+    let mut laptop = on_line(&hub, LAPTOP, &["durable_steer", OAUTH_CAPTURE_FEATURE]).await;
+    let mut second = on_line(&hub, OLD, &["durable_steer"]).await;
+    let mut studio = on_line(&hub, DESK, &runs).await;
+    member.done("integration.connect", json!({ "integration_id": "github", "default_node": DESK }));
+
+    // One whose return is caught, and sent to the studio.
+    macro_rules! sent {
+        ($port:expr) => {{
+            let session = step_started(&hub, &who, &mut studio).await;
+            step_polled(&hub, &who, &mut studio, &session, $port, "state-lost", Running).await;
+            let order = ordered(&mut laptop).await;
+            laptop.send(&caught(&order.id, "code=the-code&state=state-lost")).await;
+            assert_eq!(delivered(&mut studio).await.id, session);
+            session
+        }};
+    }
+
+    for (port, reason, says) in [(8085, "refused", "did not accept it"), (8086, "not_listening", "no longer waiting"), (8087, "not_waiting", "did not reach Studio"), (8088, "code=the-code", "did not reach Studio")] {
+        let session = sent!(port);
+        // Another machine's word of it is nobody's.
+        second.send(&came(&session, None)).await;
+        studio.send(&came(&session, Some(reason))).await;
+        let why = step_ends(&hub, &who, &mut studio, &session).await;
+        assert!(why.contains(says) && why.contains("Studio") && why.ends_with("Try again."), "{reason}: {why}");
+    }
+
+    // Taken: it goes on, however its line goes since, until it ends.
+    let session = sent!(8089);
+    studio.send(&came(&session, None)).await;
+    let polled = step_polled(&hub, &who, &mut studio, &session, 8089, "state-lost", Running).await;
+    assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("running"), None));
+    left_alone(&mut laptop).await;
+    step_polled(&hub, &who, &mut studio, &session, 8089, "state-lost", Done).await;
+
+    // The program ended by itself: done is done.
+    let session = sent!(8090);
+    studio.send(&came(&session, Some("refused"))).await;
+    let polled = step_polled(&hub, &who, &mut studio, &session, 8090, "state-lost", Done).await;
+    assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("done"), None));
+
+    // The studio's line drops before it says: over as it is back, not caught
+    // for again. Said once it is back, that counts.
+    for (port, said) in [(8091, false), (8092, true)] {
+        let session = sent!(port);
+        studio.close().await;
+        eventually("the studio is away", || !on_line_now(&hub, DESK)).await;
+        studio = on_line(&hub, DESK, &runs).await;
+        if said {
+            studio.send(&came(&session, None)).await;
+            let polled = step_polled(&hub, &who, &mut studio, &session, port, "state-lost", Running).await;
+            assert_eq!(polled["state"], "running", "{polled}");
+            step_polled(&hub, &who, &mut studio, &session, port, "state-lost", Done).await;
+        } else {
+            assert!(step_ends(&hub, &who, &mut studio, &session).await.contains("did not reach Studio"));
+        }
+        left_alone(&mut laptop).await;
+    }
+
+    // One from before says nothing of it: taken for handed on, as ever.
+    studio.close().await;
+    eventually("the studio is away", || !on_line_now(&hub, DESK)).await;
+    studio = on_line(&hub, DESK, &before).await;
+    let session = sent!(8093);
+    let polled = step_polled(&hub, &who, &mut studio, &session, 8093, "state-lost", Running).await;
+    assert_eq!((polled["state"].as_str(), polled["error"].as_str()), (Some("running"), None));
+    hub.stop().await;
 }
 
 /// A second member, no owner, written into the record's file as no command

@@ -137,6 +137,8 @@ pub struct Seen {
     /// What the node said of its catchers of sign-ins' returns, in order.
     pub oauth_capture_states: Vec<pill_proto::wire::OauthCaptureStateFrame>,
     pub oauth_caught: Vec<pill_proto::wire::OauthCaptureCaughtFrame>,
+    /// What it said came of the returns it was given to hand on, in order.
+    pub oauth_delivered: Vec<pill_proto::wire::OauthCaptureDeliveredFrame>,
     pub harness_sign_ins: HashMap<String, pill_proto::wire::HarnessSignInStateFrame>,
     /// The harnesses' model lists the node sent, in order.
     pub harness_models: Vec<pill_proto::wire::HarnessModelsFrame>,
@@ -1236,6 +1238,7 @@ impl Shared {
             }
             NodeFrame::OauthCaptureState(state) => seen.oauth_capture_states.push(state),
             NodeFrame::OauthCaptureCaught(caught) => seen.oauth_caught.push(caught),
+            NodeFrame::OauthCaptureDelivered(delivered) => seen.oauth_delivered.push(delivered),
             NodeFrame::HarnessUpdatesState(state) => {
                 seen.harness_updates.insert(state.id.clone(), state);
             }
@@ -1414,6 +1417,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::HarnessSignInState(state) => format!("harness sign-in {} for {}: {}", state.id, state.harness, state.state),
         NodeFrame::OauthCaptureState(state) => format!("oauth capture {}: {}", state.id, state.state),
         NodeFrame::OauthCaptureCaught(caught) => format!("oauth capture {}: caught", caught.id),
+        NodeFrame::OauthCaptureDelivered(delivered) => format!("oauth return for {}: {}", delivered.id, delivered.reason.as_deref().unwrap_or("delivered")),
         NodeFrame::HarnessUpdatesState(state) => format!("harness updates {} for {}: {}", state.id, state.harness, state.state),
         NodeFrame::SignInEnded(ended) => format!("sign-in {} for {}: {}", ended.id, ended.account, ended.failed.as_deref().unwrap_or("done")),
         NodeFrame::Changes(changes) => format!("changes {}: {} files{}", changes.id, changes.files.len(), changes.error.as_deref().map(|error| format!(" error {}", short(error))).unwrap_or_default()),

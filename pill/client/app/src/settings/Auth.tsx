@@ -793,7 +793,15 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
               </div>
             </Show>
           </Show>
-          <details class="psx" onToggle={(e) => setByFile(e.currentTarget.open)}>
+          <details
+            class="psx"
+            onToggle={(e) => {
+              setByFile(e.currentTarget.open);
+              // What was wrong with a link is said of the link's field alone, never of a token's.
+              setMiss("");
+              if (byLink) setWhy("");
+            }}
+          >
             <summary>
               <Ic i="i-chev" class="ic s" />
               Paste a token or auth file instead

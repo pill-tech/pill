@@ -211,10 +211,12 @@ const ttlOf = (lapsesAt: number | undefined): number => {
  * under way) and catches its return here where it can. The port is tried first, so a page is never opened for one that is
  * taken: then the start names none, and the member's other machines are asked instead. Taken in the moment between, it is
  * started once more that way. A phone's app tries and holds nothing before its page is pressed (`openCaught`): it catches
- * one at a time, and a try would end the one another sign-in waits on.
+ * one at a time, and a try would end the one another sign-in waits on. One not started after one that is over leaves it
+ * over: the link the panel still holds is that one's, which nothing listens for and the hub takes no more.
  */
 export async function startCaught(account: string, provider: string | undefined, start: (port: number | undefined, still: () => boolean) => Promise<StartedSignIn>): Promise<string> {
   if (!captureOffered()) return (await start(undefined, () => true)).why;
+  const wasOver = captureStands({ ...said()[account], elsewhere: browsesElsewhere() }).phase === "ended";
   const freed = forgetCapture(account);
   // Counted as it is called, so of two starts at once only the later is this account's.
   const mine = nowOf(account);
@@ -232,7 +234,10 @@ export async function startCaught(account: string, provider: string | undefined,
     if (found && "busy" in found) put(account, { own: "port_in_use", port: want!.port });
     const got = await start(port, still);
     if (over()) return "";
-    if (got.why) return got.why;
+    if (got.why) {
+      if (wasOver) put(account, { own: undefined, refused: true });
+      return got.why;
+    }
     if (got.link) put(account, { of: signInOf(got.link) });
     const at = loopbackOf(got.link);
     // Nothing comes back here, nothing here can listen for it (the hub's word, or the paste), or its page is to be pressed.
@@ -418,12 +423,14 @@ export function hearCapture(s: OauthCaptureSaid): void {
 
 /**
  * The line opened again: what the hub said of a catcher was said on the last one, and a hub started again holds none. Its
- * greeting says at once how those still waited for stand; until then, and a moment at most, they are only starting.
+ * greeting says at once how those still waited for stand; until then, and a moment at most, they are only starting. Only
+ * what kept the paste away is untrue without it: where the address is asked for already, it goes on being, its field as it
+ * was, until the hub says one listens.
  */
 export function lineOpened(): void {
   flows.clear();
   for (const [account, was] of Object.entries(said())) {
-    if (was.hub === undefined) continue;
+    if (was.hub !== "listening" && (was.hub !== "starting" || was.slow)) continue;
     put(account, { hub: "starting", slow: false });
     boundStarting(account, ANSWER_MOST_MS);
   }

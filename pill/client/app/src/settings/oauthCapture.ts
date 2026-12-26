@@ -123,8 +123,8 @@ const CUT_SHORT = "That link is incomplete. Copy the whole link from the address
 
 /**
  * What is plainly wrong with a link pasted for a return to `redirect`; "" where the hub is to say. Every return carries
- * its `state`, and a `code` or an `error`. One cut short of them is never sent: the hub keeps an account's paste that it
- * cannot tell for a return ("localhost:1455/auth/callback") as its token.
+ * its `state`, and a `code` or an `error`. One cut short of them is never sent: a hub from before keeps an account's paste
+ * that it cannot tell for a return ("localhost:1455/auth/callback") as its token.
  */
 export function linkMiss(link: string, redirect: string | undefined): string {
   if (!link) return "Paste the link first.";
@@ -230,14 +230,15 @@ function noState(): string {
 /** Whether a device that opens the page itself has it, or has it on its way: it is never opened in the browser too. */
 export const pageIsUp = (word: OwnWord): boolean => word === "listening" || word === "starting" || word === "cancelled";
 
-/** Listens a moment and stops: the port it had, or how it could not. */
-async function tryPort(bridge: CaptureBridge, host: OauthCaptureRequest["host"], port: number): Promise<number | "port_in_use" | "unavailable"> {
+/** Listens a moment and stops: the port it had, or how it could not (`unanswered`: not said in time). */
+async function tryPort(bridge: CaptureBridge, host: OauthCaptureRequest["host"], port: number): Promise<number | "port_in_use" | "unavailable" | "unanswered"> {
   const asked = bridge.oauthCaptureStart({ host, port, path: "/", state: noState(), ttl_ms: 5_000 });
   let waited = true;
   // Answered after it was given up on: let go at once, never left holding the port a machine is then asked to have.
   void asked.then((late) => void (!waited && late.status === "listening" && bridge.oauthCaptureCancel(late.id)), () => undefined);
-  const got = await within(asked, { status: "unavailable" });
+  const got = await within<OauthCaptureStarted | null>(asked.catch((): OauthCaptureStarted => ({ status: "unavailable" })), null);
   waited = false;
+  if (!got) return "unanswered";
   if (got.status !== "listening") return got.status === "port_in_use" ? "port_in_use" : "unavailable";
   await within(bridge.oauthCaptureCancel(got.id), { cancelled: false });
   return got.port;
@@ -246,12 +247,15 @@ async function tryPort(bridge: CaptureBridge, host: OauthCaptureRequest["host"],
 /**
  * The port to start a sign-in for, tried before it is started (its catcher needs the `state` only the start gives):
  * `port` while it is free, so a client registered for it is used again; else, where the provider takes any (`any`), one
- * the device picks. `busy`: it is taken here, and nothing else will do. Null: this device catches nothing.
+ * the device picks. `busy`: it is taken here, and nothing else will do. Null: this device catches nothing. One slow to
+ * answer is taken for that, so the member's machines are asked instead; but not where the device opens the page itself (a
+ * phone, still binding its browser): no machine catches for it, and its own start is waited on longer and ends this try.
  */
 export async function portFor(bridge: CaptureBridge, want: { host: OauthCaptureRequest["host"]; port: number; any?: boolean }): Promise<{ port: number } | { busy: true } | null> {
   const first = await tryPort(bridge, want.host, want.port);
   if (typeof first === "number") return { port: first };
-  if (first === "unavailable") return null;
+  if (first === "unanswered" && bridge.oauthCaptureOpens === true) return { port: want.port };
+  if (first === "unavailable" || first === "unanswered") return null;
   if (!want.any) return { busy: true };
   const other = await tryPort(bridge, want.host, 0);
   return typeof other === "number" ? { port: other } : { busy: true };

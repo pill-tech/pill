@@ -25,7 +25,9 @@
 //!
 //! Where the program listens on its machine's loopback for the browser, its
 //! return is caught on the member's own machine and handed to it once
-//! ([`crate::oauth_capture::for_step`]), until the session is over.
+//! ([`crate::oauth_capture::for_step`]), until the session is over. A return
+//! that never got to it ends the session at its next poll, saying why
+//! ([`Lost`]): the program would wait for one that comes no more.
 //!
 //! The hub keeps only which member started which session on which machine,
 //! in memory ([`OwnerStepRegistry`], at most [`OWNER_STEP_REGISTRY_MOST`]):
@@ -64,10 +66,50 @@ const CANCEL_WAIT: Duration = Duration::from_secs(4);
 const INPUT_WAIT: Duration = Duration::from_secs(4);
 /// How long the owner's pasted code may take to reach its session's program.
 const CODE_WAIT: Duration = Duration::from_secs(10);
+/// How long the machine has to say what came of a return it was sent: past
+/// the longest it takes itself, a connection on each loopback, the request
+/// and the answer.
+const ACK_WITHIN: Duration = Duration::from_secs(60);
 /// What a thread that would type a password is told.
 const NO_PASSWORD_BY_A_THREAD: &str = "a password is never given through a thread, which keeps what it is given: call this sign-in off and ask the owner to sign in from Settings, Integrations";
 /// The unknown or another's session, said the same way.
 const NO_SESSION: &str = "that sign-in session is not running: start it again";
+
+/// Why a return never got to the program that waits for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lost {
+    /// Its machine was away, went away before it said, never said, or says
+    /// no sign-in waits for it there.
+    NotReached,
+    /// Nothing listened for it on its machine.
+    NotListening,
+    /// The program did not take it.
+    Refused,
+}
+
+impl Lost {
+    /// It, to the member: `on` is the machine's name. The hub's own words
+    /// alone, so nothing of the return is ever in them.
+    fn said(self, on: &str) -> String {
+        match self {
+            Lost::NotReached => format!("The sign-in came back, but did not reach {on}. Try again."),
+            Lost::NotListening => format!("The sign-in came back, but its program on {on} was no longer waiting for it. Try again."),
+            Lost::Refused => format!("The sign-in came back, but its program on {on} did not accept it. Try again."),
+        }
+    }
+}
+
+/// How the one return a session's program waits for stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handed {
+    /// None came yet.
+    No,
+    /// Sent to its machine then, which has yet to say what came of it.
+    Sent(Instant),
+    /// Its program has it, as far as its machine says.
+    Taken,
+    Lost(Lost),
+}
 
 /// One live session the hub started: whose, where, and what of its output
 /// the hub scrubs again. Nothing it printed.
@@ -94,8 +136,8 @@ struct Kept {
     catching: Option<(OwnerStepCallback, String)>,
     /// The latest of its machine's answers (its `seq`) that said where.
     said_at: u64,
-    /// Its return went to its machine: no other is caught.
-    handed: bool,
+    /// Its return, once one came: no other is caught.
+    handed: Handed,
     created: Instant,
     seen: Instant,
 }
@@ -160,7 +202,7 @@ impl OwnerStepRegistry {
     /// (`takes`). Where `open` has none, a later poll asks again.
     pub(crate) fn catch_at<T>(&self, id: &str, callback: &OwnerStepCallback, seq: u64, takes: impl Fn(&NodeId) -> bool, open: impl FnOnce(&MemberId, &NodeId, Duration) -> Option<(String, T)>) -> Option<T> {
         let mut sessions = self.lock();
-        let kept = sessions.get_mut(id).filter(|kept| !kept.handed && seq >= kept.said_at)?;
+        let kept = sessions.get_mut(id).filter(|kept| kept.handed == Handed::No && seq >= kept.said_at)?;
         kept.said_at = seq;
         if kept.catching.as_ref().is_some_and(|(caught, _)| caught == callback) || !takes(&kept.node) {
             return None;
@@ -173,28 +215,73 @@ impl OwnerStepRegistry {
 
     /// Where the session `id`'s program listens, once, as the return `order`
     /// caught for it is handed over: none, and nothing used up, for an order
-    /// that is not the one it waits for now. Where its machine takes none
-    /// any more (`takes`), it is caught for again by its next poll.
-    pub(crate) fn hand_over(&self, id: &str, order: &str, takes: bool) -> Option<OwnerStepCallback> {
+    /// that is not the one it waits for now. Where its machine takes none any
+    /// more (`takes`), or went away since it was caught, that return is lost.
+    /// A machine that does not say what comes of one (`acks`) is taken to
+    /// have handed it on.
+    pub(crate) fn hand_over(&self, id: &str, order: &str, takes: bool, acks: bool) -> Option<OwnerStepCallback> {
         let mut sessions = self.lock();
-        let kept = sessions.get_mut(id).filter(|kept| !kept.handed && kept.catching.as_ref().is_some_and(|(_, waits)| waits == order))?;
-        let (callback, _) = kept.catching.take()?;
-        kept.handed = takes;
-        takes.then_some(callback)
+        let kept = sessions.get_mut(id).filter(|kept| kept.handed == Handed::No)?;
+        if kept.catching.as_ref().is_some_and(|(_, waits)| waits != order) {
+            return None;
+        }
+        let callback = kept.catching.take().map(|(callback, _)| callback).filter(|_| takes);
+        kept.handed = match callback {
+            None => Handed::Lost(Lost::NotReached),
+            Some(_) if acks => Handed::Sent(Instant::now()),
+            Some(_) => Handed::Taken,
+        };
+        callback
+    }
+
+    /// The return handed over for the session `id` found no line to go on.
+    pub(crate) fn unsent(&self, id: &str) {
+        if let Some(kept) = self.lock().get_mut(id) {
+            kept.handed = Handed::Lost(Lost::NotReached);
+        }
+    }
+
+    /// What came of the return handed over for the session `id`, as `node`,
+    /// the machine it runs on alone, says: `lost`, or taken. Said late, after
+    /// its line dropped, it still counts; said again, it does not.
+    pub(crate) fn delivered(&self, id: &str, node: &NodeId, lost: Option<Lost>) {
+        let mut sessions = self.lock();
+        let waits = |kept: &&mut Kept| &kept.node == node && matches!(kept.handed, Handed::Sent(_) | Handed::Lost(Lost::NotReached));
+        if let Some(kept) = sessions.get_mut(id).filter(waits) {
+            kept.handed = lost.map_or(Handed::Taken, Handed::Lost);
+        }
+    }
+
+    /// Why the session `id`'s return never got to its program, where it did
+    /// not: one its machine says nothing of in [`ACK_WITHIN`] is lost too.
+    fn lost(&self, id: &str) -> Option<Lost> {
+        match self.lock().get(id)?.handed {
+            Handed::Lost(why) => Some(why),
+            Handed::Sent(at) if at.elapsed() >= ACK_WITHIN => Some(Lost::NotReached),
+            _ => None,
+        }
     }
 
     /// `node` went away: the orders its sessions' returns were caught for
     /// under, no longer. A session it still runs as it is back is caught for
-    /// again by its next poll.
+    /// again by its next poll, but for one whose return was on its way: it is
+    /// lost, unless its machine says otherwise once it is back.
     pub(crate) fn uncaught_on(&self, node: &NodeId) -> Vec<String> {
-        self.lock().values_mut().filter(|kept| &kept.node == node).filter_map(|kept| kept.catching.take().map(|(_, order)| order)).collect()
+        let mut orders = Vec::new();
+        for kept in self.lock().values_mut().filter(|kept| &kept.node == node) {
+            if matches!(kept.handed, Handed::Sent(_)) {
+                kept.handed = Handed::Lost(Lost::NotReached);
+            }
+            orders.extend(kept.catching.take().map(|(_, order)| order));
+        }
+        orders
     }
 
     /// A session `member` started on `node`, for tests.
     #[cfg(test)]
     pub(crate) fn add_for_tests(&self, id: &str, member: &MemberId, node: &NodeId) {
         let now = Instant::now();
-        let kept = Kept { member: member.clone(), by: None, node: node.clone(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: false, created: now, seen: now };
+        let kept = Kept { member: member.clone(), by: None, node: node.clone(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: Handed::No, created: now, seen: now };
         self.add(id, kept).unwrap();
     }
 
@@ -382,7 +469,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let presets = run.output_redaction.as_ref().map(|rule| rule.presets.clone()).unwrap_or_default();
             let session_id = format!("ostep_{}", way.fresh_ulid()).to_lowercase();
             let now = Instant::now();
-            way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), integration: target.entry.id.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), presets, accepts_stdin, catching: None, said_at: 0, handed: false, created: now, seen: now })?;
+            way.owner_steps.add(&session_id, Kept { member: member.clone(), by: by.cloned(), node: target.node.clone(), integration: target.entry.id.clone(), profile: target.row.as_ref().map(|row| row.id.to_string()), presets, accepts_stdin, catching: None, said_at: 0, handed: Handed::No, created: now, seen: now })?;
             let op = IntegrationOp::OwnerStepStart { session_id: session_id.clone(), run, step: OwnerStep::Login, timeout_ms: OWNER_STEP_SESSION_MAX_MS, stdin_pipe: accepts_stdin };
             match files.integration(&target.node, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await {
                 Ok(IntegrationResult::OwnerStepStarted { session_id: started }) if started == session_id => Output::IntegrationOwnerStepStarted { session_id },
@@ -409,8 +496,17 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
             let ended = |error: String| Output::IntegrationOwnerStepEvents { session_id: session_id.clone(), state: OwnerStepSessionState::Failed, seq: after_seq, chunks: Vec::new(), parsed: Box::default(), exit_code: None, error: Some(error) };
             match files.integration(&kept.node, op, Duration::from_millis(wait_ms) + ANSWER_GRACE).await {
                 Ok(IntegrationResult::OwnerStepEvents { session_id: polled, state, seq, chunks, parsed, exit_code, error }) if polled == session_id => {
+                    // Its return never got to its program, which waits on for
+                    // it: over, and ended there, so nothing of it is in the
+                    // way of a new one. One that ended by itself says how.
+                    let lost = way.owner_steps.lost(&session_id).filter(|_| !state.is_terminal());
+                    let state = if lost.is_some() { OwnerStepSessionState::Failed } else { state };
                     if state.is_terminal() {
                         let_go(way, &session_id);
+                    }
+                    if lost.is_some() {
+                        let op = IntegrationOp::OwnerStepCancel { session_id: session_id.clone() };
+                        let _ = files.integration(&kept.node, op, CANCEL_WAIT + ANSWER_GRACE).await;
                     }
                     // Signed in, as another account perhaps: what its
                     // server's sessions hold is of before.
@@ -420,6 +516,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                         }
                     }
                     let (chunks, mut parsed, error) = rescrub(chunks, parsed, error, &kept.presets);
+                    let error = lost.map(|lost| lost.said(&files.name_of(&kept.node))).or(error);
                     // The hub's own: no screen or thread is told it.
                     if let Some(callback) = parsed.callback.take().filter(|_| !state.is_terminal()) {
                         crate::oauth_capture::for_step(way, &session_id, &callback, seq).await;
@@ -499,7 +596,7 @@ mod tests {
 
     fn kept(member: &str) -> Kept {
         let now = Instant::now();
-        Kept { member: member.parse().unwrap(), by: None, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: false, created: now, seen: now }
+        Kept { member: member.parse().unwrap(), by: None, node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap(), integration: "github".into(), profile: None, presets: Vec::new(), accepts_stdin: false, catching: None, said_at: 0, handed: Handed::No, created: now, seen: now }
     }
 
     #[test]
@@ -564,19 +661,83 @@ mod tests {
         // Its machine away: caught for again once it is back.
         assert!(registry.uncaught_on(&elsewhere).is_empty());
         assert_eq!(registry.uncaught_on(&node), ["3"]);
-        assert!(registry.hand_over("ostep_a", "3", true).is_none());
-        assert!(catch("ostep_a", "s2", 3, "4").is_some());
-        // Gone as its return came: nothing is used up.
-        assert!(registry.hand_over("ostep_a", "4", false).is_none());
         assert!(catch("ostep_a", "s2", 3, "5").is_some());
-        assert!(registry.hand_over("ostep_a", "4", true).is_none() && registry.hand_over("ostep_b", "5", true).is_none());
-        assert_eq!(registry.hand_over("ostep_a", "5", true), Some(at("s2")));
-        assert!(registry.hand_over("ostep_a", "5", true).is_none(), "once");
+        assert!(registry.hand_over("ostep_a", "4", true, true).is_none() && registry.hand_over("ostep_b", "5", true, true).is_none());
+        assert_eq!(registry.lost("ostep_a"), None, "nothing used up");
+        assert_eq!(registry.hand_over("ostep_a", "5", true, true), Some(at("s2")));
+        assert!(registry.hand_over("ostep_a", "5", true, true).is_none(), "once");
         assert!(catch("ostep_a", "s3", 9, "6").is_none(), "and none after it");
         // One with no time left.
         let Some(created) = Instant::now().checked_sub(Duration::from_millis(OWNER_STEP_SESSION_MAX_MS + 1)) else { return };
         registry.add("ostep_c", Kept { created, ..kept(OWNER) }).unwrap();
         assert!(catch("ostep_c", "s", 1, "7").is_none());
+    }
+
+    /// What became of a return handed over: its own machine's word alone, a
+    /// line that dropped, or none in time. None lost is waited on.
+    #[test]
+    fn a_return_that_never_got_to_its_program_is_known_to_be_lost() {
+        let node = kept(OWNER).node;
+        let elsewhere: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap();
+        let at = OwnerStepCallback { host: "localhost".into(), port: 8085, path: "/cb".into(), state: "s".into() };
+        let caught = || {
+            let registry = OwnerStepRegistry::default();
+            registry.add("ostep_a", kept(OWNER)).unwrap();
+            registry.catch_at("ostep_a", &at, 1, |_| true, |_, _, _| Some(("1".to_owned(), ()))).unwrap();
+            registry
+        };
+        let sent = |acks: bool| {
+            let registry = caught();
+            assert!(registry.hand_over("ostep_a", "1", true, acks).is_some());
+            assert_eq!(registry.lost("ostep_a"), None);
+            registry
+        };
+
+        let registry = sent(true);
+        registry.delivered("ostep_a", &elsewhere, Some(Lost::Refused));
+        registry.delivered("ostep_b", &node, Some(Lost::Refused));
+        assert_eq!(registry.lost("ostep_a"), None, "another machine's word, or of another sign-in");
+        registry.delivered("ostep_a", &node, Some(Lost::NotListening));
+        assert_eq!(registry.lost("ostep_a"), Some(Lost::NotListening));
+        registry.delivered("ostep_a", &node, None);
+        assert_eq!(registry.lost("ostep_a"), Some(Lost::NotListening), "said once");
+
+        let registry = sent(true);
+        registry.delivered("ostep_a", &node, None);
+        registry.uncaught_on(&node);
+        assert_eq!(registry.lost("ostep_a"), None, "taken: its machine may go");
+
+        // Its line dropped before it said: lost, unless it says so yet.
+        for (said, stands) in [(None, None), (Some(Lost::Refused), Some(Lost::Refused))] {
+            let registry = sent(true);
+            assert!(registry.uncaught_on(&elsewhere).is_empty() && registry.lost("ostep_a").is_none());
+            registry.uncaught_on(&node);
+            assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
+            registry.delivered("ostep_a", &node, said);
+            assert_eq!(registry.lost("ostep_a"), stands);
+        }
+        let registry = sent(true);
+        registry.unsent("ostep_a");
+        assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
+
+        // Away as its return came, before or after that was noted.
+        let registry = caught();
+        assert!(registry.hand_over("ostep_a", "1", false, true).is_none());
+        assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
+        let registry = caught();
+        registry.uncaught_on(&node);
+        assert!(registry.hand_over("ostep_a", "1", true, true).is_none());
+        assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
+
+        // No word in time; and a machine from before, which says none.
+        let registry = sent(true);
+        if let Some(long_ago) = Instant::now().checked_sub(ACK_WITHIN) {
+            registry.lock().get_mut("ostep_a").unwrap().handed = Handed::Sent(long_ago);
+            assert_eq!(registry.lost("ostep_a"), Some(Lost::NotReached));
+        }
+        let registry = sent(false);
+        registry.uncaught_on(&node);
+        assert_eq!(registry.lost("ostep_a"), None);
     }
 
     /// `itm_01MA7KBN3MNKNZXSTJW38FBPSA` (P2-2): a background check leaves a

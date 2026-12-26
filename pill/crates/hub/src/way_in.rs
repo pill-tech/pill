@@ -10974,7 +10974,9 @@ fn blank_what_the_hub_fills(command: &mut Command) {
 }
 
 /// Whether what was pasted is the address a hub-run sign-in landed on, or
-/// its code, rather than a token or an auth file.
+/// its code, rather than a token or an auth file. One on this machine is
+/// without its `http://` too, and cut off before its `?`: `code_of` says it
+/// is not whole.
 fn looks_like_return(pasted: &str) -> bool {
     let pasted = pasted.trim();
     !pasted.starts_with('{')
@@ -10984,7 +10986,8 @@ fn looks_like_return(pasted: &str) -> bool {
             || pasted.contains("state=")
             || pasted.starts_with("4/")
             // Claude's `code#state`.
-            || (pasted.contains('#') && !pasted.contains(char::is_whitespace)))
+            || (pasted.contains('#') && !pasted.contains(char::is_whitespace))
+            || crate::oauth::names_this_machine(pasted))
 }
 
 /// Whether what was pasted is an address a browser was sent back to at the
@@ -11026,11 +11029,12 @@ fn run_shape(descriptor: &crate::providers::Descriptor, asked: Option<pill_proto
 }
 
 /// Whether what was pasted is what an OAuth sign-in hands back rather
-/// than a token: the address a browser landed on (`looks_like_redirect`),
-/// or Claude's `code#state`, the code and state its page shows, joined by
-/// one `#`. A token or an auth file never is.
+/// than a token: the address a browser landed on (`looks_like_redirect`, or
+/// one on this machine without its `http://`), or Claude's `code#state`, the
+/// code and state its page shows, joined by one `#`. A token or an auth file
+/// never is.
 fn looks_like_oauth_paste(pasted: &str) -> bool {
-    looks_like_redirect(pasted) || looks_like_code_and_state(pasted)
+    looks_like_redirect(pasted) || crate::oauth::names_this_machine(pasted) || looks_like_code_and_state(pasted)
 }
 
 /// Claude's `code#state`: two runs of URL-safe characters, joined by one `#`.
@@ -12239,7 +12243,7 @@ mod tests {
             assert_eq!(super::api_trial(base, pill_proto::ApiWire::OpenaiCompatible, &models, "k").list_path, None, "{base}");
         }
     }
-    use super::{looks_like_oauth_paste, looks_like_redirect, recorded_uncertain, Unsent};
+    use super::{looks_like_oauth_paste, looks_like_redirect, looks_like_return, recorded_uncertain, Unsent};
 
     fn minted(key: &str, person: Option<&str>) -> crate::oauth::Minted {
         crate::oauth::Minted { api_key: key.into(), base_url: "https://api.meta.ai/v1".into(), tier: None, tier_name: None, paid: None, expires_at: None, person: person.map(str::to_owned) }
@@ -12372,6 +12376,18 @@ mod tests {
         }
         for token in ["ya29.a0AfB_byC", "sk-ant-oat01-abc", "{\"claudeAiOauth\":{}}", "4/0Ab-code", "https://example.com/docs", "code=abc"] {
             assert!(!looks_like_redirect(token), "{token}");
+        }
+    }
+
+    /// `#75680`: a return cut off before its `?`, copied as an address bar
+    /// shows it, was kept as the account's token.
+    #[test]
+    fn a_return_cut_short_without_its_scheme_is_never_taken_for_a_token() {
+        for cut in ["localhost:1455/auth/callback", "127.0.0.1:51121/", "[::1]:1455/auth/callback", "localhost:1455", " LOCALHOST:1455/auth/callback ", "\"localhost:1455/auth/callback\"", "127.0.0.1", "http://localhost:1455/auth/callback"] {
+            assert!(looks_like_return(cut) && looks_like_oauth_paste(cut), "{cut}");
+        }
+        for token in ["ya29.a0AfB_byC", "sk-ant-oat01-abc", "eyJhbGciOi.eyJzdWIi.c2ln", "localhosted-token", "localhost:token", "127.0.0.1x", "{\"tokens\":{\"access_token\":\"localhost:1455/\"}}"] {
+            assert!(!looks_like_return(token) && !looks_like_oauth_paste(token), "{token}");
         }
     }
 

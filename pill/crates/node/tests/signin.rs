@@ -142,7 +142,7 @@ async fn muses_own_account_is_asked_from_the_app_through_the_hub() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_ins_return_is_caught_on_the_machines_loopback_for_the_hub() {
-    use pill_proto::wire::{OauthCaptureCancel, OauthCaptureOrder};
+    use pill_proto::wire::{OauthCaptureCancel, OauthCaptureDeliver, OauthCaptureOrder};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let scratch = Scratch::new("oauth-capture");
     let hub = Hub::start().await;
@@ -177,5 +177,12 @@ async fn a_sign_ins_return_is_caught_on_the_machines_loopback_for_the_hub() {
     assert!(hub.send(&HubFrame::OauthCaptureCancel(OauthCaptureCancel { id: "two".into() })));
     hub.wait("its end", SOON, |seen| seen.oauth_capture_states.iter().any(|said| said.id == "two" && said.state == "closed").then_some(())).await;
     assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());
+
+    // A return for a program's sign-in that does not run here: said so.
+    let lost = OauthCaptureDeliver { id: "ostep_none".into(), host: "127.0.0.1".into(), port, path: "/callback".into(), query: "code=lost-code&state=state-0123456789".into() };
+    assert!(hub.send(&HubFrame::OauthCaptureDeliver(lost)));
+    let said = hub.wait("what came of it", SOON, |seen| seen.oauth_delivered.first().cloned()).await;
+    assert_eq!((said.id.as_str(), said.ok, said.reason.as_deref()), ("ostep_none", false, Some("not_waiting")));
+    assert!(!node.log().contains("lost-code") && !node.log().contains("state-0123456789"), "nor is one not handed on");
     node.stop();
 }

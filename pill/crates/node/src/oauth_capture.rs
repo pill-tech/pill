@@ -28,7 +28,10 @@
 //! A return caught elsewhere, for a sign-in this node runs, is handed to
 //! that sign-in's own program here ([`deliver`]): one `GET` to the loopback
 //! address the program printed ([`crate::integrations::callback_for`]), and
-//! nothing the hub may choose but the query. Never a tunnel.
+//! nothing the hub may choose but the query. Never a tunnel. What came of it
+//! is said back in one of a few words
+//! ([`NodeFrame::OauthCaptureDelivered`]), so nobody waits for a sign-in
+//! whose return was lost.
 //!
 //! [`HubFrame::OauthCapture`]: pill_proto::wire::HubFrame::OauthCapture
 
@@ -42,8 +45,8 @@ use std::time::Duration;
 use pill_proto::integrations_exec::OwnerStepCallback;
 use pill_proto::oauth_page::{PAGE_STYLE, Returned};
 use pill_proto::wire::{
-    oauth_state_of, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureDeliver, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_CLOSED, OAUTH_CAPTURE_ERROR, OAUTH_CAPTURE_LISTENING,
-    OAUTH_CAPTURE_PORT_IN_USE, OAUTH_CAPTURE_QUERY_MOST, OAUTH_CAPTURE_TTL_MOST_MS,
+    oauth_state_of, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureDeliver, OauthCaptureDeliveredFrame, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_CLOSED, OAUTH_CAPTURE_ERROR,
+    OAUTH_CAPTURE_LISTENING, OAUTH_CAPTURE_PORT_IN_USE, OAUTH_CAPTURE_QUERY_MOST, OAUTH_CAPTURE_TTL_MOST_MS, OAUTH_DELIVERY_NOT_LISTENING, OAUTH_DELIVERY_NOT_WAITING, OAUTH_DELIVERY_REFUSED,
 };
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -87,6 +90,8 @@ const DELIVER_ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// The most of its answer read, to its end: nothing is done with it, but a
 /// program cut off while it writes one may fail its sign-in.
 const DELIVER_ANSWER_MOST: usize = 64 * 1024;
+/// How much of it says its status: `HTTP/1.1 200`.
+const STATUS_LINE: usize = 12;
 /// How many free ports the OS is asked for until one is free on both
 /// loopbacks.
 const PORT_TRIES: usize = 8;
@@ -157,32 +162,58 @@ pub fn cancel(id: &str) {
 }
 
 /// Hand a return caught on another machine to the program of the live
-/// sign-in it names, that waits for it on this one's loopback.
-pub fn deliver(order: OauthCaptureDeliver) {
+/// sign-in it names, that waits for it on this one's loopback, and tell the
+/// hub what came of it.
+pub fn deliver(node: &Arc<Node>, order: OauthCaptureDeliver) {
+    let to = node.clone();
+    deliver_saying(order, move |frame| to.link.send(frame));
+}
+
+/// [`deliver`], what came of it said to `say`, once.
+pub(crate) fn deliver_saying(order: OauthCaptureDeliver, say: impl FnOnce(NodeFrame) + Send + 'static) {
     tokio::spawn(async move {
         // Never the query, nor why in words that might hold it.
-        match delivered(&order).await {
-            Ok(()) => tracing::info!(session = %order.id, port = order.port, "a sign-in's return was handed to its program"),
-            Err(why) => tracing::warn!(session = %order.id, port = order.port, why, "a sign-in's return was not handed to its program"),
-        }
+        let lost = match delivered(&order).await {
+            Ok(()) => {
+                tracing::info!(session = %order.id, port = order.port, "a sign-in's return was handed to its program");
+                None
+            }
+            Err(Undelivered { reason, why }) => {
+                tracing::warn!(session = %order.id, port = order.port, why, "a sign-in's return was not handed to its program");
+                Some(reason.to_owned())
+            }
+        };
+        say(NodeFrame::OauthCaptureDelivered(OauthCaptureDeliveredFrame { id: order.id, ok: lost.is_none(), reason: lost }));
     });
 }
 
-async fn delivered(order: &OauthCaptureDeliver) -> Result<(), &'static str> {
+/// Why a return was not handed on: the word for the hub
+/// ([`OauthCaptureDeliveredFrame::reason`]), and this machine's log's own.
+#[derive(Debug, PartialEq, Eq)]
+struct Undelivered {
+    reason: &'static str,
+    why: &'static str,
+}
+
+async fn delivered(order: &OauthCaptureDeliver) -> Result<(), Undelivered> {
+    let not_waiting = |why| Undelivered { reason: OAUTH_DELIVERY_NOT_WAITING, why };
     // It is written into a request line: one word of plain text.
     if order.query.is_empty() || order.query.len() > OAUTH_CAPTURE_QUERY_MOST || !order.query.bytes().all(|b| b.is_ascii_graphic() && b != b'#') {
-        return Err("it is no query");
+        return Err(not_waiting("it is no query"));
     }
     // Used up here, before anything is dialed: a second is refused.
-    let to = crate::integrations::callback_for(order)?;
+    let to = crate::integrations::callback_for(order).map_err(not_waiting)?;
     hand_on(&to, &order.query).await
 }
 
 /// One `GET` to where a sign-in's program listens, and its answer read and
-/// let go. The address is the one this node read from the program itself:
-/// `localhost` is whichever loopback it listens on, `127.0.0.1` that alone,
-/// as a browser takes them.
-async fn hand_on(to: &OwnerStepCallback, query: &str) -> Result<(), &'static str> {
+/// let go but for its status: one that says the request was in error leaves
+/// a program that waits on, for a return that will not come again. One that
+/// answers nothing took it: many end as they have the code. The address is
+/// the one this node read from the program itself: `localhost` is whichever
+/// loopback it listens on, `127.0.0.1` that alone, as a browser takes them.
+async fn hand_on(to: &OwnerStepCallback, query: &str) -> Result<(), Undelivered> {
+    let refused = |why| Undelivered { reason: OAUTH_DELIVERY_REFUSED, why };
     let mut line = None;
     let ips: &[IpAddr] = if to.host == "localhost" { &[V4, V6] } else { &[V4] };
     for &ip in ips {
@@ -191,20 +222,34 @@ async fn hand_on(to: &OwnerStepCallback, query: &str) -> Result<(), &'static str
             break;
         }
     }
-    let mut line = line.ok_or("nothing listens on its port")?;
+    let mut line = line.ok_or(Undelivered { reason: OAUTH_DELIVERY_NOT_LISTENING, why: "nothing listens on its port" })?;
     let request = format!("GET {}?{query} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n", to.path, to.host, to.port);
-    timeout(DELIVER_WITHIN, line.write_all(request.as_bytes())).await.ok().and_then(Result::ok).ok_or("its program did not take it")?;
+    timeout(DELIVER_WITHIN, line.write_all(request.as_bytes())).await.ok().and_then(Result::ok).ok_or_else(|| refused("its program did not take it"))?;
+    let mut head = Vec::with_capacity(STATUS_LINE);
     let answered = async {
         let (mut some, mut left) = ([0u8; 4096], DELIVER_ANSWER_MOST);
         while left > 0 {
             match line.read(&mut some).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) => left = left.saturating_sub(n),
+                Ok(n) => {
+                    head.extend_from_slice(&some[..n.min(STATUS_LINE - head.len())]);
+                    left = left.saturating_sub(n);
+                }
             }
         }
     };
     let _ = timeout(DELIVER_ANSWER_WITHIN, answered).await;
-    Ok(())
+    match status_of(&head) {
+        Some(400..) => Err(refused("its program answered with an error")),
+        _ => Ok(()),
+    }
+}
+
+/// The status an HTTP answer begins with, if it is one.
+fn status_of(head: &[u8]) -> Option<u16> {
+    let rest = head.strip_prefix(b"HTTP/1.")?;
+    let [_, b' ', status @ ..] = rest else { return None };
+    std::str::from_utf8(status.get(..3)?).ok()?.parse().ok()
 }
 
 fn state(id: &str, state: &str, bound_port: Option<u16>, detail: Option<String>) -> NodeFrame {
@@ -808,6 +853,13 @@ mod tests {
 
     async fn closed(port: u16) -> bool {
         TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err()
+    }
+
+    #[test]
+    fn an_answers_status_is_read_from_its_first_line_alone() {
+        for (head, status) in [("HTTP/1.1 200", Some(200)), ("HTTP/1.0 404 Not Found", Some(404)), ("HTTP/1.1 50", None), ("HTTP/1.1  40", None), ("HTTP/2 404", None), ("<p>404</p>", None), ("", None)] {
+            assert_eq!(status_of(head.as_bytes()), status, "{head:?}");
+        }
     }
 
     /// A program that writes its page in pieces is let finish it: cut off

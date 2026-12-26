@@ -1808,6 +1808,7 @@ mod tests {
 
     #[cfg(unix)]
     use pill_proto::integrations_exec::IntegrationOp;
+    use pill_proto::wire::NodeFrame;
 
     #[cfg(unix)]
     use super::super::{in_line, Clipboard};
@@ -2000,6 +2001,25 @@ mod tests {
         OauthCaptureDeliver { id: session.into(), host: host.into(), port, path: "/callback".into(), query: query.into() }
     }
 
+    /// Hands `order` on: what this machine says came of it.
+    #[cfg(unix)]
+    fn hands(order: OauthCaptureDeliver) -> tokio::sync::oneshot::Receiver<NodeFrame> {
+        let (say, said) = tokio::sync::oneshot::channel();
+        crate::oauth_capture::deliver_saying(order, move |frame| drop(say.send(frame)));
+        said
+    }
+
+    /// What came of it, as the hub is told: the session, and why not.
+    #[cfg(unix)]
+    async fn came(said: tokio::sync::oneshot::Receiver<NodeFrame>) -> (String, Option<String>) {
+        let frame = tokio::time::timeout(Duration::from_secs(20), said).await.expect("it is said in time").expect("it is said");
+        let whole = format!("{frame:?} {}", serde_json::to_string(&frame).unwrap());
+        assert!(!whole.contains("the-code") && !whole.contains("st-0123456789"), "nothing of the return: {whole}");
+        let NodeFrame::OauthCaptureDelivered(said) = frame else { panic!("{frame:?}") };
+        assert_eq!(said.ok, said.reason.is_none());
+        (said.id, said.reason)
+    }
+
     /// The program's one request, and the answer it gives.
     #[cfg(unix)]
     async fn takes_one(listener: &tokio::net::TcpListener) -> String {
@@ -2045,17 +2065,21 @@ mod tests {
             brings(&session, "127.0.0.1", port, &format!("{TRUE}#x")),
             brings(&session, "127.0.0.1", port, &format!("{TRUE}&pad={}", "x".repeat(pill_proto::wire::OAUTH_CAPTURE_QUERY_MOST))),
         ] {
-            crate::oauth_capture::deliver(bad);
+            let id = bad.id.clone();
+            assert_eq!(came(hands(bad)).await, (id, Some("not_waiting".into())));
         }
         handed_nothing(&listener).await;
         handed_nothing(&other).await;
 
         // None of them used it up. Two at once: one is let through.
-        crate::oauth_capture::deliver(good.clone());
-        crate::oauth_capture::deliver(good.clone());
+        let said = [hands(good.clone()), hands(good.clone())];
         assert_eq!(takes_one(&listener).await, format!("GET /callback?{TRUE} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"));
         handed_nothing(&listener).await;
-        crate::oauth_capture::deliver(good.clone());
+        let [one, other] = said;
+        let mut said = [came(one).await.1, came(other).await.1];
+        said.sort();
+        assert_eq!(said, [None, Some("not_waiting".into())], "the one let through was taken");
+        assert_eq!(came(hands(good.clone())).await.1.as_deref(), Some("not_waiting"));
         handed_nothing(&listener).await;
         assert_eq!(callback_for(&good), Err("that sign-in had its return already"));
         runner.answer(IntegrationOp::OwnerStepCancel { session_id: session.clone() }).await;
@@ -2070,6 +2094,43 @@ mod tests {
         live.cancel.send_replace(false);
         assert_eq!(callback_for(&brings(&session, "127.0.0.1", port, TRUE)), Err("that sign-in has ended"));
         drop(runner);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A program that stopped listening, one that answers with an error and
+    /// waits on, one that hangs up, and one that ends with no answer as it
+    /// has the code: the hub is told which of them had its return.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_came_of_a_return_is_said_to_the_hub() {
+        const TRUE: &str = "code=the-code&state=st-0123456789";
+        let dir = scratch("came");
+        for (name, answer, wanted) in [
+            ("gone", None, Some("not_listening")),
+            ("errs", Some("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"), Some("refused")),
+            ("fails", Some("HTTP/1.0 500 the-code\r\n\r\nthe-code"), Some("refused")),
+            ("moves", Some("HTTP/1.1 302 Found\r\nlocation: https://example.com/\r\n\r\n"), None),
+            ("ends", Some(""), None),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (runner, session) = waits_at(&dir, name, "127.0.0.1", port).await;
+            let program = answer.map(|answer| {
+                tokio::spawn(async move {
+                    let (mut line, _) = listener.accept().await.unwrap();
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        assert_ne!(line.read_buf(&mut head).await.unwrap(), 0);
+                    }
+                    line.write_all(answer.as_bytes()).await.unwrap();
+                })
+            });
+            assert_eq!(came(hands(brings(&session, "127.0.0.1", port, TRUE))).await, (session.clone(), wanted.map(Into::into)), "{name}");
+            if let Some(program) = program {
+                program.await.unwrap();
+            }
+            runner.answer(IntegrationOp::OwnerStepCancel { session_id: session }).await;
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2095,7 +2156,7 @@ mod tests {
         let session = id("logs");
         start(&runner, &session, spec("ex-logs"), 30_000).await;
         poll_until(&runner, &session, |parsed, _| parsed.callback.is_some()).await;
-        crate::oauth_capture::deliver(brings(&session, "127.0.0.1", port, &format!("code={CODE}&state=st-0123456789")));
+        let _said = hands(brings(&session, "127.0.0.1", port, &format!("code={CODE}&state=st-0123456789")));
         let head = takes_one(&listener).await;
         let line = head.lines().next().unwrap();
         assert!(line.contains(CODE), "it is handed the code as it came: {line}");
@@ -2122,7 +2183,7 @@ mod tests {
         }
         let dir = scratch("callback4");
         let (runner, session) = waits_at(&dir, "four", "127.0.0.1", port).await;
-        crate::oauth_capture::deliver(brings(&session, "127.0.0.1", port, "code=the-code&state=st-0123456789"));
+        assert_eq!(came(hands(brings(&session, "127.0.0.1", port, "code=the-code&state=st-0123456789"))).await.1.as_deref(), Some("not_listening"));
         handed_nothing(&listener).await;
         runner.answer(IntegrationOp::OwnerStepCancel { session_id: session }).await;
         let _ = std::fs::remove_dir_all(dir);
@@ -2140,9 +2201,10 @@ mod tests {
         }
         let dir = scratch("callback6");
         let (runner, session) = waits_at(&dir, "six", "localhost", port).await;
-        crate::oauth_capture::deliver(brings(&session, "localhost", port, "error=access_denied&state=st-0123456789"));
+        let said = hands(brings(&session, "localhost", port, "error=access_denied&state=st-0123456789"));
         let head = takes_one(&listener).await;
         assert!(head.starts_with("GET /callback?error=access_denied&state=st-0123456789 HTTP/1.1\r\n") && head.contains(&format!("\r\nHost: localhost:{port}\r\n")), "{head}");
+        assert_eq!(came(said).await.1, None);
         runner.answer(IntegrationOp::OwnerStepCancel { session_id: session }).await;
         let _ = std::fs::remove_dir_all(dir);
     }

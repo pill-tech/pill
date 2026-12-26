@@ -802,7 +802,7 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: 
     }
     // One caught on another machine, for a sign-in's program on this one.
     if let HubFrame::OauthCaptureDeliver(order) = frame {
-        crate::oauth_capture::deliver(order);
+        crate::oauth_capture::deliver(node, order);
         return;
     }
     if let HubFrame::LookAround(order) = frame {

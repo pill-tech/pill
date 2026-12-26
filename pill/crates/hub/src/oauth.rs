@@ -228,6 +228,27 @@ pub fn code_of_for(pasted: &str, flow: &Flow, descriptor: &Descriptor) -> Result
     code_of_from(pasted, flow, issuer_of(descriptor).as_deref())
 }
 
+/// Whether what was pasted is an address on this machine, with its
+/// `http://` or, as an address bar shows one, without: `localhost`,
+/// `127.0.0.1` or `[::1]`, then its port, its path, or nothing more. Cut off
+/// before its `?` it carries nothing, and no code, token or auth file reads
+/// so.
+pub(crate) fn names_this_machine(pasted: &str) -> bool {
+    let lower = pasted.trim().trim_matches(['"', '\'', '<', '>']).to_ascii_lowercase();
+    let rest = ["http://", "https://"].iter().find_map(|scheme| lower.strip_prefix(scheme)).unwrap_or(&lower);
+    let at = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match at.strip_prefix('[').and_then(|v6| v6.split_once(']')) {
+        Some((host, "")) => (host, ""),
+        Some((host, after)) => match after.strip_prefix(':') {
+            Some(port) => (host, port),
+            None => return false,
+        },
+        None => at.split_once(':').unwrap_or((at, "")),
+    };
+    let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    loopback && port.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn code_of_from(pasted: &str, flow: &Flow, issuer: Option<&str>) -> Result<String, String> {
     let pasted = pasted.trim().trim_matches(['"', '\'', '<', '>']);
     if pasted.is_empty() {
@@ -253,8 +274,9 @@ fn code_of_from(pasted: &str, flow: &Flow, issuer: Option<&str>) -> Result<Strin
         None
     };
     let Some(query) = query else {
-        // A bare code: nothing to check it by but the provider.
-        if pasted.chars().any(|c| c.is_whitespace() || c == '&' || c == '=') {
+        // A bare code: nothing to check it by but the provider. Never the
+        // address itself, cut off before what it brings back.
+        if names_this_machine(pasted) || pasted.chars().any(|c| c.is_whitespace() || c == '&' || c == '=') {
             return Err("that is not a sign-in code: paste the whole address the browser landed on".into());
         }
         return Ok(pasted.to_owned());
@@ -887,6 +909,10 @@ mod tests {
         assert!(code_of(&format!("http://x/?state={state}&error=access_denied"), &flow).unwrap_err().contains("access_denied"));
         assert!(code_of(&format!("http://x/?state={state}"), &flow).unwrap_err().contains("no sign-in code"));
         assert!(code_of("two words", &flow).is_err());
+        // Cut off before its `?`: its address is no code, with its scheme or not.
+        for cut in ["localhost:51121/oauth-callback", "127.0.0.1:51121/", "[::1]:51121/", "http://127.0.0.1:51121/", "<localhost:51121>"] {
+            assert!(code_of(cut, &flow).unwrap_err().contains("paste the whole address"), "{cut}");
+        }
         assert!(code_of("", &flow).is_err());
     }
 

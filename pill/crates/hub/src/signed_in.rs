@@ -514,6 +514,10 @@ impl Held {
             if token.is_empty() || token.chars().any(char::is_whitespace) {
                 return Err("a token has no spaces in it: paste the token alone, or the whole auth file".into());
             }
+            // Whatever was given beside it: an address is no token.
+            if crate::oauth::names_this_machine(token) {
+                return Err("that is the address the browser landed on, not a token: paste the token alone, or the whole auth file".into());
+            }
             Held::token(token.to_owned())
         };
         let given = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
@@ -981,6 +985,25 @@ pub(crate) mod tests {
         assert!(Held::from_pasted("{broken", &Beside::default(), 0).is_err());
         // The secrets never show in a debug print.
         assert!(!format!("{held:?}").contains("\"a\""));
+    }
+
+    /// `#75680`: the address a sign-in lands on, whole or cut short, with a
+    /// refresh token beside it or not, is kept as nobody's token.
+    #[test]
+    fn an_address_on_this_machine_is_never_kept_as_a_token() {
+        let with_refresh = Beside { refresh_token: Some("1//refresh-x".into()), ..Beside::default() };
+        for address in ["localhost:1455/auth/callback", "127.0.0.1:51121/", "[::1]:1455/auth/callback", "localhost:1455", "http://localhost:1455/auth/callback", "Bearer localhost:1455/auth/callback"] {
+            for beside in [&Beside::default(), &with_refresh] {
+                assert!(Held::from_pasted(address, beside, 0).unwrap_err().contains("not a token"), "{address}");
+            }
+        }
+        for token in ["ya29.a0AfB_byC", "sk-ant-oat01-abc_DEF-123", "eyJhbGciOi.eyJzdWIi.c2ln", "4/0Ab-code", "opaque:token/with+parts="] {
+            for beside in [&Beside::default(), &with_refresh] {
+                assert_eq!(Held::from_pasted(token, beside, 0).unwrap().access, token);
+            }
+        }
+        let file = r#"{"tokens":{"access_token":"at-1","refresh_token":"rt-1","account_id":"acc"}}"#;
+        assert_eq!(Held::from_pasted(file, &Beside::default(), 0).unwrap().access, "at-1");
     }
 
     #[test]

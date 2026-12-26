@@ -92,6 +92,7 @@ pub mod subscriptions;
 pub mod vault_lease;
 pub mod preflight;
 pub mod docusign_envelopes;
+pub(crate) use owner_step::Lost;
 pub use owner_step::{OwnerStepRegistry, OWNER_STEP_POLL_WAIT_DEFAULT_MS, OWNER_STEP_REGISTRY_MOST};
 pub use stripe_link::WALLET_LIST_READ;
 

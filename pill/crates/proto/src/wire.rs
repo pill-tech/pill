@@ -350,6 +350,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE,
     OAUTH_CALLBACK_DELIVER_FEATURE,
+    OAUTH_CALLBACK_ACK_FEATURE,
     crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE,
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
 ];
@@ -645,6 +646,12 @@ pub const OAUTH_CAPTURE_FEATURE: &str = "oauth_capture";
 /// sandbox with no browser of its own above all. A node without it is never
 /// sent one, and nothing is caught for its sign-ins.
 pub const OAUTH_CALLBACK_DELIVER_FEATURE: &str = "oauth_callback_deliver";
+
+/// `oauth_callback_ack`: the node says what came of each return it was given
+/// to hand on ([`NodeFrame::OauthCaptureDelivered`]). Every node does. From
+/// one without it the hub hears nothing, and takes a return sent for one
+/// handed on.
+pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 
 /// Features a node says only when its machine can ([`FILES_REVEAL_FEATURE`],
 /// [`OAUTH_CAPTURE_FEATURE`],
@@ -1060,6 +1067,10 @@ pub enum NodeFrame {
     /// The one return a [`HubFrame::OauthCapture`] waited for, under its
     /// id: the listener is closed already.
     OauthCaptureCaught(OauthCaptureCaughtFrame),
+    /// What came of a [`HubFrame::OauthCaptureDeliver`], once, under its
+    /// session's id. A node says it where it says
+    /// [`OAUTH_CALLBACK_ACK_FEATURE`]; a hub from before passes it over.
+    OauthCaptureDelivered(OauthCaptureDeliveredFrame),
     /// The answer to [`HubFrame::RevealFile`]: the path shown, or why not.
     FileRevealed(FileRevealed),
     /// The answer to [`HubFrame::FileStat`].
@@ -2398,7 +2409,8 @@ pub enum HubFrame {
     /// The return caught on a machine the member browses on, for a live
     /// sign-in this node runs: one `GET`, to the loopback address that
     /// sign-in's own program printed, once. The node holds it to what it
-    /// read itself and to nothing the hub says. Only to a node that says
+    /// read itself and to nothing the hub says. Answered by
+    /// [`NodeFrame::OauthCaptureDelivered`]. Only to a node that says
     /// [`OAUTH_CALLBACK_DELIVER_FEATURE`].
     OauthCaptureDeliver(OauthCaptureDeliver),
     /// Show a path in the desktop's file manager on the node's machine,
@@ -7031,6 +7043,31 @@ impl std::fmt::Debug for OauthCaptureDeliver {
     }
 }
 
+/// Nothing listened at the program's address any more
+/// ([`OauthCaptureDeliveredFrame::reason`]).
+pub const OAUTH_DELIVERY_NOT_LISTENING: &str = "not_listening";
+/// The program did not take the request, or answered it with an error.
+pub const OAUTH_DELIVERY_REFUSED: &str = "refused";
+/// No sign-in there waits for that return: it ended, had one already, or
+/// its program listens elsewhere now.
+pub const OAUTH_DELIVERY_NOT_WAITING: &str = "not_waiting";
+
+/// What came of one return handed to a program
+/// ([`NodeFrame::OauthCaptureDelivered`]). Why not is one of a few words,
+/// never a sentence: nothing of the return, nor of what the program
+/// answered, can be in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OauthCaptureDeliveredFrame {
+    /// The [`OauthCaptureDeliver`]'s: the live sign-in's session id.
+    pub id: String,
+    /// Its program took it.
+    pub ok: bool,
+    /// Why not: [`OAUTH_DELIVERY_NOT_LISTENING`], [`OAUTH_DELIVERY_REFUSED`]
+    /// or [`OAUTH_DELIVERY_NOT_WAITING`]; open, for a newer node's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A plain-HTTP loopback address's host, port and path; none for any other
 /// address, or one with a user, a query or a fragment.
 pub fn oauth_loopback_of(redirect_uri: &str) -> Option<(String, u16, String)> {
@@ -10219,6 +10256,7 @@ mod tests {
             }),
             NodeFrame::OauthCaptureState(OauthCaptureStateFrame { id: "oc".into(), state: OAUTH_CAPTURE_LISTENING.into(), bound_port: Some(51180), detail: None }),
             NodeFrame::OauthCaptureCaught(OauthCaptureCaughtFrame { id: "oc".into(), query: "code=c&state=s".into() }),
+            NodeFrame::OauthCaptureDelivered(OauthCaptureDeliveredFrame { id: "ostep_a".into(), ok: false, reason: Some(OAUTH_DELIVERY_REFUSED.into()) }),
             NodeFrame::HarnessUpdatesState(HarnessUpdatesState {
                 id: "hu".into(),
                 harness: "codex".into(),
@@ -10729,6 +10767,14 @@ mod tests {
         // Handed on by every node, a sandbox's too.
         assert_eq!(OAUTH_CALLBACK_DELIVER_FEATURE, "oauth_callback_deliver");
         assert!(WIRE_FEATURES.contains(&OAUTH_CALLBACK_DELIVER_FEATURE) && !HOST_FEATURES.contains(&OAUTH_CALLBACK_DELIVER_FEATURE));
+        // What came of it is said by every node, and passed over by a hub
+        // from before.
+        assert_eq!(OAUTH_CALLBACK_ACK_FEATURE, "oauth_callback_ack");
+        assert!(WIRE_FEATURES.contains(&OAUTH_CALLBACK_ACK_FEATURE) && !HOST_FEATURES.contains(&OAUTH_CALLBACK_ACK_FEATURE));
+        let delivered = |ok, reason: Option<&str>| serde_json::to_string(&NodeFrame::OauthCaptureDelivered(OauthCaptureDeliveredFrame { id: "ostep_a".into(), ok, reason: reason.map(Into::into) })).unwrap();
+        assert_eq!(delivered(true, None), r#"{"frame":"oauth_capture_delivered","id":"ostep_a","ok":true}"#);
+        assert_eq!(delivered(false, Some(OAUTH_DELIVERY_NOT_LISTENING)), r#"{"frame":"oauth_capture_delivered","id":"ostep_a","ok":false,"reason":"not_listening"}"#);
+        assert!(matches!(serde_json::from_str::<Before>(&delivered(true, None)).unwrap(), Before::Unknown));
     }
 
     #[test]
