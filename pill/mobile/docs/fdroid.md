@@ -1,7 +1,14 @@
 # Pill on F-Droid and other stores without Google services
 
-`scripts/build-android.sh --flavor foss` builds the app these stores take. It comes in two phases: a repository of our own
-first, then F-Droid's main one (`dev.pill.app.yml` here is the draft of its recipe). Nothing has been published or submitted.
+`scripts/build-android.sh --flavor foss` builds the app these stores take. There are two places for it, and only
+the first has it so far:
+
+- **Phase 1, our own F-Droid repository: live.** `https://fdroid.pill.dev/repo` serves signed foss releases of `dev.pill.app`,
+  beginning with 1.0.0 (2) and 1.0.1 (10001900). People add it to their F-Droid app from <https://fdroid.pill.dev/>. What it offers now is on
+  that page and in [`index-v2.json`](https://fdroid.pill.dev/repo/index-v2.json).
+- **Phase 2, F-Droid's main repository: not submitted.** Pill is not in the catalog the F-Droid app comes with. That one is
+  F-Droid's own (`fdroiddata`), which builds and reviews each app itself. `dev.pill.app.yml` here is the draft of the recipe, and
+  [what is left to do](#before-phase-2-can-be-submitted) is at the end.
 
 ## What the foss flavor is
 
@@ -41,7 +48,7 @@ still to come from Pill Marketing, with no other company's logo in them (gate `V
 ## Phase 1: our own repository
 
 `https://fdroid.pill.dev/repo`, static files in the Cloudflare R2 bucket `fdroid-pill-dev` (Western Europe) behind that domain. Not
-Cloudflare Pages: it takes no file over 25 MiB, and the APK is about 70. Neither the bucket nor the domain exists yet.
+Cloudflare Pages: it takes no file over 25 MiB, and the APK is about 70. Both the bucket and the domain are live.
 
 ### Three keys
 
@@ -97,30 +104,41 @@ own hash. `entry.jar` is asked for again each time (`no-cache`): Cloudflare cach
 one beside a new index does not match it. Everything else is cached for five minutes. `diff/` is among the latter, as fdroidserver
 writes `diff/<older index>.json` again for each new index. The script makes no diffs: with one app the whole index is a few kilobytes.
 
-### Before the first publish
+### The live setup
 
-1. Register the SHA-256 of `pill-foss-release` with Google (gate `F-04`), and put it in `pill.link/.well-known/assetlinks.json`.
-2. Make the bucket and connect the domain. R2 serves no `index.html` for a folder, so the domain needs two rules in Cloudflare:
+The one-time setup is done, and has to stay as it is:
 
-   | Rule | When the path is | Then |
-   |---|---|---|
-   | Transform Rule, rewrite | exactly `/` | `/index.html` |
-   | Redirect Rule, 302, without the query | exactly `/repo` or `/repo/` | `https://fdroid.pill.dev/` |
+- The SHA-256 of `pill-foss-release` is registered with Google (gate `F-04`) and is in
+  [`pill.link/.well-known/assetlinks.json`](https://pill.link/.well-known/assetlinks.json), so pairing links open this build by
+  themselves.
+- The landing page is made from `../fdroid/index.html.tmpl` and goes up with every publish.
+- The domain is connected to the bucket. R2 serves no `index.html` for a folder, so the domain has two rules in Cloudflare:
 
-   The second is for a phone's own camera, which opens the QR code's address in the browser, and for anyone who pastes the
-   repository's address there. It has to be a redirect: with a rewrite, the page's links would point into `/repo/repo/`. F-Droid
-   asks only for files below `/repo/`, which neither rule touches.
-3. Check that all three paths reach the page and that the repository's files still answer, once something is published. The
-   first three lines must each end in `200 https://fdroid.pill.dev/`, the last in `200` and its own address:
+  | Rule | When the path is | Then |
+  |---|---|---|
+  | Transform Rule, rewrite | exactly `/` | `/index.html` |
+  | Redirect Rule, 302, without the query | exactly `/repo` or `/repo/` | `https://fdroid.pill.dev/` |
 
-   ```sh
-   for path in / /repo /repo/ /repo/entry.jar; do
-     curl -sL -o /dev/null -w '%{http_code} %{url_effective}\n' "https://fdroid.pill.dev$path"
-   done
-   ```
+  The second is for a phone's own camera, which opens the QR code's address in the browser, and for anyone who pastes the
+  repository's address there. It has to be a redirect: with a rewrite, the page's links would point into `/repo/repo/`. F-Droid
+  asks only for files below `/repo/`, which neither rule touches.
 
-   Then scan the code twice, with the camera and with F-Droid, and tap **Add to F-Droid** on a phone that has it.
-4. Pill Marketing has to confirm the landing page (`../fdroid/index.html.tmpl`), and the owner to approve it.
+### Every publish from now on
+
+Give `--existing-repo` a fresh copy of the live `repo/` each time. It keeps the earlier APKs and the day each was added; without
+it `--publish` stops, as those versions would go missing.
+
+Afterwards, and after any change to the domain or its rules, check that all three paths reach the page and that the repository's
+files still answer. The first three lines must each end in `200 https://fdroid.pill.dev/`, the last in `200` and its own address:
+
+```sh
+for page in / /repo /repo/ /repo/entry.jar; do
+  curl -sL -o /dev/null -w '%{http_code} %{url_effective}\n' "https://fdroid.pill.dev$page"
+done
+```
+
+If the page or its QR code changed, scan the code twice, with the camera and with F-Droid, and tap **Add to F-Droid** on a phone that
+has it.
 
 ## F-Droid's build machine
 
@@ -188,8 +206,8 @@ F-Droid's own image. Our two modules are known not to come out the same on diffe
 ## Before phase 2 can be submitted
 
 1. Decide on each module above.
-2. Register the foss signing key with Google (gate `F-04`), and put its SHA-256 in `AllowedAPKSigningKeys` and in
-   `pill.link/.well-known/assetlinks.json`, or pairing links will not open this build of the app by themselves.
+2. Put the SHA-256 of `pill-foss-release` in `AllowedAPKSigningKeys` in `dev.pill.app.yml`, in lower case and without colons. The key
+   is already registered with Google (gate `F-04`) and in `pill.link/.well-known/assetlinks.json`.
 3. Make a `mobile-v` release tag, with `Pill-foss.apk` attached to its GitHub release, and fill in the recipe's commit.
    Publish that release as **not the latest** (`gh release create --latest=false`): the Linux downloads in `README.md` go to
    `releases/latest`. `.github/workflows/deploy-app-pages.yml` starts on every published release and skips a `mobile-v` one;
