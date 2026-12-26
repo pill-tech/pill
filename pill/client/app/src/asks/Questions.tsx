@@ -688,11 +688,25 @@ export function nextLine(q: QState): string {
 }
 
 /** A pressed chip comes to its line's middle, its neighbours in reach. The line alone scrolls: `scrollIntoView` could move the pane too, under the jump. */
-const centreChip = (chip: HTMLElement) => {
+const centreChip = (chip: HTMLElement, behavior: ScrollBehavior = lessMotion() ? "instant" : "smooth") => {
   const line = chip.parentElement!;
   const l = line.getBoundingClientRect();
   const c = chip.getBoundingClientRect();
-  line.scrollBy({ left: c.left + c.width / 2 - (l.left + l.width / 2), behavior: lessMotion() ? "instant" : "smooth" });
+  line.scrollBy({ left: c.left + c.width / 2 - (l.left + l.width / 2), behavior });
+};
+
+/**
+ * A chip the keyboard reaches stands clear of the line's faded ends. The line's `scroll-padding-inline` alone does not
+ * do it: Chromium's focus scroll takes a chip with enough of it in sight as seen, and leaves its end under the fade.
+ * At once, as that scroll is. A pointer's focus moves nothing, so a press lands on the chip it began on.
+ */
+const clearChip = (chip: HTMLElement) => {
+  if (!chip.matches(":focus-visible")) return;
+  const line = chip.parentElement!;
+  const pad = parseFloat(getComputedStyle(line).scrollPaddingInlineStart) || 0;
+  const l = line.getBoundingClientRect();
+  const c = chip.getBoundingClientRect();
+  if (c.left < l.left + pad || c.right > l.right - pad) centreChip(chip, "instant");
 };
 
 /** The answer bar, docked at the ask's foot. */
@@ -711,7 +725,6 @@ export function AnswerBar(props: {
   /** Sends the one question's verdict, or (with no value) whatever is picked; on several questions, every answer. */
   onSend: (e: MouseEvent, verdict?: "yes" | "no" | "always") => void;
   onJump: (part: string, by: "pointer" | "key") => void;
-  phone: boolean;
 }): JSX.Element {
   const askId = () => str(props.ask.id);
   const one = () => (props.qs.length === 1 ? props.qs[0]! : null);
@@ -738,6 +751,7 @@ export function AnswerBar(props: {
                     class="lk akb-i"
                     title={readBack(q)}
                     data-empty={!q.value && !q.skipped && !q.sendsNotes ? "" : undefined}
+                    onFocus={(e) => clearChip(e.currentTarget)}
                     onClick={(e) => {
                       centreChip(e.currentTarget);
                       props.onJump(str(q.part.id), e.detail > 0 ? "pointer" : "key");

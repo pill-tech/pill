@@ -1284,10 +1284,11 @@ for (const [width, height, name] of [
             const v = ${view(id)}; const b = v.querySelector('.akb'); const l = b.querySelector('.akb-rb');
             const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, w: r.width, h: r.height }; };
             const chips = [...l.querySelectorAll(':scope > .akb-i')];
+            const card = v.querySelector('.akq-card'), acts = b.querySelector('.akb-acts');
             l.scrollLeft = 0; const first = box(chips[0]); const boxes = chips.map(box);
             l.scrollLeft = l.scrollWidth; const last = box(chips.at(-1)); const end = l.scrollLeft; l.scrollLeft = 0;
             return {
-              bar: box(b), line: box(l), over: l.scrollWidth - l.clientWidth, end, first, last, boxes,
+              bar: box(b), line: box(l), card: card && box(card), gap: acts.getBoundingClientRect().top - l.getBoundingClientRect().bottom, over: l.scrollWidth - l.clientWidth, end, first, last, boxes,
               chips: chips.map((c) => ({ text: c.textContent, title: c.title, empty: c.hasAttribute('data-empty'), cut: c.querySelector('.t').scrollWidth > c.querySelector('.t').clientWidth + 1 })),
               mainOver: v.scrollWidth - v.clientWidth, pageOver: document.scrollingElement.scrollWidth - window.innerWidth,
             };
@@ -1307,6 +1308,12 @@ for (const [width, height, name] of [
         assert.ok(m.line.h <= (finger ? 44.5 : 32.5), `${at}: one line`);
         assert.ok(m.mainOver <= 1 && m.pageOver <= 1, `${at}: nothing but the line runs sideways`);
         assert.ok(m.line.l >= m.bar.l - 0.5 && m.line.r <= m.bar.r + 0.5, `${at}: the line inside the bar`);
+        assert.ok(Math.abs(m.gap - 12) <= 0.5, `${at}: 12px from the line to Send`);
+        // Under the page's 752px column (the bar's 16px sides beside it) the line runs to the bar's two edges; wider, it is
+        // that column. Its first chip starts where the question's card does, either way.
+        if (m.bar.w - 32 < 751.98) assert.ok(Math.abs(m.line.l - m.bar.l) <= 0.5 && Math.abs(m.line.r - m.bar.r) <= 0.5, `${at}: the line to both edges of a narrow pane`);
+        else assert.ok(Math.abs(m.line.w - 752) <= 0.5, `${at}: the line as wide as the page's column`);
+        assert.ok(m.card && Math.abs(m.first.l - m.card.l) <= 0.5, `${at}: the first chip on the card's edge`);
         assert.ok(m.over > 0 && m.end > 0, `${at}: eight answers scroll`);
         assert.ok(m.first.l >= m.line.l - 0.5, `${at}: the first in reach at the start`);
         assert.ok(m.last.r <= m.line.r + 0.5, `${at}: the last in reach at the end`);
@@ -1325,6 +1332,7 @@ for (const [width, height, name] of [
         await keep("open");
 
         step(`${tag}: every chip jumps to its question`);
+        let centred = 0;
         for (const [i, pid] of ["date", "venue", "room", "caterer", "badges", "stream", "book", "after"].entries()) {
           await app.run(`${view(s.eight)}.querySelectorAll('.akb-rb > .akb-i')[${i}].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))`);
           await app.until(`document.activeElement?.id === ${J(`akv-${s.eight}-${pid}-h`)}`, 5_000);
@@ -1332,15 +1340,55 @@ for (const [width, height, name] of [
           // The question's whole card in sight under the pane's top, its heading never under the bar where that is docked,
           // and the chip pressed whole in its line.
           const j = await app.run(`(() => {
-            const v = ${view(s.eight)}, h = document.activeElement, b = v.querySelector('.akb'), l = b.querySelector('.akb-rb').getBoundingClientRect(), c = b.querySelectorAll('.akb-rb > .akb-i')[${i}].getBoundingClientRect();
+            const v = ${view(s.eight)}, h = document.activeElement, b = v.querySelector('.akb'), line = b.querySelector('.akb-rb'), l = line.getBoundingClientRect(), c = b.querySelectorAll('.akb-rb > .akb-i')[${i}].getBoundingClientRect();
             const foot = getComputedStyle(b).position === 'sticky' ? b.getBoundingClientRect().top : innerHeight;
-            return { top: (h.closest('.akq-card') ?? h).getBoundingClientRect().top - Math.max(0, v.getBoundingClientRect().top), under: h.getBoundingClientRect().bottom - foot, chip: { l: c.left, r: c.right }, line: { l: l.left, r: l.right } };
+            return { top: (h.closest('.akq-card') ?? h).getBoundingClientRect().top - Math.max(0, v.getBoundingClientRect().top), under: h.getBoundingClientRect().bottom - foot, chip: { l: c.left, r: c.right }, line: { l: l.left, r: l.right },
+              off: c.left + c.width / 2 - (l.left + l.width / 2), at: line.scrollLeft, max: line.scrollWidth - line.clientWidth };
           })()`);
           assert.ok(j.top >= 8, `${tag} ${pid}: the card clear of the pane's top: ${J(j)}`);
           assert.ok(j.under <= 0, `${tag} ${pid}: the heading clear of the bar: ${J(j)}`);
           assert.ok(j.chip.l >= j.line.l - 0.5 && j.chip.r <= j.line.r + 0.5, `${tag} ${pid}: the pressed chip whole in its line: ${J(j)}`);
+          // In the line's middle, or the line at the end that stops it short of there.
+          const middled = Math.abs(j.off) <= 1.5;
+          assert.ok(middled || (j.off < 0 && j.at <= 1) || (j.off > 0 && j.at >= j.max - 1), `${tag} ${pid}: the pressed chip in the middle, or its line at an end: ${J(j)}`);
+          if (middled) centred++;
           if (pid === "caterer") await keep("jumped");
         }
+        assert.ok(centred >= 2, `${tag}: chips with room on both sides come to the middle: ${centred}`);
+
+        // A chip whose end lies under a fade, most of it in sight, is one Chromium's own focus scroll leaves there.
+        step(`${tag}: Tab and Shift+Tab onto a chip partly under a fade bring it clear, left to right and right to left`);
+        for (const dir of ["ltr", "rtl"]) {
+          await app.run(`(document.documentElement.dir = ${J(dir)}, ${view(s.eight)}.querySelector('.akb').scrollIntoView({ block: 'end' }), true)`);
+          await sleep(150);
+          for (const back of [false, true]) {
+            const to = back ? 3 : 4;
+            const read = () =>
+              app.run(`(() => {
+                const line = ${view(s.eight)}.querySelector('.akb-rb'), chip = line.querySelectorAll(':scope > .akb-i')[${to}], l = line.getBoundingClientRect(), c = chip.getBoundingClientRect();
+                return { left: c.left - l.left, right: l.right - c.right, w: c.width, on: document.activeElement === chip && chip.matches(':focus-visible'), dir: getComputedStyle(line).direction };
+              })()`);
+            // The chip before it holds the focus; then its far end is set 10px inside the line's edge, under the 24px fade.
+            await app.run(`(() => {
+              const line = ${view(s.eight)}.querySelector('.akb-rb'), chips = line.querySelectorAll(':scope > .akb-i');
+              chips[${back ? to + 1 : to - 1}].focus({ preventScroll: true });
+              const l = line.getBoundingClientRect(), c = chips[${to}].getBoundingClientRect();
+              line.scrollBy({ left: ${back === (dir === "rtl")} ? c.right - (l.right - 10) : c.left - (l.left + 10), behavior: 'instant' });
+              return true;
+            })()`);
+            await sleep(100);
+            const was = await read();
+            const what = `${tag} ${dir} ${back ? "Shift+Tab" : "Tab"}`;
+            assert.equal(was.dir, dir, what);
+            assert.ok(Math.abs(Math.min(was.left, was.right) - 10) <= 1 && was.w > 60, `${what}: its end under the fade: ${J(was)}`);
+            await key(app, "Tab", back);
+            assert.equal(await rest(), true, `${what}: at rest`);
+            const now = await read();
+            assert.ok(now.on, `${what}: the keyboard on it: ${J(now)}`);
+            assert.ok(now.left >= 24 && now.right >= 24, `${what}: clear of both fades: ${J({ was, now })}`);
+          }
+        }
+        await app.run(`(document.documentElement.removeAttribute('dir'), true)`);
 
         step(`${tag}: a chip under a mouse or the keyboard stands clear of the bar; a finger's tap leaves no fill behind`);
         const toStart = `(() => { const v = ${view(s.eight)}; v.querySelector('.akb').scrollIntoView({ block: 'end' }); v.querySelector('.akb-rb').scrollLeft = 0; return true; })()`;

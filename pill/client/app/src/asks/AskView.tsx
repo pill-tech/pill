@@ -2044,7 +2044,6 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     always={qs().length === 1 && canAlways(a(), qs()[0]!.part)}
                     onSend={(e, v) => void submit(e, v)}
                     onJump={jump}
-                    phone={phone()}
                   />
                 </Show>
               </article>
