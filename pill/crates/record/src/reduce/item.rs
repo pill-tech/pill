@@ -1670,10 +1670,11 @@ fn check_open_waits(item: &Item) -> R<()> {
     Ok(())
 }
 
-/// Why a gated item is neither started nor claimed: said as it is by
-/// `thread.create {claim_item}`, `item.claim` and an `item.batch`'s
-/// `dispatch`. `item.file {claim}` leads with it, then says how to go on
-/// (file it unclaimed, raise its gate ask, claim it once approved).
+/// Why a gated item is neither started nor claimed: said as it is by an
+/// `item.batch`'s `dispatch`. `thread.create {claim_item}` and `item.claim`
+/// lead with it, then say what it waits on ([`gated_refusal`]);
+/// `item.file {claim}` leads with it, then says how to go on (file it
+/// unclaimed, raise its gate ask, claim it once approved).
 pub(crate) const GATED_CLAIM_REFUSED: &str = "the item takes a gated action: its ask goes first";
 
 /// A gated item (its `gate` not yet lifted by an approval) gets no new
@@ -1687,9 +1688,45 @@ pub(crate) const GATED_CLAIM_REFUSED: &str = "the item takes a gated action: its
 /// again is never held back.
 fn check_gated(ctx: &mut Ctx, item: &mut Item, claimant: &ThreadId) -> R<()> {
     if !item.gate.is_empty() && !hub::lift_every_gate(ctx, item, Some(claimant))? {
-        return conflict(GATED_CLAIM_REFUSED);
+        return conflict(gated_refusal(ctx, item, claimant)?);
     }
     Ok(())
+}
+
+/// The most gates a refused claim names; the rest are counted.
+const GATES_NAMED: usize = 3;
+
+/// Why `claimant` may not claim the gated `item` yet, and what to do: wait
+/// on the open ask for one of the gates still to lift
+/// ([`hub::unlifted_gates`]), or, with none, raise one. Only an ask the
+/// caller and the claimant both see counts ([`Sight::sees_ask`]): one kept
+/// from either (across a sealed wall, or in a conversation the assistant
+/// holds from work) never tells of itself, so the refusal reads word for
+/// word as with no ask open.
+fn gated_refusal(ctx: &Ctx, item: &Item, claimant: &ThreadId) -> R<String> {
+    let gates = hub::unlifted_gates(ctx, item, claimant)?;
+    if gates.is_empty() {
+        return Ok(GATED_CLAIM_REFUSED.to_owned());
+    }
+    let mut asks = ctx.list::<Ask>(crate::schema::OPEN_ASKS_OF_ITEM, &[Sql::Text(item.id.to_string())])?;
+    asks.retain(|ask| gates.iter().any(|gate| hub::may_ask_for_gate(ask, gate)));
+    if !asks.is_empty() {
+        // The first raised of those seen, so a caller asking again is told
+        // of the same one.
+        asks.sort_by(|a, b| (a.raised.at, &a.id).cmp(&(b.raised.at, &b.id)));
+        let caller = Sight::of(ctx, &ctx.actor)?;
+        let claimant = Sight::of(ctx, &Actor::Thread { thread: claimant.clone() })?;
+        for ask in &asks {
+            if caller.sees_ask(ctx, ask)? && claimant.sees_ask(ctx, ask)? {
+                return Ok(format!("{GATED_CLAIM_REFUSED} (waiting on open approval ask `{}`)", ask.id));
+            }
+        }
+    }
+    let mut named: Vec<String> = gates.iter().take(GATES_NAMED).map(|gate| hub::as_data(gate)).collect();
+    if gates.len() > GATES_NAMED {
+        named.push(format!("+{} more", gates.len() - GATES_NAMED));
+    }
+    Ok(format!("{GATED_CLAIM_REFUSED} (unlifted gates: {}; raise an approval ask with `ask_raise` naming this item and its `gate`)", named.join(", ")))
 }
 
 /// An item held for a member's go (an active hold that `Releases::Go`) is

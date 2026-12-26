@@ -2087,6 +2087,205 @@ fn a_gated_tasks_refusals_keep_their_order() {
     assert_eq!(snapshot(&lab.w.item(&sealed)), before, "the sealed item is as it was");
 }
 
+/// The whole of what a refused claim or start of a gated item says.
+fn gated_words(lab: &mut Lab, actor: Actor, command: Command, item: &ItemId, what: &str) -> String {
+    refused_cleanly(lab, actor.clone(), command.clone(), item, GATED, what);
+    match lab.w.refused(actor, command) {
+        Rejected::Conflict { reason } => reason,
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+/// What it says with no ask open for a gate: those named, and what to do.
+fn asks_for(gates: &str) -> String {
+    format!("{GATED} (unlifted gates: {gates}; raise an approval ask with `ask_raise` naming this item and its `gate`)")
+}
+
+/// What it says with `ask` open for one of its gates.
+fn waits_on(ask: &AskId) -> String {
+    format!("{GATED} (waiting on open approval ask `{ask}`)")
+}
+
+/// With no ask open for a gate of the item, a refused claim or start names
+/// the gates nothing lifts, three at most and the rest counted, and says to
+/// raise their ask. One an approval would lift is not named, and an open
+/// ask that asks for no gate is none to wait on.
+#[test]
+fn a_refused_claim_names_the_gates_left_and_says_to_ask() {
+    let (mut lab, path) = disk_lab("gates-left");
+    let project = lab.project.clone();
+    let workhorse = lab.workhorse.clone();
+    let hive = lab.hive();
+    let worker = lab.worker("Getting it ready");
+    let member = lab.w.member();
+    for (gates, says) in [
+        (vec![DEPLOY], "deploy"),
+        (vec![OUTSIDE, IRREVERSIBLE, SPENDS], "outside, irreversible, spends"),
+        (vec![OUTSIDE, IRREVERSIBLE, SPENDS, DEPLOY], "outside, irreversible, spends, +1 more"),
+        (vec![REVIEW, OUTSIDE, IRREVERSIBLE, SPENDS, DEPLOY], "review, outside, irreversible, +2 more"),
+    ] {
+        let item = parked(&mut lab, &format!("Release: {says}"), &gates, &[]);
+        for (what, actor, command) in [
+            ("a worker's claim", World::agent(&worker), claim_cmd(&item, None)),
+            ("a member's claim for it", member.clone(), claim_cmd(&item, Some(&worker))),
+            ("a start by Hive", World::agent(&hive), start_on(&project, &workhorse, &item, "Release")),
+        ] {
+            assert_eq!(gated_words(&mut lab, actor, command, &item, what), asks_for(says), "{what}");
+        }
+    }
+
+    // One approved before the hub cleared gates on an answer lifts as the
+    // other does: only the other is named.
+    let item = parked(&mut lab, "Deploy and pay", &[DEPLOY, SPENDS], &[]);
+    lab.approved(&hive, &item, DEPLOY);
+    legacy(&path, &item, &[DEPLOY, SPENDS]);
+    assert_eq!(gated_words(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, "approved before"), asks_for("spends"));
+
+    // A plain question about the item is not its gate's ask.
+    lab.raise(&hive, &item, None, vec![choice("p1")]);
+    assert_eq!(gated_words(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, "a question"), asks_for("spends"));
+
+    // Nor is a gate a standing approval lifts named.
+    allow_here(&mut lab, None, Limits::default());
+    let item = parked(&mut lab, "Deploy and pay, by a rule", &[DEPLOY, SPENDS], &[]);
+    assert_eq!(gated_words(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, "a standing approval"), asks_for("spends"));
+}
+
+/// With an ask open for a gate of the item, a refused claim or start names
+/// it and says to wait: whichever of the gates it is for, and one whose
+/// approval is asked only after a choice. Answered no, it is waited on no
+/// more; answered yes, the claim goes through.
+#[test]
+fn a_refused_claim_names_the_open_ask_it_waits_on() {
+    let mut lab = lab(any_member);
+    let project = lab.project.clone();
+    let workhorse = lab.workhorse.clone();
+    let hive = lab.hive();
+    let worker = lab.worker("Getting it ready");
+    let member = lab.w.member();
+    let item = parked(&mut lab, "Pay and deploy", &[SPENDS, DEPLOY], &[]);
+    let ask = lab.raise(&hive, &item, Some(DEPLOY), vec![approve("p1", DEPLOY)]);
+    for (what, actor, command) in [
+        ("a worker's claim", World::agent(&worker), claim_cmd(&item, None)),
+        ("a member's claim for it", member.clone(), claim_cmd(&item, Some(&worker))),
+        ("a start by Hive", World::agent(&hive), start_on(&project, &workhorse, &item, "Deploy")),
+    ] {
+        assert_eq!(gated_words(&mut lab, actor, command, &item, what), waits_on(&ask), "{what}");
+    }
+    lab.w.ok(member.clone(), answer(&ask, "p1", AnswerValue::No, ""));
+    assert_eq!(gated_words(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, "after a no"), asks_for("spends, deploy"));
+
+    let item = parked(&mut lab, "Roll it out", &[DEPLOY], &[]);
+    let ask = lab.raise(&hive, &item, None, vec![choice("p1"), on_a(approve("p2", DEPLOY))]);
+    assert_eq!(gated_words(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, "a choice first"), waits_on(&ask));
+    lab.w.ok(member.clone(), answer(&ask, "p1", pick("a"), ""));
+    assert_eq!(gated_words(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, "the approval left"), waits_on(&ask));
+    lab.w.ok(member, answer(&ask, "p2", AnswerValue::Yes, ""));
+    lab.w.ok(World::agent(&worker), claim_cmd(&item, None));
+}
+
+/// An open ask for the item's gate that the claimant does not see, raised
+/// by a thread across a sealed wall, never tells of itself: the refusal
+/// reads word for word as with no ask open, for a member naming that
+/// claimant too. One the claimant sees is named, never the hidden one
+/// raised before it.
+#[test]
+fn a_refused_claim_never_tells_of_an_ask_across_a_sealed_wall() {
+    let mut lab = lab(any_member);
+    let project = lab.project.clone();
+    let workhorse = lab.workhorse.clone();
+    let hive = lab.hive();
+    let member = lab.w.member();
+    let open = lab.w.project("Open work");
+    let root = lab.w.thread(Some(&open), "Open root");
+    let mut create = new_thread(Some(&project), "Under an open root");
+    create.parent = Some(ThreadParent { thread: root, parent_as: ParentAs::Helper });
+    let straddler: ThreadId = made(&lab.w.ok(member.clone(), Command::ThreadCreate(create)));
+    let inside = lab.worker("Inside");
+    let item = parked(&mut lab, "Deploy the client's build", &[DEPLOY], &[]);
+    let vault: CompartmentId = made(&lab.w.ok(member.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Clients".into(), sealed: true })));
+    lab.w.ok(member.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: project.clone(), compartment: Some(vault) }));
+    assert_eq!(gated_words(&mut lab, World::agent(&inside), claim_cmd(&item, None), &item, "none open"), asks_for(DEPLOY));
+
+    let (hidden, _) = raised(&mut lab, member.clone(), Some(&straddler), None, &item, vec![approve("p1", DEPLOY)]);
+    assert_eq!(hidden.state, AskState::Open, "the premise: open across the wall");
+    for (what, actor, command) in [
+        ("inside, for itself", World::agent(&inside), claim_cmd(&item, None)),
+        ("a member naming it", member.clone(), claim_cmd(&item, Some(&inside))),
+        ("a start by Hive", World::agent(&hive), start_on(&project, &workhorse, &item, "Deploy")),
+    ] {
+        assert_eq!(gated_words(&mut lab, actor, command, &item, what), asks_for(DEPLOY), "{what}: as with none open");
+    }
+
+    lab.w.pass(HOUR);
+    let (seen, _) = raised(&mut lab, World::agent(&inside), None, None, &item, vec![approve("p1", DEPLOY)]);
+    assert_ne!(seen.id, hidden.id, "the premise: an ask of its own");
+    assert_eq!(gated_words(&mut lab, World::agent(&inside), claim_cmd(&item, None), &item, "one it sees"), waits_on(&seen.id));
+}
+
+/// Nor does one raised in a conversation the owner's assistant holds from
+/// work, with no sealed wall about: the same words before it and while it
+/// is open. One the worker sees is named, never the held one before it.
+#[test]
+fn a_refused_claim_never_tells_of_an_ask_the_assistant_holds_from_work() {
+    let mut lab = lab(any_member);
+    let project = lab.project.clone();
+    let workhorse = lab.workhorse.clone();
+    let hive = lab.hive();
+    let worker = lab.worker("Getting it ready");
+    let member = lab.w.member();
+    let assistant = owners_assistant(&mut lab.w);
+    let item = parked(&mut lab, "Deploy the build", &[DEPLOY], &[]);
+    let tries = |item: &ItemId| {
+        [
+            ("a worker's claim", World::agent(&worker), claim_cmd(item, None)),
+            ("a member's claim for it", member.clone(), claim_cmd(item, Some(&worker))),
+            ("a start by Hive", World::agent(&hive), start_on(&project, &workhorse, item, "Deploy")),
+        ]
+    };
+    for (what, actor, command) in tries(&item) {
+        assert_eq!(gated_words(&mut lab, actor, command, &item, what), asks_for(DEPLOY), "{what}: none open");
+    }
+
+    let (held, _) = raised(&mut lab, World::agent(&assistant), Some(&assistant), None, &item, vec![approve("p1", DEPLOY)]);
+    assert_eq!((held.state, held.thread.as_ref(), held.item.as_ref()), (AskState::Open, Some(&assistant), Some(&item)), "the premise: open, in his assistant's conversation");
+    for (what, actor, command) in tries(&item) {
+        assert_eq!(gated_words(&mut lab, actor, command, &item, what), asks_for(DEPLOY), "{what}: as with none open");
+    }
+
+    lab.w.pass(HOUR);
+    let (seen, _) = raised(&mut lab, World::agent(&worker), None, None, &item, vec![approve("p1", DEPLOY)]);
+    assert_ne!(seen.id, held.id, "the premise: an ask of its own");
+    assert_eq!(gated_words(&mut lab, World::agent(&worker), claim_cmd(&item, None), &item, "one it sees"), waits_on(&seen.id));
+}
+
+/// The member's iMessage line with his assistant on it: his assistant
+/// thread, outside every project.
+fn owners_assistant(w: &mut World) -> ThreadId {
+    let id = "dev.pill.sendblue";
+    w.hub(Command::HubPluginBuiltIn(PluginInstall {
+        id: id.into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:1".into(),
+        source: PluginSource::BuiltIn,
+        package: format!("/hub/plugins/{id}"),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..Default::default() },
+    }))
+    .unwrap();
+    let line = ChannelAdd {
+        name: "imessage".into(),
+        plugin: Some(id.into()),
+        assistant: true,
+        member_address: Some(ChannelAddress { kind: "phone".into(), address: "+15550100".into() }),
+        ..ChannelAdd::default()
+    };
+    w.ok(w.member(), Command::ChannelAdd(line));
+    w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant thread")
+}
+
 // ------------------- 17. a standing approval already there, on a gated item
 
 /// The standing approval's uses logged for `item`.

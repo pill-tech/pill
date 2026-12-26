@@ -392,6 +392,15 @@ impl Sight {
         }
     }
 
+    /// Whether this sight takes in an ask (`Viewer::sees_ask`).
+    pub(crate) fn sees_ask(&self, ctx: &Ctx, ask: &Ask) -> R<bool> {
+        match self {
+            Self::All => Ok(true),
+            Self::None => Ok(false),
+            Self::Only(viewer) => viewer.sees_ask(ctx, ask),
+        }
+    }
+
     /// Whether this sight takes in a thread (`Viewer::sees_other`).
     pub(crate) fn sees_thread_row(&self, ctx: &Ctx, row: &Thread) -> R<bool> {
         match self {

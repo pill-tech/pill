@@ -2410,6 +2410,12 @@ fn ask_for_gate(ask: &Ask, gate: &str) -> bool {
     }
 }
 
+/// [`ask_for_gate`], or may come to be: an approval of that action counts
+/// though it is asked only after another part's answer. For an open ask.
+pub(crate) fn may_ask_for_gate(ask: &Ask, gate: &str) -> bool {
+    ask_for_gate(ask, gate) || (!ask.has_gate() && ask.parts.iter().any(|p| matches!(&p.spec, PartSpec::Approve { action, .. } if action == gate)))
+}
+
 /// Of the answered asks about `item` for `gate` that have a part that acts,
 /// the newest: by when its latest acting part was answered, then by its
 /// revision, then its id. Only it decides the gate, so an older yes never
@@ -2597,6 +2603,26 @@ fn plan_gate_lift_by(ctx: &Ctx, item: &Item, things: &[ThingId], claimant: Optio
 /// by `rules` ([`plan_gate_lift_by`]).
 pub(crate) fn gates_would_lift(ctx: &Ctx, item: &Item, rules: &mut Option<Vec<Rule>>) -> R<bool> {
     Ok(plan_gate_lift_by(ctx, item, &things_acted_on(ctx, &item.id)?, None, rules)?.is_some())
+}
+
+/// The gates of the open `item` that nothing lifts now as `claimant` claims
+/// it, each once, in the item's order: those that keep [`lift_every_gate`]
+/// from lifting them all. Each is judged alone ([`plan_gate_lift`]), so one
+/// an approval would lift is left out. Nothing is written.
+pub(crate) fn unlifted_gates(ctx: &Ctx, item: &Item, claimant: &ThreadId) -> R<Vec<String>> {
+    let things = things_acted_on(ctx, &item.id)?;
+    let mut alone = item.clone();
+    let mut left: Vec<String> = Vec::new();
+    for gate in &item.gate {
+        if left.contains(gate) {
+            continue;
+        }
+        alone.gate = vec![gate.clone()];
+        if plan_gate_lift(ctx, &alone, &things, Some(claimant))?.is_none() {
+            left.push(gate.clone());
+        }
+    }
+    Ok(left)
 }
 
 /// Takes every gate off an open item as it is claimed or started, or none
