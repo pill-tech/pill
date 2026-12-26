@@ -2,7 +2,7 @@
 // #58862), at the same three sizes in Dark and Light, on the real app and the demo's hub:
 //
 //   s1-sheet-notion-steps    a hosted sign-in's sheet, its steps open
-//   s2-sheet-line-and-link   pdfcpu's sheet: a line and a link, no steps (the most common guide)
+//   s2-sheet-line            pdfcpu's sheet: a line alone, no steps (its page is the tool's own: no link)
 //   s3-sheet-permission      Apple Notes' sheet, its permission refused: the guide's line alone
 //   s4-health-locked         a locked vault (Bitwarden), and s5-profile-locked its profile
 //   s6-health-mute           a browser that does not answer, and s7-profile-mute its profile
@@ -151,7 +151,7 @@ async function stood(view, width, height, finger) {
       await fresh(app, mode);
       await each(view, mode, [
         ["s1-sheet-notion-steps", on(app, async (n) => { await page(app, ["notion"], "Connect"); await sheet(app, { integration: "notion", node }); await openSteps(app); await shot(app, n(), "whole"); await close(app); })],
-        ["s2-sheet-line-and-link", on(app, async (n) => { await page(app, ["pdfcpu"], "What runs"); await sheet(app, { integration: "pdfcpu", node }); await shot(app, n(), "whole"); await close(app); })],
+        ["s2-sheet-line", on(app, async (n) => { await page(app, ["pdfcpu"], "What runs"); await sheet(app, { integration: "pdfcpu", node }); await shot(app, n(), "line"); await close(app); })],
         ["s3-sheet-permission", on(app, async (n) => { await app.run(`(globalThis.__wbFail['integration.owner_step'] = ${J(NOT_ALLOWED)}, true)`); await page(app, ["apple-notes"], "What runs"); await sheet(app, { integration: "apple-notes", node }); await sleep(700); await shot(app, n(), "line"); await app.run(`(globalThis.__wbFail = {}, true)`); await close(app); })],
         ["s4-health-locked", pageOf(["bitwarden"], "Locked")],
         ["s5-profile-locked", pageOf(["bitwarden", "family"], "Locked")],

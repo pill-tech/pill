@@ -119,7 +119,10 @@ const parts = await loadTsx(`${DIR}/parts`, { "./catalog": C, "../DetailParts": 
 const S = await loadTsx(`${DIR}/SetupGuide`, { "./catalog": C });
 const ACCESS = { usePlaces: () => () => [], who: (p) => p.account_label ?? "" };
 const GIT = { "../Git": { gitRows: () => ({ accounts: () => [] }) }, "../../sync": { useRows: () => () => [] }, "../../features": { hasFeature: (id) => world.features.includes(id) } };
-const D = await loadTsx(`${DIR}/Detail`, { "./catalog": C, "./api": API, "./parts": { ...parts, IntegrationIcon: stub }, "./SetupGuide": S, "./AccessSheet": ACCESS, ...GIT });
+// Your Browser's page is one of its own (BrowserDetail.tsx), which takes its parts from Detail: read when it is drawn.
+let BD;
+const D = await loadTsx(`${DIR}/Detail`, { "./catalog": C, "./api": API, "./parts": { ...parts, IntegrationIcon: stub }, "./SetupGuide": S, "./AccessSheet": ACCESS, "./BrowserDetail": { BrowserDetail: (p) => BD.BrowserDetail(p) }, ...GIT });
+BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./api": API, "./parts": parts, "./Detail": D, "./AccessSheet": ACCESS, ...GIT });
 const P = await loadTsx(`${DIR}/Profile`, { "./catalog": C, "./api": API, "./parts": parts, "./Detail": D, "./AccessSheet": ACCESS, ...GIT });
 
 const mac = (o = {}) => ({ id: "n1", name: "Studio", os: "macOS", connected: true, hub: false, sandboxes: true, screen: true, ...o });
@@ -303,6 +306,41 @@ test("the guide: a page the form under it links to already is not linked twice",
   assert.equal(S.guideLink({ setupUrl: "https://example.com" }, ["https://example.com/"]), "", "the same page, written two ways");
 });
 
+test("the setup page is linked only where the member connects to a brand, never a tool's own page", () => {
+  // The chip beside the steps, as it is drawn: a step's own link is another.
+  const chip = (e) => byTag(guide(e), "a").filter((a) => a.props.class.includes("guide-u")).map((a) => a.props.href);
+  // Held-back ones too (Calendar & Contacts), read as they will be once they are offered.
+  const ALL = BUNDLED_MANIFESTS.map(C.toEntry).filter(Boolean);
+  const any = (id) => ALL.find((e) => e.id === id);
+  for (const id of ["your-browser", "dia", "agent-browser", "ffmpeg", "apple-notes", "imessage", "emails", "inbody", "flighty", "amazon-sp", "vdirsyncer"]) {
+    assert.ok(C.setupHref(any(id).setupUrl), `${id} has a page that is safe to link`);
+    assert.deepEqual(chip(any(id)), [], id);
+  }
+  for (const id of ["contabo", "google-workspace", "stripe", "zotero", "github", "gitlab", "telegram", "nextcloud-files", "wp-cli"]) assert.deepEqual(chip(byId(id)), [C.setupHref(byId(id).setupUrl)], id);
+  let linked = 0;
+  for (const e of ALL) {
+    const [href] = chip(e);
+    if (!href) continue;
+    linked++;
+    assert.ok(!["none", "local_permission", "extension_pair"].includes(e.auth), `${e.id}: nobody signs in, so there is no brand`);
+    const host = new URL(href).hostname.replace(/^www\./, "");
+    if (/^(?:github\.com|gitlab\.com|codeberg\.org|npmjs\.com|pypi\.org|crates\.io)$/.test(host)) assert.equal(host.split(".")[0], e.id, `${e.id}: a code host that is not its brand`);
+  }
+  assert.ok(linked > 130, `every brand keeps its page: ${linked}`);
+  // The repository by its path, not by how it starts; a self-hosted forge's own page is not one of these hosts.
+  const runs = (o) => ({ customHost: false, ...o });
+  const at = (setupUrl, o) => S.guideLink({ setupUrl, id: "x", name: "X", auth: "api_key_guided", ...o });
+  assert.equal(at("https://git.example.com/a/tool/#readme", { runs: runs({ source: "https://git.example.com/A/tool/" }) }), "");
+  assert.notEqual(at("https://git.example.com/a/toolbox", { runs: runs({ source: "https://git.example.com/a/tool" }) }), "");
+  assert.equal(at("https://www.npmjs.com/package/x", {}), "");
+  // With only a tool's page there is nothing to say: no empty Setup section.
+  assert.equal(S.guided({ auth: "none", setupUrl: "https://example.com", setupStepItems: [] }), false);
+  // A step keeps its link: it says what to do there.
+  const steps = (id) => byTag(byTag(guide(byId(id)), "li"), "a").map((a) => new URL(a.props.href).hostname);
+  assert.ok(steps("freecad").includes("github.com"));
+  assert.ok(steps("kicad").includes("www.kicad.org"), "its page is in the step that opens it");
+});
+
 test("the sheet draws the guide over the fields, and never while listing ways, done, or with its machine gone", () => {
   const sheet = source(`${DIR}/SetupSheet.tsx`);
   assert.match(sheet, /const guide = \(\) => \(listing\(\) \|\| stage\(\) === "done" \|\| gone\(\)[^?]*\? "" : guideOnSheet\(e, wayOf\(provider\(\)\), /);
@@ -421,6 +459,21 @@ test("a browser that does not answer: one short line, and what and where as rows
   const two = C.health(byId("your-browser"), conn("your-browser"), [mute, chrome], [mac()], Date.now(), heard);
   assert.deepEqual(two.facts, [{ name: "Affects", value: "Edge" }, { name: "Machine", value: "Studio" }]);
   assert.equal(P.signInState(byId("your-browser"), conn("your-browser"), mute, [mac()], false).why, one.line, "the profile's page says the same");
+});
+
+test("Your Browser's page, Dia among its browsers: the same rows, naming the browsers of both", () => {
+  const chrome = prof("your-browser", { name: "Chrome", slug: "chrome", node_id: "n1" });
+  const dia = prof("dia", { id: "ipr_2", name: "Default", slug: "default", node_id: "n1", capability_tier: "read_only", auth_state: "permission_revoked" });
+  const both = { connections: [conn("your-browser"), conn("dia", { id: "ico_2" })], profiles: [chrome, dia] };
+  set({ ...both, grants: [{ id: "g", thread: "t1", integration_id: "dia", profile: "ipr_2", expires_at: Date.now() + 2 * HOUR }] });
+  const s = section(detailOf("your-browser"), "Health");
+  assert.deepEqual(status(s), ["Needs attention", "Not allowed"]);
+  assert.deepEqual(facts(s).map(([n]) => n), ["Status", "Affects", "Last checked", "One-time access", "Access level"]);
+  assert.deepEqual(["Affects", "One-time access", "Access level"].map((n) => fact(s, n)), ["Dia", "Expires in 2 hours", "Read-only, Standard"]);
+  set({ ...both, machines: [mac({ connected: false, seen: Date.now() - 12 * 60_000 })] });
+  const away = section(detailOf("your-browser"), "Health");
+  assert.deepEqual(status(away), ["Needs attention", "Not answering"]);
+  assert.deepEqual(facts(away).slice(1, 3), [["Machine", "Studio"], ["Last seen", "12 minutes ago"]], "once, with both browsers on it");
 });
 
 test("a machine that is away: its rows, never a sentence under Status", () => {

@@ -2282,6 +2282,7 @@ until a real round trip works. Everything is described in
 | `pair_replace_args` | Prints a link that replaces one browser's pairing, for "Pair again": holds `{browser_id}`. |
 | `verify_args`, `verify_poll_ms` | A read-only health check, polled while setup waits (500 to 60000 ms, 2000 left out). |
 | `browsers_args` | Lists the connected browsers. |
+| `devices_args` | Lists the pairings kept, as JSON (`["daemon", "devices", "--json"]`): each with its browser's id (`browser_id`) and its `status`, `active` once the browser proved it. Give it where `browsers_args` does not say which browsers are paired; left out, only what `browsers_args` says counts. |
 | `smoke_test_args`, `smoke_cleanup_args` | A short live round trip, and what undoes it: a smoke test always has its cleanup, so the session is always stopped. `smoke_test_args` may hold `{browser_id}`, to test one paired browser; `smoke_cleanup_args` may hold `{session_id}`, the session the smoke test started. |
 | `revoke_args`, `revoke_one_args` | Revoke every pairing (when the integration is disconnected), and one browser's (when its profile is removed; holds `{browser_id}`). |
 

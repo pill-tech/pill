@@ -3205,6 +3205,12 @@ pub enum BrowserKind {
     Vivaldi,
     Firefox,
     Safari,
+    Arc,
+    OperaGx,
+    Helium,
+    Comet,
+    ChromeBeta,
+    ChromeCanary,
 }
 
 /// Where a browser's extension is installed from.
@@ -3275,6 +3281,11 @@ pub struct ExtensionPairSpec {
     /// Lists the connected browsers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browsers_args: Vec<String>,
+    /// Lists the pairings kept, each with its browser's id and whether it is
+    /// active, for a helper whose `browsers_args` does not say which of its
+    /// browsers are paired.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices_args: Vec<String>,
     /// A short live round trip that proves it works end to end; may hold
     /// [`BROWSER_ID_PLACEHOLDER`] to test one paired browser.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3301,17 +3312,48 @@ pub struct ExtensionPairSpec {
 }
 
 impl BrowserKind {
-    /// Where its extensions are published: the store a button for it may
-    /// open. Chromium browsers without a store of their own install from
-    /// the Chrome Web Store.
+    /// Every browser, in the order a choice lists them.
+    pub const ALL: [Self; 14] = [
+        Self::Chrome,
+        Self::Edge,
+        Self::Arc,
+        Self::Brave,
+        Self::Vivaldi,
+        Self::Opera,
+        Self::OperaGx,
+        Self::Chromium,
+        Self::Helium,
+        Self::Comet,
+        Self::ChromeBeta,
+        Self::ChromeCanary,
+        Self::Firefox,
+        Self::Safari,
+    ];
+
+    /// Where its extensions are published: the store a button for it
+    /// names first. See [`Self::store_prefixes`] for every store it may
+    /// open.
     pub fn store_prefix(self) -> &'static str {
+        self.store_prefixes()[0]
+    }
+
+    /// Every store a button for it may open, its own first. Chromium
+    /// browsers without a store of their own install from the Chrome Web
+    /// Store, and Edge, Opera and Opera GX install from it too.
+    pub fn store_prefixes(self) -> &'static [&'static str] {
+        const CHROME: &str = "https://chromewebstore.google.com/";
         match self {
-            Self::Chrome | Self::Brave | Self::Chromium | Self::Vivaldi => "https://chromewebstore.google.com/",
-            Self::Edge => "https://microsoftedge.microsoft.com/addons/",
-            Self::Opera => "https://addons.opera.com/",
-            Self::Firefox => "https://addons.mozilla.org/",
-            Self::Safari => "https://apps.apple.com/",
+            Self::Chrome | Self::Brave | Self::Arc | Self::Chromium | Self::Vivaldi | Self::Helium | Self::Comet | Self::ChromeBeta | Self::ChromeCanary => &[CHROME],
+            Self::Edge => &["https://microsoftedge.microsoft.com/addons/", CHROME],
+            Self::Opera | Self::OperaGx => &["https://addons.opera.com/", CHROME],
+            Self::Firefox => &["https://addons.mozilla.org/"],
+            Self::Safari => &["https://apps.apple.com/"],
         }
+    }
+
+    /// Whether `url` is on one of [`Self::store_prefixes`].
+    pub fn allows_store_url(self, url: &str) -> bool {
+        self.store_prefixes().iter().any(|prefix| url.starts_with(prefix))
     }
 }
 
@@ -6293,6 +6335,7 @@ impl IntegrationManifest {
                             ("extension_pair.pair_replace_args", pair.pair_replace_args.as_slice()),
                             ("extension_pair.verify_args", pair.verify_args.as_slice()),
                             ("extension_pair.browsers_args", pair.browsers_args.as_slice()),
+                            ("extension_pair.devices_args", pair.devices_args.as_slice()),
                             ("extension_pair.smoke_test_args", pair.smoke_test_args.as_slice()),
                             ("extension_pair.smoke_cleanup_args", pair.smoke_cleanup_args.as_slice()),
                             ("extension_pair.revoke_args", pair.revoke_args.as_slice()),
@@ -8693,8 +8736,8 @@ impl IntegrationManifest {
             }
             if let Err(why) = check_public_https(&format!("{here}.stores url"), &store.url) {
                 wrong.push(why);
-            } else if !store.url.starts_with(store.browser.store_prefix()) {
-                wrong.push(format!("{here}.stores url {:?} is not on {}, where {} extensions are published", store.url, store.browser.store_prefix(), store.name));
+            } else if !store.browser.allows_store_url(&store.url) {
+                wrong.push(format!("{here}.stores url {:?} is not on {}, where {} extensions are published", store.url, store.browser.store_prefixes().join(" or "), store.name));
             }
         }
         match Regex::new(&pair.pair_link_regex) {
@@ -8714,6 +8757,7 @@ impl IntegrationManifest {
             ("pair_args", &pair.pair_args, true),
             ("verify_args", &pair.verify_args, true),
             ("browsers_args", &pair.browsers_args, false),
+            ("devices_args", &pair.devices_args, false),
             ("smoke_test_args", &pair.smoke_test_args, false),
             ("smoke_cleanup_args", &pair.smoke_cleanup_args, false),
             ("revoke_args", &pair.revoke_args, false),

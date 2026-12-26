@@ -1249,7 +1249,7 @@ test("the restyle sits on the unified tokens, and no rule of it reaches another 
 test("Integrations' Back: a Git account, its Add steps and a connection go back to the area's page, never to `git` (the same page under another address)", () => {
   const src = source("settings/Integrations.tsx");
   // Integrations Wave B: a plugin's pages and `all/<category>` go back to the first page too; a profile to its integration.
-  assert.match(src, /up: \(path\) => \(path\[0\] === "plugins" \|\| path\[0\] === "all" \|\| \(path\[0\] === "git" && \(path\.length <= 2 \|\| path\[1\] === "add"\)\) \? \[\] : path\.slice\(0, -1\)\),/);
+  assert.match(src, /up: \(path\) => \(path\[0\] === "plugins" \|\| path\[0\] === "all" \|\| \(path\[0\] === "git" && \(path\.length <= 2 \|\| path\[1\] === "add"\)\) \? \[\] : (path\.length === 2 && unifiedParentOf\(path\[0\]\) \? \[unifiedParentOf\(path\[0\]\)!\] : )?path\.slice\(0, -1\)\),/);
 });
 
 // ------------------------------------------------------------------ Places inline Work & Access (#19047, Step 4)

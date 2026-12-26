@@ -497,7 +497,7 @@ test("Settings search in the area: Integrations, Add custom plugin, every catego
   assert.ok(find("Integrations").includes("Integrations "));
   assert.ok(find("custom plugin").includes("Add custom plugin plugins/add"));
   for (const c of C.CATEGORIES) assert.ok(idx.some((e) => e.name === c.name && e.path.join("/") === `all/${c.id}`), c.name);
-  assert.equal(idx.filter((e) => e.path[0] && e.path[0] !== "all" && e.path[0] !== "plugins" && !e.path[0].startsWith("con_")).length, CAT.length, "every built-in once");
+  assert.equal(idx.filter((e) => e.path[0] && e.path[0] !== "all" && e.path[0] !== "plugins" && !e.path[0].startsWith("con_")).length, CAT.filter((e) => !C.isUnifiedChild(e.id)).length, "every built-in once, Dia found as Your Browser");
   for (const q of ["git", "ssh", "https"]) for (const n of ["GitHub github", "GitLab gitlab"]) assert.ok(find(q).includes(n), `${q}: ${n}`);
   assert.ok(find("ffmpeg").some((x) => x.startsWith("Audio & Video Converter")), "a built-in by its tool's name");
   assert.ok(find("webdav").some((x) => x.startsWith("Nextcloud Files")), "and by a protocol it speaks");
@@ -795,7 +795,7 @@ test("a routine counts only while its trigger is watched: on, and in a place tha
   // `usePlaces` lists no archived project, nor one that is gone.
   assert.deepEqual(used(r("on", project("prj_archived"))), []);
   assert.match(source("settings/integrations/AccessSheet.tsx"), /\.filter\(\(p\) => !p\.archived && str\(p\.state\) !== "archived" && str\(p\.id\)\)/);
-  assert.match(area, /triggersUsed\(routines\(\), e, places\(\)\)/);
+  assert.match(area, /triggersUsed\(routines\(\), x\.e, places\(\)\)/);
   assert.match(area, /unlistedRow\(x, r\.profiles\(\), m, routines\(\), places\(\)\)/);
 });
 
@@ -836,7 +836,10 @@ test("the search finds a retired connection by its name and by the id it is kept
 test("a project's Integrations: each connection it can use and how, the legacy rows, or one row None that leads to Integrations", () => {
   const part = project.slice(project.indexOf("export function ProjectIntegrations("), project.indexOf("// ------------------------------------------------------------ pause, stop, archive"));
   assert.ok(part.includes('<LSection name="Integrations" id="ps-int" class="pji"'));
-  assert.ok(part.includes('accessSays(policyFor(ints.policies(), { kind: "project", project: id() }, k.integration_id), profiles)'));
+  assert.ok(part.includes('const policy = policyFor(ints.policies(), { kind: "project", project: id() }, k.integration_id);'));
+  assert.ok(part.includes("const says = accessSays(policy, profiles);"));
+  // Dia is a browser of Your Browser: one row, what each may do said together (`accessAcross`).
+  assert.ok(part.includes("was.says = accessAcross(was.parts);"));
   assert.ok(part.includes('says === "No access" ? []'));
   assert.ok(part.includes('<LRow name="None" line="Give this project a profile from an integration\'s page." onOpen={() => openIntegrations()} />'));
   assert.ok(part.includes('action={{ label: "Add integration with agent"'));

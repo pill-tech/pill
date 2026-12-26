@@ -3,21 +3,21 @@
   "id": "dev.pill.your-browser",
   "name": "BrowserSkill",
   "display_name": "Your Browser",
-  "aliases": ["My Browser", "Google Chrome", "Microsoft Edge", "browser extension"],
+  "aliases": ["My Browser", "Google Chrome", "Dia", "Microsoft Edge", "Brave", "Arc", "Vivaldi", "Opera", "Opera GX", "Chromium", "Helium", "Comet"],
   "version": "0.1.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
   "icon": "icon.svg",
-  "summary": "Lets agents use your Chrome or Edge, signed in as you",
+  "summary": "Lets agents use your signed-in browser",
   "about": "Agents work in a window of their own in your browser: watch it, or close it to stop them.",
   "instead": {
     "id": "dev.pill.agent-browser",
     "says": "To give agents a browser of their own instead, use"
   },
-  "tags": ["browser", "logged-in", "extension", "automation", "forms", "screenshots", "tabs", "website", "logins", "cookies", "bsk", "browserskill", "chrome", "edge", "accounts"],
+  "tags": ["browser", "logged-in", "extension", "automation", "forms", "screenshots", "tabs", "website", "logins", "cookies", "bsk", "browserskill", "chrome", "edge", "microsoft", "accounts", "dia", "brave", "arc", "vivaldi", "opera", "chromium", "helium", "comet"],
   "setup_url": "https://github.com/Tencent/BrowserSkill#quick-start",
-  "setup_note": "Add the extension to Chrome or Edge on this machine, pair it, and let a short test run. Agents work in a window of their own you can watch or close.",
+  "setup_note": "Pick a browser to pair its extension or allow local access. Agents work in a window of their own you can watch or close.",
   "category": "web_media_design",
   "subcategory": "web",
   "tier": "open_source_cli",
@@ -81,18 +81,18 @@
       "extension_name": "BrowserSkill",
       "stores_label": "Browser",
       "stores": [
-        {
-          "browser": "chrome",
-          "name": "Chrome",
-          "label": "Chrome Web Store",
-          "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi"
-        },
-        {
-          "browser": "edge",
-          "name": "Edge",
-          "label": "Edge Add-ons",
-          "url": "https://microsoftedge.microsoft.com/addons/detail/browserskill/emacgiaaaiojkkpkddmmdfhmokgmnikg"
-        }
+        { "browser": "chrome", "name": "Chrome", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "edge", "name": "Edge", "label": "Edge Add-ons", "url": "https://microsoftedge.microsoft.com/addons/detail/browserskill/emacgiaaaiojkkpkddmmdfhmokgmnikg" },
+        { "browser": "arc", "name": "Arc", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "brave", "name": "Brave", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "vivaldi", "name": "Vivaldi", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "opera", "name": "Opera", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "opera_gx", "name": "Opera GX", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "chromium", "name": "Chromium", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "helium", "name": "Helium", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "comet", "name": "Comet", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "chrome_beta", "name": "Chrome Beta", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" },
+        { "browser": "chrome_canary", "name": "Chrome Canary", "label": "Chrome Web Store", "url": "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" }
       ],
       "enable_instructions": "Add the extension to {browser}, then turn on its connection.",
       "stop_args": ["daemon", "stop"],
@@ -105,6 +105,7 @@
       "verify_args": ["doctor", "--json"],
       "verify_poll_ms": 2000,
       "browsers_args": ["browsers", "--json"],
+      "devices_args": ["daemon", "devices", "--json"],
       "smoke_test_args": ["session", "start", "--browser", "{browser_id}", "--no-focus", "--json"],
       "smoke_cleanup_args": ["session", "stop", "{session_id}"],
       "test_note": "A window opens and closes in the background",
@@ -116,8 +117,8 @@
   "triggers_policy": "none",
   "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
-    "summary_line": "BrowserSkill (bsk): drive the member's own logged-in Chrome or Edge in a background Agent Window.",
-    "recommend_when": "Use when you need the member's logged-in Chrome or Edge: sites behind their sign-ins, accounts, dashboards, carts or forms, in an agent window they can watch. Not for anonymous browsing (Agent Browser) or test suites (Playwright).",
+    "summary_line": "BrowserSkill (bsk): drive the member's own logged-in Chromium browser (Chrome, Edge, Brave, Arc...) in an Agent Window.",
+    "recommend_when": "Use when you need the member's logged-in Chromium browser (Chrome, Edge, Brave, Arc, Vivaldi, Opera and more): sites behind their sign-ins, accounts, carts or forms, in an agent window they can watch. Not for anonymous browsing (Agent Browser) or test suites (Playwright).",
     "capability_tags": ["browser", "logged-in", "forms", "screenshots", "tabs", "automation"],
     "quick_examples": ["bsk session start --no-focus --json", "bsk navigate --session <id> https://example.com", "bsk read --session <id>", "bsk screenshot --session <id>", "bsk session stop <id>"],
     "safety_notes": ["This is the member's real browser and logins: never buy, send, post, delete or change settings without asking first.", "Always stop the sessions you start (bsk session stop <id>); a stopped session returns borrowed tabs and closes its Agent Window.", "Borrow an existing tab only when the member asks, and give it back when done.", "Never turn verification off (daemon trust-local, Skip local verification) to get past an authentication failure: ask the member to pair again."]

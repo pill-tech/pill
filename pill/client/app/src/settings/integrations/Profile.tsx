@@ -30,6 +30,7 @@ import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
 import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubName, profileLevel, profileLocked } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
+import { storeNamed } from "./browserPick";
 import { openIntegrations, openSetup } from "./launch";
 import { ErrorDetailsRow, FactRows, Scopes, permissionsFor } from "./parts";
 import { FULL, NONE, levelOption, levelsUpTo, namedLevel, setProfileAccess, usePlaces, wroteOf } from "./AccessSheet";
@@ -324,7 +325,8 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
   const browser = () => {
     const app = browserAppOf(props.p).toLowerCase();
     const stores = props.entry.setup.extension_pair?.stores ?? [];
-    return (app && stores.find((q) => app === q.browser.toLowerCase() || app === q.name.toLowerCase() || app.includes(q.browser.toLowerCase()))?.name) || props.p.fields?.browser_name || props.p.name;
+    // The store its app names exactly, else the longest one it holds ("Google Chrome Beta" is Chrome Beta).
+    return (app && storeNamed(stores, app)?.name) || props.p.fields?.browser_name || props.p.name;
   };
   // With nothing to fix, the section's action tests this profile (every runtime; a hosted server's by the hub). A
   // paired browser is tested on the integration's page, each browser in turn.

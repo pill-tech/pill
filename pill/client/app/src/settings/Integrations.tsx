@@ -36,7 +36,7 @@ import { ProfilePage } from "./integrations/Profile";
 import { PluginDetail } from "./integrations/PluginDetail";
 import { SetupHost } from "./integrations/SetupSheet";
 import { integrationRows, profileBySlug, useCatalog, usePlugins } from "./integrations/api";
-import { CATEGORIES, categoryOf, entryOf, others, readyHealth, STATUS_WORD } from "./integrations/catalog";
+import { CATEGORIES, categoryOf, entryOf, others, readyHealth, STATUS_WORD, isUnifiedChild, shownProfileName, unifiedParentOf } from "./integrations/catalog";
 import { replaceIntegrations } from "./integrations/launch";
 import { TierChip } from "./integrations/parts";
 import type { Health } from "./integrations/types";
@@ -366,13 +366,23 @@ function ChooseCategory(props: { id: string }): JSX.Element {
   return <></>;
 }
 
-/** `…/<id>` and `…/<id>/<profile>`: a built-in integration and its profiles, else a custom connection from before. */
+/** `…/dia`: no page of its own. Dia is a browser of Your Browser, whose page it opens in place of its own address. */
+function ShownUnder(props: { parent: string }): JSX.Element {
+  onSettled(() => replaceIntegrations(props.parent));
+  return <></>;
+}
+
+/**
+ * `…/<id>` and `…/<id>/<profile>`: a built-in integration and its profiles, else a custom connection from before. One
+ * shown under another (`…/dia`) opens that one's page; its profiles keep their own (`…/dia/<profile>`).
+ */
 function OnePage(props: { path: string[]; go: AreaProps["go"] }): JSX.Element {
   const catalog = useCatalog();
   const id = () => props.path[0] ?? "";
+  const under = () => unifiedParentOf(id());
   return (
     <Show when={!!entryOf(catalog(), id())} fallback={<ConnectionPage id={id()} go={props.go} />}>
-      <Show when={props.path[1]} fallback={<IntegrationDetail id={id()} go={props.go} />}>
+      <Show when={props.path[1]} fallback={<Show when={under()} fallback={<IntegrationDetail id={id()} go={props.go} />}>{(parent) => <ShownUnder parent={parent()} />}</Show>}>
         {(profile) => <ProfilePage id={id()} profile={profile()} go={props.go} />}
       </Show>
     </Show>
@@ -425,11 +435,11 @@ function integrationsTitle(path: string[]): string {
   }
   const e = entryOf(useCatalog()(), a);
   if (e) {
-    if (!b) return e.name;
+    if (!b) return entryOf(useCatalog()(), unifiedParentOf(e.id))?.name ?? e.name;
     if (rest.length) return "Not found";
     const r = integrationRows();
     const p = profileBySlug(r.profiles(), e.id, b) ?? profileBySlug(r.profiles(), e.manifestId, b);
-    return p ? p.name : r.loaded() ? "Not found" : e.name;
+    return p ? shownProfileName(e.id, p) : r.loaded() ? "Not found" : e.name;
   }
   return b ? "Not found" : titleOf(connRows().connections(), connRows().loaded(), a, "Integration", (c) => str(c.name));
 }
@@ -455,7 +465,8 @@ function integrationsIndex(): Array<{ words: string; name: string; path: string[
     { words: "connect sign in login account app tool plugin connection cli api mcp server servers", name: "Integrations", path: [] },
     { words: "plugin own tool pill-plugin.json agent brief", name: "Add custom plugin", path: ["plugins", "add"] },
     ...CATEGORIES.map((c) => ({ words: c.groups.map((g) => g.name).join(" "), name: c.name, path: ["all", c.id] })),
-    ...useCatalog()().map((e) => ({ words: `${e.line} ${groupOf(e.cat, e.group)} ${others(e).join(" ")} ${e.tags.join(" ")}${git(e.id)}`, name: e.name, path: [e.id] })),
+    // One shown under another (Dia under Your Browser) is found as that one, whose names and tags say it.
+    ...useCatalog()().filter((e) => !isUnifiedChild(e.id)).map((e) => ({ words: `${e.line} ${groupOf(e.cat, e.group)} ${others(e).join(" ")} ${e.tags.join(" ")}${git(e.id)}`, name: e.name, path: [e.id] })),
     ...usePlugins()().map((p) => ({ words: `${p.line} plugin ${p.program ?? ""} ${(p.aliases ?? []).join(" ")}`, name: p.name, path: ["plugins", p.id] })),
     // Each custom connection from before by its name, to its page.
     ...connRows().connections().map((c) => ({ words: `${str(c.name)} ${backendLabel(c)} ${str(c.kind)}`, name: str(c.name), path: [str(c.id)] })),
@@ -477,7 +488,8 @@ export const integrationsArea: AreaDef = {
   // Back from a plugin's pages, a Git account, its Add steps or a connection goes to the area's first page: `git` alone
   // is the same page under another address, so never to it (as `modelsUp` never goes to `models/provider`). A
   // profile goes back to its integration, and a connection's own pages inside an account to that account.
-  up: (path) => (path[0] === "plugins" || path[0] === "all" || (path[0] === "git" && (path.length <= 2 || path[1] === "add")) ? [] : path.slice(0, -1)),
+  // A profile of one shown under another (`dia/<profile>`) goes back to that one's page (Your Browser).
+  up: (path) => (path[0] === "plugins" || path[0] === "all" || (path[0] === "git" && (path.length <= 2 || path[1] === "add")) ? [] : path.length === 2 && unifiedParentOf(path[0]) ? [unifiedParentOf(path[0])!] : path.slice(0, -1)),
 };
 
 /** An item a legacy way in named (`openSystem("Integrations", "git:<id>" | "con:<id>")`), as the address it has now. */

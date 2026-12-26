@@ -1,0 +1,62 @@
+[
+  {
+    "activated_at": null,
+    "browser_id": null,
+    "device_id": "N9h99IPyqv--s24aPUFJYA",
+    "expires_at": "2026-12-23T10:14:52Z",
+    "gen": 0,
+    "kind": "local",
+    "label": "",
+    "status": "unactivated"
+  },
+  {
+    "activated_at": null,
+    "browser_id": null,
+    "device_id": "Pe-aphmLPPp7TGbpldCXSg",
+    "expires_at": "2026-12-23T10:15:02Z",
+    "gen": 0,
+    "kind": "local",
+    "label": "",
+    "status": "unactivated"
+  },
+  {
+    "activated_at": null,
+    "browser_id": null,
+    "device_id": "Wd53UX35iacbU4L0Bz_gTw",
+    "expires_at": "2026-12-23T10:15:29Z",
+    "gen": 0,
+    "kind": "local",
+    "label": "",
+    "status": "unactivated"
+  },
+  {
+    "activated_at": null,
+    "browser_id": null,
+    "device_id": "bC0zskJmHzLNjkPJIFE1-g",
+    "expires_at": "2026-12-23T10:15:15Z",
+    "gen": 0,
+    "kind": "local",
+    "label": "",
+    "status": "unactivated"
+  },
+  {
+    "activated_at": null,
+    "browser_id": null,
+    "device_id": "bq1MgTNPU_PChsK2Y_xaFQ",
+    "expires_at": "2026-12-23T10:15:20Z",
+    "gen": 0,
+    "kind": "local",
+    "label": "",
+    "status": "unactivated"
+  },
+  {
+    "activated_at": null,
+    "browser_id": null,
+    "device_id": "dxXucjpfKx1kCXITGoTiSw",
+    "expires_at": "2026-12-23T10:15:06Z",
+    "gen": 0,
+    "kind": "local",
+    "label": "",
+    "status": "unactivated"
+  }
+]

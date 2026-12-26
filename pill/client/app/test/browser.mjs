@@ -432,7 +432,7 @@ export function stallError(method, ms, origin, seen = "") {
  * `stallMs` (else `PILL_CDP_STALL_MS`): a CDP call unanswered that long fails (`stallError`), rather than waiting for
  * ever; 0 (the default) waits. With `PILL_CDP_DIAG=1` the error says what the page's main thread was running then.
  */
-export async function openApp({ quiet = false, long = 0, entries = 0, threads = 0, port = 0, width = 1440, height = 900, bare = false, gate = false, pages = false, restartable = false, rich = false, realistic = false, remoteCommands = false, webgl = false, plugins = false, hover = false, dist = "", listen = false, scale: asked = DSF, strict = dsfStrict(), chrome: flags = [], demoScript = "", signal = null, stallMs = stallMsOf(), room = 0, hubCli = {} } = {}) {
+export async function openApp({ quiet = false, long = 0, entries = 0, threads = 0, port = 0, width = 1440, height = 900, bare = false, gate = false, pages = false, restartable = false, rich = false, realistic = false, remoteCommands = false, webgl = false, plugins = false, hover = false, dist = "", listen = false, scale: asked = DSF, strict = dsfStrict(), chrome: flags = [], demoScript = "", signal = null, stallMs = stallMsOf(), room = 0, hubCli = {}, studioOs = "", alsoNode = "" } = {}) {
   const scale = scaleOf(asked);
   // No port asked: the demo binds port 0, a free one the OS gives as it binds, and says which (suites run side by side:
   // a fixed range of 100 collided, and a port picked here then bound by the demo could be taken in between, EADDRINUSE).
@@ -449,7 +449,7 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
     signal.throwIfAborted();
   }
   // `demoScript`: a stand-in for demo/run.mjs, for this file's own tests (browser-launch-cleanup.test.mjs).
-  const demo = spawn(process.execPath, [resolve(demoScript || resolve(here, "../demo/run.mjs")), "--port", String(port), "--dir", dir, "--threads", String(threads), ...(bare ? ["--bare"] : []), ...(gate ? ["--gate"] : []), ...(pages ? ["--pages"] : []), ...(restartable ? ["--restartable"] : []), ...(rich ? ["--rich"] : []), ...(realistic ? ["--realistic"] : []), ...(quiet ? ["--quiet"] : []), ...(remoteCommands ? ["--remote-commands"] : []), ...(plugins ? ["--plugins", typeof plugins === "string" ? resolve(plugins) : resolve(here, "../../../plugins")] : []), ...(long ? ["--long", String(long)] : []), ...(entries ? ["--entries", String(entries)] : []), ...(dist ? ["--dist", dist] : [])], { env: demoEnv(tmp), stdio: ["ignore", "pipe", "pipe"] });
+  const demo = spawn(process.execPath, [resolve(demoScript || resolve(here, "../demo/run.mjs")), "--port", String(port), "--dir", dir, "--threads", String(threads), ...(bare ? ["--bare"] : []), ...(gate ? ["--gate"] : []), ...(pages ? ["--pages"] : []), ...(restartable ? ["--restartable"] : []), ...(rich ? ["--rich"] : []), ...(realistic ? ["--realistic"] : []), ...(quiet ? ["--quiet"] : []), ...(remoteCommands ? ["--remote-commands"] : []), ...(plugins ? ["--plugins", typeof plugins === "string" ? resolve(plugins) : resolve(here, "../../../plugins")] : []), ...(long ? ["--long", String(long)] : []), ...(entries ? ["--entries", String(entries)] : []), ...(dist ? ["--dist", dist] : []), ...(studioOs ? ["--studio-os", studioOs] : []), ...(alsoNode ? ["--also-node", alsoNode] : [])], { env: demoEnv(tmp), stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   demo.stderr.on("data", (d) => (log += d));
   let profile = null;

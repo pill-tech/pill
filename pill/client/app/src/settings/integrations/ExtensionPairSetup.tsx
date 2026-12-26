@@ -13,8 +13,8 @@
 //             "Chrome 2"), and who can use it so far.
 // Not at that machine (another is chosen, a phone, or no proof that this screen is on it: Ruling 44): the same words,
 // "Open Pill on Mac Studio to connect its Chrome." under "Runs on", and no primary. Where this app cannot prove which
-// machine it is on at all (no desktop host-proof bridge), it says pairing needs that and cannot start here, rather than
-// send the member to a machine where it could not start either; and it never pretends to have checked.
+// machine it is on at all (no desktop host-proof bridge), it sends the member to Pill's desktop app on that machine
+// ("Pair Chrome from Pill's desktop app on Mac Studio."), and it never pretends to have checked.
 //
 // The profile is bound to the browser that answered by the record's own fields, and only those (`browser_id`,
 // `browser_app`, `browser_name`): "Pair again" replaces that browser's pairing, revoking names it, and whether it answers
@@ -31,12 +31,13 @@
 
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Btn, Note, Seg, Spin, toast } from "../../kit";
+import { Btn, Note, Spin, toast } from "../../kit";
 import { LRow, LRows } from "../DetailParts";
 import { Apart } from "./parts";
 import { browserAppOf, browserIdOf, copyPairLink, dropPairLink, hostProof, hostProofOffered, hubHereKnown, hubHereWaitMs, hubIsHere, install, integrationRows, noteTested, pairPoll, pairStep, profileUpdate, profilesOf } from "./api";
 import { count, profileMachine, said as saidList } from "./catalog";
 import { Wait, clock } from "./SetupFields";
+import { DIA, answeredOther, storeNamed, unsureWhich } from "./browserPick";
 import { freeName } from "./SetupSheet";
 import type { Setup } from "./SetupSheet";
 import type { PairStatus, RawStore } from "./types";
@@ -53,7 +54,7 @@ export const awaySays = (machine: string, browser: string): string => `Open Pill
  * start here, and the sheet says why rather than send the member to a machine where it could not start either. A
  * browser already paired is still tested and revoked from here.
  */
-export const appSays = (machine: string, browser: string): string => `Pairing ${browser} needs Pill's desktop app to confirm it is on ${machine}. This screen cannot confirm that, so pairing cannot start here.`;
+export const appSays = (machine: string, browser: string): string => `Pair ${browser} from Pill's desktop app on ${machine}.`;
 
 /** The fields a paired browser's profile keeps, and only those (Track 1's `BOUND_BROWSER_FIELDS`). */
 export function boundFields(b: { browser_id?: string; app?: string; name?: string }): Record<string, string> {
@@ -63,11 +64,8 @@ export function boundFields(b: { browser_id?: string; app?: string; name?: strin
 /** Ruling 38: the browser that answered is not the one chosen. Said once. */
 export const answeredSays = (answered: string, chosen: string): string => `${answered} answered, not ${chosen}.`;
 
-/** The store a browser's name or app names, where one does. */
-export const storeOf = (stores: readonly RawStore[], name: string | undefined): RawStore | undefined => {
-  const n = (name ?? "").toLowerCase();
-  return n ? stores.find((s) => s.browser.toLowerCase() === n || s.name.toLowerCase() === n || n.includes(s.browser.toLowerCase())) : undefined;
-};
+/** The store a browser's name or app names, where one does: exactly, else the longest a name holds (`storeNamed`). */
+export const storeOf = (stores: readonly RawStore[], name: string | undefined): RawStore | undefined => storeNamed(stores, name);
 
 /** The browsers the machine has seen, in words: "Chrome is on this machine.", "Chrome and Edge are on this machine." */
 export function detectedSays(stores: readonly RawStore[], detected: readonly string[]): string {
@@ -76,13 +74,47 @@ export function detectedSays(stores: readonly RawStore[], detected: readonly str
   return `${saidList(names)} ${names.length === 1 ? "is" : "are"} on this machine.`;
 }
 
+/** A browser as the machine's checklist lists it. */
+type Listed = NonNullable<PairStatus["browsers"]>[number];
+
+/**
+ * Whether a browser that answered is another than the one chosen (Ruling 38, `answeredOther`): by the store its app or
+ * name names, else by its name alone.
+ */
+export function isOther(stores: readonly RawStore[], chosen: RawStore | undefined, b: { name: string; app?: string }): boolean {
+  if (!chosen || !b.name) return false;
+  const match = storeOf(stores, b.app || b.name);
+  return match ? answeredOther(chosen.browser, { id: match.browser, name: b.app || b.name }) : b.name.toLowerCase() !== chosen.name.toLowerCase();
+}
+
+/** The browsers whose pairing the machine keeps: every one it lists, closed ones too, else those that answer paired. */
+export const pairedIn = (s: PairStatus): string[] => s.paired_ids ?? (s.browsers ?? []).flatMap((b) => (b.paired && b.browser_id ? [b.browser_id] : []));
+
+/**
+ * The pairings left behind: kept by the machine, held by no profile (`held`), and not this setup's own (`own`, one it
+ * made before Connect failed). Until this setup has made a link (`linked`) every such one is, whenever it is first
+ * seen; after it, a browser newly paired is the answer. One the machine lets go of is left behind no more, so the same
+ * browser paired again answers.
+ */
+export function leftBehind(was: readonly string[], s: PairStatus, o: { linked: boolean; own?: string; held: readonly string[] }): string[] {
+  return pairedIn(s).filter((id) => id !== o.own && !o.held.includes(id) && (!o.linked || was.includes(id)));
+}
+
 /**
  * The browser that answered and is not one a profile already holds: the one this setup pairs. `known`: the browser
- * ids the integration's other profiles hold (a second browser on the same machine is a new profile).
+ * ids the integration's other profiles hold (a second browser on the same machine is a new profile). Several may
+ * answer at once (the extension is in each of them, and the helper lists every one that has it). `left`: those paired
+ * by an earlier setup (`leftBehind`), which never answer, whatever they are called: nobody pasted this one's link into
+ * them, and a helper names Brave "chrome" too. Of the rest, in order: the one chosen, paired; another, paired (the link
+ * was pasted there: Ruling 38); the one chosen, not paired yet. Another that only has the extension has answered
+ * nothing: the one chosen is still waited for, its store page still offered. `unsure`: one that may be another by its
+ * name alone, taken only where no other answers.
  */
-export function newcomer(s: PairStatus, known: readonly string[]): { name: string; browser_id?: string; app?: string; paired: boolean } | undefined {
-  const fresh = (s.browsers ?? []).filter((b) => !b.browser_id || !known.includes(b.browser_id));
-  return fresh.find((b) => b.paired) ?? fresh[0];
+export function newcomer(s: PairStatus, known: readonly string[], pick: { other?: (b: Listed) => boolean; left?: readonly string[]; unsure?: (b: Listed) => boolean } = {}): Listed | undefined {
+  const other = pick.other ?? (() => false);
+  const unsure = pick.unsure ?? (() => false);
+  const fresh = (s.browsers ?? []).filter((b) => !b.browser_id || (!known.includes(b.browser_id) && !pick.left?.includes(b.browser_id)));
+  return fresh.find((b) => b.paired && !other(b)) ?? fresh.find((b) => b.paired) ?? fresh.find((b) => !other(b) && !unsure(b)) ?? fresh.find((b) => !other(b));
 }
 
 type Test = "" | "run" | "ok" | "bad";
@@ -105,10 +137,22 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
       .map((p) => browserIdOf(p))
       .filter(Boolean);
 
+  /** Every browser a profile holds, the one paired again included: no pairing of theirs is left behind. */
+  const holding = () => [...known(), browserIdOf(again)].filter(Boolean);
+
   const firstStore = storeOf(stores, browserAppOf(again) || again?.name) ?? stores[0];
-  const [browser, setBrowser] = createSignal(firstStore?.browser ?? "", { ownedWrite: true });
+  // Your Browser's sheet keeps the choice and the machine's browsers itself (`Setup.unified`), so they outlive a swap to
+  // Dia's body and back; any other extension's sheet keeps its own.
+  const uni = again ? undefined : x.unified;
+  const [ownBrowser, setOwnBrowser] = createSignal(firstStore?.browser ?? "", { ownedWrite: true });
+  const browser = (): string => {
+    const p = uni?.pick();
+    return p && p !== DIA.id ? p : ownBrowser();
+  };
+  const setBrowser = (id: string) => (uni ? uni.choose(id) : setOwnBrowser(id));
   const [chosen, setChosen] = createSignal(!!again, { ownedWrite: true });
-  const [detected, setDetected] = createSignal<string[]>([], { ownedWrite: true });
+  const [ownDetected, setDetected] = createSignal<string[]>([], { ownedWrite: true });
+  const detected = (): string[] => (uni ? uni.detected() : ownDetected());
   const store = () => stores.find((s) => s.browser === browser()) ?? stores[0];
   // Ruling 38: the browser that answered, where it is not the one chosen. The setup goes on under its name.
   const [answered, setAnswered] = createSignal("", { ownedWrite: true });
@@ -139,6 +183,8 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   const [added, setAdded] = createSignal(false, { ownedWrite: true });
   const [opened, setOpened] = createSignal(false, { ownedWrite: true });
   const [seen, setSeen] = createSignal(!!again, { ownedWrite: true });
+  /** An extension answers that may be the chosen browser's or another's (`unsureWhich`): never said to be connected. */
+  const [maybe, setMaybe] = createSignal(false, { ownedWrite: true });
   const [until, setUntil] = createSignal(0, { ownedWrite: true });
   const [held, setHeld] = createSignal(false, { ownedWrite: true });
   const [over, setOver] = createSignal(false, { ownedWrite: true });
@@ -163,6 +209,21 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   let hadConn: boolean | undefined;
   /** The profile every step names: the browser paired again, or the new one made at "Continue". */
   let pid = again?.id ?? "";
+  /** The browser chosen at "Continue" (`browser()` follows the one that answered). */
+  let asking: RawStore | undefined = firstStore;
+  /** The pairings left behind by an earlier setup (`leftBehind`), and whether this try has made a link of its own. */
+  let left: string[] = [];
+  let linked = false;
+  /** The helper says whose pairings it keeps: a read that could not ask it changes nothing of what was left behind. */
+  let lists = false;
+  /** Every browser this sheet paired: let go when it is called off. The last of them answers again for its own browser. */
+  const made = new Set<string>();
+  let own: { id: string; store?: string } | undefined;
+  /** The reads of the machine, in turn: one asked before the newest answered (or before a pairing was let go) says nothing. */
+  let asks = 0;
+  let newest = 0;
+  /** The browsers that answered before this setup opened the store page: one that comes after it is the one chosen. */
+  let early = new Set<string>();
   const named = (): { profile?: string } => (pid ? { profile: pid } : {});
   const list = () => document.querySelector<HTMLElement>(".um-int-sheet .um-int-pairrows") ?? undefined;
 
@@ -170,6 +231,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     setAdded(false);
     setOpened(false);
     setSeen(!!again);
+    setMaybe(false);
     setUntil(0);
     setHeld(false);
     setOver(false);
@@ -180,20 +242,23 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     setAnswered("");
     setAsked("");
     setLocal(false);
+    setBrowserId(browserIdOf(again));
+    setApp(browserAppOf(again));
     dropPairLink();
   };
   const rowsOn = () => x.stage() === "working";
-  const left = () => Math.max(0, Math.round((until() - x.now()) / 1000));
+  const secs = () => Math.max(0, Math.round((until() - x.now()) / 1000));
 
-  /** A row turned over: said once, and the focus follows only from that row's own button (or from nowhere). */
+  /**
+   * A row turned over: said once, and the focus follows only where its button went. One still there keeps it: with the
+   * store's button and the link's both shown, "Copy link" never hands the next press to the store.
+   */
   const step = (tell: string) => {
     x.say(tell);
     requestAnimationFrame(() => {
       const a = document.activeElement;
-      const lost = !a || a === document.body || !a.isConnected;
-      const rowsEl = list();
-      if (!lost && !(rowsEl && rowsEl.contains(a))) return;
-      const next = rowsEl?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+      if (a && a !== document.body && a.isConnected) return;
+      const next = list()?.querySelector<HTMLButtonElement>("button:not(:disabled)");
       const pri = document.querySelector<HTMLButtonElement>(".um-int-sheet .u-sheet-f .u-btn.pri:not(:disabled)");
       (next ?? pri ?? document.querySelector<HTMLElement>(".um-int-sheet"))?.focus({ preventScroll: true });
     });
@@ -202,31 +267,53 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   // ---------------------------------------------------------------- the machine's answers
   const poll = async () => {
     const gen = x.gen();
+    const ask = ++asks;
     const a = await pairPoll(e.id, pid || undefined);
-    if (!x.live(gen) || !a.ok) return;
+    if (!x.live(gen) || !a.ok || ask < newest) return;
+    newest = ask;
     const s = a.output;
     if (s.detected_browsers?.length) setDetected(s.detected_browsers);
-    const b = newcomer(s, known());
+    lists ||= !!s.paired_ids;
+    if (s.paired_ids || !lists) left = leftBehind(left, s, { linked, own: own && own.store === asking?.browser ? own.id : undefined, held: holding() });
+    const other = (b: Listed): boolean => (again && browserIdOf(again) ? b.browser_id !== browserIdOf(again) : isOther(stores, asking, b));
+    if (!opened()) for (const b of s.browsers ?? []) if (b.browser_id) early.add(b.browser_id);
+    const unsure = (b: Listed): boolean => !again && !b.paired && !!b.browser_id && early.has(b.browser_id) && unsureWhich(b.app || b.name, detected());
+    // Once one is paired it stays the one, whatever else connects.
+    const one = paired() ? s.browsers?.find((x) => x.browser_id === browserId()) : newcomer(s, known(), { other, left, unsure });
+    // An extension there from the start, in one of several browsers the helper names alike: the store page is still
+    // offered, and the link too, since it may be the chosen one's. Pairing says which it is.
+    const b = one && unsure(one) ? undefined : one;
+    if (one && !b) setMaybe(true);
+    // The same for one an earlier setup paired: a new link is what makes it this one's (`letGo`).
+    if ((s.browsers ?? []).some((l) => l.browser_id && left.includes(l.browser_id) && !other(l))) setMaybe(true);
     if (b) {
       if (b.browser_id) setBrowserId(b.browser_id);
-      if (b.app) setApp(b.app);
-      const other = storeOf(stores, b.app || b.name)?.name ?? b.name;
-      if (other && store() && other.toLowerCase() !== store()!.name.toLowerCase() && !answered()) {
-        const before = store()!.name;
-        setAsked(before);
-        setAnswered(other);
-        const match = storeOf(stores, b.app || b.name);
+      const match = storeOf(stores, b.app || b.name);
+      // Ruling 38: another browser answered than the one chosen. A Chrome Web Store fork (Brave, Arc, Vivaldi, Opera,
+      // Helium, Comet...) that the helper names as Chrome or Chromium is the one chosen: its name and app stay.
+      const differs = isOther(stores, asking, b);
+      if (b.app && (differs || !match || match.browser === asking?.browser)) setApp(b.app);
+      if (differs && asking && !answered()) {
+        const name = match?.name ?? b.name;
+        setAsked(asking.name);
+        setAnswered(name);
         if (match) setBrowser(match.browser);
-        x.say(answeredSays(other, before));
+        x.say(answeredSays(name, asking.name));
       }
     }
-    if (!seen() && (s.extension_connected || !!b)) {
+    // Another browser's extension, one a profile holds already, is not this one's: only a helper that lists none is
+    // taken at its word.
+    if (!seen() && (b || (s.extension_connected && !s.browsers?.length))) {
       setSeen(true);
       step(`${name()} is connected. Pairing is next.`);
     }
-    const nowPaired = b ? b.paired : s.paired && !known().length;
+    const nowPaired = b ? b.paired : s.paired && !s.browsers?.length && !known().length && !left.length;
     if (nowPaired && !paired()) {
       setPaired(true);
+      if (b?.browser_id && !again) {
+        made.add(b.browser_id);
+        own = { id: b.browser_id, store: isOther(stores, asking, b) ? storeOf(stores, b.app || b.name)?.browser : asking?.browser };
+      }
       setUntil(0);
       setHeld(false);
       setLocal(false);
@@ -244,7 +331,8 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     if (onHost) return pairPoll(e.id, onHost.id);
     return !mine.length && x.conn()?.default_node_id === x.host() ? pairPoll(e.id) : null;
   };
-  if (!again) {
+  // Your Browser's sheet reads every machine's browsers itself, before anything is connected there.
+  if (!again && !uni) {
     void lookFirst()?.then((a) => {
       if (!a.ok || !a.output.detected_browsers?.length) return;
       setDetected(a.output.detected_browsers);
@@ -259,6 +347,13 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
    * added there and its service started, then the rows. The machine is found through the profile from here on (N1).
    */
   const start = async () => {
+    // The browser drawn is the one paired: pinned as Your Browser's choice, so no later read of the machine's browsers
+    // moves it from under the pairing (Review 1 P2-1).
+    if (uni) uni.choose(browser());
+    asking = store();
+    left = [];
+    linked = false;
+    early = new Set();
     reset();
     started = true;
     backedOut = false;
@@ -295,7 +390,36 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
    * profile. Never for "Pair X again" (the hub's cancel would stop the helper's service, #14650 R1), nor twice after a
    * "Back" already called it off.
    */
-  const cancelPairing = () => (started && !again && !backedOut ? pairStep(e.id, "cancel", { remove_helper: toolAdded, ...named() }) : undefined);
+  const cancelPairing = () => {
+    if (!started || again || backedOut) return undefined;
+    // Read now: "Back" clears them while the steps are still on their way.
+    const mine = named();
+    const args = { remove_helper: toolAdded, ...mine };
+    const off = () => pairStep(e.id, "cancel", args);
+    // Paired here, and never connected, in this try or one before it that failed: each pairing goes with it, or the
+    // helper would keep it for a browser no profile holds. Never one an earlier setup left.
+    const ids = [...made];
+    made.clear();
+    own = undefined;
+    if (!ids.length) return off();
+    return ids.reduce<Promise<unknown>>((p, id) => p.then(() => pairStep(e.id, "revoke", { browser_id: id, ...mine }).catch(() => undefined)), Promise.resolve()).then(off);
+  };
+  /**
+   * The pairings left behind let go before a link is made: the browser this setup pairs may be one of them, and would
+   * be paired before and after alike. Only those no profile holds, once the profiles are known. False where one stays.
+   */
+  const letGo = async (): Promise<boolean> => {
+    const held = holding();
+    const ids = left.filter((id) => !held.includes(id));
+    if (!ids.length) return true;
+    if (!rows.profilesLoaded()) return false;
+    const mine = named();
+    for (const id of ids) await pairStep(e.id, "revoke", { browser_id: id, ...mine }).catch(() => undefined);
+    // Read again, and only from here on: a read on its way still says they are paired.
+    newest = asks + 1;
+    await poll();
+    return !left.some((id) => ids.includes(id));
+  };
   /**
    * The last take-back of what a "Back" left (the helper's cancel, then the profile and the connection the sheet made):
    * the stage moves on at once, and the next "Continue" waits for it, so it never builds on a connection about to go.
@@ -345,6 +469,13 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     const gen = x.gen();
     const replacing = browserIdOf(again);
     setBusy("link");
+    const clear = await letGo();
+    if (!x.live(gen)) return void setBusy("");
+    if (!clear) {
+      setBusy("");
+      return void setRowWhy(`An earlier pairing on ${x.hostName()} could not be removed. Try again.`);
+    }
+    linked = true;
     const a = await pairStep(e.id, "start", { ...(s ? { browser: s.browser } : {}), ...(replacing ? { replace_browser_id: replacing } : {}), ...named() }).finally(() => setBusy(""));
     if (!x.live(gen)) return;
     if (!a.ok) return void setRowWhy(x.words(a.reason, elsewhere()));
@@ -414,7 +545,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
 
   // A link that ran out is replaced in its own row: one press.
   createEffect(
-    () => rowsOn() && until() > 0 && left() === 0,
+    () => rowsOn() && until() > 0 && secs() === 0,
     (out) => {
       if (!out) return;
       setUntil(0);
@@ -436,7 +567,8 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
 
   x.use({
     fail: () => `${tool} could not be added to ${x.hostName()}.`,
-    last: () => (at() || finding() ? null : <Note>{elsewhere()}</Note>),
+    last: () => (uni || at() || finding() ? null : <Note>{elsewhere()}</Note>),
+    onlyCloses: () => !!x.unified && !rowsOn() && !at() && !finding(),
     act: () => {
       if (!at()) return null;
       if (rowsOn()) return { label: "Connect", on: () => void connectIt(), disabled: test() !== "ok" };
@@ -454,26 +586,14 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   });
 
   // ---------------------------------------------------------------- the first half
-  const which = () => (
-    <div class="um-int-f" data-k="browser">
-      <span class="um-int-k">{label}</span>
-      <Show when={stores.length > 1 && !again} fallback={<p class="um-int-v">{again ? `${name()} on ${x.hostName()}` : name()}</p>}>
-        <Seg
-          label={label}
-          value={browser()}
-          options={stores.map((s) => ({ value: s.browser, name: s.name }))}
-          onChange={(v) => {
-            setBrowser(v);
-            setChosen(true);
-            x.say(store()?.name ?? "");
-          }}
-        />
-      </Show>
-      <Show when={!again && detectedSays(stores, detected())}>
-        <p class="u-field-h">{detectedSays(stores, detected())}</p>
-      </Show>
-    </div>
-  );
+  /** Which browser, where the sheet does not ask it over this body itself (`Setup.unified`): one paired again, said. */
+  const which = () =>
+    uni ? null : (
+      <div class="um-int-f" data-k="browser">
+        <span class="um-int-k">{label}</span>
+        <p class="um-int-v">{again ? `${name()} on ${x.hostName()}` : name()}</p>
+      </div>
+    );
   const disclosure = () => (ep.trust_disclosure ?? []).map((p, i) => <p class={i ? "um-int-say" : "um-int-say um-int-now"}>{fillWords(p, { browser: name(), machine: x.hostName() })}</p>);
 
   // ---------------------------------------------------------------- the rows
@@ -501,7 +621,9 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
           line={ep.pair_note ?? ""}
           value={paired() ? "Paired" : <span class="u-sr">Not paired yet</span>}
           end={
-            seen() && !paired() ? (
+            // Once its store page was opened too: an extension paired before, and let go since, connects only once it
+            // is paired again, so the machine cannot see it until then.
+            (seen() || opened() || maybe()) && !paired() ? (
               <Btn icon="i-copy" aria-busy={busy() === "link" ? "true" : undefined} aria-disabled={busy() && !held() ? "true" : undefined} onClick={() => (held() || (local() && until() > 0) ? copyHeld() : void newLink())}>
                 {over() ? "New link" : "Copy link"}
               </Btn>
@@ -524,10 +646,10 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     const words = { browser: name(), machine: x.hostName() };
     if (test() === "ok" || test() === "bad") return null;
     if (test() === "run") return <Wait label="Testing">{`Testing ${name()}.`}</Wait>;
-    if (!seen()) {
+    if (!seen() && !until() && !over()) {
       return (
         <>
-          <p class="um-int-say um-int-now">{fillWords(ep.enable_instructions, words)}</p>
+          <p class="um-int-say um-int-now">{`${fillWords(ep.enable_instructions, words)}${opened() || maybe() ? " Already added? Copy the link." : ""}`}</p>
           <Show when={!added()}>
             <Wait>{`Adding ${tool} to ${x.hostName()}.`}</Wait>
           </Show>
@@ -544,7 +666,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
         <Show when={until() > 0 && !held()}>
           <Wait>
             {`Waiting for ${name()}. The link works once, for `}
-            <span class="um-int-clock">{clock(left())}</span>.
+            <span class="um-int-clock">{clock(secs())}</span>.
           </Wait>
         </Show>
       </>
@@ -557,9 +679,12 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
       fallback={
         <>
           {which()}
+          <Show when={uni && !at() && !finding()}>
+            <Note>{elsewhere()}</Note>
+          </Show>
           <Show when={!again}>
             {disclosure()}
-            <Apart entry={e} catalog={x.catalog()} onGo={x.goTo} own={false} />
+            {uni ? null : <Apart entry={e} catalog={x.catalog()} onGo={x.goTo} own={false} />}
           </Show>
           {x.Can()}
         </>

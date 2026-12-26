@@ -37,7 +37,7 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut } from "./catalog";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
@@ -48,6 +48,7 @@ import type { PlaceRef } from "./AccessSheet";
 import { TriggerRoutineSheet } from "./TriggerRoutineSheet";
 import { StripeLinkWallet } from "./StripeLinkWallet";
 import { LINK_ID } from "./stripeLink";
+import { BrowserDetail } from "./BrowserDetail";
 
 // ------------------------------------------------------------------ words (pure: the unit tests read them)
 
@@ -296,7 +297,7 @@ export function endsOf(e: Pick<Entry, "id">, k: Pick<ConnectionRow, "vault_state
 }
 
 /** The stores an extension comes from, as the end of a sentence: "the Chrome Web Store or Edge Add-ons". */
-export const storesSay = (e: Pick<Entry, "setup">): string => (e.setup.extension_pair?.stores ?? []).map((q, i) => (i ? q.label : `the ${q.label}`)).join(" or ");
+export const storesSay = (e: Pick<Entry, "setup">): string => [...new Set((e.setup.extension_pair?.stores ?? []).map((q) => q.label))].map((l, i) => (i ? l : `the ${l}`)).join(" or ");
 
 /** The integrations a tool signs in for: the connected ones whose sign-in needs it (Web Browser for Slack and Uber). */
 export function leaning(catalog: readonly Entry[], e: Pick<Entry, "id" | "manifestId">, connections: readonly ConnectionRow[]): Entry[] {
@@ -366,12 +367,15 @@ export function useWakes(e: () => Pick<Entry, "id" | "manifestId" | "triggers">)
  * A section of rows of a plain fact each: "What runs". Connected, a hosted server's is the one its `profiles` reach (the
  * Connected list says the same), and where their sign-in is kept: the hub, never a paired machine.
  */
-function WhatRuns(props: { entry: Entry; profiles?: readonly ProfileRow[]; go: GoTo }): JSX.Element {
+export function WhatRuns(props: { entry: Entry; profiles?: readonly ProfileRow[]; go: GoTo; also?: readonly Entry[] }): JSX.Element {
   const catalog = useCatalog();
   const machines = useMachines();
   const e = () => props.entry;
   const need = () => (e().tier === "remote" ? undefined : signsInWith(catalog(), e()));
   const ext = () => (e().auth === "extension_pair" ? e().setup.extension_pair : undefined);
+  /** Another tool the page's entry runs too (Dia's, under Your Browser): its own rows, after the entry's. */
+  const also = () => props.also ?? [];
+  const alsoRow = (x: Entry) => <LRow name={`Tool for ${x.name.replace(/ Browser$/, "")}`} line={x.runs.by ? `By ${x.runs.by}` : undefined} end={<ToolSays entry={x} />} />;
   const ver = () => versionSays(e());
   const server = () => serverRow(e(), props.profiles);
   return (
@@ -396,7 +400,10 @@ function WhatRuns(props: { entry: Entry; profiles?: readonly ProfileRow[]; go: G
           <Show when={ext()}>
             {(x) => <LRow name="Extension" line={`${x().extension_name ? `${x().extension_name}, from` : "From"} ${storesSay(e())}`} value="Updated by the browser" />}
           </Show>
-          <LRow name="Source" value={licenseSays(e())} />
+          <For each={[...also()]} keyed={(x) => x.id}>
+            {(x) => alsoRow(x())}
+          </For>
+          <LRow name="Source" value={[...new Set([e(), ...also()].map(licenseSays))].join("; ")} />
           <LRow name="Version" line={ver().line} value={ver().value} />
           <Show when={need()}>{(n) => <LRow name="Signs in with" value={n().name} onOpen={() => props.go("integrations", [n().id])} />}</Show>
         </LRows>
@@ -437,8 +444,11 @@ export function IntegrationDetail(props: { id: string; go: GoTo }): JSX.Element 
       }
     >
       {(e) => (
-        <Show when={connectionOf(rows.connections(), e().id)} fallback={rows.loaded() ? <Offer entry={e()} go={props.go} /> : null}>
-          {(k) => <Connected entry={e()} k={k()} go={props.go} />}
+        // Your Browser, with Dia among its browsers: one page for both, connected either way (BrowserDetail.tsx).
+        <Show when={!unifiedChildrenOf(e().id).length} fallback={<BrowserDetail entry={e()} go={props.go} />}>
+          <Show when={connectionOf(rows.connections(), e().id)} fallback={rows.loaded() ? <Offer entry={e()} go={props.go} /> : null}>
+            {(k) => <Connected entry={e()} k={k()} go={props.go} />}
+          </Show>
         </Show>
       )}
     </Show>
@@ -449,7 +459,7 @@ export function IntegrationDetail(props: { id: string; go: GoTo }): JSX.Element 
  * Its head, flat on the page: its icon on the column's start edge, then its line and what sets it apart; and, where it
  * is offered, the one way in at the column's end edge (under the words on a narrow column).
  */
-function Head(props: { entry: Entry; go: GoTo; act?: boolean; children?: JSX.Element }): JSX.Element {
+export function Head(props: { entry: Entry; go: GoTo; act?: boolean; children?: JSX.Element }): JSX.Element {
   const catalog = useCatalog();
   return (
     <div class="um-int-intro">
@@ -468,7 +478,7 @@ function Head(props: { entry: Entry; go: GoTo; act?: boolean; children?: JSX.Ele
 }
 
 /** Not connected: the one way in, what it could wake, and what would run. */
-function Offer(props: { entry: Entry; go: GoTo }): JSX.Element {
+export function Offer(props: { entry: Entry; go: GoTo; also?: readonly Entry[] }): JSX.Element {
   const machines = useMachines();
   const rows = integrationRows();
   const e = () => props.entry;
@@ -506,7 +516,7 @@ function Offer(props: { entry: Entry; go: GoTo }): JSX.Element {
           </LRows>
         </LSection>
       </Show>
-      <WhatRuns entry={e()} go={props.go} />
+      <WhatRuns entry={e()} go={props.go} also={props.also} />
     </LPage>
   );
 }
@@ -957,7 +967,7 @@ function ProfilesSection(props: { entry: Entry; k: ConnectionRow; profiles: read
 }
 
 /** Runs on: the machine, as a choice where there is one; or the switch for a machine's own entry (Ruling 42). */
-function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readonly ProfileRow[]; along: readonly Entry[] }): JSX.Element {
+export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readonly ProfileRow[]; along: readonly Entry[]; as?: string }): JSX.Element {
   const machines = useMachines();
   const catalog = useCatalog();
   const e = () => props.entry;
@@ -1043,6 +1053,24 @@ function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readonly Prof
   const listed = () => hosts().flatMap((id) => machines().find((m) => m.id === id)?.name ?? []);
   const othersLine = () => (gate().open ? othersSays(e(), on(), names()) : othersCannot(e(), blocked(), listed()));
   const Others = () => <LSwitch name="Other machines and sandboxes" checked={on()} disabled={!gate().open && !on()} onChange={flip} />;
+  // One of several under one page's Runs on (Your Browser's extension, and Dia): its row alone, named by its browsers,
+  // with who may use it under the name.
+  if (props.as !== undefined)
+    return (
+      <>
+        <LSwitch name={props.as} line={gate().open ? "Other machines and sandboxes" : `Other machines and sandboxes. ${othersCannot(e(), blocked(), [])}`} checked={on()} disabled={!gate().open && !on()} onChange={flip} />
+        <Confirm
+          open={asking()}
+          title={`Let other machines use ${props.as}?`}
+          lead={othersAsk(e(), props.profiles.length).lead}
+          ok="Allow"
+          busy={askBusy()}
+          why={askWhy()}
+          onOk={() => void allow()}
+          onCancel={() => setAsking(false)}
+        />
+      </>
+    );
 
   return (
     <LSection name="Runs on" id="int-host">

@@ -55,7 +55,8 @@ import { lastOn, moved, placesList, unplacedNodes } from "./projectPlaces";
 import { integrationRows, useCatalog } from "./integrations/api";
 import { ActiveLinks, PUBLIC_LINKS_HINT, PUBLIC_LINKS_NAME } from "../chat/SharedLinks";
 import { cardsOnHub } from "../chat/cardsData";
-import { accessSays, entryOf, policyFor, withReason } from "./integrations/catalog";
+import { accessSays, entryOf, policyFor, withReason, accessAcross, shownAs, shownProfiles } from "./integrations/catalog";
+import type { Entry } from "./integrations/types";
 import { openIntegrations } from "./integrations/launch";
 import { gitLeft, gitState } from "./integrations/Area";
 import type { Badge, Kept, PlaceLine } from "./projectPlaces";
@@ -345,17 +346,33 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
     ints.connections().flatMap((k) => {
       const e = entryOf(catalog(), k.integration_id);
       if (!e) return [];
-      const profiles = ints.profiles().filter((p) => p.integration_id === k.integration_id);
-      const says = accessSays(policyFor(ints.policies(), { kind: "project", project: id() }, k.integration_id), profiles);
-      return says === "No access" ? [] : [{ e, says }];
+      const profiles = shownProfiles(e.id, ints.profiles().filter((p) => p.integration_id === k.integration_id));
+      const policy = policyFor(ints.policies(), { kind: "project", project: id() }, k.integration_id);
+      const says = accessSays(policy, profiles);
+      return says === "No access" ? [] : [{ e, says, profiles, policy }];
     }),
   );
+  // Dia is a browser of Your Browser: the two are one row here, what each may do said once.
+  const shownInt = createMemo(() => {
+    const out: Array<{ e: Entry; says: string; parts: ReturnType<typeof mineInt> }> = [];
+    for (const x of mineInt()) {
+      const id = shownAs(x.e.id);
+      const was = out.find((o) => o.e.id === id);
+      if (was) {
+        was.parts.push(x);
+        was.says = accessAcross(was.parts);
+        continue;
+      }
+      out.push({ e: id === x.e.id ? x.e : (entryOf(catalog(), id) ?? x.e), says: x.says, parts: [x] });
+    }
+    return out;
+  });
   const none = () => !mineInt().length && !mineGit().length && !mineCon().length;
   return (
     <LSection name="Integrations" id="ps-int" class="pji" action={{ label: "Add integration with agent", onPress: () => discussBrief(newIntegration({ id: id(), name: str(props.project.name) })) }}>
       <LRows>
         {/* Each integration's row: its access here. Which account a project uses belongs in its wiki and rules. */}
-        <For each={mineInt()} keyed={(x) => x.e.id}>
+        <For each={shownInt()} keyed={(x) => x.e.id}>
           {(x) => (
             <LRow name={x().e.name} value={x().says} onOpen={() => openIntegrations(x().e.id)} detailKey={`int:${x().e.id}`} />
           )}

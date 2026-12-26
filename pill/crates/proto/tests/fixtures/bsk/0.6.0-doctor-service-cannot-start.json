@@ -1,0 +1,65 @@
+[
+  {
+    "name": "bsk home writable",
+    "ok": true,
+    "status": "ok",
+    "detail": "/tmp/tmp.uomfclpDqe/h",
+    "hint": null
+  },
+  {
+    "name": "agent skill matches bundled CLI",
+    "ok": true,
+    "status": "na",
+    "detail": "no agent skill installed",
+    "hint": null
+  },
+  {
+    "name": "daemon running",
+    "ok": false,
+    "status": "fail",
+    "detail": "automatic daemon startup failed: daemon child exited during startup: exit status: 2: daemon failed to become ready within 2.999781832s; check `bsk logs`",
+    "hint": "check daemon IPC permissions and `bsk logs`; keep existing runtime files"
+  },
+  {
+    "name": "daemon local process identity",
+    "ok": true,
+    "status": "na",
+    "detail": "daemon IPC is unavailable",
+    "hint": null
+  },
+  {
+    "name": "protocol compatible",
+    "ok": false,
+    "status": "fail",
+    "detail": "daemon status unavailable",
+    "hint": "start the daemon first"
+  },
+  {
+    "name": "auto-update",
+    "ok": true,
+    "status": "ok",
+    "detail": "no update attempt recorded",
+    "hint": null
+  },
+  {
+    "name": "extension connected",
+    "ok": false,
+    "status": "fail",
+    "detail": "daemon status unavailable",
+    "hint": "start the daemon and load the extension first"
+  },
+  {
+    "name": "local connection verification",
+    "ok": true,
+    "status": "ok",
+    "detail": "local pairing verification is available",
+    "hint": null
+  },
+  {
+    "name": "browser protocol compatible",
+    "ok": false,
+    "status": "fail",
+    "detail": "daemon status unavailable",
+    "hint": "start the daemon and load the extension first"
+  }
+]

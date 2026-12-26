@@ -248,7 +248,7 @@ test("the sheet runs a device code's and a QR's login live, and ends it on the m
   // The code's time is the step's own where it said one, never past the session's end (Review 1 Minor 3).
   assert.match(KINDS, /const secs = \(\) => Math\.min\(found\(\)\.expiresIn \?\? DEVICE_CODE_SECS, DEVICE_CODE_SECS\);/);
   // Layer 2: Stop waiting stands in for Cancel while a live sign-in waits; the page is a link; "Expires in".
-  assert.match(SHEET, /\{parts\.replacesCancel\?\.\(\) \? null : <Btn onClick=\{close\}>Cancel<\/Btn>\}/);
+  assert.match(SHEET, /\{parts\.replacesCancel\?\.\(\) \? null : <Btn onClick=\{close\}>\{parts\.onlyCloses\?\.\(\) \|\| diaWell\(\) \? "Close" : "Cancel"\}<\/Btn>\}/);
   for (const k of ["DeviceKind", "QrKind"]) {
     const at = KINDS.indexOf(`function ${k}`);
     const body = KINDS.slice(at, KINDS.indexOf("\nfunction ", at + 10));
@@ -266,7 +266,7 @@ test("the sheet runs a device code's and a QR's login live, and ends it on the m
   assert.match(KINDS, /phone\(\) \? `Open this on another screen to scan with \$\{app\}` : `Scan with \$\{app\} on your phone`/);
   // Wave 2C: where the code goes on the phone is the manifest's own (`auth.scan_hint`), never one app's words here.
   assert.match(KINDS, /const where = \(x\.way\.scan_hint \?\? ""\)\.trim\(\);/);
-  assert.match(SHEET, /\{parts\.status\?\.\(\) \?\? null\}\n\s*\{parts\.replacesCancel\?\.\(\) \? null : <Btn onClick=\{close\}>Cancel<\/Btn>\}/, "the status leads the foot");
+  assert.match(SHEET, /\{parts\.status\?\.\(\) \?\? null\}\n\s*\{parts\.replacesCancel\?\.\(\) \? null : <Btn onClick=\{close\}>\{parts\.onlyCloses\?\.\(\) \|\| diaWell\(\) \? "Close" : "Cancel"\}<\/Btn>\}/, "the status leads the foot");
   // The title is read once: the sheet's own new profile never turns "Connect X" into "New X profile" mid-flow.
   assert.match(SHEET, /const hadProfiles = profiles\(\)\.length > 0;/);
   assert.match(SHEET, /more: !first && hadProfiles/);

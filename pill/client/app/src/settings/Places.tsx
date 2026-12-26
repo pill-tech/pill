@@ -48,7 +48,7 @@ import { HUB_LABEL, RUNS_FAIL, hubLabel, seenLabel, slotsLabel, threadsLabel } f
 import { HostedSettings, leaveSettings, shared, titleOf } from "./areaPage";
 import type { AreaDef, AreaProps, GoTo } from "./areaPage";
 import { browserOnline, integrationRows, useCatalog, useMachines, usePlugins } from "./integrations/api";
-import { eachMachine, entryOf, health as integrationHealth, pluginHealth, profileMachine, profilesSay, statusShort, withReason } from "./integrations/catalog";
+import { eachMachine, entryOf, health as integrationHealth, pluginHealth, profileMachine, profilesSay, statusShort, withReason, backendsProfilesSay, foldBackends, unifiedChildrenOf } from "./integrations/catalog";
 import { PermissionList } from "./PermissionRow";
 import type { PermissionItem } from "./PermissionRow";
 import { CUA_WORDS, PLACE_WORDS, leadLine, placeSays } from "../kit/permission";
@@ -3201,12 +3201,20 @@ function KeptHere(props: { node: string; go: GoTo }): JSX.Element {
       const here = own ? all.filter((p) => profileMachine(k, p) === props.node) : all;
       if (own ? !here.length : k.default_node_id !== props.node) return [];
       const s = integrationHealth(e, k, here, m, Date.now(), (p) => browserOnline(e.id, p), hasFeature("vault_lease"));
-      return [{ key: e.id, name: e.name, line: here.length ? profilesSay(here) : "", s, path: [e.id] }];
+      return [{ e, k, ps: here, state: s }];
     });
+    // Dia is a browser of Your Browser: the two are one row here, as in the Added list.
+    const folded = foldBackends(catalog(), built).map((b) => ({
+      key: b.e.id,
+      name: b.e.name,
+      line: unifiedChildrenOf(b.e.id).length ? backendsProfilesSay(b.members) : b.ps.length ? profilesSay(b.ps) : "",
+      s: b.state,
+      path: [b.e.id],
+    }));
     const mine = plugins()
       .filter((p) => p.node === props.node)
       .map((p) => ({ key: `plugin:${p.id}`, name: p.name, line: "", s: pluginHealth(p, m), path: ["plugins", p.id] }));
-    return [...built, ...mine];
+    return [...folded, ...mine];
   });
   return (
     <Show when={kept().length}>

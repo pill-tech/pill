@@ -550,7 +550,9 @@ function startNode() {
   // Its stderr as the hub's: a file, never a pipe a seed's `execFileSync` would leave full ([`stderrFile`]).
   nodeLog?.close();
   const log = (nodeLog = stderrFile("node.log", "[node]"));
-  const child = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", paired.node, "--key", paired.key, "--carries", JSON.stringify(CARRIES), "--changes", work, "--microvm", JSON.stringify(MICROVM)], { stdio: ["pipe", "pipe", log.fd] });
+  // `--studio-os`: the system it says it runs ("macOS 26.1" for a Mac's states: Dia under Your Browser); else none.
+  const os = arg("studio-os", "");
+  const child = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", paired.node, "--key", paired.key, "--carries", JSON.stringify(CARRIES), "--changes", work, "--microvm", JSON.stringify(MICROVM), ...(os ? ["--os", os] : [])], { stdio: ["pipe", "pipe", log.fd] });
   child.stdin.on("error", () => {});
   node = child;
   createInterface({ input: child.stdout }).on("line", (line) => {
@@ -601,6 +603,17 @@ const ask = (op, args = {}) =>
   });
 await ready;
 console.log("node: Studio server is up");
+
+// `--also-node "<name>|<os>"`: one more machine, connected, saying that system ("Linux box|Linux"), for a test that
+// moves Runs on between two kinds of machine. Paired once; stdin stays an open pipe, so it stays until the demo stops.
+if (arg("also-node", "")) {
+  const [alsoName, alsoOs] = arg("also-node", "").split("|");
+  const also = pairOnce("also-node.json", alsoName || "Second machine");
+  const second = spawn(NODE, ["--hub", addr("nodes.addr"), "--node", also.node, "--key", also.key, "--carries", JSON.stringify({ harnesses: [{ name: "claude-code", installed: true, version: "1" }] }), ...(alsoOs ? ["--os", alsoOs] : []), "--microvm", JSON.stringify(NO_KVM)], { stdio: ["pipe", "ignore", "ignore"] });
+  second.on("exit", (code, signal) => !stopping && console.error(`node: ${alsoName} stopped (${signal ?? code})`));
+  process.on("exit", () => second.kill("SIGTERM"));
+  console.log(`node: ${alsoName} is up`);
+}
 
 // The home server, a second node: paired once (home-node.json, 0600), it dials in and goes away on start
 // so the health mark and Places explicitly show one offline place ("Offline since ...") without duplicate rows.

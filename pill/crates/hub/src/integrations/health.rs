@@ -283,6 +283,9 @@ const AUTH_ENDED: &[&str] = &[
     "session is invalid",
     "unlinked",
     "not linked",
+    // A paired browser's ([`super::pair_checked`]).
+    "no longer paired",
+    "not paired yet",
     "gh auth login",
     "security token included in the request is invalid",
     "invalidclienttokenid",
@@ -758,7 +761,7 @@ async fn checked_once(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, n
     match files.integration(node, op, wait + ANSWER_GRACE).await {
         Ok(probed) => {
             super::oauth_pkce::missed(way, node, &probed);
-            classify(entry, row.provider.as_deref(), &probed, true)
+            classify(entry, row.provider.as_deref(), &super::pair_checked(Some(row), probed, true), true)
         }
         Err(why) => Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason: format!("its machine did not answer the check: {why}") },
     }

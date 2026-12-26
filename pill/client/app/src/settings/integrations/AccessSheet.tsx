@@ -24,9 +24,11 @@ import { LRows } from "../DetailParts";
 import { useModel } from "../../model";
 import { plainWords } from "../../shell/refusals";
 import { str } from "../../ui";
-import { integrationRows, setAccess } from "./api";
+import { connectionOf, integrationRows, setAccess, useMachines } from "./api";
+import { acrossSays, writeAcross } from "./accessWrite";
+import type { AccessWrite } from "./accessWrite";
 import type { Answer } from "./api";
-import { LEVEL_WORD, accessOf, accessSays, least, policyFor, rankOf } from "./catalog";
+import { LEVEL_WORD, accessOf, accessSays, least, machineName, policyFor, profileMachine, rankOf, shownProfileName } from "./catalog";
 import type { AccessPolicyRow, Level, Place, ProfileRow } from "./types";
 
 /** "No access", as a choice's value. */
@@ -163,6 +165,67 @@ export interface AccessSheetProps {
   place: PlaceRef;
   /** The place's row as it is drawn when the sheet closes: a change made here may have moved it. */
   returnTo?: () => HTMLElement | null;
+  /**
+   * The integrations shown under this one, connected too (Dia under Your Browser): one sheet for all of them. "Every
+   * profile" and its level are written to each; a profile's own level, to its own integration.
+   */
+  companions?: ReadonlyArray<{ integration: string; levels: readonly Level[]; profiles: readonly ProfileRow[] }>;
+}
+
+/** One integration a place's sheet writes: its id, the levels it offers, its profiles. */
+export interface Backing {
+  integration: string;
+  levels: readonly Level[];
+  profiles: readonly ProfileRow[];
+}
+
+/** What `setAccess` sends: one integration's policy in one place. */
+export type AccessPayload = Parameters<typeof setAccess>[0];
+
+/**
+ * What a place held of one integration, as a write that puts it back: its form and level and its named grants, each
+ * held to what is offered as every keeping write here holds them (`wholeOf`, `grantsOf`). None held: no access, the
+ * named form with nothing named (the hub keeps no way to drop a place's row; this one gives nothing).
+ */
+export function priorWrite(place: Place, b: Backing, policy: AccessPolicyRow | undefined): AccessPayload {
+  const off = [...b.levels] as Level[];
+  if (!policy) return { place, integration_id: b.integration, all_profiles: false, max_capability_tier: wholeStart(off), profiles: [] };
+  return { place, integration_id: b.integration, ...wholeOf(policy, off), profiles: grantsOf(policy, off, b.profiles) };
+}
+
+/**
+ * "Every profile" and its level for each integration under one sheet: each held to the levels it offers, each one's
+ * own grants kept, and what it held before beside it (`priorWrite`), to put back if a later one is refused.
+ */
+export function wholeWrites(place: Place, backs: readonly Backing[], policyOf: (b: Backing) => AccessPolicyRow | undefined, all: boolean, max: Level): AccessWrite<AccessPayload>[] {
+  return backs.map((b) => {
+    const off = [...b.levels] as Level[];
+    const q = policyOf(b);
+    return { integration: b.integration, next: { place, integration_id: b.integration, all_profiles: all, max_capability_tier: clampOffered(off, max) ?? wholeStart(off), profiles: grantsOf(q, off, b.profiles) }, prior: priorWrite(place, b, q) };
+  });
+}
+
+/**
+ * One backend's policy as its own rows say and write it. Where it gives the whole of itself while another does not
+ * ("Every profile" given before Dia was added), each of its profiles is there at what that gives it, so a row never
+ * reads "No access" over a browser agents can use, and the first one changed keeps the others as they were.
+ */
+export function asNamed(policy: AccessPolicyRow | undefined, b: Backing): AccessPolicyRow | undefined {
+  if (!policy?.all_profiles) return policy;
+  const w = wholeOf(policy, [...b.levels]);
+  return { ...policy, all_profiles: false, profiles: w.all_profiles ? b.profiles.map((p) => ({ profile: p.id, max_capability_tier: least((p.capability_tier ?? "standard") as Level, w.max_capability_tier) })) : (policy.profiles ?? []) };
+}
+
+/** A Dia connected before profiles were kept: the whole of it at a level, or not at all (`NONE`), as one row writes it. */
+export function bareWrite(place: Place, b: Backing, v: string): AccessPayload {
+  const off = [...b.levels] as Level[];
+  return { place, integration_id: b.integration, all_profiles: v !== NONE, max_capability_tier: v === NONE ? wholeStart(off) : (clampOffered(off, v as Level) ?? wholeStart(off)), profiles: [] };
+}
+
+/** A legacy Dia row's level, as its choice shows it: the whole of it at a level, else "No access". */
+export function bareLevel(policy: AccessPolicyRow | undefined, b: Backing): Level | typeof NONE {
+  const w = wholeOf(policy, [...b.levels]);
+  return w.all_profiles ? w.max_capability_tier : NONE;
 }
 
 /** "GitHub in Atlas": which of its profiles the place may use, and how far each goes there. */
@@ -178,6 +241,26 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
     setAccess({ place: props.place.place, integration_id: props.integration, all_profiles: all, max_capability_tier: clampOffered(offered(), max) ?? offered()[0] ?? "standard", profiles }).then((a) => wroteOf(a));
 
   // A tool with no profiles: the place may use it, at a level, or not at all.
+  // Your Browser's sheet with Dia under it (`companions`): every integration it writes, its own first.
+  const backs = (): Backing[] => [{ integration: props.integration, levels: props.levels, profiles: props.profiles }, ...(props.companions ?? [])];
+  const many = () => (props.companions?.length ?? 0) > 0;
+  const policyOf = (b: Backing) => policyFor(rows.policies(), props.place.place, b.integration);
+  /** "Every profile" is on only where every one of them gives the whole of itself. */
+  const wholeAll = () => backs().every((b) => wholeOf(policyOf(b), [...b.levels]).all_profiles);
+  /**
+   * One form and level for all of them (`wholeWrites`). One refused after another went through puts that one back as
+   * it was (`writeAcross`), so the place never holds the browsers at two forms; the row says why, and that nothing
+   * changed (or which could not be put back).
+   */
+  const writeAll = async (all: boolean, max: Level): Promise<Wrote> =>
+    acrossSays(await writeAcross(wholeWrites(props.place.place, backs(), policyOf, all, max), setAccess), (r) => plainWords(r, "Not saved"));
+  const named = () => backs().flatMap((b) => b.profiles.map((p) => ({ b, p })));
+  /** A Dia connected before profiles were kept: the whole of it, at a level or not at all, as one row. */
+  const bare = () => backs().filter((b) => !b.profiles.length);
+  const setBare = async (b: Backing, v: string) => wroteOf(await setAccess(bareWrite(props.place.place, b, v)));
+  const machines = useMachines();
+  /** Under a browser's name, its machine: its account label only says both again ("Chrome on Mac Studio"). */
+  const on = (b: Backing, p: ProfileRow) => machineName(machines(), profileMachine(connectionOf(rows.connections(), b.integration), p));
   const toolValue = () => (whole() ? (offered().length ? top() : "on") : NONE);
   const toolOptions = () => [{ value: NONE, name: "No access" }, ...(offered().length ? offered().map(levelOption) : [{ value: "on", name: "Allowed" }])];
   const setTool = (v: string) => (v === NONE ? write(false, top(), []) : write(true, (offered().length ? v : top()) as Level, []));
@@ -185,12 +268,49 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
   return (
     <Sheet open={props.open} title={`${props.name} in ${props.place.name}`} onClose={props.onClose} returnTo={props.returnTo} class="um-int-sheet" foot={<Btn kind="pri" onClick={() => props.onClose()}>Done</Btn>}>
       <div class="um-int-setup um-int-acc-sh">
+        <Show when={many()}>
+          <LRows label="The form of access">
+            <LSwitch name="Every profile" line="And the ones you add later" checked={wholeAll()} onChange={(on) => writeAll(on, on ? wholeStart(offered()) : top())} />
+          </LRows>
+          <div class="um-int-group">
+            <Show
+              when={wholeAll()}
+              fallback={
+                <LRows label="Profiles">
+                  <For each={named()} keyed={(x) => x.p.id}>
+                    {(x) => {
+                      const off = () => [...x().b.levels] as Level[];
+                      return (
+                        <LChoice
+                          name={shownProfileName(x().b.integration, x().p)}
+                          line={on(x().b, x().p)}
+                          value={namedLevel(asNamed(policyOf(x().b), x().b), x().p, off())}
+                          options={[{ value: NONE, name: "No access" }, ...levelsUpTo(off(), x().p.capability_tier).map(levelOption)]}
+                          onChange={(v) => setProfileAccess(x().b.integration, props.place.place, asNamed(policyOf(x().b), x().b), x().p, v as Level | typeof NONE, off(), x().b.profiles).then((a) => wroteOf(a))}
+                        />
+                      );
+                    }}
+                  </For>
+                  <For each={bare()} keyed={(b) => b.integration}>
+                    {(b) => <LChoice name="Dia" value={bareLevel(policyOf(b()), b())} options={[{ value: NONE, name: "No access" }, ...([...b().levels] as Level[]).map(levelOption)]} onChange={(v) => setBare(b(), v)} />}
+                  </For>
+                </LRows>
+              }
+            >
+              <LRows label="Level">
+                <LChoice name="Level" line="No profile goes past its own" value={top()} options={offered().map(levelOption)} onChange={(v) => writeAll(true, v as Level)} />
+              </LRows>
+            </Show>
+          </div>
+        </Show>
         <Show
-          when={props.profiles.length}
+          when={!many() && props.profiles.length}
           fallback={
-            <LRows label={`${props.name} in ${props.place.name}`}>
-              <LChoice name="Access" value={toolValue()} options={toolOptions()} onChange={setTool} />
-            </LRows>
+            <Show when={!many()}>
+              <LRows label={`${props.name} in ${props.place.name}`}>
+                <LChoice name="Access" value={toolValue()} options={toolOptions()} onChange={setTool} />
+              </LRows>
+            </Show>
           }
         >
           <LRows label="The form of access">

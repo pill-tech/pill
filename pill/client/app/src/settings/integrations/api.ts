@@ -1917,9 +1917,12 @@ export function onRemoteMcpCallback(poke: () => void): () => void {
 
 // ------------------------------------------------------------------ an extension's setup (6.8)
 
-/** Reads the live checklist (the `integration.extension_pair` read, `step: "poll"`). */
-export async function pairPoll(integration: string, profile?: string): Promise<Answer<PairStatus>> {
-  const a = await ask<unknown>("integration.extension_pair", { integration, step: "poll", ...(profile ? { profile } : {}) });
+/**
+ * Reads the live checklist (the `integration.extension_pair` read, `step: "poll"`). `node`, with no `profile`: a new
+ * browser's checklist on that machine, read before anything is connected there (the browsers it has).
+ */
+export async function pairPoll(integration: string, profile?: string, node?: string): Promise<Answer<PairStatus>> {
+  const a = await ask<unknown>("integration.extension_pair", { integration, step: "poll", ...(profile ? { profile } : {}), ...(node && !profile ? { node } : {}) });
   if (!a.ok) return a;
   const o = obj(a.output);
   const s = obj(o.kind === "pair_status" ? o : (o.status ?? o));
@@ -1934,6 +1937,7 @@ export async function pairPoll(integration: string, profile?: string): Promise<A
         const r = obj(b);
         return { name: str(r.name), paired: r.paired === true, app: str(r.app) || undefined, browser_id: str(r.browser_id) || undefined, online: typeof r.online === "boolean" ? r.online : undefined };
       }),
+      paired_ids: Array.isArray(s.paired_ids) ? s.paired_ids.map(str).filter(Boolean) : undefined,
       detected_browsers: arr(s.detected_browsers).map(str).filter(Boolean),
       reason: str(s.reason) || undefined,
     },

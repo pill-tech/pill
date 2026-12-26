@@ -1,0 +1,22 @@
+[
+  {
+    "activated_at": "2026-12-23T10:33:25Z",
+    "browser_id": "940da8ca",
+    "device_id": "0j6GljYbsbL4qGSyi-fEfg",
+    "expires_at": null,
+    "gen": 1,
+    "kind": "local",
+    "label": "",
+    "status": "active"
+  },
+  {
+    "activated_at": "2026-12-23T10:33:10Z",
+    "browser_id": "91aa8bce",
+    "device_id": "llUep4qaQcbJ3jiamaqrRA",
+    "expires_at": null,
+    "gen": 1,
+    "kind": "local",
+    "label": "",
+    "status": "active"
+  }
+]

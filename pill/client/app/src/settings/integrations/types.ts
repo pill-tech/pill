@@ -591,6 +591,8 @@ export interface PairStatus {
   extension_connected: boolean;
   paired: boolean;
   browsers?: ConnectedBrowser[];
+  /** The browsers whose pairing the helper keeps, open now or closed; left out where it does not say. */
+  paired_ids?: string[];
   detected_browsers?: string[];
   reason?: string;
 }

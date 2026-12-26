@@ -314,7 +314,7 @@ test("Connect binds the profile by Track 1's BOUND_BROWSER_FIELDS alone; Pair ag
   assert.match(s, /fields: boundFields\(/);
   assert.doesNotMatch(s, /\bbrowser: store\(\)!\.browser \}/, "no `browser` field: Track 1 refuses it");
   assert.match(s, /replace_browser_id: replacing/);
-  assert.match(X.appSays("Studio", "Chrome"), /^Pairing Chrome needs Pill's desktop app to confirm it is on Studio\. This screen cannot confirm that, so pairing cannot start here\.$/);
+  assert.match(X.appSays("Studio", "Chrome"), /^Pair Chrome from Pill's desktop app on Studio\.$/);
   assert.doesNotMatch(X.appSays("Studio", "Chrome"), /^Open Pill on/, "no loop back to the machine the member may already be at");
   for (const f of ["Profile.tsx", "Detail.tsx", "catalog.ts", "ExtensionPairSetup.tsx"]) assert.doesNotMatch(source(`settings/integrations/${f}`), /browser_online|\bp\.browser_id\b|\.again\?\.browser_id/, `${f}: no field the row does not have`);
 });
@@ -384,8 +384,14 @@ test("the setup names the profile on every step, and makes the connection and th
   const s = source("settings/integrations/ExtensionPairSetup.tsx");
   // Every step and read the sheet sends: named, by the profile `named()` holds (the one paired again, or the new one).
   const steps = [...s.matchAll(/pairStep\(e\.id, "(\w+)", \{([^\n]*)\}\)/g)];
-  assert.deepEqual(steps.map((m) => m[1]).sort(), ["cancel", "open_store", "start", "test"]);
-  for (const [all] of steps) assert.match(all, /\.\.\.named\(\)/, `names its profile: ${all}`);
+  // Revoked twice over: when it is called off, and a pairing left behind before a link is made.
+  assert.deepEqual(steps.map((m) => m[1]).sort(), ["open_store", "revoke", "revoke", "start", "test"]);
+  for (const [all, step] of steps) assert.match(all, step === "revoke" ? /\.\.\.mine\b/ : /\.\.\.named\(\)/, `names its profile: ${all}`);
+  // Steps that wait on each other all name the profile as it was when the first was sent.
+  assert.match(s, /const mine = named\(\);\n\s*const args = \{ remove_helper: toolAdded, \.\.\.mine \};/);
+  assert.equal([...s.matchAll(/const mine = named\(\);/g)].length, 2);
+  assert.equal([...s.matchAll(/pairStep\(/g)].length, steps.length + 1, "and no step but these and the cancel");
+  assert.match(s, /pairStep\(e\.id, "cancel", args\)/);
   assert.match(s, /const named = \(\): \{ profile\?: string \} => \(pid \? \{ profile: pid \} : \{\}\);/);
   assert.match(s, /let pid = again\?\.id \?\? "";/, "pair again names the browser's own profile");
   assert.match(s, /const a = await pairPoll\(e\.id, pid \|\| undefined\);/);

@@ -1,0 +1,38 @@
+[
+  {
+    "instance_id": "57e2befb",
+    "browser_name": "chrome",
+    "browser_version": "162.0.0.0",
+    "extension_version": "0.7.1",
+    "label": "",
+    "session_count": 0,
+    "connected_at_ms": 1798021988664,
+    "version_skew": true,
+    "extension_protocol_version": "2.1",
+    "unresponsive": false
+  },
+  {
+    "instance_id": "91aa8bce",
+    "browser_name": "chrome",
+    "browser_version": "159.0.0.0",
+    "extension_version": "0.7.1",
+    "label": "",
+    "session_count": 0,
+    "connected_at_ms": 1798021990144,
+    "version_skew": true,
+    "extension_protocol_version": "2.1",
+    "unresponsive": false
+  },
+  {
+    "instance_id": "940da8ca",
+    "browser_name": "edge",
+    "browser_version": "159.0.0.0",
+    "extension_version": "0.7.1",
+    "label": "",
+    "session_count": 0,
+    "connected_at_ms": 1798022005371,
+    "version_skew": true,
+    "extension_protocol_version": "2.1",
+    "unresponsive": false
+  }
+]

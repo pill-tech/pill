@@ -164,6 +164,15 @@ export function deliverablesPaged(): boolean {
 }
 
 /**
+ * Whether the hub reads a new browser's checklist on a machine named outright (its welcome said `extension_pair_node`).
+ * One from before leaves the name unread and answers for its connection's machine, so it is never sent one
+ * (`settings/integrations/SetupSheet`).
+ */
+export function linePairsByNode(): boolean {
+  return untrack(status)?.features?.includes("extension_pair_node") === true;
+}
+
+/**
  * The kept config, read afresh: `ours` while it names this screen's device; `gone` when nothing is kept (another tab
  * signed out); `other` when it names another device (another tab signed in again); `unreadable` when the page may not
  * touch its storage (private modes, blocked site data).

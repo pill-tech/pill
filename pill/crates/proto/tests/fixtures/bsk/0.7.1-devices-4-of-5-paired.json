@@ -1,0 +1,42 @@
+[
+  {
+    "activated_at": "2026-12-23T10:17:23Z",
+    "browser_id": "32d62a98",
+    "device_id": "3wAPoi88cP8-Go6GajSU3A",
+    "expires_at": null,
+    "gen": 1,
+    "kind": "local",
+    "label": "",
+    "status": "active"
+  },
+  {
+    "activated_at": "2026-12-23T10:16:28Z",
+    "browser_id": "1dd54875",
+    "device_id": "QRSc3qLeLxPcXcwSYgWCtg",
+    "expires_at": null,
+    "gen": 1,
+    "kind": "local",
+    "label": "",
+    "status": "active"
+  },
+  {
+    "activated_at": "2026-12-23T10:19:31Z",
+    "browser_id": "69b8f662",
+    "device_id": "tVPXa8mLm_CdpTUxoFmYkQ",
+    "expires_at": null,
+    "gen": 1,
+    "kind": "local",
+    "label": "",
+    "status": "active"
+  },
+  {
+    "activated_at": "2026-12-23T10:18:36Z",
+    "browser_id": "664894c9",
+    "device_id": "yYY0rK7Nw3WolkUxka8GfQ",
+    "expires_at": null,
+    "gen": 1,
+    "kind": "local",
+    "label": "",
+    "status": "active"
+  }
+]

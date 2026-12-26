@@ -20,13 +20,14 @@
 
 import { REVIEW, plays } from "../../kit/pieces";
 import { Seal } from "../../kit/Seal";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Btn, Confirm, Field, Live, Note, Seg, Select, Sheet as KitSheet, Skeleton, Toggle, phone, toast } from "../../kit";
 import { go, hashOf, place, settingsAt } from "../../route";
 import { clearLeaving } from "../../kit/motion";
 import { useModel } from "../../model";
 import { asSentence } from "../../shell/refusals";
+import { linePairsByNode, status } from "../../sync";
 import { Ic, str } from "../../ui";
 import { FaultNote, IntegrationIcon, Scopes, permissionsFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
@@ -46,6 +47,7 @@ import {
   ownerStep,
   ownerStepComplete,
   nodeCapabilities,
+  pairPoll,
   profileAdd,
   profileSecretClear,
   profileSecretImport,
@@ -65,7 +67,12 @@ import {
   useCatalog,
   useMachines,
 } from "./api";
-import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
+import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, signsInWith, slug, vendorOf, authStateOf, unifiedChildrenOf, unifiedParentOf } from "./catalog";
+import { BrowserChips } from "./BrowserChips";
+import type { BrowserPicking } from "./BrowserChips";
+import { fillWords } from "./ExtensionPairSetup";
+import { DIA, browserOptions, firstPick, storeNamed } from "./browserPick";
+import type { BrowserOption } from "./browserPick";
 import { WayLine, WaysChoice, WaysList, quietWay, waysMode } from "./SetupFields";
 import { LinkScopes } from "./StripeLinkWallet";
 import { isLinkScoped } from "./stripeLink";
@@ -115,6 +122,8 @@ export interface KindParts {
   cancel?: () => void | Promise<unknown>;
   /** While true, the kind's own `alt` ("Stop waiting") stands in for the foot's Cancel; ×, Escape and the backdrop still close. */
   replacesCancel?: () => boolean;
+  /** Nothing can be begun from this screen: the foot's one button closes the sheet, there is nothing to cancel. */
+  onlyCloses?: () => boolean;
   /** What the step waits on, at the foot's start before its buttons ("Waiting for scan…"), where the kind says it there. */
   status?: () => JSX.Element | null;
 }
@@ -278,7 +287,71 @@ export interface Setup {
   /** Whether a call that began at `gen` still counts (the stage has not moved on and the sheet is open). */
   live: (gen: number) => boolean;
   gen: () => number;
+  /**
+   * Your Browser's sheet, Dia among its browsers (`Unified`): the browser chosen, the browsers the chosen machine has,
+   * and the choice's options there. Left out for every other sheet, whose browser (where it has one) is its own.
+   */
+  unified?: {
+    pick: () => string;
+    choose: (id: string) => void;
+    detected: () => string[];
+    options: () => BrowserOption[];
+    /** The machines' browsers are read by the sheet: the kind never reads them for itself. */
+    polls: true;
+  };
 }
+
+/**
+ * Your Browser's sheet, Dia among its browsers (wiki `architecture/integrations/your-browser-and-dia-unification` 3.2):
+ * one sheet whose body is Your Browser's own (an extension paired, `your-browser`) or Dia's (a local permission, `dia`)
+ * by the browser chosen. Each backend keeps its own frame, connection and profiles; what the sheet keeps across them is
+ * here: the browser chosen, what each machine has (read before anything is connected there), and the machine and the
+ * level carried from one body to the other.
+ */
+interface Unified {
+  /** Your Browser: the entry the sheet is titled by. */
+  parent: Entry;
+  /** The backend drawn: the parent's, or Dia's. */
+  backend: () => string;
+  pick: () => string;
+  choose: (id: string, carry: { node: string; level?: Level }) => void;
+  /** `undefined` while the machine has not answered yet. */
+  detected: (host: string) => string[] | undefined;
+  setDetected: (host: string, list: string[]) => void;
+  /** Dia is offered on that machine: a Mac, with Dia in the catalog. */
+  offersDia: (host: string) => boolean;
+  /** The sheet was opened to sign one profile in again: no other browser is offered. */
+  fixed: boolean;
+  /** Dia's profile on a machine, where it is connected there already: its sheet allows it again there. */
+  diaOn: (node: string | undefined) => ProfileRow | undefined;
+  /**
+   * The take-back of what a body gave way with (another browser chosen after it made rows, a failed Continue): the
+   * next body's first create waits for it, and never builds on a connection it took back (`gone`). Review 1 P1-1.
+   */
+  settle: (p: Promise<unknown>) => void;
+  settled: () => Promise<void>;
+  /** Connections a body took back (or is taking back): never built on by the other body, nor this one drawn again. */
+  gone: Set<string>;
+  /** The body drawn now, by its key: a body that is no longer it gave way (another browser, or Dia drawn again). */
+  drawn: () => string;
+  /**
+   * Dia's body drawn again for another machine chosen under Runs on, where Dia is (or is not) connected already: its
+   * Allow again there, or a new one (Review 1 M8).
+   */
+  redraw: (carry: { node: string; level?: Level }) => void;
+}
+
+/** What an embedded frame hands its sheet: its title, its foot and its close. */
+interface Slot {
+  title: () => JSX.Element;
+  foot: () => JSX.Element;
+  close: () => void;
+  /** The browser choice over the body, while nothing is begun; else none. */
+  browser: () => BrowserPicking | null;
+}
+
+/** What each machine was last found to have, so a sheet opened again draws it at once and reads it again behind. */
+const foundOn: Record<string, string[]> = {};
 
 /** The kinds that need the member at the machine (Ruling 5): a machine with no screen is listed disabled for them. */
 export const SCREEN_KINDS: ReadonlySet<AuthKind> = new Set(["qr_code", "browser_session", "extension_pair", "local_permission"]);
@@ -321,6 +394,16 @@ export function titleOf(o: { name: string; kind: AuthKind; again?: { name: strin
   }
   if (o.more) return o.kind === "extension_pair" ? "Pair another browser" : `New ${o.name} profile`;
   return o.kind === "none" ? `Add ${o.name}` : `Connect ${o.name}`;
+}
+
+/**
+ * Your Browser's sheet's title, the same whichever browser's body is drawn: "Connect Your Browser" the first time,
+ * "Add a browser" once any is connected; a profile signed in again keeps its own ("Pair Chrome again", "Allow Dia
+ * again").
+ */
+export function unifiedTitle(o: { parent: string; kind: AuthKind; again?: { name: string }; dia: boolean; more: boolean }): string {
+  if (o.again) return o.dia ? `Allow ${DIA.name} again` : titleOf({ name: o.parent, kind: o.kind, again: o.again, more: false });
+  return o.more ? "Add a browser" : `Connect ${o.parent}`;
 }
 
 /** A name not yet taken: the base, then "Chrome 2", "Chrome 3". */
@@ -454,7 +537,13 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
       <Show when={instead() === "wait"}>
         <CatalogWait entry={entry()!} again={again()} more={more()} catalog={catalog} open={open()} onClose={close} onRise={rise} onGone={gone} />
       </Show>
-      <For each={framed()}>{(e) => <Frame request={req} entry={e} catalog={catalog} rows={rows} machines={machines} model={model} open={open} setOpen={setOpen} inPlace={stood} />}</For>
+      <For each={framed()}>
+        {(e) => {
+          const both = untrack(() => unifiedOf(catalog(), e));
+          const x: FrameProps = { request: req, entry: e, catalog, rows, machines, model, open, setOpen, inPlace: stood };
+          return both ? <UnifiedSheet {...x} {...both} /> : <Frame {...x} />;
+        }}
+      </For>
     </>
   );
 }
@@ -518,6 +607,87 @@ function CatalogWait(props: { entry: Entry; again?: ProfileRow; more: boolean; c
   );
 }
 
+/** The entry Your Browser's sheet is titled by and the one shown under it (Dia), where `entry` is either; else none. */
+function unifiedOf(catalog: readonly Entry[], entry: Entry): { parent: Entry; child: Entry } | undefined {
+  const id = unifiedParentOf(entry.id) ?? (unifiedChildrenOf(entry.id).length ? entry.id : "");
+  const parent = id ? entryOf(catalog, id) : undefined;
+  const child = parent ? entryOf(catalog, unifiedChildrenOf(parent.id)[0]) : undefined;
+  return parent && child ? { parent, child } : undefined;
+}
+
+/** Your Browser's sheet, Dia among its browsers: one sheet that stays open as the browser chosen swaps its body. */
+function UnifiedSheet(props: FrameProps & { parent: Entry; child: Entry }): JSX.Element {
+  const { request: req, entry, catalog, rows, machines, model, open, setOpen, parent, child } = props;
+  const [pick, setPick] = createSignal(entry.id === child.id ? DIA.id : "", { ownedWrite: true });
+  const [carry, setCarry] = createSignal<{ node?: string; level?: Level }>({}, { ownedWrite: true });
+  const [seen, setSeen] = createSignal<Record<string, string[]>>({ ...foundOn }, { ownedWrite: true });
+  const [slot, setSlot] = createSignal<Slot | null>(null, { ownedWrite: true });
+  const backend = createMemo(() => (pick() === DIA.id ? child.id : parent.id));
+  const [round, setRound] = createSignal(0, { ownedWrite: true });
+  const body = createMemo(() => `${backend()}#${round()}`);
+  const isMac = (host: string) => machines().find((m) => m.id === host)?.os === "macOS";
+  /** Dia's profile on `node`, where it is connected there already. */
+  const diaOn = (node: string | undefined) => {
+    if (!node) return undefined;
+    const k = connectionOf(rows.connections(), child.id);
+    return profilesOf(rows.profiles(), child.id).find((p) => profileMachine(k, p) === node);
+  };
+  let backs: Promise<unknown> = Promise.resolve();
+  const u: Unified = {
+    parent,
+    backend,
+    pick,
+    choose: (id, c) => {
+      setCarry({ node: c.node || undefined, level: c.level });
+      setPick(id);
+    },
+    detected: (host) => seen()[host],
+    setDetected: (host, list) => {
+      foundOn[host] = list;
+      setSeen((was) => ({ ...was, [host]: list }));
+    },
+    offersDia: (host) => isMac(host),
+    fixed: !!req.again,
+    diaOn,
+    settle: (p) => {
+      backs = Promise.allSettled([backs, p.catch(() => undefined)]);
+    },
+    settled: async () => {
+      await backs;
+    },
+    gone: new Set(),
+    drawn: body,
+    redraw: (c) => {
+      setCarry({ node: c.node || undefined, level: c.level });
+      setRound((n) => n + 1);
+    },
+  };
+  /** The request each backend's frame is drawn for: the one asked for, or the other's, on the machine carried over. */
+  const requestFor = (id: string): SetupRequest => {
+    const c = untrack(carry);
+    const at = { ...(c.node ?? req.node ? { node: c.node ?? req.node } : {}), ...(c.level ?? req.level ? { level: c.level ?? req.level } : {}) };
+    const base: SetupRequest = id === entry.id ? req : { ...req, integration: id, again: undefined, provider: undefined, stage: undefined };
+    // Dia already connected on that Mac: its sheet allows it again there, never a second profile beside it.
+    const there = id === child.id && !base.again ? untrack(() => diaOn(at.node)) : undefined;
+    return { ...base, ...at, ...(there ? { again: there.id } : {}) };
+  };
+  /** The entry a backend's frame is drawn for: Dia by its browser's name in every sentence of it, never "Dia Browser". */
+  const entryFor = (id: string): Entry => {
+    const x = entryOf(catalog(), id) ?? entry;
+    return x.id === child.id ? { ...x, name: DIA.name } : x;
+  };
+  return (
+    <SheetShell open={open()} inPlace={props.inPlace} title={slot()?.title() ?? ""} onClose={() => slot()?.close()} foot={slot()?.foot() ?? null}>
+      <div class="um-int-uni">
+        <Show when={slot()?.browser()}>{(b) => <BrowserChips x={b()} />}</Show>
+        <For each={[body()]}>
+          {(key) => <Frame request={requestFor(key.split("#")[0] ?? "")} entry={entryFor(key.split("#")[0] ?? "")} catalog={catalog} rows={rows} machines={machines} model={model} open={open} setOpen={setOpen} unified={u} embed={setSlot} />}
+        </For>
+      </div>
+    </SheetShell>
+  );
+}
+
 /** The kit's sheet, marked as this pass's. */
 function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; foot: JSX.Element; inPlace?: boolean; children: JSX.Element }): JSX.Element {
   return (
@@ -539,6 +709,10 @@ interface FrameProps {
   setOpen: (v: boolean) => void;
   /** Its sheet takes the place of the wait's, already up. */
   inPlace?: boolean;
+  /** Your Browser's sheet, Dia among its browsers: the frame is one of its two bodies. */
+  unified?: Unified;
+  /** Drawn inside a sheet its parent keeps (`unified`): its title, foot and close are handed up, not drawn here. */
+  embed?: (slot: Slot) => void;
 }
 
 /**
@@ -551,7 +725,13 @@ function Frame(props: FrameProps): JSX.Element {
   const req = props.request;
   const e = props.entry;
   const rows = props.rows;
-  const conn = () => connectionOf(rows.connections(), e.id);
+  /** Which of Your Browser's bodies this frame is (`Unified.drawn`), as it was drawn. */
+  const drawnAs = props.unified ? untrack(props.unified.drawn) : "";
+  /** The connection, unless an earlier body of Your Browser's sheet took it back (`Unified.gone`). */
+  const conn = () => {
+    const k = connectionOf(rows.connections(), e.id);
+    return k && props.unified?.gone.has(k.id) ? undefined : k;
+  };
   /** Profiles this sheet made and removed to make again: the rows may still list one for a moment. */
   const removedDrafts = new Set<string>();
   const profiles = () => profilesOf(rows.profiles(), e.id).filter((p) => !removedDrafts.has(p.id));
@@ -664,7 +844,7 @@ function Frame(props: FrameProps): JSX.Element {
    * hands on what it made, else calls it off and takes it back (setupEnd.ts).
    */
   const ends = sheetEnd<Made>({
-    onDone: (m) => req.onDone?.({ connection: m.connection, profile: m.profile, account: m.account, name: madeName || e.name }),
+    onDone: (m) => req.onDone?.({ connection: m.connection, profile: m.profile, account: m.account, name: madeName || e.name, integration: e.id }),
     callOff: () => callOff(),
   });
   /** Called off before it was done: a row a call still in flight makes after this is taken back as it lands. */
@@ -678,7 +858,14 @@ function Frame(props: FrameProps): JSX.Element {
   const ours = madeRows({
     inFlight,
     removeProfile: (id, at) => removeProfile(e.id, { id, node_id: at }, { node: at }),
-    disconnect,
+    // Your Browser's other body sees a connection this one takes back as gone at once, and again if it was refused.
+    disconnect: (id) => {
+      props.unified?.gone.add(id);
+      return disconnect(id).then((r) => {
+        if (r?.ok === false) props.unified?.gone.delete(id);
+        return r;
+      });
+    },
     keepsOtherThan: (id) => profiles().some((x) => x.id !== id),
     host: () => host(),
   });
@@ -707,7 +894,21 @@ function Frame(props: FrameProps): JSX.Element {
   tick();
   onCleanup(() => {
     // The screen that drew the sheet went away (a thread closed, the address changed) while it was open: it ends as
-    // a close would, and the request goes with it, so no old sheet is drawn again by the next host.
+    // a close would, and the request goes with it, so no old sheet is drawn again by the next host. Your Browser's
+    // other body chosen (another browser, after a failed or stopped try) is no end of the sheet: it stays open and
+    // the member is never told it was cancelled (`onCancel`), but what this body began is called off and what it made
+    // is taken back, as a close would, so swapping Chrome and Dia never leaves a connection, profile or helper behind.
+    // The next body's first create waits for that take-back (`Unified.settled`). Review 1 P1-1.
+    const sheet = props.unified;
+    if (sheet && untrack(sheet.drawn) !== drawnAs) {
+      cancelled = true;
+      gen++;
+      stopStream();
+      stop();
+      const ending = (parts.cancel ?? kindCancel)?.();
+      sheet.settle(Promise.resolve(ending).catch(() => undefined).then(() => ours.takeBack()));
+      return;
+    }
     if (ends.cleanup(made())) queueMicrotask(() => setupRequest() === req && closeSetup());
     stop();
   });
@@ -716,7 +917,9 @@ function Frame(props: FrameProps): JSX.Element {
   const screen = () => needsScreen(wayOf(provider()));
   /** Each profile keeps its own machine: the one rule (`eachMachine`), with the way in chosen. */
   const each = () => eachMachine({ ...e, auth: kind() });
-  const elig = createMemo(() => eligible(e, props.machines(), { screen: screen() }));
+  // Dia's body in Your Browser's sheet offers every machine Your Browser runs on: one that is no Mac swaps the body to
+  // a Chromium browser there (below), rather than being listed as "Needs a Mac" with no way to it.
+  const elig = createMemo(() => eligible(props.unified && e.id !== props.unified.parent.id ? props.unified.parent : e, props.machines(), { screen: screen() }));
   const here = hereMachine();
   /** The machine a companion tool is already on: the sign-in goes where its window opens. */
   const tied = (): string => {
@@ -754,7 +957,9 @@ function Frame(props: FrameProps): JSX.Element {
   const isHere = () => !phone() && !!here && here === host();
   // A new profile of an entry that keeps a machine for each is put on the machine the member picks (Rulings 8, 43).
   // A retry after a failure never moves: the rows this sheet made are on the machine first chosen.
-  const fixedHost = () => !!again || rowsMade() || (!first && !each()) || !!tied() || elig().filter((n) => n.ok).length < 2;
+  // Dia allowed again only because it is connected on the machine carried over from Your Browser's other body (not a
+  // profile opened to be signed in again): Runs on still moves, and Dia's body is drawn again for the machine chosen.
+  const fixedHost = () => (!!again && !(props.unified && !props.unified.fixed)) || rowsMade() || (!first && !each()) || !!tied() || elig().filter((n) => n.ok).length < 2;
   /**
    * No machine can keep it, before a sign-in begins or after one ends: as `gone()`, never while one is on its way or
    * its profile is being named, so the last machine dropping for a moment never takes down a live sign-in or a made
@@ -878,6 +1083,8 @@ function Frame(props: FrameProps): JSX.Element {
     return a.ok ? "" : toolWords(a.reason, `${e.name} could not be added to ${hostName()}.`);
   };
   const connection = async (): Promise<{ id: string } | { reason: string }> => {
+    // Your Browser's other body gave way with rows it is taking back: those go first, so this one never builds on them.
+    if (props.unified) await props.unified.settled();
     // One this sheet took back is never built on, even while the rows still list it.
     const k = conn();
     if (k && !ours.tookBack(k.id)) return { id: k.id };
@@ -901,6 +1108,8 @@ function Frame(props: FrameProps): JSX.Element {
   const ownName = (id: string): string => {
     const way = wayOf(id);
     const taken = profiles().flatMap((p) => (p.id === ours.profile ? [] : [p.name]));
+    // Dia chosen from Your Browser: its profile is named after its browser ("Dia"), never "Default".
+    if (props.unified && e.id !== props.unified.parent.id) return freeName(DIA.name, taken);
     // Ways that say how to connect ("Browser sign-in", "API token") name no account of the member's.
     if (e.setup.providers_label === "How to connect") return profileNameFor({ taken });
     // A one-click way's name says where it reads ("Flighty app on this Mac"), and Telegram's how it signs in ("QR code
@@ -1136,7 +1345,10 @@ function Frame(props: FrameProps): JSX.Element {
       }
     }
     const account = (f.account?.() ?? "") || imported;
-    await finish({ ...(f.made?.(account) ?? {}), account: account || undefined, profile: id || undefined, connection: k.id });
+    const m: Made = f.made?.(account) ?? {};
+    // One browser among Your Browser's keeps the browser's name it was made with ("Dia"): what is a machine's own is
+    // else named after the machine, which its row already says under the name.
+    await finish({ ...m, ...(props.unified && m.given ? { given: madeName || e.name } : {}), account: account || undefined, profile: id || undefined, connection: k.id });
   };
 
   const answer = async (kind: PromptKind, value: string): Promise<string> => {
@@ -1260,7 +1472,7 @@ function Frame(props: FrameProps): JSX.Element {
     queueMicrotask(() => setupRequest() === req && closeSetup());
   };
   const done = (m: { connection?: string; profile?: string; account?: string; name: string }) => {
-    req.onDone?.(m);
+    req.onDone?.({ ...m, integration: e.id });
     ends.done();
     stop();
     props.setOpen(false);
@@ -1459,6 +1671,7 @@ function Frame(props: FrameProps): JSX.Element {
       goTo,
       live,
       gen: () => gen,
+      ...(uni ? { unified: { pick: pickNow, choose: (id: string) => choosePick(id, false), detected: detectedHere, options: browserChoicesHere, polls: true as const } } : {}),
     };
   };
 
@@ -1495,7 +1708,112 @@ function Frame(props: FrameProps): JSX.Element {
   // ---------------------------------------------------------------- the parts of the column
   /** Its form is on show: nothing waits, nothing is done, and no raise is asked. The way in and Runs on go with it. */
   const idle = () => stage() !== "working" && stage() !== "done" && raiseSettled();
-  const title = createMemo(() => titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles }));
+  // ---------------------------------------------------------------- Your Browser's browsers (`Unified`)
+  const uni = props.unified;
+  /** Your Browser or Dia had a profile when the sheet opened: its title stays put as the bodies swap. */
+  const hadAny = !!uni && [uni.parent.id, ...unifiedChildrenOf(uni.parent.id)].some((id) => profilesOf(rows.profiles(), id).length > 0);
+  const uniStores = uni?.parent.setup.extension_pair?.stores ?? [];
+  /** The browsers offered on the chosen machine: every store's, and Dia on a Mac. */
+  const browserChoicesHere = (): BrowserOption[] => browserOptions(uniStores, !!uni && uni.offersDia(host()));
+  const detectedHere = (): string[] => uni?.detected(host()) ?? [];
+  /** The browsers already connected on the chosen machine, by the store each profile was paired from. */
+  const connectedHere = (): string[] => {
+    if (!uni) return [];
+    const k = connectionOf(rows.connections(), uni.parent.id);
+    const mine = profilesOf(rows.profiles(), uni.parent.id).filter((p) => profileMachine(k, p) === host());
+    const ids = mine.map((p) => storeNamed(uniStores, str(p.fields?.browser_app) || str(p.fields?.browser_name) || p.name)?.browser ?? "").filter(Boolean);
+    return uni.diaOn(host()) ? [...ids, DIA.id] : ids;
+  };
+  /** The browser chosen, else the one the choice starts on (`firstPick`). */
+  const pickNow = (): string => uni?.pick() || firstPick({ options: browserChoicesHere(), detected: detectedHere(), connected: connectedHere(), asked: again ? undefined : req.integration === DIA.id ? DIA.id : undefined });
+  /** A browser chosen: the other body where it is the other backend's, the machine and the level carried there. */
+  const choosePick = (id: string, tell = true) => {
+    if (!uni) return;
+    uni.choose(id, { node: host(), level: level() });
+    if (tell) say(browserChoicesHere().find((o) => o.id === id)?.name ?? "");
+  };
+  // What the chosen machine has, read as the sheet opens and again each time Runs on changes, before anything is
+  // connected there: the newest read alone answers, and one for a machine no longer chosen says nothing. Once the hub has
+  // said what it can do: one that reads no machine by name would answer for another, so it is not asked.
+  let polls = 0;
+  if (uni && !uni.fixed) {
+    // Through a memo: an effect runs again on every run of its compute, even for the same machine (the line's status and
+    // the machines' health move often), and each run would ask again and drop the answer on its way.
+    const asks = createMemo(() => (idle() && machine()?.connected && status()?.features ? host() : ""));
+    createEffect(
+      asks,
+      (h) => {
+        if (!h) return;
+        const my = ++polls;
+        if (!linePairsByNode()) return void (untrack(() => uni.detected(h)) ?? uni.setDetected(h, []));
+        void pairPoll(uni.parent.id, undefined, h).then((a) => {
+          // A late answer once a try has begun (Continue pressed) never moves the browser under it (Review 1 P2-1).
+          if (my !== polls || ends.closed || untrack(host) !== h || !untrack(idle)) return;
+          // No answer to read: the choice falls back to Chrome, Edge (and Dia), and stops waiting.
+          if (!a.ok) return void (uni.detected(h) ?? uni.setDetected(h, []));
+          // By its store's id: a machine from before says a browser's name ("Chrome"), a new one its id ("opera_gx").
+          uni.setDetected(h, (a.output.detected_browsers ?? []).map((d) => (d.toLowerCase() === DIA.id ? DIA.id : (storeNamed(uniStores, d)?.browser ?? d))));
+        });
+      },
+    );
+    // Dia's body, Runs on moved to a Mac where Dia is connected already (or away from one): drawn again there, so it
+    // allows that one again rather than add a second beside it, or adds one where there is none (Review 1 M8).
+    createEffect(
+      () => (e.id !== uni.parent.id && idle() && !rowsMade() && !!host() && uni.offersDia(host()) ? `${host()}|${uni.diaOn(host())?.id ?? ""}` : ""),
+      (now) => {
+        if (!now) return;
+        const [h = "", there = ""] = now.split("|");
+        if (there !== (again?.id ?? "")) uni.redraw({ node: h, level: untrack(level) });
+      },
+    );
+    // Dia's body, Runs on moved to a machine Dia is not offered on (no Mac): the choice goes to the browser it starts
+    // on there, Your Browser's body drawn on that machine at the level chosen, and nothing of Dia's is left behind.
+    createEffect(
+      () => (e.id !== uni.parent.id && idle() && !rowsMade() && !!host() && !!props.machines.loaded?.() && !uni.offersDia(host()) ? host() : ""),
+      (h) => {
+        if (!h) return;
+        const options = browserOptions(uniStores, false);
+        uni.choose(firstPick({ options, detected: uni.detected(h) ?? [], connected: untrack(connectedHere) }), { node: h, level: untrack(level) });
+      },
+    );
+    // All the machine has is Dia: the choice starts there, its own body drawn (never once the member has chosen).
+    createEffect(
+      () => (e.id === uni.parent.id && !uni.pick() && !again && idle() && pickNow() === DIA.id ? host() : ""),
+      (h) => {
+        if (h) choosePick(DIA.id, false);
+      },
+    );
+  }
+  /** The browser choice, drawn by the sheet over either body: while nothing is begun, and there is a machine for it. */
+  const picking = (): BrowserPicking | null =>
+    uni && !uni.fixed && idle() && !gone() && !nowhere()
+      ? { options: browserChoicesHere(), detected: machine()?.connected ? uni.detected(host()) : [], connected: connectedHere(), value: pickNow(), machine: hostName(), onChange: (id) => choosePick(id) }
+      : null;
+  /**
+   * What the member agrees to with Dia, as with any other browser: Your Browser's own first sentence, then how Dia is
+   * worked in, and (Standard alone) the debug mode that page control needs, as Dia's manifest says it (`tips`).
+   */
+  const diaSays = (): string[] => {
+    if (!uni || e.id === uni.parent.id || again) return [];
+    const first = uni.parent.setup.extension_pair?.trust_disclosure?.[0];
+    // The windows and tabs are left alone at Read-only alone: Standard may quit and reopen Dia. The machine is named,
+    // never "this Mac": the sheet may be read on a phone or on another machine.
+    return [
+      ...(first ? [fillWords(first, { browser: DIA.name, machine: hostName() })] : []),
+      ...(level() === "standard"
+        ? ["They work in a background window of their own.", `Standard can quit and reopen Dia in debug mode; your tabs come back. While that is on, any program on ${hostName()} can reach your Dia sign-ins.`]
+        : ["They work in a background window of their own, so your windows and tabs stay untouched."]),
+    ];
+  };
+  /** The same, drawn over Dia's body; nothing for any other sheet, which has no `Unified` to read. */
+  const diaAgree = () => {
+    if (!uni || !idle() || gone() || nowhere() || !diaSays().length) return null;
+    return <For each={diaSays()}>{(line, i) => <p class={i() ? "um-int-say" : "um-int-say um-int-now"}>{line}</p>}</For>;
+  };
+  /** Dia already connected on that Mac: said once, over its Allow again. */
+  const diaThereSays = () => (uni && e.id !== uni.parent.id && again && !uni.fixed ? `Dia is already connected on ${hostName()}.` : "");
+
+  const title = createMemo(() => (uni ? unifiedTitle({ parent: uni.parent.name, kind: kind(), again: uni.fixed ? again : undefined, dia: e.id !== uni.parent.id, more: hadAny }) : titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles })));
   const listing = () => mode === "list" && !provider() && !again;
   /**
    * What the chosen way recommends in its stead (`auth.providers[].instead`: Google Workspace for Gmail), before a new
@@ -1799,6 +2117,11 @@ function Frame(props: FrameProps): JSX.Element {
    * read straight off it, the foot was drawn again every few seconds, and a press that straddled one was lost.
    */
   const standing = createMemo(() => (nowhere() || stranded() ? "nowhere" : gone() ? "gone" : ""));
+  /** Dia there already, or opened to be allowed again: its one press says that, never "Connect" under "already connected". */
+  const diaAgain = () => !!uni && e.id !== uni.parent.id && !!again;
+  const renamed = (a: Act | null | undefined) => (a && a.label === "Connect" && diaAgain() ? { ...a, label: "Allow again" } : a);
+  /** Dia there already and well: nothing to press, so the foot closes (and checks again while macOS says no). */
+  const diaWell = () => !!diaThereSays() && authStateOf(again!) === "ok" && idle();
   const foot = () => {
     ver();
     if (wayGone) {
@@ -1895,9 +2218,9 @@ function Frame(props: FrameProps): JSX.Element {
     return (
       <>
         {parts.status?.() ?? null}
-        {parts.replacesCancel?.() ? null : <Btn onClick={close}>Cancel</Btn>}
+        {parts.replacesCancel?.() ? null : <Btn onClick={close}>{parts.onlyCloses?.() || diaWell() ? "Close" : "Cancel"}</Btn>}
         {btn(parts.alt?.(), false)}
-        {btn(parts.act?.(), true)}
+        {diaWell() ? null : btn(renamed(parts.act?.()), true)}
       </>
     );
   };
@@ -1917,21 +2240,17 @@ function Frame(props: FrameProps): JSX.Element {
   };
 
   /** What is drawn of how it is set up: nothing while a raise is waited on, which is the one thing asked then. */
-  const guide = () => (listing() || stage() === "done" || gone() || wayGone || !raiseSettled() ? "" : guideOnSheet(e, wayOf(provider()), { working: stage() === "working", before: !!again?.health_last_ok_at }));
+  // Your Browser's sheet draws none: its chips and its consent say it already, naming the machine (its lines say "this
+  // Mac", which a phone reading them is not) and what Standard does to Dia (they say it is never restarted).
+  const guide = () => (listing() || stage() === "done" || gone() || wayGone || !raiseSettled() || uni ? "" : guideOnSheet(e, wayOf(provider()), { working: stage() === "working", before: !!again?.health_last_ok_at }));
 
-  return (
-    <SheetShell
-      open={props.open()}
-      inPlace={props.inPlace}
-      title={
-        <span class="um-int-sheet-t">
-          <IntegrationIcon id={e.id} size={26} />
-          <span>{title()}</span>
-        </span>
-      }
-      onClose={close}
-      foot={foot()}
-    >
+  const sheetTitle = () => (
+    <span class="um-int-sheet-t">
+      <IntegrationIcon id={uni ? uni.parent.id : e.id} size={26} />
+      <span>{title()}</span>
+    </span>
+  );
+  const body = () => (
       <div class="um-int-setup">
         <Show when={top()}>
           <div class="um-int-setup-top">{top()}</div>
@@ -1967,6 +2286,10 @@ function Frame(props: FrameProps): JSX.Element {
                   </div>
                 )}
               </Show>
+              <Show when={idle() && !gone() && diaThereSays()}>
+                <Note>{diaThereSays()}</Note>
+              </Show>
+              {diaAgree()}
               <Show when={gone()}>
                 <Note fault>{goneSays()}</Note>
               </Show>
@@ -1991,6 +2314,21 @@ function Frame(props: FrameProps): JSX.Element {
         </Show>
         <Live text={said()} />
       </div>
+  );
+  // Inside Your Browser's sheet: its title, foot and close are the sheet's, which stays open as the bodies swap.
+  if (props.embed) {
+    props.embed({ title: sheetTitle, foot, close, browser: picking });
+    return body();
+  }
+  return (
+    <SheetShell
+      open={props.open()}
+      inPlace={props.inPlace}
+      title={sheetTitle()}
+      onClose={close}
+      foot={foot()}
+    >
+      {body()}
     </SheetShell>
   );
 }

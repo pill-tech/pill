@@ -147,7 +147,8 @@ export function runsWhere(thread: Row | null | undefined, node: Row | null | und
 /** What the member did on one card: Not now, the connections made from it (ids only), and whether it is folded. */
 export interface Kept {
   state?: "dismissed";
-  made?: Array<{ id: string; profile?: string }>;
+  /** `via`: the integration the profile is a row of, where it is not the card's own (Dia, made from Your Browser). */
+  made?: Array<{ id: string; profile?: string; via?: string }>;
   open?: boolean;
 }
 
@@ -162,7 +163,7 @@ function readKept(key: string): Kept {
       made: arr(o.made)
         .map(obj)
         .filter((m) => str(m.id))
-        .map((m) => ({ id: str(m.id), ...(str(m.profile) ? { profile: str(m.profile) } : {}) })),
+        .map((m) => ({ id: str(m.id), ...(str(m.profile) ? { profile: str(m.profile) } : {}), ...(str(m.via) ? { via: str(m.via) } : {}) })),
       open: typeof o.open === "boolean" ? o.open : undefined,
     };
   } catch {
@@ -287,7 +288,9 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
       node: w.node,
       onDone: (made) => {
         const was = kept();
-        keep({ ...was, made: [...(was.made ?? []).filter((y) => y.id !== x.id), { id: x.id, ...(made.profile ? { profile: made.profile } : {}) }], open: false });
+        // Your Browser's sheet may connect Dia: its profile is Dia's, kept with the integration it is a row of (M5).
+        const via = made.integration && made.integration !== x.id ? made.integration : "";
+        keep({ ...was, made: [...(was.made ?? []).filter((y) => y.id !== x.id), { id: x.id, ...(made.profile ? { profile: made.profile } : {}), ...(via ? { via } : {}) }], open: false });
         toHead();
       },
       onCancel: () => from?.focus({ preventScroll: true }),
@@ -303,11 +306,14 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
 
   /** A connection made from the card, as a row to its page in Settings: the account it signed in as, and its level. */
   const made = (x: Entry) => {
-    const profiles = profilesOf(rows.profiles(), x.id);
-    const usable = accessOf(policyFor(rows.policies(), place(), x.id), profiles).map((a) => a.p);
-    const p = profileFor(profiles, kept().made?.find((y) => y.id === x.id)?.profile, usable);
+    const mine = kept().made?.find((y) => y.id === x.id);
+    // Dia connected from Your Browser's sheet: its own profile, on its own address (which goes back to Your Browser).
+    const id = mine?.via || x.id;
+    const profiles = profilesOf(rows.profiles(), id);
+    const usable = accessOf(policyFor(rows.policies(), place(), id), profiles).map((a) => a.p);
+    const p = profileFor(profiles, mine?.profile, usable);
     const name = p?.account_label ? `${x.name} as ${p.account_label}` : `${x.name} connected`;
-    const path = p ? [x.id, p.slug || p.id] : [x.id];
+    const path = p ? [id, p.slug || p.id] : [x.id];
     return { key: x.id, name, level: levelWord(p?.capability_tier), href: hashOf(settingsAt("integrations", ...path)), go: () => openIntegrations(...path) };
   };
 

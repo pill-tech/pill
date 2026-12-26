@@ -1121,7 +1121,7 @@ test("the frame's take-back waits for every create on its way, then is its own u
   // The sheet's take-back and undo are `madeRows.ts`'s, given the sheet's own count of creates and its hub calls.
   assert.match(SHEET, /const takeBack = \(\) => ours\.takeBack\(\);/);
   assert.match(SHEET, /const undo = \(\) => ours\.undo\(\);/);
-  assert.match(SHEET, /const ours = madeRows\(\{\n\s+inFlight,\n\s+removeProfile: \(id, at\) => removeProfile\(e\.id, \{ id, node_id: at \}, \{ node: at \}\),\n\s+disconnect,\n\s+keepsOtherThan: \(id\) => profiles\(\)\.some\(\(x\) => x\.id !== id\),/);
+  assert.match(SHEET, /const ours = madeRows\(\{\n\s+inFlight,\n\s+removeProfile: \(id, at\) => removeProfile\(e\.id, \{ id, node_id: at \}, \{ node: at \}\),\n(?:\s+\/\/[^\n]*\n)?\s+disconnect(?:,|: \(id\) => \{\n[\s\S]*?\n\s+\},)\n\s+keepsOtherThan: \(id\) => profiles\(\)\.some\(\(x\) => x\.id !== id\),/);
   assert.match(SHEET, /const profiles = \(\) => profilesOf\(rows\.profiles\(\), e\.id\)\.filter\(\(p\) => !removedDrafts\.has\(p\.id\)\);/, "a draft it removed itself, listed for a moment more, never keeps the connection");
   assert.match(SHEET, /const a = await inFlight\.track\(connectCall\(/, "a connection on its way is counted");
   assert.match(SHEET, /const a = await inFlight\.track\(profileAdd\(\{/, "a profile on its way is counted");
@@ -1664,7 +1664,7 @@ async function againSheet(setup, fields, provider) {
     return typeof type === "function" && own.has(type.name) ? type({ ...props, children }) : null;
   };
   const S = await loadTsx("settings/integrations/SetupSheet", {
-    "solid-js": { For, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void ends.push(f) },
+    "solid-js": { For, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void ends.push(f), untrack: (f) => f() },
     "./launch": { setupRequest: () => request, closeSetup: () => {} },
     "./api": {
       useCatalog: () => Object.assign(() => [entry], { loaded: () => true, failed: () => false, reload: () => {} }),
@@ -1673,7 +1673,7 @@ async function againSheet(setup, fields, provider) {
       profilesOf: (all) => all,
       profileUpdate: async (args) => (updates.push(args), { ok: true, output: {} }),
     },
-    "./catalog": { entryOf: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, raiseNeeded: C.raiseNeeded },
+    "./catalog": { entryOf: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, raiseNeeded: C.raiseNeeded, unifiedParentOf: C.unifiedParentOf, unifiedChildrenOf: C.unifiedChildrenOf },
     "./SetupFields": { waysMode: () => "seg", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
@@ -1802,7 +1802,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
   const buttons = (n) => (!n || typeof n !== "object" ? [] : Array.isArray(n) ? n.flatMap(buttons) : [...(n.type === "btn" ? [{ label: words(n.kids), pri: n.props.kind === "pri", press: n.props.onClick }] : []), ...buttons(n.kids)]);
   const [writes, setupEnd, rowsMade, creates] = await loadMany(["settings/integrations/profileWrites", "settings/integrations/setupEnd", "settings/integrations/madeRows", "settings/integrations/inFlight"]);
   const S = await loadTsx("settings/integrations/SetupSheet", {
-    "solid-js": { For, Show, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void cleanups.push(f) },
+    "solid-js": { For, Show, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void cleanups.push(f), untrack: (f) => f() },
     "../../kit": { Btn: "btn", Note: "note", Sheet: "sheet", phone: () => false, toast: (t) => toasts.push(t) },
     "./launch": { setupRequest: () => request, closeSetup: () => said.closed++ },
     "./parts": { Scopes: "scopes", permissionsFor: (way, l) => way?.permissions?.[l] ?? [] },

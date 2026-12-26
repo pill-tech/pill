@@ -5424,7 +5424,7 @@ fn the_shipped_catalog_is_the_locked_roster() {
     }
     assert!(by["lean4"].aliases.iter().any(|alias| alias == "Lean 4"), "Lean is found by its old name");
     // Web Browser and Your Browser, side by side on the Web shelf.
-    for (folder, summary) in [("agent-browser", "Gives agents their own browser, separate from yours"), ("your-browser", "Lets agents use your Chrome or Edge, signed in as you")] {
+    for (folder, summary) in [("agent-browser", "Gives agents their own browser, separate from yours"), ("your-browser", "Lets agents use your signed-in browser")] {
         let m = by[folder];
         assert_eq!((m.category, m.subcategory.as_deref(), m.summary.as_deref()), (IntegrationCategory::WebMediaDesign, Some("web"), Some(summary)), "{folder}");
     }
@@ -5732,12 +5732,22 @@ fn blender_runs_baku_and_your_browser_pairs_its_extension() {
     let link = regex::Regex::new(&pair.pair_link_regex).unwrap();
     let printed = "Paste this link into Connection settings: ws://127.0.0.1:52800/#bsk-local.v1.AbC_d-9.x~Y (expires in 5 minutes)";
     assert_eq!(link.find(printed).map(|m| m.as_str()), Some("ws://127.0.0.1:52800/#bsk-local.v1.AbC_d-9.x~Y"));
-    assert_eq!(pair.stores.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(), vec!["https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi", "https://microsoftedge.microsoft.com/addons/detail/browserskill/emacgiaaaiojkkpkddmmdfhmokgmnikg"]);
+    // Every Chromium browser, Edge from Edge Add-ons and the rest from the
+    // Chrome Web Store (Opera and Opera GX install from it natively).
+    let cws = "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi";
+    let edge = "https://microsoftedge.microsoft.com/addons/detail/browserskill/emacgiaaaiojkkpkddmmdfhmokgmnikg";
+    assert_eq!(pair.stores.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(), [cws, edge, cws, cws, cws, cws, cws, cws, cws, cws, cws, cws]);
     // B0.6b (6.8): pairing is part of connecting, one browser is revoked or
     // paired again by its id, and the two entries point at each other.
     assert!(!pair.pair_optional, "pairing is required");
-    assert_eq!(pair.stores.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Chrome", "Edge"]);
+    assert_eq!(pair.stores.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Chrome", "Edge", "Arc", "Brave", "Vivaldi", "Opera", "Opera GX", "Chromium", "Helium", "Comet", "Chrome Beta", "Chrome Canary"]);
+    assert_eq!(
+        pair.stores.iter().map(|s| s.browser).collect::<Vec<_>>(),
+        integ::BrowserKind::ALL.iter().copied().filter(|b| !matches!(b, integ::BrowserKind::Firefox | integ::BrowserKind::Safari)).collect::<Vec<_>>(),
+        "in the order a choice lists them"
+    );
     assert_eq!(pair.revoke_one_args, strings(&["daemon", "revoke", "{browser_id}"]));
+    assert_eq!(pair.devices_args, strings(&["daemon", "devices", "--json"]), "which browsers are paired: `bsk browsers` never says");
     assert_eq!(pair.pair_replace_args, strings(&["daemon", "pair", "--replace", "{browser_id}"]));
     assert_eq!(pair.trust_disclosure.len(), 2);
     for words in [&["daemon", "pair", "--replace", "x"][..], &["daemon", "revoke", "--all"], &["daemon", "rotate", "x"], &["--json", "daemon", "pair"]] {
@@ -6455,10 +6465,35 @@ fn an_extension_pair_stays_on_its_machine_and_says_only_its_words() {
     remove(&mut note_missing, &["auth", "extension_pair", "test_note"]);
     says(&wrong(note_missing), "test_note is missing");
     // Each browser's own store.
-    for (index, url) in [(0, "https://extensions.example.com/chrome/abc"), (1, "https://chromewebstore.google.com/detail/def")] {
+    for (index, url) in [(0, "https://extensions.example.com/chrome/abc"), (0, "https://microsoftedge.microsoft.com/addons/detail/def"), (1, "https://addons.opera.com/x"), (1, "https://extensions.example.com/edge/def")] {
         let mut manifest = paired_manifest();
         manifest["auth"]["extension_pair"]["stores"][index]["url"] = json!(url);
         says(&wrong(manifest), "where");
+    }
+    // Edge, Opera and Opera GX install from the Chrome Web Store too; every
+    // other Chromium browser from it alone.
+    let mut edge_on_cws = paired_manifest();
+    edge_on_cws["auth"]["extension_pair"]["stores"][1]["url"] = json!("https://chromewebstore.google.com/detail/def");
+    assert_eq!(parse(edge_on_cws).check(None, false), Ok(()), "Edge takes the Chrome Web Store");
+    for (browser, url, ok) in [
+        ("opera", "https://chromewebstore.google.com/detail/x", true),
+        ("opera_gx", "https://chromewebstore.google.com/detail/x", true),
+        ("opera_gx", "https://addons.opera.com/x", true),
+        ("arc", "https://chromewebstore.google.com/detail/x", true),
+        ("helium", "https://chromewebstore.google.com/detail/x", true),
+        ("comet", "https://chromewebstore.google.com/detail/x", true),
+        ("chrome_beta", "https://chromewebstore.google.com/detail/x", true),
+        ("chrome_canary", "https://chromewebstore.google.com/detail/x", true),
+        ("arc", "https://addons.opera.com/x", false),
+        ("brave", "https://microsoftedge.microsoft.com/addons/x", false),
+        ("chrome_canary", "https://addons.mozilla.org/x", false),
+    ] {
+        let mut manifest = paired_manifest();
+        manifest["auth"]["extension_pair"]["stores"][1] = json!({ "browser": browser, "name": "Other", "label": "Its store", "url": url });
+        match ok {
+            true => assert_eq!(parse(manifest).check(None, false), Ok(()), "{browser} {url}"),
+            false => says(&wrong(manifest), "where"),
+        }
     }
     // Setup-only lists may name what agents may not run.
     let mut guarded = paired_manifest();

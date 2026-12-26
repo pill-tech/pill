@@ -1,0 +1,65 @@
+[
+  {
+    "name": "bsk home writable",
+    "ok": true,
+    "status": "ok",
+    "detail": "/tmp/dogfood-bsk-0.6.0",
+    "hint": null
+  },
+  {
+    "name": "agent skill matches bundled CLI",
+    "ok": true,
+    "status": "na",
+    "detail": "no agent skill installed",
+    "hint": null
+  },
+  {
+    "name": "daemon running",
+    "ok": true,
+    "status": "ok",
+    "detail": "pid 168900 at ws://127.0.0.1:52800 (sock /tmp/dogfood-bsk-0.6.0/run/daemon.sock)",
+    "hint": null
+  },
+  {
+    "name": "daemon local process identity",
+    "ok": true,
+    "status": "ok",
+    "detail": "IPC peer PID matches daemon identity",
+    "hint": null
+  },
+  {
+    "name": "protocol compatible",
+    "ok": true,
+    "status": "ok",
+    "detail": "daemon protocol 2.0 (app 0.6.0)",
+    "hint": null
+  },
+  {
+    "name": "auto-update",
+    "ok": true,
+    "status": "ok",
+    "detail": "no update attempt recorded",
+    "hint": null
+  },
+  {
+    "name": "extension connected",
+    "ok": true,
+    "status": "ok",
+    "detail": "5 browser(s) connected",
+    "hint": null
+  },
+  {
+    "name": "local connection verification",
+    "ok": true,
+    "status": "ok",
+    "detail": "local pairing verification is available",
+    "hint": null
+  },
+  {
+    "name": "browser protocol compatible",
+    "ok": true,
+    "status": "ok",
+    "detail": "5 browser(s) report a different protocol version (still usable — continue, and upgrade soon): 1dd54875 (protocol ext 2.1 vs daemon 2.0, app ext v0.7.1 / daemon v0.6.0), 664894c9 (protocol ext 2.1 vs daemon 2.0, app ext v0.7.1 / daemon v0.6.0), 69b8f662 (protocol ext 2.1 vs daemon 2.0, app ext v0.7.1 / daemon v0.6.0), 32d62a98 (protocol ext 2.1 vs daemon 2.0, app ext v0.7.1 / daemon v0.6.0), 5d663063 (protocol ext 2.1 vs daemon 2.0, app ext v0.7.1 / daemon v0.6.0)",
+    "hint": null
+  }
+]

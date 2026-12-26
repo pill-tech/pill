@@ -1718,6 +1718,14 @@ pub fn plan_probe(entry: &Entry, row: Option<&IntegrationProfileRow>, timeout_ms
 pub fn plan_probe_with_provider(entry: &Entry, row: Option<&IntegrationProfileRow>, provider: Option<&str>, timeout_ms: u64) -> Result<IntegrationOp, String> {
     let slug = row.map_or(DEFAULT_PROFILE, |row| row.slug.as_str());
     let mut run = plan_profile_with_provider(entry, row, provider, plan_setup(entry, slug)?)?;
+    // A paired browser's profile is checked by its own browser's pairing
+    // ([`pair_checked`]): the helper's test says only that some browser
+    // answers it, whichever, and fails where none is open.
+    if row.is_some() {
+        if let Some(pair) = pair_spec_of(entry, run.clone()).filter(|pair| !pair.browsers_args.is_empty()) {
+            return Ok(IntegrationOp::ExtensionPairPoll { pair });
+        }
+    }
     let way = if !entry.manifest.auth.providers.is_empty() || provider.is_some() {
         Some(entry.manifest.way(provider).map_err(|why| format!("{}: {why}", entry.name()))?)
     } else {
@@ -1774,10 +1782,38 @@ pub fn mcp_probe(entry: &Entry, provider: Option<&str>) -> Result<Option<McpProb
     Ok(Some(McpProbe { tool }))
 }
 
+/// What the pairing checklist ([`plan_probe`]'s, for a paired browser) says
+/// of `row`'s own browser, as a check's answer; any other answer as it is.
+/// Its words are what [`health::classify_reason`] reads: a pairing gone, or
+/// never made, is a sign-in that ended; a browser closed, or a helper that
+/// does not answer, passes by itself. In a `background` check a closed
+/// browser says nothing: it is its owner's to close, never an incident.
+pub fn pair_checked(row: Option<&IntegrationProfileRow>, answered: IntegrationResult, background: bool) -> IntegrationResult {
+    let (Some(row), IntegrationResult::PairStatus(status)) = (row, &answered) else { return answered };
+    let said = |found: bool, reason: String| IntegrationResult::Probed { found, ok: false, reason: Some(reason) };
+    if !status.helper_installed {
+        return said(false, status.reason.clone().unwrap_or_else(|| "its helper is not installed on that machine".into()));
+    }
+    let name = &row.name;
+    let Some(id) = row.fields.get("browser_id").filter(|id| !id.is_empty()) else { return said(true, format!("{name} is not paired yet: pair it")) };
+    let listed = status.browsers.iter().find(|b| b.browser_id.as_ref() == Some(id));
+    if listed.is_some_and(|b| b.paired && b.online != Some(false)) {
+        return IntegrationResult::Probed { found: true, ok: true, reason: None };
+    }
+    if !status.daemon_running {
+        return said(true, status.reason.clone().unwrap_or_else(|| "the helper's local service is not running".into()));
+    }
+    if status.paired_ids.as_ref().is_some_and(|ids| !ids.contains(id)) {
+        return said(true, format!("{name} is no longer paired: pair it again"));
+    }
+    let closed = format!("{name} did not answer: it is closed, or its extension is off");
+    if background { IntegrationResult::Refused { reason: closed } } else { said(true, closed) }
+}
+
 /// The host's check of a profile's sign-in ([`plan_probe`]), for the owner
 /// alone, on the machine that keeps it.
 pub async fn probe(way: &WayIn, actor: &Actor, node: &NodeId, op: IntegrationOp) -> Result<IntegrationResult, String> {
-    if !matches!(op, IntegrationOp::Probe { .. }) {
+    if !matches!(op, IntegrationOp::Probe { .. } | IntegrationOp::ExtensionPairPoll { .. }) {
         return Err("only a probe is a profile's check".into());
     }
     let who = actor.clone();
@@ -5274,6 +5310,7 @@ pub fn pair_spec_of(entry: &Entry, run: IntegrationRunSpec) -> Option<ExtensionP
         pair_ttl_secs: said.get("pair_ttl_secs").and_then(Value::as_u64),
         verify_args: words("verify_args"),
         browsers_args: words("browsers_args"),
+        devices_args: words("devices_args"),
         smoke_test_args: words("smoke_test_args"),
         smoke_cleanup_args: words("smoke_cleanup_args"),
         pair_replace_args: words("pair_replace_args"),
@@ -5331,9 +5368,22 @@ fn proof_given(proof: Option<&HostProof>) -> bool {
 /// screen without it is told to open Pill there (Ruling 44) before
 /// anything runs.
 pub async fn extension_pair_step(way: &WayIn, actor: &Actor, integration: &str, profile: Option<&str>, step: PairStep, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
+    pair_step_on(way, actor, integration, profile, None, step, host_proof).await
+}
+
+/// [`extension_pair_step`], on `on` where one is named: only the checklist
+/// (`poll`, a read that changes nothing) of a new browser's setup (no
+/// profile named), so the owner's screen can say which browsers a machine
+/// has before anything is connected there. The machine must be one of the
+/// workspace's, and not revoked; every other step keeps to the machine its
+/// profile or connection names.
+async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Option<&str>, on: Option<NodeId>, step: PairStep, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
     let who = actor.clone();
     if !way.record.read(move |store| is_owner(store, &who)).await.map_err(|err| err.to_string())? {
         return Err("an extension's setup is the owner's alone".into());
+    }
+    if on.is_some() && (step != PairStep::Poll || profile.is_some()) {
+        return Err(format!("{INVALID_ARG}: a `node` is named only to read a new browser's checklist (`\"step\": \"poll\"`, no `profile`)"));
     }
     let integration = integration.trim().to_lowercase();
     let entry = way.custom_plugins.for_owner().get(&integration).ok_or_else(|| format!("no integration `{integration}` in the catalog"))?.clone();
@@ -5343,6 +5393,15 @@ pub async fn extension_pair_step(way: &WayIn, actor: &Actor, integration: &str, 
         .read(move |store| {
             let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key);
             let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+            // A machine named outright: one of the workspace's, never a
+            // revoked one, read as a new browser's setup there (no profile).
+            if let Some(on) = on {
+                return Ok(match store.find::<pill_proto::Node>(on.as_str())? {
+                    Some(n) if !n.revoked => Ok((Some(on), None, n.name, false)),
+                    Some(_) => Err("that machine was removed from the workspace".to_owned()),
+                    None => Err(format!("no machine `{on}` in the workspace")),
+                });
+            }
             let picked = match owners_profile(&profiles, named.as_deref(), &key) {
                 Ok(picked) => picked,
                 Err(why) => return Ok(Err(why)),
@@ -5430,8 +5489,9 @@ pub async fn extension_pair(way: &WayIn, actor: &Actor, node: &NodeId, step: Pai
         PairStep::OpenStore { browser } => IntegrationOp::ExtensionPairOpenStore { browser, url: store_url.ok_or("no store page for that browser")?, host_proof },
     };
     // A step runs a few of the helper's commands, each bounded on the node:
-    // a start up to five (two checks, its service, the link, the clipboard).
-    let steps = if matches!(op, IntegrationOp::ExtensionPairStart { .. }) { 5 } else { 4 };
+    // a start up to seven (the pairings kept, three checks, its service, the
+    // link, the clipboard).
+    let steps = if matches!(op, IntegrationOp::ExtensionPairStart { .. }) { 7 } else { 4 };
     let files = way.files().ok_or("the hub is still starting: retry")?;
     files.integration(node, op, Duration::from_millis(PAIR_STEP_MS * steps) + ANSWER_GRACE).await
 }
@@ -5467,6 +5527,14 @@ pub async fn pair_command(way: &WayIn, actor: &Actor, args: &Value) -> Result<pi
             pair_tested(way, &integration, named).await;
         }
     }
+    // One that failed because the browser's pairing is gone (revoked, or let
+    // go in the browser) signs its profile out, so it is offered to pair
+    // again; a browser that is only closed is left as it was.
+    if tested && matches!(result, IntegrationResult::PairTested { ok: false, .. }) {
+        if let Some(named) = text_arg(args, "profile") {
+            pair_lost(way, actor, &integration, named).await;
+        }
+    }
     let failed = |reason: Option<String>, said: &str| Err(Rejected::Failed { error: reason.unwrap_or_else(|| said.to_owned()) });
     let output = match result {
         IntegrationResult::PairStarted { pair_link: None, .. } => Output::Done,
@@ -5488,15 +5556,7 @@ pub async fn pair_command(way: &WayIn, actor: &Actor, args: &Value) -> Result<pi
 /// answered and never before (`itm_01MA7KBN3MNKNZXSTJW38FBPSA`). Best
 /// effort: the step's answer stands whatever this does.
 async fn pair_tested(way: &WayIn, integration: &str, named: &str) {
-    let (key, named) = (integration.trim().to_lowercase(), named.to_owned());
-    let row = way
-        .record
-        .read(move |store| {
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
-            Ok(owners_profile(&profiles, Some(&named), &key).ok().flatten().cloned())
-        })
-        .await;
-    let Ok(Some(row)) = row else { return };
+    let Some((row, _)) = pair_row(way, integration, named).await else { return };
     let command = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(row.id.clone(), pill_proto::ProfileAuthState::Ok, None));
     let id = way.command_id("integration-pair-tested", row.id.as_str());
     if let Err(err) = way.record.hub(id, command).await {
@@ -5504,17 +5564,56 @@ async fn pair_tested(way: &WayIn, integration: &str, named: &str) {
     }
 }
 
+/// The profile a step of an extension's setup named, and where it stood as
+/// it was read ([`Target::at`]).
+async fn pair_row(way: &WayIn, integration: &str, named: &str) -> Option<(IntegrationProfileRow, pill_proto::IntegrationCheckedAt)> {
+    let (key, named) = (integration.trim().to_lowercase(), named.to_owned());
+    way.record
+        .read(move |store| {
+            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+            let Some(row) = owners_profile(&profiles, Some(&named), &key).ok().flatten().cloned() else { return Ok(None) };
+            let at = health::checked_at(store, &row)?;
+            Ok(Some((row, at)))
+        })
+        .await
+        .ok()
+        .flatten()
+}
+
+/// After a live test that failed: the profile it named, bound to a browser
+/// whose pairing is gone, kept as signed out ([`pair_checked`]). Best
+/// effort, and nothing for a browser still paired, one being set up, or a
+/// profile moved since it was read here ([`checked`]).
+async fn pair_lost(way: &WayIn, actor: &Actor, integration: &str, named: &str) {
+    let Some((row, at)) = pair_row(way, integration, named).await.filter(|(row, _)| row.fields.contains_key("browser_id")) else { return };
+    let Some(node) = at.node.clone() else { return };
+    let Some(entry) = way.custom_plugins.for_owner().get(&integration.trim().to_lowercase()).cloned() else { return };
+    let Ok(status) = extension_pair_step(way, actor, integration, Some(row.id.as_str()), PairStep::Poll, None).await else { return };
+    let probed = pair_checked(Some(&row), status, false);
+    if matches!(health::classify(&entry, row.provider.as_deref(), &probed, false), health::Found::Broken { state: pill_proto::ProfileAuthState::Expired, .. }) {
+        checked(way, &Target { entry, row: Some(row), node, at: Some(at) }, &probed).await;
+    }
+}
+
 /// The member read `integration.extension_pair`: the checklist alone
 /// (`"step": "poll"`), as JSON, for the owner. A read changes nothing: every
 /// other step is the `integration.extension_pair` command
 /// ([`pair_command`]).
+///
+/// `node` (or `node_id`), with no `profile`: the checklist of a new
+/// browser's setup on that machine, read before anything is connected
+/// there, so the sheet can offer the browsers it has ([`pair_step_on`]).
 pub async fn client_extension_pair(way: &WayIn, actor: &Actor, args: &Value) -> Result<Value, String> {
     let integration = text_arg(args, "integration").ok_or("name the `integration`")?.to_owned();
     let step = text_arg(args, "step").unwrap_or("poll");
     if step != "poll" {
         return Err(format!("the `integration.extension_pair` read only reads the checklist (`\"step\": \"poll\"`): send `{step}` as the `{PAIR_COMMAND}` command"));
     }
-    let result = extension_pair_step(way, actor, &integration, text_arg(args, "profile"), PairStep::Poll, None).await?;
+    let on = match text_arg(args, "node").or_else(|| text_arg(args, "node_id")) {
+        Some(node) => Some(node.parse::<NodeId>().map_err(|_| format!("{INVALID_ARG}: `node` is not a machine's id"))?),
+        None => None,
+    };
+    let result = pair_step_on(way, actor, &integration, text_arg(args, "profile"), on, PairStep::Poll, None).await?;
     serde_json::to_value(&result).map_err(|err| err.to_string())
 }
 
@@ -6817,7 +6916,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             };
             let op = plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).map_err(Rejected::invalid)?;
             let probed = match fresh {
-                Ok(()) => probe(way, actor, &target.node, op).await.map_err(failed)?,
+                Ok(()) => pair_checked(target.row.as_ref(), probe(way, actor, &target.node, op).await.map_err(failed)?, false),
                 Err(reason) => IntegrationResult::Refused { reason },
             };
             oauth_pkce::missed(way, &target.node, &probed);
@@ -6902,6 +7001,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 // where it has not yet; a look of the sheet's own never does.
                 let press = args.get("ask_permission").and_then(Value::as_bool);
                 let probed = asked_first(way, actor, &target, provider, op, probed, press).await.map_err(failed)?;
+                let probed = pair_checked(target.row.as_ref(), probed, false);
                 checked(way, &target, &probed).await;
                 let output = match probed {
                     IntegrationResult::Probed { found, ok, reason } => {
@@ -7888,7 +7988,16 @@ async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) ->
         _ => {}
     }
     let applied = match tool {
-        EXTENSION_PAIR_TOOL if step == "poll" => return client_extension_pair(way, &owner, &args).await,
+        // A thread reads the checklist of the machine its setup is bound
+        // to, never one it names.
+        EXTENSION_PAIR_TOOL if step == "poll" => {
+            let mut args = args.clone();
+            if let Some(map) = args.as_object_mut() {
+                map.remove("node");
+                map.remove("node_id");
+            }
+            return client_extension_pair(way, &owner, &args).await;
+        }
         EXTENSION_PAIR_TOOL => pair_command(way, &owner, &args).await,
         // Bound to this thread: it polls or calls off only what it started.
         OWNER_STEP_START_TOOL | OWNER_STEP_POLL_TOOL | OWNER_STEP_CANCEL_TOOL | OWNER_STEP_INPUT_TOOL => owner_step::command_by(way, &owner, Some(thread), &name, &args).await,
@@ -8711,6 +8820,7 @@ mod tests {
         assert!(plan_setup(&browser, "studio").is_ok(), "the host's own setup is planned with no caller words");
         let pair = pair_spec_of(&browser, plan_setup(&browser, "studio").unwrap()).unwrap();
         assert_eq!(pair.pair_replace_args, v(&["daemon", "pair", "--replace", "{browser_id}"]));
+        assert_eq!(pair.devices_args, v(&["daemon", "devices", "--json"]));
         assert_eq!((pair.revoke_args.clone(), pair.revoke_one_args.clone()), (v(&["daemon", "revoke", "--all"]), v(&["daemon", "revoke", "{browser_id}"])));
         // A per-profile tool keeps its own folder.
         let github = catalog.get("github").unwrap();
@@ -9458,6 +9568,52 @@ mod tests {
         row.provider = provider.map(str::to_owned);
         row.fields = fields.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         row
+    }
+
+    /// A paired browser's profile is checked by its own browser's pairing,
+    /// from what the real `bsk` prints: another browser answering never
+    /// passes for it, and a setup left unfinished never heals to signed in.
+    #[test]
+    fn a_paired_browser_is_checked_as_itself() {
+        use health::{classify, Found};
+        use pill_proto::integrations_exec::{pair_status_of, ExtensionPairStatus};
+        use pill_proto::ProfileAuthState as State;
+        let bsk = |file: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../proto/tests/fixtures/bsk").join(file)).unwrap()).unwrap() };
+        let yb = bundled().get("your-browser").unwrap().clone();
+        let bound = |id: &str| with_values(1, "your-browser", None, &[("browser_id", id)]);
+        let IntegrationOp::ExtensionPairPoll { pair } = plan_probe(&yb, Some(&bound("91aa8bce")), 10_000).unwrap() else { panic!("its own browser's pairing") };
+        assert_eq!((pair.verify_args.len(), pair.devices_args.len()), (2, 3));
+        assert!(matches!(health::background_op(&yb, plan_probe(&yb, Some(&bound("91aa8bce")), 10_000).unwrap()), IntegrationOp::ExtensionPairPoll { .. }), "it reads alone: the background runs it too");
+        assert!(matches!(plan_probe(&yb, None, 10_000).unwrap(), IntegrationOp::Probe { run, .. } if run.argv == v(&["doctor", "--json"])), "with no profile named, the helper's own test");
+        assert!(matches!(plan_probe(&bundled().get("github").unwrap().clone(), Some(&profile(1, "Work")), 10_000).unwrap(), IntegrationOp::Probe { .. }));
+
+        let three = || pair_status_of(true, Some(&bsk("0.6.0-doctor-5-browsers.json")), Some(&bsk("0.6.0-browsers-3.json")), Some(&bsk("0.6.0-devices-2-of-3-paired.json")));
+        let found = |row: &IntegrationProfileRow, status: ExtensionPairStatus, background: bool| classify(&yb, None, &pair_checked(Some(row), IntegrationResult::PairStatus(status), background), background);
+        let state = |found: Found| match found {
+            Found::Broken { state, transient, .. } => Some((state, transient)),
+            _ => None,
+        };
+        for background in [false, true] {
+            assert_eq!(found(&bound("91aa8bce"), three(), background), Found::Ok);
+            // Connected but not paired, revoked, or never paired at all:
+            // signed out, though two others answer.
+            assert_eq!(state(found(&bound("57e2befb"), three(), background)), Some((State::Expired, false)));
+            assert_eq!(state(found(&bound("0ld0ld00"), three(), background)), Some((State::Expired, false)));
+            assert_eq!(state(found(&with_values(1, "your-browser", None, &[]), three(), background)), Some((State::Expired, false)), "a setup left unfinished");
+            // The helper gone, or its service not up.
+            assert_eq!(state(found(&bound("91aa8bce"), pair_status_of(false, None, None, None), background)).map(|(state, _)| state), Some(State::MissingBinary));
+            let down = pair_status_of(true, Some(&bsk("0.6.0-doctor-service-cannot-start.json")), Some(&bsk("0.6.0-browsers-service-cannot-start.json")), None);
+            assert_eq!(state(found(&bound("91aa8bce"), down, background)), Some((State::Unreachable, true)));
+        }
+        // Paired, and closed: its owner's to close. A test says it did not
+        // answer; the background says nothing.
+        let mut closed = three();
+        closed.browsers.retain(|b| b.browser_id.as_deref() != Some("91aa8bce"));
+        assert_eq!(state(found(&bound("91aa8bce"), closed.clone(), false)), Some((State::Unreachable, true)));
+        assert!(matches!(found(&bound("91aa8bce"), closed, true), Found::Unknown(_)));
+        // Anything else a check answers is left as it is.
+        let probed = IntegrationResult::Probed { found: true, ok: true, reason: None };
+        assert_eq!(pair_checked(Some(&bound("91aa8bce")), probed.clone(), true), probed);
     }
 
     /// A3b-2: what a profile adds to a run (its values' variables, extra

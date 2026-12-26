@@ -25,6 +25,17 @@ const J = JSON.stringify;
 export function pairPrecondition(record, args, away = []) {
   const integration = String(args.integration ?? "").trim().toLowerCase();
   const display = integration === "your-browser" ? "Your Browser" : integration;
+  // A new browser's checklist, read on a machine named outright before anything is connected there: the checklist
+  // alone (`poll`, no profile), on a machine the workspace has.
+  const named = args.node ?? args.node_id;
+  if (named && (!args.step || args.step === "poll")) {
+    if (args.profile) return { refused: "invalid_arg: a `node` is named only to read a new browser's checklist" };
+    const n = String(named);
+    const known = record.nodes ? record.nodes[n] : n;
+    if (!known) return { refused: `no machine \`${n}\` in the workspace` };
+    if (away.includes(n)) return { refused: `${known} is away` };
+    return { node: n, profile: null };
+  }
   const profiles = (record.profiles ?? []).filter((p) => p.integration_id === integration);
   let picked = null;
   if (args.profile) {
@@ -70,6 +81,10 @@ export const STUB = (o = {}) => `(() => {
   globalThis.__wbAway = [];
   const held = [];
   globalThis.__wbRelease = () => held.splice(0).map((go) => go()).length;
+  // A record command the hub is made to refuse, by its name and the arguments it carries (\`{ "integration.set_access":
+  // { integration_id: "dia" } }\`), answered here as the hub refuses one; and how long a read takes to answer.
+  globalThis.__wbRefuse = {};
+  globalThis.__wbReadDelay = 40;
   const refused = (globalThis.__wbRefused = []);
   globalThis.__wbPoll = ${J(o.poll ?? null)};
   const seed = ${J(o.record ?? null)};
@@ -144,16 +159,36 @@ export const STUB = (o = {}) => `(() => {
     return { ok: true, output: {} };
   };
   const read = (name, args) => {
+    // A hub from before \`extension_pair_node\` leaves the machine named unread.
+    if (LACKS.includes("extension_pair_node")) args = { ...args, node: undefined, node_id: undefined };
     if (name === "integration.profile_secrets_status") return { value: { keys: kept[args.profile_id] || {} } };
     const no = pairRefusal(args);
     if (no) return { failed: no };
     return { value: globalThis.__wbPoll ?? { kind: "pair_status", helper_installed: false, daemon_running: false, extension_connected: false, paired: false, browsers: [], detected_browsers: [] } };
   };
   const HERE = ${J(o.here ?? null)};
+  // Features of the hub's welcome the page is never told of (\`lacks\`): a hub from before them.
+  const LACKS = ${J(o.lacks ?? [])};
   // The subscriptions to the workspace's row: what the worker sends for them names \`here\` as its local node.
   const workspaceSubs = new Set();
+  const healthSubs = new Set();
   const noteSub = (sub, what) => {
     if (what?.row?.kind === "workspace") workspaceSubs.add(sub);
+    if (what?.row?.kind === "health") healthSubs.add(sub);
+  };
+  // \`__wbTick()\`: the line's status and the machines' health told again as the hub tells them, new objects that say the
+  // same but for when each machine was last heard. Answers which of the two it had to tell.
+  const last = { worker: null, status: null, health: null };
+  globalThis.__wbTick = () => {
+    const tell = (data) => last.worker.dispatchEvent(new MessageEvent("message", { data }));
+    const again = (x) => JSON.parse(JSON.stringify(x));
+    if (last.health) {
+      const v = again(last.health);
+      for (const p of v.value.places ?? []) if (p.up === true) p.beat_at = Date.now();
+      tell({ op: "values", values: [v] });
+    }
+    if (last.status) tell({ op: "status", status: again(last.status) });
+    return { health: !!last.health, status: !!last.status };
   };
   // A sync reconnect, as the page sees one: \`__wbBehind(true)\` says the line is no longer caught up (every status the
   // worker sends meanwhile is read so too), \`__wbBehind(false)\` says the worker's last status again, caught up. The
@@ -175,11 +210,14 @@ export const STUB = (o = {}) => `(() => {
       this.addEventListener("message", (ev) => {
         try {
           const d = ev.data;
+          if (LACKS.length && d?.op === "status" && Array.isArray(d.status?.features)) d.status.features = d.status.features.filter((f) => !LACKS.includes(f));
           if (d?.op === "status" && d.status && ev.isTrusted) {
             statusWorker = this;
             lastStatus = { ...d.status };
             if (behind) d.status.caughtUp = false;
           }
+          if (d?.op === "status") Object.assign(last, { worker: this, status: d.status });
+          if (d?.op === "values" && Array.isArray(d.values)) for (const v of d.values) if (healthSubs.has(v.sub) && Array.isArray(v.value?.places)) Object.assign(last, { worker: this, health: v });
           if (HERE && d?.op === "values" && Array.isArray(d.values)) {
             for (const v of d.values) if (workspaceSubs.has(v.sub) && v.value && typeof v.value === "object" && !Array.isArray(v.value)) v.value.local_node = HERE;
           }
@@ -199,6 +237,13 @@ export const STUB = (o = {}) => `(() => {
           const args = JSON.parse(JSON.stringify(m.args ?? {}));
           const entry = { name: m.name, args, at: Date.now() };
           sent.push(entry);
+          const no = globalThis.__wbRefuse[m.name];
+          if (no && Object.entries(no).every(([k, v]) => entry.args[k] === v)) {
+            entry.refused = "refused by the e2e";
+            const data = { op: "answer", answer: { id: m.id, ok: false, reason: "The hub refused it (e2e).", rejected: { kind: "invalid", why: "The hub refused it (e2e)." } } };
+            setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), 40);
+            return;
+          }
           if (OWNER.has(m.name)) {
             const a = answer(m.name, m.args || {});
             if (!a.ok) entry.refused = a.reason;
@@ -233,7 +278,7 @@ export const STUB = (o = {}) => `(() => {
           const r = read(m.ask.name, m.ask.args || {});
           if (r.failed) entry.refused = r.failed;
           const data = r.failed ? { op: "reply", req: m.req, failed: r.failed } : { op: "reply", req: m.req, value: r.value };
-          setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), 40);
+          setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })), globalThis.__wbReadDelay);
           return;
         }
       } catch {}

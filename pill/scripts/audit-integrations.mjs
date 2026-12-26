@@ -963,7 +963,11 @@ const POLICIES = {
     if (m.instead?.id !== 'dev.pill.your-browser') err('Web Browser points at Your Browser for the member\'s own browser (instead)');
   },
   'dev.pill.your-browser': (m, err) => {
-    if (m.display_name !== 'Your Browser' || m.summary !== 'Lets agents use your Chrome or Edge, signed in as you') err('BrowserSkill is "Your Browser": "Lets agents use your Chrome or Edge, signed in as you"');
+    if (m.display_name !== 'Your Browser' || m.summary !== 'Lets agents use your signed-in browser') err('BrowserSkill is "Your Browser": "Lets agents use your signed-in browser"');
+    // Dia is chosen from Your Browser (its own dev.pill.dia underneath), so
+    // searching for it, or for any Chromium browser, finds this entry
+    // ("Dia" and its tag cover "Dia Browser"; at most 12 aliases).
+    for (const alias of ['Dia', 'Microsoft Edge', 'Brave', 'Arc', 'Vivaldi', 'Opera', 'Opera GX', 'Chromium', 'Helium', 'Comet']) if (!(m.aliases ?? []).includes(alias)) err(`Your Browser is found by ${JSON.stringify(alias)} (aliases)`);
     if (m.instead?.id !== 'dev.pill.agent-browser') err('Your Browser points at Web Browser for a browser of agents\' own (instead)');
     if (m.auth?.extension_pair?.pair_optional === true) err('Your Browser pairs before it connects: pair_optional is not true (spec 6.8, open point 35)');
     for (const words of [['daemon', 'pair'], ['daemon', 'revoke'], ['daemon', 'rotate']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser keeps pairing from agents: ${JSON.stringify(words)} must be blocked (setup runs it)`);
@@ -979,7 +983,12 @@ const POLICIES = {
     for (const words of [['update'], ['install-skill'], ['daemon', 'start'], ['daemon', 'restart'], ['daemon', 'trust-local']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}`);
     if (m.auth?.flow !== 'extension_pair') err('Your Browser signs in with extension_pair');
     const stores = Object.fromEntries((m.auth?.extension_pair?.stores ?? []).map((s) => [s.browser, s.url]));
-    if (stores.chrome !== 'https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi' || stores.edge !== 'https://microsoftedge.microsoft.com/addons/detail/browserskill/emacgiaaaiojkkpkddmmdfhmokgmnikg') err('Your Browser installs BrowserSkill from its Chrome Web Store and Edge Add-ons pages');
+    const CWS = 'https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi';
+    if (stores.chrome !== CWS || stores.edge !== 'https://microsoftedge.microsoft.com/addons/detail/browserskill/emacgiaaaiojkkpkddmmdfhmokgmnikg') err('Your Browser installs BrowserSkill from its Chrome Web Store and Edge Add-ons pages');
+    const browsers = (m.auth?.extension_pair?.stores ?? []).map((s) => s.browser);
+    const every = ['chrome', 'edge', 'arc', 'brave', 'vivaldi', 'opera', 'opera_gx', 'chromium', 'helium', 'comet', 'chrome_beta', 'chrome_canary'];
+    if (!deepEqual(browsers, every)) err(`Your Browser offers every Chromium browser, in order: ${every.join(', ')}`);
+    for (const id of every) if (id !== 'edge' && stores[id] !== CWS) err(`Your Browser installs BrowserSkill in ${id} from its Chrome Web Store page`);
   },
   'dev.pill.blender': (m, err) => {
     if (m.upstream_repo !== 'https://github.com/anomalyco/baku' || m.binary_name !== 'ba' || m.runtime?.command !== 'ba') err('Blender runs through Baku (anomalyco/baku, ba)');

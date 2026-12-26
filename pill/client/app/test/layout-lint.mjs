@@ -4149,8 +4149,8 @@ async function waveBWalk(findings) {
         await area("your-browser");
         await app.until(PAGE, 10_000).catch(() => {});
         await sleep(250);
-        if (await press(".us-page", "Pair another browser")) await view(`${S} > Your Browser > Pair another browser sheet`, vp, SHEET, shot("sheet-extension"), INT("/your-browser", ".u-sheet"));
-        else findings.push({ view: `${S} > Your Browser > Pair another browser sheet [${vp} ${MODE}]`, rule: "missing-view", detail: "no Pair another browser" });
+        if (await press(".us-page", "Add browser")) await view(`${S} > Your Browser > Add browser sheet`, vp, SHEET, shot("sheet-extension"), INT("/your-browser", ".u-sheet"));
+        else findings.push({ view: `${S} > Your Browser > Add browser sheet [${vp} ${MODE}]`, rule: "missing-view", detail: "no Add browser" });
         await closeSheets();
         // Surface D: Inbox with the request, its page, and the thread's cards.
         if (request) {

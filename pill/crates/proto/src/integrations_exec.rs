@@ -2358,6 +2358,11 @@ pub struct ExtensionPairSpec {
     /// The browsers connected to it, as JSON: `["browsers", "--json"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browsers_args: Vec<String>,
+    /// Which browsers are paired, as JSON: `["daemon", "devices", "--json"]`.
+    /// For a helper whose `browsers_args` does not say; none (a manifest
+    /// from before it): the browsers' own word alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices_args: Vec<String>,
     /// A real round trip that takes no focus:
     /// `["session", "start", "--no-focus", "--json"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3451,6 +3456,11 @@ pub struct ExtensionPairStatus {
     pub paired: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browsers: Vec<ConnectedBrowser>,
+    /// The ids of every browser whose pairing the helper keeps active,
+    /// connected now or not, where it lists them (`devices_args`). None: it
+    /// does not say, or the machine is from before it was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_ids: Option<Vec<String>>,
     /// The browsers the extension's stores serve that are installed on the
     /// machine (`chrome`, `edge`), found best-effort (Ruling 39).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -9122,27 +9132,53 @@ fn first_flag(value: &Value, paths: &[&str]) -> Option<bool> {
     paths.iter().find_map(|path| at(value, path).and_then(truthy))
 }
 
+/// What a helper's health check says of one thing: a list of checks by name
+/// (`bsk doctor --json`: `[{ "name": "daemon running", "ok": true, "status":
+/// "ok", ... }]`), else an object's flags at `paths`. A check it did not make
+/// (`"status": "na"`) says nothing.
+fn health_flag(doctor: &Value, check: &str, paths: &[&str]) -> Option<bool> {
+    let Value::Array(checks) = doctor else { return first_flag(doctor, paths) };
+    let found = checks.iter().find(|c| c.get("name").and_then(Value::as_str).is_some_and(|name| name.trim().eq_ignore_ascii_case(check)))?;
+    if found.get("status").and_then(Value::as_str).is_some_and(|status| status.eq_ignore_ascii_case("na")) {
+        return None;
+    }
+    found.get("ok").and_then(Value::as_bool)
+}
+
+/// The list a helper's JSON answer is, or holds under one of `keys`.
+fn list_of<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Vec<Value>> {
+    match value {
+        Value::Array(list) => Some(list),
+        other => keys.iter().find_map(|key| other.get(*key).and_then(Value::as_array)),
+    }
+}
+
+/// The first of `keys` an item says in words: one it leaves empty (`bsk`'s
+/// `"label": ""`, a browser never named) is passed over for the next.
+fn text_of(item: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().filter_map(|key| at(item, key).and_then(Value::as_str)).map(str::trim).find(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// The browser's id an item says. Only one that may go into an argument
+/// vector is kept.
+fn browser_id_of(item: &Value, keys: &[&str]) -> Option<String> {
+    text_of(item, keys).filter(|id| arg_id_check("browser", id).is_ok())
+}
+
 /// The browsers a helper's `browsers --json` lists: an array, or one under
 /// `browsers`, `items` or `data`; each a name, or an object naming it.
 pub fn browsers_of(value: &Value) -> Vec<ConnectedBrowser> {
-    let list = match value {
-        Value::Array(list) => list,
-        other => match ["browsers", "items", "data", "connected"].iter().find_map(|key| other.get(*key).and_then(Value::as_array)) {
-            Some(list) => list,
-            None => return Vec::new(),
-        },
-    };
-    let text = |item: &Value, keys: &[&str]| keys.iter().find_map(|key| at(item, key).and_then(Value::as_str)).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    list.iter()
+    list_of(value, &["browsers", "items", "data", "connected"])
+        .into_iter()
+        .flatten()
         .filter_map(|item| match item {
             Value::String(name) => Some(ConnectedBrowser { name: name.clone(), ..ConnectedBrowser::default() }),
             Value::Object(_) => {
-                let name = text(item, &["name", "label", "browser", "product", "app", "id"])?;
+                let name = text_of(item, &["name", "label", "browser", "product", "app", "browser_name", "id"])?;
                 let paired = first_flag(item, &["paired", "verified", "pairing.verified", "pairing", "trusted"]).unwrap_or(false);
-                let app = text(item, &["app", "application", "product", "browser"]).filter(|app| *app != name);
-                // Only an id that may go into an argument vector is kept.
-                let browser_id = text(item, &["browser_id", "browserId", "instance_id", "instanceId", "id", "client_id"]).filter(|id| arg_id_check("browser", id).is_ok());
-                let online = first_flag(item, &["online", "connected", "alive", "status"]);
+                let app = text_of(item, &["app", "application", "product", "browser", "browser_name"]).filter(|app| *app != name);
+                let browser_id = browser_id_of(item, &["browser_id", "browserId", "instance_id", "instanceId", "id", "client_id"]);
+                let online = first_flag(item, &["online", "connected", "alive", "status"]).or_else(|| item.get("unresponsive").and_then(Value::as_bool).map(|mute| !mute));
                 Some(ConnectedBrowser { name, paired, app, browser_id, online })
             }
             _ => None,
@@ -9150,19 +9186,38 @@ pub fn browsers_of(value: &Value) -> Vec<ConnectedBrowser> {
         .collect()
 }
 
-/// The checklist read from what a helper said of itself (`doctor --json`)
-/// and of its browsers (`browsers --json`), each none when it did not
-/// answer JSON. `installed`: the helper was found on the machine.
-pub fn pair_status_of(installed: bool, doctor: Option<&Value>, browsers: Option<&Value>) -> ExtensionPairStatus {
+/// The ids of the browsers whose pairing is active, from what a helper's
+/// `devices_args` lists: never a link not used yet (`unactivated`) nor one
+/// revoked. None where the answer is no list.
+pub fn paired_ids(devices: &Value) -> Option<std::collections::BTreeSet<String>> {
+    let list = list_of(devices, &["devices", "items", "data"])?;
+    let active = |item: &Value| item.get("status").and_then(Value::as_str).is_some_and(|status| status.eq_ignore_ascii_case("active"));
+    Some(list.iter().filter(|item| active(item)).filter_map(|item| browser_id_of(item, &["browser_id", "browserId", "instance_id"])).collect())
+}
+
+/// The checklist read from what a helper said of itself (`doctor --json`),
+/// of its browsers (`browsers --json`) and of the pairings it keeps
+/// (`daemon devices --json`), each none when it did not answer JSON.
+/// `installed`: the helper was found on the machine. Where the pairings are
+/// listed, they alone say whether a browser with an id is paired.
+pub fn pair_status_of(installed: bool, doctor: Option<&Value>, browsers: Option<&Value>, devices: Option<&Value>) -> ExtensionPairStatus {
     let mut status = ExtensionPairStatus { helper_installed: installed, ..ExtensionPairStatus::default() };
     if !installed {
         status.reason = Some("the helper is not installed on this machine".into());
         return status;
     }
-    let listed = browsers.map(browsers_of).unwrap_or_default();
+    let mut listed = browsers.map(browsers_of).unwrap_or_default();
+    if let Some(ids) = devices.and_then(paired_ids) {
+        for browser in &mut listed {
+            if let Some(id) = &browser.browser_id {
+                browser.paired = ids.contains(id);
+            }
+        }
+        status.paired_ids = Some(ids.into_iter().collect());
+    }
     if let Some(doctor) = doctor {
-        status.daemon_running = first_flag(doctor, &["daemon_running", "daemon.running", "daemon.ok", "daemon", "service.running", "service", "running"]).unwrap_or(false);
-        status.extension_connected = first_flag(doctor, &["extension_connected", "extension.connected", "extension", "browser_connected", "connected"]).unwrap_or(false);
+        status.daemon_running = health_flag(doctor, "daemon running", &["daemon_running", "daemon.running", "daemon.ok", "daemon", "service.running", "service", "running"]).unwrap_or(false);
+        status.extension_connected = health_flag(doctor, "extension connected", &["extension_connected", "extension.connected", "extension", "browser_connected", "connected"]).unwrap_or(false);
         status.paired = first_flag(doctor, &["paired", "pairing.verified", "pairing.paired", "extension.paired", "verified"]).unwrap_or(false);
     }
     if !listed.is_empty() {
@@ -12632,14 +12687,95 @@ mod tests {
         assert_eq!(newer.result, IntegrationResult::Unknown);
     }
 
+    /// What the released `bsk` printed, as it printed it.
+    fn bsk(file: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bsk").join(file);
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))).unwrap_or_else(|err| panic!("{file}: {err}"))
+    }
+
+    /// Your Browser's checklist, read from the real `bsk`'s own output (no
+    /// made-up shape: one hid that no browser could pair).
+    #[test]
+    fn the_real_bsk_is_read_as_it_prints() {
+        let read = |doctor: &str, browsers: &str, devices: Option<&str>| pair_status_of(true, Some(&bsk(doctor)), Some(&bsk(browsers)), devices.map(bsk).as_ref());
+        let paired = |status: &ExtensionPairStatus| status.browsers.iter().map(|b| (b.browser_id.clone().unwrap(), b.name.clone(), b.paired)).collect::<Vec<_>>();
+        let row = |id: &str, name: &str, paired: bool| (id.to_owned(), name.to_owned(), paired);
+
+        // Its service cannot start: `browsers` answers an object, no list.
+        let down = read("0.6.0-doctor-service-cannot-start.json", "0.6.0-browsers-service-cannot-start.json", Some("0.6.0-browsers-service-cannot-start.json"));
+        assert!(down.helper_installed && !down.daemon_running && !down.extension_connected && !down.paired && down.browsers.is_empty(), "{down:?}");
+        assert!(down.reason.as_deref().unwrap().contains("service is not running"), "{down:?}");
+
+        // Running, no browser connected (`doctor` fails that check alone).
+        let none = read("0.6.0-doctor-0-browsers.json", "0.6.0-browsers-0.json", Some("0.6.0-browsers-0.json"));
+        assert!(none.daemon_running && !none.extension_connected && !none.paired && none.browsers.is_empty(), "{none:?}");
+
+        // Connected, and every link made still unused: connected, not paired.
+        let unpaired = read("0.6.0-doctor-5-browsers.json", "0.6.0-browsers-3.json", Some("0.6.0-devices-links-not-used.json"));
+        assert!(unpaired.daemon_running && unpaired.extension_connected && !unpaired.paired, "{unpaired:?}");
+        assert!(unpaired.browsers.iter().all(|b| !b.paired && b.online == Some(true)), "{unpaired:?}");
+        assert!(unpaired.reason.as_deref().unwrap().contains("not paired"), "{unpaired:?}");
+        assert_eq!(unpaired.paired_ids.as_deref(), Some(&[][..]), "asked, and none is active");
+
+        // Some paired: each by its own id, whatever name it goes by. Vivaldi
+        // and Chromium say `chrome`, as Chrome does, and no `label` is set:
+        // the empty one is never taken for a name, nor loses the browser.
+        let some = read("0.6.0-doctor-5-browsers.json", "0.6.0-browsers-5.json", Some("0.6.0-devices-4-of-5-paired.json"));
+        assert_eq!(paired(&some), [row("5d663063", "chrome", false), row("1dd54875", "chrome", true), row("32d62a98", "edge", true), row("664894c9", "opera", true), row("69b8f662", "chrome", true)]);
+        assert!(some.paired && some.reason.is_none(), "{some:?}");
+        let three = read("0.6.0-doctor-5-browsers.json", "0.6.0-browsers-3.json", Some("0.6.0-devices-2-of-3-paired.json"));
+        assert_eq!(paired(&three), [row("57e2befb", "chrome", false), row("91aa8bce", "chrome", true), row("940da8ca", "edge", true)]);
+
+        // The next release prints a field more, and reads the same.
+        let next = read("0.7.1-doctor-5.json", "0.7.1-browsers-5.json", Some("0.7.1-devices-4-of-5-paired.json"));
+        assert_eq!(paired(&next).iter().map(|(_, name, paired)| (name.as_str(), *paired)).collect::<Vec<_>>(), [("chrome", false), ("chrome", true), ("edge", true), ("opera", true), ("chrome", true)]);
+
+        // A manifest from before `devices_args`: seen connected, never taken
+        // for paired.
+        let before = read("0.6.0-doctor-5-browsers.json", "0.6.0-browsers-5.json", None);
+        assert!(before.extension_connected && before.browsers.len() == 5 && !before.paired && before.paired_ids.is_none(), "{before:?}");
+    }
+
+    /// A pairing revoked, a browser named by its owner, one that hangs, and
+    /// a check a helper did not make.
+    #[test]
+    fn a_pairing_counts_only_while_active_and_a_label_names_its_browser() {
+        let mut devices = bsk("0.6.0-devices-2-of-3-paired.json");
+        for device in devices.as_array_mut().unwrap() {
+            if device["browser_id"] == "940da8ca" {
+                device["status"] = json!("revoked");
+            }
+        }
+        let mut browsers = bsk("0.6.0-browsers-3.json");
+        browsers[1]["label"] = json!(" Work ");
+        browsers[2]["unresponsive"] = json!(true);
+        let status = pair_status_of(true, Some(&bsk("0.6.0-doctor-5-browsers.json")), Some(&browsers), Some(&devices));
+        let work = &status.browsers[1];
+        assert_eq!((work.name.as_str(), work.app.as_deref(), work.paired), ("Work", Some("chrome"), true), "named by its owner, its application still said");
+        let edge = &status.browsers[2];
+        assert_eq!((edge.name.as_str(), edge.app.as_deref(), edge.paired, edge.online), ("edge", None, false, Some(false)), "revoked, and not answering");
+        // The pairings kept win over a browser's own word; a browser with no
+        // id, which they cannot name, keeps it.
+        let said = pair_status_of(true, None, Some(&json!([{ "name": "Chrome", "id": "c-1", "paired": true }, { "name": "Edge", "paired": true }])), Some(&json!([])));
+        assert_eq!(said.browsers.iter().map(|b| b.paired).collect::<Vec<_>>(), [false, true]);
+        // An answer that is no list says nothing of the pairings.
+        let unread = pair_status_of(true, None, Some(&json!([{ "name": "Chrome", "id": "c-1", "paired": true }])), Some(&json!({ "code": null })));
+        assert!(unread.paired, "{unread:?}");
+        // A check not made ("na") is no answer, and one failed is no.
+        let checks = json!([{ "name": "Daemon running", "ok": true, "status": "ok" }, { "name": "extension connected", "ok": true, "status": "na" }]);
+        let status = pair_status_of(true, Some(&checks), None, None);
+        assert!(status.daemon_running && !status.extension_connected, "{status:?}");
+        assert!(!pair_status_of(true, Some(&json!([{ "name": "daemon running", "ok": false, "status": "fail" }])), None, None).daemon_running);
+    }
+
     #[test]
     fn an_extensions_checklist_is_read_from_what_its_helper_said() {
-        assert!(!pair_status_of(false, None, None).helper_installed);
-        let down = pair_status_of(true, Some(&json!({ "daemon": { "running": false } })), None);
+        assert!(!pair_status_of(false, None, None, None).helper_installed);
+        let down = pair_status_of(true, Some(&json!({ "daemon": { "running": false } })), None, None);
         assert!(!down.daemon_running && down.reason.as_deref().unwrap().contains("service"));
-        let unpaired = pair_status_of(true, Some(&json!({ "daemon": { "running": true }, "extension": { "connected": true, "paired": false } })), Some(&json!([{ "name": "Chrome" }])));
+        let unpaired = pair_status_of(true, Some(&json!({ "daemon": { "running": true }, "extension": { "connected": true, "paired": false } })), Some(&json!([{ "name": "Chrome" }])), None);
         assert!(unpaired.extension_connected && !unpaired.paired && unpaired.browsers[0].name == "Chrome");
-        let verified = pair_status_of(true, Some(&json!({ "daemon_running": true })), Some(&json!({ "browsers": [{ "browser": "Edge", "paired": true }] })));
+        let verified = pair_status_of(true, Some(&json!({ "daemon_running": true })), Some(&json!({ "browsers": [{ "browser": "Edge", "paired": true }] })), None);
         assert!(verified.daemon_running && verified.extension_connected && verified.paired && verified.reason.is_none());
         let rich = browsers_of(&json!({ "browsers": [{ "name": "Work", "app": "Google Chrome", "browser_id": "b-1", "paired": true }, { "name": "Edge", "id": "--all" }] }));
         assert_eq!((rich[0].app.as_deref(), rich[0].browser_id.as_deref()), (Some("Google Chrome"), Some("b-1")));
@@ -12649,7 +12785,7 @@ mod tests {
         let two = pair_status_of(true, Some(&json!({ "daemon_running": true })), Some(&json!({ "browsers": [
             { "name": "Chrome", "app": "Google Chrome", "instance_id": "chrome-1", "paired": true, "online": true },
             { "name": "Edge", "app": "Microsoft Edge", "instance_id": "edge-2", "paired": false, "online": true },
-        ] })));
+        ] })), None);
         let ids: Vec<(Option<&str>, bool, Option<bool>)> = two.browsers.iter().map(|b| (b.browser_id.as_deref(), b.paired, b.online)).collect();
         assert_eq!(ids, vec![(Some("chrome-1"), true, Some(true)), (Some("edge-2"), false, Some(true))]);
         assert_eq!(session_of(&json!({ "session": { "id": "s-1" } })).as_deref(), Some("s-1"));

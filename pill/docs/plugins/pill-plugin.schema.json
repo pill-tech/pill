@@ -4105,6 +4105,7 @@
           "verify_args",
           "verify_poll_ms",
           "browsers_args",
+          "devices_args",
           "smoke_test_args",
           "smoke_cleanup_args",
           "test_note",
@@ -4145,7 +4146,13 @@
                   "opera",
                   "vivaldi",
                   "firefox",
-                  "safari"
+                  "safari",
+                  "arc",
+                  "opera_gx",
+                  "helium",
+                  "comet",
+                  "chrome_beta",
+                  "chrome_canary"
                 ]
               },
               "name": {
@@ -4158,7 +4165,7 @@
               },
               "url": {
                 "$ref": "#/$defs/https_url",
-                "description": "The extension's page on that browser's own store: the Chrome Web Store for Chrome (and Brave, Chromium and Vivaldi), Edge Add-ons for Edge, and so on."
+                "description": "The extension's page on that browser's own store: the Chrome Web Store for Chrome (and Brave, Arc, Chromium, Vivaldi, Helium, Comet, Chrome Beta and Chrome Canary), Edge Add-ons or the Chrome Web Store for Edge, Opera add-ons or the Chrome Web Store for Opera and Opera GX, and so on."
               }
             },
             "required": [
@@ -4176,8 +4183,13 @@
                       "enum": [
                         "chrome",
                         "brave",
+                        "arc",
                         "chromium",
-                        "vivaldi"
+                        "vivaldi",
+                        "helium",
+                        "comet",
+                        "chrome_beta",
+                        "chrome_canary"
                       ]
                     }
                   },
@@ -4212,7 +4224,7 @@
                   "properties": {
                     "url": {
                       "type": "string",
-                      "pattern": "^https://microsoftedge\\.microsoft\\.com/addons/"
+                      "pattern": "^https://(microsoftedge\\.microsoft\\.com/addons/|chromewebstore\\.google\\.com/)"
                     }
                   }
                 }
@@ -4222,7 +4234,10 @@
                   "type": "object",
                   "properties": {
                     "browser": {
-                      "const": "opera"
+                      "enum": [
+                        "opera",
+                        "opera_gx"
+                      ]
                     }
                   },
                   "required": [
@@ -4234,7 +4249,7 @@
                   "properties": {
                     "url": {
                       "type": "string",
-                      "pattern": "^https://addons\\.opera\\.com/"
+                      "pattern": "^https://(addons\\.opera\\.com/|chromewebstore\\.google\\.com/)"
                     }
                   }
                 }
@@ -4358,6 +4373,11 @@
           "$ref": "#/$defs/argv",
           "minItems": 1,
           "description": "Lists the connected browsers."
+        },
+        "devices_args": {
+          "$ref": "#/$defs/argv",
+          "minItems": 1,
+          "description": "Lists the pairings kept, as JSON, each with its browser's id and whether it is active: `[\"daemon\", \"devices\", \"--json\"]`. For a program whose `browsers_args` does not say which browsers are paired."
         },
         "smoke_test_args": {
           "$ref": "#/$defs/argv",

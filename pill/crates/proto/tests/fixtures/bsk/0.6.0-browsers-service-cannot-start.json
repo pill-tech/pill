@@ -1,0 +1,6 @@
+{
+  "code": null,
+  "message": "ensure daemon is running: automatic daemon startup failed: daemon child exited during startup: exit status: 2: daemon failed to become ready within 2.995486914s; check `bsk logs`",
+  "hint": "is the daemon running? try `bsk daemon start` or `bsk status`",
+  "exit_code": 2
+}

@@ -1443,6 +1443,173 @@ async fn an_extension_is_paired_only_from_its_machines_screen_and_its_store_is_t
     assert!(refused(asked.await.unwrap().unwrap_err()).contains("did not answer"));
 }
 
+/// A live test that fails because the browser's pairing is gone signs its
+/// profile out, so it is offered to pair again. A profile moved to another
+/// machine while that was read is left as it stands: what was found is of
+/// the machine it left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_pairing_signs_its_profile_out_but_never_one_moved_meanwhile() {
+    use pill_proto::integrations_exec::ExtensionPairStatus;
+    let mut w = World::open("integrations-proxy-pair-lost", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let (studio, laptop) = (w.studio_id.clone(), w.laptop_id.clone());
+    w.client.done("integration.connect", json!({ "integration_id": "your-browser", "default_node": studio }));
+    // Neither browser is among those the helper still keeps paired.
+    let gone = || IntegrationResult::PairStatus(ExtensionPairStatus { helper_installed: true, daemon_running: true, paired_ids: Some(vec!["another".into()]), ..ExtensionPairStatus::default() });
+    let failed = || IntegrationResult::PairTested { ok: false, reason: Some("the browser did not answer".into()) };
+    for (slug, moves) in [("chrome", false), ("brave", true)] {
+        let id = w.client.created(
+            "integration.profile_add",
+            json!({ "integration_id": "your-browser", "name": slug, "slug": slug, "account_label": slug, "capability_tier": "standard", "node": studio, "fields": { "browser_id": format!("b-{slug}") } }),
+        );
+        w.hub.signed_in(&id);
+        let asked = w.pair_cmd(json!({ "integration": "your-browser", "step": "test", "profile": slug }));
+        let test = w.studio_answers(failed()).await;
+        assert!(matches!(&test.op, IntegrationOp::ExtensionPairTest { browser_id: Some(b), .. } if *b == format!("b-{slug}")), "{:?}", test.op);
+        // Which browsers are still paired is read next, on the machine the
+        // profile stood on; one is moved before that is answered.
+        let read = tokio::time::timeout(QUICK, w.studio.until("the pairings read", order_of)).await.expect("the pairings are read");
+        assert!(matches!(read.op, IntegrationOp::ExtensionPairPoll { .. }), "{:?}", read.op);
+        if moves {
+            w.client.done("integration.profile_update", json!({ "profile": id, "node": laptop }));
+        }
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: read.id.clone(), result: gone() })).await;
+        assert!(asked.await.unwrap().is_err(), "the failed test says so either way");
+        let row = w.client.get("row", json!({ "kind": "integration_profile", "id": id }))["row"].clone();
+        assert_eq!(row["auth_state"] == "expired", !moves, "{slug}: {row}");
+    }
+}
+
+/// A new browser's checklist is read on a machine named outright, before
+/// anything is connected there, so the sheet offers the browsers it has;
+/// never on a machine that is not the workspace's or was removed, never
+/// for a step that acts, and the store page of every Chromium browser is
+/// the manifest's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_browsers_checklist_is_read_on_a_named_machine_before_anything_is_connected() {
+    use pill_proto::integrations_exec::ExtensionPairStatus;
+    let mut w = World::open("integrations-proxy-pair-before", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    // No connection: the poll names the studio and the studio is asked.
+    let asked = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node": studio }));
+    let poll = w.studio_answers(IntegrationResult::PairStatus(ExtensionPairStatus { detected_browsers: vec!["chrome".into(), "brave".into(), "dia".into()], ..ExtensionPairStatus::default() })).await;
+    assert!(matches!(poll.op, IntegrationOp::ExtensionPairPoll { .. }), "{:?}", poll.op);
+    assert_eq!(asked.await.unwrap().unwrap()["detected_browsers"], json!(["chrome", "brave", "dia"]));
+    // `node_id` reads the same.
+    let asked = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node_id": studio }));
+    w.studio_answers(IntegrationResult::PairStatus(ExtensionPairStatus::default())).await;
+    assert!(asked.await.unwrap().is_ok());
+    // Not a machine's id, or one the workspace does not have: refused
+    // before anything is asked.
+    for node in ["not a node", "nod_01ARZ3NDEKTSV4RRFFQ69G5F01"] {
+        let said = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node": node })).await.unwrap().unwrap_err();
+        assert!(said.to_string().contains("machine"), "{node}: {said}");
+    }
+    // Named with a profile: refused (a profile keeps to its own machine).
+    let said = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node": studio, "profile": "work" })).await.unwrap().unwrap_err();
+    assert!(said.to_string().contains("invalid_arg"), "{said}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order", order_of)).await.is_err(), "nothing refused reached the studio");
+    // A removed machine is none.
+    w.client.done("node.revoke", json!({ "node": studio }));
+    let said = w.pair_read(json!({ "integration": "your-browser", "step": "poll", "node": studio })).await.unwrap().unwrap_err();
+    assert!(said.to_string().contains("removed") || said.to_string().contains("no machine"), "{said}");
+    // The command never takes a machine: every step that acts keeps to
+    // its connection, and there is none.
+    let said = w.pair_cmd(json!({ "integration": "your-browser", "step": "test", "node": w.laptop_id.clone() })).await.unwrap().unwrap_err();
+    assert!(said.to_string().contains("pick the machine"), "{said}");
+}
+
+/// Review 1 P2-6: a machine named outright is the owner's read alone.
+/// Anyone else (a thread, a member who is not the owner) reading a new
+/// browser's checklist on a named machine is refused before anything is
+/// asked of it, by the read and by the command alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_machines_checklist_is_the_owners_read_alone() {
+    use pill_hub::{Config, Hub, ManualClock};
+    let scratch = Scratch::new("integrations-pair-node-owner");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let at = now_ms();
+    let clock = std::sync::Arc::new(ManualClock::at(at));
+    let config = Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.harness("a-harness");
+    let project = member.created("project.create", json!({ "name": "Shop" }));
+    let thread = member.created("thread.create", json!({ "title": "Ops", "project": project, "harness": "a-harness" }));
+    let node = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    // A thread's own read of it, with a machine named: the owner's alone.
+    let mut agent = connect_thread(&hub, &thread_id(&thread), at);
+    for named in [json!({ "node": node }), json!({ "node_id": node })] {
+        let mut args = json!({ "integration": "your-browser", "step": "poll" });
+        args.as_object_mut().unwrap().extend(named.as_object().unwrap().clone());
+        // Held at the door: a thread's read of it is no tool of its own
+        // (its own `integration_extension_pair` lets the node go, below).
+        let refused = tokio::task::block_in_place(|| agent.try_get("read", json!({ "name": "integration.extension_pair", "args": args.clone() }))).unwrap_err();
+        let said = refused.to_string();
+        assert!(refused["ok"] == false && (said.contains("owner") || said.contains("not one of this thread's tools")), "{args}: {refused}");
+    }
+    // A member who is not the owner, by the command (a step that acts; the
+    // checklist itself is only ever read): refused the same.
+    let stranger: pill_proto::MemberId = pill_proto::IdGen::new().id(7);
+    match hub.needs().commands.send_unrecorded(stranger, "p-node".into(), "integration.extension_pair".into(), json!({ "integration": "your-browser", "step": "test", "node": node }), Vec::new()).await {
+        Some(Err(rejected)) => assert!(rejected.to_string().contains("owner"), "{rejected}"),
+        other => panic!("a member who is not the owner never sets up an extension on a named machine: {other:?}"),
+    }
+}
+
+/// Review 1 P2-6: a thread's own `integration_extension_pair` never names
+/// a machine. Its `node` is let go before the read (`setup_tool`), so the
+/// checklist read is the machine its setup is bound to (the profile's,
+/// else the connection's), never the one it named; a step that acts keeps
+/// to that machine too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_pair_steps_keep_to_the_bound_machine_whatever_node_it_names() {
+    use pill_proto::integrations_exec::ExtensionPairStatus;
+    let mut w = World::open("integrations-proxy-pair-thread-node", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let (studio, laptop) = (w.studio_id.clone(), w.laptop_id.clone());
+    // Your Browser offers read-only and standard alone: made at standard.
+    w.client.done("integration.connect", json!({ "integration_id": "your-browser", "default_node": studio }));
+    let chrome = w.client.created("integration.profile_add", json!({ "integration_id": "your-browser", "name": "Chrome", "slug": "chrome", "account_label": "Chrome on the studio", "capability_tier": "standard" }));
+    w.hub.signed_in(&chrome);
+    w.grant("your-browser", "standard");
+    for named in [json!({ "node": laptop }), json!({ "node_id": laptop })] {
+        let mut args = json!({ "integration": "your-browser", "step": "poll" });
+        args.as_object_mut().unwrap().extend(named.as_object().unwrap().clone());
+        let call = w.call("integration_extension_pair", args.clone()).await;
+        let order = w.studio_answers(IntegrationResult::PairStatus(ExtensionPairStatus { helper_installed: true, ..ExtensionPairStatus::default() })).await;
+        assert!(matches!(order.op, IntegrationOp::ExtensionPairPoll { .. }), "{args}: {:?}", order.op);
+        let result = w.result(&call).await;
+        assert!(result.error.is_none(), "{args}: read on the bound machine, never refused for the node it named: {result:?}");
+        assert!(result.content.contains("helper_installed"), "{}", result.content);
+    }
+    // A step that acts, naming the laptop: run on the studio all the same.
+    let call = w.call("integration_extension_pair", json!({ "integration": "your-browser", "step": "test", "node": laptop })).await;
+    let order = w.studio_answers(IntegrationResult::PairTested { ok: true, reason: None }).await;
+    assert!(matches!(order.op, IntegrationOp::ExtensionPairTest { .. }), "{:?}", order.op);
+    let _ = w.result(&call).await;
+    assert!(tokio::time::timeout(Duration::from_millis(300), w.laptop.until("an order", order_of)).await.is_err(), "the machine a thread named was never asked");
+}
+
+/// Every Chromium browser Your Browser offers opens BrowserSkill's page on
+/// the manifest's own store: Edge on Edge Add-ons, the rest on the Chrome
+/// Web Store.
+#[test]
+fn every_chromium_browser_opens_the_manifests_own_store_page() {
+    let raw: Value = serde_json::from_str(&std::fs::read_to_string(plugins().join("integrations/your-browser/pill-plugin.json")).unwrap()).unwrap();
+    let stores = raw["auth"]["extension_pair"]["stores"].as_array().unwrap();
+    let every = ["chrome", "edge", "arc", "brave", "vivaldi", "opera", "opera_gx", "chromium", "helium", "comet", "chrome_beta", "chrome_canary"];
+    assert_eq!(stores.iter().map(|s| s["browser"].as_str().unwrap()).collect::<Vec<_>>(), every);
+    let catalog = Catalog::load(&plugins());
+    let entry = catalog.get("your-browser").unwrap();
+    for browser in every {
+        let url = entry.store_url(browser).unwrap_or_else(|| panic!("{browser} has a store page"));
+        let want = if browser == "edge" { "https://microsoftedge.microsoft.com/addons/" } else { "https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi" };
+        assert!(url.starts_with(want), "{browser}: {url}");
+    }
+    assert_eq!(entry.store_url("dia"), None, "Dia is set up locally, never from a store");
+}
+
 type Line = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// A screen on the hub's feed (`pill_sync::Feed`): what it is sent, kept.

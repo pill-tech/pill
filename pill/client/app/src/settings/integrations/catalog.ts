@@ -146,7 +146,7 @@ function authOf(m: RawManifest): AuthKind | "providers" {
  * (never a member's own plugin, whatever source it names). An owner that is the integration's own name but for its
  * capitals is spelled as the name is ("Tailscale", "KiCad"); any other as the account is, an honest credit.
  */
-function byOf(m: RawManifest): string {
+export function byOf(m: RawManifest): string {
   const owner = /^https:\/\/(?:github\.com|gitlab\.com|codeberg\.org)\/([^/]+)/.exec(m.upstream_repo ?? "")?.[1] ?? "";
   if (tierOf(m) === "plugin") return owner;
   if (/^https:\/\/github\.com\/pill-tech(?:\/|$)/i.test(m.upstream_repo ?? "")) return "Pill";
@@ -1395,4 +1395,129 @@ export function cliRedirect(w: RawWay | undefined, hubOrigin: string | undefined
   const tld = labels.at(-1) ?? "";
   if (!dns || /^\d+$/.test(tld)) return CLI_PASTE_REDIRECT;
   return PRIVATE_TLDS.includes(tld) ? CLI_PASTE_REDIRECT : `${hubOrigin}${callbackPath}`;
+}
+
+// ------------------------------------------------------------------ one entry, two backends (Your Browser and Dia)
+
+/**
+ * Integrations the member reaches through another's entry, by child id: Dia is a browser chosen from Your Browser.
+ * Each keeps its own manifest, connection, profiles, access and tools underneath (`dev.pill.dia`, `pill-dia-mcp`); only
+ * the browse shelves, search, the Added list and the parent's page fold them into one. Never in
+ * `HIDDEN_CATALOG_IDS`: `entryOf(catalog, "dia")` keeps resolving for its profile pages, asks and setup.
+ */
+export const UNIFIED_UNDER: Readonly<Record<string, string>> = { dia: "your-browser" };
+/** The entry `id` is shown under, where it is one's child. */
+export const unifiedParentOf = (id: string | undefined): string | undefined => (id && Object.hasOwn(UNIFIED_UNDER, id) ? UNIFIED_UNDER[id] : undefined);
+/** The children shown under `id`: `["dia"]` for Your Browser. */
+export const unifiedChildrenOf = (id: string | undefined): string[] => (id ? Object.keys(UNIFIED_UNDER).filter((c) => UNIFIED_UNDER[c] === id) : []);
+/** Whether `id` is shown under another entry, and so never on a shelf or in search on its own. */
+export const isUnifiedChild = (id: string | undefined): boolean => !!unifiedParentOf(id);
+/** The entry `id` is shown as: its parent's, else its own. */
+export const shownAs = (id: string): string => unifiedParentOf(id) ?? id;
+/** The integrations one entry's page reads: its own and its children's. */
+export const unifiedIds = (id: string): string[] => [id, ...unifiedChildrenOf(id)];
+
+/**
+ * Dia's profile named after its machine, as Dia's own sheet named it before Dia was a browser of Your Browser ("Studio
+ * server", its account "Dia Browser on Studio server"): told by its own account label, so a name the member gave stays.
+ */
+const namedByMachine = (p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label">>): boolean => /^Dia(?: Browser)? on (.+)$/.exec(p.account_label ?? "")?.[1] === p.name;
+
+/**
+ * A profile's name as the unified page says it: a Dia profile made as "Default", or named after its machine, before Dia
+ * was a browser of Your Browser reads "Dia" (its browser), every other its own name.
+ */
+export const shownProfileName = (integration: string, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label">>): string =>
+  integration === "dia" && (!p.name || /^default$/i.test(p.name) || namedByMachine(p)) ? "Dia" : p.name;
+
+/** A backend's profiles, each by the name the unified page says it by: read once, so no sentence says "Default". */
+export const shownProfiles = <P extends Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label">>>(integration: string, ps: readonly P[]): P[] => ps.map((p) => ({ ...p, name: shownProfileName(integration, p) }));
+
+/**
+ * A place's access across several backends, in `accessSays`'s own words: "Every profile, standard" only where every one
+ * of them gives the whole of itself at that level; else the profiles it may use ("Chrome and Brave, standard"), or how
+ * many where they differ. A Dia with no profile row counts as "Dia".
+ */
+export function accessAcross(parts: ReadonlyArray<{ policy: AccessPolicyRow | undefined; profiles: readonly ProfileRow[] }>): string {
+  const tier = (q: AccessPolicyRow | undefined) => (q?.max_capability_tier ?? "standard") as Level;
+  if (parts.length && parts.every((x) => x.policy?.all_profiles && tier(x.policy) === tier(parts[0]!.policy))) return `Every profile, ${lowLevel(tier(parts[0]!.policy))}`;
+  const may = parts.flatMap((x) => (x.profiles.length ? accessOf(x.policy, x.profiles).map((a) => ({ name: a.p.name, level: a.level })) : x.policy?.all_profiles ? [{ name: "Dia", level: tier(x.policy) }] : []));
+  if (!may.length) return "No access";
+  if (may.every((a) => a.level === may[0]!.level)) return `${said(may.map((a) => a.name), "profiles")}, ${lowLevel(may[0]!.level)}`;
+  // Browsers at different levels (Chrome at Standard, Dia at Read-only): which has which, each level once, its
+  // browsers named ("Brave and Chrome, standard; Dia, read-only"); more than two levels, how many (Review 1 M3).
+  const levels = [...new Set(may.map((a) => a.level))];
+  if (levels.length > 2) return count(may.length, "profile");
+  return levels.map((lv) => `${said(may.filter((a) => a.level === lv).map((a) => a.name), "profiles")}, ${lowLevel(lv)}`).join("; ");
+}
+
+/**
+ * What a place may do across several backends, as one value (`accessKey`): two places are alike only where they are on
+ * every one of them, so a place that has Chrome alone never folds with one that has Dia too.
+ */
+export const accessKeyAcross = (parts: ReadonlyArray<{ policy: AccessPolicyRow | undefined; profiles: readonly ProfileRow[] }>): string => parts.map((x) => accessKey(x.policy, x.profiles)).join("|");
+
+/** Every name, as a sentence lists them: "Dia", "Chrome and Dia", "Brave, Chrome and Dia"; past four, how many. */
+export function nameAll(names: readonly string[], many: string): string {
+  if (names.length > 4) return `${names.length} ${many}`;
+  return names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/**
+ * One state for several backends' (Your Browser's and Dia's), the worst first: a fault, then one not usable yet, then one
+ * Disconnected otherwise (Unreachable), then Connected. A backend not connected (no word) is left out; none connected,
+ * none said.
+ */
+export function combinedHealth(states: readonly Health[]): Health {
+  const said = states.filter((s) => s.word);
+  return said.find((s) => s.fault) ?? said.find((s) => s.notYet) ?? said.find((s) => s.word === STATUS_WORD.disconnected) ?? said[0] ?? { word: "", fault: false, why: "" };
+}
+
+/** One backend's connection under a unified entry: its entry, connection, profiles and state. */
+export interface Backend {
+  e: Entry;
+  k: ConnectionRow;
+  ps: ProfileRow[];
+  state: Health;
+}
+
+/**
+ * The profiles of several backends, as a cell says them: "Chrome and Dia", "Dia", "3 profiles". A connected Dia with no
+ * profile row yet (made before profiles) still reads as "Dia".
+ */
+export function backendsProfilesSay(members: readonly Backend[]): string {
+  const names = members.flatMap((b) => (b.ps.length ? b.ps.map((p) => shownProfileName(b.e.id, p)) : unifiedParentOf(b.e.id) ? [b.e.name.replace(/ Browser$/, "")] : []));
+  return said(names, "profiles");
+}
+
+/** Where several backends run, in words: every machine any of them is on, once ("Mac Studio", "2 machines"). */
+export function backendsRunOn(members: readonly Backend[], machines: readonly Machine[]): string {
+  const ids = members.flatMap((b) => (b.ps.length ? b.ps.map((p) => profileMachine(b.k, p)) : b.k.default_node_id ? [b.k.default_node_id] : []));
+  return said([...new Set(ids.filter(Boolean))].map((id) => machineName(machines, id)), "machines");
+}
+
+/**
+ * Backends folded into the entries they are shown as, in the order the first of each came: one row for Your Browser
+ * whether Chrome, Dia or both are connected. Each keeps its members; the row's state is their worst.
+ */
+export function foldBackends(catalog: readonly Entry[], items: readonly Backend[]): Array<Backend & { members: Backend[] }> {
+  const out: Array<Backend & { members: Backend[] }> = [];
+  const at = new Map<string, Backend & { members: Backend[] }>();
+  for (const b of items) {
+    const id = shownAs(b.e.id);
+    const was = at.get(id);
+    if (!was) {
+      const e = id === b.e.id ? b.e : (entryOf(catalog, id) ?? b.e);
+      const row = { ...b, e, members: [b] };
+      at.set(id, row);
+      out.push(row);
+      continue;
+    }
+    was.members.push(b);
+    was.ps = was.members.flatMap((m) => m.ps);
+    was.state = combinedHealth(was.members.map((m) => m.state));
+    // The parent's own connection, where it has one, is the row's.
+    if (was.members.some((m) => m.e.id === id)) was.k = was.members.find((m) => m.e.id === id)!.k;
+  }
+  return out;
 }

@@ -414,19 +414,27 @@ for (const [name, env, want] of [
 /** The stand-in's refusals so far, and every extension step and read since `from` (an index into `__wbSent`). */
 const refusedOf = (app) => app.run("globalThis.__wbRefused");
 const pairCalls = async (app, from = 0) => (await sentList(app)).slice(from).filter((s) => s.name === "integration.extension_pair" || s.name === "read:integration.extension_pair");
-/** The machine's checklist with these browsers paired and answering. */
-const pairedPoll = (browsers) => ({ kind: "pair_status", helper_installed: true, daemon_running: true, extension_connected: true, paired: true, browsers, detected_browsers: browsers.map((b) => b.name) });
+/** The machine's checklist with these browsers answering, each paired or not. */
+const pairPollOf = (browsers) => ({ kind: "pair_status", helper_installed: true, daemon_running: true, extension_connected: true, paired: browsers.some((b) => b.paired), browsers, detected_browsers: browsers.map((b) => b.name) });
 const CHROME = { name: "Chrome", app: "Google Chrome", browser_id: "chrome-e2e", paired: true, online: true };
+/** Chrome with the extension added, and no link pasted into it yet. */
+const CHROME_ADDED = { ...CHROME, paired: false };
 const EDGE = { name: "Edge", app: "Microsoft Edge", browser_id: "edge-e2e", paired: true, online: true };
 const ybProfiles = (hub) => rows(hub, "integration_profile").filter((p) => p.integration_id === "your-browser");
 const ybConn = (hub) => rows(hub, "integration_connection").find((c) => c.integration_id === "your-browser");
 
-/** From the page: the sheet open, through Continue, the rows, the test and Connect. Answers the test step sent. */
-async function pairThrough(app) {
+/**
+ * From the page: the sheet open, through Continue, the link copied and pasted into the browser (the machine's checklist
+ * is then `paired`), the test and Connect. Answers the test step sent.
+ */
+async function pairThrough(app, paired) {
   await app.until(`!!${SHEET}`, 10_000);
   await sleep(500);
   // The Decide half's Continue, where the sheet did not start at the rows itself.
   if (await app.run(`[...document.querySelectorAll('.u-sheet button')].some((b) => b.textContent.trim() === 'Continue' && !b.disabled)`)) await press(app, ".u-sheet", "Continue");
+  assert.ok(await until(() => press(app, ".um-int-pairrows", /^Copy link$/), 15_000), `Copy link: ${await app.run(`document.querySelector('.u-sheet')?.innerText`)}`);
+  await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "start" && !s.refused);
+  await app.run(`(globalThis.__wbPoll = ${J(paired)}, true)`);
   // The test starts on its own once the machine says a browser is paired; a "Test again" is pressed if it is offered.
   const tested = await waitSent(app, "integration.extension_pair", 15_000, (s) => s.args.step === "test" && !s.refused).catch(async () => {
     if (await press(app, ".u-sheet", /^Test/)) return waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "test" && !s.refused);
@@ -443,18 +451,21 @@ test("Your Browser on a workspace with none: the connection and the profile are 
     const studio = studioOf(app.hub);
     assert.ok(studio, "the demo has a machine");
     assert.equal(ybConn(app.hub), undefined, "no Your Browser yet");
-    await stub(app, { poll: pairedPoll([CHROME]), here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
+    await stub(app, { poll: pairPollOf([CHROME_ADDED]), here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
     await settings(app, "your-browser");
     await app.until(PAGE, 15_000);
     step("Connect Your Browser, fresh");
     assert.ok((await until(() => press(app, ".us-page", /^(Connect|Set up|Add Your Browser|Pair)/), 10_000)) || (await pagePrimary(app)), "Your Browser's page offers to connect it");
-    const test0 = await pairThrough(app);
+    const test0 = await pairThrough(app, pairPollOf([CHROME]));
     const list = await sentList(app);
     const at = (pred) => list.findIndex(pred);
     const conn = at((s) => s.name === "integration.connect");
     const add = at((s) => s.name === "integration.profile_add");
     const install = at((s) => s.name === "integration.install");
-    const poll = at((s) => s.name === "read:integration.extension_pair" && s.args.step === "poll");
+    // The sheet reads which browsers the machine has as it opens, naming the machine alone (no profile yet): the
+    // first poll of the new browser's setup is the first that names its profile.
+    const poll = at((s) => s.name === "read:integration.extension_pair" && s.args.step === "poll" && !!s.args.profile);
+    assert.ok(list.some((s) => s.name === "read:integration.extension_pair" && s.args.node === studio.id && !s.args.profile), "the machine's browsers are read before anything is connected there");
     step(`order: connect ${conn} profile_add ${add} install ${install} poll ${poll}`);
     assert.ok(conn >= 0 && add > conn && install > add && poll > install, `the connection, then the profile, then the tool, then the poll: ${J(list.map((s) => s.name))}`);
     assert.equal(list[conn].args.default_node, studio.id, "the connection is on the chosen machine");
@@ -462,7 +473,7 @@ test("Your Browser on a workspace with none: the connection and the profile are 
     assert.ok(!list[add].args.fields?.browser_id, "bound only once a browser answers");
     const pid = await until(() => ybProfiles(app.hub)[0]?.id, 10_000);
     assert.ok(pid, "the record took the profile");
-    for (const c of await pairCalls(app)) assert.equal(c.args.profile, pid, `every step names the profile: ${J(c)}`);
+    for (const c of await pairCalls(app)) if (!(c.name.startsWith("read:") && c.args.node && !c.args.profile)) assert.equal(c.args.profile, pid, `every step names the profile: ${J(c)}`);
     assert.equal(test0.args.browser_id, "chrome-e2e");
     assert.deepEqual(await refusedOf(app), [], "nothing refused by the hub's preconditions");
     const [bind] = await waitSent(app, "integration.profile_update", 10_000, (s) => s.args.profile === pid && !!s.args.fields);
@@ -492,19 +503,20 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     assert.ok(edgeId, "Edge is seeded");
     // Paired already: a new profile starts unchecked until a check passes (itm_01MA7KBN3MNKNZXSTJW38FBPSA).
     assert.deepEqual(signInSeeded(HUB, app.hub, (p) => p.id === edgeId).refused, [], "Edge seeded as paired");
-    await stub(app, { poll: pairedPoll([EDGE, CHROME]), here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
+    await stub(app, { poll: pairPollOf([EDGE, CHROME_ADDED]), here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
     await settings(app, "your-browser");
     await app.until(PAGE, 15_000);
-    step("Pair another browser");
+    step("Add browser");
     const from = (await sentList(app)).length;
-    assert.ok((await until(() => press(app, ".us-page", /^(Pair another browser|Add Your Browser|Set up|Connect)/), 10_000)) || (await pagePrimary(app)), "Your Browser's page offers to pair a browser");
-    const tested = await pairThrough(app);
+    assert.ok((await until(() => press(app, ".us-page", /^(Add browser|Pair another browser|Add Your Browser|Set up|Connect)/), 10_000)) || (await pagePrimary(app)), "Your Browser's page offers to add a browser");
+    const tested = await pairThrough(app, pairPollOf([EDGE, CHROME]));
     const [add] = await waitSent(app, "integration.profile_add", 10_000);
     assert.equal(add.args.node, studio.id, "the new browser's profile is on the chosen machine");
     assert.ok(!("browser" in (add.args.fields ?? {})), `never fields.browser: ${J(add.args.fields)}`);
     const chromeId = await until(() => ybProfiles(app.hub).find((p) => p.id !== edgeId)?.id, 10_000);
     assert.ok(chromeId, "the record took the new profile");
-    const sheetCalls = (await pairCalls(app, from)).filter((c) => !(c.name.startsWith("read:") && c.args.profile === edgeId));
+    // The page's own polls of Edge, and the sheet's read of the machine's browsers (the machine named, no profile yet).
+    const sheetCalls = (await pairCalls(app, from)).filter((c) => !(c.name.startsWith("read:") && (c.args.profile === edgeId || (c.args.node && !c.args.profile))));
     for (const c of sheetCalls) assert.equal(c.args.profile, chromeId, `the sheet names the new browser's profile on every step: ${J(c)}`);
     assert.equal(tested.args.browser_id, "chrome-e2e", `the test names the browser that answered: ${J(tested.args)}`);
     const [bind] = await waitSent(app, "integration.profile_update", 10_000, (s) => s.args.profile === chromeId && !!s.args.fields);

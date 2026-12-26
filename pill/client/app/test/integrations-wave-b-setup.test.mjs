@@ -80,7 +80,7 @@ const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
 const byId = (id) => CAT.find((e) => e.id === id);
 /** A shipped manifest's entry, one held back from the catalog too (`HIDDEN_CATALOG_IDS`): its form is still kept. */
 const shipped = (id) => C.toEntry(BUNDLED_MANIFESTS.find((m) => m.folder === id));
-const real = { "./catalog": C, "./types": T };
+const real = { "./catalog": C, "./types": T, "./browserPick": await load(`${DIR}/browserPick`) };
 const F = await loadTsx(`${DIR}/SetupFields`, real);
 const S = await loadTsx(`${DIR}/SetupSheet`, real);
 const K = await loadTsx(`${DIR}/SetupKinds`, real);
@@ -1148,7 +1148,7 @@ test("machines: every one listed, those that cannot keep it disabled with the re
   const e = byId("wacli");
   assert.deepEqual(C.eligible(e, machines, { screen: true }).map((n) => n.why), ["No screen", "", "Not connected"]);
   assert.equal(C.firstHost(e, machines, { screen: true }), "m");
-  assert.match(SHEET, /eligible\(e, props\.machines\(\), \{ screen: screen\(\) \}\)/);
+  assert.match(SHEET, /eligible\(props\.unified && e\.id !== props\.unified\.parent\.id \? props\.unified\.parent : e, props\.machines\(\), \{ screen: screen\(\) \}\)/);
   assert.match(SHEET, /name: n\.ok \? n\.name : `\$\{n\.name\} \(\$\{n\.why\}\)`, disabled: !n\.ok/);
 });
 
@@ -1202,7 +1202,7 @@ test("every timer ends with its stage and with the sheet; closing takes back wha
   assert.match(SHEET, /onCleanup\(\(\) => \{\n\s*\/\/ The screen that drew the sheet went away[\s\S]*?if \(ends\.cleanup\(made\(\)\)\) queueMicrotask\(\(\) => setupRequest\(\) === req && closeSetup\(\)\);\s*stop\(\);/);
   assert.match(SHEET, /const ending = \(parts\.cancel \?\? kindCancel\)\?\.\(\);\n\s*if \(ending instanceof Promise\) void ending\.catch\(\(\) => undefined\)\.finally\(undo\);\n\s*else undo\(\);/);
   // A retry after a failure never moves the rows it made: "Runs on" holds once the sheet made a connection or a profile.
-  assert.match(SHEET, /const fixedHost = \(\) => !!again \|\| rowsMade\(\) \|\|/);
+  assert.match(SHEET, /const fixedHost = \(\) => \(!!again && !\(props\.unified && !props\.unified\.fixed\)\) \|\| rowsMade\(\) \|\|/);
   assert.match(SHEET, /let hostSeq = 0;/, "one host draws, however many are mounted");
   assert.match(SHEET, /const mine = \(\) => hosts\(\)\[0\] === me;/);
 });
@@ -1232,6 +1232,73 @@ test("the extension's words: the disclosure filled, rulings 38 and 44, the rows"
   assert.match(EXT, /replace_browser_id: replacing/, "pair again replaces the pairing, by the browser_id the row's fields keep");
 });
 
+test("the browser this setup pairs, among every one the machine lists (as the real `bsk` names them)", () => {
+  const stores = byId("your-browser").setup.extension_pair.stores;
+  const store = (id) => stores.find((s) => s.browser === id);
+  const other = (id) => (b) => X.isOther(stores, store(id), b);
+  const row = (browser_id, name, paired = false) => ({ browser_id, name, paired });
+  // Ruling 38: Brave, Vivaldi, Chromium and Chrome Beta all say "chrome"; Edge and Opera say themselves.
+  for (const id of ["chrome", "brave", "vivaldi", "chromium", "chrome_beta"]) assert.equal(X.isOther(stores, store(id), { name: "chrome" }), false, id);
+  for (const id of ["edge", "opera"]) assert.equal(X.isOther(stores, store(id), { name: id }), false, id);
+  assert.equal(X.isOther(stores, store("edge"), { name: "chrome" }), true);
+  assert.equal(X.isOther(stores, store("brave"), { name: "edge" }), true);
+  assert.equal(X.isOther(stores, store("edge"), { name: "Work", app: "edge" }), false, "one its owner named is known by its app");
+  const pick = (list, id, known = [], left = []) => X.newcomer({ browsers: list }, known, { other: other(id), left })?.browser_id;
+  // Chromium has the extension too, unpaired and listed first: Edge is the one chosen, unpaired or paired.
+  assert.equal(pick([row("c", "chrome"), row("e", "edge")], "edge"), "e");
+  assert.equal(pick([row("c", "chrome"), row("e", "edge", true)], "edge"), "e");
+  // The link pasted into Chrome instead: Chrome answered, whatever Edge does.
+  assert.equal(pick([row("e", "edge"), row("c", "chrome", true)], "edge"), "c");
+  // Of two that both say "chrome", the one paired is the one the link was pasted into.
+  assert.equal(pick([row("c", "chrome"), row("b", "chrome", true)], "brave"), "b");
+  // Another profile's browser never is; nor one an earlier setup paired and left, whatever it is called.
+  assert.equal(pick([row("c", "chrome", true)], "edge", ["c"]), undefined);
+  assert.equal(pick([row("c", "chrome", true)], "edge", [], ["c"]), undefined);
+  assert.equal(pick([row("c", "chrome", true), row("e", "edge")], "edge", [], ["c"]), "e");
+  assert.equal(pick([row("b", "chrome", true)], "chrome", [], ["b"]), undefined, "Brave's, left behind, is not Chrome's answer");
+  assert.equal(pick([row("e", "edge", true)], "edge", [], ["e"]), undefined, "nor its own: nobody pasted this link into it");
+  // As the real `bsk` lists them: Chromium unpaired and first, then Chrome and Edge. Edge chosen never takes another's name.
+  const real = JSON.parse(readFileSync(new URL("../../../crates/proto/tests/fixtures/bsk/0.6.0-browsers-3.json", import.meta.url), "utf8")).map((b) => row(b.instance_id, b.browser_name));
+  assert.deepEqual(real.map((b) => b.name), ["chrome", "chrome", "edge"]);
+  assert.equal(pick(real, "edge"), "940da8ca", "Edge, not paired yet, before the Chromium listed first");
+  assert.equal(pick(real.slice(0, 2), "edge"), undefined, "its extension not there yet: nobody answered");
+  assert.equal(pick(real.map((b) => ({ ...b, paired: b.name === "edge" })), "edge"), "940da8ca");
+  // Another that only has the extension has answered nothing: the one chosen is still waited for.
+  assert.equal(pick([row("c", "chrome")], "edge"), undefined);
+  // One that may be another by its name alone gives way to one that is not, and to one paired.
+  const unsure = (b) => b.browser_id === "c";
+  const pickSure = (list) => X.newcomer({ browsers: list }, [], { other: other("chrome_beta"), unsure })?.browser_id;
+  assert.equal(pickSure([row("c", "chrome"), row("n", "chrome")]), "n");
+  assert.equal(pickSure([row("c", "chrome"), row("n", "chrome", true)]), "n");
+  assert.equal(pickSure([row("c", "chrome")]), "c", "alone, it may still be the one");
+});
+
+test("the rows with several browsers there: another's extension is not this one's, and Copy link once the store opened", () => {
+  assert.match(EXT, /if \(!seen\(\) && \(b \|\| \(s\.extension_connected && !s\.browsers\?\.length\)\)\)/, "a second browser waits for its own extension, never the first one's");
+  assert.match(EXT, /const one = paired\(\) \? s\.browsers\?\.find\(\(x\) => x\.browser_id === browserId\(\)\) : newcomer\(/, "once paired it stays the one");
+  assert.match(EXT, /const b = one && unsure\(one\) \? undefined : one;/, "one that may be another browser's is never said to be connected");
+  assert.match(EXT, /if \(!opened\(\)\) for \(const b of s\.browsers \?\? \[\]\) if \(b\.browser_id\) early\.add\(b\.browser_id\);/, "one that comes once the store page was opened is the one chosen");
+  assert.match(EXT, /\(seen\(\) \|\| opened\(\) \|\| maybe\(\)\) && !paired\(\) \?/, "an extension whose pairing was let go is not listed until it is paired again");
+});
+
+test("the pairings left behind: every one no profile holds, but this setup's own, until it has made a link", () => {
+  const status = (paired_ids, browsers = []) => ({ paired_ids, browsers });
+  const at = (o = {}) => ({ linked: false, held: [], ...o });
+  // Listed by the machine, open or closed; those a profile holds are theirs.
+  assert.deepEqual(X.leftBehind([], status(["b", "c"]), at({ held: ["c"] })), ["b"]);
+  // One first seen on a later read is left behind too, as long as no link was made.
+  assert.deepEqual(X.leftBehind([], status(["b"]), at()), ["b"]);
+  assert.deepEqual(X.leftBehind(["b"], status(["b", "c"]), at()), ["b", "c"]);
+  // This setup's own, paired before Connect failed, answers again.
+  assert.deepEqual(X.leftBehind([], status(["b"]), at({ own: "b" })), []);
+  // A link made: a browser newly paired is the answer, and one left behind stays so until it is let go.
+  assert.deepEqual(X.leftBehind(["b"], status(["b", "c"]), at({ linked: true })), ["b"]);
+  assert.deepEqual(X.leftBehind(["b"], status(["c"]), at({ linked: true })), []);
+  assert.deepEqual(X.leftBehind([], status(["b"]), at({ linked: true })), [], "let go, then paired again: it answers");
+  // A helper that lists no pairings: what answers paired is all there is to go by.
+  assert.deepEqual(X.leftBehind([], { browsers: [{ browser_id: "b", name: "x", paired: true }, { browser_id: "c", name: "x", paired: false }] }, at()), ["b"]);
+});
+
 test("Ruling 44: the rows run from here only on this machine's own hub, warmed as the sheet opens; a step in flight waits (K21)", () => {
   assert.match(EXT, /if \(offered\) hubHereKnown\(\);/, "the workspace is asked for as the sheet opens, not at the first press");
   assert.match(EXT, /const hubHere = createMemo<boolean \| null>\(\(prev\) => \(hubHereKnown\(\) \? hubIsHere\(\) : \(prev \?\? null\)\)\);/, "latched once known: a later catch-up never takes the rows (or Connect, or focus) away mid-setup");
@@ -1240,7 +1307,7 @@ test("Ruling 44: the rows run from here only on this machine's own hub, warmed a
   assert.match(EXT, /const finding = \(\) => offered && x\.here\(\) && !waited\(\) && proof\(\) !== false && hubHere\(\) !== false && \(proof\(\) === null \|\| hubHere\(\) === null\);/, "either half known false says where to finish at once, without waiting on the other");
   assert.match(EXT, /const waiting = setTimeout\(\(\) => setWaited\(true\), hubHereWaitMs\(\)\);\s*onCleanup\(\(\) => clearTimeout\(waiting\)\);/, "finding out is bounded (offline, a large workspace's first catch-up): the note shows after the step's own wait");
   assert.match(source("settings/integrations/api.ts"), /\(await hubIsHereSoon\(\)\) \? await hostProof\(\) : ""/, "the step that sends the proof still asks again (pairStep)");
-  assert.match(EXT, /last: \(\) => \(at\(\) \|\| finding\(\) \? null :/, "no 'finish on the machine' while it is still finding out");
+  assert.match(EXT, /last: \(\) => \(uni \|\| at\(\) \|\| finding\(\) \? null :/, "no 'finish on the machine' while it is still finding out");
   assert.match(EXT, /aria-busy=\{busy\(\) === "open" \? "true" : undefined\}/, "Open store says it waits");
   assert.match(EXT, /aria-busy=\{busy\(\) === "link" \? "true" : undefined\}/, "Copy link says it waits");
   assert.match(EXT, /const openStore = async \(\) => \{\s*const s = store\(\);\s*if \(!s \|\| busy\(\)\) return;/, "a second Open store press while one is in flight is not taken");
@@ -1249,7 +1316,9 @@ test("Ruling 44: the rows run from here only on this machine's own hub, warmed a
 });
 
 test("Ruling 40: cancel takes off the tool the sheet added, naming its profile; the link is always let go", () => {
-  assert.match(EXT, /const cancelPairing = \(\) => \(started && !again && !backedOut \? pairStep\(e\.id, "cancel", \{ remove_helper: toolAdded, \.\.\.named\(\) \}\) : undefined\);/, "Pair X again never cancels: the hub's cancel would stop the helper's service (#14650 R1)");
+  assert.match(EXT, /const cancelPairing = \(\) => \{\n\s*if \(!started \|\| again \|\| backedOut\) return undefined;/, "Pair X again never cancels: the hub's cancel would stop the helper's service (#14650 R1)");
+  assert.match(EXT, /const mine = named\(\);\n\s*const args = \{ remove_helper: toolAdded, \.\.\.mine \};\n\s*const off = \(\) => pairStep\(e\.id, "cancel", args\);/, "what it names is read at once: Back clears it while the steps are on their way");
+  assert.match(EXT, /const ids = \[\.\.\.made\];\n\s*made\.clear\(\);\n\s*own = undefined;\n\s*if \(!ids\.length\) return off\(\);/, "every browser this sheet paired is unpaired first, and none it did not");
   assert.match(EXT, /cancel: \(\) => \{\n\s*dropPairLink\(\);\n\s*return cancelPairing\(\);/, "the frame's cancel, through the one call");
   assert.equal(EXT.match(/pairStep\(e\.id, "cancel"/g).length, 1, "one cancel, and only that one");
   // The frame takes back what it made only once that step is done (its profile is named in it).
@@ -1258,8 +1327,9 @@ test("Ruling 40: cancel takes off the tool the sheet added, naming its profile; 
 });
 
 /**
- * The pairing's own body with no page (`loadTsx`), taken through Continue, a browser that answers paired and a test
- * that passes, up to Connect. The sheet is a stand-in whose `finish` waits for `ends` (the owner's Off on its way).
+ * The pairing's own body with no page (`loadTsx`), taken through Continue, Copy link, the browser that answers paired
+ * once it has the link (one paired before it is an earlier setup's: `leftBehind`) and a test that passes, up to
+ * Connect. The sheet is a stand-in whose `finish` waits for `ends` (the owner's Off on its way).
  */
 async function pairedUpToConnect({ again } = {}) {
   const sent = [];
@@ -1267,6 +1337,8 @@ async function pairedUpToConnect({ again } = {}) {
   let ends;
   let stage = "idle";
   let gen = 0;
+  let linked = false;
+  let look;
   const signals = {
     createSignal: (v) => [() => v, (next) => (v = typeof next === "function" ? next(v) : next)],
     createMemo: (f) => () => f(),
@@ -1283,13 +1355,18 @@ async function pairedUpToConnect({ again } = {}) {
     hubHereKnown: () => true,
     hubIsHere: () => true,
     install: async () => ({ ok: true, output: { installed: true } }),
-    pairPoll: async () => ({ ok: true, output: { browsers: [{ name: "Chrome", app: "Google Chrome", browser_id: "chrome-1", paired: true }] } }),
-    pairStep: async (_, step, extra) => (sent.push([step, extra]), { ok: true }),
+    pairPoll: async () => ({ ok: true, output: { browsers: [{ name: "Chrome", app: "Google Chrome", browser_id: "chrome-1", paired: linked }] } }),
+    pairStep: async (_, step, extra) => (sent.push([step, extra]), step === "start" && (linked = true), { ok: true }),
     profileUpdate: async () => ({ ok: true }),
     noteTested: () => {},
     dropPairLink: () => {},
   };
-  const M = await loadTsx(`${DIR}/ExtensionPairSetup`, { ...real, "solid-js": signals, "./api": api, "./SetupSheet": { freeName: (n) => n } });
+  // The rows are drawn once, before Continue, so "Copy link" is pressed through its own handler.
+  const patch = (src) => {
+    assert.equal(src.split("\n  x.use({").length, 2, "the body hands its parts over once");
+    return src.replace("\n  x.use({", "\n  x.copyLink = newLink;\n  x.use({");
+  };
+  const M = await loadTsx(`${DIR}/ExtensionPairSetup`, { ...real, "solid-js": signals, "./api": api, "./SetupSheet": { freeName: (n) => n } }, { patch });
   const x = {
     entry: byId("your-browser"),
     way: { extension_pair: { stores: [{ browser: "chrome", name: "Chrome", label: "Chrome Web Store" }] } },
@@ -1306,7 +1383,7 @@ async function pairedUpToConnect({ again } = {}) {
     now: () => 0,
     to: (s) => (gen++, (stage = s)),
     say: () => {},
-    every: () => {},
+    every: (_, f) => (look = f),
     words: (r, w) => r || w,
     connection: async () => ({ id: "icn_1" }),
     profile: async () => ({ id: "ipr_1" }),
@@ -1324,6 +1401,10 @@ async function pairedUpToConnect({ again } = {}) {
   parts.act().on();
   await rest();
   assert.equal(parts.act().label, "Connect");
+  assert.equal(parts.act().disabled, true, "not paired until the link is copied");
+  await x.copyLink();
+  look();
+  await rest();
   assert.equal(parts.act().disabled, false, "its test passed");
   sent.length = 0;
   parts.act().on();
@@ -1331,13 +1412,19 @@ async function pairedUpToConnect({ again } = {}) {
   assert.equal(typeof ends, "function", "Connect reached the sheet's finish, still on its way");
   return { parts, sent, rest, stage: () => stage, ends: () => ends(), restore: () => Object.assign(globalThis, page) };
 }
-const CALLED_OFF = ["cancel", { remove_helper: true, profile: "ipr_1" }];
+/** The browser this sheet paired is unpaired first, then its pairing called off. */
+const CALLED_OFF = [
+  ["revoke", { browser_id: "chrome-1", profile: "ipr_1" }],
+  ["cancel", { remove_helper: true, profile: "ipr_1" }],
+];
 
 test("#54904: Cancel while the sheet's last write is on its way, or after it was refused, calls the pairing off on its machine", async () => {
   const s = await pairedUpToConnect();
   try {
-    assert.ok(s.parts.cancel() instanceof Promise, "the sheet waits for it before it takes the profile back");
-    assert.deepEqual(s.sent, [CALLED_OFF]);
+    const off = s.parts.cancel();
+    assert.ok(off instanceof Promise, "the sheet waits for it before it takes the profile back");
+    await off;
+    assert.deepEqual(s.sent, CALLED_OFF);
   } finally {
     s.restore();
   }
@@ -1346,8 +1433,8 @@ test("#54904: Cancel while the sheet's last write is on its way, or after it was
   try {
     b.ends();
     await b.rest();
-    b.parts.cancel();
-    assert.deepEqual(b.sent, [CALLED_OFF]);
+    await b.parts.cancel();
+    assert.deepEqual(b.sent, CALLED_OFF);
   } finally {
     b.restore();
   }
@@ -1359,9 +1446,10 @@ test("#54904: Back while the sheet's last write is on its way calls the pairing 
     s.parts.alt().on();
     await s.rest();
     assert.equal(s.stage(), "idle");
-    assert.deepEqual(s.sent, [CALLED_OFF, ["takeBack"]]);
+    assert.deepEqual(s.sent, [...CALLED_OFF, ["takeBack"]]);
     assert.equal(s.parts.cancel(), undefined, "a close after it cancels nothing twice");
-    assert.equal(s.sent.length, 2);
+    await s.rest();
+    assert.equal(s.sent.length, 3);
   } finally {
     s.restore();
   }
@@ -1555,7 +1643,7 @@ test("#24889 N3: a picked machine gone mid-sheet is let go before rows are made;
   // With the pick let go, Runs on falls back to defHost (a live machine) and never shows the gone-host Move sheet.
   assert.match(SHEET, /const host = \(\) => \(picked\(\) && !lostPick\(\) \? picked\(\) : defHost\(\)\);/);
   // After rows are made the host is fixed and undo takes them back from host(): the pick it was made with.
-  assert.match(SHEET, /const fixedHost = \(\) => !!again \|\| rowsMade\(\)/);
+  assert.match(SHEET, /const fixedHost = \(\) => \(!!again && !\(props\.unified && !props\.unified\.fixed\)\) \|\| rowsMade\(\)/);
   // (The take-back is `madeRows.ts`'s, given the sheet's own `host()`, read as each take-back begins.)
   assert.match(SHEET, /const undo = \(\) => ours\.undo\(\);/);
   assert.match(SHEET, /const ours = madeRows\(\{[^]*?\n\s+host: \(\) => host\(\),\n\s+\}\);/);
@@ -2059,7 +2147,9 @@ test("#40777 Note a: the sheet's live region stays drawn while it says nothing, 
   assert.match(css, /\.um-int-setup > :empty:not\(\[aria-live\]\) \{\s*display: none;\s*\}/);
   assert.doesNotMatch(css, /\.um-int-setup > :empty \{/);
   // It is the column's own child, its last, and a polite region (`<Live>` draws `aria-live`).
-  assert.match(SHEET, /<Live text=\{said\(\)\} \/>\s*<\/div>\s*<\/SheetShell>/);
+  // The column is the frame's `body()`, drawn in its own sheet or in Your Browser's (`embed`): either way its last child.
+  assert.match(SHEET, /<Live text=\{said\(\)\} \/>\s*<\/div>\s*\);/);
+  assert.match(SHEET, /foot=\{foot\(\)\}\s*>\s*\{body\(\)\}\s*<\/SheetShell>/);
   const kit = readFileSync(resolve(SRC, "kit/States.tsx"), "utf8");
   assert.match(kit, /export function Live[\s\S]*?class="u-sr"[^>]*aria-live=/);
   // `.u-sr` is out of flow, so the region being drawn adds no gap to the column.

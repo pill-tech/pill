@@ -1,7 +1,9 @@
 // Settings → Integrations: how an integration is set up, in its manifest's own words (`setup_note`, `setup_url`,
 // `setup_steps`). One flat panel, the same over the sign-in sheet's fields and on the page of one not connected yet: the
-// line, then its steps folded under a pill toggle beside the way to its page. An address is a link only where it is one
-// to send a member to (`setupHref`); a step whose address is not keeps its words. A sign-in with the member's own app
+// line, then its steps folded under a pill toggle beside the way to its page. That page is linked only where the member
+// connects to somebody's service (a brand's own page: Stripe, GitHub), never a tool's repository or manual (`guideLink`,
+// the owner's rule). An address is a link only where it is one to send a member to (`setupHref`); a step whose address is
+// not keeps its words. A sign-in with the member's own app
 // has its steps in its own body, beside the redirect address they need (SetupKinds.tsx): the sheet draws none here then
 // (`hasInlineSetupGuide`).
 
@@ -13,13 +15,16 @@ import { OutLink } from "../DetailParts";
 import { brokered, count, hubSignIn, linkLabel, pastesCode, setupHref } from "./catalog";
 import type { Entry, RawWay } from "./types";
 
-type Guided = Pick<Entry, "setupNote" | "setupUrl" | "setupStepItems"> & Partial<Pick<Entry, "plugin">>;
+type Guided = Pick<Entry, "setupNote" | "setupUrl" | "setupStepItems"> & Partial<Pick<Entry, "plugin">> & Branded;
+/** What says whose page a setup page is. Left out, nothing is known against it. */
+type Branded = Partial<Pick<Entry, "id" | "name" | "auth" | "runs">>;
 
 /**
- * Whether there is anything to say. A page alone is a guide for a member's own plugin only: a built-in has to name one
- * (`setup_url`), so one that writes no line and no steps says its ways guide themselves (Email's seven providers).
+ * Whether there is anything to say. A page alone is a guide for a member's own plugin only, and only where it is linked
+ * (`guideLink`): a built-in has to name one (`setup_url`), so one that writes no line and no steps says its ways guide
+ * themselves (Email's seven providers).
  */
-export const guided = (e: Guided): boolean => !!e.setupNote || !!e.setupStepItems.length || (!!e.plugin && !!setupHref(e.setupUrl));
+export const guided = (e: Guided): boolean => !!e.setupNote || !!e.setupStepItems.length || (!!e.plugin && !!guideLink(e));
 
 /**
  * Whether the kind's own body draws the steps (waves/active #57526): a hosted server's sign-in with the member's own
@@ -53,10 +58,45 @@ export function guideOnSheet(e: Guided, way: RawWay, at: { working: boolean; bef
 /** Where a link goes, by its site: "Open docs.stripe.com". */
 const openSays = (href: string): string => `Open ${linkLabel(href).host.replace(/^www\./, "")}`;
 
-/** The setup page's address, or "" where it is not safe or the form under the guide links to it already (`formLinks`). */
-export function guideLink(e: Pick<Entry, "setupUrl">, formLinks: readonly string[] = []): string {
-  const href = setupHref(e.setupUrl);
+/** An address as a link, or "" where it is not safe or the form under the guide links to it already (`formLinks`). */
+function pageLink(url: string | undefined, formLinks: readonly string[]): string {
+  const href = setupHref(url);
   return href && !formLinks.some((l) => setupHref(l) === href) ? href : "";
+}
+
+/** Ways in with no account anywhere: a tool on the machine, a permission of it, its own browser. */
+const NO_ACCOUNT: ReadonlySet<string> = new Set(["none", "local_permission", "extension_pair"]);
+
+/** Where code and packages are kept, each with the integration it is the brand of, where there is one. */
+const CODE_HOSTS: Readonly<Record<string, string>> = { "github.com": "github", "gitlab.com": "gitlab", "codeberg.org": "codeberg", "npmjs.com": "", "pypi.org": "", "crates.io": "" };
+
+const letters = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+/** An address to compare by: no slash at its end, capitals aside. */
+const plainUrl = (u: string): string => u.trim().toLowerCase().replace(/\/+$/, "");
+
+/**
+ * Whether a setup page is the tool's, not a brand's the member connects to: nobody signs in anywhere, or it is where the
+ * tool's code is kept, or the entry is named by its job ("Calendar & Contacts") and the page is its program's
+ * (`vdirsyncer.pimutils.org`), its shown name nowhere in it ("Nextcloud Files" is at `docs.nextcloud.com`).
+ */
+function toolsPage(e: Branded, href: string): boolean {
+  if (e.auth && NO_ACCOUNT.has(e.auth)) return true;
+  const at = plainUrl(href);
+  const source = plainUrl(e.runs?.source ?? "");
+  if (source && at.startsWith(source) && /^(?:$|[/?#])/.test(at.slice(source.length))) return true;
+  const host = new URL(href).hostname.replace(/^www\./, "");
+  const forge = CODE_HOSTS[host];
+  if (forge !== undefined) return !forge || forge !== e.id;
+  if (!e.runs?.name) return false;
+  const where = letters(host);
+  const holds = (words: readonly (string | undefined)[]) => words.some((w) => letters(w ?? "").length > 2 && where.includes(letters(w ?? "")));
+  return holds([e.runs.name, e.runs.program]) && !holds((e.name ?? "").split(/\s+/));
+}
+
+/** The setup page's address, or "" where it is no link (`pageLink`) or the tool's own page (`toolsPage`). */
+export function guideLink(e: Pick<Entry, "setupUrl"> & Branded, formLinks: readonly string[] = []): string {
+  const href = pageLink(e.setupUrl, formLinks);
+  return href && !toolsPage(e, href) ? href : "";
 }
 
 /**
@@ -70,9 +110,10 @@ export const stepSays = (s: { text: string; copy?: string }): { text: string; co
 export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]; brief?: boolean }): JSX.Element {
   const steps = () => (props.brief ? [] : props.entry.setupStepItems);
   const link = () => (props.brief ? "" : guideLink(props.entry, props.formLinks));
-  // A page is linked once: by the form, else beside the steps, else in its step.
+  // A page is linked once: by the form, else beside the steps, else in its step. A step says what to do at its page, so
+  // it keeps its link whoever's page that is.
   const stepLink = (url: string | undefined) => {
-    const href = guideLink({ setupUrl: url }, props.formLinks);
+    const href = pageLink(url, props.formLinks ?? []);
     return href === link() ? "" : href;
   };
   return (

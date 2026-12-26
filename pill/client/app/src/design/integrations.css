@@ -1209,6 +1209,125 @@ html[data-u-at="phone"] .um-int-setup .um-secret-box {
   color: var(--u-text-2);
 }
 
+/* Your Browser's sheet: the browser choice, then the body it draws (an extension's, or Dia's), one column. */
+.um-int-uni {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+/* Off the phone its top edge holds still: a browser chosen changes the body's height (Dia's is another), and a centred
+   sheet would slide the chips out from under the pointer. It grows down instead. With a tablet's keys up, the kit's own
+   place for it stands (unified.css). */
+html[data-u-at="desk"]:not([data-u-kb], [data-u-kb-bar]) .um-int-setup-sheet.u-sheet-in:has(.um-int-uni) {
+  --_top: max(32px, calc(50% - 300px));
+  top: var(--_top);
+  max-height: min(660px, calc(100% - var(--_top) - 32px));
+  transform: translate(-50%, 0);
+  animation-name: um-int-uni-in;
+}
+@keyframes um-int-uni-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.985);
+  }
+}
+/* The choice (BrowserChips.tsx): pills that wrap, 8 apart. One tone step off the sheet at rest, darker than it in Light
+   and lighter in Dark (--u-line in both), so a chip never washes out on Light's sheet; the text's own colour chosen.
+   The kit's control height (32, 44 under a finger) and its button's padding. No outline, no ring, no shadow. */
+.um-int-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.um-int-chip {
+  --_chip: var(--u-line);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--u-tap);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--_chip);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--u-fast) linear,
+    color var(--u-fast) linear,
+    transform 80ms var(--u-ease-out);
+}
+html[data-mode="paper"] .um-int-chip {
+  --_chip: color-mix(in srgb, var(--u-text) 10%, var(--u-surf));
+}
+.um-int-chip[aria-checked="true"] {
+  background: var(--u-text);
+  color: var(--u-ground);
+}
+.um-int-chip:active {
+  transform: scale(0.97);
+}
+/* A profile there already: its word, quieter than the name. */
+.um-int-chip-s {
+  color: color-mix(in srgb, currentColor 68%, transparent);
+  font: var(--u-t-small);
+}
+html[data-u-at="phone"] .um-int-chip {
+  padding: 0 14px;
+}
+/* The machine is being asked: the row's place held, its chips drawn only if the answer is slow, so they never swap. */
+@keyframes um-int-chip-late {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}
+.um-int-chips[data-wait] > .um-int-chip {
+  animation: um-int-chip-late 1ms step-end 400ms backwards;
+}
+/* "Other browsers": words and a chevron on the label's edge, quiet. */
+.um-int-f > .um-int-chips-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  cursor: pointer;
+}
+.um-int-chips-more > .u-ic {
+  width: 16px;
+  height: 16px;
+  transition: rotate var(--u-fast) var(--u-ease-out);
+}
+.um-int-chips-more[aria-expanded="true"] > .u-ic {
+  rotate: 90deg;
+}
+.um-int-f > .um-int-chips-more:focus-visible {
+  color: var(--u-text);
+}
+@media (hover: hover) {
+  .um-int-chip[aria-checked="false"]:hover {
+    background: color-mix(in srgb, var(--u-text) 8%, var(--_chip));
+  }
+  .um-int-f > .um-int-chips-more:hover {
+    color: var(--u-text);
+  }
+}
+@media (pointer: coarse) {
+  .um-int-f > .um-int-chips-more {
+    height: 44px;
+  }
+}
+
 /* A code's copy button keeps its own height beside the 40px code. */
 .um-int-code > .u-btn {
   flex: none;

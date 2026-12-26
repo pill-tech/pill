@@ -74,7 +74,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pill_proto::integrations_exec::{
-    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of,
+    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
     PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
@@ -3393,6 +3393,14 @@ impl Runner {
             },
             None => pair.pair_args.clone(),
         };
+        // A pairing already gone (revoked, or let go in the browser) cannot
+        // be replaced (`bsk`: "local device not found"): pairing that browser
+        // again is an ordinary link then. Where the pairings cannot be read,
+        // the link asked for is made as it is.
+        let pair_args = match replace {
+            Some(id) if self.step_json(pair, &pair.devices_args).await.as_ref().and_then(paired_ids).is_some_and(|kept| !kept.contains(id)) => pair.pair_args.clone(),
+            _ => pair_args,
+        };
         if pair_args.is_empty() {
             return refused("this integration makes no pairing link");
         }
@@ -3441,11 +3449,7 @@ impl Runner {
         };
         let mut command = tokio::process::Command::new(&program);
         command.args(&args).env_clear().stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-        for name in ["PATH", "HOME", "USER", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"] {
-            if let Ok(value) = std::env::var(name) {
-                command.env(name, value);
-            }
-        }
+        command.envs(launch_env(cfg!(windows), |name| std::env::var(name).ok()));
         let Ok(mut child) = crate::process::with_spawn_lock(|| command.spawn()) else { return false };
         let written = match child.stdin.take() {
             Some(mut stdin) => {
@@ -3460,16 +3464,33 @@ impl Runner {
         written && matches!(ended, Ok(Ok(status)) if status.success())
     }
 
+    /// What a step printed, as JSON, whatever its exit status (a health check
+    /// fails where no browser is connected, and still says so). None for a
+    /// step the manifest does not declare, one that took too long, and one
+    /// that printed no JSON.
+    async fn step_json(&self, pair: &ExtensionPairSpec, args: &[String]) -> Option<Value> {
+        if args.is_empty() {
+            return None;
+        }
+        let ended = self.step(pair, args, false).await.ok().filter(|e| !e.timed_out)?;
+        serde_json::from_str(ended.stdout.trim()).ok()
+    }
+
     /// How the helper, its service and the extension stand.
     pub async fn pair_poll(&self, pair: &ExtensionPairSpec) -> pill_proto::integrations_exec::ExtensionPairStatus {
         let installed = matches!(self.locate(&pair.run), Ok(Located::Found(_)));
+        // The machine's browsers are said before the helper is installed:
+        // the sheet offers them before anything is set up there.
         if !installed {
-            return pair_status_of(false, None, None);
+            let mut status = pair_status_of(false, None, None, None);
+            status.detected_browsers = detected_browsers(&self.path);
+            return status;
         }
-        let json_of = |ended: Result<Ended, String>| ended.ok().filter(|e| !e.timed_out).and_then(|e| serde_json::from_str::<Value>(e.stdout.trim()).ok());
-        let doctor = if pair.verify_args.is_empty() { None } else { json_of(self.step(pair, &pair.verify_args, false).await) };
-        let browsers = if pair.browsers_args.is_empty() { None } else { json_of(self.step(pair, &pair.browsers_args, false).await) };
-        let mut status = pair_status_of(true, doctor.as_ref(), browsers.as_ref());
+        let doctor = self.step_json(pair, &pair.verify_args).await;
+        // After the health check, never beside it: a helper starts its own
+        // service from the first of them.
+        let (browsers, devices) = tokio::join!(self.step_json(pair, &pair.browsers_args), self.step_json(pair, &pair.devices_args));
+        let mut status = pair_status_of(true, doctor.as_ref(), browsers.as_ref(), devices.as_ref());
         status.detected_browsers = detected_browsers(&self.path);
         status
     }
@@ -3666,18 +3687,14 @@ impl Runner {
             command.args(&args).env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(false);
             #[cfg(unix)]
             command.process_group(0);
-            for name in ["PATH", "HOME", "USER", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"] {
-                if let Ok(value) = std::env::var(name) {
-                    command.env(name, value);
-                }
-            }
+            command.envs(launch_env(cfg!(windows), |name| std::env::var(name).ok()));
             // A launcher (`open`, `xdg-open`, `gio`) says how it went when it
             // ends; a browser started itself runs on: still running after a
             // moment is opened, and left running.
             let wait = if launch.launcher { OPEN_WAIT } else { BROWSER_GRACE };
             opened = match crate::process::with_spawn_lock(|| command.spawn()) {
                 Ok(mut child) => match tokio::time::timeout(wait, child.wait()).await {
-                    Ok(Ok(status)) => status.success(),
+                    Ok(Ok(status)) => store_opened(browser, launch.launcher, status.success(), status.code()),
                     Ok(Err(_)) => false,
                     Err(_) => true,
                 },
@@ -3689,6 +3706,36 @@ impl Runner {
         }
         IntegrationResult::StoreOpened { ok: opened, reason: (!opened).then(|| format!("{browser} did not open the store page")) }
     }
+}
+
+/// How Opera and Opera GX end having handed a page to the Opera already open
+/// (Chromium's `RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED`, which every other
+/// Chromium browser turns into 0 as it exits).
+const OPERA_HANDED_ON: i32 = 24;
+
+/// Whether a program that ended opened the store page: it succeeded, or it
+/// is Opera itself handing the page to its open window. Any other failure,
+/// another browser's 24 and a launcher's (`open`, `xdg-open`) stay failures.
+fn store_opened(browser: &str, launcher: bool, success: bool, code: Option<i32>) -> bool {
+    success || (!launcher && matches!(browser, "opera" | "opera_gx") && code == Some(OPERA_HANDED_ON))
+}
+
+/// What a browser or the clipboard needs of the node's environment on a Unix
+/// machine: its search path, its user and language, and the desktop session
+/// it draws on. Everything else is cleared (`env_clear`).
+const LAUNCH_ENV_UNIX: &[&str] = &["PATH", "HOME", "USER", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"];
+
+/// The same on Windows: Chromium (and `cmd /c start`) will not start without
+/// the system folder, the user's profile and app-data folders, and a temp
+/// folder (Review 1 P2-5). `PATH` is kept to find the launcher.
+const LAUNCH_ENV_WINDOWS: &[&str] = &["PATH", "SystemRoot", "windir", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "ProgramData", "HOMEDRIVE", "HOMEPATH"];
+
+/// The variables a browser or clipboard program is started with, out of a
+/// cleared environment: the allowlist for the machine's system (`windows`),
+/// each only where `lookup` has it. Pure, so both lists are tested anywhere.
+fn launch_env(windows: bool, lookup: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let names = if windows { LAUNCH_ENV_WINDOWS } else { LAUNCH_ENV_UNIX };
+    names.iter().filter_map(|&name| lookup(name).map(|value| (name, value))).collect()
 }
 
 /// The node's own variables a run starts from ([`PASSTHROUGH_ENV`]): `PATH`
@@ -3768,16 +3815,75 @@ fn store_url_ok(url: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err("that store page is not an https address".into()) }
 }
 
-/// The browsers a store may be for, with their macOS application and the
-/// programs that start them on Linux.
-const BROWSERS: &[(&str, &str, &[&str])] = &[
-    ("chrome", "Google Chrome", &["google-chrome", "google-chrome-stable"]),
-    ("edge", "Microsoft Edge", &["microsoft-edge", "microsoft-edge-stable"]),
-    ("brave", "Brave Browser", &["brave-browser", "brave"]),
-    ("chromium", "Chromium", &["chromium", "chromium-browser"]),
-    ("opera", "Opera", &["opera"]),
-    ("vivaldi", "Vivaldi", &["vivaldi", "vivaldi-stable"]),
+/// A browser a store may be for: its id (as `auth.extension_pair.stores[]`
+/// names it), its macOS application, the programs that start it on Linux,
+/// and where its program is under `%LOCALAPPDATA%`, `%PROGRAMFILES%` or
+/// `%PROGRAMFILES(X86)%` on Windows (one path, by its parts).
+struct Browser {
+    id: &'static str,
+    mac_app: &'static str,
+    linux: &'static [&'static str],
+    windows: &'static [&'static [&'static str]],
+}
+
+/// Every Chromium browser Your Browser pairs, in the order a choice lists
+/// them.
+const BROWSERS: &[Browser] = &[
+    Browser { id: "chrome", mac_app: "Google Chrome", linux: &["google-chrome", "google-chrome-stable"], windows: &[&["Google", "Chrome", "Application", "chrome.exe"]] },
+    Browser { id: "edge", mac_app: "Microsoft Edge", linux: &["microsoft-edge", "microsoft-edge-stable"], windows: &[&["Microsoft", "Edge", "Application", "msedge.exe"]] },
+    Browser { id: "arc", mac_app: "Arc", linux: &[], windows: &[&["Arc", "Application", "arc.exe"]] },
+    Browser { id: "brave", mac_app: "Brave Browser", linux: &["brave-browser", "brave-browser-stable", "brave"], windows: &[&["BraveSoftware", "Brave-Browser", "Application", "brave.exe"]] },
+    Browser { id: "vivaldi", mac_app: "Vivaldi", linux: &["vivaldi", "vivaldi-stable"], windows: &[&["Vivaldi", "Application", "vivaldi.exe"]] },
+    Browser { id: "opera", mac_app: "Opera", linux: &["opera", "opera-stable"], windows: &[&["Programs", "Opera", "opera.exe"], &["Programs", "Opera", "launcher.exe"]] },
+    Browser { id: "opera_gx", mac_app: "Opera GX", linux: &[], windows: &[&["Programs", "Opera GX", "opera.exe"], &["Programs", "Opera GX", "launcher.exe"]] },
+    Browser { id: "chromium", mac_app: "Chromium", linux: &["chromium", "chromium-browser"], windows: &[&["Chromium", "Application", "chrome.exe"]] },
+    Browser { id: "helium", mac_app: "Helium", linux: &["helium", "helium-browser"], windows: &[&["Helium", "Application", "chrome.exe"]] },
+    Browser { id: "comet", mac_app: "Comet", linux: &[], windows: &[&["Perplexity", "Comet", "Application", "comet.exe"]] },
+    Browser { id: "chrome_beta", mac_app: "Google Chrome Beta", linux: &["google-chrome-beta"], windows: &[&["Google", "Chrome Beta", "Application", "chrome.exe"]] },
+    Browser { id: "chrome_canary", mac_app: "Google Chrome Canary", linux: &[], windows: &[&["Google", "Chrome SxS", "Application", "chrome.exe"]] },
 ];
+
+/// Dia, found beside the Chromium browsers on macOS: set up by its own
+/// integration (`dev.pill.dia`, local permission), so never a store's or
+/// opened here.
+const DIA: (&str, &str) = ("dia", "Dia");
+
+fn browser(id: &str) -> Option<&'static Browser> {
+    BROWSERS.iter().find(|b| b.id == id)
+}
+
+/// The browser's program under the first of `roots` that holds it
+/// (Windows).
+fn windows_program(browser: &Browser, roots: &[PathBuf]) -> Option<PathBuf> {
+    roots.iter().flat_map(|root| browser.windows.iter().map(move |parts| parts.iter().fold(root.clone(), |at, part| at.join(part)))).find(|program| program.is_file())
+}
+
+/// Where Windows keeps its programs: `%LOCALAPPDATA%`, `%PROGRAMFILES%`,
+/// `%PROGRAMFILES(X86)%`, as set, each absolute.
+fn windows_roots() -> Vec<PathBuf> {
+    ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).filter(|root| root.is_absolute()).collect()
+}
+
+/// The browsers in `app_dirs` (macOS: `/Applications`, `~/Applications`),
+/// Dia last when it is there.
+pub(crate) fn detect_browsers_macos(app_dirs: &[PathBuf]) -> Vec<String> {
+    let has = |app: &str| app_dirs.iter().any(|dir| dir.join(format!("{app}.app")).is_dir());
+    let mut found: Vec<String> = BROWSERS.iter().filter(|b| has(b.mac_app)).map(|b| b.id.to_owned()).collect();
+    if has(DIA.1) {
+        found.push(DIA.0.to_owned());
+    }
+    found
+}
+
+/// The browsers whose program is on `path` (Linux).
+pub(crate) fn detect_browsers_linux(path: &OsString) -> Vec<String> {
+    BROWSERS.iter().filter(|b| b.linux.iter().any(|name| on_path(path, name).is_some())).map(|b| b.id.to_owned()).collect()
+}
+
+/// The browsers whose program is under one of `roots` (Windows).
+pub(crate) fn detect_browsers_windows(roots: &[PathBuf]) -> Vec<String> {
+    BROWSERS.iter().filter(|b| windows_program(b, roots).is_some()).map(|b| b.id.to_owned()).collect()
+}
 
 fn on_path(path: &OsString, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path).filter(|dir| dir.is_absolute()).find_map(|dir| crate::setup::runnable_as(dir.join(name)))
@@ -3792,21 +3898,31 @@ struct Launch {
     launcher: bool,
 }
 
-/// What opens `url` in `browser`: `open -a <App> <url>` on macOS; on Linux
-/// the browser's own program (so the page opens in the browser chosen),
-/// else `xdg-open`, else `gio open`. None for a browser not known.
+/// What opens `url` in `browser`: `open -a <App> <url>` on macOS; on
+/// Windows the browser's own program, as found under its folders (never a
+/// shell); on Linux the browser's own program (so the page opens in the
+/// browser chosen), else `xdg-open`, else `gio open`. None for a browser
+/// not known, or Dia (set up by its own integration).
 fn browser_launcher(browser: &str, url: &str, path: &OsString) -> Option<Launch> {
-    let (_, app, programs) = BROWSERS.iter().find(|(id, _, _)| *id == browser)?;
+    let found = self::browser(browser)?;
     if cfg!(target_os = "macos") {
-        return Some(Launch { program: PathBuf::from("/usr/bin/open"), args: vec!["-a".into(), (*app).to_owned(), url.to_owned()], launcher: true });
+        return Some(Launch { program: PathBuf::from("/usr/bin/open"), args: vec!["-a".into(), found.mac_app.to_owned(), url.to_owned()], launcher: true });
     }
-    if let Some(program) = programs.iter().find_map(|name| on_path(path, name)) {
+    if cfg!(target_os = "windows") {
+        return windows_launch(found, url, &windows_roots());
+    }
+    if let Some(program) = found.linux.iter().find_map(|name| on_path(path, name)) {
         return Some(Launch { program, args: vec![url.to_owned()], launcher: false });
     }
     if let Some(program) = on_path(path, "xdg-open") {
         return Some(Launch { program, args: vec![url.to_owned()], launcher: true });
     }
     on_path(path, "gio").map(|program| Launch { program, args: vec!["open".into(), url.to_owned()], launcher: true })
+}
+
+/// The browser's own program under `roots`, given the page alone (Windows).
+fn windows_launch(browser: &Browser, url: &str, roots: &[PathBuf]) -> Option<Launch> {
+    windows_program(browser, roots).map(|program| Launch { program, args: vec![url.to_owned()], launcher: false })
 }
 
 /// A helper's service this node started and that was still running: its
@@ -3906,22 +4022,18 @@ fn daemon_key(data: &Path, integration: &str) -> String {
 
 
 
-/// The browsers installed on this machine that an extension's store may
-/// serve: Chrome and Edge, found best-effort (Ruling 39); never an error.
+/// The browsers installed on this machine that Your Browser may set up:
+/// every Chromium browser it pairs, and Dia on macOS, found best-effort
+/// (Ruling 39); never an error.
 pub fn detected_browsers(path: &OsString) -> Vec<String> {
-    let home = crate::harness_tools::real_home();
-    BROWSERS
-        .iter()
-        .filter(|(id, _, _)| matches!(*id, "chrome" | "edge"))
-        .filter(|(_, app, programs)| {
-            if cfg!(target_os = "macos") {
-                [PathBuf::from("/Applications"), home.join("Applications")].iter().any(|dir| dir.join(format!("{app}.app")).is_dir())
-            } else {
-                programs.iter().any(|name| on_path(path, name).is_some())
-            }
-        })
-        .map(|(id, _, _)| (*id).to_owned())
-        .collect()
+    if cfg!(target_os = "macos") {
+        let home = crate::harness_tools::real_home();
+        detect_browsers_macos(&[PathBuf::from("/Applications"), home.join("Applications")])
+    } else if cfg!(target_os = "windows") {
+        detect_browsers_windows(&windows_roots())
+    } else {
+        detect_browsers_linux(path)
+    }
 }
 
 /// Whether two byte strings are equal, in time that depends on their
@@ -9100,6 +9212,38 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// "Pair again" for a browser whose pairing is gone (revoked: `bsk` then
+    /// answers `--replace` with "local device not found") makes an ordinary
+    /// link; one still paired is replaced; and where the pairings cannot be
+    /// read, or the manifest lists none, it is asked for as it is.
+    #[tokio::test]
+    async fn pairing_again_replaces_only_a_pairing_that_is_there() {
+        let dir = scratch("again");
+        let helper = |devices: &str| format!("#!/bin/sh\ncase \"$1 $2 $3\" in\n  \"daemon devices --json\") {devices};;\n  \"daemon pair --replace\") echo \"$4\" > \"$TMPDIR/how\"; echo https://pair.example/p/one;;\n  \"daemon pair \") echo plain > \"$TMPDIR/how\"; echo https://pair.example/p/two;;\n  *) exit 9;;\nesac\n");
+        let how = async |devices: &str, declared: bool| {
+            let runner = runner(&dir, "bsk", &helper(devices));
+            let mut pair = pair_spec();
+            pair.pair_replace_args = ["daemon", "pair", "--replace", "{browser_id}"].map(str::to_owned).to_vec();
+            if declared {
+                pair.devices_args = ["daemon", "devices", "--json"].map(str::to_owned).to_vec();
+            }
+            renew_host_proof(&runner.data).unwrap();
+            let proof = Some(HostProof(read_host_proof(&runner.data).unwrap()));
+            match runner.answer(IntegrationOp::ExtensionPairStart { pair, replace_browser_id: Some("b-1".into()), host_proof: proof }).await {
+                IntegrationResult::PairStarted { .. } => {}
+                other => panic!("{other:?}"),
+            }
+            std::fs::read_to_string(runner.profile_dir("your-browser", "studio").unwrap().join("tmp/how")).unwrap().trim().to_owned()
+        };
+        let device = |status: &str| format!("echo '[{{\"browser_id\":\"b-1\",\"status\":\"{status}\"}},{{\"browser_id\":\"b-2\",\"status\":\"active\"}}]'");
+        assert_eq!(how(&device("active"), true).await, "b-1");
+        assert_eq!(how(&device("revoked"), true).await, "plain");
+        assert_eq!(how("echo '[]'", true).await, "plain");
+        assert_eq!(how("echo broken; exit 2", true).await, "b-1", "not read: asked for as it is");
+        assert_eq!(how(&device("revoked"), false).await, "b-1", "a manifest from before `devices_args`");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn a_pairing_link_is_scrubbed_from_every_other_run() {
         let dir = scratch("scrub");
@@ -9245,10 +9389,112 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Every Chromium browser Your Browser pairs is found on each system
+    /// by where it is installed there, and Dia on macOS alone.
+    #[test]
+    fn every_chromium_browser_and_dia_are_found_where_each_system_keeps_them() {
+        let every = ["chrome", "edge", "arc", "brave", "vivaldi", "opera", "opera_gx", "chromium", "helium", "comet", "chrome_beta", "chrome_canary"];
+        assert_eq!(BROWSERS.iter().map(|b| b.id).collect::<Vec<_>>(), every, "in the order a choice lists them");
+        let dir = scratch("browsers");
+        // macOS: `<App>.app` folders in /Applications or ~/Applications.
+        let (system, user) = (dir.join("Applications"), dir.join("home/Applications"));
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        assert!(detect_browsers_macos(&[system.clone(), user.clone()]).is_empty());
+        for (i, b) in BROWSERS.iter().enumerate() {
+            let root = if i % 2 == 0 { &system } else { &user };
+            std::fs::create_dir_all(root.join(format!("{}.app", b.mac_app))).unwrap();
+        }
+        assert_eq!(detect_browsers_macos(&[system.clone(), user.clone()]), every);
+        std::fs::create_dir_all(user.join("Dia.app")).unwrap();
+        let mut with_dia = every.map(str::to_owned).to_vec();
+        with_dia.push("dia".into());
+        assert_eq!(detect_browsers_macos(&[system.clone(), user.clone()]), with_dia, "Dia last");
+        // A file named like an app is no app.
+        let lone = dir.join("lone");
+        std::fs::create_dir_all(&lone).unwrap();
+        std::fs::write(lone.join("Arc.app"), "").unwrap();
+        std::fs::create_dir_all(lone.join("Dia.app")).unwrap();
+        assert_eq!(detect_browsers_macos(&[lone]), ["dia"]);
+
+        // Linux: a program on PATH that can run.
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let path = OsString::from(bin.as_os_str());
+        assert!(detect_browsers_linux(&path).is_empty());
+        for name in ["google-chrome-stable", "microsoft-edge", "brave-browser-stable", "vivaldi", "opera-stable", "chromium-browser", "helium-browser", "google-chrome-beta"] {
+            let file = bin.join(name);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // One that cannot run is none.
+        std::fs::write(bin.join("dia"), "").unwrap();
+        assert_eq!(detect_browsers_linux(&path), ["chrome", "edge", "brave", "vivaldi", "opera", "chromium", "helium", "chrome_beta"], "Arc, Opera GX, Comet and Chrome Canary have no Linux build; Dia none");
+        assert!(detect_browsers_linux(&OsString::from("relative/bin")).is_empty(), "a relative PATH entry is never searched");
+
+        // Windows: the program under %LOCALAPPDATA%, %PROGRAMFILES% or
+        // %PROGRAMFILES(X86)%.
+        let (local, programs, x86) = (dir.join("Local"), dir.join("Program Files"), dir.join("Program Files (x86)"));
+        let roots = [local.clone(), programs.clone(), x86.clone()];
+        assert!(detect_browsers_windows(&roots).is_empty());
+        let put = |root: &Path, parts: &[&str]| {
+            let file = parts.iter().fold(root.to_path_buf(), |at, part| at.join(part));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "MZ").unwrap();
+            file
+        };
+        for (i, b) in BROWSERS.iter().enumerate() {
+            put(&roots[i % 3], b.windows[b.windows.len() - 1]);
+        }
+        assert_eq!(detect_browsers_windows(&roots), every);
+        // Opened by its own program with the page alone: no shell.
+        let opened = windows_launch(browser("edge").unwrap(), "https://microsoftedge.microsoft.com/addons/x", &roots).unwrap();
+        assert_eq!(opened.program, programs.join("Microsoft").join("Edge").join("Application").join("msedge.exe"));
+        assert_eq!((opened.args.as_slice(), opened.launcher), (&["https://microsoftedge.microsoft.com/addons/x".to_owned()][..], false));
+        // Opera's own program first, its launcher where that is all there is.
+        let opera_only = dir.join("opera-only");
+        let launcher = put(&opera_only, &["Programs", "Opera", "launcher.exe"]);
+        assert_eq!(windows_launch(browser("opera").unwrap(), "https://x", std::slice::from_ref(&opera_only)).unwrap().program, launcher);
+        let own = put(&opera_only, &["Programs", "Opera", "opera.exe"]);
+        assert_eq!(windows_launch(browser("opera").unwrap(), "https://x", &[opera_only]).unwrap().program, own);
+        assert!(windows_launch(browser("comet").unwrap(), "https://x", &[dir.join("nowhere")]).is_none());
+        // Dia is set up by its own integration: never opened here.
+        assert!(browser("dia").is_none() && browser_launcher("dia", "https://x", &path).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The checklist says the machine's browsers before the helper is
+    /// installed, so the sheet offers them before anything is set up.
+    #[tokio::test]
+    async fn a_machines_browsers_are_said_before_its_helper_is_installed() {
+        let dir = scratch("pair-before");
+        let mut runner = runner(&dir, "bsk", HELPER);
+        let bin = dir.join("browsers");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["brave", "google-chrome"] {
+            let file = bin.join(name);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        runner.path = OsString::from(bin.as_os_str());
+        let mut missing = pair_spec();
+        missing.run.program = "not-bsk".into();
+        match runner.answer(IntegrationOp::ExtensionPairPoll { pair: missing }).await {
+            IntegrationResult::PairStatus(status) => {
+                assert!(!status.helper_installed, "{status:?}");
+                if cfg!(target_os = "linux") {
+                    assert_eq!(status.detected_browsers, ["chrome", "brave"]);
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn browsers_are_found_without_failing() {
         let found = detected_browsers(&OsString::from("/nonexistent"));
-        assert!(found.iter().all(|b| b == "chrome" || b == "edge"));
+        assert!(found.iter().all(|b| browser(b).is_some() || b == "dia"), "{found:?}");
         assert!(browser_launcher("netscape", "https://x", &OsString::new()).is_none());
         assert!(store_url_ok("https://chromewebstore.google.com/detail/x").is_ok());
         for bad in ["http://x", "https://", "https://a b", "https://x\n", "file:///etc"] {
@@ -9568,6 +9814,51 @@ esac
         assert!(matches!(runner.answer(IntegrationOp::ExtensionPairRevoke { pair: revoking, browser_id: Some("edge-2".into()) }).await, IntegrationResult::Refused { .. }));
         assert!(!tmp.join("revoked").exists(), "no fall back to `revoke_args`: the other browsers stay paired");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The whole poll against what the released `bsk` prints: a health check
+    /// that exits 1 is still read, and `devices_args` says who is paired. A
+    /// manifest from before it, sent by an older hub, still polls.
+    #[tokio::test]
+    async fn the_real_bsk_is_polled_as_it_prints_and_exits() {
+        let dir = scratch("bsk-real");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../proto/tests/fixtures/bsk");
+        let script = |doctor: &str, exit: u8, browsers: &str, devices: &str| {
+            let at = |file: &str| fixtures.join(file).display().to_string();
+            format!("#!/bin/sh\ncase \"$*\" in\n  \"doctor --json\") cat '{}'; exit {exit};;\n  \"browsers --json\") cat '{}';;\n  \"daemon devices --json\") cat '{}';;\n  *) exit 9;;\nesac\n", at(doctor), at(browsers), at(devices))
+        };
+        let poll = async |script: String, pair: ExtensionPairSpec| match runner(&dir, "bsk", &script).answer(IntegrationOp::ExtensionPairPoll { pair }).await {
+            IntegrationResult::PairStatus(status) => status,
+            other => panic!("{other:?}"),
+        };
+        let mut pair = pair_spec();
+        pair.devices_args = ["daemon", "devices", "--json"].map(str::to_owned).to_vec();
+        let none = poll(script("0.6.0-doctor-0-browsers.json", 1, "0.6.0-browsers-0.json", "0.6.0-browsers-0.json"), pair.clone()).await;
+        assert!(none.daemon_running && !none.extension_connected && !none.paired, "{none:?}");
+        let three = script("0.6.0-doctor-5-browsers.json", 0, "0.6.0-browsers-3.json", "0.6.0-devices-2-of-3-paired.json");
+        let some = poll(three.clone(), pair).await;
+        assert_eq!(some.browsers.iter().map(|b| (b.browser_id.as_deref().unwrap(), b.paired)).collect::<Vec<_>>(), [("57e2befb", false), ("91aa8bce", true), ("940da8ca", true)], "{some:?}");
+        let before = poll(three, pair_spec()).await;
+        assert!(before.extension_connected && before.browsers.len() == 3 && !before.paired, "{before:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Opera ends 24 having handed the page to its open window: opened.
+    /// Nothing else is taken for it.
+    #[test]
+    fn only_operas_own_handing_on_is_no_failure() {
+        for browser in ["opera", "opera_gx"] {
+            assert!(store_opened(browser, false, false, Some(24)), "{browser}");
+            assert!(store_opened(browser, false, true, Some(0)), "{browser}");
+            for code in [Some(1), Some(2), Some(21), Some(127), None] {
+                assert!(!store_opened(browser, false, false, code), "{browser} {code:?}: a real failure");
+            }
+            assert!(!store_opened(browser, true, false, Some(24)), "{browser}: a launcher's 24 is its own failure");
+        }
+        for browser in BROWSERS.iter().map(|b| b.id).filter(|id| !id.starts_with("opera")) {
+            assert!(!store_opened(browser, false, false, Some(24)), "{browser}: 24 is a failure");
+            assert!(store_opened(browser, false, true, Some(0)), "{browser}");
+        }
     }
 
     #[test]
@@ -16465,6 +16756,31 @@ esac
         crate::test_files::write_executable(&runner.bin().join("telegram-mcp"), "#!/bin/sh\nexit 0\n");
         assert_eq!(refused(&held), None, "a program of its own");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn launch_env_on_windows_forwards_what_chromium_needs_and_nothing_else() {
+        let all = |name: &str| Some(format!("v-{name}"));
+        let got: Vec<&str> = launch_env(true, all).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(got, ["PATH", "SystemRoot", "windir", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "ProgramData", "HOMEDRIVE", "HOMEPATH"]);
+        // Never the Unix desktop's variables, nor anything outside the list.
+        for unix_only in ["HOME", "DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "SECRET"] {
+            assert!(!got.contains(&unix_only), "{unix_only} is not forwarded on Windows");
+        }
+        // Each keeps its value; one the node does not have is left out.
+        let some = |name: &str| (name == "SystemRoot" || name == "TEMP").then(|| format!("v-{name}"));
+        assert_eq!(launch_env(true, some), vec![("SystemRoot", "v-SystemRoot".to_string()), ("TEMP", "v-TEMP".to_string())]);
+    }
+
+    #[test]
+    fn launch_env_on_unix_is_unchanged() {
+        let all = |name: &str| Some(format!("v-{name}"));
+        let got: Vec<&str> = launch_env(false, all).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(got, ["PATH", "HOME", "USER", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"]);
+        for windows_only in ["SystemRoot", "USERPROFILE", "APPDATA", "TEMP"] {
+            assert!(!got.contains(&windows_only), "{windows_only} is not forwarded on Unix");
+        }
+        assert!(launch_env(false, |_| None).is_empty());
     }
 }
 
