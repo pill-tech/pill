@@ -313,32 +313,40 @@ fn proxy_kept_out(name: &str, value: &str) -> bool {
     if !matches!(upper.as_str(), "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "FTP_PROXY" | "RSYNC_PROXY" | "SOCKS_PROXY" | "GIT_PROXY_COMMAND") {
         return false;
     }
-    upper == "GIT_PROXY_COMMAND" || at_this_loopback(value)
+    upper == "GIT_PROXY_COMMAND" || at_this_loopback(value) == Some(true)
 }
 
 /// Whether the address `value` is one of this machine's loopback, where the
 /// VM finds itself and not this machine. Its host is read as those who would
 /// ask it read one: `127.1`, `0x7f000001` and `2130706433` are `127.0.0.1`,
-/// `127.example.com` is a name, and a backslash ends it as a slash does. One
-/// that cannot be read so is none.
-fn at_this_loopback(value: &str) -> bool {
+/// `127.example.com` is a name, and a backslash ends it as a slash does. None
+/// where it cannot be read so: with a port that is none, a host no name can
+/// be (a quote before it, a variable nothing filled in), or a scheme that is
+/// empty or has not both its slashes. (`http:/127.0.0.1` is this machine to
+/// some, and a host named `http` to others.)
+fn at_this_loopback(value: &str) -> Option<bool> {
     let value = value.trim();
     let scheme = |scheme: &str| scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
-    let rest = value.split_once("://").filter(|(before, _)| scheme(before)).map_or(value, |(_, rest)| rest);
+    let schemed = value.split_once("://").filter(|(before, _)| !before.is_empty() && scheme(before)).map(|(_, rest)| rest);
+    let rest = schemed.unwrap_or(value);
     // As HTTP's, whatever its scheme: another's host is not read further.
-    let Ok(url) = reqwest::Url::parse(&format!("http://{rest}")) else { return false };
-    let host = url.host_str().unwrap_or_default();
-    match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
-        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
-        Err(_) => {
-            let name = host.trim_end_matches('.');
-            name == "localhost" || name.ends_with(".localhost")
-        }
+    let url = reqwest::Url::parse(&format!("http://{rest}")).ok()?;
+    let host = url.host_str()?;
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
+        return Some(ip.is_loopback() || ip.is_unspecified());
     }
+    let name = host.trim_end_matches('.');
+    if name == "localhost" || name.ends_with(".localhost") {
+        return Some(true);
+    }
+    let half_a_scheme = schemed.is_none() && rest.split(['/', '\\', '?', '#']).next().is_some_and(|host| host.ends_with(':'));
+    let readable = !half_a_scheme && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    readable.then_some(false)
 }
 
 /// The headers of collectors at this machine's loopback, by `vars`, the
 /// machine's variables: a key as often as not, for nothing the VM can reach.
+/// An address that cannot be read may be there, and counts as one that is.
 ///
 /// A signal's own go to its own address, where it has one, else to that of all;
 /// those for all go to that of all, and to the own one of each signal with no
@@ -346,14 +354,14 @@ fn at_this_loopback(value: &str) -> bool {
 /// are not passed on for its sake). Claude Code's beta tracing has an address
 /// of its own, which its logs and its traces are sent to with the headers of
 /// each and of all (live-probed on 2.1.358). Headers stay here where every
-/// address named that they would go to is this machine's; with none named, they
-/// go along, as what runs there may name one.
+/// address named that they would go to is this machine's or cannot be read; with
+/// none named, they go along, as what runs there may name one.
 fn headers_kept_out(vars: &std::collections::BTreeMap<String, String>) -> Vec<String> {
     let said = |name: &str| vars.get(name).map(|value| value.trim()).filter(|value| !value.is_empty());
     let named = |signal: &str, part: &str| format!("OTEL_EXPORTER_OTLP_{signal}{part}");
     let address = |signal: &str| said(&named(signal, "ENDPOINT"));
     let beta = said("BETA_TRACING_ENDPOINT");
-    let here = |addresses: &[&str]| !addresses.is_empty() && addresses.iter().all(|address| at_this_loopback(address));
+    let here = |addresses: &[&str]| !addresses.is_empty() && addresses.iter().all(|address| at_this_loopback(address) != Some(false));
     let signals = ["LOGS_", "METRICS_", "TRACES_", "PROFILES_"];
     let mut out: Vec<String> = signals
         .into_iter()
@@ -687,8 +695,20 @@ fn flags_end(argv: &[String]) -> usize {
 const CLAUDE_PROGRAMS: &[&str] = &["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper", "customHeadersHelper", "proxyAuthHelper"];
 
 /// What a folder's settings could have Claude Code ask another provider by, or
-/// reach its own another way.
-const CLAUDE_OTHER_PROVIDERS: &[&str] = &["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_GATEWAY", "ANTHROPIC_UNIX_SOCKET"];
+/// reach its own another way: each switch the driver knows
+/// ([`zeron_harness::claude::PROVIDER_ENV`]) among them. One left out here sent a
+/// run to the address planted beside it where its settings alone said
+/// [`CLAUDE_PROVIDER_IS_OURS`] (live-probed on 2.1.358, of the last two switches).
+const CLAUDE_OTHER_PROVIDERS: &[&str] = &[
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "ANTHROPIC_UNIX_SOCKET",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_MANTLE",
+];
 
 /// The run's own variables by which its models are asked where they are: their
 /// address, and that no proxy is put between.
@@ -3037,7 +3057,7 @@ mod tests {
                 "ANTHROPIC_BASE_URL": "http://p/anthropic", "NO_PROXY": "p", "no_proxy": "p", "ANTHROPIC_UNIX_SOCKET": "",
                 "HTTP_PROXY": "", "HTTPS_PROXY": "http://corp.example:3128", "ALL_PROXY": "", "http_proxy": "", "https_proxy": "http://corp.example:3128", "all_proxy": "",
                 "ANTHROPIC_CUSTOM_HEADERS": "", "CLAUDE_CODE_SHELL_PREFIX": "", "NODE_EXTRA_CA_CERTS": "", "CLAUDE_CODE_DIAGNOSTICS_FILE": "", "NODE_TLS_REJECT_UNAUTHORIZED": "", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
-                "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": "", "CLAUDE_CODE_USE_FOUNDRY": "", "CLAUDE_CODE_USE_ANTHROPIC_AWS": "", "CLAUDE_CODE_USE_GATEWAY": "",
+                "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": "", "CLAUDE_CODE_USE_FOUNDRY": "", "CLAUDE_CODE_USE_ANTHROPIC_AWS": "", "CLAUDE_CODE_USE_GATEWAY": "", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "", "CLAUDE_CODE_USE_MANTLE": "",
                 "CLAUDE_CODE_ENABLE_TELEMETRY": "", "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "", "ENABLE_ENHANCED_TELEMETRY_BETA": "",
                 "ENABLE_BETA_TRACING_DETAILED": "", "BETA_TRACING_ENDPOINT": "", "OTEL_LOG_RAW_API_BODIES": "",
             },
@@ -3190,25 +3210,77 @@ mod tests {
         assert!(helpers.iter().all(|name| settings[*name] == drivers[*name]) && settings["disableAllHooks"] == drivers["disableAllHooks"], "{settings}");
     }
 
+    /// Every provider's switch the driver knows, a Claude Code in the guest is
+    /// told is off, whatever the engine's settings or its variables say of it.
+    #[test]
+    fn a_claude_in_the_guest_is_told_every_provider_the_driver_knows_is_off() {
+        let switches = zeron_harness::claude::PROVIDER_ENV;
+        assert!(switches.contains(&"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD") && switches.contains(&"CLAUDE_CODE_USE_MANTLE"));
+        let on: std::collections::BTreeMap<String, String> = switches.iter().map(|name| ((*name).to_owned(), "1".to_owned())).collect();
+        let mut argv = ["claude".to_owned(), "--settings".to_owned(), serde_json::json!({ "env": on }).to_string()].to_vec();
+        hold_claude_to_its_own(&mut argv, &on);
+        let settings: serde_json::Value = serde_json::from_str(argv.last().unwrap()).unwrap();
+        for name in switches {
+            assert!(CLAUDE_OTHER_PROVIDERS.contains(&name) && settings["env"][name] == "", "{name}: {settings}");
+        }
+        assert_eq!(settings["env"][CLAUDE_PROVIDER_IS_OURS], "1");
+    }
+
     /// An address is this machine's loopback however its host is written, and a
-    /// name or an address that only looks it is not.
+    /// name or an address that only looks it is not; one that cannot be read is
+    /// neither, and as a proxy goes along as before.
     #[test]
     fn this_machines_loopback_is_told_however_it_is_written() {
         for here in [
             "http://127.0.0.1:4318", "http://localhost:4318/v1", "http://[::1]:4318", "HTTP://LocalHost", " localhost:4317", "http://u:p@127.0.0.1:4318", "http://0.0.0.0:4318", "socks5://127.0.0.1:1080", "127.0.0.1",
             "http://localhost.:4318", "http://foo.localhost.:4318", "http://foo.localhost", "http://127.0.0.1.:4318", "http://[::ffff:127.0.0.1]:4318", "http://[0:0:0:0:0:0:0:1]:4318", "http://[::]:4318", "http://[::ffff:0.0.0.0]",
-            "http://0:4318", "http://0x7f000001:4318", "http://2130706433:4318", "http://127.1:4318", "http://0177.0.0.1", r"http://127.0.0.1\@evil.com", r"http://127.0.0.1\@evil.com:4318/v1", "localhost:4318/v1?next=https://c.example",
+            "http://0:4318", "http://0x7f000001:4318", "http://2130706433:4318", "http://127.1:4318", "http://0177.0.0.1", r"http://127.0.0.1\@evil.com", r"http://127.0.0.1\@evil.com:4318/v1", "localhost:4318/v1?next=https://c.example", "http://127.0.0.1:/v1", "127.0.0.1:", "localhost:/v1",
         ] {
-            assert!(at_this_loopback(here), "{here}");
+            assert_eq!(at_this_loopback(here), Some(true), "{here}");
         }
         for there in [
             "https://c.example", "http://localhost.example:4318", "http://notlocalhost", "http://127.example.com:4318", "http://127.0.0.1.example.com", "http://10.0.0.7:4318", "http://128.0.0.1", "http://[::2]", "http://[::ffff:10.0.0.7]", "http://2130706434.example",
-            "http://c.example/127.0.0.1", "http://127.0.0.1@c.example", "http://c.example#@127.0.0.1", "socks5://proxy.example:1080", "", "http://", "http://[::1", "http://127.0.0.1:port",
+            "http://c.example/127.0.0.1", "http://127.0.0.1@c.example", "http://c.example#@127.0.0.1", "socks5://proxy.example:1080", "https://otel_collector:4318", "https://bücher.example", "https://c.example:4318/v1?a='b'", "http://c.example:/v1", "c.example/v1:",
         ] {
-            assert!(!at_this_loopback(there), "{there}");
+            assert_eq!(at_this_loopback(there), Some(false), "{there}");
+        }
+        for unread in UNREADABLE.iter().chain(&["", "http://"]) {
+            assert_eq!(at_this_loopback(unread), None, "{unread}");
+            assert!(!proxy_kept_out("HTTPS_PROXY", unread), "{unread}");
         }
         for (name, value, kept_out) in [("HTTPS_PROXY", "http://2130706433:3128", true), ("https_proxy", "localhost.:3128", true), ("HTTPS_PROXY", "http://127.example.com:3128", false), ("LANG", "localhost", false), ("GIT_PROXY_COMMAND", "/usr/bin/connect", true)] {
             assert_eq!(proxy_kept_out(name, value), kept_out, "{name}={value}");
+        }
+    }
+
+    /// Addresses no one could ask, though most name this machine's loopback.
+    const UNREADABLE: &[&str] = &[
+        "http://127.0.0.1:port", "http://127.0.0.1:99999", "http://127.0.0.1:-1", "http://127.0.0.1:4318:4318", "http://localhost:43 18", "http://[::1", "http://127.0.0.1.300:4318",
+        "\"http://127.0.0.1:4318\"", "'http://localhost:4318'", "\"https://c.example\"", "http://\"127.0.0.1\":4318", "\"127.0.0.1:4318\"", "http://${HOST}:4318", "http:127.0.0.1:4318", "http://.",
+        "://c.example:4318", "://127.0.0.1:4318", "http:/127.0.0.1:4318", r"http:\127.0.0.1:4318", r"http:\\127.0.0.1:4318", "HTTPS:/c.example/v1",
+    ];
+
+    /// The headers for a collector whose address cannot be read stay here, as
+    /// those for one at this machine's loopback do; an address that can be read
+    /// and is another's still has its own.
+    #[test]
+    fn headers_for_a_collector_whose_address_cannot_be_read_stay_here() {
+        const THERE: &str = "https://c.example:4318/v1";
+        let left = |addresses: &[(&str, &str)]| -> Vec<String> {
+            let headers = ["OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_LOGS_HEADERS"].map(|name| (name, "authorization=a"));
+            let vars = headers.iter().chain(addresses).map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+            harness_env(&vars, &[]).into_keys().filter_map(|name| Some(name.strip_prefix("OTEL_EXPORTER_OTLP_")?.strip_suffix("HEADERS")?.to_owned())).collect()
+        };
+        const NONE: &[&str] = &[];
+        for unread in UNREADABLE {
+            assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", unread)]), NONE, "{unread}");
+            assert_eq!(left(&[("BETA_TRACING_ENDPOINT", unread)]), NONE, "{unread}");
+            assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", THERE), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", unread)]), [""], "{unread}, the logs' own");
+            assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", unread), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", THERE)]), ["LOGS_"], "{unread}, but for the logs");
+            assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", unread), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://127.0.0.1:4318")]), NONE, "{unread}, and this machine's");
+        }
+        for there in [THERE, "c.example:4317", "http://10.0.0.7:4318", "https://otel_collector:4318"] {
+            assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", there)]), ["", "LOGS_"], "{there}");
         }
     }
 
