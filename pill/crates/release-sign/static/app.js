@@ -210,6 +210,10 @@ function release() {
   const path = (what) => `/api/release/${version}/${what}`;
   const stages = { checking: "Checking", sign_manifest: "Ready to sign", sign_whats_new: "1 of 2 signed", signed: "2 of 2 signed", publishing: "Publishing", published: "Published", failed: "Failed" };
   const turns = { checking: 0, sign_manifest: 1, sign_whats_new: 2, signed: 3, publishing: 3, published: 4, failed: 0 };
+  // The oldest iOS and Android app the release's web UI runs in, when this
+  // page's address says one: /r/1.2.3?min_native_version=1.0.2. The console
+  // checks it, and it is shown before anything is signed.
+  const oldest = new URLSearchParams(location.search).get("min_native_version");
   let now = null;
 
   const signed = (step, by) => {
@@ -227,6 +231,7 @@ function release() {
     $("seq").textContent = summary.seq;
     const { min, max } = summary.protocol_range;
     $("protocol").textContent = min === max ? min : `${min} to ${max}`;
+    $("oldest-app").textContent = summary.min_native_version ?? "Any";
     $("expires").textContent = new Date(summary.expires_at * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
     const { files } = summary;
     $("files").querySelector("b").textContent = `${files.length} files, ${mb(files.reduce((sum, file) => sum + file.size, 0))}`;
@@ -314,7 +319,7 @@ function release() {
 
   on($("prepare"), async () => {
     $("plan").hidden = true;
-    show(await post(path("prepare"), {}));
+    show(await post(path("prepare"), oldest === null ? {} : { manifest: { min_native_version: oldest } }));
   });
   for (const what of ["sign-manifest", "sign-whats-new"]) {
     on($(what), async () => show(await post(path(what), { session: now.session, assertion: await tap(now.ask) })));

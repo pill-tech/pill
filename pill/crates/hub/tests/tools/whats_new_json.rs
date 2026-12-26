@@ -74,6 +74,7 @@ fn publish_release(mirror: &Path, version: &str) {
         commit: "0".repeat(40),
         protocol_range: ProtocolRange { min: 1, max: pill_proto::wire::WIRE_VERSION },
         min_node_version: "0.1.0".into(),
+        min_native_version: None,
         interrupts_threads: None,
         node_version: String::new(),
         schema_version: 0,

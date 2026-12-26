@@ -94,6 +94,7 @@ fn release_of(version: &str, seq: u64, tarball: Vec<u8>, tweak: impl FnOnce(&mut
         commit: "test".into(),
         protocol_range: ProtocolRange { min: 1, max: 1 },
         min_node_version: "0.1.0".into(),
+        min_native_version: None,
         interrupts_threads: None,
         node_version: String::new(),
         schema_version: 0,

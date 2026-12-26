@@ -664,6 +664,7 @@ fn manifest(interrupts_threads: Option<bool>, node_version: &str) -> pill_releas
         commit: String::new(),
         protocol_range: pill_release::manifest::ProtocolRange { min: 2, max: 4 },
         min_node_version: "0.1.0".into(),
+        min_native_version: None,
         schema_version: 0,
         notes: String::new(),
         interrupts_threads,

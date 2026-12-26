@@ -26,7 +26,7 @@ don't get backports, so run the latest release.
 
 No client-side telemetry, no analytics SDKs, no crash reporting. Nothing below is sent until you set
 up the thing it belongs to, apart from the hub's own update checks, the desktop app's daily update
-check, a node's download of its Isolated VM guest image and of the agent CLIs that run in it, the
+check, the mobile apps' checks for newer screens, a node's download of its Isolated VM guest image and of the agent CLIs that run in it, the
 hub's download of `pill-node` for a
 cloud sandbox that lacks it, and the update checks for the agent CLIs a node has installed.
 
@@ -62,6 +62,32 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   closely those counts show when it was running. It never stores the IP address itself or
   anything that names your hub; individual counts are kept for about 90 days (see
   `https://pill.dev/privacy/`).
+- **The mobile apps' screens (`releases.pill.dev`).** The iOS and Android apps carry their screens (the
+  web app) inside them. Versions that can update those screens (1.0.0 cannot) ask for a newer signed
+  copy about two seconds after they start, when you come back to the app and the last check was five
+  minutes ago or more, and when you press **Check now**. They fetch the signed release manifest and its
+  signature from `releases.pill.dev` alone: for a store build,
+  `https://releases.pill.dev/channels/stable.json` and `stable.json.sig`. When it names newer screens
+  the app can run, the app downloads them by itself in the background, on any connection, mobile data
+  included, and only then says that an update is ready; nothing changes until you press **Update**.
+  They come from `releases.pill.dev`, or, when that fails, from `github.com/pill-tech/pill/releases`,
+  which GitHub serves from `release-assets.githubusercontent.com` or `objects.githubusercontent.com`.
+  Each of these is a plain HTTPS `GET` whose `User-Agent` header names only the app's version
+  (`pill-mobile/<version>`): the app sends no cookie, no account, device or installation ID, and no
+  hardware or OS details. `releases.pill.dev` counts each manifest check and each download, not the
+  signature's: the release track, the release downloaded, the country and the same three changing
+  hashes of your IP address as **Software updates** above. Of the `User-Agent` it keeps at most that a
+  mobile app asked, never the header itself or the app's version, and it never stores the IP address
+  itself. There is no setting to turn the check off yet. The F-Droid build has none of this: the
+  updater and its addresses are left out when that app is built, and its screens change only with a new
+  version of the app.
+
+  Only screens are ever replaced, never the app's own native code. Before a downloaded file is unpacked,
+  the app checks the manifest's signature against the release keys built into it (for a store build, the
+  `stable` track's alone, which are kept on hardware security keys), its track, its expiry date and that
+  it is no older than one already seen, and then the file's exact size and SHA-256. The new screens are
+  unpacked beside the old ones and switched to whole. If they do not start, the app goes back to the ones
+  before, or to those it was installed with, and does not try that copy again.
 - **Isolated VM guest image (`releases.pill.dev`).** On by default, as the Isolated VM is. A node
   whose Isolated VM is on, and whose machine has the hypervisor and VM runtime but no guest image
   yet, downloads the signed guest image

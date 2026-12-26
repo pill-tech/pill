@@ -185,6 +185,12 @@ try {
   await look("release-checking");
   await offline(false);
   await ready("sign-manifest", 60_000);
+  assert.equal(await text("oldest-app"), "Any");
+  // An address that names the oldest app has it checked, shown and signed.
+  await go("/r/1.2.3?min_native_version=1.0.2");
+  await click("prepare");
+  await ready("sign-manifest", 60_000);
+  assert.equal(await text("oldest-app"), "1.0.2");
   await look("release-checked");
   // A hash cut to fit a phone is copied whole.
   await page.cdp.send("Browser.grantPermissions", { origin: `https://${RP}`, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });

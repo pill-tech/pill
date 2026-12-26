@@ -23,8 +23,45 @@ export const GENERATED = {
   android: resolve(MOBILE, "android/app/src/main/assets/capacitor.config.json"),
 };
 
-/** A `<script>` or stylesheet loaded from another origin: App Review (2.5.2) and the bundled-only rule both refuse it. */
-const REMOTE_CODE = /<(?:script|link)\b[^>]*\b(?:src|href)\s*=\s*["']?(?:https?:)?\/\//i;
+// The start of a tag, one attribute of it (its name, then its value quoted either way or not at all), and an address
+// that is a plain path of the app's own: pack-web-ui.py's TAG, ATTRIBUTE and OWN_PATH, letter for letter, read by the
+// same few lines (pill/scripts/tests/pack-web-ui.sh holds the two alike). Spaces are HTML's own five.
+const TAG = /<([a-zA-Z][^\t\n\f\r />]*)/;
+const ATTRIBUTE = /[\t\n\f\r /]*(=?[^\t\n\f\r />=]*)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]*)))?/;
+const OWN_PATH = /(?:\.{0,2}\/)?[A-Za-z0-9._@~+-]+(?:\/[A-Za-z0-9._@~+-]+)*/;
+
+/**
+ * Why a page may run code or styles that are not the app's own files, in words; null when it cannot. App Review (2.5.2)
+ * and the bundled-only rule both refuse one.
+ *
+ * Every `<` before a letter is read as a tag, in a comment or a script's text too: each tag a browser sees is among
+ * them, whatever it makes of the rest. And an address is taken only as a plain path, so none needs decoding as a browser
+ * would (entities, backslashes, spaces, a scheme).
+ */
+export function foreignCode(html) {
+  const attribute = new RegExp(ATTRIBUTE, "y");
+  const ownPath = new RegExp(`^(?:${OWN_PATH.source})$`);
+  for (const found of html.matchAll(new RegExp(TAG, "g"))) {
+    const tag = found[1].toLowerCase();
+    let at = found.index + found[0].length;
+    let own = false;
+    if (["base", "iframe", "frame", "object", "embed"].includes(tag)) return `holds a <${tag}>`;
+    while (at < html.length && html[at] !== ">") {
+      attribute.lastIndex = at;
+      const read = attribute.exec(html);
+      at = attribute.lastIndex;
+      const name = read[1].toLowerCase();
+      const value = read[2] ?? read[3] ?? read[4] ?? "";
+      if (name.startsWith("on")) return `holds a handler (${name}) of its own`;
+      if ((tag === "script" && ["src", "href", "xlink:href"].includes(name)) || (tag === "link" && name === "href")) {
+        if (!ownPath.test(value)) return `loads ${JSON.stringify(value)}, which may be from another origin`;
+        own = true;
+      }
+    }
+    if (tag === "script" && !own) return "holds a script of its own, which may load one from another origin";
+  }
+  return null;
+}
 
 /** What is wrong with a web build folder, in words; empty when it may be bundled. */
 export function webBuildProblems(dist) {
@@ -32,8 +69,15 @@ export function webBuildProblems(dist) {
   const index = join(dist, "index.html");
   if (!existsSync(index)) return [`${dist} has no index.html`];
   const problems = [];
-  const html = readFileSync(index, "utf8");
-  if (REMOTE_CODE.test(html)) problems.push("index.html loads a script or stylesheet from another origin: the app bundles everything");
+  let html;
+  try {
+    html = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(index));
+  } catch {
+    // A browser takes a UTF-16 page as one, whose tags would not be read here.
+    return ["index.html is not UTF-8"];
+  }
+  const foreign = foreignCode(html);
+  if (foreign) problems.push(`index.html ${foreign}: the app bundles everything`);
   if (!/<script\b[^>]*type=["']module["'][^>]*src=["']\/?assets\//i.test(html)) problems.push("index.html names no bundled module script under assets/");
   const assets = join(dist, "assets");
   if (!existsSync(assets) || readdirSync(assets).length === 0) problems.push("dist/assets is empty");

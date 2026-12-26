@@ -7,7 +7,7 @@
 //!     [--channel stable|redpill] [--expires-days 30] [--commit <sha>]
 //!     [--notes <text> | --notes-file <f> | --whats-new <changelog.json>]
 //!     [--base-url https://releases.pill.dev] [--repo pill-tech/pill] [--protocol 1..1]
-//!     [--min-node-version <v>] [--schema-version <n>] [--now <unix>] [--no-attestation] [--github-release]
+//!     [--min-node-version <v>] [--min-native-version <v>] [--schema-version <n>] [--now <unix>] [--no-attestation] [--github-release]
 //!     [--interrupts-threads | --no-interrupts-threads] [--node-version <v>] [--node-manifest <f> [--node-seq <n>]]
 //!     [--deny-self-hosted-runners]
 //! pill-release sign <vX.Y.Z> --dist <dir> --seq <n> --commit <sha> --unsigned …
@@ -95,7 +95,7 @@ use std::process::{Command, ExitCode};
 use pill_release::github_notes::render_github_release_notes;
 use pill_release::keygen;
 use pill_release::keys::{self, test};
-use pill_release::manifest::{Artifact, Manifest, ProtocolRange, MANIFEST_SCHEMA};
+use pill_release::manifest::{is_native_version, web_ui_name, Artifact, Manifest, ProtocolRange, MANIFEST_SCHEMA, WEB_UI_KIND};
 use pill_release::root::{Root, RootKey, ROOT_NAMESPACE, ROOT_SCHEMA};
 use pill_release::sshsig::{sign_ed25519, PublicKey};
 use pill_release::trust::{self, sha256_file, Check, TrustState};
@@ -107,7 +107,7 @@ const DEFAULT_REPO: &str = "pill-tech/pill";
 
 const VALUED: &[&str] = &[
     "dist", "seq", "key", "test-key", "channel", "expires-days", "commit", "notes-file", "base-url", "repo", "protocol",
-    "min-node-version", "schema-version", "now", "manifest", "sig", "root", "state", "current", "artifact", "bucket", "threshold",
+    "min-node-version", "min-native-version", "schema-version", "now", "manifest", "sig", "root", "state", "current", "artifact", "bucket", "threshold",
     "notes", "whats-new", "whats-new-sig", "version", "node-version", "node-manifest", "node-seq",
     "signer-workflow", "source-digest", "bundle",
 ];
@@ -325,8 +325,12 @@ fn parse_sums(text: &str) -> Result<Vec<(String, String)>, String> {
 /// `pill-v1.2.3-linux-x86_64.tar.gz` → (`cli`, `linux`, `x86_64`);
 /// `pill-desktop-v1.2.3-macos-universal.tar.gz` → (`desktop`, …); an
 /// installer (`.dmg`, `.AppImage`, `.deb`, `.rpm`; `.msi` for an older
-/// release's manifest) → (`installer`, …).
+/// release's manifest) → (`installer`, …); the mobile apps' web UI,
+/// `pill-web-ui-v1.2.3.zip` → (`web-ui`, `any`, `any`).
 fn classify(name: &str, version: &str) -> Option<(String, String, String)> {
+    if name == web_ui_name(version) {
+        return Some((WEB_UI_KIND.into(), "any".into(), "any".into()));
+    }
     let v = format!("-v{version}-");
     let (prefix, rest) = name.split_once(&v)?;
     let (target, ext) = rest.split_once('.')?;
@@ -499,6 +503,17 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         }
         None => String::new(),
     };
+    // The oldest iOS or Android app the web UI runs in, when said.
+    let min_native_version = match args.one("min-native-version") {
+        Some(v) => {
+            let plain = v.strip_prefix('v').unwrap_or(v);
+            if !is_native_version(plain) {
+                return Err(format!("--min-native-version: `{v}` is not an app's version (MAJOR.MINOR.PATCH alone)"));
+            }
+            Some(plain.to_owned())
+        }
+        None => None,
+    };
     let manifest = Manifest {
         schema: MANIFEST_SCHEMA,
         channel: channel.to_owned(),
@@ -510,6 +525,7 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         commit: given_commit.unwrap_or_default().to_owned(),
         protocol_range: ProtocolRange { min: pmin, max: pmax },
         min_node_version: args.one("min-node-version").unwrap_or("0.1.0").to_owned(),
+        min_native_version,
         schema_version: args.one("schema-version").unwrap_or("0").parse().map_err(|_| "--schema-version is a number")?,
         notes,
         interrupts_threads,
@@ -1070,6 +1086,17 @@ mod tests {
         assert_eq!(kind("pill-vm-gpl-sources-v1.2.3-linux-x86_64.tar").as_deref(), Some("vm-gpl-sources linux x86_64"));
         assert_eq!(kind("pill-v1.2.3-linux-x86_64.tar.gz").as_deref(), Some("cli linux x86_64"));
         assert_eq!(kind("pill-vm-image-v1.2.4-linux-x86_64.tar.gz"), None);
+    }
+
+    #[test]
+    fn the_web_ui_bundle_is_one_artifact_for_every_system() {
+        let kind = |name: &str| super::classify(name, "1.2.3").map(|(k, o, a)| format!("{k} {o} {a}"));
+        assert_eq!(kind("pill-web-ui-v1.2.3.zip").as_deref(), Some("web-ui any any"));
+        // Another version's, another form's, and one that names a system are not it.
+        for name in ["pill-web-ui-v1.2.4.zip", "pill-web-ui-v1.2.3.tar.gz", "pill-web-ui-v1.2.3-linux-x86_64.zip", "pill-web-ui-1.2.3.zip", "x-pill-web-ui-v1.2.3.zip"] {
+            assert_eq!(kind(name), None, "{name}");
+        }
+        assert_eq!(super::classify("pill-web-ui-v1.2.3-redpill.4.zip", "1.2.3-redpill.4").map(|c| c.0).as_deref(), Some("web-ui"));
     }
 
     #[test]

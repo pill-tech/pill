@@ -87,6 +87,7 @@ fn publish_as(mirror: &Path, version: &str, seq: u64, newest: bool, release: Pub
         commit: "0".repeat(40),
         protocol_range: ProtocolRange { min: 1, max: WIRE_VERSION },
         min_node_version: FROM.into(),
+        min_native_version: None,
         interrupts_threads: release.interrupts_threads,
         node_version: release.node_version.into(),
         schema_version: 0,

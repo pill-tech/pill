@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pill_release::manifest::is_native_version;
 use pill_release::trust::{Check, TrustState};
 use pill_release::{keys, Manifest, ProtocolRange, Version, WhatsNewFeed, MANIFEST_NAMESPACE, WHATS_NEW_NAMESPACE};
 use serde_json::{json, Value};
@@ -77,11 +78,14 @@ impl Drop for Release {
 }
 
 /// What the owner may say of the manifest.
-#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wanted {
     pub seq: Option<u64>,
     pub expires_days: Option<u64>,
+    /// The oldest iOS or Android app the release's web UI runs in, `X.Y.Z`.
+    /// Left out, any takes it.
+    pub min_native_version: Option<String>,
 }
 
 /// A stable release's version, as it is in a tag and in a path.
@@ -152,6 +156,9 @@ pub fn open(app: &Arc<App>, version: &str, wanted: Wanted) -> Result<Value, Refu
     }
     if wanted.expires_days.is_some_and(|days| !(1..=90).contains(&days)) {
         return Err(Refusal::bad("a manifest is good for 1 to 90 days"));
+    }
+    if wanted.min_native_version.as_deref().is_some_and(|v| !is_native_version(v)) {
+        return Err(Refusal::bad("the oldest app is a version of the iOS and Android apps (X.Y.Z)"));
     }
     let id = random_id()?;
     let mut held = app.release();
@@ -441,16 +448,19 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     if let Some(root) = &root {
         args.extend(["--root", root]);
     }
+    if let Some(min) = &wanted.min_native_version {
+        args.extend(["--min-native-version", min]);
+    }
     run(&config.pill_release, &args, dir.path(), LONG).await?;
 
     let path = dist.join("manifest.json");
     let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
     let manifest = Manifest::parse(&bytes).map_err(|err| err.to_string())?;
-    if manifest.version != version || manifest.channel != keys::STABLE_CHANNEL || manifest.commit != commit || manifest.manifest_seq != seq || manifest.protocol_range != protocol || manifest.artifacts.is_empty() {
+    if manifest.version != version || manifest.channel != keys::STABLE_CHANNEL || manifest.commit != commit || manifest.manifest_seq != seq || manifest.protocol_range != protocol || manifest.min_native_version != wanted.min_native_version || manifest.artifacts.is_empty() {
         return Err("pill-release made another manifest than the one asked for".into());
     }
     let files: Vec<Value> = manifest.artifacts.iter().map(|a| json!({ "name": a.name, "size": a.size, "sha256": a.sha256 })).collect();
-    let summary = json!({ "commit": commit, "seq": seq, "expires_at": manifest.expires_at, "protocol_range": manifest.protocol_range, "files": files, "notes": notes });
+    let summary = json!({ "commit": commit, "seq": seq, "expires_at": manifest.expires_at, "protocol_range": manifest.protocol_range, "min_native_version": manifest.min_native_version, "files": files, "notes": notes });
     Ok(Open { dir, manifest: bytes, feed, summary, manifest_by: None, feed_by: None, tries: 0 })
 }
 

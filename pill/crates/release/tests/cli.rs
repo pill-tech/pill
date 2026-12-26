@@ -418,6 +418,44 @@ fn sign_writes_whether_a_release_interrupts_threads_and_its_node_version() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The mobile apps' web UI is signed for and uploaded with the rest, and the
+/// oldest app it runs in is said only when it is given.
+#[test]
+fn a_release_signs_and_uploads_its_web_ui_and_says_the_oldest_app_it_runs_in() {
+    let dir = scratch("web-ui");
+    let (_, red) = roots(&dir);
+    let v = "1.7.0-redpill.1";
+    let name = format!("pill-web-ui-v{v}.zip");
+    std::fs::write(dir.join("dist").join(&name), b"the web ui").unwrap();
+    dist(&dir, v);
+    let read = || std::fs::read_to_string(dir.join("dist/manifest.json")).unwrap();
+
+    let out = sign(&dir, v, "redpill", &red, "redpill-primary", &[]);
+    assert!(out.ok, "{}", out.stderr);
+    assert!(!read().contains("min_native_version"), "{}", read());
+    let out = sign(&dir, v, "redpill", &red, "redpill-primary", &["--min-native-version", "v1.0.1"]);
+    assert!(out.ok, "{}", out.stderr);
+    assert!(read().contains("  \"min_node_version\": \"0.1.0\",\n  \"min_native_version\": \"1.0.1\",\n"), "{}", read());
+
+    let manifest = pill_release::Manifest::parse(read().as_bytes()).unwrap();
+    let ui = manifest.artifact("any", "any", "web-ui").expect("the web ui is in the manifest");
+    assert_eq!((ui.name.as_str(), ui.size), (name.as_str(), 10));
+    assert_eq!(ui.sha256, hex(&Sha256::digest(b"the web ui")));
+    assert_eq!(ui.url, format!("https://releases.pill.dev/v{v}/{name}"));
+
+    let out = publish(&dir, v, &red, &["--no-whats-new"]);
+    assert!(out.ok, "{}", out.stderr);
+    assert!(line_of(&out.stdout, &format!("s3://releases-pill-dev/v{v}/{name} ")) < line_of(&out.stdout, "s3://releases-pill-dev/channels/redpill.json "), "{}", out.stdout);
+
+    let before = read();
+    for bad in ["1.0", "", " 1.0.1", "1.0.1-rc.1", "1.0.1+abc", "vv1.0.1"] {
+        let out = sign(&dir, v, "redpill", &red, "redpill-primary", &["--min-native-version", bad]);
+        assert!(!out.ok && out.stderr.contains("--min-native-version"), "{bad:?}: {}", out.stderr);
+        assert_eq!(read(), before, "{bad:?}: nothing is written");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The `.14` manifest's 30 days: a hub-only release naming an older node
 /// build carries that build's manifest, re-signed to expire with it, so
 /// machines behind are never stranded while the release is offered.

@@ -624,6 +624,7 @@ pub(crate) mod testing {
             commit: "test".into(),
             protocol_range: ProtocolRange { min: 1, max: 1 },
             min_node_version: "0.1.0".into(),
+            min_native_version: None,
             schema_version: 0,
             notes: String::new(),
             interrupts_threads: None,

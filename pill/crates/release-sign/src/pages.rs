@@ -165,6 +165,7 @@ pub fn release(app: &App, version: &str) -> String {
 <div><dt>Channel</dt><dd>Stable</dd></div>
 <div><dt>Sequence</dt><dd id="seq"></dd></div>
 <div><dt>Protocol</dt><dd id="protocol"></dd></div>
+<div><dt>Oldest app</dt><dd id="oldest-app"></dd></div>
 <div><dt>Expires</dt><dd id="expires"></dd></div>
 <div><dt>Attestations</dt><dd>SLSA, every file</dd></div>
 </dl>

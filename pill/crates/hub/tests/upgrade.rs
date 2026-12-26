@@ -156,6 +156,7 @@ fn publish(mirror: &Path, version: &str, seq: u64, real: &Path, dies_after_s: Op
         commit: "0".repeat(40),
         protocol_range: ProtocolRange { min: 1, max: WIRE_VERSION },
         min_node_version: "0.0.1".into(),
+        min_native_version: None,
         interrupts_threads: None,
         node_version: String::new(),
         schema_version: 21,

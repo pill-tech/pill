@@ -35,6 +35,7 @@ fn publish(mirror: &Path, version: &str, seq: u64) {
         commit: "0".repeat(40),
         protocol_range: ProtocolRange { min: 1, max: WIRE_VERSION },
         min_node_version: FROM.into(),
+        min_native_version: None,
         interrupts_threads: None,
         node_version: String::new(),
         schema_version: 0,

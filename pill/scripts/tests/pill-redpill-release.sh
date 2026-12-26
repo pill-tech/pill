@@ -14,7 +14,8 @@
 # cua/ and the Isolated VM's helpers (all but an --allow-missing dry run;
 # the no-Home-Sandbox job_start recipe never leaves them out, and the macOS
 # build never inherits PILL_PACKAGE_ALLOW_MISSING) and a web app
-# built as their hub's version, a dry run that signs
+# built as their hub's version, the mobile apps' web UI packed from a checked
+# tarball's web app and never taken from --dist, a dry run that signs
 # a copy and uploads nothing, a publish's arguments and AWS environment (the
 # R2 keys alone), no sandbox left behind by a failed build, and --include-macos: this Mac's arch alone with parallel
 # codegen by default, every arch with one codegen unit for --all-arches or
@@ -187,6 +188,10 @@ case "$1 ${2:-}" in
     echo "keyperm=$(ls -l "$k" | cut -c1-10)" >>"$CALLS"
     echo "keyhead=$(head -n 1 "$k")" >>"$CALLS"
     echo "dist-files=$(cd "$d" && ls -1 | tr '\n' ' ')" >>"$CALLS"
+    for ui in "$d"/pill-web-ui-v*.zip; do
+      [ -f "$ui" ] || continue
+      echo "web-ui-in-release $(basename "$ui") $(python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); print("files=" + ",".join(z.namelist()), "of=" + z.read("assets/i.js").decode())' "$ui")" >>"$CALLS"
+    done
     for vm in "$d"/pill-vm-image-v*.tar.gz; do
       [ -f "$vm" ] || continue
       echo "vm-in-release $(basename "$vm") version=$(tar -xzOf "$vm" manifest.json | jq -r .version) files=$(tar -tzf "$vm" | sed 's#^\./##' | sort | tr '\n' ',')" >>"$CALLS"
@@ -321,6 +326,8 @@ case "$1" in
         mkdir -p "$(dirname "$box/s/$top/$b")"; printf bin >"$box/s/$top/$b"
       done
       printf '{"app_version":"%s"}\n' "$app" >"$box/s/$top/app/pill-build.json"
+      mkdir "$box/s/$top/app/assets"; printf '<!doctype html>' >"$box/s/$top/app/index.html"; printf 'x' >"$box/s/$top/app/assets/i.js"
+      mkdir "$box/s/$top/app/licenses"; printf 'OFL' >"$box/s/$top/app/licenses/OFL.txt"
       tar -czf "$box/ship/dist/$top.tar.gz" -C "$box/s" "$top"
       mkdir -p "$box/ship/app-dist"; printf '{"app_version":"%s"}\n' "$app" >"$box/ship/app-dist/pill-build.json"
       tar -czf "$box/out.tar.gz" -C "$box/ship" .
@@ -466,6 +473,9 @@ mkdist() { # dir version os-arch app [missing]
     fi ;;
   esac
   printf '<!doctype html>' >"$tmp/stage/$top/app/index.html"
+  # Its web app says which tarball it is of; less <missing>, too.
+  if [ "${5:-}" != app/assets ]; then mkdir "$tmp/stage/$top/app/assets"; printf '%s' "$3" >"$tmp/stage/$top/app/assets/i.js"; fi
+  if [ "${5:-}" != app/licenses ]; then mkdir "$tmp/stage/$top/app/licenses"; printf 'OFL' >"$tmp/stage/$top/app/licenses/OFL.txt"; fi
   printf '{"commit":null,"dirty":null,"app_version":"%s"}\n' "$4" >"$tmp/stage/$top/app/pill-build.json"
   tar -czf "$1/$top.tar.gz" -C "$tmp/stage" "$top"
 }
@@ -731,6 +741,39 @@ exits "  ... is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --d
 says "  ... naming cua/cua-driver" "$tmp/err" "has no cua/cua-driver"
 exits "a full Linux tarball is taken" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$dist" --key "$key" --dry-run
 says "  ... saying what was checked" "$tmp/out" "Cua Driver (cua/) and the Isolated VM's helpers, and a web app built as"
+# The mobile apps' web UI (pill/scripts/pack-web-ui.py): packed from a checked
+# tarball's own web app, summed and signed with the rest, never brought in.
+webui=pill-web-ui-v0.1.1-redpill.2.zip
+ui_files="files=assets/i.js,index.html,licenses/OFL.txt,pill-build.json"
+says "  ... and what its web UI was packed from" "$tmp/out" "web ui:    $webui, the web app in pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
+rm -rf "$tmp/uidist"
+mkdist "$tmp/uidist" 0.1.1-redpill.2 linux-aarch64 0.1.1-redpill.2
+mkdist "$tmp/uidist" 0.1.1-redpill.2 linux-x86_64 0.1.1-redpill.2
+mkdist "$tmp/uidist" 0.1.1-redpill.2 macos-aarch64 0.1.1-redpill.2
+printf 'not what the tarballs hold' >"$tmp/uidist/$webui"
+printf 'an earlier cut' >"$tmp/uidist/pill-web-ui-v0.1.1-redpill.1.zip"
+: >"$log"
+exits "a --dist that brings a web UI of its own" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/uidist" --key "$key" --dry-run
+says "  ... ships the Linux x86_64 tarball's, and no other" "$log" "web-ui-in-release $webui $ui_files of=linux-x86_64"
+holds "  ... one web UI alone" test "$(grep -c '^web-ui-in-release' "$log")" = 1
+holds "  ... packed before the sums" first_before "$log" "pill-release sums --dist $(sed -n 's/^pill-release sums --dist //p' "$log")" "web-ui-in-release $webui $ui_files of=linux-x86_64"
+holds "  ... --dist left as it was" test "$(cat "$tmp/uidist/$webui")" = "not what the tarballs hold"
+says_not "  ... and no app named too old for it" "$log" "--min-native-version"
+rm "$tmp/uidist"/*linux-x86_64*
+: >"$log"
+exits "with no Linux x86_64 tarball" 0 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/uidist" --key "$key" --min-native-version v1.0.1 --dry-run
+says "  ... the first there gives the web UI" "$log" "web-ui-in-release $webui $ui_files of=linux-aarch64"
+says "  ... and --min-native-version is signed" "$log" " --min-native-version 1.0.1"
+for v in 1.0 1.0.1-redpill.1 latest ""; do
+  exits "--min-native-version '$v' is refused" 2 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/uidist" --key "$key" --min-native-version "$v" --dry-run
+done
+for missing in assets licenses; do
+  rm -rf "$tmp/uidist"; mkdist "$tmp/uidist" 0.1.1-redpill.2 linux-x86_64 0.1.1-redpill.2 "app/$missing"
+  : >"$log"
+  exits "a web app with no $missing/ stops the release" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/uidist" --key "$key" --dry-run
+  says "  ... saying why" "$tmp/err" "pack-web-ui: $missing/ is missing or empty"
+  says_not "  ... before sums" "$log" "pill-release sums"
+done
 # A macOS one's per arch: libkrun where it runs (Apple silicon, universal),
 # Virtualization.framework's helper on every Mac.
 for missing in lib/libkrun.1.dylib pill-vm-krun pill-vm-darwin pill-vm-net cua/cua-driver lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
@@ -1004,6 +1047,8 @@ for a in ${FAKE_MAC_OUT-$want}; do
     printf 'x' >"$out/stage/$top/PillNode.app/Contents/$f"
   done
   cp "$app/index.html" "$app/pill-build.json" "$out/stage/$top/app/"
+  mkdir -p "$out/stage/$top/app/assets"; printf 'x' >"$out/stage/$top/app/assets/i.js"
+  mkdir -p "$out/stage/$top/app/licenses"; printf 'OFL' >"$out/stage/$top/app/licenses/OFL.txt"
   tar -czf "$out/dist/$top.tar.gz" -C "$out/stage" "$top"
 done
 echo "leg-end macos $(date +%s)" >>"$CALLS"
@@ -2401,7 +2446,7 @@ says_not "  ... nor its sources" "$log" "pill-vm-source"
 mr="$tmp/movedrepo"
 mkdir -p "$mr/pill/scripts"
 copy_inputs "$mr"
-cp "$script" "$vm_tool" "$mr/pill/scripts/"
+cp "$script" "$vm_tool" "$here/pack-web-ui.py" "$mr/pill/scripts/"
 printf 'out/\ntarget/\n' >"$mr/.gitignore"
 git init -q "$mr"
 mr_commit() { git -C "$mr" add -A && git -C "$mr" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false commit -q -m "$1" && git -C "$mr" rev-parse HEAD; }
@@ -2849,7 +2894,7 @@ exits "a dry run with --harness-smoke-check checks it" 0 env PILL_HARNESS_SMOKE_
 says "  ... asked GitHub" "$log" "gh run list"
 
 # With the real pill-release (PILL_RELEASE_REAL, built): a redpill manifest
-# names both guest images and their sources, signed and verified.
+# names both guest images and their sources and the web UI, signed and verified.
 real="${PILL_RELEASE_REAL:-}"
 if [ -n "$real" ] && [ -x "$real" ] && command -v ssh-keygen >/dev/null 2>&1; then
   rd="$tmp/real"
@@ -2858,6 +2903,7 @@ if [ -n "$real" ] && [ -x "$real" ] && command -v ssh-keygen >/dev/null 2>&1; th
   cp "$tmp/rp"/pill-vm-*-v0.1.1-redpill.2-linux-*.* "$rd/dist/"
   ssh-keygen -q -t ed25519 -N '' -C redpill-test -f "$rd/key" >/dev/null
   check "real: a root of the test key" sh -c "'$real' root new --key '$rd/key.pub' >'$rd/root.json'"
+  check "real: the web UI" bash -c '. "$1"; pack_web_ui "$2" 0.1.1-redpill.2 "$3"' _ "$script" "$rd/dist" "$rd"
   check "real: sums" "$real" sums --dist "$rd/dist"
   check "real: signed for redpill" "$real" sign v0.1.1-redpill.2 --channel redpill --dist "$rd/dist" --seq 1 --key "$rd/key" --root "$rd/root.json" \
     --no-attestation --notes "test" --no-interrupts-threads
@@ -2869,6 +2915,10 @@ if [ -n "$real" ] && [ -x "$real" ] && command -v ssh-keygen >/dev/null 2>&1; th
     check "real: verified, the $a image against it" "$real" verify --manifest "$rd/dist/manifest.json" --channel redpill --root "$rd/root.json" \
       --artifact "$rd/dist/pill-vm-image-v0.1.1-redpill.2-linux-$a.tar.gz"
   done
+  check "real: the manifest names the web UI, for every system" jq -e \
+    '[.artifacts[] | select(.kind == "web-ui")] | length == 1 and (.[0] | .os == "any" and .arch == "any" and .name == "pill-web-ui-v0.1.1-redpill.2.zip")' "$rd/dist/manifest.json"
+  check "real: verified, the web UI against it" "$real" verify --manifest "$rd/dist/manifest.json" --channel redpill --root "$rd/root.json" \
+    --artifact "$rd/dist/pill-web-ui-v0.1.1-redpill.2.zip"
   printf 'x' >>"$rd/dist/pill-vm-image-v0.1.1-redpill.2-linux-x86_64.tar.gz"
   exits "real: an image changed after signing is refused" 1 "$real" verify --manifest "$rd/dist/manifest.json" --channel redpill --root "$rd/root.json" \
     --artifact "$rd/dist/pill-vm-image-v0.1.1-redpill.2-linux-x86_64.tar.gz"
@@ -3188,7 +3238,7 @@ cg_repo="$tmp/cg-repo"
 mkdir -p "$cg_repo/pill/scripts" "$cg_repo/pill/packaging" "$cg_repo/pill/changelog"
 # shellcheck disable=SC2046 # one path a word
 (cd "$here/../.." && tar --exclude=target --exclude='vm/image/out' -cf - $(bash "$vm_tool" key-paths)) | tar -xf - -C "$cg_repo"
-cp "$script" "$vm_tool" "$cg_repo/pill/scripts/"
+cp "$script" "$vm_tool" "$here/pack-web-ui.py" "$cg_repo/pill/scripts/"
 cp "$here/../packaging/harness-pins.json" "$cg_repo/pill/packaging/"
 cp "$feed" "$cg_repo/pill/changelog/redpill.json"
 git init -q "$cg_repo"

@@ -681,6 +681,7 @@ fn publish(version: &str) {
         commit: "0".repeat(40),
         protocol_range: pill_release::ProtocolRange { min: 1, max: pill_proto::wire::WIRE_VERSION },
         min_node_version: FROM.into(),
+        min_native_version: None,
         interrupts_threads: None,
         node_version: String::new(),
         schema_version: 0,

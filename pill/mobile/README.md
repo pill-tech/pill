@@ -14,6 +14,7 @@ mobile/
   scripts/sync-web.mjs                 check the web build, then `cap sync` it into both apps
   scripts/gen-push-vectors.mjs         write / check test-vectors/push-e2e-vectors.json (node:crypto)
   test-vectors/push-e2e-vectors.json   pill.push.v1 vectors every implementation must match byte for byte
+  test-vectors/ota-verify-vectors.json signed manifests an in-app web UI update takes or refuses (written by pill/crates/release/tests/ota_vectors.rs)
   ios/                                 Swift: app, PillNative plugin, notification service + share extensions
   android/                             Kotlin: app, PillNative plugin, FCM service (play flavor), quick-approve receiver
   fdroid/                              our own F-Droid repository: its landing page, and what publish-fdroid-repo.sh calls

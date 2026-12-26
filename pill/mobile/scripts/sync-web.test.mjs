@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { configProblems, webBuildProblems } from "./sync-web.mjs";
+import { configProblems, foreignCode, webBuildProblems } from "./sync-web.mjs";
 
 const page = (head) => `<!doctype html><html><head>${head}<script type="module" crossorigin src="/assets/index-abc.js"></script></head><body></body></html>`;
 
@@ -29,6 +29,25 @@ test("a missing or remote-loading web build is refused", () => {
   assert.match(webBuildProblems(dist(page('<link rel="stylesheet" href="//cdn.example.com/x.css">')))[0], /another origin/);
   assert.ok(webBuildProblems(dist("<html></html>")).some((p) => /no bundled module script/.test(p)));
   assert.ok(webBuildProblems(dist(page(""), [])).some((p) => /assets is empty/.test(p)));
+});
+
+// pill/scripts/tests/pack-web-ui.sh asks this and pack-web-ui.py about the same pages, more of them than here.
+test("a page that may run code that is not the app's own is refused, however it is written", () => {
+  for (const html of [
+    '<script src=" https://x.example/a.js"></script>',
+    '<script src="\t//x.example/a.js"></script>',
+    '<link rel="stylesheet" href=" https://x.example/a.css">',
+    '<script src="&#x68;ttps://x.example/a.js"></script>',
+    '<script data-x="a>b" src="https://x.example/a.js"></script>',
+    '<script src="\\\\x.example/a.js"></script>',
+    '<base href="https://x.example/">',
+    '<script type="module">import("https://x.example/a.js")</script>',
+  ]) {
+    assert.notEqual(foreignCode(html), null, html);
+    assert.match(webBuildProblems(dist(page(html)))[0], /^index\.html .*the app bundles everything$/s, html);
+  }
+  assert.equal(foreignCode(page('<link rel="icon" href="/favicon.svg" /><a href="https://pill.dev">')), null);
+  assert.deepEqual(webBuildProblems(dist(Buffer.from("\ufeff<script src='https://x.example/a.js'></script>", "utf16le"))), ["index.html is not UTF-8"]);
 });
 
 const GOOD = {

@@ -30,6 +30,10 @@
 #   rebuild (Linux) ---------------------------------------+-> reproduce
 #   rebuild-macos (each arch) -> repackage-macos-universal +
 #
+# Linux x86_64's build and rebuild each pack the mobile apps' signed web UI too
+# (pill-web-ui-v<version>.zip, pill/scripts/pack-web-ui.py), each from its own
+# build of the web app: reproduce compares it with the tarballs.
+#
 # reproduce is the one way through: it has no condition of its own, so it
 # is skipped when any build failed, and every job that signs, sums, attests or
 # drafts needs it to have succeeded (pill/scripts/tests/release-workflows.sh
@@ -200,6 +204,12 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       dry_run: ${{ steps.version.outputs.dry_run }}
       source_date_epoch: ${{ steps.version.outputs.source_date_epoch }}
+      # What the programs are built as (PILL_BUILD_VERSION is the version,
+      # PILL_GIT_SHA this) and the web app (PILL_APP_VERSION): the hub then says
+      # <version>+<sha12>, letter for letter what its web app says. A screen
+      # offers a reload whenever the two differ, so none is set alone.
+      git_sha: ${{ steps.version.outputs.git_sha }}
+      app_version: ${{ steps.version.outputs.app_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -261,8 +271,12 @@ jobs:
             fi
           done <<<"$versions"
           [ "$bad" = 0 ] || exit 1
+          # Exactly 12: --short=12 gives more where 12 are not enough to tell.
+          git_sha="$(git rev-parse HEAD | cut -c1-12)"
           {
             echo "version=$version"
+            echo "git_sha=$git_sha"
+            echo "app_version=$version+$git_sha"
             echo "tag=$tag"
             echo "dry_run=$dry"
             echo "commit_sha=$GITHUB_SHA"
@@ -509,6 +523,7 @@ jobs:
       - name: Build
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          PILL_APP_VERSION: ${{ needs.prepare.outputs.app_version }}
         run: |
           set -euo pipefail
           npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
@@ -615,6 +630,8 @@ jobs:
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
           OS: ${{ matrix.os }}
           PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
           PILL_CUA_SIGSTORE: require
@@ -626,6 +643,12 @@ jobs:
           PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
           PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
         run: bash pill/scripts/build-release.sh "$VERSION" "$OS" "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/out"
+      # The mobile apps' web UI, once: it is every system's.
+      - name: The web UI bundle
+        if: matrix.key == 'linux-x86_64'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 -I pill/scripts/pack-web-ui.py --dist "$RUNNER_TEMP/app-dist" --version "$VERSION" --out-dir "$RUNNER_TEMP/out/dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.key }}
@@ -702,6 +725,8 @@ jobs:
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
           PILL_MACOS_PART: ${{ matrix.arch }}
           PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
           PILL_CUA_SIGSTORE: require
@@ -845,6 +870,7 @@ jobs:
         working-directory: rebuild/source
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
+          PILL_APP_VERSION: ${{ needs.prepare.outputs.app_version }}
         run: |
           set -euo pipefail
           npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
@@ -874,6 +900,8 @@ jobs:
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
           OS: ${{ matrix.os }}
           PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
           PILL_CUA_SIGSTORE: require
@@ -885,6 +913,13 @@ jobs:
           PILL_TELEGRAM_API_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
           PILL_TELEGRAM_API_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
         run: bash pill/scripts/build-release.sh "$VERSION" "$OS" "$RUNNER_TEMP/app-dist" "$RUNNER_TEMP/second"
+      # The mobile apps' web UI, once: it is every system's.
+      - name: The web UI bundle
+        if: matrix.key == 'linux-x86_64'
+        working-directory: rebuild/source
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 -I pill/scripts/pack-web-ui.py --dist "$RUNNER_TEMP/app-dist" --version "$VERSION" --out-dir "$RUNNER_TEMP/second/dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rebuild-dist-${{ matrix.key }}
@@ -958,6 +993,8 @@ jobs:
         env:
           SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.source_date_epoch }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          PILL_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
           PILL_MACOS_PART: ${{ matrix.arch }}
           PILL_PACKAGE_ALLOW_MISSING: ${{ needs.prepare.outputs.dry_run == 'true' && '1' || '0' }}
           PILL_CUA_SIGSTORE: require
@@ -1068,22 +1105,23 @@ jobs:
         run: |
           set -euo pipefail
           export LC_ALL=C
-          # Every tarball a release has, by name: one that neither build made
-          # is a failure too, never two empty lists that agree.
+          # Every tarball a release has and its web UI, by name: one that neither
+          # build made is a failure too, never two empty lists that agree.
           for on in linux-aarch64 linux-x86_64 macos-aarch64 macos-universal macos-x86_64; do
             echo "pill-v$VERSION-$on.tar.gz"
           done >"$RUNNER_TEMP/want"
+          echo "pill-web-ui-v$VERSION.zip" >>"$RUNNER_TEMP/want"
           for side in first second; do
             (cd "$RUNNER_TEMP/$side" && find . -mindepth 1 | sed 's|^\./||' | sort) >"$RUNNER_TEMP/$side.names"
             if ! diff -u "$RUNNER_TEMP/want" "$RUNNER_TEMP/$side.names"; then
-              echo "::error::the $side build's tarballs are not the release's five"
+              echo "::error::the $side build's files are not the release's five tarballs and its web UI"
               exit 1
             fi
             (cd "$RUNNER_TEMP/$side" && xargs sha256sum <"$RUNNER_TEMP/want") >"$RUNNER_TEMP/$side.sums"
           done
           cat "$RUNNER_TEMP/first.sums"
           if ! diff -u "$RUNNER_TEMP/first.sums" "$RUNNER_TEMP/second.sums"; then
-            echo "::error::the rebuild differs from the build (the rebuilt tarballs are the rebuild-dist-* artifacts, the build's dist-*; compare with diffoscope)"
+            echo "::error::the rebuild differs from the build (the rebuilt files are the rebuild-dist-* artifacts, the build's dist-*; compare with diffoscope)"
             exit 1
           fi
           while read -r f; do cmp "$RUNNER_TEMP/first/$f" "$RUNNER_TEMP/second/$f"; done <"$RUNNER_TEMP/want"

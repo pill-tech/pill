@@ -22,6 +22,9 @@
 #   - what is released is on the default branch or on the one release/vX.Y.Z
 #     named as its tag, and the maintainers' keys are the default branch's, in
 #     release.yml, mirror.yml and deploy-app-pages.yml alike;
+#   - the hub and its web app are built as one version, letter for letter, in
+#     both builds; and the mobile apps' web UI is packed once a side, from that
+#     side's own web app;
 #   - the provenance attested is released with what it attests, once it is one
 #     Sigstore bundle of every file;
 #   - every build requires the bundled Cua Driver's Sigstore provenance, by a
@@ -259,6 +262,31 @@ for name in built | rebuilt:
     assert body.count("          PILL_CUA_SIGSTORE: require\n") == 1, f"{name} does not require Cua Driver's provenance"
     assert -1 < body.find(f"\n          bash {at}pill/scripts/ci/setup-cosign.sh\n") < body.index("        run: bash pill/scripts/build-release.sh "), f"{name} has no cosign"
 assert {n for n, j in jobs.items() if "run: bash pill/scripts/build-release.sh " in j.text} == built | rebuilt
+# One version for the hub (PILL_BUILD_VERSION+PILL_GIT_SHA) and its web app
+# (PILL_APP_VERSION): a screen offers a reload whenever the two differ.
+prepare = jobs["prepare"].text
+assert '          git_sha="$(git rev-parse HEAD | cut -c1-12)"\n' in prepare and '            echo "app_version=$version+$git_sha"\n' in prepare
+for out in ("git_sha", "app_version"):
+    assert f"      {out}: ${{{{ steps.version.outputs.{out} }}}}\n" in prepare, out
+stamps = {"PILL_BUILD_VERSION: ${{ needs.prepare.outputs.version }}", "PILL_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}"}
+for name in ("build", "build-macos", "rebuild", "rebuild-macos"):
+    assert stamps <= set(given(name)), f"{name}: the programs' version"
+for name in ("app", "rebuild"):
+    step = [s for s in re.split(r"^      - ", jobs[name].text, flags=re.M) if "npm --prefix pill/client/app run build\n" in s]
+    assert len(step) == 1 and "          PILL_APP_VERSION: ${{ needs.prepare.outputs.app_version }}\n" in step[0], f"{name}: the web app's version"
+assert text.count("client/app run build") == 2 and text.count("          PILL_APP_VERSION: ") == 2
+# The mobile apps' web UI: once a side, on the one leg, from that side's own
+# web app, into what it uploads.
+for name, out in (("build", "out"), ("rebuild", "second")):
+    steps = re.split(r"^      - ", jobs[name].text, flags=re.M)
+    at = [i for i, s in enumerate(steps) if "pack-web-ui.py" in s]
+    assert len(at) == 1, name
+    step = steps[at[0]]
+    assert "        if: matrix.key == 'linux-x86_64'\n" in step
+    assert f'run: python3 -I pill/scripts/pack-web-ui.py --dist "$RUNNER_TEMP/app-dist" --version "$VERSION" --out-dir "$RUNNER_TEMP/{out}/dist"\n' in step, name
+    assert ("        working-directory: rebuild/source\n" in step) == (name == "rebuild")
+    assert "build-release.sh" in steps[at[0] - 1] and f"          path: ${{{{ runner.temp }}}}/{out}/dist/*\n" in steps[at[0] + 1], name
+assert text.count("pack-web-ui.py") == 2
 # reproduce sets every tarball of one side beside the other's, by name.
 gate = [w for w, when in jobs["reproduce"].down if when is None]
 first, second = [w for w in gate if made[w] in built], [w for w in gate if made[w] in rebuilt]
@@ -510,12 +538,13 @@ step() { # <workflow> <job> <step>: its run block
 step "$workflow" reproduce "Byte for byte" >"$tmp/compare.sh"
 if [ -s "$tmp/compare.sh" ] && bash -n "$tmp/compare.sh"; then ok "reproduce: its step is found"; else bad "reproduce: its step is found"; fi
 rt="$tmp/rt"
-sides() { # both sides, the same five tarballs
+sides() { # both sides, the same five tarballs and web UI
   rm -rf "$rt"; mkdir -p "$rt/first" "$rt/second"
   local on
   for on in linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64 macos-universal; do
     printf 'bytes of %s' "$on" | tee "$rt/first/pill-v1.2.3-$on.tar.gz" >"$rt/second/pill-v1.2.3-$on.tar.gz"
   done
+  printf 'the web ui' | tee "$rt/first/pill-web-ui-v1.2.3.zip" >"$rt/second/pill-web-ui-v1.2.3.zip"
 }
 compare() { (cd "$tmp" && env RUNNER_TEMP="$rt" GITHUB_STEP_SUMMARY="$tmp/summary" VERSION=1.2.3 bash -e "$tmp/compare.sh"); }
 sides

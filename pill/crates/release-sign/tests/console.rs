@@ -715,6 +715,25 @@ async fn a_sequence_goes_past_the_live_releases_and_a_tagged_draft_is_of_its_tag
 }
 
 #[tokio::test]
+async fn the_oldest_app_a_release_runs_in_is_shown_and_signed_for() {
+    let site = site("oldest-app");
+    let said = site.prepare(json!({})).await;
+    assert_eq!((&said["stage"], &said["summary"]["min_native_version"]), (&json!("sign_manifest"), &Value::Null), "{said}");
+
+    let said = site.prepare(json!({ "min_native_version": "1.0.2" })).await;
+    assert_eq!((&said["stage"], &said["summary"]["min_native_version"]), (&json!("sign_manifest"), &json!("1.0.2")), "{said}");
+    // In the manifest the YubiKey is asked to sign, not in the page alone.
+    let work = std::fs::read_dir(site.dir.join("work")).unwrap().map(|e| e.unwrap().path().join("dist/manifest.json")).find(|p| p.is_file()).expect("the release's folder");
+    let bytes = std::fs::read(work).unwrap();
+    assert_eq!(pill_release::Manifest::parse(&bytes).unwrap().min_native_version.as_deref(), Some("1.0.2"));
+    assert_eq!(said["ask"]["challenge"], json!(pill_release::webauthn::challenge_text(pill_release::MANIFEST_NAMESPACE, &bytes).unwrap()));
+
+    for bad in ["", "1.0", "v1.0.2", " 1.0.2", "1.0.2-rc.1", "1.0.2+abc", "--unsigned"] {
+        assert_eq!(site.release("prepare", json!({ "manifest": { "min_native_version": bad } })).await.0, 400, "{bad:?}");
+    }
+}
+
+#[tokio::test]
 async fn five_signatures_that_do_not_verify_end_it_and_a_failed_publish_keeps_what_was_signed() {
     let site = site("fails");
     let key = test::webauthn_primary();

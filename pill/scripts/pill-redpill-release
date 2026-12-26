@@ -212,6 +212,10 @@
 #                         the build's own (<releases-base>/v<node>/
 #                         manifest.json); a build with none published stops
 #                         the run
+#   --min-native-version <v>
+#                         the oldest iOS or Android app this release's web UI
+#                         (pill-web-ui-v<version>.zip) runs in: an older app
+#                         leaves it alone. Not given, any app takes it
 #   --dry-run            validate the changelog, show the release's notes,
 #                         check the key, and with --dist (or --build) sums,
 #                         sign and verify a copy in a temporary folder and show
@@ -321,7 +325,11 @@
 #      Isolated VM's helpers its target packs, with libkrun's and
 #      pill-vm-net's licence and notice files (tarball_helpers), and a web
 #      app built as the version its hub says (app/pill-build.json's
-#      app_version)
+#      app_version). From a checked one, the Linux x86_64 one when it is
+#      there, pill-web-ui-v<version>.zip is packed (pill/scripts/pack-web-ui.py,
+#      which checks it again): the web app the hub serves, as the iOS and
+#      Android apps update themselves to. One in --dist is never shipped: it
+#      is always packed here
 #   5a. (a publish alone; a dry run only with --connect-gate) the
 #      Connect-Matrix gate, when what changed since the live release touches
 #      the integrations (pill/scripts/release-connect-gate.sh scope): both
@@ -336,7 +344,8 @@
 #   6. pill-release sums --dist; sign v<v> --channel redpill --seq <n> --key
 #      <key> --whats-new <changelog> --no-attestation
 #      (--interrupts-threads|--no-interrupts-threads) [--node-version <v>]
-#      [--node-manifest <the older build's manifest, fetched> --node-seq <n>];
+#      [--node-manifest <the older build's manifest, fetched> --node-seq <n>]
+#      [--min-native-version <v>];
 #      verify
 #   7. pill-release publish v<v> --dist --whats-new <changelog>: the files,
 #      the What's New and its signature, then channels/redpill.json, to R2
@@ -371,6 +380,7 @@ channel_name=redpill
 version_re='^[0-9]+\.[0-9]+\.[0-9]+-redpill\.[1-9][0-9]*$'
 cargo_toml="${PILL_REDPILL_CARGO_TOML:-$repo/pill/Cargo.toml}"
 vm_tool="$here/vm-image-release.sh"
+web_ui_tool="$here/pack-web-ui.py"
 vm_cache="${PILL_VM_IMAGE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pill-vm-image}"
 vm_arches="${PILL_VM_IMAGE_ARCHES:-aarch64 x86_64}"
 
@@ -540,6 +550,28 @@ check_tarballs() { # dist version [app-version]
   done
   [ -n "$seen" ] || fail "no release tarball of v$2 to check"
   echo "$seen"
+}
+
+# Packs <dist>/pill-web-ui-v<version>.zip, the mobile apps' web UI, from the
+# web app in a tarball there that check_tarballs passed: so it is the one the
+# hub serves, whether it was built here or came with --dist, and was booted
+# (app-boot-gate.mjs) before it was packed. The Linux x86_64 one, which the
+# Connect-Matrix gate opens too, else the first there. Prints the tarball's
+# name.
+pack_web_ui() { # dist version work-dir
+  local f="$1/pill-v$2-linux-x86_64.tar.gz" top
+  if [ ! -f "$f" ]; then
+    for f in "$1"/pill-v"$2"-*.tar.gz; do break; done
+  fi
+  [ -f "$f" ] || fail "no release tarball of v$2 to take the web UI from"
+  top="$(basename "$f" .tar.gz)"
+  rm -rf "$3/web-ui"
+  mkdir "$3/web-ui"
+  tar -xzf "$f" -C "$3/web-ui" "$top/app" || fail "the web app in $(basename "$f") does not unpack"
+  python3 -I "$web_ui_tool" --dist "$3/web-ui/$top/app" --version "$2" --out-dir "$1" >/dev/null \
+    || fail "the web app in $(basename "$f") could not be packed as pill-web-ui-v$2.zip (pill/scripts/pack-web-ui.py, above)"
+  rm -rf "$3/web-ui"
+  basename "$f"
 }
 
 # The newest Redpill version among the lines read, or nothing.
@@ -1346,6 +1378,7 @@ connect_receipt=""
 gate_scope=""
 interrupts_flag=""
 node_version=""
+min_native_version=""
 
 need_value() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 [ $# -gt 0 ] || { usage >&2; exit 2; }
@@ -1389,6 +1422,7 @@ while [ $# -gt 0 ]; do
     --interrupts-threads) [ "$interrupts_flag" != off ] || die "--interrupts-threads or --no-interrupts-threads, not both"; interrupts_flag=on; shift ;;
     --no-interrupts-threads) [ "$interrupts_flag" != on ] || die "--interrupts-threads or --no-interrupts-threads, not both"; interrupts_flag=off; shift ;;
     --node-version) need_value "$1" $#; node_version="${2#v}"; shift 2 ;;
+    --min-native-version) need_value "$1" $#; [ -n "${2#v}" ] || die "--min-native-version: an app's version (X.Y.Z), not nothing"; min_native_version="${2#v}"; shift 2 ;;
     *) die "unknown argument $1 (--help)" ;;
   esac
 done
@@ -1418,6 +1452,7 @@ fi
 commit_given=0
 [ -z "$commit" ] || commit_given=1
 [ -z "$node_version" ] || [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "--node-version: a version (X.Y.Z or X.Y.Z-redpill.N), not $node_version"
+[ -z "$min_native_version" ] || [[ "$min_native_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--min-native-version: an app's version (X.Y.Z), not $min_native_version"
 # --allow-missing is a dry run's alone: a release that left out a program
 # it did not build (Linux's cua/ Cua Driver, say) would ship without it.
 [ "$allow_missing" = 0 ] || [ "$dry" = 1 ] \
@@ -1500,6 +1535,7 @@ fi
 case "$changelog" in /*) ;; *) changelog="$(pwd)/$changelog" ;; esac
 [ -f "$changelog" ] || die "--changelog $changelog: no such file"
 command -v jq >/dev/null 2>&1 || die "jq is needed"
+command -v python3 >/dev/null 2>&1 || die "python3 is needed (pill/scripts/pack-web-ui.py)"
 [ "$next" = 1 ] || check_above_cargo "$version"
 
 # pill-release: given, on PATH, or built in this checkout.
@@ -2099,6 +2135,8 @@ else
   for f in "$dist"/*; do
     [ -f "$f" ] || continue
     case "$(basename "$f")" in SHA256SUMS|manifest.json*|release-notes.md) continue ;; esac
+    # Packed again below, from a checked tarball's own web app.
+    case "$(basename "$f")" in pill-web-ui-v*.zip) continue ;; esac
     # No guest image means none: --dist's are neither checked nor shipped.
     if [ "$skip_vm" = 1 ]; then
       case "$(basename "$f")" in pill-vm-image-* | pill-vm-source-* | pill-vm-gpl-sources-*) say "notice: $(basename "$f") in --dist is left out (--skip-vm-image)"; continue ;; esac
@@ -2154,6 +2192,8 @@ said="$(check_tarballs "$work/dist" "$version" "$app_version")" || exit 1
 if [ "$allow_missing" = 1 ]; then helpers_said="; Cua Driver and the VM's helpers not required (--allow-missing dry run)"
 else helpers_said=", Cua Driver (cua/) and the Isolated VM's helpers"; fi
 echo "checked:   every tarball has pill, pill-hub and pill-node (Linux: pill-shim, pill-zoho-cliq, pill-dropbox-sign, pill-quickbooks, pill-printenv; macOS: PillNode.app)$helpers_said, and a web app built as $said"
+web_ui_from="$(pack_web_ui "$work/dist" "$version" "$work")" || exit 1
+echo "web ui:    pill-web-ui-v$version.zip, the web app in $web_ui_from"
 
 # --- 5a. The Connect-Matrix gate, on the tarball's own programs. ---
 
@@ -2238,6 +2278,7 @@ read -r impact impact_node <<<"$(release_impact "$repo" "$live_for_impact" "${co
 if [ "$impact" = interrupts ]; then sign+=(--interrupts-threads); else sign+=(--no-interrupts-threads); fi
 [ "$impact_node" != - ] || impact_node=""
 [ -z "$impact_node" ] || sign+=(--node-version "$impact_node")
+[ -z "$min_native_version" ] || sign+=(--min-native-version "$min_native_version")
 # A hub-only release naming an older node build carries that build's
 # manifest, re-signed to expire with it: machines behind can catch up for
 # as long as this release is offered (pill/docs/distribution.md).

@@ -1867,6 +1867,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/crates/plugin/tests/fixtures/webhook-channel/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/channels/channel_actions.rs", "pill/crates/hub/tests/channels/channel_cards.rs", "pill/crates/hub/tests/channels/channel_check.rs", "pill/crates/hub/tests/channels/channel_files.rs", "pill/crates/hub/tests/channels/channel_location.rs", "pill/crates/hub/tests/channels/channel_react.rs", "pill/crates/hub/tests/channels/channel_send.rs", "pill/crates/hub/tests/channels/channel_steer.rs", "pill/crates/hub/tests/channels/channels.rs", "pill/crates/hub/tests/channels/pair_finish_lane.rs", "pill/crates/hub/tests/nodes/places.rs", "pill/crates/hub/tests/restarts/startup_gate.rs"]],
   ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations.rs", "pill/crates/node/src/integrations.rs"]],
   ["pill/desktop/Info.plist", ["pill/crates/node/src/update.rs"]],
+  ["pill/mobile/test-vectors/ota-verify-vectors.json", ["pill/crates/release/tests/ota_vectors.rs"]],
   ["pill/packaging/macos-node/Info.plist", ["pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
   ["pill/packaging/macos-node/en.lproj/InfoPlist.strings", ["pill/crates/node/src/update.rs"]],
   ["pill/plugins/integrations/agent-browser/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],

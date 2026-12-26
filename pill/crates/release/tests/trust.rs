@@ -23,6 +23,7 @@ fn manifest(version: &str, seq: u64) -> Manifest {
         commit: "c0ffee".into(),
         protocol_range: ProtocolRange { min: 1, max: 1 },
         min_node_version: "0.1.0".into(),
+        min_native_version: None,
         interrupts_threads: None,
         node_version: String::new(),
         schema_version: 3,
@@ -48,6 +49,21 @@ fn signed(m: &Manifest, key: &ed25519_dalek::SigningKey) -> (Vec<u8>, String) {
 
 fn check(current: Option<&str>) -> Check<'_> {
     Check { channel: "stable", now: NOW, current, allow_downgrade: false }
+}
+
+/// A signed manifest whose `min_native_version` is no version is refused
+/// whole; one that is a version is taken, and says it.
+#[test]
+fn a_signed_min_native_version_is_read_and_a_bad_one_refused() {
+    let state = TrustState::with_root(test::root());
+    let of = |min: &str| {
+        let mut m = manifest("0.2.0", 1);
+        m.min_native_version = Some(min.into());
+        let (bytes, sig) = signed(&m, &test::primary());
+        state.verify(&bytes, &[sig], &check(None))
+    };
+    assert_eq!(of("1.0.1").unwrap().min_native_version.as_deref(), Some("1.0.1"));
+    assert_eq!(of("1.0").unwrap_err().code(), "malformed");
 }
 
 #[test]

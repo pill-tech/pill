@@ -253,6 +253,7 @@ impl TrustApp {
             commit: format!("c{index}"),
             protocol_range: ProtocolRange { min: 1, max: 1 },
             min_node_version: "1.0.0".into(),
+            min_native_version: None,
             schema_version: 1,
             notes: String::new(),
             interrupts_threads: Some(false),

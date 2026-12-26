@@ -1,0 +1,1019 @@
+{
+  "schema": 1,
+  "about": "Signed manifests an in-app web UI update takes or refuses, made by pill/crates/release/tests/ota_vectors.rs with published test keys. Do not edit by hand.",
+  "namespace": "pill-release",
+  "reasons": {
+    "bad_signature": "no `threshold` of good signatures over these exact bytes, under the namespace `pill-release`, with the touch (and the PIN, where the root's key has require_uv)",
+    "expired": "good, but `now` is at or past its expires_at",
+    "malformed": "a signature or a manifest that does not read",
+    "native_too_old": "good, but its min_native_version is above native_version (major.minor.patch alone): left alone without an error",
+    "needs_newer_root": "good, but its root_version is above the root's",
+    "ok": "taken",
+    "revoked_key": "signed by a key whose fingerprint the root's `revoked` lists",
+    "stale_seq": "good, but its manifest_seq is below seen_seq, or the same with another SHA-256 than seen_sha256",
+    "unknown_key": "signed by a key the root does not name (an sk key is its application too, a WebAuthn key its rp_id)",
+    "wrong_channel": "good, but of another channel than the app's"
+  },
+  "vectors": [
+    {
+      "name": "ed25519-valid",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "ed25519-wrong-namespace",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAJcGlsbC1yb290AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1l\nZDI1NTE5AAAAQDygeL1+czJzJ4HGA51zm/jIr8HgMqciDSwDipeUvWeHXHTwczw+SqsfHY\nVoiys25ZXgscr/OvcwYbBV/0ieows=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "ed25519-tampered-manifest",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuNCIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "ed25519-unknown-key",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgPJccQw4c8WkW02f/pHJjL6+1U4\nimNjapByJdD0yGklsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQGUaTkvuWYP1mUDhyY5uaC6vho7C/DpW1qx97pnRCuJWwvigFH0pz/\nXzdqH0jv0h+Kxc1e8mUss1kWMvIlL8awg=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "unknown_key"
+    },
+    {
+      "name": "ed25519-revoked-key",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [
+          "SHA256:LVkfyA5WlHaWZbXMk78ex9HacyixT+JTq0s1F0GsKMU"
+        ],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "revoked_key"
+    },
+    {
+      "name": "ed25519-threshold-two-one-key-twice",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 2,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          },
+          {
+            "id": "redpill-second",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMn31dfdXYPZb5wxMJZKoGrsiYQCUCQbrxI6WJLJpJS",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "ed25519-threshold-two-both-keys",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 2,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          },
+          {
+            "id": "redpill-second",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMn31dfdXYPZb5wxMJZKoGrsiYQCUCQbrxI6WJLJpJS",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg4yffV191dg9lvnDEwlkqgauyJh\nAJQJBuvEjpYksmklIAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQPT8wjkfxkR/my3mWKub1cLzf7qPNE/OhpgbxV3C6SS43LQqF2KXi2\n14bTKGPEEBFih2M1H8Xry1hbc1rnIsbgM=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "ed25519-wrong-channel",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQIyoIsqnFWlnqPRZCmG1gHx6qcy6D0WzrpJl9D57PQs+Kc1d6JHdrw\nJZU6nxed9PfOdbiB2Tta3iLnXn+WRSRQs=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "wrong_channel"
+    },
+    {
+      "name": "ed25519-expired",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1802592001,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "expired"
+    },
+    {
+      "name": "ed25519-expired-at-expires-at",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1802592000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "expired"
+    },
+    {
+      "name": "ed25519-last-second",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1802591999,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "ed25519-newer-root",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMiwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQBYSb5XtfXxU2rRPGvB4HYREGIzwsAA8vpFjeV9V305XMXdVHns/YH\n/oKG+UCqNSqTUflLPPfqNmAYxwqCCwoQg=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "needs_newer_root"
+    },
+    {
+      "name": "ed25519-seq-above-seen",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 41,
+      "seen_sha256": "a4a42a1224c56fd86d0ee580557d336bd30fdcf846db5b7d3a32d495bdf8227c",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "ed25519-seq-rollback",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 43,
+      "seen_sha256": "789037622b6ca53b5be763de3671d1fb80c2d20972bb2b0c2019ec7ea393b845",
+      "expected_ok": false,
+      "expected_reason": "stale_seq"
+    },
+    {
+      "name": "ed25519-same-seq-same-manifest",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 42,
+      "seen_sha256": "49783f0e38c708298ed4c474f1c489ce7c90aa8fcaf6c6ce3ae7ddaa6fac1a9b",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "ed25519-same-seq-another-manifest",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQAFmjPbgu6f/IS7wInRtwBENHvQbpBt3ieuwPVPM4SmAKgxW/UYEwk\nOGaNi9ANLAAeHDyi5XqAsr0YAPiTMkIwU=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 42,
+      "seen_sha256": "1a869605dffb59f3f4060a9d699f10bbc15cd28125c2b23eee0ea4f027340a47",
+      "expected_ok": false,
+      "expected_reason": "stale_seq"
+    },
+    {
+      "name": "ed25519-min-native-too-high",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAibWluX25hdGl2ZV92ZXJzaW9uIjogIjEuMC4yIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQBq1bZSlTeWKOU6qs+mSBK1GmtQ8YkhD1WxGipCRnhWccFmf0OTvau\niuC9or5MywIIcmeu3blFOIMofV9nYVnA4=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "native_too_old"
+    },
+    {
+      "name": "ed25519-min-native-satisfied",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAibWluX25hdGl2ZV92ZXJzaW9uIjogIjEuMC4xIiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQO/9XQfGMZbOEm7IV1jQDT++LbX62rXqhifrKDfvyDsuLoV/t3E2ik\npXCACjsfKPR9T8rAGvVqVij5RDrhRVNAM=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "ed25519-min-native-too-high-by-number",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAibWluX25hdGl2ZV92ZXJzaW9uIjogIjEuMC4xMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi1yZWRwaWxsLjMuemlwIiwib3MiOiJhbnkiLCJhcmNoIjoiYW55Iiwia2luZCI6IndlYi11aSIsInNoYTI1NiI6IjI2OWY2MGY4NjhlOGMyYjU5YTdjNmFkN2U0NGE3MDE4OTY4YjMzNjdiYmUwNGQ0MWI5YzQwMGJmMzUwYTIzZmQiLCJzaXplIjoxMCwidXJsIjoiaHR0cHM6Ly9yZWxlYXNlcy5waWxsLmRldi92MS4wLjItcmVkcGlsbC4zL3BpbGwtd2ViLXVpLXYxLjAuMi1yZWRwaWxsLjMuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQDgrZXbGfDl4TeuEjT9g1PFwYVK3wRgzl4/UjF8os/xvHgz0cmZPK8\nrI80gbdibxF+DcZfC4p94k7wfu4gooUg8=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.9",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "native_too_old"
+    },
+    {
+      "name": "ed25519-min-native-satisfied-by-number",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "redpill-software",
+            "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3r3hKBdrCe8he7flrYvJDfgOWOm76BCw/fW7gPc8c7",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInJlZHBpbGwiLAogICJ2ZXJzaW9uIjogIjEuMC4yLXJlZHBpbGwuMyIsCiAgIm1hbmlmZXN0X3NlcSI6IDQyLAogICJwdWJsaXNoZWRfYXQiOiAxNzk5OTk2NDAwLAogICJleHBpcmVzX2F0IjogMTgwMjU5MjAwMCwKICAicm9vdF92ZXJzaW9uIjogMSwKICAiY29tbWl0IjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1NjciLAogICJwcm90b2NvbF9yYW5nZSI6IHsibWluIjogMSwgIm1heCI6IDF9LAogICJtaW5fbm9kZV92ZXJzaW9uIjogIjAuMS4wIiwKICAibWluX25hdGl2ZV92ZXJzaW9uIjogIjEuMC45IiwKICAic2NoZW1hX3ZlcnNpb24iOiAwLAogICJub3RlcyI6ICJMaW5lIFwib25lXCJcbmxpbmUgdHdvIOKAlCDDvG7Dr2NvZGUiLAogICJpbnRlcnJ1cHRzX3RocmVhZHMiOiBmYWxzZSwKICAiYXJ0aWZhY3RzIjogWwogICAgeyJuYW1lIjoicGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi1yZWRwaWxsLjMvcGlsbC13ZWItdWktdjEuMC4yLXJlZHBpbGwuMy56aXAifQogIF0KfQo=",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgreveEoF2sJ7yF7t+Wti8kN+A5Y\n6bvoELD99buA9zxzsAAAAMcGlsbC1yZWxlYXNlAAAAAAAAAAZzaGE1MTIAAABTAAAAC3Nz\naC1lZDI1NTE5AAAAQIfkOo6k3eC++aOfGH+Nf/GFIsK7B5ggQupMkdV31GC4PdEQJDwIuz\n5GSWQZhZbUMhgpg0D1q0ANd+gRlbuRVA0=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "redpill",
+      "native_version": "1.0.10",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "sk-ed25519-valid",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-primary",
+            "key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIObDe/ZQoXW7bEKwoUje9s2Hrqn+UmCzc45o++qw7HYCAAAABHNzaDo=",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAg5sN79l\nChdbtsQrChSN72zYeuqf5SYLNzjmj76rDsdgIAAAAEc3NoOgAAAAxwaWxsLXJlbGVhc2UA\nAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABAbx\n0CT4uSubYxyQP9DykD84OjJtdRhINf/XDFyjFAuWQjIUjMf+ILZrLtV6M1RIdMtrhZWwiP\nXin9dQA2NiwRCwUAAAAH\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "sk-ed25519-missing-up",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-primary",
+            "key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIObDe/ZQoXW7bEKwoUje9s2Hrqn+UmCzc45o++qw7HYCAAAABHNzaDo=",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAg5sN79l\nChdbtsQrChSN72zYeuqf5SYLNzjmj76rDsdgIAAAAEc3NoOgAAAAxwaWxsLXJlbGVhc2UA\nAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABA/9\nuACNB6zz8XfM6e58fVGk1YHIVAf87BQ3r93PWGSWWe2CSKNbVGUxxXPND+bZrTdO+H/4Ju\nzs1JCmYXqRx9DAQAAAAH\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "sk-ed25519-missing-uv",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-primary",
+            "key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIObDe/ZQoXW7bEKwoUje9s2Hrqn+UmCzc45o++qw7HYCAAAABHNzaDo=",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAg5sN79l\nChdbtsQrChSN72zYeuqf5SYLNzjmj76rDsdgIAAAAEc3NoOgAAAAxwaWxsLXJlbGVhc2UA\nAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABAYY\nFyrhsPsoexL1busIpNagWFgFXBI8VVp8evjQUTOE7KQxxKGPGqubogacAoxGEZxBEDuRL5\n5VgMMXjveRQYAgEAAAAH\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "sk-ed25519-missing-uv-not-required",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-primary",
+            "key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIObDe/ZQoXW7bEKwoUje9s2Hrqn+UmCzc45o++qw7HYCAAAABHNzaDo=",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAg5sN79l\nChdbtsQrChSN72zYeuqf5SYLNzjmj76rDsdgIAAAAEc3NoOgAAAAxwaWxsLXJlbGVhc2UA\nAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABAYY\nFyrhsPsoexL1busIpNagWFgFXBI8VVp8evjQUTOE7KQxxKGPGqubogacAoxGEZxBEDuRL5\n5VgMMXjveRQYAgEAAAAH\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "sk-ed25519-wrong-namespace",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-primary",
+            "key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIObDe/ZQoXW7bEKwoUje9s2Hrqn+UmCzc45o++qw7HYCAAAABHNzaDo=",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAg5sN79l\nChdbtsQrChSN72zYeuqf5SYLNzjmj76rDsdgIAAAAEc3NoOgAAAAlwaWxsLXJvb3QAAAAA\nAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABAW+aJjt\nGvnvc/YKfKwu9I13iO/Bsiakg/CYldTpLJ2ig/x9tJkATcP14M5pA9HBjyM0kUgbS+2rl9\nRt9khk7aAgUAAAAH\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "sk-ed25519-wrong-application",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-primary",
+            "key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIObDe/ZQoXW7bEKwoUje9s2Hrqn+UmCzc45o++qw7HYCAAAABHNzaDo=",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAE8AAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAg5sN79l\nChdbtsQrChSN72zYeuqf5SYLNzjmj76rDsdgIAAAAJc3NoOm90aGVyAAAADHBpbGwtcmVs\nZWFzZQAAAAAAAAAGc2hhNTEyAAAAZwAAABpzay1zc2gtZWQyNTUxOUBvcGVuc3NoLmNvbQ\nAAAEBkoAl43EFQ1dQffGfRmN4wtBjlCYm9d2CYO6yxf9GEP8B3nGVEm8DpqCODTHf4O5of\n8vxEb5LHwtSgdDjB/w8JBQAAAAc=\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "unknown_key"
+    },
+    {
+      "name": "sk-ed25519-signed-over-another-application",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-primary",
+            "key": "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIObDe/ZQoXW7bEKwoUje9s2Hrqn+UmCzc45o++qw7HYCAAAABHNzaDo=",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAg5sN79l\nChdbtsQrChSN72zYeuqf5SYLNzjmj76rDsdgIAAAAEc3NoOgAAAAxwaWxsLXJlbGVhc2UA\nAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABAGa\n9+UX7bZ+dR396l4EBYhZx8j6X+I7VgQO7P0K11Um60zqEGbm63eBWDVG+YGft62KNJZRRN\nZcKwwUZpThgUBgUAAAAH\n-----END SSH SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "webauthn-valid-low-s",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=sCYP13u6mQgxRwR6gCTAOs2jEd06D2mfbItejL7SG7AFAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidGduUUdQbWhOU3UzaktVOGQ1TW55WUJuS0s2ak5idmxRZUZxSWpDWjMtZyIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEUCIQCmiTRJzyRBosdy1e__Qu2YZue_Qg-30-eH52uP2s9vswIgTQ5DtZjlR-d__Km8ES2vlQbcfiZH_1Yxj7UmYHL9wVY\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "webauthn-valid-high-s",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=sCYP13u6mQgxRwR6gCTAOs2jEd06D2mfbItejL7SG7AFAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidGduUUdQbWhOU3UzaktVOGQ1TW55WUJuS0s2ak5idmxRZUZxSWpDWjMtZyIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEYCIQCmiTRJzyRBosdy1e__Qu2YZue_Qg-30-eH52uP2s9vswIhALLxvElnGrgZgANWQ-7SUGq2CnyHXxhIU2QEpGKJZWP7\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "webauthn-missing-up",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=sCYP13u6mQgxRwR6gCTAOs2jEd06D2mfbItejL7SG7AEAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidGduUUdQbWhOU3UzaktVOGQ1TW55WUJuS0s2ak5idmxRZUZxSWpDWjMtZyIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEUCIQCYVMnE-779R4lKcc9OZ8-2uTLTEoZ-lmcvwvZ6cIVtwwIgQvtYbgkmKE3XW8ilUXNwjwuGLSJmRLts2AoPUd5h3WM\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "webauthn-missing-uv",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=sCYP13u6mQgxRwR6gCTAOs2jEd06D2mfbItejL7SG7ABAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidGduUUdQbWhOU3UzaktVOGQ1TW55WUJuS0s2ak5idmxRZUZxSWpDWjMtZyIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEQCIEIlKmF2TufUtPR5wv9OV_4Tp3DA9BaCJR9CxptDRDz_AiA1eFkuQkHCsjL7_36ZWhbjM5kaGzd3jGT70atnSeNMuQ\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "webauthn-missing-uv-not-required",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": false
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=sCYP13u6mQgxRwR6gCTAOs2jEd06D2mfbItejL7SG7ABAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidGduUUdQbWhOU3UzaktVOGQ1TW55WUJuS0s2ak5idmxRZUZxSWpDWjMtZyIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEQCIEIlKmF2TufUtPR5wv9OV_4Tp3DA9BaCJR9CxptDRDz_AiA1eFkuQkHCsjL7_36ZWhbjM5kaGzd3jGT70atnSeNMuQ\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": true,
+      "expected_reason": "ok"
+    },
+    {
+      "name": "webauthn-wrong-rp-id",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.example.com\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=G8k9YGm2P1J7jsHrRKGsLuYSRKfrCGzfHhvAsnrvpzwFAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidGduUUdQbWhOU3UzaktVOGQ1TW55WUJuS0s2ak5idmxRZUZxSWpDWjMtZyIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEQCIGHW0JkCDP72kNCuWNORALbSpczFy_u5YOS73Ga7kzrXAiAWC-R50wZBpnEncz1BUnlh2esxTzIAL6J36mrzl4qrWA\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "unknown_key"
+    },
+    {
+      "name": "webauthn-wrong-rp-id-hash",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=G8k9YGm2P1J7jsHrRKGsLuYSRKfrCGzfHhvAsnrvpzwFAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidGduUUdQbWhOU3UzaktVOGQ1TW55WUJuS0s2ak5idmxRZUZxSWpDWjMtZyIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEQCIQCpEpm5o2WmoAz6tQ-vkSS0lRhqwjpfIm9apucjGPOHjAIfF2h0y7VvcamADxv87sU8fTrx-5_dqI8ok_RWShocwA\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "webauthn-wrong-namespace",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-root\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=sCYP13u6mQgxRwR6gCTAOs2jEd06D2mfbItejL7SG7AFAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZ2ZFTTl1eExDOWZrQm1iaVo5WWxQWlA2ZHhXOUdlekZkYnhFZ0FpMU5ONCIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEQCICejW80TXE_NsIwimk1UgqEStppF4rXl0b995YGN86svAiA_Bx2mxIxjrHxicXlk2DazlludsskxI6hgwnljHpuwRw\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "webauthn-wrong-challenge-namespace",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=sCYP13u6mQgxRwR6gCTAOs2jEd06D2mfbItejL7SG7AFAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZ2ZFTTl1eExDOWZrQm1iaVo5WWxQWlA2ZHhXOUdlekZkYnhFZ0FpMU5ONCIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEQCICejW80TXE_NsIwimk1UgqEStppF4rXl0b995YGN86svAiA_Bx2mxIxjrHxicXlk2DazlludsskxI6hgwnljHpuwRw\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "webauthn-wrong-challenge-manifest",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=sCYP13u6mQgxRwR6gCTAOs2jEd06D2mfbItejL7SG7AFAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZktEMTRKMU1mZ1hLMDQ3S0U0cGZLQzVuc1dQUW9Fd0FsajR4WmptTFJiNCIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\nsig=MEQCIHiB5A1DA4Cp51xT9bv1hm60Nj1dW3mh8anUn44bcIuYAiA2cWddp0CGwu7gbWHrkXBLn5PnXQGZgGE-efcS1CerCA\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    },
+    {
+      "name": "webauthn-tampered-client-data",
+      "root": {
+        "schema": 1,
+        "root_version": 1,
+        "threshold": 1,
+        "keys": [
+          {
+            "id": "yubikey-browser",
+            "key": "webauthn-es256 release-sign.pill.dev MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==",
+            "require_uv": true
+          }
+        ],
+        "revoked": [],
+        "test": true
+      },
+      "manifest_b64": "ewogICJzY2hlbWEiOiAxLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInZlcnNpb24iOiAiMS4wLjIiLAogICJtYW5pZmVzdF9zZXEiOiA0MiwKICAicHVibGlzaGVkX2F0IjogMTc5OTk5NjQwMCwKICAiZXhwaXJlc19hdCI6IDE4MDI1OTIwMDAsCiAgInJvb3RfdmVyc2lvbiI6IDEsCiAgImNvbW1pdCI6ICIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3IiwKICAicHJvdG9jb2xfcmFuZ2UiOiB7Im1pbiI6IDEsICJtYXgiOiAxfSwKICAibWluX25vZGVfdmVyc2lvbiI6ICIwLjEuMCIsCiAgInNjaGVtYV92ZXJzaW9uIjogMCwKICAibm90ZXMiOiAiTGluZSBcIm9uZVwiXG5saW5lIHR3byDigJQgw7xuw69jb2RlIiwKICAiaW50ZXJydXB0c190aHJlYWRzIjogZmFsc2UsCiAgImFydGlmYWN0cyI6IFsKICAgIHsibmFtZSI6InBpbGwtd2ViLXVpLXYxLjAuMi56aXAiLCJvcyI6ImFueSIsImFyY2giOiJhbnkiLCJraW5kIjoid2ViLXVpIiwic2hhMjU2IjoiMjY5ZjYwZjg2OGU4YzJiNTlhN2M2YWQ3ZTQ0YTcwMTg5NjhiMzM2N2JiZTA0ZDQxYjljNDAwYmYzNTBhMjNmZCIsInNpemUiOjEwLCJ1cmwiOiJodHRwczovL3JlbGVhc2VzLnBpbGwuZGV2L3YxLjAuMi9waWxsLXdlYi11aS12MS4wLjIuemlwIn0KICBdCn0K",
+      "sig": "-----BEGIN PILL WEBAUTHN SIGNATURE-----\nv=1\nalg=ES256\nns=pill-release\nrp=release-sign.pill.dev\npub=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE373q7IwNCchNr598N0/xFCQ+rexvrd2oqNVwOm54w1grEltLXIU+kGpsds8MpPRWosLFL9argNwqQ6R7cYEnyg==\nauth=sCYP13u6mQgxRwR6gCTAOs2jEd06D2mfbItejL7SG7AFAAAABw\nclient=eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidGduUUdQbWhOU3UzaktVOGQ1TW55WUJuS0s2ak5idmxRZUZxSWpDWjMtZyIsIm9yaWdpbiI6Imh0dHBzOi8vcmVsZWFzZS1zaWduLnBpbGwuZGV2IiwiY3Jvc3NPcmlnaW4iOmZhbHNlIH0\nsig=MEUCIQCmiTRJzyRBosdy1e__Qu2YZue_Qg-30-eH52uP2s9vswIgTQ5DtZjlR-d__Km8ES2vlQbcfiZH_1Yxj7UmYHL9wVY\n-----END PILL WEBAUTHN SIGNATURE-----\n",
+      "now": 1800000000,
+      "channel": "stable",
+      "native_version": "1.0.1",
+      "seen_seq": 0,
+      "seen_sha256": "",
+      "expected_ok": false,
+      "expected_reason": "bad_signature"
+    }
+  ]
+}

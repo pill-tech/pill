@@ -42,6 +42,12 @@ pub struct Manifest {
     pub protocol_range: ProtocolRange,
     /// The oldest node the release's hub still takes.
     pub min_node_version: String,
+    /// The oldest iOS or Android app whose native shell this release's web
+    /// UI (its `web-ui` artifact) runs in: an older one leaves the bundle
+    /// alone. `MAJOR.MINOR.PATCH` alone ([`is_native_version`]). Left out (`None`), any app takes it, and the manifest is byte
+    /// for byte what it was before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_native_version: Option<String>,
     /// The record's schema version its hub writes.
     #[serde(default)]
     pub schema_version: u32,
@@ -91,11 +97,12 @@ impl ProtocolRange {
 pub struct Artifact {
     /// The file's name: `pill-v1.2.3-linux-x86_64.tar.gz`.
     pub name: String,
-    /// `linux`, `macos`, `windows`.
+    /// `linux`, `macos`, `windows`; `any` for the web UI.
     pub os: String,
-    /// `x86_64`, `aarch64`, `universal`.
+    /// `x86_64`, `aarch64`, `universal`; `any` for the web UI.
     pub arch: String,
-    /// `cli` (the binaries) or `desktop` (the desktop app's shell).
+    /// `cli` (the binaries), `desktop` (the desktop app's shell) or
+    /// [`WEB_UI_KIND`], among others.
     pub kind: String,
     /// Lowercase hex.
     pub sha256: String,
@@ -115,6 +122,11 @@ impl Manifest {
             return Err(Error::Malformed(format!("a manifest of shape {}; this build reads shape {MANIFEST_SCHEMA}", manifest.schema)));
         }
         crate::version::Version::parse(&manifest.version)?;
+        if let Some(min) = &manifest.min_native_version {
+            if !is_native_version(min) {
+                return Err(Error::Malformed(format!("min_native_version: `{min}` is not an app's version (MAJOR.MINOR.PATCH alone)")));
+            }
+        }
         for artifact in &manifest.artifacts {
             if artifact.sha256.len() != 64 || !artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
                 return Err(Error::Malformed(format!("{}: its SHA-256 is not 64 lowercase hex digits", artifact.name)));
@@ -140,6 +152,9 @@ impl Manifest {
         out.push_str(&format!("  \"commit\": {},\n", s(&self.commit)));
         out.push_str(&format!("  \"protocol_range\": {{\"min\": {}, \"max\": {}}},\n", self.protocol_range.min, self.protocol_range.max));
         out.push_str(&format!("  \"min_node_version\": {},\n", s(&self.min_node_version)));
+        if let Some(min) = &self.min_native_version {
+            out.push_str(&format!("  \"min_native_version\": {},\n", s(min)));
+        }
         out.push_str(&format!("  \"schema_version\": {},\n", self.schema_version));
         out.push_str(&format!("  \"notes\": {},\n", s(&self.notes)));
         if let Some(interrupts) = self.interrupts_threads {
@@ -203,6 +218,23 @@ pub fn tarball_name(version: &str, os: &str, arch: &str) -> String {
     format!("pill-v{}-{os}-{arch}.tar.gz", version.trim_start_matches('v'))
 }
 
+/// The kind of the web UI the iOS and Android apps update themselves to: one
+/// zip for every system (`os` and `arch` are `any`).
+pub const WEB_UI_KIND: &str = "web-ui";
+
+/// Whether `text` is an iOS or Android app's version as a manifest names one:
+/// `MAJOR.MINOR.PATCH`, digits alone, each part within u64. No `v`, `-pre`,
+/// `+build` or space, which [`crate::version::Version::parse`] takes and the
+/// apps do not.
+pub fn is_native_version(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_digit() || b == b'.') && crate::version::Version::parse(text).is_ok()
+}
+
+/// The name of a release's web UI bundle (`pill/scripts/pack-web-ui.py`).
+pub fn web_ui_name(version: &str) -> String {
+    format!("pill-web-ui-v{}.zip", version.trim_start_matches('v'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +251,7 @@ mod tests {
             commit: "abc".into(),
             protocol_range: ProtocolRange { min: 1, max: 1 },
             min_node_version: "0.1.0".into(),
+            min_native_version: None,
             schema_version: 3,
             notes: "Line \"one\"\nline two".into(),
             interrupts_threads: None,
@@ -292,6 +325,44 @@ mod tests {
             assert!(at("\"interrupts_threads\"") < at("\"artifacts\""));
             assert!(at("\"node_version\"") < at("\"artifacts\""));
         }
+    }
+
+    #[test]
+    fn min_native_version_round_trips_and_stays_out_when_unset() {
+        let text = sample().render();
+        assert!(!text.contains("min_native_version"));
+        assert_eq!(Manifest::parse(text.as_bytes()).unwrap().min_native_version, None);
+
+        let mut m = sample();
+        m.min_native_version = Some("1.0.1".into());
+        let with = m.render();
+        assert_eq!(Manifest::parse(with.as_bytes()).unwrap(), m);
+        // One line of its own, right after min_node_version, and nothing else moved.
+        assert_eq!(with, text.replace("  \"min_node_version\": \"0.1.0\",\n", "  \"min_node_version\": \"0.1.0\",\n  \"min_native_version\": \"1.0.1\",\n"));
+        assert_eq!(install_sh_field(&with, "min_native_version").as_deref(), Some("\"1.0.1\""));
+    }
+
+    #[test]
+    fn a_min_native_version_that_is_no_version_is_refused() {
+        for bad in ["", "1", "1.0", "1.0.x", "1.0.1-", "latest", "1.0.1.2", "1..1", ".1.0", " 1.0.1", "1.0.1 ", "1.0.1\n", "v1.0.1", "1.0.1-rc.1", "1.0.1+abc", "1.0.18446744073709551616", "1.0.\u{661}"] {
+            let mut m = sample();
+            m.min_native_version = Some(bad.into());
+            let err = Manifest::parse(m.render().as_bytes()).unwrap_err();
+            assert!(err.to_string().contains("min_native_version"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_web_ui_is_found_beside_the_tarballs_and_never_taken_for_one() {
+        assert_eq!(web_ui_name("v1.2.3-redpill.4"), "pill-web-ui-v1.2.3-redpill.4.zip");
+        let mut m = sample();
+        let name = web_ui_name(&m.version);
+        m.artifacts.push(Artifact { name: name.clone(), os: "any".into(), arch: "any".into(), kind: WEB_UI_KIND.into(), url: format!("https://releases.pill.dev/v0.2.0/{name}"), ..m.artifacts[0].clone() });
+        let back = Manifest::parse(m.render().as_bytes()).unwrap();
+        assert_eq!(back, m);
+        assert_eq!(back.artifact("any", "any", WEB_UI_KIND).unwrap().name, name);
+        assert_eq!(back.artifact("linux", "x86_64", "cli").unwrap().name, tarball_name("0.2.0", "linux", "x86_64"));
+        assert!(back.artifact("linux", "x86_64", WEB_UI_KIND).is_none());
     }
 
     /// `install.sh`'s `field()`: `sed -n 's/^  "NAME": \(.*\),$/\1/p'`.

@@ -16,6 +16,7 @@ on Linux, and up to Apple's signatures on macOS.
 | `pill-vm-image-v<ver>-linux-<arch>.tar.gz` | The Isolated VM's guest image. |
 | `pill-vm-source-v<ver>-linux-<arch>.json` | Where the guest image's sources come from. |
 | `pill-vm-gpl-sources-v<ver>-linux-<arch>.tar` | The source of the GPL software in the guest image. |
+| `pill-web-ui-v<ver>.zip` | The web app alone, without its source maps and the brotli copies a hub sends: what the iOS and Android apps update their screens to. |
 | `SHA256SUMS` | The SHA-256 of every file above. |
 | `slsa-provenance.sigstore.json` | The build provenance of `SHA256SUMS` and every file above, as one signed Sigstore bundle: what step 3 below checks, without asking GitHub's API. Made after `SHA256SUMS`, so not listed in it. Releases before this file was added have none; their provenance is on GitHub all the same. |
 | `node-manifest.json`, `node-manifest.json.sig` | Only on a release that updates the hub alone: the signed manifest of the node build it names, so machines on that older build can still be checked. Not listed in `SHA256SUMS`. |
@@ -214,7 +215,7 @@ The CLI tarballs build byte for byte the same from source. The release workflow 
 its `rebuild` (Linux x86_64 and aarch64) and `rebuild-macos` (each Mac architecture) jobs build them again
 on fresh runners, from a checkout at another path with another Cargo home. Its `reproduce` job then compares
 the two sets, and nothing is signed, attested or published unless every tarball is byte for byte the first
-build's.
+build's. The web app's own bundle, `pill-web-ui-v<ver>.zip`, is packed and compared in the same way.
 
 - **Linux.** The tarballs published are those very files, so your rebuild has the published SHA-256.
 - **macOS.** The tarballs are built and compared before they are signed. Only then does the
@@ -240,6 +241,11 @@ What makes that hold:
 - **Deterministic packing.** [`pill/scripts/package.sh`](../scripts/package.sh) sorts entries by name, sets
   every mtime to `SOURCE_DATE_EPOCH`, owner and group to 0, and fixed modes, and compresses with `gzip -n`.
   `sign-macos-tarballs.sh` packs the signed macOS files the same way.
+  [`pill/scripts/pack-web-ui.py`](../scripts/pack-web-ui.py) packs the web app's bundle sorted, under one
+  fixed time and mode. Its compression is Python's zlib, so pack it in the build image to get the same bytes.
+- **One version.** The hub and its web app both say `<ver>+<the commit's first 12 hex digits>`
+  (`PILL_BUILD_VERSION` with `PILL_GIT_SHA`, and `PILL_APP_VERSION`). Releases up to 1.0.1 were built with
+  none of the three set.
 - **A pinned build image on Linux.** Linux x86_64 is built inside the `ubuntu:22.04` image pinned by digest
   in `release.yml` (glibc 2.35 for the hub workspace; `pill-node`, `pill-shim` and `pill-printenv` are static musl), and
   Linux aarch64 on Ubuntu 22.04. Build in the same image to get the same bytes.
@@ -271,12 +277,15 @@ from `ziglang.org` on first use — or reuses a warm `PILL_MUSL_CACHE_DIR` — a
 git clone https://github.com/pill-tech/pill && cd pill
 git checkout v1.2.3
 export SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct)"
+export PILL_BUILD_VERSION=1.2.3 PILL_GIT_SHA="$(git rev-parse --short=12 HEAD)"
+export PILL_APP_VERSION="$PILL_BUILD_VERSION+$PILL_GIT_SHA"                # none of the three for 1.0.1 or before
 export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET=...                       # Antigravity's client secret, above
 (cd pill/client/sync && npm ci --ignore-scripts)
 (cd pill/client/app && npm ci --ignore-scripts && npm run build)
 bash pill/scripts/build-release.sh 1.2.3 linux pill/client/app/dist out    # or: macos
-sha256sum out/dist/pill-v1.2.3-linux-*.tar.gz
-grep 'pill-v1.2.3-linux-' SHA256SUMS                                        # from the release
+python3 -I pill/scripts/pack-web-ui.py --dist pill/client/app/dist --version 1.2.3 --out-dir out/dist
+sha256sum out/dist/pill-v1.2.3-linux-*.tar.gz out/dist/pill-web-ui-v1.2.3.zip
+grep -E 'pill-v1.2.3-linux-|pill-web-ui-' SHA256SUMS                        # from the release
 ```
 
 On macOS, compare your rebuild with `pill-v<ver>-macos-unsigned.sha256` instead, the published tarballs'

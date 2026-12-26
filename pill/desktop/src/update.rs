@@ -639,6 +639,7 @@ mod tests {
             commit: String::new(),
             protocol_range: ProtocolRange { min: 1, max: 1 },
             min_node_version: "0.1.0".into(),
+            min_native_version: None,
             interrupts_threads: None,
             node_version: String::new(),
             schema_version: 0,
