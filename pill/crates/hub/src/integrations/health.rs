@@ -134,7 +134,7 @@ pub fn interval(entry: &Entry, provider: Option<&str>, state: ProfileAuthState) 
     let flow = entry.manifest.way(provider).map(|way| way.flow).ok();
     let server = matches!(entry.manifest.runtime.mode, RuntimeMode::StdioMcp | RuntimeMode::RemoteMcp)
         || matches!(flow, Some(AuthFlow::OauthPkce | AuthFlow::RemoteMcpOauth))
-        || super::SITE_PROBES.iter().any(|(id, probe, ..)| *id == entry.id && provider == Some(*probe));
+        || super::SITE_CHECKS.iter().any(|probe| probe.id == entry.id && probe.provider == provider);
     if server {
         SERVER_EVERY
     } else {
@@ -150,7 +150,7 @@ pub fn due(entry: &Entry, row: &IntegrationProfileRow, now: Millis, every: Optio
     let wait = match every {
         Some(every) => every,
         None => {
-            let base = interval(entry, row.provider.as_deref(), row.auth_state);
+            let base = interval(entry, entry.provider_of(Some(row)), row.auth_state);
             let cycle = (since.max(0) as u64) / (base.as_millis() as u64).max(1);
             jittered(base, row.id.as_str(), cycle)
         }
@@ -1300,7 +1300,7 @@ impl IntegrationHealth {
                 seen.going.insert(row.id.clone());
                 seen.tried.insert(row.id.clone(), Instant::now());
             }
-            let quiet = self.every.unwrap_or_else(|| interval(&entry, row.provider.as_deref(), row.auth_state));
+            let quiet = self.every.unwrap_or_else(|| interval(&entry, entry.provider_of(Some(&row)), row.auth_state));
             let at = IntegrationCheckedAt::of(connection, &row);
             self.start(entry, row, node, at, quiet);
         }
@@ -1433,6 +1433,64 @@ mod tests {
         // Not answering lately, still usable: at its kind's own (P2-8).
         assert_eq!(interval(&entry("github"), None, ProfileAuthState::Unreachable), LOCAL_EVERY);
         assert_eq!(interval(&entry("notion"), None, ProfileAuthState::Unreachable), SERVER_EVERY);
+    }
+
+    /// A way in its site proves is a server's, an integration of one way
+    /// (Resend, Figma Code Connect: CLIs) as much as one of several; a way
+    /// with no site's check is its own kind's.
+    #[test]
+    fn a_way_in_its_site_proves_is_checked_as_a_server() {
+        let every = |id: &str, provider: Option<&str>, expected: Duration| {
+            for state in [ProfileAuthState::Ok, ProfileAuthState::Unreachable] {
+                assert_eq!(interval(&entry(id), provider, state), expected, "{id} {provider:?} {state:?}");
+            }
+        };
+        for probe in super::super::SITE_CHECKS {
+            every(probe.id, probe.provider, SERVER_EVERY);
+        }
+        for id in ["resend", "figma-code-connect"] {
+            assert_eq!(entry(id).manifest.runtime.mode, RuntimeMode::Cli, "{id}: a server by its site's check alone");
+            every(id, None, SERVER_EVERY);
+        }
+        // Atlassian's hosted server: no site's check of their own.
+        for id in ["jira", "confluence"] {
+            every(id, None, SERVER_EVERY);
+        }
+        // Google's calendars sign in with OAuth.
+        assert_eq!(entry("vdirsyncer").manifest.way(Some("google")).unwrap().flow, AuthFlow::OauthPkce);
+        every("vdirsyncer", Some("google"), SERVER_EVERY);
+        every("wp-cli", Some("local"), LOCAL_EVERY);
+        every("github", None, LOCAL_EVERY);
+    }
+
+    /// When a profile is due reads its way in as its site's check does
+    /// ([`Entry::provider_of`]): none for an integration of one way, the
+    /// manifest's `auth.legacy_provider` for one kept from before its ways.
+    #[test]
+    fn a_profile_is_due_by_the_way_in_its_site_check_reads() {
+        let minutes = |n: Millis| n * 60 * 1000;
+        // Past a local tool's interval and its jitter, short of a server's.
+        let between = minutes(20);
+        let row = |id: &str| -> IntegrationProfileRow {
+            serde_json::from_value(json!({
+                "id": "ipf_01ARZ3NDEKTSV4RRFFQ69G5F01", "integration_id": id, "name": "Work", "slug": "work", "auth_state": "ok",
+                "created_at": 0, "updated_at": 0, "rev": 0, "created_rev": 0,
+            }))
+            .unwrap()
+        };
+        for id in ["resend", "figma-code-connect", "figma", "zotero"] {
+            let (entry, row) = (entry(id), row(id));
+            assert_eq!(entry.provider_of(Some(&row)), None, "{id}: one way in");
+            assert!(!due(&entry, &row, between, None), "{id}: not at a local tool's interval");
+            assert!(due(&entry, &row, minutes(35), None), "{id}: at a server's");
+        }
+        assert!(due(&entry("github"), &row("github"), between, None), "a local tool's own");
+        let mut wp = entry("wp-cli");
+        let legacy = row("wp-cli");
+        assert!(due(&wp, &legacy, between, None), "no way in named: no site's check");
+        wp.manifest.auth.legacy_provider = Some("site".into());
+        assert_eq!(wp.provider_of(Some(&legacy)), Some("site"));
+        assert!(!due(&wp, &legacy, between, None), "its legacy way in is its site's");
     }
 
     /// Scenario 2: a 503, a timeout, Uber's slow keychain and `wacli`'s

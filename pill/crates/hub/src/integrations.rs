@@ -1639,14 +1639,6 @@ const SITE_CHECKS: &[SiteProbe] = &[
     SiteProbe::dav("custom", "caldav_url", "/", "username"),
 ];
 
-/// The ways in [`SITE_CHECKS`] proves that are one of several, as
-/// `(id, provider)`: what the health check's interval reads
-/// (`health::interval`, a site's check being a server's). The ways of an
-/// integration of one way (Resend) are left out of it until it reads
-/// [`SITE_CHECKS`] itself; Figma's and Zotero's are servers already. Kept
-/// to [`SITE_CHECKS`] by a test.
-const SITE_PROBES: &[(&str, &str)] = &[("wp-cli", "site"), ("vdirsyncer", "icloud"), ("vdirsyncer", "fastmail"), ("vdirsyncer", "nextcloud"), ("vdirsyncer", "custom")];
-
 /// The site's own check of a profile's sign-in ([`SITE_CHECKS`]), where its
 /// way in has one: the address its profile gives (or the service's own),
 /// held to a public `https://` one ([`http_probe_check`]), the profile's
@@ -10508,8 +10500,6 @@ mod tests {
 
         // Every check the table names is one a node makes, and names a
         // secret and a way its manifest has.
-        let by_provider: Vec<(&str, &str)> = SITE_CHECKS.iter().filter_map(|probe| probe.provider.map(|provider| (probe.id, provider))).collect();
-        assert_eq!(SITE_PROBES, by_provider.as_slice(), "the health check's list is every check of one way of several");
         for probe in SITE_CHECKS {
             let entry = catalog.get(probe.id).unwrap_or_else(|| panic!("{} is bundled", probe.id));
             let way = entry.manifest.way(probe.provider).unwrap_or_else(|why| panic!("{}: {why}", probe.id));
