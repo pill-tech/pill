@@ -23,7 +23,7 @@
 //! of that version.
 //!
 //! Run with `cargo test -p pill-hub --test upgrade_rollback_live_state`,
-//! and with `--features next-schema` for the real twentieth step.
+//! and with `--features next-schema` for the real twenty-first step.
 
 #[allow(dead_code, unused_imports, clippy::all)]
 #[path = "../../record/tests/common/mod.rs"]
@@ -231,10 +231,30 @@ fn columns_of(conn: &Connection, table: &str) -> Vec<String> {
 /// `contact` on the wiki's tables.
 const ADDED_COLUMNS: &[(&str, usize)] = &[("r_wiki_page", 1), ("r_wiki_asset", 1), ("wiki_fts", 1)];
 
+/// Columns a step adds and fills from what each row's body says, last too:
+/// schema 20's `thread` and `state` on the jobs.
+const DERIVED_COLUMNS: &[(&str, &[&str])] = &[("r_job", &["thread", "state"])];
+
+/// The rows of a table whose [`DERIVED_COLUMNS`] do not say what their
+/// bodies do.
+fn out_of_step(conn: &Connection, table: &str, col: &str) -> i64 {
+    conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{col}\" IS NOT json_extract(body, '$.{col}')"), [], |row| row.get(0)).unwrap()
+}
+
 /// A table's rows as an earlier release wrote them: where a later step
 /// added columns at the end and the rows hold nothing in them, those
-/// columns cut off, so a row kept verbatim reads as it was.
+/// columns cut off, so a row kept verbatim reads as it was. Those a step
+/// fills from the body are cut off whatever they hold ([`out_of_step`]
+/// checks them).
 fn as_written(table: &str, rows: &[String], old: &[String]) -> Vec<String> {
+    if let Some((_, derived)) = DERIVED_COLUMNS.iter().find(|(t, _)| *t == table) {
+        if rows == old {
+            return rows.to_vec();
+        }
+        let mut cut: Vec<String> = rows.iter().map(|row| row.rsplitn(derived.len() + 1, '|').last().unwrap_or_default().to_owned()).collect();
+        cut.sort();
+        return cut;
+    }
     let Some((_, added)) = ADDED_COLUMNS.iter().find(|(t, _)| *t == table) else { return rows.to_vec() };
     if rows == old {
         return rows.to_vec();
@@ -300,13 +320,19 @@ fn downgrade(path: &Path, to: u32, derived: &[&str]) {
     }
     // Columns a later step added to a table schema `to` has (schema 12's
     // `contact` on the wiki's tables): each empty, or the fixture would
-    // lose what it holds, then dropped.
+    // lose what it holds, then dropped. One filled from its row's body
+    // (schema 20's on the jobs) loses nothing where it says what that does.
     let old = frozen(to);
     for table in table_names(&conn).intersection(&table_names(&old)) {
         let had = columns_of(&old, table);
         for col in columns_of(&conn, table).into_iter().filter(|c| !had.contains(c)) {
-            let filled: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{col}\" IS NOT NULL"), [], |row| row.get(0)).unwrap();
-            assert_eq!(filled, 0, "{table}.{col} is not in schema {to} and holds values: the fixture would lose them");
+            let derived = DERIVED_COLUMNS.iter().any(|(t, cols)| t == table && cols.contains(&col.as_str()));
+            let lost: i64 = if derived {
+                out_of_step(&conn, table, &col)
+            } else {
+                conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{col}\" IS NOT NULL"), [], |row| row.get(0)).unwrap()
+            };
+            assert_eq!(lost, 0, "{table}.{col} is not in schema {to} and holds values: the fixture would lose them");
             conn.execute_batch(&format!("ALTER TABLE \"{table}\" DROP COLUMN \"{col}\"")).unwrap();
         }
     }
@@ -418,6 +444,17 @@ fn live_record(path: &Path, wiki: bool) -> LiveState {
         }
         send(&mut w, member.clone(), Command::ItemWait(ItemWait { item: waiting.clone(), on: vec![waits_on_item(&waited_on)], replace: false }), &mut refused);
         w.close(&closed, "Agreed with the member on a call");
+        // Jobs that ended, each its own way.
+        for (thread, state) in [(&worker, JobState::Done), (&worker, JobState::Failed), (&reviewer, JobState::Stopped)] {
+            let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make figures".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None };
+            let Some(job) = send(&mut w, member.clone(), Command::JobStart(start), &mut refused).map(|a| made::<JobId>(&a)) else { continue };
+            for state in [JobState::Running, state] {
+                let set = JobStateSet { job: job.clone(), state, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false };
+                if let Err(why) = w.hub(Command::HubJobState(set)) {
+                    refused.push(format!("hub.job_state: {why}"));
+                }
+            }
+        }
 
         let asked = |question: &str| Command::AskRaise(AskRaise {
             deliverables: Vec::new(),
@@ -804,6 +841,9 @@ fn assert_lived_in(before: &Typed, wiki: bool, pictures: bool, outward: bool, sk
     ] {
         assert!(of(kind) >= least, "the fixture holds {least} {kind:?} rows or more, not {}", of(kind));
     }
+    // Not in the checked-in record, which the schema 3 build wrote.
+    let jobs = of(RowKind::Job);
+    assert!(jobs == 0 || jobs >= 9, "the fixture holds 9 jobs or more, not {jobs}");
     assert_eq!(of(RowKind::WikiPage) >= 6, wiki, "wiki pages only from schema 2");
     assert_eq!(of(RowKind::WikiAsset) >= 3, pictures, "a wiki's pictures only from schema 4");
     assert_eq!(of(RowKind::OutwardAction) >= 3, outward, "outward actions only from schema 6");
@@ -1096,6 +1136,11 @@ fn upgrade_and_check(path: &Path, state: &LiveState, before: &Before, from: u32)
     let path_conn = raw(path);
     verify_schema(&path_conn).unwrap();
     assert_eq!(shape(&path_conn), fresh_shape(), "one shape, however the record came to it");
+    for (table, cols) in DERIVED_COLUMNS {
+        for col in *cols {
+            assert_eq!(out_of_step(&path_conn, table, col), 0, "{table}.{col} says what each row's body does");
+        }
+    }
     drop(path_conn);
     assert_eq!(integrity(path), "ok");
     assert_kept(path, before);
@@ -1783,10 +1828,10 @@ fn a_live_record_from_schema_17_is_brought_up_and_fine_grained_folders_are_refus
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
 }
 
-/// A record of the release before this one (schema 18: no composer's
-/// snippets nor drafts), full, brought to schema 19 (C12, C13): every row
-/// kept, both tables made empty, and the record taken and written to
-/// after. The schema 18 build refuses it then, untouched.
+/// A record of schema 18 (no composer's snippets nor drafts), full, brought
+/// to schema 19 (C12, C13) and after: every row kept, both tables made
+/// empty, and the record taken and written to after. The schema 18 build
+/// refuses it then, untouched.
 #[test]
 fn a_live_record_from_schema_18_upgrades_to_19_with_its_snippets_and_drafts_tables() {
     let _serial = serial();
@@ -1822,29 +1867,78 @@ fn a_live_record_from_schema_18_upgrades_to_19_with_its_snippets_and_drafts_tabl
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
 }
 
-/// The step that comes next: a record of this release (schema 19), full,
+/// A record of the release before this one (schema 19: a job's thread and
+/// state in its body alone), full, brought to schema 20: every row kept,
+/// each job's columns filled from its body, a removed one's too, and the
+/// jobs listed by them as they were by their bodies. The schema 19 build
+/// refuses it then, untouched.
+#[test]
+fn a_live_record_from_schema_19_upgrades_to_20_with_its_jobs_threads_and_states() {
+    let _serial = serial();
+    let scratch = Scratch::new("v19");
+    let path = scratch.0.join("record.db");
+    let (state, before) = fixture(&path, 19, true);
+    let conn = raw(&path);
+    assert_eq!(columns_of(&conn, "r_job"), ["id", "rev", "created_rev", "gone", "body"], "nothing beside a job's body before schema 20");
+    type Key = (String, Option<String>, Option<String>);
+    let keys: Vec<Key> = conn
+        .prepare("SELECT id, json_extract(body, '$.thread'), json_extract(body, '$.state') FROM r_job WHERE gone = 0 ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(keys.len() >= 9 && keys.iter().all(|(_, thread, state)| thread.is_some() && state.is_some()), "{keys:?}");
+    drop(conn);
+    progress().lock().unwrap_or_else(PoisonError::into_inner).clear();
+    upgrade_and_check(&path, &state, &before, 19);
+
+    let store = SqliteStore::open(&path).unwrap();
+    let listed = |state: Option<&str>| -> Vec<(String, Option<String>)> { store.job_keys(state, None).unwrap().into_iter().map(|key| (key.id, key.thread)).collect() };
+    let said = |of: Option<&str>| -> Vec<(String, Option<String>)> { keys.iter().filter(|(_, _, state)| of.is_none() || state.as_deref() == of).map(|(id, thread, _)| (id.clone(), thread.clone())).collect() };
+    for of in [None, Some("done"), Some("failed"), Some("stopped")] {
+        assert!(!said(of).is_empty(), "{of:?}");
+        assert_eq!(listed(of), said(of), "{of:?}");
+    }
+    assert!(listed(Some("running")).is_empty() && listed(Some("queued")).is_empty());
+    let mut threads = store.job_threads().unwrap();
+    threads.sort();
+    assert_eq!(threads, said(None));
+    drop(store);
+    assert_eq!(integrity(&path), "ok");
+
+    let bytes = std::fs::read(&path).unwrap();
+    let mut old_reader = raw(&path);
+    for err in [migrate_to(&mut old_reader, 19, &MIGRATIONS[..19]).unwrap_err(), migrate_with(&mut old_reader, 19, None, &MIGRATIONS[..19]).unwrap_err()] {
+        assert!(matches!(err, MigrateError::Newer { supported: 19, .. }), "{err}");
+    }
+    drop(old_reader);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
+}
+
+/// The step that comes next: a record of this release (schema 20), full,
 /// is brought one step on (with `--features next-schema`, by the real
-/// twentieth step through the store; without it, by the same kind of step
+/// twenty-first step through the store; without it, by the same kind of step
 /// run directly), every row kept and the new table filled from every event.
-/// The schema 20 file is then refused by a schema 19 reader and writer
+/// The schema 21 file is then refused by a schema 20 reader and writer
 /// alike, and not a byte of it changes.
 #[test]
 fn a_live_record_takes_the_next_step_and_an_older_build_refuses_it_untouched() {
     let _serial = serial();
     let scratch = Scratch::new("next");
     let path = scratch.0.join("record.db");
-    // Without the feature the record is at 19 already and nothing is
-    // dropped; with it, the twentieth step's table is derived from the events.
-    let (_state, before) = fixture(&path, 19, true);
+    // Without the feature the record is at 20 already and nothing is
+    // dropped; with it, the twenty-first step's table is derived from the events.
+    let (_state, before) = fixture(&path, 20, true);
     progress().lock().unwrap_or_else(PoisonError::into_inner).clear();
 
     #[cfg(feature = "next-schema")]
     {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         assert_same_typed(&typed(&store), &before.typed);
         drop(store);
-        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 20 }]);
+        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 21 }]);
     }
     #[cfg(not(feature = "next-schema"))]
     {
@@ -1856,11 +1950,11 @@ fn a_live_record_takes_the_next_step_and_an_older_build_refuses_it_untouched() {
             )
         }
         let mut steps = MIGRATIONS.to_vec();
-        steps.push(Migration { to: 20, name: "every event's kind, backfilled and indexed", up: event_kinds });
+        steps.push(Migration { to: 21, name: "every event's kind, backfilled and indexed", up: event_kinds });
         let mut conn = raw(&path);
-        assert_eq!(migrate_to(&mut conn, 20, &steps).unwrap(), 20);
+        assert_eq!(migrate_to(&mut conn, 21, &steps).unwrap(), 21);
         drop(conn);
-        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 20 }]);
+        assert_eq!(steps_seen(), vec![Progress::Step { step: 1, total: 1, to: 21 }]);
     }
     assert_eq!(integrity(&path), "ok");
     let after = dump(&path);
@@ -1871,23 +1965,23 @@ fn a_live_record_takes_the_next_step_and_an_older_build_refuses_it_untouched() {
     assert!(events > 50, "{events} events");
     assert_eq!(after["event_kinds"].len(), events, "the new table holds every event");
 
-    // A build of schema 19 refuses the schema 20 record and leaves it as it
+    // A build of schema 20 refuses the schema 21 record and leaves it as it
     // was: not one byte of the file, nor a row.
     let bytes = std::fs::read(&path).unwrap();
     let mut old_reader = raw(&path);
-    for err in [migrate_to(&mut old_reader, 19, &MIGRATIONS[..19]).unwrap_err(), migrate_with(&mut old_reader, 19, None, &MIGRATIONS[..19]).unwrap_err()] {
-        assert!(matches!(err, MigrateError::Newer { found: 20, supported: 19 }), "{err}");
+    for err in [migrate_to(&mut old_reader, 20, &MIGRATIONS[..20]).unwrap_err(), migrate_with(&mut old_reader, 20, None, &MIGRATIONS[..20]).unwrap_err()] {
+        assert!(matches!(err, MigrateError::Newer { found: 21, supported: 20 }), "{err}");
         assert!(err.to_string().contains("newer pill-hub"), "{err}");
     }
-    assert_eq!(user_version(&old_reader).unwrap(), 20);
+    assert_eq!(user_version(&old_reader).unwrap(), 21);
     drop(old_reader);
     #[cfg(not(feature = "next-schema"))]
     {
-        // This build is the schema 19 one: its store refuses it too, to
+        // This build is the schema 20 one: its store refuses it too, to
         // write or to read.
         for opened in [SqliteStore::open(&path).err(), SqliteStore::open_reader(&path).err()] {
             let err = opened.expect("a newer record is refused");
-            assert!(matches!(err, StoreError::Migrate(MigrateError::Newer { found: 20, supported: 19 })), "{err:?}");
+            assert!(matches!(err, StoreError::Migrate(MigrateError::Newer { found: 21, supported: 20 })), "{err:?}");
         }
     }
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");

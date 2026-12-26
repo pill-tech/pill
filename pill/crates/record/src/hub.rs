@@ -17554,7 +17554,7 @@ mod writer_stall_plan_tests {
         }
         // What brings an idle helper back (`#42904`): jobs, wakes and asks,
         // nearly all of them long done, as a busy record keeps them.
-        let mut job = conn.prepare("INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, ?2, ?3)").unwrap();
+        let mut job = conn.prepare("INSERT INTO r_job (id, rev, created_rev, gone, body, thread, state) VALUES (?1, 1, 1, ?2, ?3, json_extract(?3, '$.thread'), json_extract(?3, '$.state'))").unwrap();
         let mut wake = conn
             .prepare("INSERT INTO r_wake (id, rev, created_rev, gone, body, state, target_kind, target_id, due_at, event) VALUES (?1, 1, 1, ?2, '{}', ?3, ?4, ?5, ?6, NULL)")
             .unwrap();

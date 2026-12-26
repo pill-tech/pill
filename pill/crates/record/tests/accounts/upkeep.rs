@@ -1568,7 +1568,7 @@ fn a_job_row_no_longer_read_is_cut_at_a_new_revision() {
     let raw = rusqlite::Connection::open(&path).unwrap();
     let id = "job_01JD0000000000000000000001";
     raw.execute(
-        "INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, json_object('id', ?1, 'state', 'done', 'command', 'curl https://h/?_token=pv-s3cr3t-key-01', 'rev', 1))",
+        "INSERT INTO r_job (id, rev, created_rev, gone, state, body) VALUES (?1, 1, 1, 0, 'done', json_object('id', ?1, 'state', 'done', 'command', 'curl https://h/?_token=pv-s3cr3t-key-01', 'rev', 1))",
         [id],
     )
     .unwrap();

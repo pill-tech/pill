@@ -73,6 +73,8 @@ pub(crate) fn extra_cols(kind: RowKind) -> &'static [(&'static str, &'static str
             ("event", "TEXT"),
         ],
         RowKind::Resource => &[("lease_min", "INTEGER")],
+        // Schema 20's (`create_job_columns`), what `r_job_keys` covers.
+        RowKind::Job => &[("thread", "TEXT"), ("state", "TEXT")],
         RowKind::Recall => &[("at", "INTEGER")],
         RowKind::BoardChannel => &[("project", "TEXT"), ("path", "TEXT")],
         RowKind::BoardPost => &[
@@ -696,9 +698,10 @@ pub(crate) fn sql(kind: RowKind) -> &'static RowSql {
 
 /// Columns a later step adds to a kind's table with `ALTER TABLE`: never
 /// made with the table itself, so the step that made the table stays
-/// frozen at the shape it had (schema 2's wiki pages, schema 4's wiki
-/// pictures), and a record made new and one brought up end in one shape.
-const ADDED_LATER: &[(RowKind, &str)] = &[(RowKind::WikiPage, "contact"), (RowKind::WikiAsset, "contact")];
+/// frozen at the shape it had (schema 1's jobs, schema 2's wiki pages,
+/// schema 4's wiki pictures), and a record made new and one brought up end
+/// in one shape.
+const ADDED_LATER: &[(RowKind, &str)] = &[(RowKind::WikiPage, "contact"), (RowKind::WikiAsset, "contact"), (RowKind::Job, "thread"), (RowKind::Job, "state")];
 
 /// The columns a kind's table is made with: [`extra_cols`] but those a
 /// later step adds ([`ADDED_LATER`]).
@@ -800,6 +803,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps) -> rusqlite::Resu
     mark_sent_folder_nodes(conn)?;
     mark_folder_access(conn)?;
     create_composer(conn)?;
+    create_job_columns(conn)?;
     #[cfg(feature = "next-schema")]
     create_next(conn)?;
     laps.lap("tables");
@@ -836,7 +840,7 @@ pub(crate) fn mark_folder_access(_conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The upgrade tests' step (schema version 20, the `next-schema` feature):
+/// The upgrade tests' step (schema version 21, the `next-schema` feature):
 /// a table backfilled from every event there is, and indexed. Real work
 /// over the rows a record holds, so a migration that takes a while is what
 /// the swap is shown with.
@@ -1079,6 +1083,47 @@ pub(crate) fn create_composer(conn: &Connection) -> rusqlite::Result<()> {
 const COMPOSER: &str = "\
 CREATE UNIQUE INDEX IF NOT EXISTS idx_snippet_scope_slug ON r_snippet(COALESCE(project, ''), slug) WHERE gone = 0 AND slug != '';
 CREATE INDEX IF NOT EXISTS idx_composer_draft_thread ON r_composer_draft(thread, gone) WHERE thread IS NOT NULL;
+";
+
+/// The twentieth step (schema version 20): a job's thread and state beside
+/// its JSON, on every job there is, removed ones too, and [`JOB_KEYS`] over
+/// them.
+///
+/// Made again on every open, as all of `create` is (`SqliteStore::with`):
+/// the jobs are read and written only where a column was not there yet, so
+/// a record already at this version opens without a look at any of them.
+/// Backfilled before the index is made, so it is built once, over what the
+/// rows hold.
+pub(crate) fn create_job_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let have = columns(conn, "r_job")?;
+    let mut added = false;
+    for col in ["thread", "state"] {
+        if !have.contains_key(col) {
+            conn.execute_batch(&format!("ALTER TABLE r_job ADD COLUMN \"{col}\" TEXT;"))?;
+            added = true;
+        }
+    }
+    if added {
+        conn.execute_batch(JOB_COLUMNS)?;
+    }
+    conn.execute_batch(JOB_KEYS)
+}
+
+/// Every job's columns from what its body says.
+pub(crate) const JOB_COLUMNS: &str = "UPDATE r_job SET thread = json_extract(body, '$.thread'), state = json_extract(body, '$.state');\n";
+
+/// The jobs' keys, by id (`store::job_keys_sql`, `store::JOB_THREADS`),
+/// answered from this index alone: no job's row is opened, so none of the
+/// output and commands their bodies hold is read off the disk.
+///
+/// Real columns, never `json_extract`: SQLite goes back to the row for an
+/// expression's value even where the index holds it. Led by `id`, with
+/// `gone` after it and no `WHERE`: led by `gone`, or partial on
+/// `gone = 0`, SQLite takes it for reads of whole live jobs too
+/// (`SqliteStore::all`, `feed::rows_in`, `reduce::job::retire`), a seek
+/// back to the row for each of them.
+const JOB_KEYS: &str = "\
+CREATE INDEX IF NOT EXISTS r_job_keys ON r_job(id, gone, rev, thread, state);
 ";
 
 /// A live skill's slug, and a live MCP server's name, is unique.
@@ -1427,6 +1472,7 @@ const CORE_INDEXES: &[(&str, &[&str])] = &[
     ("retention_prov_lookup", &["integration_id", "profile_id", "at"]),
     ("retention_prov_at", &["integration_id", "at"]),
     ("idx_composer_draft_thread", &["thread", "gone"]),
+    ("r_job_keys", &["id", "gone", "rev", "thread", "state"]),
 ];
 
 /// The partial indexes among [`CORE_INDEXES`] (and one on an expression,
@@ -2074,6 +2120,7 @@ mod tests {
                 t = n % 100,
             ));
         }
+        ddl.push_str(JOB_COLUMNS);
         ddl.push_str("COMMIT;\nANALYZE;");
         conn.execute_batch(&ddl).unwrap();
         conn
@@ -3125,6 +3172,7 @@ mod tests {
                 state = ["open", "open", "done", "later"][n % 4],
             ));
         }
+        ddl.push_str(JOB_COLUMNS);
         ddl.push_str("COMMIT;");
         conn.execute_batch(&ddl).unwrap();
         conn
@@ -3790,5 +3838,202 @@ mod tests {
         assert_eq!((inside, outside), (scanned("project = 'prj_3'"), scanned("project IS NULL")));
         filled.execute_batch("ANALYZE").unwrap();
         check(&filled, "analyzed");
+    }
+
+    /// Jobs of 60 threads as a busy record keeps them: nearly all ended,
+    /// each with output in its body, a few that kept a sandbox or wake a
+    /// thread, and `gone_in` of every ten let go of, their bodies cut as
+    /// `reduce::job::retire` cuts them. Their columns as every write of one
+    /// leaves them.
+    fn jobs_seeded(gone_in: usize) -> Connection {
+        const STATES: [&str; 20] = [
+            "done", "done", "failed", "done", "stopped", "done", "done", "done", "failed", "done", "done", "done", "done", "queued", "done", "done", "failed", "done", "running", "done",
+        ];
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        for n in 0..3_000_usize {
+            let gone = n % 10 < gone_in;
+            let state = if gone { "done" } else { STATES[n % STATES.len()] };
+            let mut body = serde_json::json!({ "id": format!("job_{n:05}"), "thread": format!("thr_{:03}", n * 7 % 60), "at": n, "state": state });
+            if !gone {
+                body["command"] = "make".into();
+                body["output_tail"] = "x".repeat(400 + n % 900).into();
+                if n % 9 == 0 {
+                    body["sandbox_id"] = format!("sb-{n}").into();
+                }
+                if n % 4 == 0 {
+                    body["notify_on_end"] = true.into();
+                    body["notify_thread"] = format!("thr_{:03}", n % 60).into();
+                }
+            }
+            conn.prepare_cached("INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, ?2, ?2, ?3, ?4)")
+                .unwrap()
+                .execute(rusqlite::params![format!("job_{n:05}"), n as i64, gone, body.to_string()])
+                .unwrap();
+        }
+        conn.execute_batch(JOB_COLUMNS).unwrap();
+        conn.execute_batch("COMMIT").unwrap();
+        conn
+    }
+
+    /// Runs `check` on a record with no jobs and on ones with jobs, few and
+    /// nearly all of them let go of, each before statistics (as every live
+    /// record is) and after `ANALYZE`.
+    fn on_records_of_jobs(check: impl Fn(&Connection, &str)) {
+        let empty = Connection::open_in_memory().unwrap();
+        create(&empty).unwrap();
+        for (what, conn) in [("no jobs", empty), ("no job gone", jobs_seeded(0)), ("some gone", jobs_seeded(3)), ("most gone", jobs_seeded(9))] {
+            check(&conn, &format!("{what}, without statistics"));
+            conn.execute_batch("ANALYZE").unwrap();
+            check(&conn, &format!("{what}, analyzed"));
+        }
+    }
+
+    /// What a statement does to the jobs' own table, in SQLite's bytecode:
+    /// each opcode that opens it, or that moves or reads a cursor on it.
+    /// `EXPLAIN QUERY PLAN` says `USING INDEX` of an index on an expression
+    /// that holds all a read names, and still goes back to the row for the
+    /// expression's value: only the bytecode shows that.
+    fn touches_the_jobs(conn: &Connection, sql: &str) -> Vec<String> {
+        let root: i64 = conn.query_row("SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'r_job'", [], |row| row.get(0)).unwrap();
+        let mut stmt = conn.prepare(&format!("EXPLAIN {sql}")).unwrap();
+        let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
+        let ops: Vec<(String, i64, i64)> = stmt
+            .query_map(rusqlite::params_from_iter(nulls), |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let on_table: Vec<i64> = ops.iter().filter(|(op, _, page)| (op == "OpenRead" || op == "OpenWrite") && *page == root).map(|(_, cursor, _)| *cursor).collect();
+        const MOVES: [&str; 13] = ["OpenRead", "OpenWrite", "Rewind", "Last", "Next", "Prev", "NotFound", "Found", "NotExists", "SeekGE", "SeekGT", "Column", "DeferredSeek"];
+        ops.into_iter().filter(|(op, cursor, _)| MOVES.contains(&op.as_str()) && on_table.contains(cursor)).map(|(op, cursor, _)| format!("{op} {cursor}")).collect()
+    }
+
+    /// The jobs' keys and their threads (`SqliteStore::job_keys`,
+    /// `SqliteStore::job_threads`) are read from `r_job_keys` alone, never a
+    /// job's row, so no body: in the bytecode, not only in the plan; in id
+    /// order with no sort; and one job's by its key. What they say is what
+    /// the bodies do.
+    #[test]
+    fn the_jobs_keys_are_read_from_their_index_alone() {
+        use crate::store::{job_keys_sql, JOB_THREADS};
+        on_records_of_jobs(|conn, when| {
+            for sql in [job_keys_sql(false, false), job_keys_sql(true, false), JOB_THREADS.to_owned()] {
+                assert_eq!(plan(conn, &sql), "SCAN r_job USING COVERING INDEX r_job_keys", "{when}: {sql}");
+                assert_eq!(touches_the_jobs(conn, &sql), Vec::<String>::new(), "{when}: {sql}");
+            }
+            for sql in [job_keys_sql(false, true), job_keys_sql(true, true)] {
+                assert_eq!(plan(conn, &sql), "SEARCH r_job USING PRIMARY KEY (id=?)", "{when}: {sql}");
+            }
+            type Key = (String, i64, Option<String>);
+            let read = |sql: &str, params: &[&str]| -> Vec<Key> {
+                conn.prepare(sql).unwrap().query_map(rusqlite::params_from_iter(params), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap()
+            };
+            let said = |cond: &str, params: &[&str]| read(&format!("SELECT id, rev, json_extract(body, '$.thread') FROM r_job NOT INDEXED WHERE gone = 0{cond} ORDER BY id"), params);
+            assert_eq!(read(&job_keys_sql(false, false), &[]), said("", &[]), "{when}");
+            for state in ["queued", "running", "done", "failed", "stopped", "no-such-state"] {
+                assert_eq!(read(&job_keys_sql(true, false), &[state]), said(" AND json_extract(body, '$.state') = ?", &[state]), "{when}: {state}");
+                assert_eq!(read(&job_keys_sql(true, true), &[state, "job_00013"]), said(" AND json_extract(body, '$.state') = ? AND id = ?", &[state, "job_00013"]), "{when}: {state}");
+            }
+        });
+        // The premise: the bytecode does show a row read back for an
+        // expression, the index on it or not.
+        let conn = jobs_seeded(3);
+        conn.execute_batch("CREATE INDEX on_expressions ON r_job(id, gone, rev, json_extract(body, '$.thread'))").unwrap();
+        let old = "SELECT id, json_extract(body, '$.thread') FROM r_job INDEXED BY on_expressions WHERE gone = 0";
+        assert!(!touches_the_jobs(&conn, old).is_empty(), "{old}: {}", plan(&conn, old));
+    }
+
+    /// `r_job_keys` changes the plan of no other read of the jobs, nor of
+    /// the write that lets old ones go: each is planned as with the index
+    /// dropped, whatever the jobs and with statistics or none, its
+    /// parameters bound to nothing or to a value; and those with an index of
+    /// their own still take it. (Partial on `gone = 0`, or led by `gone`, the
+    /// index was taken for the reads of whole jobs, a seek for each.)
+    #[test]
+    fn the_jobs_keys_index_takes_no_other_read_of_the_jobs() {
+        let list = |cond: &str| format!("SELECT body FROM r_job WHERE gone = 0 AND ({cond})");
+        let page = crate::feed::changes_page_sql(RowKind::Job);
+        let whole = "SEARCH r_job USING PRIMARY KEY (id=?)";
+        let by_active = "SEARCH r_job USING INDEX r_job_j2 (<expr>=?)";
+        // Each read, and a step its plan holds with statistics or none.
+        let reads: Vec<(&str, String, Option<&str>)> = vec![
+            ("feed::JOBS_PAST_HELD", crate::feed::JOBS_PAST_HELD.to_owned(), Some("SEARCH r_job USING INDEX r_job_j0 (<expr>=? AND <expr>>?)")),
+            ("job::pushed_out", list(&crate::reduce::job::pushed_out()), None),
+            ("job::KEPT_SANDBOX", list(crate::reduce::job::KEPT_SANDBOX), None),
+            ("run::OPEN_JOBS_OF_A_THREAD", list(crate::reduce::run::OPEN_JOBS_OF_A_THREAD), None),
+            ("its count", format!("SELECT COUNT(*) FROM r_job WHERE gone = 0 AND ({})", crate::reduce::run::OPEN_JOBS_OF_A_THREAD), None),
+            ("auto_settle::active_jobs_held_sql", crate::reduce::auto_settle::active_jobs_held_sql(), Some(by_active)),
+            ("store::active_notify_jobs_sql", crate::store::active_notify_jobs_sql(), Some(by_active)),
+            ("store::local_active_jobs_sql", crate::store::local_active_jobs_sql(), Some(by_active)),
+            ("check_in_ops::live_job_of_thread_sql", list(&crate::check_in_ops::live_job_of_thread_sql()), None),
+            ("SqliteStore::all", list("1"), Some("SCAN r_job")),
+            ("every live job by id", "SELECT body FROM r_job WHERE gone = 0 ORDER BY id".to_owned(), Some("SCAN r_job")),
+            (
+                // As `feed::rows_belonging` writes it with `feed::condition`.
+                "feed::rows_in",
+                "SELECT body FROM r_job WHERE gone = 0 AND (id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY json_extract(body, '$.thread') \
+                 ORDER BY json_extract(body, '$.at') DESC, id DESC) AS rn FROM r_job WHERE gone = 0) WHERE rn <= ?1)) ORDER BY id"
+                    .to_owned(),
+                Some(whole),
+            ),
+            ("feed::changes_since", "SELECT id, rev, gone, body FROM r_job WHERE rev > ? ORDER BY rev, id".to_owned(), None),
+            ("a page of changes: its end", page.revs, None),
+            ("a page of changes: its rows", page.rows, None),
+            ("a page of changes: any past it", page.past, None),
+            ("job::RETIRED", crate::reduce::job::RETIRED.to_owned(), None),
+            ("job::retire", crate::reduce::job::retire_sql(), None),
+            ("RowSql::get", sql(RowKind::Job).get.clone(), Some(whole)),
+            ("RowSql::rev", sql(RowKind::Job).rev.clone(), Some(whole)),
+            ("RowSql::gone", sql(RowKind::Job).gone.clone(), Some(whole)),
+        ];
+        // Those SQLite weighs by what it holds of a value once it has
+        // statistics: the index each takes without them.
+        let own = [
+            ("job::pushed_out", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
+            ("job::KEPT_SANDBOX", "SEARCH r_job USING INDEX r_job_j1 (<expr>=?)"),
+            ("run::OPEN_JOBS_OF_A_THREAD", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
+            ("its count", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
+            ("check_in_ops::live_job_of_thread_sql", by_active),
+            ("feed::changes_since", "SEARCH r_job USING INDEX r_job_rev (rev>?)"),
+        ];
+        on_records_of_jobs(|conn, when| {
+            let planned = |sql: &str| -> [Vec<String>; 2] {
+                let params = conn.prepare(sql).unwrap().parameter_count();
+                [steps(conn, sql), bound_steps(conn, sql, vec![rusqlite::types::Value::Text("thr_007".into()); params])]
+            };
+            let now: Vec<_> = reads.iter().map(|(_, sql, _)| planned(sql)).collect();
+            conn.execute_batch("SAVEPOINT before; DROP INDEX r_job_keys;").unwrap();
+            let before: Vec<_> = reads.iter().map(|(_, sql, _)| planned(sql)).collect();
+            conn.execute_batch("ROLLBACK TO before; RELEASE before;").unwrap();
+            for (((what, _, always), now), before) in reads.iter().zip(&now).zip(&before) {
+                assert_eq!(now, before, "{when}: {what}");
+                let without = own.iter().find(|(of, _)| of == what && when.contains("without")).map(|(_, step)| *step);
+                for want in always.iter().chain(without.iter()) {
+                    assert!(now.iter().all(|steps| steps.iter().any(|step| step == want)), "{when}: {what}: want {want}, read {now:?}");
+                }
+                assert!(!now.iter().flatten().any(|step| step.contains("r_job_keys")), "{when}: {what}: {now:?}");
+            }
+            // The job a new one pushes out, from the newest in the index's
+            // own order.
+            let pushed = plan(conn, &list(&crate::reduce::job::pushed_out()));
+            assert!(pushed.contains("INDEX r_job_j0") && !pushed.contains("TEMP B-TREE"), "{when}: {pushed}");
+        });
+    }
+
+    /// A record whose `r_job_keys` is not there, or is on other columns, has
+    /// drifted.
+    #[test]
+    fn a_jobs_keys_index_missing_or_on_other_columns_is_drift() {
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        verify(&conn).unwrap();
+        for other in ["", "CREATE INDEX r_job_keys ON r_job(id, gone, rev, thread);", "CREATE INDEX r_job_keys ON r_job(gone, id, rev, thread, state);"] {
+            conn.execute_batch(&format!("DROP INDEX r_job_keys; {other}")).unwrap();
+            let drift = verify(&conn).expect_err("drifted");
+            assert!(drift.to_string().contains("r_job_keys"), "{other}: {drift}");
+            conn.execute_batch(&format!("DROP INDEX IF EXISTS r_job_keys; {JOB_KEYS}")).unwrap();
+            verify(&conn).unwrap();
+        }
     }
 }

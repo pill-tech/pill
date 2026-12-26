@@ -101,10 +101,10 @@ fn with_ticks<T>(conn: &Connection, step: u32, total: u32, run: impl FnOnce() ->
 
 /// The shape of the tables this build writes.
 #[cfg(not(feature = "next-schema"))]
-pub const CURRENT_SCHEMA_VERSION: u32 = 19;
+pub const CURRENT_SCHEMA_VERSION: u32 = 20;
 /// A build one step ahead, for the upgrade tests (the `next-schema` feature).
 #[cfg(feature = "next-schema")]
-pub const CURRENT_SCHEMA_VERSION: u32 = 20;
+pub const CURRENT_SCHEMA_VERSION: u32 = 21;
 
 /// Makes a record's tables whole at one version, on an empty file.
 pub type Create = fn(&Connection) -> rusqlite::Result<()>;
@@ -175,6 +175,9 @@ impl std::fmt::Debug for Migration {
 /// Version 19 adds the composer's prompt snippets (`r_snippet`, C12) and
 /// the drafts members have not sent (`r_composer_draft`, C13), new tables
 /// with nothing to backfill.
+/// Version 20 keeps a job's thread and state beside its JSON (`thread` and
+/// `state` on `r_job`, backfilled from every job's body, a removed one's
+/// too), and an index over them that lists the jobs without their bodies.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         to: 1,
@@ -271,9 +274,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "the composer's prompt snippets and drafts not sent",
         up: schema::create_composer,
     },
-    #[cfg(feature = "next-schema")]
     Migration {
         to: 20,
+        name: "a job's thread and state beside its JSON, backfilled and indexed",
+        up: schema::create_job_columns,
+    },
+    #[cfg(feature = "next-schema")]
+    Migration {
+        to: 21,
         name: "every event's kind, backfilled and indexed (the upgrade tests' step)",
         up: schema::create_next,
     },

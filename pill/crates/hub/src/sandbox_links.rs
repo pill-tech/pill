@@ -11233,7 +11233,7 @@ esac
             }
             let db = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
             db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
-            db.execute("INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)", rusqlite::params![job.as_str(), body.to_string()]).unwrap();
+            db.execute("INSERT INTO r_job (id, rev, created_rev, gone, body, thread, state) VALUES (?1, 1, 1, 0, ?2, json_extract(?2, '$.thread'), json_extract(?2, '$.state'))", rusqlite::params![job.as_str(), body.to_string()]).unwrap();
             job.to_string()
         }
 
@@ -11241,7 +11241,7 @@ esac
         fn job_now(w: &World, job: &str, state: &str) {
             let db = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
             db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
-            db.execute("UPDATE r_job SET body = json_set(body, '$.state', ?1) WHERE id = ?2", rusqlite::params![state, job]).unwrap();
+            db.execute("UPDATE r_job SET body = json_set(body, '$.state', ?1), state = ?1 WHERE id = ?2", rusqlite::params![state, job]).unwrap();
         }
 
         /// A sandbox job running elsewhere for a thread (or a helper over

@@ -706,6 +706,21 @@ pub(crate) fn local_active_jobs_sql() -> String {
     )
 }
 
+/// The live jobs' keys, by id ([`SqliteStore::job_keys`]), of one state
+/// and one id where they are named, bound in that order: every one from
+/// the index over the jobs' columns (`r_job_keys`) alone, one by its key.
+pub(crate) fn job_keys_sql(state: bool, id: bool) -> String {
+    format!(
+        "SELECT id, rev, thread FROM r_job WHERE gone = 0{}{} ORDER BY id",
+        if state { " AND state = ?" } else { "" },
+        if id { " AND id = ?" } else { "" }
+    )
+}
+
+/// Each live job's thread ([`SqliteStore::job_threads`]), from the index
+/// over the jobs' columns (`r_job_keys`) alone.
+pub(crate) const JOB_THREADS: &str = "SELECT id, thread FROM r_job WHERE gone = 0";
+
 /// The thread woken by the end of each job queued or running now whose end
 /// wakes one, read through the job index on [`schema::JOB_ACTIVE`] among
 /// the live jobs alone ([`SqliteStore::threads_with_active_notify_jobs`]).
@@ -2554,18 +2569,12 @@ impl SqliteStore {
     }
 
     /// The jobs' keys, by id, each with the thread it runs for, held to a
-    /// state and one id where they are named ([`SqliteStore::thread_keys`]).
-    /// No job is read whole.
+    /// state and one id where they are named ([`SqliteStore::thread_keys`]),
+    /// read from the columns alone ([`job_keys_sql`]). No job's body is read.
     pub fn job_keys(&self, state: Option<&str>, id: Option<&str>) -> Result<Vec<RowKey>, StoreError> {
-        let mut cond = "gone = 0".to_owned();
-        let mut params: Vec<Sql> = Vec::new();
-        for (column, value) in [("json_extract(body, '$.state')", state), ("id", id)] {
-            if let Some(value) = value {
-                cond.push_str(&format!(" AND {column} = ?"));
-                params.push(Sql::Text(value.to_owned()));
-            }
-        }
-        let mut stmt = self.conn.prepare_cached(&format!("SELECT id, rev, json_extract(body, '$.thread') FROM r_job WHERE {cond} ORDER BY id"))?;
+        // In the order [`job_keys_sql`] writes them.
+        let params: Vec<Sql> = state.into_iter().chain(id).map(|value| Sql::Text(value.to_owned())).collect();
+        let mut stmt = self.conn.prepare_cached(&job_keys_sql(state.is_some(), id.is_some()))?;
         let rows = stmt.query_map(params_from_iter(params.iter()), |row| {
             let rev = row.get::<_, i64>(1)? as u64;
             Ok(RowKey { id: row.get(0)?, rev, own_rev: rev, thread: row.get(2)?, ..RowKey::default() })
@@ -2839,9 +2848,10 @@ impl SqliteStore {
         Ok(threads)
     }
 
-    /// Each job's thread.
+    /// Each job's thread, read from the columns alone ([`JOB_THREADS`]).
+    /// No job's body is read.
     pub fn job_threads(&self) -> Result<Vec<(String, Option<String>)>, StoreError> {
-        let mut stmt = self.conn.prepare_cached("SELECT id, json_extract(body, '$.thread') FROM r_job WHERE gone = 0")?;
+        let mut stmt = self.conn.prepare_cached(JOB_THREADS)?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -8837,7 +8847,10 @@ mod active_job_tests {
         }
         store
             .conn
-            .execute("INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, ?2, ?2, ?3, ?4)", rusqlite::params![format!("job_{n:05}"), i64::from(n), i64::from(gone), body.to_string()])
+            .execute(
+                "INSERT INTO r_job (id, rev, created_rev, gone, body, thread, state) VALUES (?1, ?2, ?2, ?3, ?4, json_extract(?4, '$.thread'), json_extract(?4, '$.state'))",
+                rusqlite::params![format!("job_{n:05}"), i64::from(n), i64::from(gone), body.to_string()],
+            )
             .unwrap();
     }
 
@@ -8942,7 +8955,10 @@ mod active_job_tests {
             }
             store
                 .conn
-                .execute("INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, ?2, ?2, ?3, ?4)", rusqlite::params![format!("job_{n:05}"), i64::from(n), i64::from(gone), body.to_string()])
+                .execute(
+                    "INSERT INTO r_job (id, rev, created_rev, gone, body, thread, state) VALUES (?1, ?2, ?2, ?3, ?4, json_extract(?4, '$.thread'), json_extract(?4, '$.state'))",
+                    rusqlite::params![format!("job_{n:05}"), i64::from(n), i64::from(gone), body.to_string()],
+                )
                 .unwrap();
         };
         put(1, 1, Some(true), Some(1), "queued", false);

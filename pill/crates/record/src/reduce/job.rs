@@ -67,15 +67,21 @@ pub(crate) const RETIRED: &str = "SELECT id FROM (SELECT id, body, json_extract(
 /// of what it printed and asked. The change feed says of it exactly what
 /// it said before (it left the feed when a newer job pushed it out, at
 /// that revision), so a device catching up from any revision is told the
-/// same, and the record's revision does not move. Returns how many.
+/// same, and the record's revision does not move. Its `thread` and `state`
+/// columns stay as they are: what is left of its body says the same.
+/// Returns how many.
 pub(crate) fn retire(conn: &rusqlite::Connection, now: Millis, at_most: usize) -> rusqlite::Result<u64> {
-    let sql = format!(
+    let retired = conn.prepare_cached(&retire_sql())?.execute(rusqlite::params![JOBS_RETAINED, at_most as i64, now])?;
+    Ok(retired as u64)
+}
+
+/// [`retire`]'s write, its parameters [`RETIRED`]'s.
+pub(crate) fn retire_sql() -> String {
+    format!(
         "UPDATE r_job SET gone = 1, body = json_object('id', id, 'thread', json_extract(body, '$.thread'), \
          'at', json_extract(body, '$.at'), 'state', json_extract(body, '$.state')) \
          WHERE gone = 0 AND id IN ({RETIRED})"
-    );
-    let retired = conn.prepare_cached(&sql)?.execute(rusqlite::params![JOBS_RETAINED, at_most as i64, now])?;
-    Ok(retired as u64)
+    )
 }
 
 /// The most characters of a job's command: `job_start`'s schema says the

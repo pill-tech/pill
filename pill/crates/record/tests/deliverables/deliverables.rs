@@ -3913,12 +3913,12 @@ fn deliverable_promote_lists_a_working_asset_and_is_idempotent() {
     assert!(w.send(routine, promote(&stem, None)).is_err());
 }
 
-/// The schema stays where main has it (19 since the composer's snippets
-/// and drafts are kept, C12 and C13): roles live in the body alone.
+/// The schema stays where main has it (20 since a job's thread and state
+/// are kept beside its body): roles live in the body alone.
 #[cfg(not(feature = "next-schema"))]
 #[test]
 fn deliverable_roles_need_no_schema_change() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 20);
 }
 
 // ------------------------------------------------------- autosave squashing

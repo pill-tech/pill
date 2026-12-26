@@ -63,6 +63,14 @@ fn plant(raw: &Connection, table: &str, id: &str, rev: i64, gone: bool, body: &V
         names.push(format!("\"{name}\""));
         values.push(value.clone());
     }
+    // A job's thread and state stand beside its body, as every write of
+    // one leaves them.
+    if table == "r_job" {
+        for name in ["thread", "state"] {
+            names.push(name.to_owned());
+            values.push(body[name].as_str().map_or(Sql::Null, |value| Sql::Text(value.to_owned())));
+        }
+    }
     let marks = vec!["?"; values.len()].join(", ");
     raw.prepare_cached(&format!("INSERT INTO {table} ({}) VALUES ({marks})", names.join(", ")))
         .unwrap()

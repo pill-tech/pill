@@ -9,6 +9,7 @@ mod common;
 
 mod confinement_matrix;
 mod direct_authority;
+mod jobs_listed_by_their_columns;
 mod local_key_gate;
 mod scope;
 mod sealed_ask_parts_reads;

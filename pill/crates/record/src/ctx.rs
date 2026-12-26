@@ -393,7 +393,12 @@ stored!(
 stored!(Place, Place, |r| r.id.to_string());
 stored!(Provider, Provider, |r| r.name.clone());
 stored!(QueueEntry, QueueEntry, |r| r.who.key());
-stored!(Job, Job, |r| r.id.to_string());
+stored!(
+    Job,
+    Job,
+    |r| r.id.to_string(),
+    vec![text(Some(&r.thread)), text(Some(job_state(r.state)))]
+);
 stored!(Page, Page, |r| r.id.to_string());
 stored!(Note, Note, |r| r.id.to_string());
 stored!(Channel, Channel, |r| r.name.clone());
@@ -687,6 +692,17 @@ pub(crate) fn project_state(state: ProjectState) -> &'static str {
         ProjectState::Paused => "paused",
         ProjectState::Stopped => "stopped",
         ProjectState::Archived => "archived",
+    }
+}
+
+/// As its JSON says it: `r_job`'s `state` is what `$.state` is.
+pub(crate) fn job_state(state: JobState) -> &'static str {
+    match state {
+        JobState::Queued => "queued",
+        JobState::Running => "running",
+        JobState::Done => "done",
+        JobState::Failed => "failed",
+        JobState::Stopped => "stopped",
     }
 }
 

@@ -713,7 +713,7 @@ fn a_busy_record_ends_a_turn_ticks_and_reads_its_check_in_within_budget() {
                 0 => body.push(("holds_work", json!(true))),
                 1 => {
                     let copied = next("job_");
-                    clone_row(&raw, "r_job", job.as_str(), &copied, &[("thread", json!(under)), ("notify_thread", json!(under))], &[]);
+                    clone_row(&raw, "r_job", job.as_str(), &copied, &[("thread", json!(under)), ("notify_thread", json!(under))], &[("thread", Sql::Text(under.clone()))]);
                 }
                 _ => {}
             }

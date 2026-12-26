@@ -268,7 +268,7 @@ fn has_any(conn: &Connection, like: &str) -> bool {
         .unwrap()
 }
 
-/// A record made new at version 19, one written at version 1 (before the
+/// A record made new at version 20, one written at version 1 (before the
 /// wiki), one at version 2 (before the Assistant), one at version 3
 /// (before the wiki's pictures), one at version 4 (before Memory's curated
 /// tier), one at version 5 (before outward actions), one at version 6
@@ -278,9 +278,9 @@ fn has_any(conn: &Connection, like: &str) -> bool {
 /// row may name a view), one at version 11 (before contact wikis), one at
 /// version 12 (before the decision ledger), one at version 13 (before
 /// retention provenance), one at version 15 (before shared assistant
-/// notes) and one at version 18 (before the composer's snippets and
-/// drafts), each brought up,
-/// end in one shape. The new one is made whole by `schema::create` and runs
+/// notes), one at version 18 (before the composer's snippets and drafts)
+/// and one at version 19 (before a job's thread and state stood beside its
+/// body), each brought up, end in one shape. The new one is made whole by `schema::create` and runs
 /// no step; each old one runs the steps it lacks. Each keeps every row it
 /// had and takes new rows after, and the curated tier is filled from the
 /// rows it had.
@@ -288,7 +288,7 @@ fn has_any(conn: &Connection, like: &str) -> bool {
 fn a_record_made_new_and_one_brought_up_have_one_shape() {
     let dir = folder("parity");
 
-    // New at this build's version (19; 20 under `next-schema`).
+    // New at this build's version (20; 21 under `next-schema`).
     let fresh_path = dir.join("fresh.db");
     drop(SqliteStore::open(&fresh_path).unwrap());
     let fresh = raw(&fresh_path);
@@ -303,10 +303,11 @@ fn a_record_made_new_and_one_brought_up_have_one_shape() {
     // before deliverables, at version 10, before a row may name a view,
     // at version 11, before contact wikis, at version 12, before the
     // decision ledger, at version 13, before retention provenance, at
-    // version 15, before shared assistant notes, and at version 18, before
-    // the composer's snippets and drafts: each with a row.
+    // version 15, before shared assistant notes, at version 18, before the
+    // composer's snippets and drafts, and at version 19, before a job's
+    // thread and state stood beside its body: each with a row.
     let mut olds = Vec::new();
-    for at in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 18] {
+    for at in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 18, 19] {
         let path = dir.join(format!("v{at}.db"));
         let mut old = raw(&path);
         assert_eq!(migrate_to(&mut old, at, MIGRATIONS).unwrap(), at);
@@ -334,7 +335,8 @@ fn a_record_made_new_and_one_brought_up_have_one_shape() {
         assert_eq!(has_any(&old, "retention_prov"), at >= 14, "v{at}");
         assert_eq!(has_any(&old, "r_integration_session"), at >= 15, "v{at}");
         assert_eq!(has_any(&old, "r_assistant_note"), at >= 16, "v{at}: shared assistant notes are schema 16's");
-        assert!(!has_any(&old, "snippet") && !has_any(&old, "composer_draft"), "v{at}: the composer's snippets and drafts are schema 19's");
+        assert_eq!(has_any(&old, "snippet") && has_any(&old, "composer_draft"), at >= 19, "v{at}: the composer's snippets and drafts are schema 19's");
+        assert!(!has_column(&old, "r_job", "thread") && !has_column(&old, "r_job", "state") && !has_any(&old, "r_job_keys"), "v{at}: a job's own columns are schema 20's");
         old.execute(
             "INSERT INTO r_thing (id, rev, created_rev, gone, body, key) VALUES ('kept', 1, 1, 0, '{}', 'kept')",
             [],
@@ -359,6 +361,7 @@ fn a_record_made_new_and_one_brought_up_have_one_shape() {
         let old = raw(&path);
         assert_eq!(user_version(&old).unwrap(), CURRENT_SCHEMA_VERSION);
         assert!(has_column(&old, "r_wiki_page", "contact") && has_column(&old, "r_wiki_asset", "contact") && has_column(&old, "wiki_fts", "contact"), "v{at}");
+        assert!(has_column(&old, "r_job", "thread") && has_column(&old, "r_job", "state"), "v{at}");
         // The page written once brought up is in the curated tier.
         let pages: i64 = old
             .query_row("SELECT COUNT(*) FROM curated_doc WHERE kind = 'wiki' AND path = 'architecture'", [], |row| row.get(0))
@@ -453,6 +456,7 @@ fn a_record_made_new_and_one_brought_up_have_one_shape() {
         "index r_composer_draft_i0 on r_composer_draft",
         "index r_composer_draft_rev on r_composer_draft",
         "index idx_composer_draft_thread on r_composer_draft",
+        "index r_job_keys on r_job",
     ] {
         assert!(fresh_shape.iter().any(|have| have.starts_with(line)), "{line}");
     }
@@ -845,7 +849,7 @@ fn a_schema_6_record_with_nodes_own_skills_and_mcp_servers_opens_at_7_and_after(
 }
 
 /// A record of schema 13, full of a project and its board, is brought to
-/// schema 19 in place (or one step ahead): every row kept, retention
+/// schema 20 in place (or one step ahead): every row kept, retention
 /// provenance made empty, and a message then tagged, found by its
 /// provenance and purged as a new record's is.
 #[test]
@@ -888,7 +892,7 @@ fn a_schema_13_record_takes_retention_provenance_once_brought_up() {
 }
 
 /// A record of schema 12, full of a project, its Discussion and curated
-/// rows, is brought to schema 19 in place (or one step ahead): every row
+/// rows, is brought to schema 20 in place (or one step ahead): every row
 /// kept, the decision ledger made empty, and a decision then recorded,
 /// superseded and indexed by Memory's curated tier as a new record's is.
 #[test]
@@ -1126,7 +1130,7 @@ fn a_record_from_before_gains_the_lat_c2_indexes_over_its_rows() {
 }
 
 /// A record of schema 18, full of a project and its thread, is brought to
-/// schema 19 in place (or one step ahead): every row kept, the composer's
+/// schema 20 in place (or one step ahead): every row kept, the composer's
 /// tables made empty, and a snippet and a draft then kept as a new
 /// record's are. A partial index that lost its `WHERE`, or the slugs' index
 /// its place, is drift: refused on open, never left to let two through.
@@ -1168,5 +1172,256 @@ fn a_schema_18_record_takes_snippets_and_drafts_once_brought_up() {
         verify_schema(&conn).unwrap();
     }
     drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --------------------------------------------- a job's thread and state
+
+/// A job's id and thread, the `n`th of each.
+fn job_id(n: usize) -> String {
+    format!("job_01JD{n:022}")
+}
+
+fn thread_id(n: usize) -> String {
+    format!("thr_01JD{n:022}")
+}
+
+/// Jobs as a build before schema 20 kept them, in their bodies alone: one
+/// of each state, there and removed; one let go of, its body cut; and one
+/// whose body names no thread and no state.
+fn jobs_before_their_columns(conn: &Connection) -> i64 {
+    let mut n = 0;
+    let mut put = |gone: bool, body: serde_json::Value| {
+        n += 1;
+        let mut body = body;
+        body["id"] = job_id(n).into();
+        conn.execute(
+            "INSERT INTO r_job (id, rev, created_rev, gone, body) VALUES (?1, ?2, ?2, ?3, ?4)",
+            rusqlite::params![job_id(n), n as i64, gone, body.to_string()],
+        )
+        .unwrap();
+    };
+    for (at, state) in ["queued", "running", "done", "failed", "stopped"].into_iter().enumerate() {
+        for gone in [false, true] {
+            put(gone, serde_json::json!({ "thread": thread_id(at % 3), "command": "make", "state": state, "at": at, "output_tail": "x".repeat(5_000), "rev": 1, "created_rev": 1 }));
+        }
+    }
+    put(true, serde_json::json!({ "thread": thread_id(1), "at": 1, "state": "done" }));
+    put(true, serde_json::json!({}));
+    n as i64
+}
+
+/// The jobs whose columns do not say what their bodies do, there or gone.
+fn jobs_out_of_step(conn: &Connection) -> Vec<String> {
+    conn.prepare("SELECT id FROM r_job WHERE thread IS NOT json_extract(body, '$.thread') OR state IS NOT json_extract(body, '$.state') ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn integrity(conn: &Connection) -> String {
+    conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap()
+}
+
+/// Every job's row but the two columns schema 20 adds.
+fn job_rows(conn: &Connection) -> Vec<(String, i64, i64, i64, String)> {
+    conn.prepare("SELECT id, rev, created_rev, gone, body FROM r_job ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// `SqliteStore::job_keys` and `job_threads` say of the live jobs what
+/// their bodies do, held to each state and to one id.
+fn assert_keys_say_what_bodies_do(store: &SqliteStore, conn: &Connection) {
+    type Key = (String, u64, Option<String>);
+    let said = |cond: &str| -> Vec<Key> {
+        conn.prepare(&format!("SELECT id, rev, json_extract(body, '$.thread') FROM r_job WHERE gone = 0 AND {cond} ORDER BY id"))
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let keys = |state: Option<&str>, id: Option<&str>| -> Vec<Key> { store.job_keys(state, id).unwrap().into_iter().map(|key| (key.id, key.rev, key.thread)).collect() };
+    let all = said("1");
+    assert_eq!(keys(None, None), all);
+    for state in ["queued", "running", "done", "failed", "stopped", "Done", "no-such-state"] {
+        let of = said(&format!("json_extract(body, '$.state') = '{state}'"));
+        assert_eq!(keys(Some(state), None), of, "{state}");
+        for (id, ..) in &all {
+            let one: Vec<Key> = of.iter().filter(|key| key.0 == *id).cloned().collect();
+            assert_eq!(keys(Some(state), Some(id)), one, "{state} {id}");
+        }
+    }
+    for key in &all {
+        assert_eq!(keys(None, Some(&key.0)), std::slice::from_ref(key));
+    }
+    let mut threads = store.job_threads().unwrap();
+    threads.sort();
+    assert_eq!(threads, all.into_iter().map(|(id, _, thread)| (id, thread)).collect::<Vec<_>>());
+}
+
+/// A record of schema 19 with jobs in every state, there and removed, is
+/// brought to schema 20 (or one step ahead) by the steps alone and by
+/// opening it: each job's thread and state stand beside its body, a removed
+/// one's too, nothing else of it touched, and the jobs' keys are what the
+/// bodies say.
+#[test]
+fn a_schema_19_record_keeps_each_jobs_thread_and_state_beside_its_body_once_brought_up() {
+    let dir = folder("jobs-from-19");
+    let before = |name: &str| -> (PathBuf, i64) {
+        let path = dir.join(name);
+        let mut old = raw(&path);
+        assert_eq!(migrate_to(&mut old, 19, MIGRATIONS).unwrap(), 19);
+        assert!(!has_column(&old, "r_job", "thread") && !has_column(&old, "r_job", "state"));
+        let jobs = jobs_before_their_columns(&old);
+        assert!(verify_schema(&old).is_err(), "short of this build");
+        (path, jobs)
+    };
+
+    // By the steps alone.
+    let (path, jobs) = before("steps.db");
+    let mut conn = raw(&path);
+    let rows = job_rows(&conn);
+    assert_eq!(rows.len() as i64, jobs);
+    assert_eq!(migrate_to(&mut conn, 20, MIGRATIONS).unwrap(), 20);
+    assert_eq!(job_rows(&conn), rows, "every row as it was");
+    assert_eq!(jobs_out_of_step(&conn), Vec::<String>::new());
+    let filled: i64 = conn.query_row("SELECT COUNT(*) FROM r_job WHERE thread IS NOT NULL AND state IS NOT NULL", [], |row| row.get(0)).unwrap();
+    assert_eq!(filled, jobs - 1, "all but the one whose body names neither");
+    let gone: i64 = conn.query_row("SELECT COUNT(DISTINCT state) FROM r_job WHERE gone = 1", [], |row| row.get(0)).unwrap();
+    assert_eq!(gone, 5, "a removed job's too");
+    assert_eq!(integrity(&conn), "ok");
+    drop(conn);
+
+    // By opening it.
+    let (path, _) = before("open.db");
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let conn = raw(&path);
+    verify_schema(&conn).unwrap();
+    assert_eq!(job_rows(&conn), rows, "every row as it was");
+    assert_eq!(jobs_out_of_step(&conn), Vec::<String>::new());
+    assert_eq!(integrity(&conn), "ok");
+    assert_eq!(store.job_keys(None, None).unwrap().len(), 5);
+    assert_keys_say_what_bodies_do(&store, &conn);
+    drop((store, conn));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opened again, a record at this version has no job of it read or written:
+/// what a column was made to say stays said. Only where a column is missing
+/// are they filled, from the bodies; an index alone that is missing is made
+/// over what they hold.
+#[test]
+fn a_records_jobs_are_filled_once_and_never_on_a_later_open() {
+    let dir = folder("jobs-once");
+    let path = dir.join("record.db");
+    let mut old = raw(&path);
+    migrate_to(&mut old, 19, MIGRATIONS).unwrap();
+    jobs_before_their_columns(&old);
+    drop(old);
+    drop(SqliteStore::open(&path).unwrap());
+
+    // Marks no backfill would leave.
+    let marked = job_id(1);
+    let mark = || assert_eq!(raw(&path).execute("UPDATE r_job SET thread = 'marked', state = 'marked' WHERE id = ?1", [&marked]).unwrap(), 1);
+    mark();
+    for _ in 0..2 {
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = raw(&path);
+        assert_eq!(jobs_out_of_step(&conn), [marked.as_str()], "no job is written as it opens");
+        assert_eq!(integrity(&conn), "ok");
+    }
+    // The index alone missing: made again, the jobs left as they are.
+    raw(&path).execute_batch("DROP INDEX r_job_keys;").unwrap();
+    drop(SqliteStore::open(&path).unwrap());
+    assert_eq!(jobs_out_of_step(&raw(&path)), [marked.as_str()]);
+    verify_schema(&raw(&path)).unwrap();
+
+    // Either column missing: both filled from the bodies.
+    for col in ["thread", "state"] {
+        mark();
+        raw(&path).execute_batch(&format!("DROP INDEX r_job_keys; ALTER TABLE r_job DROP COLUMN {col};")).unwrap();
+        drop(SqliteStore::open(&path).unwrap());
+        let conn = raw(&path);
+        assert_eq!(jobs_out_of_step(&conn), Vec::<String>::new(), "{col}");
+        assert_eq!(integrity(&conn), "ok");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every write of a job leaves its columns saying what its body does: asked
+/// for, started, ended each way, let go of once old, and cut at a start.
+#[test]
+fn a_jobs_columns_say_what_its_body_does_after_every_write() {
+    let dir = folder("jobs-writes");
+    let path = dir.join("record.db");
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let project = w.project("Spring launch");
+    let (busy, quiet) = (w.thread(Some(&project), "Busy"), w.thread(Some(&project), "Quiet"));
+    let conn = raw(&path);
+    let start = |w: &mut World, thread: &ThreadId| -> JobId {
+        w.pass(1_000);
+        let start = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None };
+        made(&w.ok(w.member(), Command::JobStart(start)))
+    };
+    let set = |w: &mut World, job: &JobId, state: JobState| {
+        let set = JobStateSet { job: job.clone(), state, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false };
+        w.hub(Command::HubJobState(set)).unwrap();
+    };
+    let columns = |job: &JobId| -> (Option<String>, Option<String>, bool) { conn.query_row("SELECT thread, state, gone FROM r_job WHERE id = ?1", [job.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap() };
+    let is = |thread: &ThreadId, state: &str, gone: bool| (Some(thread.to_string()), Some(state.to_owned()), gone);
+
+    let mut quiets = Vec::new();
+    for (end, said) in [(None, "running"), (Some(JobState::Done), "done"), (Some(JobState::Failed), "failed"), (Some(JobState::Stopped), "stopped")] {
+        let job = start(&mut w, &quiet);
+        assert_eq!(columns(&job), is(&quiet, "queued", false));
+        set(&mut w, &job, JobState::Running);
+        assert_eq!(columns(&job), is(&quiet, "running", false));
+        if let Some(end) = end {
+            set(&mut w, &job, end);
+        }
+        assert_eq!(columns(&job), is(&quiet, said, false));
+        quiets.push(job);
+    }
+    start(&mut w, &quiet);
+    // What a state is called is what its JSON says.
+    for state in [JobState::Queued, JobState::Running, JobState::Done, JobState::Failed, JobState::Stopped] {
+        let said = serde_json::to_value(state).unwrap();
+        assert_eq!(w.store.job_keys(said.as_str(), None).unwrap().len(), 1, "{state:?}");
+    }
+
+    // Past what is kept of a thread: let go of, its body cut.
+    let mut busies = Vec::new();
+    for _ in 0..105 {
+        let job = start(&mut w, &busy);
+        set(&mut w, &job, JobState::Running);
+        set(&mut w, &job, JobState::Failed);
+        busies.push(job);
+    }
+    let pruned = w.store.prune(&Retention::default(), w.now).unwrap();
+    assert_eq!(pruned.retired_jobs, 5);
+    assert_eq!(columns(&busies[0]), is(&busy, "failed", true));
+    assert_eq!(columns(&busies[104]), is(&busy, "failed", false));
+    assert_eq!(jobs_out_of_step(&conn), Vec::<String>::new());
+
+    // Cut as the hub starts, one there and one removed (`write_body`).
+    for job in [&quiets[1], &busies[0]] {
+        conn.execute("UPDATE r_job SET body = json_set(body, '$.command', 'curl https://h/?_token=pv-s3cr3t-key-01') WHERE id = ?1", [job.as_str()]).unwrap();
+    }
+    w.hub(Command::HubConnectionFound(ConnectionFound { local: "http://127.0.0.1:7420".into(), ..Default::default() })).unwrap();
+    let whole: i64 = conn.query_row("SELECT COUNT(*) FROM r_job WHERE body LIKE '%s3cr3t%'", [], |row| row.get(0)).unwrap();
+    assert_eq!(whole, 0, "the premise: both were written again");
+    assert_eq!((columns(&quiets[1]), columns(&busies[0])), (is(&quiet, "done", false), is(&busy, "failed", true)));
+
+    assert_eq!(jobs_out_of_step(&conn), Vec::<String>::new());
+    assert_keys_say_what_bodies_do(&w.store, &conn);
+    drop((w, conn));
     let _ = std::fs::remove_dir_all(&dir);
 }
