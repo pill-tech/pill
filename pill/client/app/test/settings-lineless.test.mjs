@@ -658,7 +658,7 @@ test("General waits whole: its list asked again the moment a line opens, its def
   assert.match(page, /<Show\s+when=\{ready\(\)\}\s+fallback=\{\s*<div class="us-gen-wait" aria-busy="true">\s*<Skeleton lines=\{8\} \/>/);
   assert.match(settings, /const GENERAL_WAIT_MS = 2500;/);
   // An older hub's refusal settles the defaults; a line that is down never does.
-  assert.match(settings, /\.catch\(\(e\) => \{\s*if \(!lineDown\(e\)\) setDefaultsSettled\(true\);/);
+  assert.match(source("settings/workspaceDefaults.ts"), /\.catch\(\(e\) => \{\s*if \(!lineDown\(e\)\) setDefaultsSettled\(true\);/);
   // Resources' list and rows are waited on too, from a copy read whole and past a catch-up's first part once (never
   // `caughtUp`, which a slow copy holds back), unless it was emptied since to be sent again.
   assert.match(settings, /new Set\(\["first", "history", "ready"\]\)/);

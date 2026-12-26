@@ -45,7 +45,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   hash, no instance ID, and no hardware or OS details. The desktop app sends its HTTP library's
   default `User-Agent` (`ureq/<version>`). When you update, or when auto-update (off by default in
   Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
-  from the addresses in the manifest, and each file is checked against it. Set
+  from the addresses in the manifest, and each file is checked against it. With **Download updates
+  automatically** (off by default, in Settings → Updates → Advanced), the hub fetches those same
+  files, from the same addresses, as soon as it finds a release: its own, and one for each platform
+  of your connected machines the release would update. It checks each one, keeps it on its disk, and
+  installs nothing until you or auto-update starts the update. Set
   `PILL_RELEASE_URL` to use your own mirror for manifest and What's New checks (release files still
   use the URLs in the signed manifest; with a `file://` mirror, those that are `file://` too are read
   only from inside its folder), or `PILL_HUB_RELEASE_CHECK_MS` to set how often the hub

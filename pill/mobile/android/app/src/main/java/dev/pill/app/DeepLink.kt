@@ -22,7 +22,7 @@ object DeepLink {
     }
 
     /**
-     * An ask or notice, thread, discussion or task link: never a pairing link (a notification must not be able to
+     * An ask or notice, thread, discussion or task link, or Settings' Updates: never a pairing link (a notification must not be able to
      * pair the app with another hub) nor the share inbox.
      */
     fun isNotificationLink(raw: String): Boolean {
@@ -33,7 +33,7 @@ object DeepLink {
         return isPillPathLink(raw.substring(7))
     }
 
-    /** `parsePill` for the four path kinds; share and pair links (and anything else) are false. */
+    /** `parsePill` for the four path kinds and `settings/updates`; share and pair links (and anything else) are false. */
     private fun isPillPathLink(rest: String): Boolean {
         val h = rest.indexOf('#')
         val beforeHash = if (h < 0) rest else rest.substring(0, h)
@@ -44,6 +44,11 @@ object DeepLink {
 
         val parts = path.split("/").toMutableList()
         val head = asciiLower(parts[0])
+        // Exactly `settings/updates`, an optional trailing slash aside: no other page of Settings has a link.
+        if (head == "settings") {
+            if (parts.size == 3 && parts[2].isEmpty()) parts.removeAt(2)
+            return parts.size == 2 && asciiLower(parts[1]) == "updates" && query.isEmpty() && !hasHash
+        }
         if (head !in PATH_KINDS) return false
         // Exactly `<kind>/<id>`, an optional trailing slash aside; no fragment.
         if (parts.size == 3 && parts[2].isEmpty()) parts.removeAt(2)

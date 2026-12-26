@@ -103,14 +103,17 @@ test("the share keys are native-only on every side", () => {
 });
 
 test("pill://intent/* and pill://share never ride on a notification, on any side", () => {
-  // The web: the reader itself is tested in platform.test.mjs; here, that only the four path kinds are let through
+  // The web: the reader itself is tested in platform.test.mjs; here, that only the four path kinds and Settings' Updates are let through
   // (an allow-list, so neither kind, nor a widget's or a pairing link, can be).
   const web = readApp("platform/deepLink.ts");
   match(web, /return !!t && \(NOTIFICATION_KINDS as readonly string\[\]\)\.includes\(t\.kind\);/);
-  match(web, /const NOTIFICATION_KINDS = \["inbox", "thread", "discussion", "task"\] as const;/);
-  // iOS and Android accept only the four path kinds.
+  match(web, /const NOTIFICATION_KINDS = \["inbox", "thread", "discussion", "task", "updates"\] as const;/);
+  match(web, /if \(head === "settings"\) \{[\s\S]*?asciiLower\(parts\[1\]!\) === "updates" && !query && !hash \? \{ kind: "updates" \} : null;/, "no other page of Settings has a link");
+  // iOS and Android accept only the four path kinds, and `settings/updates` exactly.
   match(read("ios/PillCore/Sources/PillCore/DeepLink.swift"), /static let pathKinds: Set<String> = \["inbox", "thread", "discussion", "task"\]/);
+  match(read("ios/PillCore/Sources/PillCore/DeepLink.swift"), /return parts\.count == 2 && asciiLower\(parts\[1\]\)\.utf8\.elementsEqual\("updates"\.utf8\) && query\.isEmpty/);
   const kotlin = read(`${KOTLIN}/DeepLink.kt`);
+  match(kotlin, /return parts\.size == 2 && asciiLower\(parts\[1\]\) == "updates" && query\.isEmpty\(\) && !hasHash/);
   noMatch(kotlin, /"intent"|"share"/, "Android's notification links name neither");
 });
 

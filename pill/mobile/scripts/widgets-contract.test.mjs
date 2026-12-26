@@ -121,7 +121,7 @@ test("the link vectors are read by all three: the web client's, iOS's and Androi
   const kotlinTests = files("android/app/src/test", (n) => n.endsWith(".kt")).map(read).join("\n");
   assert.match(kotlinTests, /widget-vectors\.json/);
   // A notification can never carry a widget's own link (the hub's allow-list, the natives' `isNotificationLink`).
-  for (const v of VECTORS.links) if (v.notification) assert.match(v.raw, /^pill:\/\/(inbox|thread|discussion|task)\/[^/?#]+/i, v.raw);
+  for (const v of VECTORS.links) if (v.notification) assert.match(v.raw, /^pill:\/\/((inbox|thread|discussion|task)\/[^/?#]+|settings\/updates\/?$)/i, v.raw);
 });
 
 test("the web client never knows the native DEBUG preview's link", () => {

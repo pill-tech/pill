@@ -444,7 +444,7 @@ test("payload booleans and fractions are not numbers the parser keeps", () => {
 
 test("push kinds: every category's the hub sends (`NotificationCategory::kind`), Agent activity among them, and dismiss", async () => {
   const types = await loadMany(["platform/types"]).then(([t]) => t);
-  assert.deepEqual([...types.PUSH_KINDS], ["inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant", "dismiss"]);
+  assert.deepEqual([...types.PUSH_KINDS], ["inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant", "update_available", "dismiss"]);
   // Held to the record's own list: `kind()` in `pill_proto::notifications`, its body alone (other `=> "…"` arms, a
   // sound's wire word, follow it in the file).
   const rust = readFileSync(resolve(HERE, "../../../../crates/proto/src/notifications.rs"), "utf8");
@@ -468,6 +468,7 @@ test("pill:// links are read strictly", () => {
     ["pill://thread/thr_1?project=prj_1", { kind: "thread", id: "thr_1", project: "prj_1" }],
     ["pill://discussion/thr_2", { kind: "discussion", id: "thr_2" }],
     ["pill://task/itm_1?outcome=out_1&project=prj_1", { kind: "task", id: "itm_1", project: "prj_1", outcome: "out_1" }],
+    ["pill://settings/updates", { kind: "updates" }],
     ["pill://share", { kind: "share" }],
   ];
   for (const [raw, want] of ok) assert.deepEqual(links.parseDeepLink(raw), want, raw);
@@ -512,7 +513,7 @@ test("widget links: the vectors read, open and build back as iOS and Android rea
   }
 });
 
-test("widget links: only the four notification kinds are ever notification links; unsafe ids are never built", () => {
+test("widget links: only what a notification may open is ever a notification link; unsafe ids are never built", () => {
   for (const raw of ["pill://inbox", "pill://home", "pill://project/prj_1", "pill://new", "pill://new?project=prj_1"]) {
     assert.ok(links.parseDeepLink(raw), raw);
     assert.equal(links.isNotificationLink(raw), false, raw);

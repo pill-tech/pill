@@ -3743,7 +3743,7 @@ impl WayIn {
                 }
             }
         }
-        // Auto-update changed (by the member, or his yes to a thread's ask,
+        // Auto-update, its schedule or the downloads ahead of it changed (by the member, or his yes to a thread's ask,
         // sent again as him: `hub_finishes`): an update already offered is
         // looked at now, not at the next tick.
         if let (Command::WorkspaceSetAutoUpdate(_), Ok(done)) = (&command, &applied) {
@@ -12119,7 +12119,7 @@ mod tests {
         use pill_proto::fleet::{AutoUpdate, SetAutoUpdate, SetReleaseChannel};
         assert!(super::spent_when_refused(&pill_proto::Command::WorkspaceSetReleaseChannel(SetReleaseChannel { release_channel: "stable".into() })));
         for auto_update in [AutoUpdate::Off, AutoUpdate::NonInterrupting, AutoUpdate::All] {
-            assert!(super::spent_when_refused(&pill_proto::Command::WorkspaceSetAutoUpdate(SetAutoUpdate { auto_update })), "{auto_update:?}");
+            assert!(super::spent_when_refused(&pill_proto::Command::WorkspaceSetAutoUpdate(SetAutoUpdate::mode(auto_update))), "{auto_update:?}");
         }
     }
 

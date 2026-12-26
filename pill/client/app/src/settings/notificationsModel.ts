@@ -5,11 +5,14 @@
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
 
+/** What releases of Pill itself are named here: a section, a category and what search finds. */
+export const PILL_UPDATES = "Pill updates";
+
 /**
  * The categories, in the order the page lists them, each with its words. `on`: its default, as the record's
  * (`NotificationCategory::on_by_default`): on unless the member turned it off, or off unless he turned it on. A
- * project or a device follows the member's choice unless it chose for itself. `home`: Home's own, never a project's
- * (the hub never weighs a project's choice for it), so a project's page offers no override of it.
+ * project or a device follows the member's choice unless it chose for itself. `home`: Home's or the workspace's own,
+ * never a project's (the hub never weighs a project's choice for it), so a project's page offers no override of it.
  */
 export const CATEGORIES: ReadonlyArray<{ key: string; name: string; line: string; on: boolean; home?: boolean }> = [
   { key: "in_app_assistant", name: "In-app assistant", line: "Your assistant texts you in Pill.", on: true, home: true },
@@ -21,9 +24,15 @@ export const CATEGORIES: ReadonlyArray<{ key: string; name: string; line: string
   { key: "agent_activity", name: "Agent activity", line: "Hive or an agent finished a background discussion.", on: false },
   { key: "task_done", name: "Tasks done", line: "A task was closed.", on: false },
   { key: "agent_pings", name: "Agent pings", line: "An agent asks for your attention.", on: true },
+  { key: "updates", name: PILL_UPDATES, line: "A new Pill release is out.", on: false, home: true },
 ];
 export const CATEGORY_KEYS: readonly string[] = CATEGORIES.map((c) => c.key);
-/** The categories a project chooses for itself: every one but Home's own. */
+/**
+ * Updates' category: the push of a release found. A hub from before it refuses a patch that names it, so it is drawn,
+ * and named in a patch, only where the hub offers `update_controls_v2` (the pages say, as `updates`).
+ */
+export const UPDATES = "updates";
+/** The categories a project chooses for itself: every one but Home's and the workspace's own. */
 export const PROJECT_CATEGORIES = CATEGORIES.filter((c) => !c.home);
 export const PROJECT_CATEGORY_KEYS: readonly string[] = PROJECT_CATEGORIES.map((c) => c.key);
 /** The In-app assistant's category: the assistant's messages in the app. */
@@ -98,6 +107,8 @@ export interface Prefs {
   sound: Sound;
   /** A category's own sound, only where one is set. */
   sounds: Record<string, Sound>;
+  /** The open app says a release found (`Update.tsx`): on unless turned off, whatever the push switches say. */
+  updatesInApp: boolean;
 }
 
 /**
@@ -172,6 +183,7 @@ export function prefsOf(member: Obj | null | undefined, zone = ""): Prefs {
     preview: oneOf(PREVIEWS, p.preview_privacy) ?? "full",
     sound: oneOf(SOUNDS, p.sound) ?? "default",
     sounds: soundsOf(p.category_sounds),
+    updatesInApp: p.updates_in_app !== false,
   };
 }
 
@@ -309,22 +321,25 @@ export const PRESETS: ReadonlyArray<{ value: Preset; name: string }> = [
   { value: "quiet", name: "Quiet" },
 ];
 
-/** Only `on` of every category on: each named, as the record's `DevicePreset::choices` names them. */
-const only = (on: readonly string[]): Record<string, boolean> => Object.fromEntries(CATEGORY_KEYS.map((k) => [k, on.includes(k)]));
+/**
+ * Only `on` of every category on: each named, as the record's `DevicePreset::choices` names them; Updates left out for
+ * a hub from before it (`updates` false), which would refuse the whole patch.
+ */
+const only = (on: readonly string[], updates: boolean): Record<string, boolean> => Object.fromEntries(CATEGORY_KEYS.filter((k) => updates || k !== UPDATES).map((k) => [k, on.includes(k)]));
 
 /**
  * The device's choices a preset stands for, whole, as the hub's twin (`DevicePreset::choices`) says them: Default
  * none (the device's choices let go); Messaging mode on, the assistant's messages alone and the badge counting them
  * alone; Quiet blocking asks and the assistant's messages alone, softly.
  */
-export function presetChoices(p: Preset): Override | undefined {
-  if (p === "messaging") return { enabled: true, categories: only([ASSISTANT]), badgeSource: "assistant_only" };
-  if (p === "quiet") return { categories: only(["inbox_asks_blocking", ASSISTANT]), sound: "subtle" };
+export function presetChoices(p: Preset, updates = true): Override | undefined {
+  if (p === "messaging") return { enabled: true, categories: only([ASSISTANT], updates), badgeSource: "assistant_only" };
+  if (p === "quiet") return { categories: only(["inbox_asks_blocking", ASSISTANT], updates), sound: "subtle" };
   return undefined;
 }
 
 /** The patch that puts a device on a preset. */
-export const presetPatch = (device: string, p: Preset): Obj => overridePatch("device_overrides", device, presetChoices(p) ?? { categories: {} });
+export const presetPatch = (device: string, p: Preset, updates = true): Obj => overridePatch("device_overrides", device, presetChoices(p, updates) ?? { categories: {} });
 
 /** The same keys with the same values, in whatever order (the hub keeps categories in its own order). */
 const sameMap = (a: Record<string, unknown> = {}, b: Record<string, unknown> = {}): boolean => {
@@ -334,10 +349,15 @@ const sameMap = (a: Record<string, unknown> = {}, b: Record<string, unknown> = {
 const sameOverride = (a: Override | undefined, b: Override | undefined): boolean =>
   a?.enabled === b?.enabled && sameMap(a?.categories, b?.categories) && a?.badgeSource === b?.badgeSource && a?.preview === b?.preview && a?.sound === b?.sound && sameMap(a?.sounds, b?.sounds);
 
-/** The preset a device's choices are exactly, or null when they are its own (Custom). */
-export function presetOf(o: Override | undefined): Preset | null {
-  if (!overrideKept(o)) return "default";
-  for (const p of ["messaging", "quiet"] as const) if (sameOverride(o, presetChoices(p))) return p;
+/**
+ * The preset a device's choices are exactly, or null when they are its own (Custom). One picked before Updates was a
+ * category names no choice of it, so the device follows the member's (`memberUpdates`): still the preset while that is
+ * off, as each preset has it.
+ */
+export function presetOf(o: Override | undefined, memberUpdates = false): Preset | null {
+  if (!o || !overrideKept(o)) return "default";
+  const full = UPDATES in o.categories ? o : { ...o, categories: { ...o.categories, [UPDATES]: memberUpdates } };
+  for (const p of ["messaging", "quiet"] as const) if (sameOverride(full, presetChoices(p))) return p;
   return null;
 }
 
@@ -365,10 +385,10 @@ export function notificationsSays(p: Prefs): string {
 }
 
 /** What a device's row says: Off, a preset's name, Custom, or On (and nothing while it follows the member's choices). */
-export function overrideSays(o: Override | undefined): string {
+export function overrideSays(o: Override | undefined, memberUpdates = false): string {
   if (!o) return "";
   if (o.enabled === false) return "Off";
-  const preset = presetOf(o);
+  const preset = presetOf(o, memberUpdates);
   if (preset === "messaging") return "Messaging mode";
   if (preset === "quiet") return "Quiet";
   if (overrideKept({ ...o, enabled: undefined })) return "Custom";

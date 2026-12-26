@@ -24,6 +24,7 @@ import { updatesArea } from "./Updates";
 import { MemoryArea, memoryIndex, memorySays, memoryTitle, memoryUp, memoryWaits } from "./Memory";
 import { links, setLinks, readSettingsRecord } from "./Auth";
 import { ModelsArea, modelsIndex, modelsSays, modelsTitle, modelsUp, modelsWaits } from "./Harnesses";
+import { defaults, defaultsSettled, readDefaults } from "./workspaceDefaults";
 import { AUTO_ZONE, AUTO_ZONE_NAME, ZONES, hubZoneName, systemZone, zoneOptions, zoneShown } from "./zoneList";
 import { useDaysBeginIn } from "../usage/UsageSettings";
 import { VoiceArea, onOpenProviders, voiceIndex, voiceSays, voiceTitle } from "./Dictation";
@@ -42,7 +43,7 @@ import { toast } from "../kit/Toast";
 import { plainWords } from "../shell/refusals";
 import { openNewProject } from "../project/NewProject";
 import { Confirm } from "./Overlay";
-import { scrollWithin } from "../shell/scrollWithin";
+import { reveal } from "./reveal";
 import { SETTINGS_AREAS as ROUTE_AREAS, beforeFlow, canGoBackHistory, closeTo, discussBrief, go, goBack, hashOf, phone, place, replacePlace, settingsAt, settingsOfTab } from "../route";
 import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import { liveNames, placeLabel } from "../shell/backLabel";
@@ -164,33 +165,6 @@ export type { SystemTab } from "./tabs";
 export { findSettings } from "./find";
 export type { Found } from "./find";
 
-/**
- * Brings a line of the open settings into view and marks it a moment, once it is drawn. It first waits a beat, so
- * the tab a search opened has replaced the one it was on, then looks for up to three seconds while the tab loads.
- * `or`: the line it lands on while its own is not drawn. `focus`: the line's control takes the keyboard too.
- */
-function reveal(words: string, root: string, opts: { or?: string; focus?: boolean } = {}, tries = 60, waited = false): void {
-  if (!waited) return void setTimeout(() => reveal(words, root, opts, tries, true), 50);
-  const q = words.toLowerCase();
-  // Only a setting's own line that shows: never words a release's notes happen to share (Places, Updates), nor
-  // anything folded away or hidden.
-  const shownIn = (sel: string) => [...document.querySelectorAll<HTMLElement>(`${root} :is(${sel})`)].filter((e) => !e.closest(".pfn") && e.getClientRects().length > 0);
-  const exact = (name: string) => shownIn("h1,h2,h3,b,label,legend,.ilb span,.rl-info b,button,dt,th,.tnm,.us-row-n,.u-row-n,.pjr-n>span").find((e) => (e.textContent ?? "").trim().toLowerCase() === name);
-  const el = exact(q) ??
-    shownIn("h2,h3,b,.ilb span,.tnm,.us-row-n,.u-row-n").find((e) => (e.textContent ?? "").toLowerCase().includes(q)) ??
-    (opts.or ? exact(opts.or.toLowerCase()) : undefined);
-  if (!el) {
-    if (tries > 0) setTimeout(() => reveal(words, root, opts, tries - 1, true), 50);
-    return;
-  }
-  const line = (el.closest("li, tr, .fd, .pjr, section") as HTMLElement | null) ?? el;
-  // Its own pane only: never the window's panel or the app's frame, which would slide the whole window.
-  scrollWithin(line, { block: "center" });
-  if (opts.focus) line.querySelector<HTMLElement>("select, [role=switch]")?.focus({ preventScroll: true });
-  line.setAttribute("data-found", "");
-  setTimeout(() => line.removeAttribute("data-found"), 1600);
-}
-
 // ------------------------------------------------------------ System
 
 /**
@@ -229,37 +203,6 @@ export function AssistantModelPicker(props: { side?: "top" | "bottom" }): JSX.El
       }}
     />
   );
-}
-
-/** What a workspace falls back to where nothing is set (R4C `settings.defaults`). */
-interface SettingsDefaults {
-  timezone?: { auto: string; set: string; is_auto: boolean; system: string | null; in_use: string };
-}
-const [defaults, setDefaults] = createSignal<SettingsDefaults | null>(null, { ownedWrite: true });
-/**
- * Whether `settings.defaults` has had its answer on a line that is up: read, or refused by the hub itself (an older
- * hub that has no such read), never by a line still down. General waits on it so Time zone's line is drawn with it.
- */
-const [defaultsSettled, setDefaultsSettled] = createSignal(false, { ownedWrite: true });
-let defaultsAsked = 0;
-let defaultsShown = 0;
-/** Reads `settings.defaults` again; a late answer never replaces a newer one. An older hub leaves it unread. */
-function readDefaults(): void {
-  const n = ++defaultsAsked;
-  let p: ReturnType<typeof the>;
-  try {
-    p = the();
-  } catch {
-    return;
-  }
-  p.read<SettingsDefaults>("settings.defaults", {})
-    .then((got) => {
-      if (n > defaultsShown) (defaultsShown = n, setDefaults(() => got));
-      setDefaultsSettled(true);
-    })
-    .catch((e) => {
-      if (!lineDown(e)) setDefaultsSettled(true);
-    });
 }
 
 /** How long General waits on its first answers before it draws what it has anyway (a hub that is down, or slow). */

@@ -294,7 +294,7 @@ test("P1-3(a): asked for no tab, Settings opens the place itself (the phone's li
 });
 
 test("P2-4: a find on a page drawn with the kit's rows reaches its row", () => {
-  const reveal = fn(settings, "reveal");
+  const reveal = fn(source("settings/reveal.ts"), "look");
   assert.equal((reveal.match(/\.us-row-n,\.u-row-n/g) ?? []).length, 2);
 });
 

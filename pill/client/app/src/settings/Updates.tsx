@@ -11,12 +11,13 @@
 // in fixed words (`fleet/words.ts`), never the node's own. An update that ended is named once, as its section's name
 // ("Updated to {v}", the owner's delta 5); nowhere else says it.
 
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
-import { NODE_ORDER, NODE_STATE, act, autoUpdateOf, checkNow, live, readStatus, updateFields } from "../fleet/data";
-import type { AutoUpdate, FleetCommand, FleetRollout, FleetStatus, HubUpdate, NodeUpdate, NodeUpdateState, UpdateAvailable } from "../fleet/data";
+import { hasFeature } from "../features";
+import { NODE_ORDER, NODE_STATE, TIMING_WINDOW, act, autoUpdateOf, checkNow, live, readStatus, updateFields, windowOf } from "../fleet/data";
+import type { AutoUpdate, AutoUpdateSchedule, AutoUpdateTiming, FleetCommand, FleetRollout, FleetStatus, HubUpdate, NodeUpdate, NodeUpdateState, UpdateAvailable, UpdateDownload } from "../fleet/data";
 import { failure, plainVersion, refusal } from "../fleet/words";
 import { HUB_WAVE, QUIET_MS, elapsed, lastHeard, percent, rolloutShare, rolloutSteps, stageWords, stepHeard } from "../fleet/progress";
 import type { Step } from "../fleet/progress";
@@ -28,7 +29,12 @@ import { toast } from "../kit/Toast";
 import { lineDown, lineReady, send, status, useRow, useRows } from "../sync";
 import { Select } from "../Select";
 import { Ic, str } from "../ui";
-import { LWords, SelectIn, Why, uid } from "./Form";
+import { LChoice, LSwitch, LWords, SelectIn, Why, uid } from "./Form";
+import type { Wrote } from "./Form";
+import { PILL_UPDATES, UPDATES, minuteOptions, minuteWords, prefsOf } from "./notificationsModel";
+import type { Prefs } from "./notificationsModel";
+import { reveal, revealing } from "./reveal";
+import { defaults, readDefaults } from "./workspaceDefaults";
 import { Confirm, plural, since, useSecond } from "./Overlay";
 import type { Stops } from "./Overlay";
 import { LActs, LEmpty, LPage, LRow, LRows, LSection, LTable } from "./DetailParts";
@@ -51,10 +57,75 @@ export const AUTO_UPDATES: Array<{ value: AutoUpdate; name: string }> = [
 /** A mode's second line, under the choice. */
 export const autoLine = (a: AutoUpdate): string =>
   a === "all" ? "Install every release on this track automatically" : a === "non_interrupting" ? "Install updates that don't interrupt running threads" : "Check automatically; start updates manually";
+
+/** How a release found reaches the member: "In-app", "In-app · Push", "Push" or "Off". */
+export function updatesSaid(p: Prefs): string {
+  return [p.updatesInApp ? "In-app" : "", p.enabled && p.categories[UPDATES] ? "Push" : ""].filter(Boolean).join(" · ") || "Off";
+}
+/** A span of the day, as a schedule says it: "02:00–05:00". */
+export const spanWords = (w: readonly [number, number]): string => `${minuteWords(w[0])}–${minuteWords(w[1])}`;
+/** When auto-update starts updates (`workspace.set_auto_update`'s `schedule`), each named window with its span. */
+export const SCHEDULES: Array<{ value: AutoUpdateTiming; name: string }> = [
+  { value: "immediately", name: "Immediately" },
+  { value: "night", name: `At night · ${spanWords(TIMING_WINDOW.night)}` },
+  { value: "morning", name: `Early morning · ${spanWords(TIMING_WINDOW.morning)}` },
+  { value: "evening", name: `Evening · ${spanWords(TIMING_WINDOW.evening)}` },
+  { value: "custom", name: "Custom" },
+];
+/** A schedule in a few words: "Immediately", "At night · 02:00–05:00", or a custom one's span, "23:00–01:00". */
+export function scheduleWords(s: AutoUpdateSchedule): string {
+  const name = SCHEDULES.find((o) => o.value === s.timing)?.name ?? "";
+  const w = windowOf(s);
+  return s.timing === "custom" && w ? spanWords(w) : name;
+}
+/** The schedule a pick stands for, its zone kept: Custom starts from the span in use, else the night's. */
+export function pickSchedule(was: AutoUpdateSchedule, to: AutoUpdateTiming): AutoUpdateSchedule {
+  const zone = to !== "immediately" && was.timezone ? { timezone: was.timezone } : {};
+  if (to !== "custom") return { timing: to, ...zone };
+  const [start_minute, end_minute] = windowOf(was) ?? TIMING_WINDOW.night;
+  return { timing: to, start_minute, end_minute, ...zone };
+}
+/**
+ * The line under Auto-update schedule: what it needs while Auto-update is off, else the zone its hours are in, "In
+ * Asia/Dubai": its own, or the one the workspace runs in (`settings.defaults`). None until that is known.
+ */
+export function scheduleLine(s: AutoUpdateSchedule, off: boolean, inUse: string | undefined): string | undefined {
+  if (off) return "Needs Auto-update";
+  const zone = s.timezone || inUse;
+  return s.timing !== "immediately" && zone ? `In ${zone.replace(/_/g, " ")}` : undefined;
+}
+/**
+ * Whether auto-update will start the release offered at a later window: its mode takes it, the schedule is not
+ * Immediately, and no update of it ended or was stopped (that one is the member's to start again).
+ */
+export function startsLater(mode: AutoUpdate, s: AutoUpdateSchedule, a: UpdateAvailable, r: FleetRollout | null | undefined): boolean {
+  if (mode === "off" || s.timing === "immediately") return false;
+  if (mode === "non_interrupting" && a.interrupts_threads !== false) return false;
+  return !(r && sameRelease(r.target_version, a.version) && r.include_hub === (a.updates_hub !== false));
+}
+/** How the release offered stands downloaded ahead of time: "Downloading · 42%", "Ready to install" or "Failed", with why. */
+export function downloadWords(d: UpdateDownload): { value: string; line?: string; fault?: boolean } | null {
+  if (d.state === "ready") return { value: "Ready to install" };
+  if (d.state === "not_needed") return { value: "Nothing to download" };
+  if (d.state === "failed") return { value: "Failed", line: failure(d.code) || undefined, fault: true };
+  if (d.state !== "downloading") return null;
+  // Never 100% while it is still at it: the last bytes are checked before the file counts.
+  const pct = d.bytes_total ? Math.min(99, Math.floor(((d.bytes_done ?? 0) / d.bytes_total) * 100)) : null;
+  return { value: pct === null ? "Downloading" : `Downloading · ${pct}%` };
+}
 /** How often the node list is read again while a rollout moves. */
 export const POLL_MS = 3_000;
 /** How often while it rolls: each stage's word shows within a breath of the hub hearing it. */
 export const POLL_ROLLING_MS = 1_500;
+/** How often while what is asked about moves only by the hub's own later try: a download that failed, or not begun yet. */
+export const POLL_SLOW_MS = 30_000;
+/** How many reads in a row that say nothing of a download asked for before it is asked about slowly. */
+const UNSAID_MOST = 5;
+/** How often the release's download is read again, by where it stands; 0 is never: nothing about it will change. */
+export function downloadPoll(state: UpdateDownload["state"] | undefined, unsaid: number): number {
+  if (state === "ready" || state === "not_needed") return 0;
+  return state === "downloading" || (!state && unsaid < UNSAID_MOST) ? POLL_MS : POLL_SLOW_MS;
+}
 /** Past this since the hub last heard of a rolling update, Elapsed says when ("Last heard 25 s ago"); sooner, nothing. */
 export const HEARD_AFTER_MS = 20_000;
 /** The most node rows drawn at once; a filter by state reaches the rest. */
@@ -447,12 +518,21 @@ export const updatesWide = (path: string[], ws: Row | undefined): boolean => {
   return path.length === 0 && showNodes(f.rollout, open ? open.offer : f.available);
 };
 
+/** The rows of Advanced that search finds: it opens for them. */
+const SCHEDULE = "Auto-update schedule";
+const DOWNLOADS = "Download updates automatically";
 /** What the search of Settings finds in Updates. */
 export function updatesIndex(): Array<{ words: string; name: string; path: string[] }> {
   return [
     { name: "Check for updates", words: "update version release look new check", path: [] },
     { name: "Release track", words: "stable redpill channel internal builds", path: [] },
     { name: "Auto-update", words: "automatic updates auto install non-interrupting rollout", path: [] },
+    ...(hasFeature("update_controls_v2")
+      ? [
+          { name: SCHEDULE, words: "advanced automatic updates when time night early morning evening custom hours immediately", path: [] },
+          { name: DOWNLOADS, words: "advanced background download new releases ahead ready to install", path: [] },
+        ]
+      : []),
     { name: "Machines", words: "machines nodes rollout version state", path: [] },
     { name: "What's new", words: "changes highlights notes release notes earlier updates available", path: ["whats-new"] },
   ];
@@ -544,6 +624,9 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   const seen = useSeen();
   const f = createMemo(() => updateFields(m.workspace()));
   const rollout = () => f().rollout;
+  /** The hub takes the schedule, the downloads ahead of time and the choices of notifications (one from before refuses them). */
+  const controls = () => hasFeature("update_controls_v2");
+  const me = useRow("member", () => status()?.member ?? null);
   const runningThreads = useRows("thread", () => ({ kind: "thread", where: { state: "running" } }));
   // The node list and what the hub says now, read while it matters (below).
   const [st, setSt] = createSignal<FleetStatus | null>(null, { ownedWrite: true });
@@ -615,6 +698,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       statusSettled = mine;
       setSt(() => s);
       setStKey(key);
+      setUnsaid(s.download && sameRelease(s.download.version, f().available?.version) ? 0 : (n) => n + 1);
       setReadWhy("");
       if (asked === asks && !looking) setLastLookFailed(!!s.check_code);
       // The hub answers again: a check it refused earlier no longer stands for how checks go.
@@ -657,9 +741,22 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   // And once the line is back: a page opened, or left standing, while it was down has nothing else to read it.
   createEffect(lineReady, (ready, was) => void (ready && was === false && fetchNow()));
   const polling = () => onScreen() && pageShown() && !!rollout() && (rollout()!.state === "rolling" || rollout()!.state === "paused");
-  // Every 1.5 s while it rolls, every 3 s while it is paused.
+  // How many reads in a row said nothing of a download: from none again as one is asked for or another release offered.
+  const [unsaid, setUnsaid] = createSignal(0, { ownedWrite: true });
   createEffect(
-    () => (polling() ? (rollout()!.state === "rolling" ? POLL_ROLLING_MS : POLL_MS) : 0),
+    () => `${f().autoDownload}:${offerKey(f().available)}`,
+    () => void setUnsaid(0),
+  );
+  /** The release offered, as the hub downloads it ahead of time: only where the hub offers it and the workspace asks for it. */
+  const download = (): UpdateDownload | null => {
+    const d = controls() && f().autoDownload ? st()?.download : null;
+    return d && sameRelease(d.version, available()?.version) ? d : null;
+  };
+  // A download asked for: how it stands is `fleet.status`'s alone, no row moves for it.
+  const fetching = () => onScreen() && pageShown() && controls() && f().autoDownload && !!available() && !live(rollout());
+  // Every 1.5 s while it rolls, every 3 s while it is paused or a release downloads.
+  createEffect(
+    () => (polling() ? (rollout()!.state === "rolling" ? POLL_ROLLING_MS : POLL_MS) : fetching() ? downloadPoll(download()?.state, unsaid()) : 0),
     (every) => {
       if (!every) return;
       const t = setInterval(() => void fetchNow(), every);
@@ -783,6 +880,66 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   createEffect(savedAuto, (s) => {
     if (!savingAuto() || pickingAuto() === s) setPickingAuto(null);
   });
+
+  // ---------------------------------------------------------- Advanced: when auto-update starts, and downloads ahead of it
+  /**
+   * One of auto-update's other choices sent, held until the workspace's row says it (its push may come after the
+   * answer), so the row never blinks back to what it left. A refusal's words, else true.
+   */
+  const patchAuto = async (patch: { schedule: AutoUpdateSchedule } | { auto_download: boolean }, taken: () => boolean): Promise<Wrote> => {
+    try {
+      const a = await send("workspace.set_auto_update", patch).answer;
+      if (!a.ok) return refusal(str((a as { reason?: unknown }).reason), "Not saved");
+    } catch {
+      return "Couldn't reach your hub. Try again.";
+    }
+    for (let i = 0; i < 40 && !taken() && !left; i++) await new Promise((r) => setTimeout(r, 50));
+    return true;
+  };
+  const schedule = () => f().schedule;
+  // The schedule last sent, until the row says it: a schedule goes whole, so one changed meanwhile builds on it, never
+  // on the row, which would put the earlier change back.
+  let sent: AutoUpdateSchedule | null = null;
+  const setSchedule = async (to: AutoUpdateSchedule, taken: () => boolean): Promise<Wrote> => {
+    sent = to;
+    try {
+      return await patchAuto({ schedule: to }, taken);
+    } finally {
+      if (sent === to) sent = null;
+    }
+  };
+  const setTiming = (timing: AutoUpdateTiming) => setSchedule(pickSchedule(sent ?? schedule(), timing), () => schedule().timing === timing);
+  const setSpan = (end: "start_minute" | "end_minute", minute: number): Promise<Wrote> | Wrote => {
+    const to = { ...(sent?.timing === "custom" ? sent : schedule()), [end]: minute };
+    return to.start_minute === to.end_minute ? "Start and end can't be the same time." : setSchedule(to, () => schedule()[end] === minute);
+  };
+  const setDownload = async (on: boolean): Promise<Wrote> => {
+    const w = await patchAuto({ auto_download: on }, () => f().autoDownload === on);
+    if (w === true) void fetchNow();
+    return w;
+  };
+  const autoOff = () => autoUpdate() === "off";
+  // Advanced stands open on arrival where something in it is set, else folded; decided once, as the workspace's row is
+  // in. From then it is the member's, but for a find of search in it, which opens it.
+  const isSet = (): boolean | null => (!m.workspace() ? null : schedule().timing !== "immediately" || f().autoDownload);
+  const arrived = untrack(isSet);
+  const [advanced, setAdvanced] = createSignal(arrived === true, { ownedWrite: true });
+  let decided = arrived !== null;
+  createEffect(isSet, (set) => {
+    if (decided || set === null) return;
+    decided = true;
+    if (set) setAdvanced(true);
+  });
+  createEffect(revealing, (words) => {
+    if (words === SCHEDULE || words === DOWNLOADS) setAdvanced(true);
+  });
+  // The zone the workspace runs in, which its row does not say while it is detected: read as the page opens, and again
+  // when the row's own changes.
+  createEffect(
+    () => (controls() ? `:${str(m.workspace()?.timezone)}` : ""),
+    (zone) => void (zone && readDefaults()),
+  );
+  const advancedId = uid("upv");
 
   const [asking, setAsking] = createSignal<"" | "start" | "cancel">("");
   // The hub goes with it, unless the hub runs a newer release already and the nodes alone catch up (`updates_hub`).
@@ -1004,6 +1161,9 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
                 </span>
               </div>
             </li>
+            <Show when={controls()}>
+              <LRow name="Notifications" value={me() === undefined ? "" : updatesSaid(prefsOf(me()))} detailKey="update-notifications" onOpen={() => (props.go("notifications", []), reveal(PILL_UPDATES, ".us-page"))} />
+            </Show>
           </LRows>
           {/* Above the release it may find, and still there once it has: focus stays on it. aria-disabled, never
               disabled, while it looks, for the same reason. Not during an update. */}
@@ -1029,6 +1189,12 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
                 />
                 <Show when={a().interrupts_threads !== false && runningThreads().length}>
                   <LRow name="Interrupts" value={<span data-interrupts>{plural(runningThreads().length, "running thread")}</span>} />
+                </Show>
+                <Show when={download() && downloadWords(download()!)}>
+                  {(d) => <LRow name="Download" line={d().line} value={<span class="num" data-download={download()?.state}>{d().value}</span>} fault={d().fault} />}
+                </Show>
+                <Show when={controls() && startsLater(autoUpdate(), schedule(), a(), rollout())}>
+                  <LRow name="Installs" value={<span class="num" data-schedule>{scheduleWords(schedule())}</span>} />
                 </Show>
               </LRows>
             </LSection>
@@ -1111,6 +1277,40 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
           </LSection>
         </Show>
         <Why why={readWhy()} />
+
+        {/* Last, and folded until something in it is set or asked for: what stands behind Auto-update. Its rows are drawn only while it is open. */}
+        <Show when={controls()}>
+          <section class="us-sec upa upx" aria-labelledby={advancedId} data-sec-name="Advanced" data-open={advanced() ? "" : undefined}>
+            <div class="us-sec-h upx-h">
+              <h2>
+                <button type="button" class="upx-b" id={advancedId} aria-expanded={advanced() ? "true" : "false"} aria-controls={`${advancedId}-c`} onClick={() => setAdvanced(!advanced())}>
+                  <span class="upx-n">Advanced</span>
+                  <Ic i="i-chev" class="ic s upx-c" />
+                </button>
+              </h2>
+            </div>
+            <div id={`${advancedId}-c`} hidden={!advanced()}>
+              <Show when={advanced()}>
+                <LRows>
+                  <LChoice
+                    name={SCHEDULE}
+                    line={scheduleLine(schedule(), autoOff(), defaults()?.timezone?.in_use)}
+                    value={schedule().timing}
+                    options={SCHEDULES}
+                    disabled={autoOff()}
+                    onChange={(v) => setTiming(v as AutoUpdateTiming)}
+                  />
+                  <Show when={schedule().timing === "custom" && !autoOff()}>
+                    <LChoice name="From" value={String(schedule().start_minute)} options={minuteOptions(schedule().start_minute!)} onChange={(v) => setSpan("start_minute", Number(v))} />
+                    <LChoice name="Until" value={String(schedule().end_minute)} options={minuteOptions(schedule().end_minute!)} onChange={(v) => setSpan("end_minute", Number(v))} />
+                  </Show>
+                  <LSwitch name={DOWNLOADS} line="In the background, without installing" checked={f().autoDownload} onChange={setDownload} />
+                </LRows>
+              </Show>
+            </div>
+          </section>
+        </Show>
+
       <Confirm
         open={asking() === "start"}
         title={startTitle(available())}

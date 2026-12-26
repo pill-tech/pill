@@ -1,7 +1,7 @@
 //! Notifications: what reaches a member's devices when something wants him,
 //! and how he chooses what may.
 //!
-//! - [`NotificationCategory`]: the nine kinds of notification, each with
+//! - [`NotificationCategory`]: the ten kinds of notification, each with
 //!   its own switch.
 //! - [`MemberNotificationPrefs`]: a member's own choices, kept on his member
 //!   row (`notification_prefs`) so every device of his reads the same: a
@@ -64,10 +64,13 @@ pub enum NotificationCategory {
     /// The member's assistant wrote him on his In-app chat. Of no project:
     /// a project's overrides never touch it.
     InAppAssistant,
+    /// The hub found a release to update to. The workspace's: of no
+    /// project, and a project's overrides never touch it.
+    Updates,
 }
 
 impl NotificationCategory {
-    pub const ALL: [NotificationCategory; 9] = [
+    pub const ALL: [NotificationCategory; 10] = [
         NotificationCategory::InboxNotices,
         NotificationCategory::InboxAsksBlocking,
         NotificationCategory::InboxAsksNonBlocking,
@@ -77,7 +80,14 @@ impl NotificationCategory {
         NotificationCategory::TaskDone,
         NotificationCategory::AgentPings,
         NotificationCategory::InAppAssistant,
+        NotificationCategory::Updates,
     ];
+
+    /// Whether it is of no project (Home's or the workspace's own): never a
+    /// project's choice.
+    pub fn is_projectless(self) -> bool {
+        matches!(self, NotificationCategory::InAppAssistant | NotificationCategory::Updates)
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -90,13 +100,15 @@ impl NotificationCategory {
             NotificationCategory::TaskDone => "task_done",
             NotificationCategory::AgentPings => "agent_pings",
             NotificationCategory::InAppAssistant => "in_app_assistant",
+            NotificationCategory::Updates => "updates",
         }
     }
 
     /// Whether it is on when the member chose nothing: blocking asks,
     /// notices, threads and the member's own discussions done, agent pings
     /// and his assistant's In-app messages. Asks that do not block, Agent
-    /// Activity and tasks are many and opt-in.
+    /// Activity and tasks are many and opt-in; so are updates, which the app
+    /// says itself while it is open ([`MemberNotificationPrefs::updates_in_app`]).
     pub fn on_by_default(self) -> bool {
         match self {
             NotificationCategory::InboxAsksBlocking
@@ -105,7 +117,7 @@ impl NotificationCategory {
             | NotificationCategory::DiscussionDone
             | NotificationCategory::AgentPings
             | NotificationCategory::InAppAssistant => true,
-            NotificationCategory::InboxAsksNonBlocking | NotificationCategory::AgentActivity | NotificationCategory::TaskDone => false,
+            NotificationCategory::InboxAsksNonBlocking | NotificationCategory::AgentActivity | NotificationCategory::TaskDone | NotificationCategory::Updates => false,
         }
     }
 
@@ -121,6 +133,7 @@ impl NotificationCategory {
             NotificationCategory::TaskDone => "task_done",
             NotificationCategory::AgentPings => "agent_ping",
             NotificationCategory::InAppAssistant => "in_app_assistant",
+            NotificationCategory::Updates => "update_available",
         }
     }
 }
@@ -329,6 +342,10 @@ pub struct MemberNotificationPrefs {
     /// A category's own sound.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "tolerant_categories")]
     pub category_sounds: BTreeMap<NotificationCategory, NotificationSound>,
+    /// The app says a new release while it is open. Apart from every push:
+    /// neither the master switch nor a device's permission touches it.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub updates_in_app: bool,
 }
 
 impl Default for MemberNotificationPrefs {
@@ -344,6 +361,7 @@ impl Default for MemberNotificationPrefs {
             preview_privacy: PreviewPrivacy::default(),
             sound: NotificationSound::default(),
             category_sounds: BTreeMap::new(),
+            updates_in_app: true,
         }
     }
 }
@@ -418,6 +436,9 @@ pub struct MemberSetNotificationPrefs {
     /// Merged into what is kept; `null` lets one go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_sounds: Option<BTreeMap<NotificationCategory, Option<NotificationSound>>>,
+    // Whether the open app says a new release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates_in_app: Option<bool>,
 }
 
 /// One device's choices as a member sends them: strict, so a category
@@ -508,6 +529,7 @@ impl MemberSetNotificationPrefs {
             && self.preview_privacy.is_none()
             && self.sound.is_none()
             && self.category_sounds.is_none()
+            && self.updates_in_app.is_none()
     }
 }
 
@@ -560,6 +582,9 @@ pub fn apply_patch(held: Option<&MemberNotificationPrefs>, patch: &MemberSetNoti
     if let Some(sound) = patch.sound {
         out.sound = sound;
     }
+    if let Some(on) = patch.updates_in_app {
+        out.updates_in_app = on;
+    }
     if let Some(sounds) = &patch.category_sounds {
         for (category, sound) in sounds {
             match sound {
@@ -598,10 +623,12 @@ pub fn apply_patch(held: Option<&MemberNotificationPrefs>, patch: &MemberSetNoti
         }
     }
     if let Some(projects) = &patch.project_overrides {
-        // The assistant's In-app chat is Home's alone: never a project's
-        // choice (a kept one is read as it was, and never counts).
-        if projects.values().flatten().any(|prefs| prefs.categories.contains_key(&NotificationCategory::InAppAssistant)) {
-            return Err("in_app_assistant is Home's alone: never a project's choice".to_owned());
+        // The assistant's In-app chat is Home's alone, and updates the
+        // workspace's: never a project's choice (a kept one is read as it
+        // was, and never counts).
+        if let Some(own) = projects.values().flatten().flat_map(|prefs| prefs.categories.keys()).find(|c| c.is_projectless()) {
+            let whose = if *own == NotificationCategory::Updates { "the workspace's" } else { "Home's" };
+            return Err(format!("{} is {whose} alone: never a project's choice", own.as_str()));
         }
         for (project, prefs) in projects {
             match prefs {
@@ -857,6 +884,10 @@ fn yes() -> bool {
     true
 }
 
+fn is_true(on: &bool) -> bool {
+    *on
+}
+
 /// A kept value this build knows, or one a later release added.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -944,12 +975,12 @@ mod tests {
     #[test]
     fn categories_read_and_write_as_the_spec_names_them() {
         let names: Vec<String> = NotificationCategory::ALL.iter().map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned()).collect();
-        assert_eq!(names, ["inbox_notices", "inbox_asks_blocking", "inbox_asks_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_pings", "in_app_assistant"]);
+        assert_eq!(names, ["inbox_notices", "inbox_asks_blocking", "inbox_asks_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_pings", "in_app_assistant", "updates"]);
         for c in NotificationCategory::ALL {
             assert_eq!(serde_json::to_value(c).unwrap(), json!(c.as_str()));
         }
         let kinds: Vec<&str> = NotificationCategory::ALL.iter().map(|c| c.kind()).collect();
-        assert_eq!(kinds, ["inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant"]);
+        assert_eq!(kinds, ["inbox_notice", "inbox_ask_blocking", "inbox_ask_nonblocking", "thread_done", "discussion_done", "agent_activity", "task_done", "agent_ping", "in_app_assistant", "update_available"]);
     }
 
     /// The owner's defaults: these six on, every other off.
@@ -958,14 +989,14 @@ mod tests {
         let on: Vec<&str> = NotificationCategory::ALL.iter().filter(|c| c.on_by_default()).map(|c| c.as_str()).collect();
         assert_eq!(on, ["inbox_notices", "inbox_asks_blocking", "thread_done", "discussion_done", "agent_pings", "in_app_assistant"]);
         let off: Vec<&str> = NotificationCategory::ALL.iter().filter(|c| !c.on_by_default()).map(|c| c.as_str()).collect();
-        assert_eq!(off, ["inbox_asks_nonblocking", "agent_activity", "task_done"]);
+        assert_eq!(off, ["inbox_asks_nonblocking", "agent_activity", "task_done", "updates"]);
         assert_eq!(MemberNotificationPrefs::default().effective_categories().into_iter().filter(|(_, on)| *on).count(), 6);
     }
 
     /// An opt-in category turned on is kept; turned off again, let go.
     #[test]
     fn opt_in_categories_are_kept_only_when_on() {
-        for c in [NotificationCategory::InboxAsksNonBlocking, NotificationCategory::AgentActivity, NotificationCategory::TaskDone] {
+        for c in [NotificationCategory::InboxAsksNonBlocking, NotificationCategory::AgentActivity, NotificationCategory::TaskDone, NotificationCategory::Updates] {
             let kept = apply_patch(None, &MemberSetNotificationPrefs { categories: Some(BTreeMap::from([(c, true)])), ..Default::default() }).unwrap().unwrap();
             assert!(kept.category_on(c), "{c:?}");
             assert_eq!(kept.categories, BTreeMap::from([(c, true)]));
@@ -1232,6 +1263,30 @@ mod tests {
         for sent in [json!({ "badge_source": "assistant_only" }), json!({ "sound": "silent" }), json!({ "preview_privacy": "private" }), json!({ "category_sounds": {} })] {
             assert!(serde_json::from_value::<MemberSetNotificationPrefs>(json!({ "project_overrides": { PRJ: sent.clone() } })).is_err(), "{sent}");
         }
+    }
+
+    /// The app's own word of a new release: on until turned off, kept only
+    /// then, and apart from the push category and the master switch.
+    #[test]
+    fn updates_in_app_is_on_by_default_and_apart_from_the_push() {
+        let set = |held: Option<&MemberNotificationPrefs>, on| apply_patch(held, &MemberSetNotificationPrefs { updates_in_app: Some(on), ..Default::default() }).unwrap();
+        assert!(MemberNotificationPrefs::default().updates_in_app);
+        assert!(!MemberSetNotificationPrefs { updates_in_app: Some(true), ..Default::default() }.is_empty());
+        assert_eq!(set(None, true), None, "the default keeps nothing");
+        let off = set(None, false).unwrap();
+        assert_eq!(serde_json::to_value(&off).unwrap(), json!({ "enabled": true, "suppress_when_focused_elsewhere": true, "updates_in_app": false }));
+        assert!(off.enabled && !off.category_on(NotificationCategory::Updates));
+        assert_eq!(set(Some(&off), true), None);
+        let pushed = apply_patch(Some(&off), &MemberSetNotificationPrefs { categories: Some(BTreeMap::from([(NotificationCategory::Updates, true)])), ..Default::default() }).unwrap().unwrap();
+        assert!(pushed.category_on(NotificationCategory::Updates) && !pushed.updates_in_app);
+    }
+
+    #[test]
+    fn updates_are_the_workspaces_never_a_projects_choice() {
+        let patch: MemberSetNotificationPrefs = serde_json::from_value(json!({ "project_overrides": { PRJ: { "categories": { "updates": true } } } })).unwrap();
+        assert_eq!(apply_patch(None, &patch).unwrap_err(), "updates is the workspace's alone: never a project's choice");
+        let device: MemberSetNotificationPrefs = serde_json::from_value(json!({ "device_overrides": { DEV: { "categories": { "updates": true } } } })).unwrap();
+        assert!(apply_patch(None, &device).unwrap().is_some(), "a device chooses it");
     }
 
     #[test]

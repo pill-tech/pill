@@ -55,6 +55,7 @@ export type PushKind =
   | "task_done"
   | "agent_ping"
   | "in_app_assistant"
+  | "update_available"
   | "dismiss";
 
 export const PUSH_KINDS: readonly PushKind[] = [
@@ -67,6 +68,7 @@ export const PUSH_KINDS: readonly PushKind[] = [
   "task_done",
   "agent_ping",
   "in_app_assistant",
+  "update_available",
   "dismiss",
 ];
 
@@ -164,6 +166,8 @@ export type DeepLinkTarget =
   | { kind: "thread"; id: string; project?: string }
   | { kind: "discussion"; id: string; project?: string }
   | { kind: "task"; id: string; project?: string; outcome?: string }
+  /** Settings, Updates (`pill://settings/updates`): where a release found is reviewed. No other setting has a link. */
+  | { kind: "updates" }
   | { kind: "share" }
   /**
    * A widget's taps (Wave N7b): the Inbox, Home, a project, and a new thread there. A widget's Dictate is no link of its

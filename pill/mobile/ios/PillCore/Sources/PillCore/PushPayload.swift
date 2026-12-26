@@ -33,6 +33,7 @@ public struct PushPayloadV1: Equatable {
         case taskDone = "task_done"
         case agentPing = "agent_ping"
         case inAppAssistant = "in_app_assistant"
+        case updateAvailable = "update_available"
         case dismiss = "dismiss"
 
         var isAsk: Bool { self == .inboxAskBlocking || self == .inboxAskNonblocking }
@@ -59,7 +60,7 @@ public struct PushPayloadV1: Equatable {
     public let body: String?
     public let projectId: String?
     public let projectName: String?
-    /// A `pill://inbox|thread|discussion|task/<id>` link, never a pairing link.
+    /// A `pill://inbox|thread|discussion|task/<id>` link or `pill://settings/updates`, never a pairing link.
     public let deepLink: String?
     public let collapseId: String?
     public let badge: Int?

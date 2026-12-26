@@ -7,6 +7,7 @@
 export type FailureCode =
   | "no_artifact"
   | "fetch_failed"
+  | "no_space"
   | "verify_failed"
   | "incompatible"
   | "busy"
@@ -28,6 +29,7 @@ export type FailureCode =
 export const FAILURE: Readonly<Record<FailureCode, string>> = {
   no_artifact: "No build for this system",
   fetch_failed: "Download failed",
+  no_space: "Not enough free disk space",
   verify_failed: "Failed verification",
   incompatible: "Not compatible with this machine",
   busy: "Another update was under way",

@@ -1005,7 +1005,7 @@ export type QuickReply = QuickReplyField;
 /**
  * A notification, for a client that said `notifications_v1`: the same JSON a push seals (`pill.push.v1`). Kept nowhere.
  * `kind` is a category's (`inbox_notice`, `inbox_ask_blocking`, `inbox_ask_nonblocking`, `thread_done`, `discussion_done`,
- * `agent_activity`, `task_done`, `agent_ping`, `in_app_assistant`) or `dismiss`. `sound` is `default`, `subtle` or `none`.
+ * `agent_activity`, `task_done`, `agent_ping`, `in_app_assistant`, `update_available`) or `dismiss`. `sound` is `default`, `subtle` or `none`.
  */
 export interface NotifyFrame {
   t: "notify"; v: number; id: string; kind: string; title?: string; body?: string; project_id?: string; project_name?: string;

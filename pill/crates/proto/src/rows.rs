@@ -362,6 +362,14 @@ pub struct Workspace {
     /// Whether the hub rolls out a verified release on the track by itself.
     #[serde(default, skip_serializing_if = "crate::fleet::AutoUpdate::is_off")]
     pub auto_update: crate::fleet::AutoUpdate,
+    /// When in the day auto-update may start a rollout. A start of the
+    /// member's own is never held to it.
+    #[serde(default, skip_serializing_if = "crate::fleet::AutoUpdateSchedule::is_default")]
+    pub auto_update_schedule: crate::fleet::AutoUpdateSchedule,
+    /// The hub downloads and checks the release offered ahead of time,
+    /// installing nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_update_download: bool,
     /// What the threads' file tools reach on the workspace's machines,
     /// where neither the machine nor the project says
     /// (`workspace.set_folder_access`, [`effective_folder_access`]). Every

@@ -167,6 +167,66 @@
    "widget": true
   },
   {
+   "raw": "pill://settings/updates",
+   "target": {
+    "kind": "updates"
+   },
+   "hash": "#/settings/updates",
+   "notification": true,
+   "widget": true
+  },
+  {
+   "raw": "PILL://Settings/Updates/",
+   "target": {
+    "kind": "updates"
+   },
+   "hash": "#/settings/updates",
+   "notification": true,
+   "widget": true
+  },
+  {
+   "raw": "pill://settings",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://settings/",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://settings/vault",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://settings/updates/whats-new",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://settings/updates?project=prj_1",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
+   "raw": "pill://settings/updates#x",
+   "target": null,
+   "hash": null,
+   "notification": false,
+   "widget": false
+  },
+  {
    "raw": "pill://share",
    "target": {
     "kind": "share"

@@ -109,10 +109,10 @@ letters case-insensitively, nothing else:
 |---|---|
 | `v` | exactly the number 1, else the payload is refused |
 | `id` | string matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`, else refused |
-| `kind` | one of `inbox_notice`, `inbox_ask_blocking`, `inbox_ask_nonblocking`, `thread_done`, `discussion_done`, `agent_activity`, `task_done`, `agent_ping`, `dismiss`, else refused |
+| `kind` | one of `inbox_notice`, `inbox_ask_blocking`, `inbox_ask_nonblocking`, `thread_done`, `discussion_done`, `agent_activity`, `task_done`, `agent_ping`, `in_app_assistant`, `update_available`, `dismiss`, else refused |
 | `title`, `body`, `project_name` | string, else null |
 | `project_id` | string matching the id pattern, else null |
-| `deep_link` | a `pill://inbox|thread|discussion|task/<id>` link (optional `?project=`, task `?outcome=`), no surrounding space; anything else (pairing links included) null |
+| `deep_link` | a `pill://inbox|thread|discussion|task/<id>` link (optional `?project=`, task `?outcome=`) or `pill://settings/updates`, no surrounding space; anything else (pairing links included) null |
 | `collapse_id` | string of 1-64 UTF-16 units, else null |
 | `badge` | integer 0-99999, else null |
 | `sound` | `"none"` stays `"none"`; anything else is `"default"` |

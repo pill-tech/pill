@@ -289,7 +289,7 @@ export function replyOf(n: Pick<NotifyIn, "kind" | "quick_reply">): QuickReplyAc
   return { channel, reply_label: text(q.reply_label, MAX_REPLY_LABEL, "Reply"), placeholder: text(q.placeholder, MAX_REPLY_PLACEHOLDER, "Message") };
 }
 
-/** A link as a notification may carry it: an ask, thread, discussion or task, never a pairing link nor a share. */
+/** A link as a notification may carry it: an ask, thread, discussion, task or Settings' Updates, never a pairing link nor a share. */
 export function tapTarget(link: string): DeepLinkTarget | null {
   return isNotificationLink(link) ? parseDeepLink(link) : null;
 }
@@ -402,7 +402,8 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
 
   // The phones show the hub's pushes themselves; the desktop app and a browser show the line's notifications while not
   // in front. A screen in front shows none from the OS: the hub keeps quiet for it, and the page it is on says the
-  // rest. An agent's ping (Send a test is one) has no page of its own, so it is said in the app instead of lost.
+  // rest (a release found is the app's own toast, `shell/Update.tsx`, by its own switch). An agent's ping (Send a test
+  // is one) has no page of its own, so it is said in the app instead of lost.
   const showsOwn = platform.kind === "desktop" || platform.kind === "web";
   offs.push(
     line.onNotify((n) => {

@@ -39,6 +39,42 @@ export type AutoUpdate = "off" | "non_interrupting" | "all";
 /** The row's mode: none (off is left out of the row) or one this app does not know reads as off. */
 export const autoUpdateOf = (v: unknown): AutoUpdate => (v === "all" || v === "non_interrupting" ? v : "off");
 
+/** When in the day auto-update may start an update (`pill_proto::fleet::AutoUpdateTiming`). */
+export type AutoUpdateTiming = "immediately" | "night" | "morning" | "evening" | "custom";
+/** Auto-update's schedule (`AutoUpdateSchedule`): `custom` alone names its minutes; no zone, the workspace's. */
+export interface AutoUpdateSchedule {
+  timing: AutoUpdateTiming;
+  start_minute?: number;
+  end_minute?: number;
+  timezone?: string;
+}
+/** The windows the hub gives each timing (`AutoUpdateSchedule::window`), minutes after midnight. */
+export const TIMING_WINDOW: Readonly<Record<"night" | "morning" | "evening", readonly [number, number]>> = { night: [120, 300], morning: [300, 420], evening: [1200, 1380] };
+const minuteOf = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 1440 ? v : undefined);
+/** The row's schedule: none (the default is left out of the row), or one this app cannot read, is `immediately`. */
+export function scheduleOf(v: unknown): AutoUpdateSchedule {
+  const r = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+  const zone = typeof r.timezone === "string" && r.timezone ? { timezone: r.timezone } : {};
+  if (r.timing === "night" || r.timing === "morning" || r.timing === "evening") return { timing: r.timing, ...zone };
+  const [start, end] = [minuteOf(r.start_minute), minuteOf(r.end_minute)];
+  if (r.timing === "custom" && start !== undefined && end !== undefined) return { timing: "custom", start_minute: start, end_minute: end, ...zone };
+  return { timing: "immediately" };
+}
+/** The span a schedule opens, or null when it is open at any time. */
+export const windowOf = (s: AutoUpdateSchedule): readonly [number, number] | null =>
+  s.timing === "immediately" ? null : s.timing === "custom" ? [s.start_minute ?? 0, s.end_minute ?? 0] : TIMING_WINDOW[s.timing];
+
+/** The release offered as the hub downloads it ahead of time (`pill_proto::fleet::UpdateDownload`). */
+export interface UpdateDownload {
+  version: string;
+  state: "downloading" | "ready" | "failed" | "not_needed" | "unknown";
+  ready: number;
+  total: number;
+  bytes_done?: number;
+  bytes_total?: number;
+  code?: FailureCode;
+}
+
 export type RolloutState = "rolling" | "paused" | "halted" | "cancelled" | "done";
 
 export interface FleetCounts {
@@ -163,6 +199,8 @@ export interface FleetStatus {
   redpill_enabled?: boolean;
   /** The workspace's auto-update, as the hub read it. Absent, as from a hub from before it: off. */
   auto_update?: AutoUpdate;
+  /** The offered release's download ahead of time: none while the workspace asks for none, or from an older hub. */
+  download?: UpdateDownload | null;
 }
 
 /** `fleet.check`: how the check stands once the hub looked now, or answered the look just made (`looked` false). */
@@ -226,7 +264,7 @@ export type FleetCommand = "fleet.update_start" | "fleet.update_pause" | "fleet.
 
 export interface Fixture {
   /** The workspace row's update fields, as the hub would sync them. */
-  ws: { hub_version: string; update_available?: UpdateAvailable; fleet?: FleetRollout; auto_update?: AutoUpdate };
+  ws: { hub_version: string; update_available?: UpdateAvailable; fleet?: FleetRollout; auto_update?: AutoUpdate; auto_update_schedule?: AutoUpdateSchedule; auto_update_download?: boolean };
   /** `fleet.status`, as the hub would answer it now; a promise when the stand-in holds its answers back. */
   status(): FleetStatus | Promise<FleetStatus>;
   /** A command applied to the stand-in: its answer. */
@@ -255,7 +293,7 @@ export function touched(): void {
 // ------------------------------------------------------------------ reading
 
 /** The workspace row as the update parts read it: the stand-in's fields over the hub's row when one is in. */
-export function updateFields(ws: Row | undefined): { hubVersion: string; available: UpdateAvailable | null; rollout: FleetRollout | null; autoUpdate: AutoUpdate } {
+export function updateFields(ws: Row | undefined): { hubVersion: string; available: UpdateAvailable | null; rollout: FleetRollout | null; autoUpdate: AutoUpdate; schedule: AutoUpdateSchedule; autoDownload: boolean } {
   const f = fixture();
   tick();
   const from = (f ? f.ws : (ws ?? {})) as Row;
@@ -267,6 +305,8 @@ export function updateFields(ws: Row | undefined): { hubVersion: string; availab
     rollout: rollout && str(rollout.target_version) ? rollout : null,
     // The stand-in's own when it says one; else the hub's row, as the release track is read: a pick is taken by the hub.
     autoUpdate: autoUpdateOf(f && f.ws.auto_update !== undefined ? f.ws.auto_update : (ws ?? {}).auto_update),
+    schedule: scheduleOf(f && f.ws.auto_update_schedule !== undefined ? f.ws.auto_update_schedule : (ws ?? {}).auto_update_schedule),
+    autoDownload: (f && f.ws.auto_update_download !== undefined ? f.ws.auto_update_download : (ws ?? {}).auto_update_download) === true,
   };
 }
 

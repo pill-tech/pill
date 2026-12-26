@@ -772,6 +772,11 @@ fn say(value: &Value, named: &dyn Fn(&str) -> Name, depth: usize, key: &str) -> 
             return words;
         }
     }
+    if key == "schedule" && value.get("timing").is_some() {
+        if let Some(words) = update_hours_words(value) {
+            return words;
+        }
+    }
     // A routine's context ceiling, in tokens.
     if let ("max_context_tokens", Some(n)) = (key, value.as_u64()) {
         return format!("{n} tokens");
@@ -836,6 +841,21 @@ fn say(value: &Value, named: &dyn Fn(&str) -> Name, depth: usize, key: &str) -> 
             }
         }
     }
+}
+
+/// When auto-update may start, as Settings says it: "Immediately", or its
+/// hours (each timing's are its own) and the zone they are in, if it names
+/// one: "23:00\u{2013}01:00, Asia/Dubai". None when it says no such thing.
+fn update_hours_words(value: &Value) -> Option<String> {
+    use pill_proto::fleet::{AutoUpdateSchedule, AutoUpdateTiming};
+    let schedule = serde_json::from_value::<AutoUpdateSchedule>(value.clone()).ok()?;
+    if schedule.timing == AutoUpdateTiming::Immediately {
+        return Some("Immediately".to_owned());
+    }
+    let (start, end) = schedule.window()?;
+    let hours = format!("{}\u{2013}{}", super::routine::clock(start.into()), super::routine::clock(end.into()));
+    let zone = schedule.timezone.as_deref().map(say_text).filter(|zone| !zone.is_empty());
+    Some(zone.map_or(hours.clone(), |zone| format!("{hours}, {zone}")))
 }
 
 /// A routine's limits as its proposal says them ("Wakes 24 times a day at
@@ -2413,6 +2433,22 @@ mod tests {
         assert_eq!((title.as_str(), after.as_str()), ("Change when quiet threads are settled", "After 1 day of inactivity"));
         let (_, after) = words_with("workspace.set_auto_settle", &serde_json::json!({ "after_ms": null }), &nobody);
         assert_eq!(after, "Off");
+    }
+
+    /// The hours auto-update may start in are said as a clock's, never as
+    /// minutes of the day.
+    #[test]
+    fn auto_updates_hours_are_said_as_a_clock_says_them() {
+        let nobody = |_: &str| Name::Unknown;
+        let said = |schedule: Value| words_with("workspace.set_auto_update", &serde_json::json!({ "schedule": schedule }), &nobody).1;
+        for (schedule, words) in [
+            (serde_json::json!({ "timing": "custom", "start_minute": 1380, "end_minute": 60 }), "23:00\u{2013}01:00"),
+            (serde_json::json!({ "timing": "custom", "start_minute": 1380, "end_minute": 65, "timezone": "Asia/Dubai" }), "23:00\u{2013}01:05, Asia/Dubai"),
+            (serde_json::json!({ "timing": "night" }), "02:00\u{2013}05:00"),
+            (serde_json::json!({ "timing": "immediately" }), "Immediately"),
+        ] {
+            assert_eq!(said(schedule), format!("Schedule: {words}"));
+        }
     }
 
     /// What a member says yes to is said whole: a long text is never cut,

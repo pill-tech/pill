@@ -250,6 +250,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // `note_files`, `note_refs`); one from before drops them unsaid, so the
     // app offers no way to attach one where this is unsaid.
     redpill("ask_dismiss_attachments", "Files and references on the note an ask is dismissed with"),
+    // The record takes the schedule, the downloads ahead of time and the
+    // `updates` notification choices whatever is said here; a hub from
+    // before them refuses each, so the app draws and sends them only where
+    // this is said.
+    redpill("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
 ];
 
 /// The features a hub says, and what it was told that names none.

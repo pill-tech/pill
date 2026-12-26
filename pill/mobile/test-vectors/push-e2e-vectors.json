@@ -1009,6 +1009,44 @@
       }
     },
     {
+      "name": "update_available",
+      "json": "{\"v\":1,\"id\":\"ntf_u\",\"kind\":\"update_available\",\"title\":\"Pill 0.3.0 available\",\"body\":\"Calmer threads\",\"deep_link\":\"pill://settings/updates\",\"collapse_id\":\"fleet:update\",\"sound\":\"default\"}",
+      "expect": {
+        "v": 1,
+        "id": "ntf_u",
+        "kind": "update_available",
+        "title": "Pill 0.3.0 available",
+        "body": "Calmer threads",
+        "project_id": null,
+        "project_name": null,
+        "deep_link": "pill://settings/updates",
+        "collapse_id": "fleet:update",
+        "badge": null,
+        "sound": "default",
+        "quick_approve": null,
+        "quick_reply": null
+      }
+    },
+    {
+      "name": "deep_link_other_setting",
+      "json": "{\"v\":1,\"id\":\"a\",\"kind\":\"update_available\",\"deep_link\":\"pill://settings/vault\"}",
+      "expect": {
+        "v": 1,
+        "id": "a",
+        "kind": "update_available",
+        "title": null,
+        "body": null,
+        "project_id": null,
+        "project_name": null,
+        "deep_link": null,
+        "collapse_id": null,
+        "badge": null,
+        "sound": "default",
+        "quick_approve": null,
+        "quick_reply": null
+      }
+    },
+    {
       "name": "sound_subtle_any_kind",
       "json": "{\"v\":1,\"id\":\"a\",\"kind\":\"inbox_ask_blocking\",\"sound\":\"subtle\"}",
       "expect": {

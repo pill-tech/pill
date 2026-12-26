@@ -1470,6 +1470,8 @@ impl SqliteStore {
                 update_available: None,
                 fleet: None,
                 auto_update: Default::default(),
+                auto_update_schedule: Default::default(),
+                auto_update_download: false,
                 folder_access: Default::default(),
             };
             ctx.put(&mut row)?;

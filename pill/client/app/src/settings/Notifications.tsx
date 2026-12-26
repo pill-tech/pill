@@ -8,6 +8,7 @@ import { For, Show, createMemo, createRoot, createSignal, runWithOwner } from "s
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
+import { hasFeature } from "../features";
 import { send, status, useRow, useRows } from "../sync";
 import { ASSISTANT_NAME, str } from "../ui";
 import { getPlatform } from "../platform";
@@ -31,6 +32,8 @@ import {
   PREVIEWS,
   PROJECT_CATEGORIES,
   SOUNDS,
+  PILL_UPDATES,
+  UPDATES,
   categorySoundPatch,
   deviceZone,
   fromTri,
@@ -80,6 +83,11 @@ function ownDevices(devices: Row[]): Row[] {
   return devices.filter((d) => !d.revoked && (!str(d.member) || str(d.member) === me));
 }
 
+/** The hub takes the choices of updates (`updates`, `updates_in_app`): one from before them refuses a patch with either. */
+const updatesOffered = (): boolean => hasFeature("update_controls_v2");
+/** The categories this hub takes, the assistant's by its name. */
+const categoriesHere = (assistant: string) => categoriesFor(assistant).filter((c) => c.key !== UPDATES || updatesOffered());
+
 /** The assistant's own name, as Home's In-app card says it: the workspace's `assistant_name`, else the app's default. */
 const assistantNameOf = (ws: Row | null | undefined): string => str(ws?.assistant_name).trim() || ASSISTANT_NAME;
 
@@ -119,7 +127,8 @@ export function notificationsIndex(): Array<{ words: string; name: string; path:
     { name: "Badge count", path: [], words: "badge app icon count unread messaging" },
     { name: "Lock-screen previews", path: [], words: "lock screen preview private privacy hide message" },
     // The assistant's own row is found by its name and by "assistant" alike.
-    ...categoriesFor(lookNow().assistant).map((c) => ({ name: c.name, path: [], words: c.key === ASSISTANT ? `notify assistant ${c.name} messages ${c.line}` : `notify ${c.line}` })),
+    ...(updatesOffered() ? [{ name: "In-app alerts", path: [], words: "pill updates new release version toast banner in-app" }] : []),
+    ...categoriesHere(lookNow().assistant).map((c) => ({ name: c.name, path: [], words: c.key === ASSISTANT ? `notify assistant ${c.name} messages ${c.line}` : `notify ${c.line}` })),
     ...ownDevices(lookNow().devices).map((d) => ({ name: str(d.name), path: ["devices", str(d.id)], words: "device notifications push" })),
   ];
 }
@@ -190,6 +199,8 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
     return patch ? setPrefs(patch) : "Start and end can't be the same time.";
   };
   const projectSays = (p: Row) => (projectCanNotify(p) ? overrideSays(prefs().projects[str(p.id)]) : "Off");
+  // Updates has a section of its own, with its in-app switch.
+  const listed = () => categoriesFor(assistant()).filter((c) => c.key !== UPDATES);
   return (
     <LPage>
       <LSection name="Delivery">
@@ -227,7 +238,7 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
       </LSection>
       <LSection name="What notifies you">
         <LRows>
-          <For each={categoriesFor(assistant())}>
+          <For each={listed()}>
             {(c) => (
               <>
                 <LSwitch
@@ -246,6 +257,19 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
           </For>
         </LRows>
       </LSection>
+      <Show when={updatesOffered()}>
+        <LSection name={PILL_UPDATES}>
+          <LRows>
+            <LSwitch name="In-app alerts" checked={prefs().updatesInApp} disabled={!me()} onChange={(on) => setPrefs({ updates_in_app: on })} />
+            <LSwitch
+              name="Push notifications"
+              checked={prefs().categories[UPDATES] === true}
+              disabled={!me() || !prefs().enabled}
+              onChange={(on) => setPrefs({ categories: { [UPDATES]: on } })}
+            />
+          </LRows>
+        </LSection>
+      </Show>
       <LSection name="Badge and previews">
         <LRows>
           <LChoice name="Badge count" value={prefs().badgeSource} options={badgeSources(assistant())} disabled={!me()} onChange={(v) => setPrefs({ badge_source: v as BadgeSource })} />
@@ -271,7 +295,7 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
                 <LRow
                   name={str(d.name) || "Device"}
                   line={d.id === self() ? "This device" : undefined}
-                  value={overrideSays(prefs().devices[str(d.id)])}
+                  value={overrideSays(prefs().devices[str(d.id)], prefs().categories[UPDATES])}
                   detailKey={`notify-device:${str(d.id)}`}
                   onOpen={() => props.go("notifications", ["devices", str(d.id)])}
                 />
@@ -313,7 +337,7 @@ function Overrides(props: { field: "device_overrides" | "project_overrides"; id:
   const device = () => props.field === "device_overrides";
   const save = (next: Override) => setPrefs(overridePatch(props.field, props.id, next));
   const set = (key: string | null, v: string) => save(withOverride(props.over, key, fromTri(v)));
-  const categories = () => (device() ? categoriesFor(props.assistant) : PROJECT_CATEGORIES);
+  const categories = () => (device() ? categoriesHere(props.assistant) : PROJECT_CATEGORIES);
   return (
     <>
       <LSection name={props.what}>
@@ -381,14 +405,15 @@ function Overrides(props: { field: "device_overrides" | "project_overrides"; id:
  * A device's one-tap presets: Standard (its choices let go), Messaging mode, Quiet. The one its choices are now is
  * pressed; choices of its own read Custom. A press sets them whole, drawn at once.
  */
-function Presets(props: { id: string; over: Override | undefined; disabled?: boolean }): JSX.Element {
+function Presets(props: { id: string; over: Override | undefined; memberUpdates: boolean; disabled?: boolean }): JSX.Element {
   const id = uid("nt-pre");
   const [busy, setBusy] = createSignal<Preset | null>(null);
-  const now = () => busy() ?? presetOf(props.over);
+  const saved = () => presetOf(props.over, props.memberUpdates);
+  const now = () => busy() ?? saved();
   const pick = async (p: Preset) => {
-    if (busy() || p === presetOf(props.over)) return;
+    if (busy() || p === saved()) return;
     setBusy(p);
-    const w = await setPrefs(presetPatch(props.id, p));
+    const w = await setPrefs(presetPatch(props.id, p, updatesOffered()));
     setBusy(null);
     if (w !== true) toast({ text: typeof w === "string" ? w : "Not saved", tone: "fault" });
   };
@@ -449,7 +474,7 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
             </LActs>
           </Show>
         </LSection>
-        <Presets id={props.id} over={prefs().devices[props.id]} disabled={!me()} />
+        <Presets id={props.id} over={prefs().devices[props.id]} memberUpdates={prefs().categories[UPDATES] === true} disabled={!me()} />
         <Overrides field="device_overrides" id={props.id} over={prefs().devices[props.id]} prefs={prefs()} what={isSelf() ? "On this device" : `On ${str(device()?.name) || "this device"}`} assistant={assistantNameOf(m.workspace())} disabled={!me()} />
       </LPage>
     </Show>

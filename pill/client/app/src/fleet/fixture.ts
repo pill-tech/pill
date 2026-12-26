@@ -5,7 +5,7 @@
 // build.
 
 import { setFixture, touched } from "./data";
-import type { FleetCheck, FleetCommand, FleetCounts, FleetRollout, FleetStatus, NodeUpdate, NodeUpdateState, UpdateAvailable, UpdateProgress } from "./data";
+import type { FleetCheck, FleetCommand, FleetCounts, FleetRollout, FleetStatus, NodeUpdate, NodeUpdateState, UpdateAvailable, UpdateDownload, UpdateProgress } from "./data";
 
 /**
  * What a release touches: the hub and the machines, interrupting running threads (`nodes`); the hub alone, threads
@@ -87,6 +87,8 @@ export interface FixtureOptions {
   notes?: "markdown" | "plain" | (string & {});
   /** The hub offers the Redpill track (`fleet.status`'s `redpill_enabled`, `PILL_HUB_REDPILL`). Off by default, as a hub is. */
   redpill?: boolean;
+  /** How the release offered stands downloaded ahead of time (`fleet.status`'s `download`), its version filled in. Unset: none. */
+  download?: Partial<UpdateDownload> & Pick<UpdateDownload, "state">;
   /**
    * What Check for updates (`fleet.check`) does: finds the release (`found`), finds nothing new (`none`, the default),
    * fails to look (`failed`), or is refused by the hub (`refused`). It answers after `checkMs` (300 by default).
@@ -325,6 +327,7 @@ export function install(opts: FixtureOptions = {}): void {
     checked_at: checkedAt,
     check_code: checkCode,
     ...(opts.redpill ? { redpill_enabled: true } : {}),
+    ...(opts.download && available ? { download: { version: available.version, ready: 0, total: 2, ...opts.download } } : {}),
   });
   const check = async (): Promise<FleetCheck> => {
     await new Promise((r) => setTimeout(r, opts.checkMs ?? 300));

@@ -9,7 +9,7 @@
 //! `fleet.update_start` (`pill-hub`'s way in): the record keeps what it is
 //! given.
 
-use pill_proto::fleet::{AutoUpdate, FleetAutoStart, FleetCounts, FleetProgress, FleetRollout, FleetUpdateStart, RolloutState, SetAutoUpdate, SetReleaseChannel, UpdateChecked, CHANNELS};
+use pill_proto::fleet::{AutoUpdate, FleetAutoStart, FleetCounts, FleetProgress, FleetRollout, FleetUpdateStart, RolloutState, SetAutoUpdate, SetReleaseChannel, UpdateAvailable, UpdateChecked, CHANNELS};
 use pill_proto::*;
 use serde_json::json;
 
@@ -197,10 +197,39 @@ pub(crate) fn update_checked(ctx: &mut Ctx, a: &UpdateChecked) -> R<Output> {
     if same && row.hub_version == a.running {
         return skipped("nothing new");
     }
-    row.update_available = a.available.clone();
+    let was = std::mem::replace(&mut row.update_available, a.available.clone());
     row.hub_version = a.running.clone();
     ctx.put(&mut row)?;
+    match &a.available {
+        // Said once per version: found again with another scope (a machine
+        // came or went) it is the offer already told of.
+        Some(found) if was.as_ref().is_none_or(|held| plain(&held.version) != plain(&found.version)) => {
+            let detail = json!({
+                "version": plain(&found.version),
+                "channel": row.release_channel,
+                "updates_hub": found.updates_hub,
+                "updates_nodes": found.updates_nodes,
+                "interrupts_threads": found.interrupts_threads,
+            });
+            ctx.emit(EventKind::UpdateAvailable, ctx::row_ref(&row), detail);
+        }
+        Some(_) => {}
+        None => offer_gone(ctx, &row, was.as_ref()),
+    }
     Ok(Output::Done)
+}
+
+/// A version as releases are told apart: with no `v`, nor a build's commit.
+fn plain(version: &str) -> &str {
+    let version = version.trim().trim_start_matches('v');
+    version.split('+').next().unwrap_or(version)
+}
+
+/// Says that the release offered (`was`, if one was) is offered no more.
+fn offer_gone(ctx: &mut Ctx, row: &Workspace, was: Option<&UpdateAvailable>) {
+    if let Some(was) = was {
+        ctx.emit(EventKind::UpdateAvailable, ctx::row_ref(row), json!({ "version": plain(&was.version), "cleared": true }));
+    }
 }
 
 /// `workspace.set_release_channel`.
@@ -215,36 +244,69 @@ pub(crate) fn set_channel(ctx: &mut Ctx, a: &SetReleaseChannel) -> R<Output> {
         return skipped("it is that already");
     }
     row.release_channel = channel.to_owned();
-    row.update_available = None;
+    let was = row.update_available.take();
     ctx.put(&mut row)?;
+    offer_gone(ctx, &row, was.as_ref());
     Ok(Output::Done)
 }
 
 /// `workspace.set_auto_update`: whether the hub rolls out a verified
-/// release on the track by itself. Turned on, an update already offered is
-/// looked at by the hub at once (`pill-hub`'s way in wakes the fleet).
+/// release on the track by itself, when in the day, and whether it
+/// downloads releases ahead of time: a patch. Changed, an update already
+/// offered is looked at by the hub at once (`pill-hub`'s way in wakes the
+/// fleet).
 pub(crate) fn set_auto_update(ctx: &mut Ctx, a: &SetAutoUpdate) -> R<Output> {
     ctx.member("workspace.set_auto_update")?;
+    if a.is_empty() {
+        return invalid("name what to change: `auto_update`, `schedule` or `auto_download`");
+    }
     let mut row = workspace(ctx)?;
-    if row.auto_update == a.auto_update {
+    let mode = a.auto_update.unwrap_or(row.auto_update);
+    // A zone the database does not know would be read as UTC, hours off the
+    // member's night. None is the workspace's own, so `auto` says nothing.
+    // Refused as it was sent, with `immediately` too, which keeps none.
+    if let Some(zone) = a.schedule.as_ref().and_then(|s| s.timezone.as_deref()).map(str::trim).filter(|z| !z.is_empty()) {
+        if pill_proto::settings::is_auto_timezone(zone) || !crate::zone::known(zone) {
+            return invalid(format!("`{zone}` is not a time zone the time zone database knows; use a name such as `Asia/Dubai`, or leave it out for the workspace's"));
+        }
+    }
+    let schedule = match &a.schedule {
+        Some(schedule) => schedule.checked().or_else(invalid)?,
+        None => row.auto_update_schedule.clone(),
+    };
+    let download = a.auto_download.unwrap_or(row.auto_update_download);
+    if row.auto_update == mode && row.auto_update_schedule == schedule && row.auto_update_download == download {
         return skipped("it is that already");
     }
-    row.auto_update = a.auto_update;
+    row.auto_update = mode;
+    row.auto_update_schedule = schedule;
+    row.auto_update_download = download;
     ctx.put(&mut row)?;
+    // Without one the revision stays, and no screen is told of the change.
+    ctx.emit(
+        EventKind::AutoUpdateSet,
+        ctx::row_ref(&row),
+        json!({ "auto_update": row.auto_update, "schedule": row.auto_update_schedule, "auto_download": row.auto_update_download }),
+    );
     Ok(Output::Done)
 }
 
 /// `hub.fleet_auto_start`: the hub starts a rollout of the update the
 /// record holds, as the workspace's auto-update allows. Checked again here
 /// against the row, whatever the hub read before: never started while
-/// auto-update is off, for another channel or offer than the one held, for
-/// one that interrupts threads under `non_interrupting`, over a rollout
-/// under way, or again for the same version once a rollout of it halted,
-/// was cancelled or is done (the member starts or resumes that one).
+/// auto-update is off or its schedule is not open, for another channel or
+/// offer than the one held, for one that interrupts threads under
+/// `non_interrupting`, over a rollout under way, or again for the same
+/// version once a rollout of it halted, was cancelled or is done (the
+/// member starts or resumes that one).
 pub(crate) fn auto_start(ctx: &mut Ctx, a: &FleetAutoStart) -> R<Output> {
     let mut row = workspace(ctx)?;
     if row.auto_update.is_off() {
         return skipped("auto-update is off");
+    }
+    let zone = row.auto_update_schedule.timezone.as_deref().unwrap_or(&row.timezone);
+    if !row.auto_update_schedule.allows_now(crate::zone::minute_of_day(zone, ctx.now) as u16) {
+        return skipped("auto-update's schedule is not open now");
     }
     let version = a.version.trim().trim_start_matches('v').to_owned();
     if version.is_empty() {

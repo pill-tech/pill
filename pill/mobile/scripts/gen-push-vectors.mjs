@@ -343,6 +343,13 @@ const payloads = [
     json: JSON.stringify({ v: 1, id: "ntf_i", kind: "in_app_assistant", title: "Robin", body: "Your table is booked", deep_link: "pill://thread/thr_i", collapse_id: "in_app:thr_i", badge: 2, sound: "subtle", quick_reply: { channel: "In-app", reply_label: "Reply", placeholder: "Message Robin" } }),
     expect: kept("ntf_i", "in_app_assistant", { title: "Robin", body: "Your table is booked", deep_link: "pill://thread/thr_i", collapse_id: "in_app:thr_i", badge: 2, sound: "subtle", quick_reply: { channel: "In-app", reply_label: "Reply", placeholder: "Message Robin" } }),
   },
+  // A release found: its own kind, opening Settings' Updates, and no other page of Settings.
+  {
+    name: "update_available",
+    json: JSON.stringify({ v: 1, id: "ntf_u", kind: "update_available", title: "Pill 0.3.0 available", body: "Calmer threads", deep_link: "pill://settings/updates", collapse_id: "fleet:update", sound: "default" }),
+    expect: kept("ntf_u", "update_available", { title: "Pill 0.3.0 available", body: "Calmer threads", deep_link: "pill://settings/updates", collapse_id: "fleet:update" }),
+  },
+  { name: "deep_link_other_setting", json: JSON.stringify({ v: 1, id: "a", kind: "update_available", deep_link: "pill://settings/vault" }), expect: kept("a", "update_available") },
   // A sound this version does not know plays the device's own; `subtle` is kept on any kind.
   { name: "sound_subtle_any_kind", json: '{"v":1,"id":"a","kind":"inbox_ask_blocking","sound":"subtle"}', expect: kept("a", "inbox_ask_blocking", { sound: "subtle" }) },
   { name: "sound_subtle_wrong_case", json: '{"v":1,"id":"a","kind":"agent_ping","sound":"Subtle"}', expect: kept("a", "agent_ping") },
