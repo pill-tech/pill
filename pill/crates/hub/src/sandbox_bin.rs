@@ -1050,6 +1050,9 @@ pub enum EnsureErrorKind {
     /// The sandbox refused it: a script it ran failed (a program not
     /// found, not arrived whole, would not unpack or run there).
     Guest,
+    /// Whoever sent it let it go before it was put in place
+    /// ([`Push::may_replace`]): what is there stays, untouched.
+    Withheld,
 }
 
 /// Why `pill-node` could not be put into a sandbox ([`ensure_in_sandbox_for`]).
@@ -1075,6 +1078,16 @@ impl EnsureError {
 
     pub fn guest(message: String) -> EnsureError {
         EnsureError { kind: EnsureErrorKind::Guest, code: None, transient: false, message }
+    }
+
+    pub(crate) fn withheld() -> EnsureError {
+        EnsureError { kind: EnsureErrorKind::Withheld, code: None, transient: false, message: "what is there is in use, and was kept".into() }
+    }
+
+    /// The hub had none to send, or the sandbox refused the one sent:
+    /// another program may do.
+    pub(crate) fn is_refusal(&self) -> bool {
+        matches!(self.kind, EnsureErrorKind::BinaryUnavailable | EnsureErrorKind::Guest)
     }
 
     /// The way to the sandbox failed, not the sandbox nor the hub's program.
@@ -1135,6 +1148,47 @@ pub const PUSH_NO_TURN: &str = "no turn to push pill-node into this provider's s
 /// [`PUSH_NO_TURN`] is.
 pub const PUSH_BREAKER_SAID: &str = "pushes of pill-node into this provider's sandboxes";
 
+/// Whether `why` is the hub's own wait to push ([`PUSH_NO_TURN`],
+/// [`PUSH_BREAKER_SAID`]), wherever in it: nothing was asked of the
+/// sandbox, so it says nothing against it, nor against the warm base it
+/// was booted from.
+pub(crate) fn is_push_limiter_wait(why: &str) -> bool {
+    why.contains(PUSH_NO_TURN) || why.contains(PUSH_BREAKER_SAID)
+}
+
+/// How a push takes its turn at its provider ([`PushLimiter`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushTurn {
+    /// Waits for one, [`PUSH_PERMIT_WAIT`] at most: what it puts in is
+    /// needed before anything runs there.
+    Wait,
+    /// Only one free now, else fails at once ([`PUSH_NO_TURN`]): what is
+    /// there already serves meanwhile.
+    Now,
+    /// A warm base's staging sandbox: its provider's one slot kept for
+    /// those, never behind its threads' sandboxes, which boot cold until
+    /// the base is made.
+    WarmBase,
+}
+
+/// Asked once everything is sent, just before it is put in place: whether
+/// it may be.
+pub(crate) type MayReplace<'a> = &'a (dyn Fn() -> futures_util::future::BoxFuture<'a, bool> + Send + Sync);
+
+/// How a push is made: how it takes its turn, and whether it may replace
+/// what is there once it has been sent (none: it may).
+#[derive(Clone, Copy)]
+pub(crate) struct Push<'a> {
+    pub turn: PushTurn,
+    pub may_replace: Option<MayReplace<'a>>,
+}
+
+impl From<PushTurn> for Push<'_> {
+    fn from(turn: PushTurn) -> Self {
+        Push { turn, may_replace: None }
+    }
+}
+
 /// A provider's pushes failing on the way: how many in a row, until when
 /// they are paused, whether the one push trying the way again runs now,
 /// and the last one's words (redacted). Its `epoch` is begun anew each time
@@ -1175,6 +1229,9 @@ impl Breaker {
 /// the moment it trips.
 struct Lane {
     sem: Arc<tokio::sync::Semaphore>,
+    /// The one slot of its warm base's pushes ([`PushTurn::WarmBase`]),
+    /// beside `sem`; the breaker is the same.
+    warm_sem: Arc<tokio::sync::Semaphore>,
     breaker: Mutex<Breaker>,
     tripped: tokio::sync::Notify,
 }
@@ -1200,6 +1257,9 @@ impl Lane {
 /// the way again, and the breaker closes when it gets through (or the
 /// sandbox itself answers), or opens again when it fails on the way. A
 /// push waits [`PUSH_PERMIT_WAIT`] at most for its turn.
+///
+/// Beside that bound, one push at a time into a warm base's staging sandbox
+/// ([`PushLimiter::acquire_warm`]), under the same breaker.
 pub struct PushLimiter {
     limit: AtomicUsize,
     threshold: AtomicUsize,
@@ -1281,7 +1341,7 @@ impl PushLimiter {
     fn lane(&self, provider: &SandboxProviderId) -> Arc<Lane> {
         let mut per = self.per.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         per.entry(provider.clone())
-            .or_insert_with(|| Arc::new(Lane { sem: Arc::new(tokio::sync::Semaphore::new(self.limit())), breaker: Mutex::default(), tripped: tokio::sync::Notify::new() }))
+            .or_insert_with(|| Arc::new(Lane { sem: Arc::new(tokio::sync::Semaphore::new(self.limit())), warm_sem: Arc::new(tokio::sync::Semaphore::new(1)), breaker: Mutex::default(), tripped: tokio::sync::Notify::new() }))
             .clone()
     }
 
@@ -1308,6 +1368,47 @@ impl PushLimiter {
     /// tries the way again.
     pub async fn acquire(&self, provider: &SandboxProviderId) -> Result<PushPermit, EnsureError> {
         let lane = self.lane(provider);
+        self.acquire_in(&lane, &lane.sem, self.limit()).await
+    }
+
+    /// [`PushLimiter::acquire`], for a push into a warm base's staging
+    /// sandbox: its provider's one slot for those, never behind the
+    /// pushes into its threads' sandboxes nor one of their permits. Under
+    /// the same breaker, and waited for as long at most.
+    pub async fn acquire_warm(&self, provider: &SandboxProviderId) -> Result<PushPermit, EnsureError> {
+        let lane = self.lane(provider);
+        self.acquire_in(&lane, &lane.warm_sem, 1).await
+    }
+
+    /// [`PushLimiter::acquire`], never waiting: a permit free now, else
+    /// refused at once ([`PUSH_NO_TURN`]), as while the breaker is open.
+    pub fn try_acquire(&self, provider: &SandboxProviderId) -> Result<PushPermit, EnsureError> {
+        let lane = self.lane(provider);
+        if let Some(refused) = Self::refused(&lane.breaker(), tokio::time::Instant::now()) {
+            return Err(refused);
+        }
+        let permit = lane.sem.clone().try_acquire_owned().map_err(|why| match why {
+            tokio::sync::TryAcquireError::NoPermits => EnsureError::transport(Some("timeout".into()), true, format!("{PUSH_NO_TURN} right now ({} at once already)", self.limit())),
+            tokio::sync::TryAcquireError::Closed => Self::closed(),
+        })?;
+        self.begin(&lane, permit)
+    }
+
+    /// A push's permit by its `turn`.
+    async fn take(&self, provider: &SandboxProviderId, turn: PushTurn) -> Result<PushPermit, EnsureError> {
+        match turn {
+            PushTurn::Wait => self.acquire(provider).await,
+            PushTurn::Now => self.try_acquire(provider),
+            PushTurn::WarmBase => self.acquire_warm(provider).await,
+        }
+    }
+
+    fn closed() -> EnsureError {
+        EnsureError::transport(None, false, "the hub sends no more pill-node into sandboxes".into())
+    }
+
+    /// [`PushLimiter::acquire`], of `sem`'s permits, `at_once` in all.
+    async fn acquire_in(&self, lane: &Arc<Lane>, sem: &Arc<tokio::sync::Semaphore>, at_once: usize) -> Result<PushPermit, EnsureError> {
         let wait = self.permit_wait();
         let deadline = tokio::time::Instant::now() + wait;
         let permit = loop {
@@ -1319,7 +1420,7 @@ impl PushLimiter {
                 return Err(refused);
             }
             tokio::select! {
-                permit = lane.sem.clone().acquire_owned() => break permit.map_err(|_| EnsureError::transport(None, false, "the hub sends no more pill-node into sandboxes".into()))?,
+                permit = sem.clone().acquire_owned() => break permit.map_err(|_| Self::closed())?,
                 () = &mut tripped => {
                     if let Some(refused) = Self::refused(&lane.breaker(), tokio::time::Instant::now()) {
                         return Err(refused);
@@ -1328,12 +1429,17 @@ impl PushLimiter {
                     // woke: back to waiting its turn, within the same wait.
                 }
                 () = tokio::time::sleep_until(deadline) => {
-                    return Err(EnsureError::transport(Some("timeout".into()), true, format!("{PUSH_NO_TURN} came within {} s ({} at once already)", secs(wait), self.limit())));
+                    return Err(EnsureError::transport(Some("timeout".into()), true, format!("{PUSH_NO_TURN} came within {} s ({at_once} at once already)", secs(wait))));
                 }
             }
         };
-        // Read again: it may have tripped, or a push begun trying the way
-        // again, while this one waited.
+        self.begin(lane, permit)
+    }
+
+    /// A push with its permit in hand: refused if the breaker opened (or a
+    /// push began trying the way again) before it had it; the one trying
+    /// the way again, where the breaker is half-open.
+    fn begin(&self, lane: &Arc<Lane>, permit: tokio::sync::OwnedSemaphorePermit) -> Result<PushPermit, EnsureError> {
         let probe = {
             let mut breaker = lane.breaker();
             if let Some(refused) = Self::refused(&breaker, tokio::time::Instant::now()) {
@@ -1344,10 +1450,10 @@ impl PushLimiter {
                 breaker.epoch
             })
         };
-        Ok(PushPermit { _permit: permit, lane: Arc::clone(&lane), probe, threshold: self.threshold.load(Ordering::Relaxed).max(1), cooldown: self.cooldown() })
+        Ok(PushPermit { _permit: permit, lane: Arc::clone(lane), probe, threshold: self.threshold.load(Ordering::Relaxed).max(1), cooldown: self.cooldown() })
     }
 
-    /// The permits free now for `provider`.
+    /// The permits free now for `provider`'s threads' sandboxes.
     pub fn available(&self, provider: &SandboxProviderId) -> usize {
         self.per.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(provider).map_or_else(|| self.limit(), |lane| lane.sem.available_permits())
     }
@@ -1615,7 +1721,7 @@ fn unread(payload: &Payload, why: &str) -> EnsureError {
 /// was hashed at (cut short, or grown) is never put in place. What was kept
 /// compressed is let go only when the sandbox could not unpack it, never
 /// for a failure on the way.
-async fn upload_from(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::File, chunk: usize, backoff: &[Duration]) -> Result<(), EnsureError> {
+async fn upload_from(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::File, chunk: usize, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<(), EnsureError> {
     use tokio::io::AsyncReadExt;
     let size = payload.gz_len;
     if size == 0 {
@@ -1641,6 +1747,11 @@ async fn upload_from(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::F
     if file.read(&mut [0u8; 1]).await.map_err(|err| unread(payload, &err.to_string()))? != 0 {
         return Err(unread(payload, &format!("it grew while it was sent (past {size} bytes)")));
     }
+    if let Some(may_replace) = may_replace {
+        if !may_replace().await {
+            return Err(EnsureError::withheld());
+        }
+    }
     let (size, count) = (size.to_string(), parts.to_string());
     match run_step(exec, Step::Finish, FINISH, &[&payload.sha256, payload.kind, &size, &count], None, STEP_WITHIN, backoff).await {
         Ok(_) => Ok(()),
@@ -1661,7 +1772,7 @@ async fn upload_from(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::F
 }
 
 /// Sends the program at `bin` to a sandbox that said it is `guest`.
-async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, backoff: &[Duration]) -> Result<usize, EnsureError> {
+async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<usize, EnsureError> {
     let lock = key_lock(&format!("gz:{}", bin.display()));
     let make = || async {
         let _held = lock.lock().await;
@@ -1679,7 +1790,7 @@ async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, backoff: 
             tokio::fs::File::open(&made.gz_path).await.map_err(|err| unread(&made, &err.to_string()))?
         }
     };
-    upload_from(exec, &made, file, CHUNK_BYTES, backoff).await?;
+    upload_from(exec, &made, file, CHUNK_BYTES, backoff, may_replace).await?;
     Ok(made.gz_len as usize)
 }
 
@@ -1699,18 +1810,19 @@ where
     F: Future<Output = Result<PathBuf, String>>,
 {
     let none: Option<NoFallBack> = None;
-    push_or_fall_back(exec, bound, data, backoff, resolve, none).await.map(|(guest, sent, _)| (guest, sent))
+    push_or_fall_back(exec, bound, PushTurn::Wait.into(), data, backoff, resolve, none).await.map(|(guest, sent, _)| (guest, sent))
 }
 
 /// [`push`], falling back to what `fall_back` finds where the program
 /// `resolve` finds could not be had (no build for the sandbox's machine,
 /// a fetch that failed) or was refused by the sandbox (it did not arrive
 /// whole, unpack or run there: [`FINISH`]'s 3 to 5), all under the one
-/// permit; never for a failure on the way, which is said as it is. Its
-/// machine, the bytes sent, and why `resolve`'s gave way, where it did.
+/// permit, taken as `push` says; never for a failure on the way, nor one
+/// withheld, which are said as they are. Its machine, the bytes sent, and why `resolve`'s gave way, where it did.
 async fn push_or_fall_back<F, G>(
     exec: &impl Exec,
     bound: Option<(&PushLimiter, &SandboxProviderId)>,
+    push: Push<'_>,
     data: &Path,
     backoff: &[Duration],
     resolve: impl FnOnce(Arch) -> F,
@@ -1721,24 +1833,24 @@ where
     G: Future<Output = Result<PathBuf, String>>,
 {
     let permit = match bound {
-        Some((limiter, provider)) => Some(limiter.acquire(provider).await?),
+        Some((limiter, provider)) => Some(limiter.take(provider, push.turn).await?),
         None => None,
     };
     let pushed = async {
         let guest = probe_with(exec, backoff).await?;
         let first = async {
             let bin = resolve(guest.arch).await.map_err(EnsureError::unavailable)?;
-            send(exec, data, &bin, guest, backoff).await
+            send(exec, data, &bin, guest, backoff, push.may_replace).await
         }
         .await;
         let (why, fall_back) = match (first, fall_back) {
             (Ok(sent), _) => return Ok((guest, sent, None)),
-            (Err(why), Some(fall_back)) if !why.is_transport() => (why, fall_back),
+            (Err(why), Some(fall_back)) if why.is_refusal() => (why, fall_back),
             (Err(why), _) => return Err(why),
         };
         let nor = |error: EnsureError| error.context(|theirs| format!("{}; nor could the hub's own: {theirs}", why.message));
         let bin = fall_back(guest.arch).await.map_err(|theirs| nor(EnsureError::unavailable(theirs)))?;
-        let sent = send(exec, data, &bin, guest, backoff).await.map_err(nor)?;
+        let sent = send(exec, data, &bin, guest, backoff, push.may_replace).await.map_err(nor)?;
         Ok::<_, EnsureError>((guest, sent, Some(why)))
     }
     .await;
@@ -1764,16 +1876,22 @@ where
 /// sandboxes are given meanwhile ([`FollowMarks`]); never for a failure
 /// on the way. The release put in: `release`, or the hub's own.
 pub async fn ensure_in_sandbox_for(places: &crate::places::Places, provider: &SandboxProvider, sandbox: &str, release: &str, allow_hub_fallback: bool) -> Result<String, EnsureError> {
+    ensure_in_sandbox_by(places, provider, sandbox, release, allow_hub_fallback, PushTurn::Wait.into()).await
+}
+
+/// [`ensure_in_sandbox_for`], its push made as `push` says.
+pub(crate) async fn ensure_in_sandbox_by(places: &crate::places::Places, provider: &SandboxProvider, sandbox: &str, release: &str, allow_hub_fallback: bool, push: Push<'_>) -> Result<String, EnsureError> {
     let exec = InSandbox { sandboxes: &places.sandboxes, provider, sandbox };
     let bound = (places.sandboxes.push_limiter(), &provider.id);
     let hub = hub_release();
     // What is named is always the hub's own.
     let want = if places.config.sandbox_node_bin.is_some() { hub.clone() } else { release_of(release) };
     let pushed = if want == hub {
-        push(&exec, Some(bound), &places.config.data, &RETRY_BACKOFF, |arch| resolve_own(places, arch)).await.map(|(guest, sent)| (guest, sent, None))
+        let none: Option<NoFallBack> = None;
+        push_or_fall_back(&exec, Some(bound), push, &places.config.data, &RETRY_BACKOFF, |arch| resolve_own(places, arch), none).await
     } else {
         let fall_back = allow_hub_fallback.then_some(|arch| resolve_own(places, arch));
-        push_or_fall_back(&exec, Some(bound), &places.config.data, &RETRY_BACKOFF, |arch| resolve_release(places, &want, arch), fall_back).await
+        push_or_fall_back(&exec, Some(bound), push, &places.config.data, &RETRY_BACKOFF, |arch| resolve_release(places, &want, arch), fall_back).await
     };
     match pushed {
         Ok((guest, sent, None)) => {
@@ -1792,6 +1910,19 @@ pub async fn ensure_in_sandbox_for(places: &crate::places::Places, provider: &Sa
             Ok(hub)
         }
         Err(error) => Err(error.context(|why| format!("pill-node could not be put into {}'s sandbox (release {want}): {why}", provider.name))),
+    }
+}
+
+/// What a sandbox's put-in `pill-node` says it is (`--version`), if there
+/// is one.
+const IN_PLACE: &str = r#""${PILL_SANDBOX_HOME:-$HOME/.pill}/bin/pill-node" --version"#;
+
+/// What the `pill-node` put in `sandbox` at `provider` says it is, whatever
+/// its server still runs: none there, or not asked, is None.
+pub(crate) async fn version_in_place(sandboxes: &crate::sandboxes::Sandboxes, provider: &SandboxProvider, sandbox: &str) -> Option<String> {
+    match (InSandbox { sandboxes, provider, sandbox }).run(IN_PLACE, &[], None, PROBE_WITHIN).await {
+        Ok((Some(0), out, _)) => Some(out),
+        _ => None,
     }
 }
 
@@ -1846,7 +1977,7 @@ mod tests {
     /// [`upload_from`], from the payload's own file.
     async fn upload(exec: &impl Exec, payload: &Payload, chunk: usize, backoff: &[Duration]) -> Result<(), EnsureError> {
         let file = tokio::fs::File::open(&payload.gz_path).await.unwrap();
-        upload_from(exec, payload, file, chunk, backoff).await
+        upload_from(exec, payload, file, chunk, backoff, None).await
     }
 
     /// The bytes a payload sends.
@@ -2381,9 +2512,9 @@ mod tests {
         let guest = parse_probe("os=Linux\narch=x86_64\ngzip=1\nbase64=1\n").unwrap();
         let why = upload(&local, &made, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
         assert!(why.message.contains("did not arrive whole"), "{why}");
-        let why = send(&local, &data, &bin, guest, NO_WAIT).await.unwrap_err();
+        let why = send(&local, &data, &bin, guest, NO_WAIT, None).await.unwrap_err();
         assert!(why.message.contains("could not be unpacked"), "hashed again: {why}");
-        send(&local, &data, &bin, guest, NO_WAIT).await.unwrap();
+        send(&local, &data, &bin, guest, NO_WAIT, None).await.unwrap();
         assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3377,6 +3508,79 @@ mod tests {
         assert!(!limiter.acquire(&a).await.unwrap().is_probe(), "closed: the way got through");
     }
 
+    /// A warm base's push has its provider's own slot: at once with every
+    /// thread's permit held, none of theirs taken, one at a time (a second
+    /// waits for it, as long as any push), under the same breaker: refused
+    /// while it is open, and counted by it as any other.
+    #[tokio::test(start_paused = true)]
+    async fn a_warm_bases_push_never_waits_behind_its_threads_yet_minds_the_breaker() {
+        let limiter = PushLimiter::default().with_breaker(1, Duration::from_secs(30)).with_permit_wait(Duration::from_secs(5));
+        let a = provider_id(1);
+        let mut held = Vec::new();
+        for _ in 0..MAX_CONCURRENT_PUSHES_PER_PROVIDER {
+            held.push(limiter.acquire(&a).await.unwrap());
+        }
+        let begun = tokio::time::Instant::now();
+        let warm = limiter.acquire_warm(&a).await.expect("never behind the threads' pushes");
+        assert_eq!(begun.elapsed(), Duration::ZERO);
+        assert_eq!(limiter.available(&a), 0);
+        held.pop();
+        assert_eq!(limiter.available(&a), 1, "no thread's permit taken");
+
+        // One at a time: the second waits for its slot, within the wait.
+        let late = limiter.acquire_warm(&a).await.err().expect("one at a time");
+        assert_eq!(begun.elapsed(), Duration::from_secs(5));
+        assert!(is_push_limiter_wait(&late.message) && late.message.contains("(1 at once already)"), "{late}");
+        let (second, ()) = tokio::join!(limiter.acquire_warm(&a), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            warm.settle(None);
+        });
+
+        // Its failure on the way trips the breaker for the threads' too, and
+        // theirs refuses it.
+        second.expect("its slot freed").settle(Some(&transient("connect timeout 350ms")));
+        assert_eq!(limiter.acquire(&a).await.err().unwrap().code.as_deref(), Some("circuit_open"));
+        let begun = tokio::time::Instant::now();
+        let refused = limiter.acquire_warm(&a).await.err().expect("the breaker is open");
+        assert!(refused.message.starts_with(PUSH_BREAKER_SAID) && begun.elapsed().is_zero(), "{refused}");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        let probe = limiter.acquire_warm(&a).await.unwrap();
+        assert!(probe.is_probe(), "the one push trying the way again");
+        assert!(limiter.acquire(&a).await.is_err(), "one alone, of either kind");
+        probe.settle(None);
+        assert!(!limiter.acquire(&a).await.unwrap().is_probe(), "closed again by it");
+    }
+
+    /// [`PushLimiter::try_acquire`] never waits: a permit free now is had,
+    /// none is refused at once in words that pass, and the breaker is
+    /// minded as by any push.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_that_never_waits_has_a_free_turn_or_is_refused_at_once() {
+        let limiter = PushLimiter::new(2).with_breaker(1, Duration::from_secs(30));
+        let a = provider_id(1);
+        let (one, two) = (limiter.try_acquire(&a).unwrap(), limiter.try_acquire(&a).unwrap());
+        assert!(!one.is_probe() && limiter.available(&a) == 0);
+        let begun = tokio::time::Instant::now();
+        let none = limiter.try_acquire(&a).err().expect("both held");
+        assert_eq!((none.kind, none.code.as_deref(), none.transient), (EnsureErrorKind::Transport, Some("timeout"), true), "{none}");
+        assert!(none.message.starts_with(PUSH_NO_TURN) && none.message.contains("(2 at once already)") && is_push_limiter_wait(&format!("not sent: {none}")), "{none}");
+        assert!(crate::runner::sandbox_says_transient(&none.message.to_lowercase()), "{none}");
+        assert_eq!(begun.elapsed(), Duration::ZERO, "never waited");
+        drop(two);
+
+        one.settle(Some(&transient("connect timeout 350ms")));
+        let open = limiter.try_acquire(&a).err().expect("tripped");
+        assert!(open.message.starts_with(PUSH_BREAKER_SAID) && is_push_limiter_wait(&open.message), "{open}");
+        assert_eq!(limiter.available(&a), 2, "no permit kept by what was refused");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        let probe = limiter.try_acquire(&a).unwrap();
+        assert!(probe.is_probe());
+        assert!(limiter.try_acquire(&a).err().expect("one alone tries the way again").message.starts_with(PUSH_BREAKER_SAID));
+        probe.settle(None);
+        assert!(!limiter.try_acquire(&a).unwrap().is_probe(), "closed");
+        assert!(!is_push_limiter_wait("network: connect timeout 350ms"));
+    }
+
     /// A push waits its turn [`PUSH_PERMIT_WAIT`] at most, then fails on
     /// the way (`timeout`); those waiting fail at once the moment the
     /// breaker trips, never after their wait.
@@ -3437,6 +3641,43 @@ mod tests {
         assert!(crate::runner::sandbox_says_transient(&late.message.to_lowercase()), "a turn waits it out: {late}");
         drop(held);
         assert_eq!(limiter.available(&a), MAX_CONCURRENT_PUSHES_PER_PROVIDER);
+    }
+
+    /// Whether a push may replace what is there is asked once every part is
+    /// sent, before anything is put in place: withheld, the program there
+    /// stays as it was, the hub's own is not tried in its place, and the
+    /// provider's breaker counts nothing against it.
+    #[tokio::test]
+    async fn a_push_withheld_leaves_what_is_there_as_it_was() {
+        let dir = scratch("withheld");
+        let (data, bin, home) = (dir.join("hub"), dir.join("pill-node-src"), dir.join("home"));
+        fake_node(&bin, true, 4_000);
+        let there = home.join("bin/pill-node");
+        std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+        std::fs::write(&there, "the older one").unwrap();
+        let exec = Flaky::new(&home, &[]);
+        let limiter = PushLimiter::new(1).with_breaker(1, Duration::from_secs(30));
+        let a = provider_id(1);
+        for may in [false, true] {
+            let parts_then = AtomicUsize::new(0);
+            let asked = || -> futures_util::future::BoxFuture<'_, bool> {
+                parts_then.fetch_add(std::fs::read_dir(home.join("bin/.pill-node.parts")).map_or(0, Iterator::count), Ordering::SeqCst);
+                Box::pin(async move { may })
+            };
+            let how = Push { turn: PushTurn::Now, may_replace: Some(&asked) };
+            let hubs_own = Some(|_: Arch| async { Err::<PathBuf, _>("never asked".to_owned()) });
+            let pushed = push_or_fall_back(&exec, Some((&limiter, &a)), how, &data, NO_WAIT, |_| async { Ok(bin.clone()) }, hubs_own).await;
+            assert_eq!(parts_then.load(Ordering::SeqCst), 1, "asked once, its one part sent");
+            if may {
+                assert!(pushed.is_ok(), "{pushed:?}");
+                assert_eq!(std::fs::read(&there).unwrap(), std::fs::read(&bin).unwrap());
+            } else {
+                assert_eq!(pushed.unwrap_err().kind, EnsureErrorKind::Withheld);
+                assert_eq!(std::fs::read_to_string(&there).unwrap(), "the older one");
+            }
+            assert!(!limiter.try_acquire(&a).expect("its permit back, its breaker closed").is_probe());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Through [`push`]: pushes into a provider that keep failing on the
@@ -3788,7 +4029,7 @@ mod tests {
         // Not had for its machine: the hub's own, and why.
         let home = dir.join("not-had");
         let exec = Local { home: home.clone(), path: None };
-        let (_, _, why) = push_or_fall_back(&exec, None, &data, NO_WAIT, |arch| async move { Err::<PathBuf, _>(format!("release v9.9.9 has no Linux programs for {arch}")) }, hubs_own()).await.unwrap();
+        let (_, _, why) = push_or_fall_back(&exec, None, PushTurn::Wait.into(), &data, NO_WAIT, |arch| async move { Err::<PathBuf, _>(format!("release v9.9.9 has no Linux programs for {arch}")) }, hubs_own()).await.unwrap();
         let why = why.expect("fell back");
         assert_eq!(why.kind, EnsureErrorKind::BinaryUnavailable, "{why}");
         assert_eq!(put(&home), own_bytes);
@@ -3797,7 +4038,7 @@ mod tests {
         let home = dir.join("does-not-run");
         let exec = Local { home: home.clone(), path: None };
         let b = broken.clone();
-        let (_, _, why) = push_or_fall_back(&exec, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, hubs_own()).await.unwrap();
+        let (_, _, why) = push_or_fall_back(&exec, None, PushTurn::Wait.into(), &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, hubs_own()).await.unwrap();
         let why = why.expect("fell back");
         assert_eq!(why.kind, EnsureErrorKind::Guest, "{why}");
         assert!(why.message.contains("does not run here"), "{why}");
@@ -3807,7 +4048,7 @@ mod tests {
         let home = dir.join("runs");
         let exec = Local { home: home.clone(), path: None };
         let n = newer.clone();
-        let (_, _, why) = push_or_fall_back(&exec, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(n) }, hubs_own()).await.unwrap();
+        let (_, _, why) = push_or_fall_back(&exec, None, PushTurn::Wait.into(), &data, NO_WAIT, move |_| async move { Ok::<_, String>(n) }, hubs_own()).await.unwrap();
         assert!(why.is_none());
         assert_eq!(put(&home), newer_bytes);
 
@@ -3815,7 +4056,7 @@ mod tests {
         let home = dir.join("not-allowed");
         let exec = Local { home: home.clone(), path: None };
         let b = broken.clone();
-        let why = push_or_fall_back(&exec, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, none).await.unwrap_err();
+        let why = push_or_fall_back(&exec, None, PushTurn::Wait.into(), &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, none).await.unwrap_err();
         assert_eq!(why.kind, EnsureErrorKind::Guest, "{why}");
         assert!(!home.join("bin/pill-node").exists(), "nothing put in");
 
@@ -3823,7 +4064,7 @@ mod tests {
         let home = dir.join("neither");
         let exec = Local { home: home.clone(), path: None };
         let (b, b2) = (broken.clone(), broken.clone());
-        let why = push_or_fall_back(&exec, None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, Some(move |_: Arch| async move { Ok::<_, String>(b2) })).await.unwrap_err();
+        let why = push_or_fall_back(&exec, None, PushTurn::Wait.into(), &data, NO_WAIT, move |_| async move { Ok::<_, String>(b) }, Some(move |_: Arch| async move { Ok::<_, String>(b2) })).await.unwrap_err();
         assert!(why.message.contains("nor could the hub's own"), "{why}");
 
         // A failure on the way (unreached, or cut by a signal): never
@@ -3845,7 +4086,7 @@ mod tests {
                 asked.store(true, Ordering::SeqCst);
                 async { Err::<PathBuf, String>("the hub's own".into()) }
             };
-            let why = push_or_fall_back(&Cut(cut), None, &data, NO_WAIT, move |_| async move { Ok::<_, String>(n) }, Some(fall_back)).await.unwrap_err();
+            let why = push_or_fall_back(&Cut(cut), None, PushTurn::Wait.into(), &data, NO_WAIT, move |_| async move { Ok::<_, String>(n) }, Some(fall_back)).await.unwrap_err();
             assert!(why.is_transport() && why.transient && why.message.ends_with(said), "{why}");
             assert!(!asked.load(Ordering::SeqCst), "never fallen back on for a failure on the way: {said}");
         }

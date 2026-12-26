@@ -599,22 +599,25 @@ async fn the_first_sweep_spares_a_staging_sandbox_in_use_and_destroys_one_left()
     assert_eq!(lines(&s.here.join("saves")).len(), 1);
 }
 
-/// A sandbox made from the base that never runs is let go, the base put
-/// aside for a while, and the sandbox made cold at once; a provider out of
-/// room is never asked again cold, and keeps its base.
+/// A sandbox made from the base that never runs is let go and made cold at
+/// once; the base is kept the first time, and put aside for a while at the
+/// second in a row. A provider out of room is never asked again cold, and
+/// keeps its base.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_base_whose_sandbox_does_not_run_is_put_aside_and_one_out_of_room_is_not() {
     let mut s = setup_with("s3-warm-broken", |config| config.sandbox_wake_ms = 1_500).await;
     let base = s.base_ready().await.expect("the base is made");
     std::fs::write(s.here.join("from-breaks"), "").unwrap();
-    let thread = s.thread("Broken base", None);
-    let _conn = s.made(&thread, EnsureOpts::default()).await;
-    let made = lines(&s.here.join("created-args"));
-    let (from, cold) = (&made[made.len() - 2], &made[made.len() - 1]);
-    assert!(from.contains(&format!("--from {base}")) && !cold.contains("--from"), "{made:?}");
-    assert_eq!(lines(&s.here.join("destroyed")).len(), 2, "the staging sandbox, then the one that never ran");
-    assert!(s.hub.sandbox_links.warm().cooling(&s.provider.id));
-    assert_eq!(s.base_ready_once().await, None, "put aside");
+    for n in 1..=2 {
+        let thread = s.thread("Broken base", None);
+        let _conn = s.made(&thread, EnsureOpts::default()).await;
+        let made = lines(&s.here.join("created-args"));
+        let (from, cold) = (&made[made.len() - 2], &made[made.len() - 1]);
+        assert!(from.contains(&format!("--from {base}")) && !cold.contains("--from"), "{made:?}");
+        assert_eq!(lines(&s.here.join("destroyed")).len(), 1 + n, "the staging sandbox, then each that never ran");
+        assert_eq!(s.hub.sandbox_links.warm().cooling(&s.provider.id), n == 2);
+        assert_eq!(s.base_ready_once().await, (n == 1).then(|| base.clone()), "kept once, then put aside");
+    }
 
     let mut room = setup("s3-warm-room").await;
     let base = room.base_ready().await.expect("the base is made");

@@ -228,6 +228,60 @@ impl Made {
     }
 }
 
+/// What each of staging's scripts begins with: `pill-node` found and of its
+/// release (`$2`), the adapters' folder (`$a`) and the harnesses' (`$h`).
+macro_rules! staging_head {
+    () => {
+        r#"set -e
+d="${PILL_SANDBOX_HOME:-$HOME/.pill}"
+PATH="$d/bin:$PATH"
+if ! command -v pill-node >/dev/null 2>&1; then
+  echo "pill-node is not installed in this sandbox" >&2
+  exit 127
+fi
+if [ -n "${2:-}" ]; then
+  v="$(pill-node --version 2>/dev/null || true)"
+  case " $v " in
+    *" $2 "*|*" $2+"*) ;;
+    *) echo "this sandbox's pill-node is \"$v\", not release $2" >&2; exit 2 ;;
+  esac
+fi
+node="$(command -v pill-node)"
+mkdir -p "$d"
+s="${PILL_SYSTEM_ADAPTERS_DIR:-/opt/pill-harnesses/adapters}"
+if mkdir -p "$s" 2>/dev/null && [ -w "$s" ]; then a="$s"; else a="${PILL_NODE_DATA:-$HOME/.pill/node}/engine/adapters"; fi
+m="${PILL_SYSTEM_HARNESSES_DIR:-/opt/pill-harnesses/managed}"
+if mkdir -p "$m" 2>/dev/null && [ -w "$m" ]; then h="$m"; else h="${PILL_NODE_DATA:-$HOME/.pill/node}/engine/harnesses"; fi
+"#
+    };
+}
+
+/// Staging's end: its server enabled where the sandbox runs systemd.
+macro_rules! staging_unit {
+    () => {
+        r#"if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && [ -d /etc/systemd/system ] && [ -w /etc/systemd/system ]; then
+  cat > /etc/systemd/system/pill-sandboxd.service <<UNIT
+[Unit]
+Description=pill sandbox server
+After=network.target
+ConditionPathExists=$d/sandbox-secret
+
+[Service]
+User=$(id -un)
+ExecStart=$node sandbox-server --listen 127.0.0.1:$1 --secret-file $d/sandbox-secret
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable pill-sandboxd >/dev/null 2>&1 || true
+fi
+exit 0
+"#
+    };
+}
+
 /// What readies a staging sandbox before it is saved, with the sandbox
 /// server's port as `$1` and the base's release as `$2` (the hub's own, or
 /// a newer one its machines took): `pill-node` is
@@ -257,27 +311,15 @@ impl Made {
 /// it (the sandbox server installs it before its first such turn), with
 /// nothing half-installed left in it. No secret is written here, nor any
 /// node's id or store: the base holds none.
-pub const STAGING: &str = r#"set -e
-d="${PILL_SANDBOX_HOME:-$HOME/.pill}"
-PATH="$d/bin:$PATH"
-if ! command -v pill-node >/dev/null 2>&1; then
-  echo "pill-node is not installed in this sandbox" >&2
-  exit 127
-fi
-if [ -n "${2:-}" ]; then
-  v="$(pill-node --version 2>/dev/null || true)"
-  case " $v " in
-    *" $2 "*|*" $2+"*) ;;
-    *) echo "this sandbox's pill-node is \"$v\", not release $2" >&2; exit 2 ;;
-  esac
-fi
-node="$(command -v pill-node)"
-mkdir -p "$d"
-s="${PILL_SYSTEM_ADAPTERS_DIR:-/opt/pill-harnesses/adapters}"
-if mkdir -p "$s" 2>/dev/null && [ -w "$s" ]; then a="$s"; else a="${PILL_NODE_DATA:-$HOME/.pill/node}/engine/adapters"; fi
-m="${PILL_SYSTEM_HARNESSES_DIR:-/opt/pill-harnesses/managed}"
-if mkdir -p "$m" 2>/dev/null && [ -w "$m" ]; then h="$m"; else h="${PILL_NODE_DATA:-$HOME/.pill/node}/engine/harnesses"; fi
-start="$(date +%s 2>/dev/null || echo 0)"
+///
+/// The whole of it in one script, as the base is named for
+/// ([`base_name_for`]). The hub runs it in steps, none of them longer than
+/// a provider lets one command run: [`STAGING_READY`], then
+/// [`STAGING_INSTALL`] for each of [`STAGED_HARNESSES`]. A change to what a
+/// step alone does changes no name: change this with it.
+pub const STAGING: &str = concat!(
+    staging_head!(),
+    r#"start="$(date +%s 2>/dev/null || echo 0)"
 budget="${PILL_WARM_STAGING_BUDGET_S:-780}"
 t=""
 if command -v timeout >/dev/null 2>&1; then t="timeout 360"; fi
@@ -301,31 +343,64 @@ for x in claude-code codex codex-security opencode pi muse; do
     echo "warning: $x is not in this warm base (a sandbox installs it before its first $x turn): $said" >&2
   fi
 done
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && [ -d /etc/systemd/system ] && [ -w /etc/systemd/system ]; then
-  cat > /etc/systemd/system/pill-sandboxd.service <<UNIT
-[Unit]
-Description=pill sandbox server
-After=network.target
-ConditionPathExists=$d/sandbox-secret
+"#,
+    staging_unit!()
+);
 
-[Service]
-User=$(id -un)
-ExecStart=$node sandbox-server --listen 127.0.0.1:$1 --secret-file $d/sandbox-secret
-Restart=on-failure
+/// Staging's first step: [`STAGING`] without its installs.
+const STAGING_READY: &str = concat!(staging_head!(), staging_unit!());
 
-[Install]
-WantedBy=multi-user.target
-UNIT
-  systemctl daemon-reload >/dev/null 2>&1 || true
-  systemctl enable pill-sandboxd >/dev/null 2>&1 || true
-fi
-exit 0
-"#;
+/// Staging's step for one harness, `$3`, ended after `$4` seconds:
+/// installed as [`STAGING`] installs it, exiting as its install did.
+const STAGING_INSTALL: &str = concat!(
+    staging_head!(),
+    r#"if [ "$3" = antigravity ]; then to="$a"; else to="$h"; export PILL_INSTALL_VERIFY_ISOLATED_HOME=1; fi
+u=""
+if command -v timeout >/dev/null 2>&1; then u="timeout $4"; fi
+said="$($u "$node" install-harness "$3" --dir "$to" 2>&1)" || { c=$?; echo "$said" >&2; exit "$c"; }
+"#
+);
+
+/// Lets go of what a harness's step that failed, or was cut off, left
+/// half-made.
+const STAGING_CLEAN: &str = concat!(
+    staging_head!(),
+    r#"rm -rf "$a"/.tmp-* "$a"/*/.link-* "$h"/.tmp-* "$h"/*/.tmp-* "$h"/*/.link-* "$h"/bin/.tmp-* "$h"/bin/.verify-*
+"#
+);
+
+/// How often a staging sandbox is asked whether it runs yet.
+const STATUS_EVERY: Duration = Duration::from_millis(500);
+
+/// The harnesses staging installs, in order.
+const STAGED_HARNESSES: [&str; 7] = ["antigravity", "claude-code", "codex", "codex-security", "opencode", "pi", "muse"];
+
+/// How long staging's first step may take.
+const READY_WITHIN: Duration = Duration::from_secs(60);
+
+/// How long staging's step for one harness may take: under the 115 s
+/// providers' plugins let one command run at most.
+const INSTALL_WITHIN: Duration = Duration::from_secs(105);
+
+/// How much sooner than its step an install is ended, so the step says so
+/// itself.
+const INSTALL_SPARE: Duration = Duration::from_secs(15);
+
+/// How long all of staging's installs may take: one with under
+/// [`INSTALL_LEAST`] left is skipped.
+const INSTALLS_BUDGET: Duration = Duration::from_secs(780);
+const INSTALL_LEAST: Duration = Duration::from_secs(30);
+
+/// How many sandboxes in a row a base gives that do not run, or are not
+/// reached, before it is put aside ([`Warm::note_boot_failed`]).
+const BOOT_FAILURES_MOST: u32 = 2;
 
 /// A provider whose base failed: not made again before `until`.
 #[derive(Clone, Copy)]
 struct Cooling {
     until: Instant,
+    /// The wait its last failure set, which the next one doubles. Zero:
+    /// none did, only a wait for its turn to push ([`Warm::settle_made`]).
     wait: Duration,
 }
 
@@ -349,6 +424,9 @@ struct State {
     /// The base being made for each provider.
     making: HashMap<SandboxProviderId, String>,
     cooling: HashMap<SandboxProviderId, Cooling>,
+    /// Each provider's ready base, and how many sandboxes in a row it gave
+    /// that did not run ([`Warm::note_boot_failed`]).
+    boot_failures: HashMap<SandboxProviderId, (String, u32)>,
     /// Providers with no ready base, not asked again before then.
     quiet: HashMap<SandboxProviderId, Instant>,
     /// Providers whose older bases were retired while the hub runs.
@@ -443,6 +521,7 @@ impl Warm {
         state.ready.remove(provider);
         state.quiet.remove(provider);
         state.cooling.remove(provider);
+        state.boot_failures.remove(provider);
         state.retired.remove(provider);
     }
 
@@ -603,7 +682,9 @@ impl Warm {
     /// The base turned out not to boot (gone, or refused): forgotten, so
     /// the next thread looks again.
     pub fn forget(&self, provider: &SandboxProviderId) {
-        self.state().ready.remove(provider);
+        let mut state = self.state();
+        state.ready.remove(provider);
+        state.boot_failures.remove(provider);
     }
 
     /// The base `base` gave a sandbox that would not run: forgotten, and
@@ -614,19 +695,66 @@ impl Warm {
         if self.target_in(&state, provider).base != base {
             return;
         }
+        self.put_aside(&mut state, provider);
+    }
+
+    fn put_aside(&self, state: &mut State, provider: &SandboxProviderId) {
         state.ready.remove(provider);
-        self.failed_in(&mut state, provider);
+        state.boot_failures.remove(provider);
+        self.failed_in(state, provider);
+    }
+
+    /// The base `base` gave a sandbox that was reached: its run of ones
+    /// that did not run is over.
+    pub fn note_boot_ok(&self, provider: &SandboxProviderId, base: &str) {
+        let mut state = self.state();
+        if state.boot_failures.get(provider).is_some_and(|(of, _)| of == base) {
+            state.boot_failures.remove(provider);
+        }
+    }
+
+    /// The base `base` gave a sandbox that did not run, or was not reached.
+    /// One such may be the provider's own glitch: the base is kept. The
+    /// second in a row ([`BOOT_FAILURES_MOST`]) puts it aside, as
+    /// [`Warm::broke`] does. Whether it was. One the provider no longer
+    /// follows changes nothing.
+    pub fn note_boot_failed(&self, provider: &SandboxProviderId, base: &str) -> bool {
+        let mut state = self.state();
+        if self.target_in(&state, provider).base != base {
+            return false;
+        }
+        let failures = match state.boot_failures.get(provider) {
+            Some((of, n)) if of == base => n + 1,
+            _ => 1,
+        };
+        if failures < BOOT_FAILURES_MOST {
+            state.boot_failures.insert(provider.clone(), (base.to_owned(), failures));
+            return false;
+        }
+        self.put_aside(&mut state, provider);
+        true
     }
 
     /// A failure of `provider`'s base: it waits longer than the last time,
     /// up to [`WarmConfig::backoff_most`]. How long.
     fn failed_in(&self, state: &mut State, provider: &SandboxProviderId) -> Duration {
         let wait = match state.cooling.get(provider) {
-            Some(c) => (c.wait * 2).min(self.config.backoff_most),
-            None => self.config.backoff_first,
+            Some(c) if !c.wait.is_zero() => (c.wait * 2).min(self.config.backoff_most),
+            _ => self.config.backoff_first,
         };
         state.cooling.insert(provider.clone(), Cooling { until: Instant::now() + wait, wait });
         wait
+    }
+
+    /// `provider`'s base was not made for want of a turn to push
+    /// ([`crate::sandbox_bin::is_push_limiter_wait`]): no failure of its
+    /// own, so it waits only as long as those pushes are paused, and its
+    /// next failure waits no longer for it. How long.
+    fn waits_its_turn_in(&self, state: &mut State, provider: &SandboxProviderId) -> Duration {
+        let short = self.config.miss_quiet.max(crate::sandbox_bin::PUSH_BREAKER_COOLDOWN).min(self.config.backoff_first);
+        let wait = state.cooling.get(provider).map_or(Duration::ZERO, |c| c.wait);
+        state.cooling.insert(provider.clone(), Cooling { until: Instant::now() + short, wait });
+        short
     }
 
     /// Makes the provider's base of `target` off the caller's way, unless
@@ -670,9 +798,11 @@ impl Warm {
         match made {
             Ok(name) => {
                 state.cooling.remove(provider);
+                state.boot_failures.remove(provider);
                 state.ready.insert(provider.clone(), name);
                 MakeEnd::Ready
             }
+            Err(why) if crate::sandbox_bin::is_push_limiter_wait(&why) => MakeEnd::Failed(self.waits_its_turn_in(&mut state, provider), why),
             Err(why) => MakeEnd::Failed(self.failed_in(&mut state, provider), why),
         }
     }
@@ -787,20 +917,35 @@ impl Warm {
 
     async fn ready_and_save(&self, sandboxes: &Sandboxes, places: Option<&Arc<crate::places::Places>>, provider: &SandboxProvider, staging: &str, target: &Target) -> Result<String, String> {
         let until = tokio::time::Instant::now() + Duration::from_secs(300);
+        let mut every = STATUS_EVERY;
+        let mut glitch = None;
         loop {
-            match sandboxes.status(provider, staging).await?.as_str() {
-                "running" => break,
-                "not_found" => return Err("its staging sandbox was lost before it ran".into()),
-                _ if tokio::time::Instant::now() >= until => return Err("its staging sandbox did not run within 300 s".into()),
-                _ => tokio::time::sleep(Duration::from_millis(500)).await,
+            match sandboxes.status(provider, staging).await {
+                Ok(state) if state == "running" => break,
+                Ok(state) if state == "not_found" => return Err("its staging sandbox was lost before it ran".into()),
+                Ok(_) => every = STATUS_EVERY,
+                Err(why) if crate::sandbox_links::is_transient_provider_error(&why) => {
+                    glitch = Some(why);
+                    every = (every * 2).min(Duration::from_secs(3));
+                }
+                Err(why) => return Err(why),
             }
+            if tokio::time::Instant::now() + every > until {
+                return Err(format!("its staging sandbox did not run within 300 s{}", crate::sandbox_links::last_status_said(glitch.as_deref())));
+            }
+            tokio::time::sleep(every).await;
         }
-        let script = self.config.staging.clone().unwrap_or_else(|| STAGING.to_owned());
+        // The hub's own in steps, each within what a provider lets one
+        // command take; a script a test names, as one.
+        let (script, within) = match self.config.staging.as_deref() {
+            Some(script) => (script, Duration::from_secs(900)),
+            None => (STAGING_READY, READY_WITHIN),
+        };
         let port = self.config.port.to_string();
-        let command = ["sh", "-c", script.as_str(), "pill", port.as_str(), target.version.as_str()];
+        let command = ["sh", "-c", script, "pill", port.as_str(), target.version.as_str()];
         let mut provisioned = false;
         loop {
-            let (code, out, err) = sandboxes.exec_in(provider, staging, &command, None, Duration::from_secs(900)).await?;
+            let (code, out, err) = sandboxes.exec_in(provider, staging, &command, None, within).await?;
             if code == Some(0) {
                 break;
             }
@@ -816,17 +961,49 @@ impl Warm {
             if let Some(places) = places.filter(|_| needs && !provisioned && self.config.staging.is_none()) {
                 provisioned = true;
                 // Never the hub's own in its place: a base is of one
-                // release, and is named for it.
-                crate::sandbox_bin::ensure_in_sandbox_for(places, provider, staging, &target.version, false).await.map_err(|why| format!("could not put pill-node of release {} into its staging sandbox: {why}", target.version))?;
+                // release, and is named for it. Never behind the pushes
+                // into threads' sandboxes, which boot cold until it is made.
+                crate::sandbox_bin::ensure_in_sandbox_by(places, provider, staging, &target.version, false, crate::sandbox_bin::PushTurn::WarmBase.into()).await.map_err(|why| format!("could not put pill-node of release {} into its staging sandbox: {why}", target.version))?;
                 continue;
             }
             return Err(format!("its staging command failed: {}", crate::sandbox_bin::exec_failed(code, &out, &err)));
+        }
+        if self.config.staging.is_none() {
+            self.stage_harnesses(sandboxes, provider, staging, target, INSTALL_WITHIN, INSTALLS_BUDGET).await;
         }
         let saved = sandboxes.warm_save(provider, &target.base, staging).await?;
         if let Some(made) = &self.made {
             made.add(provider.id.as_str(), &saved.name);
         }
         Ok(saved.name)
+    }
+
+    /// Installs the shipped harnesses in a staging sandbox, one command
+    /// each, `each` at most and within `budget` for them all. At best: one
+    /// that fails, or whose command never ends, is said, what it left
+    /// half-made let go, and the rest go on; a sandbox from the base
+    /// installs it before its first turn that needs it.
+    async fn stage_harnesses(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, staging: &str, target: &Target, each: Duration, budget: Duration) {
+        let port = self.config.port.to_string();
+        let until = tokio::time::Instant::now() + budget;
+        for harness in STAGED_HARNESSES {
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            let skipped = |why: &str| eprintln!("pill-hub: {}'s warm base {} is made without {harness} (a sandbox installs it before its first turn that needs it): {why}", provider.name, target.base);
+            if left < INSTALL_LEAST {
+                skipped("staging ran out of time");
+                continue;
+            }
+            let within = each.min(left);
+            let most = within.saturating_sub(INSTALL_SPARE).as_secs().max(1).to_string();
+            let run = |script: &'static str| ["sh", "-c", script, "pill", port.as_str(), target.version.as_str(), harness, most.as_str()];
+            let why = match sandboxes.exec_in(provider, staging, &run(STAGING_INSTALL), None, within).await {
+                Ok((Some(0), _, _)) => continue,
+                Ok((code, out, err)) => crate::sandbox_bin::exec_failed(code, &out, &err),
+                Err(why) => why,
+            };
+            skipped(&why);
+            let _ = sandboxes.exec_in(provider, staging, &run(STAGING_CLEAN), None, INSTALL_LEAST).await;
+        }
     }
 }
 
@@ -988,6 +1165,177 @@ mod tests {
         warm.follow(&a, "0.1.0");
         assert_eq!(warm.target(&a), old);
         assert!(!warm.cooling(&a));
+    }
+
+    /// A base not made only for want of a turn to push waits as long as
+    /// those pushes are paused, however often, never its failures' own
+    /// wait, which it neither begins nor lengthens; nor longer than that.
+    #[test]
+    fn a_base_that_had_no_turn_to_push_is_tried_again_soon() {
+        let warm = Warm::new(WarmConfig { backoff_first: Duration::from_secs(900), ..follow_config() });
+        let a = SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap();
+        let target = warm.target(&a);
+        let settle = |why: &str| match warm.settle_made(&a, &target, Err(why.into())) {
+            MakeEnd::Failed(wait, _) => wait,
+            other => panic!("{other:?}"),
+        };
+        for said in [crate::sandbox_bin::PUSH_NO_TURN, crate::sandbox_bin::PUSH_BREAKER_SAID, crate::sandbox_bin::PUSH_NO_TURN] {
+            assert_eq!(settle(&format!("could not put pill-node of release 0.1.0 into its staging sandbox: {said} …")), Duration::from_secs(30));
+            assert!(warm.cooling(&a));
+        }
+        assert_eq!(settle("no room"), Duration::from_secs(900), "its first failure of its own");
+        assert_eq!(settle(crate::sandbox_bin::PUSH_NO_TURN), Duration::from_secs(30));
+        assert_eq!(settle("no room"), Duration::from_secs(1800), "its second");
+
+        let quick = Warm::new(WarmConfig { backoff_first: Duration::from_secs(2), ..follow_config() });
+        assert!(matches!(quick.settle_made(&a, &target, Err(crate::sandbox_bin::PUSH_NO_TURN.into())), MakeEnd::Failed(wait, _) if wait == Duration::from_secs(2)));
+    }
+
+    /// One sandbox a base gave that did not run keeps it; a second in a row
+    /// puts it aside. One reached in between, or a base made, forgotten or
+    /// left behind, begins the count again.
+    #[test]
+    fn a_base_is_put_aside_at_its_second_failed_boot_in_a_row() {
+        let warm = Warm::new(follow_config());
+        let a = SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap();
+        let target = warm.target(&a);
+        let base = target.base.clone();
+        let ready = || warm.state().ready.get(&a) == Some(&base);
+        let make = || assert_eq!(warm.settle_made(&a, &target, Ok(base.clone())), MakeEnd::Ready);
+        make();
+        assert!(!warm.note_boot_failed(&a, "another-base"), "one it no longer follows");
+        let clears: [&dyn Fn(); 4] = [&|| warm.note_boot_ok(&a, &base), &make, &|| warm.forget(&a), &|| {
+            warm.follow(&a, "0.2.0");
+            warm.follow(&a, "0.1.0");
+        }];
+        for (n, clear) in clears.iter().enumerate() {
+            assert!(!warm.note_boot_failed(&a, &base), "{n}");
+            assert!(ready() && !warm.cooling(&a), "{n}: kept");
+            clear();
+            make();
+        }
+        assert!(!warm.note_boot_failed(&a, &base));
+        warm.note_boot_ok(&a, "another-base");
+        assert!(warm.note_boot_failed(&a, &base), "the second in a row");
+        assert!(!ready() && warm.cooling(&a));
+        make();
+        assert!(!warm.note_boot_failed(&a, &base), "counted anew");
+    }
+
+    /// The hub's own staging runs in steps, none given longer than a
+    /// provider lets one command run: its `pill-node` and its server's unit
+    /// first, then each harness alone. One that fails, is ended for taking
+    /// too long, or whose command never answers is cleaned up after, and
+    /// the rest installed; the base is saved all the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn staging_runs_in_steps_and_one_slow_harness_never_costs_the_base() {
+        use crate::sandbox_git::tests::{exec_ready_script, mock_provider, scratch};
+        let dir = scratch("staging-steps");
+        let sandboxes = Sandboxes::new(Arc::new(crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap()));
+        let warm = Warm::new(follow_config());
+        let program = dir.join("pill-sandbox-steps");
+        // `exec -- sb-1 sh -c <script> pill <port> <version> [<harness> <most>]`.
+        // Its first two statuses are glitches.
+        exec_ready_script(
+            &program,
+            r#"#!/bin/sh
+here="$(dirname "$0")"
+case "$1" in
+status)
+  echo x >> "$here/statuses"
+  if [ "$(wc -l < "$here/statuses")" -le 2 ]; then echo '{"error":{"code":"network","message":"no answer within 3 s"}}'; exit 1; fi
+  echo '{"state":"running"}' ;;
+exec)
+  case "$6" in *install-harness*) what=install ;; *"rm -rf"*) what=clean ;; *) what=ready ;; esac
+  echo "$what ${10:--} $PILL_SANDBOX_TIMEOUT_S ${11:--}" >> "$here/steps"
+  if [ "$what" = install ]; then case "${10}" in codex) exit 124 ;; opencode) [ ! -f "$here/hangs" ] || sleep 30 ;; esac; fi ;;
+warm) echo saved >> "$here/steps"; echo '{"name":"a-base","state":"ready"}' ;;
+esac
+"#,
+        );
+        let provider = mock_provider(&program);
+        let target = warm.target(&provider.id);
+        assert_eq!(warm.ready_and_save(&sandboxes, None, &provider, "sb-1", &target).await.as_deref(), Ok("a-base"));
+        let steps = || std::fs::read_to_string(dir.join("steps")).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>();
+        let install = |x: &str| format!("install {x} 105 90");
+        let want = ["ready - 60 -".to_owned(), install("antigravity"), install("claude-code"), install("codex"), "clean codex 30 90".into(), install("codex-security"), install("opencode"), install("pi"), install("muse"), "saved".into()];
+        assert_eq!(steps(), want);
+
+        // A command that never answers: the rest go on after it.
+        std::fs::remove_file(dir.join("steps")).unwrap();
+        std::fs::write(dir.join("hangs"), "").unwrap();
+        warm.stage_harnesses(&sandboxes, &provider, "sb-1", &target, Duration::from_secs(2), INSTALLS_BUDGET).await;
+        assert_eq!(steps().iter().filter(|s| s.starts_with("install")).count(), STAGED_HARNESSES.len());
+        assert!(steps().contains(&"clean opencode 30 1".to_owned()), "{:?}", steps());
+        // Out of time: none begun.
+        std::fs::remove_file(dir.join("steps")).unwrap();
+        warm.stage_harnesses(&sandboxes, &provider, "sb-1", &target, INSTALL_WITHIN, INSTALL_LEAST / 2).await;
+        assert!(steps().is_empty(), "{:?}", steps());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each step of staging, run by a real shell: the first readies the
+    /// sandbox and installs nothing; a harness's goes where the whole
+    /// script puts it, and exits as its install did; what one left
+    /// half-made is let go of, and nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn stagings_steps_install_where_the_whole_script_does() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-staging-steps-{}-{}", std::process::id(), crate::now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::sandbox_links::tests::tools_only(&dir, &["sh", "mkdir", "id", "cat", "rm"]);
+        let node = dir.join("home/bin/pill-node");
+        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+        // Installs `--dir`'s `<harness>`, leaving a mess and failing for `pi`.
+        std::fs::write(
+            &node,
+            format!(
+                r##"#!{}
+case "$1" in --version) echo 'pill-node 0.1.0'; exit 0 ;; esac
+mkdir -p "$4/$2/1.0.0"
+echo "$2 ${{PILL_INSTALL_VERIFY_ISOLATED_HOME:-unset}}" >> "$HOME/asked"
+if [ "$2" = pi ]; then mkdir -p "$4/.tmp-pi" "$4/pi/.link-1" "$4/bin/.verify-pi"; echo 'no network' >&2; exit 7; fi
+"##,
+                dir.join("tools/sh").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |script: &str, harness: &str| {
+            let out = std::process::Command::new(dir.join("tools/sh"))
+                .args(["-c", script, "pill", "41932", "0.1.0", harness, "90"])
+                .env_clear()
+                .env("PATH", dir.join("tools"))
+                .env("HOME", &dir)
+                .env("PILL_SANDBOX_HOME", dir.join("home"))
+                .env("PILL_SYSTEM_ADAPTERS_DIR", dir.join("adapters"))
+                .env("PILL_SYSTEM_HARNESSES_DIR", dir.join("managed"))
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        };
+        assert_eq!(run(STAGING_READY, ""), (Some(0), String::new()));
+        assert!(!dir.join("asked").exists(), "nothing installed yet");
+        for harness in STAGED_HARNESSES {
+            let want = if harness == "pi" { (Some(7), "no network".to_owned()) } else { (Some(0), String::new()) };
+            assert_eq!(run(STAGING_INSTALL, harness), want, "{harness}");
+            let to = if harness == "antigravity" { "adapters" } else { "managed" };
+            assert!(dir.join(to).join(harness).join("1.0.0").is_dir(), "{harness}");
+        }
+        let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+        assert!(asked.starts_with("antigravity unset
+claude-code 1
+") && asked.lines().skip(1).all(|l| l.ends_with(" 1")), "{asked}");
+        // The same ones, in the same order, as the script the base is named for.
+        assert!(STAGING.contains("install-harness antigravity ") && STAGING.contains(&format!("for x in {}; do", STAGED_HARNESSES[1..].join(" "))));
+        assert_eq!(run(STAGING_CLEAN, "pi"), (Some(0), String::new()));
+        for gone in [".tmp-pi", "pi/.link-1", "bin/.verify-pi"] {
+            assert!(!dir.join("managed").join(gone).exists(), "{gone}");
+        }
+        assert!(dir.join("managed/codex/1.0.0").is_dir() && dir.join("adapters/antigravity/1.0.0").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Staging that fails says the plugin's own error (JSON on stdout,

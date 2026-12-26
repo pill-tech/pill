@@ -4153,9 +4153,10 @@ async fn a_bootstrap_its_plugin_failed_says_the_plugins_own_error() {
 }
 
 /// Many sandboxes at one provider whose servers are of an older release,
-/// reached again at once: every one is upgraded in place, but never more
-/// pushes of `pill-node` into that provider's sandboxes run at once than
-/// its bound.
+/// reached again at once: every one is served at once, those no push has a
+/// turn for on their older release, and each of those is upgraded in place
+/// at its next turn, once one has. Never more pushes of `pill-node` into
+/// that provider's sandboxes run at once than its bound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stale_sandboxes_woken_at_once_at_one_provider_are_upgraded_within_its_push_bound() {
     const SANDBOXES: usize = 4;
@@ -4180,6 +4181,7 @@ async fn stale_sandboxes_woken_at_once_at_one_provider_are_upgraded_within_its_p
     let mut sandboxes = Vec::new();
     for (thread, conn) in made.drain(..) {
         std::fs::write(here.join("boxes").join(&conn.sandbox).join("serving"), "0.0.1").unwrap();
+        node_program(&here.join("boxes").join(&conn.sandbox).join("pill/bin/pill-node"), "0.0.1");
         sandboxes.push((thread, conn.sandbox.clone()));
         drop(conn);
     }
@@ -4197,18 +4199,29 @@ async fn stale_sandboxes_woken_at_once_at_one_provider_are_upgraded_within_its_p
             tokio::spawn(async move { links.ensure_ready(&thread, std::slice::from_ref(&provider), EnsureOpts::default()).await })
         })
         .collect();
-    let mut welcomed = Vec::new();
+    // Kept open: each link is live until its sandbox is upgraded.
+    let mut conns = Vec::new();
     for _ in 0..SANDBOXES {
-        welcomed.push(m.provs[0].sandboxd.next().await.sandbox);
+        conns.push(m.provs[0].sandboxd.next().await);
     }
     for upgrade in upgrades {
-        upgrade.await.unwrap().unwrap_or_else(|why| panic!("not upgraded: {why}"));
+        upgrade.await.unwrap().unwrap_or_else(|why| panic!("not served: {why}"));
     }
+    let mut welcomed: Vec<String> = conns.iter().map(|conn| conn.sandbox.clone()).collect();
     welcomed.sort();
     let mut wanted: Vec<String> = sandboxes.iter().map(|(_, sandbox)| sandbox.clone()).collect();
     wanted.sort();
     assert_eq!(welcomed, wanted, "every one reached again, in place");
-    for sandbox in &wanted {
+    let upgraded = puts_in(&here) - put;
+    assert!((BOUND..=SANDBOXES).contains(&upgraded), "a push for each turn there was: {upgraded}");
+
+    // Their next turns, a push's turn free for each: those left are upgraded.
+    for (thread, sandbox) in &sandboxes {
+        if serving(&here, sandbox) != pill_hub::config::VERSION {
+            let (_, conn) = ensure_at(&mut m, thread, &[0], EnsureOpts::default(), 0).await;
+            assert_eq!(&conn.sandbox, sandbox, "in place");
+            conns.push(conn);
+        }
         assert_eq!(serving(&here, sandbox), pill_hub::config::VERSION, "{sandbox} upgraded");
     }
     assert_eq!(puts_in(&here), put + SANDBOXES, "each put in once");
