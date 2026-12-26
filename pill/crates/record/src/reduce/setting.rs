@@ -4136,16 +4136,22 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
     }
 }
 
-/// A change of a member's own screens, refused before it is asked where
-/// his yes would refuse it (a color that is none, a theme that is not
-/// there): weighed over what the member whose word the turn carries has
-/// set. With no word it is asked of whoever answers, so it is refused only
-/// where no member's yes could apply it.
-fn ui_prefs_checked(ctx: &Ctx, row: &Thread, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<()> {
-    let members = match super::direct::told(ctx, row)? {
+/// Whose screens a change `row` asks for would be of: the member's whose
+/// word its turn carries; with no word it is asked of whoever answers, so
+/// any member's.
+pub(super) fn screens_of(ctx: &Ctx, row: &Thread) -> R<Vec<Member>> {
+    Ok(match super::direct::told(ctx, row)? {
         Some(auth) => vec![ctx.need::<Member>(auth.member.as_str())?],
         None => ctx.list::<Member>("revoked = 0", &[])?,
-    };
+    })
+}
+
+/// A change of a member's own screens, refused before it is asked where
+/// his yes would refuse it (a color that is none, a theme that is not
+/// there), weighed over what he has set: refused only where the yes of none
+/// it may be asked of ([`screens_of`]) could apply it.
+fn ui_prefs_checked(ctx: &Ctx, row: &Thread, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<()> {
+    let members = screens_of(ctx, row)?;
     let mut why = None;
     for member in &members {
         match pill_proto::ui_prefs::apply_patch(member.ui_prefs.as_ref(), a) {

@@ -528,6 +528,8 @@ fn appearance_words(value: &Value, named: &dyn Fn(&str) -> Name) -> Option<Strin
         let words = match (key.as_str(), value) {
             ("custom_themes", Value::Null) => "none".to_owned(),
             (_, Value::Null) => "back to the default".to_owned(),
+            // An empty accent is the theme's own too (`apply_patch`).
+            ("accent", Value::String(text)) if text.is_empty() => "back to the default".to_owned(),
             _ => say(value, named, 1, key),
         };
         (!words.is_empty()).then(|| format!("{} {words}", label(key).to_lowercase()))
@@ -1094,6 +1096,9 @@ fn sandbox_provider_seen(ctx: &Ctx, provider: &SandboxProviderId, sight: Option<
 /// provider's change is made.
 const JOB_CEILING_AFTER: &str = "Max job size after this";
 
+/// What an ask calls the member's own themes his yes deletes.
+const THEMES_REMOVED: &str = "Custom themes removed";
+
 /// The most one heavy job may be on a sandbox provider once `command` is
 /// made, where it sets or clears a Linux ceiling: its size, vCPUs and RAM
 /// hold together, so one cleared may leave a larger one, set before, to
@@ -1109,6 +1114,59 @@ fn job_ceiling_after(ctx: &Ctx, command: &Command, sight: Option<&Sight>) -> R<O
     let Ok(sizing) = super::places::linux_sizing(&row, a) else { return Ok(None) };
     row.sizing = sizing;
     Ok(Some((JOB_CEILING_AFTER.to_owned(), row.max_job_words())))
+}
+
+/// The member's own themes a change of his screens leaves out of the list
+/// it gives, by name: his yes deletes them, which the list it gives never
+/// says; and that the one in use goes, so his theme is Pill's own again.
+/// Weighed over what he has now. Where any of several members may answer
+/// ([`super::setting::screens_of`]), each one's after whose they are. None
+/// for a change that removes none, or that the reducer would refuse.
+fn themes_removed(ctx: &Ctx, command: &Command) -> R<Option<(String, String)>> {
+    let Command::MemberSetUiPrefs(a) = command else { return Ok(None) };
+    let Some(looks) = a.appearance.as_ref().filter(|looks| looks.custom_themes.is_some()) else { return Ok(None) };
+    let asker = match &ctx.actor {
+        Actor::Thread { thread } => ctx.get::<Thread>(thread.as_str())?,
+        _ => None,
+    };
+    let members = match (&asker, &ctx.actor) {
+        (Some(row), _) => super::setting::screens_of(ctx, row)?,
+        (None, Actor::Member { member }) => ctx.get::<Member>(member.as_str())?.into_iter().collect(),
+        _ => Vec::new(),
+    };
+    let mut said = Vec::new();
+    for member in &members {
+        let Some(held) = member.ui_prefs.as_ref().and_then(|prefs| prefs.appearance.as_ref()) else { continue };
+        let Ok(kept) = pill_proto::ui_prefs::apply_patch(member.ui_prefs.as_ref(), a) else { continue };
+        let kept = kept.and_then(|prefs| prefs.appearance).and_then(|looks| looks.custom_themes).unwrap_or_default();
+        // A `theme` the change gives is said as its own field.
+        let in_use = held.theme.as_deref().filter(|_| looks.theme.is_none()).and_then(|theme| theme.strip_prefix(pill_proto::ui_prefs::CUSTOM_THEME_PREFIX));
+        let gone: Vec<String> = held
+            .custom_themes
+            .iter()
+            .flatten()
+            .filter(|had| kept.iter().all(|theme| theme.id != had.id))
+            .map(|had| {
+                let name = say_text(&had.name);
+                if in_use == Some(had.id.as_str()) {
+                    format!("{name} (in use, so the theme goes back to the default)")
+                } else {
+                    name
+                }
+            })
+            .collect();
+        if gone.is_empty() {
+            continue;
+        }
+        said.push(if members.len() == 1 { gone.join(", ") } else { format!("{}: {}", say_text(&member.name), gone.join(", ")) });
+    }
+    if said.is_empty() {
+        return Ok(None);
+    }
+    // The ask is told back to who raised it: a contact's conversation hears
+    // that some go, never what the members call them.
+    let words = if asker.is_some_and(|row| row.contact_conversation()) { "every one the list leaves out".to_owned() } else { said.join(" / ") };
+    Ok(Some((THEMES_REMOVED.to_owned(), words)))
 }
 
 /// A sandbox provider's name, plugin and kept key, in words, each where
@@ -1219,6 +1277,7 @@ pub(crate) fn fields(ctx: &Ctx, command: &Command) -> R<Option<Vec<(String, Stri
         fields.insert(0, ("Becomes".to_owned(), switched.to_owned()));
     }
     fields.extend(job_ceiling_after(ctx, command, sight.as_ref())?);
+    fields.extend(themes_removed(ctx, command)?);
     Ok(Some(fields))
 }
 
@@ -1301,6 +1360,10 @@ pub(crate) fn words(ctx: &Ctx, command: &Command) -> R<(String, String, String)>
     // What one heavy job may be once a provider's ceilings change.
     if let Some(ceiling) = job_ceiling_after(ctx, command, sight.as_ref())? {
         after = format!("{after}; {}", joined(&[ceiling]));
+    }
+    // The member's own themes his yes would delete.
+    if let Some(removed) = themes_removed(ctx, command)? {
+        after = format!("{after}; {}", joined(&[removed]));
     }
     // What is simply switched says so.
     if let Some(switched) = switched(command) {
@@ -2003,7 +2066,8 @@ mod tests {
 
     /// End to end, from the thread's own row: an ask a contact's
     /// conversation raises never names a skill to it, in its title or its
-    /// fields; one of other work its audience reaches does.
+    /// fields; one of other work its audience reaches does. Nor what a member
+    /// calls the themes his yes would delete, only that some go.
     #[test]
     fn a_contacts_conversation_reads_no_skill_by_name_in_an_asks_words() {
         use crate::RecordStore;
@@ -2048,6 +2112,10 @@ mod tests {
         let kept = vec![SkillFileEntry { path: SKILL_MD.into(), sha256: sha256_hex(b"# Notes"), size: 7, executable: false }];
         let skill = SkillId::parse(&made(&mut store, "c2", Command::SkillCreate(SkillCreate { slug: "notes".into(), name: "Tidy notes".into(), kept, ..SkillCreate::default() }))).unwrap();
         let asked = Command::SkillUpdate(SkillUpdate { id: skill, slug: None, name: None, description: None, on: Some(false), access: None });
+        let side = serde_json::json!({ "ground": "#000000", "panel": "#000000", "control": "#000000", "text": "#FFFFFF", "text_muted": "#FFFFFF" });
+        let looks = |themes: Value| -> Command { serde_json::from_value(serde_json::json!({ "name": "member.set_ui_prefs", "args": { "appearance": { "custom_themes": themes } } })).unwrap() };
+        store.apply(&Envelope::new("c3".to_owned(), member.clone(), looks(serde_json::json!([{ "id": "maple", "name": "Maple dusk", "dark": side, "light": side }]))), 1_000).unwrap();
+        let cleared = looks(serde_json::json!([]));
         let tag = |tier: Tier| AssistantSession {
             session_context: SessionContext::MessageAssistant,
             contact_id: ContactId::parse("ctc_01JD0000000000000000000001").unwrap(),
@@ -2067,6 +2135,10 @@ mod tests {
                     assert_eq!(row.contact_conversation(), !sees, "{tier:?}");
                     let (title, _, _) = words(ctx, &asked)?;
                     assert_eq!(title.contains("Tidy notes"), sees, "{tier:?}: {title}");
+                    let (_, _, after) = words(ctx, &cleared)?;
+                    let removed = if sees { "Maple dusk" } else { "every one the list leaves out" };
+                    assert_eq!(after, format!("Appearance: custom themes none; Custom themes removed: {removed}"), "{tier:?}");
+                    assert_eq!(super::fields(ctx, &cleared)?.unwrap_or_default().last(), Some(&("Custom themes removed".to_owned(), removed.to_owned())), "{tier:?}");
                     let fields = fields(ctx, &asked)?.unwrap_or_default();
                     assert!(fields.iter().all(|(_, value)| !value.contains("Tidy notes")), "{tier:?}: {fields:?}");
                 }
@@ -2559,6 +2631,9 @@ mod tests {
             assert_eq!(words, format!("Appearance: {} back to the default", field.replace('_', " ")));
         }
         assert_eq!(said(serde_json::json!({ "code_wrap": false, "terminal_sync": false })).1, "Appearance: code wrap off, terminal sync off");
+        // An empty accent is the default too, said as `null` is: alone, and beside another field.
+        assert_eq!(said(serde_json::json!({ "accent": "" })).1, "Appearance: accent back to the default");
+        assert_eq!(said(serde_json::json!({ "accent": "", "theme": "nord" })).1, "Appearance: accent back to the default, theme nord");
         // `null` elsewhere is a field left out, still unsaid.
         assert_eq!(words_with("member.set_ui_prefs", &serde_json::json!({ "hide_settled_threads": true, "sidebar_order": null, "appearance": null }), &nobody).1, "Hide settled threads: on");
     }

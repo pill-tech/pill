@@ -572,3 +572,74 @@ fn a_threads_appearance_no_yes_could_apply_is_refused_before_it_is_asked() {
     assert!(said.contains("custom themes none") && !said.contains("As asked"), "{said}");
     assert!(said.contains("Change how your screens look and are laid out"), "{said}");
 }
+
+/// What the ask a thread's change raises says it would be, as its text and
+/// as its rows are kept.
+fn asked_after(w: &mut World, thread: &ThreadId, patch: serde_json::Value) -> (String, String) {
+    let Output::Raised { ask } = w.ok(World::agent(thread), looks(patch.clone())).output else { panic!("{patch} is asked of the member") };
+    let PartSpec::Change { after, .. } = &ask.parts[0].spec else { panic!("a change: {:?}", ask.parts[0].spec) };
+    (after.clone(), serde_json::to_string(&ask.parts[0].blocks).unwrap())
+}
+
+fn called(id: &str, name: &str) -> serde_json::Value {
+    let mut theme = own_theme(id);
+    theme["name"] = name.into();
+    theme
+}
+
+/// A thread's shorter list of the member's own themes deletes those it
+/// leaves out: the ask names each, and says so when the one in use goes. A
+/// list that drops none, or a change of anything else, says nothing of it.
+#[test]
+fn an_ask_names_the_custom_themes_a_yes_would_delete() {
+    let path = temp_db("looks-removed");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Print quotes");
+    let (forest, ocean, dusk) = (called("forest", "Forest"), called("ocean", "Ocean"), called("dusk", "Dusk"));
+    w.ok(w.member(), looks(serde_json::json!({ "theme": "custom:ocean", "custom_themes": [forest, ocean, dusk] })));
+
+    for (patch, removed) in [
+        // One not in use; the one in use; the one in use as another is chosen.
+        (serde_json::json!({ "custom_themes": [ocean, dusk] }), Some("Forest")),
+        (serde_json::json!({ "custom_themes": [dusk] }), Some("Forest, Ocean (in use, so the theme goes back to the default)")),
+        (serde_json::json!({ "theme": "nord", "custom_themes": [dusk] }), Some("Forest, Ocean")),
+        // All of them replaced by one new, and all let go.
+        (serde_json::json!({ "custom_themes": [called("new", "New")] }), Some("Forest, Ocean (in use, so the theme goes back to the default), Dusk")),
+        (serde_json::json!({ "custom_themes": null, "theme": null }), Some("Forest, Ocean, Dusk")),
+        (serde_json::json!({ "custom_themes": [] , "theme": "pill" }), Some("Forest, Ocean, Dusk")),
+        // None goes: one added, one renamed in place, another order, and no list at all.
+        (serde_json::json!({ "custom_themes": [dusk, called("ocean", "Deep ocean"), forest, called("new", "New")] }), None),
+        (serde_json::json!({ "accent": "moss" }), None),
+    ] {
+        let (after, rows) = asked_after(&mut w, &worker, patch.clone());
+        match removed {
+            Some(names) => {
+                assert!(after.ends_with(&format!("; Custom themes removed: {names}")), "{patch}: {after}");
+                assert!(rows.contains("Custom themes removed") && rows.contains(names), "{patch}: {rows}");
+            }
+            None => assert!(!after.contains("removed") && !rows.contains("removed"), "{patch}: {after} {rows}"),
+        }
+    }
+
+    // With nobody's word on the turn any member may answer: each one's own are named, with whose they are.
+    let bea: MemberId = IdGen::new().id(1_900_000_001_200);
+    another_member(&path, &bea, false);
+    let (after, _) = asked_after(&mut w, &worker, serde_json::json!({ "custom_themes": [ocean, dusk] }));
+    assert!(after.ends_with("; Custom themes removed: The owner: Forest"), "Bea has none to lose: {after}");
+    w.ok(Actor::Member { member: bea }, looks(serde_json::json!({ "custom_themes": [called("sand", "Sand")] })));
+    let (after, _) = asked_after(&mut w, &worker, serde_json::json!({ "custom_themes": [ocean, dusk] }));
+    assert!(after.contains("The owner: Forest") && after.contains("Bea: Sand"), "{after}");
+}
+
+/// An empty accent goes back to the default, and the ask says so: alone, and
+/// beside another field.
+#[test]
+fn an_ask_says_an_empty_accent_goes_back_to_the_default() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Print quotes");
+    w.ok(w.member(), looks(serde_json::json!({ "accent": "moss" })));
+    assert_eq!(asked_after(&mut w, &worker, serde_json::json!({ "accent": "" })).0, "Appearance: accent back to the default");
+    assert_eq!(asked_after(&mut w, &worker, serde_json::json!({ "accent": "", "code_wrap": true })).0, "Appearance: accent back to the default, code wrap on");
+}

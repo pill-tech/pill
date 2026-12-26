@@ -488,10 +488,10 @@ mod budget {
         // `show_waiting_section`, `hide_working_section` and
         // `hide_snoozed_threads`. Was 2436.
         // Appearance Wave A1 (2026-12-25): `appearance`, its fonts and a
-        // theme's whole palette (`AppearancePrefsPatch`), +2_775 B, sent only
+        // theme's whole palette (`AppearancePrefsPatch`), +2_792 B, sent only
         // by a hub that offers it (`Catalog::without_appearance`). Was 3072
         // (3043).
-        ("member_set_ui_prefs", 5888), // 5818
+        ("member_set_ui_prefs", 5888), // 5835
         // Routines S1 (2026-12-09, Boat): a routine's programs (a watcher,
         // a gate, a script action, where each runs and an event's filter)
         // are its new shape, said flat (`RoutineScript`, `RoutineRunsOn`).
@@ -1590,9 +1590,10 @@ mod ceilings {
     // owner 594.
     // AVW-1's `secret_store` (+1) + NI-W5's `integration_outward_send` (+1):
     // home 553, owner 596.
-    // Appearance Wave A1: `member_set_ui_prefs`'s `appearance` adds 2_775 B
+    // Appearance Wave A1: `member_set_ui_prefs`'s `appearance` adds 2_792 B
     // (neither a worker's nor the Hive's), on a hub that offers it alone;
     // home and owner byte ceilings raised by +3_000 B over AVW-1 + NI-W5.
+    // Measured with it at main `229f891e1e`: home 557_294 B, owner 601_599 B.
     // Live subscriptions (+3, see the worker's note): home 556, owner 599.
     pub const HOME_TOOLS: usize = 556;
     pub const HOME_BYTES: usize = 562_000;
