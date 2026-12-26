@@ -832,6 +832,14 @@ const CLAUDE_DROPPED: &[&str] = &[
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+    "ANTHROPIC_AWS_API_KEY",
     "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "ANTHROPIC_MODEL",
@@ -2153,6 +2161,11 @@ fi
         }
         for name in ["PATH", "CLAUDE_CONFIG_DIR", "HOME"] {
             assert!(!dropped.iter().any(|gone| gone == name), "{name}");
+        }
+        // Every provider the driver knows, and its key.
+        let keys = ["AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "ANTHROPIC_AWS_API_KEY"];
+        for name in zeron_harness::claude::PROVIDER_ENV.into_iter().chain(["CLAUDE_CODE_USE_GATEWAY"]).chain(keys) {
+            assert!(dropped.iter().any(|gone| gone == name), "{name}");
         }
     }
 }

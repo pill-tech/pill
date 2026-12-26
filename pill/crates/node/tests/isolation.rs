@@ -1299,6 +1299,12 @@ fn nothing_the_node_does_lands_outside_its_own_folder_with_the_home_read_only() 
     for writable in [&fixture.data, &fixture.work, &fixture.out, &opencode_log] {
         command.arg("--bind").arg(writable).arg(writable);
     }
+    // Every machine has a temporary folder a run's private files go in (a
+    // Claude Code run's settings): one of the test's own, as `/tmp` is not
+    // writable here.
+    let temporary = fixture.out.join("tmp");
+    std::fs::create_dir(&temporary).unwrap();
+    command.env("TMPDIR", &temporary);
     let done = command
         .arg("--")
         .arg(exe)
