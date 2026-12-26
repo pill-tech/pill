@@ -590,7 +590,7 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 /* In the one bar of an iPad on its side the tools take the name's room: a word at rest (Pinned, Delivered) goes first,
    as it does on a narrow surface (deliverables.css), still read out. */
 @container dlv (min-width:880px) and (max-width:1099.98px){
-  .dlv:has(>.dlv-bar .dla-page-tools) .dlv-save:not(.is-error,.is-conflict){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+  .dlv:has(>.dlv-bar .dla-page-tools) .dlv-save:not(.is-error,.is-conflict,.is-uploading){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 }
 @container dlv (max-width:495.98px){
   .dla-page-tools>.vsg.vsg-w>[data-slot=segmented-control-item]{padding:0}

@@ -293,6 +293,61 @@ const NAMED = `(() => {
   for (const [i, x] of at.entries()) for (const y of at.slice(i + 1)) if (x.b.left < y.b.right - 0.5 && y.b.left < x.b.right - 0.5) over.push((x.e.getAttribute("aria-label") ?? x.e.textContent) + " over " + (y.e.getAttribute("aria-label") ?? y.e.textContent));
   return { letters, of: t.length, width: Math.round(box.width), over };
 })()`;
+/** In the page, a phone's bar as it is drawn: each part of it (the name, the revision, the pill, a word, every button), which
+ *  of them lie over each other, how close two faces come, and what its state word, its pill and its revision say. */
+const BARE = `(() => {
+  const s = document.querySelector(${J(MAIN)}), bar = s.querySelector(":scope > .dlv-bar"), R = (v) => Math.round(v * 10) / 10;
+  const drawn = (e) => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 2, name = (e) => e.getAttribute("aria-label") ?? e.className.split(" ").find((c) => c !== "dlv-btn") ?? e.className;
+  const parts = [...bar.querySelectorAll(".dlv-bar-slot[data-slot=left] > *, .dlv-bar-slot:not([data-slot=left]) button")].filter(drawn).map((e) => { const b = e.getBoundingClientRect(), c = getComputedStyle(e), k = c.backgroundClip === "padding-box" ? parseFloat(c.borderLeftWidth) : 0; return { is: name(e), press: e.matches("button"), l: b.left, r: b.right, t: b.top, b: b.bottom, fl: b.left + k, fr: b.right - k }; }).sort((x, y) => x.l - y.l);
+  const over = [], b = bar.getBoundingClientRect(), save = bar.querySelector(".dlv-save"), pill = bar.querySelector(".dlv-proposal-pill"), marked = s.querySelector(".dlv-save-notice"), rev = bar.querySelector(".dlv-rev");
+  parts.forEach((x, i) => parts.slice(i + 1).forEach((y) => { if (x.l < y.r - 0.5 && y.l < x.r - 0.5 && x.t < y.b - 0.5 && y.t < x.b - 0.5) over.push(x.is + " over " + y.is + " by " + R(Math.min(x.r, y.r) - Math.max(x.l, y.l))); }));
+  return {
+    rtl: getComputedStyle(bar).direction === "rtl", parts: parts.map((x) => [x.is, R(x.l), R(x.r)]), over, out: parts.filter((x) => x.l < b.left - 0.5 || x.r > b.right + 0.5).map((x) => x.is),
+    small: parts.filter((x) => x.press && Math.min(x.r - x.l, x.b - x.t) < 43.9).map((x) => x.is), faces: R(Math.min(...parts.slice(1).map((x, i) => x.fl - parts[i].fr))),
+    name: R(bar.querySelector(".dlv-title").getBoundingClientRect().width), save: { said: save.textContent.trim(), drawn: drawn(save), live: save.getAttribute("role") + " " + save.getAttribute("aria-live") }, pill: drawn(pill), listed: !!pill?.hasAttribute("data-listed"),
+    rev: rev?.getAttribute("aria-label") ?? rev?.textContent.trim() ?? null, history: [...bar.querySelectorAll(".dlv-nav-tools .dlv-tool-group button")].filter(drawn).length, edit: drawn(bar.querySelector(".dlv-nav-tools .pdfe-toggle")),
+    end: R(getComputedStyle(bar).direction === "rtl" ? parts[0].l - b.left : b.right - parts.at(-1).r),
+    line: marked && ((acts) => { const n = marked.getBoundingClientRect(), at = acts.map((e) => e.getBoundingClientRect()); return { shown: drawn(marked), acts: acts.map((e) => e.textContent.trim()), pills: acts.every((e) => e.matches(".dlv-retry")), row: at.every((x) => Math.abs(x.top - at[0].top) < 1), apart: at.length > 1 ? R(Math.max(at[0].left, at[1].left) - Math.min(at[0].right, at[1].right)) : null, inside: at.every((x) => x.left >= n.left && x.right <= n.right && x.top >= n.top && x.bottom <= n.bottom) }; })([...marked.querySelectorAll("button")].filter(drawn)),
+    overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, bar.scrollWidth - bar.clientWidth, s.scrollWidth - s.clientWidth),
+  };
+})()`;
+/** In the page: the marked line under the bar unmarked (as an editor that draws none), or marked again. */
+const MARK = (on) => `(() => { const n = [...document.querySelectorAll(${on ? '"[data-was-marked]"' : '".dlv-save-notice"'})]; n.forEach((e) => { e.classList.toggle("dlv-save-notice", ${on}); e.toggleAttribute("data-was-marked", ${!on}); }); return n.length; })()`;
+/**
+ * In the page, before a save is refused (`saveFailed`): once `__conflict` is set, what that turned away goes through after
+ * all, onto a head that is no revision, so the hub answers it as a conflict (instant-autosave-shots.mjs does so).
+ */
+const CONFLICTS = `(() => {
+  const P = Worker.prototype, post = P.postMessage;
+  const walk = (o, seen, depth) => {
+    if (!o || typeof o !== "object" || depth > 8 || seen.has(o) || ArrayBuffer.isView(o) || o instanceof ArrayBuffer || o instanceof Blob) return;
+    seen.add(o);
+    for (const k of Object.keys(o)) { if (o[k] === "attachment.upload_refused") o[k] = "attachment.upload"; else if (k === "expect_head" && typeof o[k] === "string") o[k] = "rev_00000000000000000000000000"; else walk(o[k], seen, depth + 1); }
+  };
+  P.postMessage = function (m, ...rest) { if (window.__conflict) try { walk(m, new WeakSet(), 0); } catch {} return post.call(this, m, ...rest); };
+  return true;
+})()`;
+/** In the page: everything the marked line scrolls away with, scrolled; then whether its words, and which of its buttons,
+ *  are still seen (their middle under the bar), and the bar's name slot: its state word, what lies over what in it, and whether it ends before the tools. */
+const SCROLLED = `(async () => {
+  const s = document.querySelector(${J(MAIN)}), bar = s.querySelector(":scope > .dlv-bar"), line = s.querySelector(".dlv-save-notice"), moved = [];
+  for (let e = line.parentElement; e && e !== s; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1) { e.scrollTop = 500; moved.push(e.className); }
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const foot = bar.getBoundingClientRect().bottom, save = bar.querySelector(".dlv-save"), R = (v) => Math.round(v * 10) / 10, drawn = (e) => e.getClientRects().length > 0 && e.getBoundingClientRect().width > 2;
+  const held = [...bar.querySelector("[data-slot=left]").children].filter(drawn).map((e) => ({ is: e.className, l: e.getBoundingClientRect().left, r: e.getBoundingClientRect().right })).sort((a, b) => a.l - b.l), center = bar.querySelector("[data-slot=center]"), rtl = getComputedStyle(bar).direction === "rtl";
+  const seen = (all) => [...all].filter((e) => { const b = e.getBoundingClientRect(); return (b.top + b.bottom) / 2 > foot; }).map((e) => e.textContent.trim());
+  return { moved, words: seen(line.querySelectorAll(":scope > span:first-child")), acts: seen(line.querySelectorAll("button")), save: { said: save.textContent.trim(), drawn: drawn(save), whole: save.scrollWidth <= save.clientWidth + 1 },
+    over: held.filter((x, i) => i && x.l < held[i - 1].r - 0.6).map((x) => x.is), clear: !center.querySelector("button") || (rtl ? held[0].l >= center.getBoundingClientRect().right - 0.6 : held.at(-1).r <= center.getBoundingClientRect().left + 0.6), name: R(bar.querySelector(".dlv-title").getBoundingClientRect().width), overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, bar.scrollWidth - bar.clientWidth) };
+})()`;
+/** In the page: an upload held open for good, none of it sent to the hub. */
+const HOLD_UPLOADS = `(() => {
+  const P = Worker.prototype, post = P.postMessage;
+  const asks = (o, seen, depth) => !!o && typeof o === "object" && depth < 9 && !seen.has(o) && !ArrayBuffer.isView(o) && !(o instanceof ArrayBuffer) && !(o instanceof Blob) && (seen.add(o), Object.values(o).some((v) => v === "attachment.upload" || asks(v, seen, depth + 1)));
+  P.postMessage = function (m, ...rest) { if (asks(m, new WeakSet(), 0)) return; return post.call(this, m, ...rest); };
+  return true;
+})()`;
+/** In the page: a revised workbook picked in More's Upload revised file. */
+const UPLOAD = `(() => { const i = document.querySelector(${J(`${MAIN} > input[type=file]`)}), dt = new DataTransfer(); dt.items.add(new File(["PK revised"], "Q4 budget, revised.xlsx", { type: i.accept.split(",").find((x) => x.includes("/")) ?? "" })); i.files = dt.files; i.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`;
 /** In the page: a Find's count whose first figure does not stand left of its last (`1 / 75`, never `75 / 1`). */
 const COUNTS = `(() => {
   const bad = [];
@@ -515,14 +570,17 @@ for (const d of DEVICES) {
             counts += read.seen;
             for (const b of read.bad) wrong.push(`${view}, ${mode}: ${b}`);
           }
-          // A phone's bar beside Edit Rev H, a proposal waiting too (`Review` pill, 64.5px after 32ff2df): what is left of the
-          // name is how it starts (`Q4…`, never `.xlsx` alone; follow-up itm_01MAQFFARKMDXNH4X0F2X7W742 will reclaim wider room).
-          // Beside the proposal's pill alone there is room for all of the stem.
+          // A phone's bar beside Edit Rev H, a proposal waiting too: the pill is folded into Version history, whose button
+          // says one waits, and the name is read by how it starts (`Q4 bud…`). Beside the proposal's pill alone there is
+          // room for all of the stem.
           if (opened && d.id === "phone" && (view === "xlsx-rev-1" || view === "xlsx")) {
             const n = await app.run(NAMED);
             t.diagnostic(`${view}, ${mode}: ${n.letters} of ${n.of} letters of the name, in ${n.width}px`);
-            if (n.letters < (view === "xlsx" ? n.of : 2)) wrong.push(`${view}, ${mode}: the name shows ${n.letters} of its first letters, in ${n.width}px`);
+            if (n.letters < (view === "xlsx" ? n.of : 6)) wrong.push(`${view}, ${mode}: the name shows ${n.letters} of its first letters, in ${n.width}px`);
             for (const o of n.over) wrong.push(`${view}, ${mode}: ${o}`);
+            const p = await app.run(BARE);
+            if (p.pill !== (view === "xlsx") || !p.listed) wrong.push(`${view}, ${mode}: the proposal's pill, listed in Version history, is ${p.pill ? "" : "not "}drawn: ${J(p)}`);
+            if (!/, 1 proposal waiting$/.test(p.rev ?? "")) wrong.push(`${view}, ${mode}: the revision's button does not say a proposal waits: ${p.rev}`);
           }
           if (opened && d.id.startsWith("phone") && view === "xlsx") {
             const w = await app.run(WORDS);
@@ -663,3 +721,258 @@ for (const d of DEVICES) {
     }
   });
 }
+
+test("a phone's bar held upright, 390px and 360px, left to right and right to left: nothing in it over anything else, and the name read", { skip, timeout: 900_000 }, async (t) => {
+  const { READY, openShowcase } = await import("./deliverables-short-wide-probe.mjs");
+  const { cmd, hubRead, registerKept, uploadKept } = await import("./deliverables-seed.mjs");
+  const { createHash } = await import("node:crypto");
+  const s = await openShowcase({ signal: t.signal });
+  const PHONES = [390, 360].map((width) => ({ name: `${width}px`, width, height: width === 390 ? 844 : 800, touch: true, mobile: true }));
+  /** `check` with the page left to right, then right to left. */
+  const ways = async (check) => {
+    try {
+      for (const dir of ["ltr", "rtl"]) {
+        await s.app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        await s.drawn();
+        await check(dir);
+      }
+    } finally {
+      await s.app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+    }
+  };
+  /** What the bar measures, held to what is so of it in every state: `least` letters of the name at the least. */
+  const read = async (what, dir, least = 1) => {
+    const m = { ...(await s.app.run(BARE)), ...(({ letters, of }) => ({ letters, of }))(await s.app.run(NAMED)) }, at = (words) => `${what}, ${dir}: ${words} (${J(m)})`;
+    t.diagnostic(`${what}, ${dir}: name ${m.name}px, ${m.letters} of ${m.of} letters; faces ${m.faces}px apart at the least; ${m.parts.map(([is, l, r]) => `${is} ${l}-${r}`).join(" · ")}`);
+    assert.equal(m.rtl, dir === "rtl", at("the bar reads that way"));
+    assert.deepEqual([m.over, m.out, m.small], [[], [], []], at("nothing over anything else or past the bar, every button a finger's"));
+    assert.ok(m.overflowX <= 1, at("nothing sideways"));
+    assert.ok(Math.abs(m.end - 8) <= 0.6, at("More's target ends 8px from the edge, its face 14px"));
+    assert.ok(m.name > 0 && m.letters >= least, at(`the name read, ${least} letters at the least`));
+    return { m, at };
+  };
+  /** The word read out and not drawn while the line under the bar says it; drawn, clear of the rest, where there is no such line. */
+  const once = async ({ m, at }, word, acts, bare = true) => {
+    assert.deepEqual(m.save, { said: word, drawn: false, live: "status polite" }, at("the word read out alone"));
+    assert.deepEqual(m.line, { shown: true, acts, pills: true, row: true, apart: acts.length > 1 ? 8 : null, inside: true }, at("the line under the bar says it, its ways out pills on one row, 8px apart"));
+    if (!bare) return;
+    assert.equal(await s.app.run(MARK(false)), 1, at("one line marked"));
+    const b = await s.app.run(BARE);
+    assert.equal(await s.app.run(MARK(true)), 1, at("marked again"));
+    assert.deepEqual([b.save.said, b.save.drawn], [word, true], at(`with no such line the word is drawn: ${J(b)}`));
+  };
+  /** The failed save sent again and answered as a conflict. */
+  const conflict = async () => {
+    await s.app.run("(window.__conflict = true, true)");
+    await s.press(`document.querySelector(${J(`${MAIN} .dlv-save-notice .dlv-retry`)})`);
+    await s.app.until(`!!document.querySelector(${J(`${MAIN} .dlv-save.is-conflict`)}) && !![...document.querySelectorAll(${J(`${MAIN} .dlv-save-notice button`)})].some((b) => b.textContent.trim() === "Discard edits")`, 20_000);
+    await s.app.run("(document.activeElement?.blur?.(), true)");
+    await s.drawn();
+  };
+  const PILL = `document.querySelector(${J(`${MAIN} .dlv-bar .dlv-proposal-pill`)})`, SAVE = `document.querySelector(${J(`${MAIN} .dlv-bar .dlv-save`)})`;
+  try {
+    for (const d of PHONES) {
+      for (const one of [false, true]) {
+        await t.test(`${d.name}: a workbook's save that failed, then met a conflict, ${one ? "one revision and no proposal" : "a proposal waiting"}`, async () => {
+          await s.device(d);
+          await s.app.run(CONFLICTS);
+          await s.saveFailed({ one });
+          await ways(async (dir) => {
+            const r = await read(`${d.name}, Save failed, ${one ? "no proposal" : "a proposal"}`, dir, 3);
+            assert.equal(r.m.history, 2, r.at("Undo and Redo in the bar"));
+            assert.ok(r.m.faces >= 5.9, r.at("6px between any two faces at the least"));
+            if (one) assert.equal(r.m.rev, "Rev 1", r.at("a plain chip"));
+            else assert.deepEqual([r.m.pill, r.m.listed, /, 1 proposal waiting$/.test(r.m.rev)], [false, true, true], r.at("the pill folded into Version history, which says so"));
+            await once(r, "Save failed", ["Retry"]);
+          });
+          // A signed file (its badge stood in for): two lines, the plain `Rev 1` under the name, Undo and Redo or not.
+          if (one) {
+            const lines = await s.app.run(`(() => { const rev = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)}), b = rev.parentElement.insertBefore(Object.assign(document.createElement("button"), { type: "button", className: "dlv-sig-btn", textContent: "Signed" }), rev.nextSibling), l = (e) => e.getBoundingClientRect().left; const m = { name: l(document.querySelector(${J(`${MAIN} .dlv-bar .dlv-title`)})), rev: l(rev), history: document.querySelectorAll(${J(`${MAIN} .dlv-nav-tools .dlv-tool-group button`)}).length }; b.remove(); return m; })()`);
+            assert.ok(lines.history === 2 && Math.abs(lines.name - lines.rev) <= 0.6, `${d.name}, a signed file: Rev 1 starts where the name does: ${J(lines)}`);
+          }
+          // An upload: how far it has come is drawn, the pill and Undo and Redo put away while it runs.
+          await s.app.run(`((e) => { window.__save = [e.className, e.textContent]; e.className = "dlv-save is-saving is-uploading"; e.textContent = "Uploading 100%"; return true; })(${SAVE})`);
+          await ways(async (dir) => {
+            const { m, at } = await read(`${d.name}, an upload, ${one ? "no proposal" : "a proposal"}`, dir);
+            assert.deepEqual([m.save.said, m.save.drawn, m.history, m.pill], ["Uploading 100%", true, 0, false], at("the upload drawn, the rest put away"));
+          });
+          await s.app.run(`((e) => { [e.className, e.textContent] = window.__save; return true; })(${SAVE})`);
+          await conflict();
+          await ways(async (dir) => {
+            const r = await read(`${d.name}, Conflict, ${one ? "no proposal" : "a proposal"}`, dir, 3);
+            assert.equal(r.m.history, 0, r.at("no Undo or Redo in a conflict"));
+            assert.equal(r.m.pill, !one, r.at("the proposal's pill"));
+            await once(r, "Conflict", ["Download my version", "Discard edits"]);
+          });
+          await s.letGo(d);
+        });
+      }
+      await t.test(`${d.name}: Markdown's and a PDF's save that failed, then met a conflict`, async () => {
+        for (const kind of ["md", "pdf"]) {
+          await s.device(d);
+          await s.app.run(CONFLICTS);
+          await s.saveFailed({ kind });
+          await ways(async (dir) => once(await read(`${d.name}, ${kind}, Save failed`, dir), "Save failed", ["Retry"]));
+          await conflict();
+          await ways(async (dir) => once(await read(`${d.name}, ${kind}, Conflict`, dir), "Conflict", ["Download my version", "Discard edits"]));
+          await s.letGo(d);
+        }
+      });
+      await t.test(`${d.name}: an older revision with a proposal waiting`, async () => {
+        await s.device(d);
+        await s.open("xlsx");
+        await pickRevision(s.app, "Rev 1");
+        await s.app.until(`!!document.querySelector(${J(`${MAIN} .dlv-bar .dlv-head-btn`)})`, 10_000);
+        await ways(async (dir) => {
+          const { m, at } = await read(`${d.name}, Rev 1`, dir, d.width === 390 ? 6 : 4);
+          assert.deepEqual([m.pill, m.listed], [false, true], at("the pill folded into Version history"));
+          assert.match(m.rev, /^Version history, Viewing rev 1\b.*, 1 proposal waiting$/, at("which says so"));
+        });
+        // One that Version history does not list keeps its pill: nothing else says it waits.
+        await s.app.run(`(${PILL}.removeAttribute("data-listed"), true)`);
+        const { m, at } = await read(`${d.name}, Rev 1, a proposal not listed`, "ltr", 0);
+        assert.equal(m.pill, true, at("the pill drawn"));
+        await s.app.run(`(${PILL}.setAttribute("data-listed", ""), true)`);
+      });
+      await t.test(`${d.name}: a PDF at rest with a proposal waiting keeps the pill beside its Edit`, async () => {
+        if (!s.w.files.pdfProposed) {
+          const { showcaseFiles } = await import("../demo/deliverables-showcase.mjs");
+          const { mime, revisions } = (await showcaseFiles()).find((f) => f.key === "pdf"), name = "Launch plan.pdf", bytes = Buffer.from(revisions[0].bytes);
+          const deliverable = registerKept(s.app.hub, { project: s.w.project, thread: s.w.thread, name, mime, bytes });
+          const next = Buffer.concat([bytes, Buffer.from("\n% proposed\n")]);
+          cmd(s.app.hub, "deliverable.commit_revision", { deliverable, state: "proposed", content_ref: { kind: "attachment", attachment: uploadKept(s.app.hub, name, mime, next) }, sha256: createHash("sha256").update(next).digest("hex"), byte_size: next.length, summary: "The plan, proposed", expect_head: hubRead(s.app.hub, "deliverables.get", { deliverable }).head.id }, s.w.thread);
+          s.w.files.pdfProposed = { deliverable, name };
+        }
+        await s.device(d);
+        await s.open("pdf", "pdfProposed");
+        await s.app.until(`!!${PILL} && !!document.querySelector(${J(`${MAIN} .dlv-bar .pdfe-toggle`)})`, 20_000);
+        await ways(async (dir) => {
+          const { m, at } = await read(`${d.name}, a PDF at rest`, dir);
+          assert.deepEqual([m.pill, m.listed, m.edit, m.history], [true, true, true, 0], at("Review beside Edit, and no Undo or Redo"));
+          // (At 360px that row, a page's steps and its zoom, is as wide as the screen: Search stands 4px from its edge.)
+          if (d.width !== 390) return;
+          const ends = await s.app.run(`(() => { const end = (all) => { const b = [...all].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect()); return ${J(dir)} === "rtl" ? Math.min(...b.map((x) => x.left)) : Math.max(...b.map((x) => x.right)); }; return { more: end(document.querySelectorAll(${J(`${MAIN} > .dlv-bar button`)})), search: end(document.querySelectorAll(${J(`${MAIN} .dla-tools button`)})) }; })()`);
+          assert.ok(Math.abs(ends.more - ends.search) <= 0.6, at(`More ends where Search under it does: ${J(ends)}`));
+        });
+      });
+      await t.test(`${d.name}: Find's row runs edge to edge under the bar, and an Office file's Find is centred in it`, async () => {
+        await s.device(d);
+        for (const kind of ["md", "docx"]) {
+          await s.open(kind);
+          await s.find();
+          await ways(async (dir) => {
+            const m = await s.app.run(`(() => { const bar = document.querySelector(${J(`${MAIN} > .dlv-bar`)}), e = bar.querySelector(":scope > .dlv-find-row, :scope > .dlv-bar-find:not(:empty)"), r = e.getBoundingClientRect(), b = bar.getBoundingClientRect(); return { is: e.className, l: r.left - b.left, r: b.right - r.right, overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, bar.scrollWidth - bar.clientWidth) }; })()`);
+            const each = kind === "md" ? 0 : 4;
+            assert.ok(Math.abs(m.l - each) <= 0.6 && Math.abs(m.r - each) <= 0.6 && m.overflowX <= 1, `${d.name}, ${kind}, ${dir}: ${each}px at either end: ${J(m)}`);
+          });
+          await s.closeFind();
+        }
+      });
+    }
+    // Where the line scrolls away with the file, the bar goes on saying it (Review 1 P2-1).
+    const SIDE = { name: "640×360", width: 640, height: 360, touch: true, mobile: true };
+    for (const [d, kind] of [[PHONES[0], "md"], [SIDE, "md"], [SIDE, "pdf"]]) {
+      await t.test(`${d.name}: ${kind === "md" ? "Markdown's Preview" : "a PDF"}, scrolled: Save failed, then Conflict, still in the bar`, async () => {
+        await s.device(d);
+        await s.app.run(CONFLICTS);
+        await s.saveFailed({ kind });
+        const preview = async () => {
+          if (kind !== "md") return;
+          const button = `[...document.querySelectorAll(${J(`${MAIN} button`)})].find((b) => (b.getAttribute("aria-label") ?? b.textContent.trim()) === "Preview" && b.getClientRects().length)`;
+          await s.app.until(`!!(${button})`, 10_000);
+          await s.app.run(`(${button}.click(), true)`);
+          await s.app.until(`!!document.querySelector(${J(`${MAIN} .dla-md:not([data-editing]) .dla-md-body`)})`, 10_000);
+        };
+        const check = async (word) => ways(async (dir) => {
+          const m = await s.app.run(SCROLLED), at = (what) => `${d.name}, ${kind}, ${word}, scrolled, ${dir}: ${what} (${J(m)})`;
+          t.diagnostic(at("read"));
+          assert.ok(m.moved.length > 0 && m.words.length === 0, at("the line's words are out of sight"));
+          assert.deepEqual(m.save, { said: word, drawn: true, whole: true }, at("the bar says it"));
+          assert.ok(m.over.length === 0 && m.clear && m.name > 0 && m.overflowX <= 1, at("clear of the rest, the name read"));
+        });
+        await preview();
+        await check("Save failed");
+        await s.app.run(`(document.querySelector(${J(`${MAIN} .dlv-save-notice`)}).scrollIntoView({ block: "center" }), true)`);
+        await conflict();
+        await check("Conflict");
+        await s.letGo(d);
+      });
+    }
+    await t.test("640×360: a table (CSV), scrolled: Conflict still in the bar", async () => {
+      READY.csv ??= ".dla-grid-c";
+      await s.device(SIDE);
+      await s.app.run(CONFLICTS);
+      await s.app.run("(window.__conflict = true, true)");
+      await s.open("csv");
+      const named = (n) => `[...document.querySelectorAll(${J(`${MAIN} button`)})].find((b) => (b.getAttribute("aria-label") ?? b.textContent.trim()) === ${J(n)} && !b.disabled)`;
+      await s.app.run(`(${named("Edit")}?.click(), true)`);
+      await s.app.until(`!!(${named("Add row")})`, 10_000);
+      await s.app.run(`(${named("Add row")}.click(), true)`);
+      await s.app.until(`!!document.querySelector(${J(`${MAIN} .dlv-save.is-conflict`)}) && !!document.querySelector(${J(`${MAIN} .dlv-save-notice`)})`, 20_000);
+      await s.app.run("(document.activeElement?.blur?.(), true)");
+      await s.drawn();
+      await ways(async (dir) => {
+        const m = await s.app.run(SCROLLED), at = (what) => `640×360, csv, Conflict, scrolled, ${dir}: ${what} (${J(m)})`;
+        t.diagnostic(at("read"));
+        assert.ok(m.moved.length > 0 && m.words.length === 0, at("the line's words are out of sight"));
+        assert.deepEqual(m.save, { said: "Conflict", drawn: true, whole: true }, at("the bar says it"));
+        assert.ok(m.over.length === 0 && m.clear && m.name > 0 && m.overflowX <= 1, at("clear of the rest, the name read"));
+      });
+      await s.letGo(SIDE);
+    });
+    // A larger phone, over the 440px Undo and Redo fold the pill at: an upload's words put all three away there too (Review 2 P2).
+    await t.test("448px: an upload running, with Undo, Redo and a proposal in the bar: nothing over anything else, and the name read", async () => {
+      const d = { name: "448×998", width: 448, height: 998, touch: true, mobile: true };
+      await s.device(d);
+      await s.saveFailed();
+      const rest = await s.app.run(BARE);
+      assert.deepEqual([rest.history, rest.pill, rest.over], [2, true, []], `Undo, Redo and Review in the bar, clear of each other: ${J(rest)}`);
+      await s.app.run(HOLD_UPLOADS);
+      await s.app.run(UPLOAD);
+      await s.app.until(`/^Uploading \\d+%$/.test(${SAVE}.textContent.trim())`, 15_000);
+      for (const said of [null, "Uploading 100%"]) {
+        if (said) await s.app.run(`((e) => { e.textContent = ${J(said)}; return true; })(${SAVE})`);
+        await ways(async (dir) => {
+          const m = { ...(await s.app.run(BARE)), letters: (await s.app.run(NAMED)).letters }, at = (what) => `448px, ${m.save.said}, ${dir}: ${what} (${J(m)})`;
+          t.diagnostic(at("read"));
+          assert.ok(m.rtl === (dir === "rtl") && /^Uploading \d+%$/.test(m.save.said) && m.save.drawn, at("the upload drawn"));
+          assert.deepEqual([m.history, m.pill, m.over, m.out, m.small], [0, false, [], [], []], at("Undo, Redo and Review put away, nothing over anything else"));
+          assert.ok(m.listed && /^Version history, Rev 2, 1 proposal waiting$/.test(m.rev), at("Version history lists the proposal, and its button says one waits"));
+          assert.ok(m.letters >= 4 && m.overflowX <= 1, at("the name read, four letters at the least, nothing sideways"));
+        });
+      }
+      await s.letGo(d);
+    });
+    // A Side Panel has no room for an upload's words (Review 1 P2-2): read out, and the bar as it is at rest.
+    for (const width of [360, 440]) {
+      await t.test(`a ${width}px Side Panel, a proposal waiting and an upload running: read out, the bar as it was`, async () => {
+        await s.app.run(`(localStorage.setItem("dl.panel", ${J(String(width))}), true)`);
+        await s.device({ name: "1440×900", width: 1440, height: 900, touch: false, mobile: false });
+        try {
+          await s.open("xlsx");
+          await s.press(`document.querySelector(${J(`${MAIN} .dlv-bar .dlv-beside`)})`);
+          await s.app.until(`!!document.querySelector(${J(`${MAIN}[data-placement=panel] .dlv-grid td`)}) && !!${PILL} && !!document.querySelector(${J(`${MAIN} > input[type=file]`)})`, 45_000);
+          await s.drawn();
+          const rest = await s.app.run(BARE);
+          assert.ok(Math.abs((await s.app.run(`document.querySelector(${J(MAIN)}).getBoundingClientRect().width`)) - width) <= 2, `the panel is ${width}px wide`);
+          await s.app.run(HOLD_UPLOADS);
+          await s.app.run(UPLOAD);
+          await s.app.until(`/^Uploading \\d+%$/.test(${SAVE}.textContent.trim())`, 15_000);
+          for (const said of [null, "Uploading 100%"]) {
+            if (said) await s.app.run(`((e) => { e.textContent = ${J(said)}; return true; })(${SAVE})`);
+            const m = await s.app.run(BARE), at = (what) => `a ${width}px Side Panel, ${m.save.said}: ${what} (${J(m)})`;
+            t.diagnostic(at("read"));
+            assert.ok(/^Uploading \d+%$/.test(m.save.said) && !m.save.drawn && m.save.live === "status polite", at("read out alone"));
+            assert.deepEqual([m.over, m.out, m.name, m.pill], [[], [], rest.name, true], at("nothing over Notes or Expand, the name and Review as at rest"));
+            assert.ok(m.name > 0 && m.overflowX <= 1, at("the name read"));
+          }
+        } finally {
+          await s.app.run(`(localStorage.removeItem("dl.panel"), true)`);
+          await s.letGo({ name: "1440×900", width: 1440, height: 900, touch: false, mobile: false });
+        }
+      });
+    }
+  } finally {
+    await s.close();
+  }
+});

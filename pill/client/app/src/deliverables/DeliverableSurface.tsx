@@ -1950,6 +1950,10 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     for (const r of props.revisions ?? []) if (r.state === "proposed" && (!best || r.seq > best.seq)) best = r;
     return best;
   };
+  /** Version history lists what waits: only then may a narrow phone's bar put the pill away (deliverables.css `[data-listed]`). */
+  const pillListed = () => !!newestProposal() && revMenu();
+  /** What a phone's `Rev N ▾` adds to its name, as the pill may be folded into it. */
+  const waitingWords = () => (props.placement === "mobile" && waitingPill() && newestProposal() ? `, ${pillCount() === 1 ? "1 proposal waiting" : `${pillCount()} proposals waiting`}` : "");
   /** What the pill does: the newest proposal opened in place; else Compare, else the host's own review. */
   const pillAction = (): (() => void) | null => {
     const p = newestProposal();
@@ -2541,7 +2545,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   <Show when={revMenu()} fallback={<span class="dlv-rev" title={words()}>{words()}</span>}>
                     {/* Version history, one press away: every revision, the one in view checked, the latest and Compare at its foot. */}
                     <Menu onAction={(v: string) => onMenu(v)}>
-                      <MenuTrigger class="dlv-rev dlv-rev-btn" aria-label={`Version history, ${words()}`} title={words()}>
+                      <MenuTrigger class="dlv-rev dlv-rev-btn" aria-label={`Version history, ${words()}${waitingWords()}`} title={words()}>
                         <span class="dlv-rev-word">{revisionChip(props.revision, props.deliverable, props.latestSeq)}</span>
                         <Ic i="i-down" />
                       </MenuTrigger>
@@ -2603,13 +2607,13 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 <Show
                   when={pillAction()}
                   fallback={
-                    <span class="dlv-proposal-pill is-static" role="status">
+                    <span class="dlv-proposal-pill is-static" role="status" data-listed={pillListed() ? "" : undefined}>
                       <span class="dlv-pill-plate">{pillCount() === 1 ? "Proposal" : `${pillCount()} proposals`}</span>
                     </span>
                   }
                 >
                   {(act) => (
-                    <button type="button" class="dlv-proposal-pill" aria-label={pillCount() === 1 ? "Review proposal" : `Review ${pillCount()} proposals`} onClick={() => act()()}>
+                    <button type="button" class="dlv-proposal-pill" aria-label={pillCount() === 1 ? "Review proposal" : `Review ${pillCount()} proposals`} data-listed={pillListed() ? "" : undefined} onClick={() => act()()}>
                       <span class="dlv-pill-plate">
                         Review
                         <span class="dlv-pill-word">{pillCount() === 1 ? " proposal" : ` ${pillCount()} proposals`}</span>
@@ -2625,7 +2629,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   <span class="dlv-head-word">{headWords()}</span>
                 </button>
               </Show>
-              <span class={["dlv-save", stateClass(saveState(), failed())]} role="status" aria-live="polite" title={save()?.detail?.message}>
+              <span class={["dlv-save", stateClass(saveState(), failed()), uploading() !== null && "is-uploading"]} role="status" aria-live="polite" title={save()?.detail?.message}>
                 {uploading() !== null ? `Uploading ${Math.round(uploading()! * 100)}%` : word()}
               </span>
             </div>

@@ -15,7 +15,9 @@
 //     is whole or 90px and more, and Back, `Rev N ▾`, the proposals' pill and Edit Rev H end before the first tool, for a
 //     document, a workbook and a deck, whose Some parts view only is its eye.
 //   - Save failed on an edited workbook, its Undo and Redo in the bar, a proposal waiting and a long name (640×360 and
-//     up): all of it drawn, the name 90px and more, and two tools' room (88px) kept. Conflict in its place, the same.
+//     up): the word is read out and the line under the bar says it, the pill drawn, the name 90px and more, and two
+//     tools' room (88px) kept. Conflict in its place, the same. With no such line the word is drawn, clear of the rest; and
+//     how far an upload has come is drawn too, Undo and Redo put away for it at 640px.
 //     A file with one revision keeps 8px either side of its plain `Rev 1`. The line under the bar that says it is one row,
 //     Retry beside the words, its face ending where the formula's field does; a name with no space in it breaks there, and
 //     none of it is behind Retry. Right to left, the same.
@@ -66,6 +68,8 @@ const SLOT = `(() => {
     right: box(s.querySelector(".dlv-bar-slot[data-slot=right]")), overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, bar.scrollWidth - bar.clientWidth),
   };
 })()`;
+/** In the page: the line that says a save failed or met a conflict, marked as one (`dlv-save-notice`) or, `on` false, not. */
+const MARK = (on) => `(() => { const n = [...document.querySelectorAll(${on ? '"[data-was-marked]"' : '".dlv-save-notice"'})]; n.forEach((e) => { e.classList.toggle("dlv-save-notice", ${on}); e.toggleAttribute("data-was-marked", ${!on}); }); return n.length; })()`;
 const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 0.6, `${what}: ${a}, not ${b}`);
 
 test("the pictures' script refuses `--flag=value`, a flag given twice and one it does not know, and makes no folder", () => {
@@ -422,19 +426,34 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
             console.log(`# failed ${d.name} · ${word} ${J(m)}`);
             assert.equal(m.shortWide, "true", at("short and wide"));
             assert.deepEqual(m.history.map((h) => h.is), ["Undo", "Redo"], at("Undo and Redo in the bar"));
-            assert.equal(m.held.length, 5, at("Back, the name, the revision, the proposal and the word"));
-            assert.ok(m.held.some((h) => h.is === "dlv-proposal-pill"), at("the proposal's pill"));
-            assert.deepEqual(m.save, { said: word, drawn: true }, at("the word drawn"));
-            assert.equal(m.saveCut, false, at("and whole"));
+            assert.equal(m.held.length, 4, at("Back, the name, the revision and the proposal"));
+            assert.equal(m.held.at(-1).is, "dlv-proposal-pill", at("the proposal's pill"));
+            assert.deepEqual(m.save, { said: word, drawn: false }, at("the word read out: the line under the bar says it"));
             assert.ok(m.center.w >= 88, at("room for two tools"));
             assert.ok(m.cut && m.title.w >= 90, at("the name cut, and read"));
             assert.equal(m.revCut, false, at("the revision's words whole"));
             m.held.forEach((h, i) => i && assert.ok(h.l >= m.held[i - 1].r - 0.6, at(`${h.is} clear of ${m.held[i - 1].is}`)));
-            assert.ok(m.held.at(-1).r <= m.center.l && m.held.at(-1).r < m.first.l, at("the word ends before the first tool"));
+            assert.ok(m.held.at(-1).r <= m.center.l && m.held.at(-1).r < m.first.l, at("the pill ends before the first tool"));
             for (const h of [...m.held.filter((x) => x.press), ...m.history]) assert.ok(Math.min(h.w, h.h) >= 43.9, at(`${h.is} is a finger's`));
             assert.ok(m.history[1].l >= m.history[0].r - 0.6 && m.history[0].l >= m.center.r - 0.6, at("Undo and Redo clear of the tools and of each other"));
             assert.ok(m.right.l >= m.center.r - 0.6 && m.right.r <= m.bar.r + 0.5 && m.overflowX <= 1, at("the file's actions whole, nothing sideways"));
+            // With no such line (an editor that draws none), the bar says it, whole and clear of what is beside it.
+            assert.equal(await s.app.run(MARK(false)), 1, at("one line marked"));
+            const b = await s.app.run(SLOT), bare = (what) => `${d.name} · ${word}, no line under the bar: ${what} (${J(b)})`;
+            assert.equal(await s.app.run(MARK(true)), 1, bare("marked again"));
+            assert.deepEqual([b.save, b.saveCut, b.held.length], [{ said: word, drawn: true }, false, 5], bare("the word drawn, whole"));
+            b.held.forEach((h, i) => i && assert.ok(h.l >= b.held[i - 1].r - 0.6, bare(`${h.is} clear of ${b.held[i - 1].is}`)));
+            assert.ok(b.held.at(-1).r <= b.center.l && b.overflowX <= 1, bare("before the tools, nothing sideways"));
           }
+          // An upload's progress is drawn whatever the line says; on the smallest, Undo and Redo give way to it.
+          await s.app.run(`((e) => { e.className = "dlv-save is-saving is-uploading"; e.textContent = "Uploading 100%"; return true; })(document.querySelector(".dlv-save"))`);
+          const u = await s.app.run(SLOT), up = (what) => `${d.name} · an upload: ${what} (${J(u)})`;
+          console.log(`# uploading ${d.name} ${J(u)}`);
+          assert.deepEqual([u.save, u.saveCut], [{ said: "Uploading 100%", drawn: true }, false], up("drawn, whole"));
+          assert.deepEqual(u.history.map((h) => h.is), d.width - 2 * d.inset <= 720 ? [] : ["Undo", "Redo"], up("Undo and Redo put away on the smallest"));
+          assert.ok(u.held.some((h) => h.is === "dlv-proposal-pill"), up("the proposal's pill"));
+          u.held.forEach((h, i) => i && assert.ok(h.l >= u.held[i - 1].r - 0.6, up(`${h.is} clear of ${u.held[i - 1].is}`)));
+          assert.ok(u.held.at(-1).r <= u.center.l + 0.6 && u.right.l >= u.center.r - 0.6 && u.right.r <= u.bar.r + 0.5 && u.overflowX <= 1, up("clear of the tools, nothing sideways"));
         }
       } finally {
         await inset(0);
@@ -537,7 +556,7 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
       }
     });
 
-    await t.test("on its side, a save that failed on a file with one revision: its plain Rev 1 stands clear of the name and of the word", async () => {
+    await t.test("on its side, a save that failed on a file with one revision: its plain Rev 1 stands clear of the name, and of the word where the bar says it", async () => {
       try {
         for (const d of [DEVICES.low, DEVICES.small]) {
           await failOn(d, { one: true });
@@ -546,15 +565,20 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
             const m = await s.app.run(SLOT), at = (what) => `${d.name} · one revision, ${word}: ${what} (${J(m)})`;
             console.log(`# one ${d.name} · ${word} ${J(m)}`);
             assert.equal(m.rev, "Rev 1", at("the revision said"));
-            assert.equal(m.held.length, 4, at("Back, the name, the revision and the word"));
-            const [, title, rev, said] = m.held;
+            assert.equal(m.held.length, 3, at("Back, the name and the revision"));
+            const [, title, rev] = m.held;
             assert.deepEqual([rev.is, rev.press], ["dlv-rev", false], at("a plain chip, no button"));
             assert.ok(rev.l - title.r >= 7.9, at("8px from the name to the chip"));
-            assert.ok(said.l - rev.r >= 7.9, at("8px from the chip to the word"));
-            assert.deepEqual(m.save, { said: word, drawn: true }, at("the word drawn"));
-            assert.ok(m.cut && m.title.w >= 90 && !m.revCut && !m.saveCut, at("the name read, the rest whole"));
+            assert.deepEqual(m.save, { said: word, drawn: false }, at("the word read out: the line under the bar says it"));
+            assert.ok(m.cut && m.title.w >= 90 && !m.revCut, at("the name read, the rest whole"));
             assert.ok(m.center.w >= 88, at("room for two tools"));
-            assert.ok(said.r <= m.center.l && said.r < m.first.l && m.right.l >= m.center.r - 0.6 && m.right.r <= m.bar.r + 0.5 && m.overflowX <= 1, at("nothing under a tool, nothing sideways"));
+            assert.equal(await s.app.run(MARK(false)), 1, at("one line marked"));
+            const b = await s.app.run(SLOT), said = b.held.at(-1), bare = (what) => `${d.name} · one revision, ${word}, no line under the bar: ${what} (${J(b)})`;
+            await s.app.run(MARK(true));
+            assert.deepEqual([b.save, b.saveCut, b.held.length], [{ said: word, drawn: true }, false, 4], bare("the word drawn, whole"));
+            assert.ok(said.l - b.held.at(-2).r >= 7.9, bare("8px from the chip to the word"));
+            assert.ok(said.r <= b.center.l && b.overflowX <= 1, bare("before the tools, nothing sideways"));
+            assert.ok(rev.r <= m.center.l && rev.r < m.first.l && m.right.l >= m.center.r - 0.6 && m.right.r <= m.bar.r + 0.5 && m.overflowX <= 1, at("nothing under a tool, nothing sideways"));
           }
         }
       } finally {

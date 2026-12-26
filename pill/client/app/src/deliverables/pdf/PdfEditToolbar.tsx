@@ -448,13 +448,13 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
       </Show>
 
       <Show when={c.conflict()}>
-        <p class="dlv-notice pdfe-notice" role="alert">
+        <p class="dlv-notice pdfe-notice dlv-save-notice" role="alert">
           <span>{c.notice()}</span>
           <span class="dlv-notice-actions">
-            <button type="button" class="dlv-link" onClick={() => void c.downloadMine()}>
+            <button type="button" class="dlv-retry" onClick={() => void c.downloadMine()}>
               {PDF_EDIT_WORDS.keepCopy}
             </button>
-            <button type="button" class="dlv-link" onClick={() => void c.discard()}>
+            <button type="button" class="dlv-retry" onClick={() => void c.discard()}>
               {PDF_EDIT_WORDS.discard}
             </button>
           </span>
@@ -474,7 +474,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
         </p>
       </Show>
       <Show when={!c.conflict() && c.saveError()}>
-        <p class="dlv-notice pdfe-notice" role="alert">
+        <p class="dlv-notice pdfe-notice dlv-save-notice" role="alert">
           <span>{c.saveError()}</span>
           <span class="dlv-notice-actions">
             {/* Retry only: a failed save is never dismissed into a dead end (the bar's Save failed has no action of its own). */}

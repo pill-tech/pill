@@ -105,9 +105,16 @@ html[data-mode="paper"] .dlv-retry:focus-visible{background-color:color-mix(in s
 @media (pointer:coarse){.dlv-retry{min-height:44px;padding:0 18px}}
 /* On a narrow surface (a phone, a narrow side panel) a word at rest (Pinned, Delivered, Read-only, Proposed) is not
    drawn, so it is never cut to a letter; it stays the live region, read out as before. A word that needs the member
-   (Conflict, Save failed) is always drawn. Every edit saves itself: nothing is said while one waits or lands. */
+   (Conflict, Save failed) is drawn, unless the line under the bar says it with its ways out and stays until it is
+   settled: said once, and the bar's room is the name's and Undo's. Where that line scrolls away with the file (Markdown's
+   Preview is one scroll, the line in it) the bar goes on saying it. How far an upload has come is drawn on a phone, whose
+   bar puts Undo, Redo and the proposals' pill (one Version history lists) away for it while it runs, so the name is
+   still read (a signed file's has a second line); a narrow Side Panel has no room to make, and reads it out.
+   Every edit saves itself: nothing is said while one waits or lands. */
 @container dlv (max-width:560px){
-  .dlv-save:not(.is-error):not(.is-conflict){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+  .dlv-save:not(.is-error):not(.is-conflict):not(.is-uploading),.dlv:not([data-placement=mobile])>.dlv-bar .dlv-save.is-uploading:not(.is-error,.is-conflict){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+  .dlv:has(.dlv-save-notice):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+  .dlv[data-placement=mobile]>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save.is-uploading) .dlv-nav-tools .dlv-tool-group,.dlv[data-placement=mobile]>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-save.is-uploading) .dlv-proposal-pill[data-listed]{display:none}
 }
 
 .dlv-btn,.dlv-tool,.dlv-icon-btn,.dlv-tab,.dlv-link,.dlv-film,.dlv-note-head,.dlv-marker,.dlv-chip-x,.dlv-chip,.dlv-tray-summary{font:inherit;color:inherit;cursor:pointer}
@@ -278,6 +285,8 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 .dlv-notice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:8px;padding:8px 12px;border-radius:var(--u-r-panel);background:var(--u-panel)}
 /* A file's name with no space in it breaks where the line ends, or it ran on past the notice's edge. */
 .dlv-notice>span:first-child{min-width:0;overflow-wrap:anywhere}
+/* A failed save's Retry and a conflict's two ways out are pills: 8px between them, as between any two. */
+.dlv-save-notice .dlv-notice-actions{gap:8px}
 
 /* ---------------------------------------------------------------------------------------------------- body */
 /* Only the body stretches; min-height:0 holds from the body to the box that scrolls. Notes beside the file is placed
@@ -1287,6 +1296,25 @@ html[data-mode="paper"] .dlv-bar :is(.dlv-head-btn,.dlv-step-pill){--dlv-over:co
   .dlv-bar .dlv-rev:not(.dlv-rev-btn){padding:0 6px;font-size:11px}
   .dlv-bar>.dlv-bar-slot[data-slot=right]{gap:4px}
   .dlv-bar>.dlv-bar-slot[data-slot=right]>.dlv-tools:not(:last-child){margin-inline-end:4px}
+  /* A phone's bar has one line for the name and what needs it most. With Undo and Redo or a way back to the
+     head in it (or an upload, above), the proposals' pill gives way where Version history lists them (`Rev N ▾` says so in its name; one it
+     does not list keeps its pill). The group, never the slot: a PDF's Edit stands there at rest. A signed file has a second line for all of it. */
+  .dlv[data-placement=mobile]>.dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-nav-tools .dlv-tool-group,.dlv-head-btn) .dlv-proposal-pill[data-listed]{display:none}
+  /* Beside Undo and Redo the name is cut as one line too, its extension first. */
+  .dlv-bar:has(.dlv-nav-tools .dlv-tool-group)>.dlv-bar-slot[data-slot=left]>.dlv-title{display:block}
+  .dlv-bar:has(.dlv-nav-tools .dlv-tool-group)>.dlv-bar-slot[data-slot=left]>.dlv-title>:is(.dlv-title-stem,.dlv-title-ext){display:inline}
+  /* Under a finger two targets' clear edges leave 12px between their faces: the actions keep no gap of their own, nor
+     does the rest of the bar once Undo and Redo are in it. What has no clear edge keeps its 8px (a signed file's second
+     line says its own). More's clear edge counts towards the end of a phone's bar, as Search's does in the row under it;
+     the Find row stays edge to edge, and an Office file's Find is the bar whole, with an edge of its own. */
+  @media (pointer:coarse){
+    .dlv[data-placement=mobile]>.dlv-bar:not(:has(.dlv-sig-btn,.dlv-bar-find:not(:empty))){padding-inline-end:8px}
+    .dlv[data-placement=mobile]>.dlv-bar:not(:has(.dlv-sig-btn))>.dlv-find-row{flex-basis:calc(100% + var(--u-gutter) + 8px);margin-inline-end:-8px}
+    .dlv-bar>.dlv-bar-slot[data-slot=right]{gap:0}
+    .dlv-bar>.dlv-bar-slot[data-slot=right]>.dlv-btn{margin-inline-end:0}
+    .dlv-bar:has(.dlv-nav-tools .dlv-tool-group),.dlv-bar:has(.dlv-nav-tools .dlv-tool-group)>.dlv-bar-slot[data-slot=left]{gap:0}
+    .dlv-bar:not(:has(.dlv-sig-btn)):has(.dlv-nav-tools .dlv-tool-group)>.dlv-bar-slot[data-slot=left]>:is(.dlv-save,.dlv-rev:not(.dlv-rev-btn),.dlv-rev:not(.dlv-rev-btn)+.dlv-proposal-pill){margin-inline-start:8px}
+  }
 }
 
 /* -------------------------------------------------------------------------------- working assets (NI-W7) */
@@ -1367,9 +1395,15 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-pill-word{display:none}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-proposal-pill{justify-content:center;min-width:44px}
 /* So is Edit Rev H its glyph (its words are its name), and a word at rest (Read-only: `Rev 1 of 2` beside it
-   says why) is only read out. Conflict and Save failed are always drawn. */
+   says why) is only read out. Conflict and Save failed are drawn, unless the line under the bar says it:
+   the room is the tools'. A PDF's line and a table's (CSV) scroll away here, as each keeps its page or its rows a
+   height of their own, and Markdown's in Preview anywhere: there the bar says it still. How far an upload has come is drawn, and on the smallest Undo and Redo give way to it. */
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-head-btn{min-width:44px;padding-inline:8px}
-.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar :is(.dlv-head-word,.dlv-save:not(.is-error,.is-conflict)){position:absolute;width:1px;height:1px;padding:0;margin:-1px;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar :is(.dlv-head-word,.dlv-save:not(.is-error,.is-conflict,.is-uploading)){position:absolute;width:1px;height:1px;padding:0;margin:-1px;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.dlv[data-placement=mobile][data-short-wide=true]:not([data-adapter="builtin.pdf"],[data-adapter="builtin.data"]):has(.dlv-save-notice):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading){position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+@container dlv (max-width:720px){
+  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has(.dlv-save.is-uploading) .dlv-nav-tools .dlv-tool-group{display:none}
+}
 /* On the smallest phones on their side a word that needs the member comes with Undo and Redo, and beside a proposal's pill
    it left the tools less than one button's room in a 640px bar. While it is there the buttons stand edge to edge, as a strip's do (each one's
    face is 6px inside its target), and the name is held to 96px: two tools are always in sight, the rest a scroll away.
@@ -1514,7 +1548,7 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-pill-n{display:inline;font-weight:600}
   .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-compare-btn{min-width:var(--u-tap);padding-inline:7px}
   .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-compare-btn>.ic{display:block}
-  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-save:not(.is-error,.is-conflict){position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%)}
+  .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-save:not(.is-error,.is-conflict,.is-uploading){position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%)}
 }
 /* Narrower still: Compare (Version history has it), Edit Rev H's words and the signature's mark; its count only beside both
    proposals and a way back to the head, or a word that needs the member (its popover and its name still count). The sidebar's toggle stays: from 600px nothing else brings the sidebar back under a finger. */

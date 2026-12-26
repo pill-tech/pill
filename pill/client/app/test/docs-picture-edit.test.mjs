@@ -460,7 +460,7 @@ describe("Layer 2 · the view, read as source", () => {
     // `[data-strip]` alone, never `.dlv-docs-head [data-strip]`: a phone's strip is drawn at the surface's foot (`StripHome`).
     assert.match(css, /@container dlv \(min-width:561px\)\{\s*\.dlv:has\(\.dlv-save:is\(\.is-readonly,\.is-proposed\)\):has\(\.dlv-office-docwrap\[data-docs\]\) \[data-strip\] \.dlv-view-only\{display:none\}\s*\.dlv:has\(\.dlv-save:is\(\.is-readonly,\.is-proposed\)\):has\(\.dlv-office-docwrap\[data-docs\]\) \[data-strip\] \.dlv-view-only\+\.dlv-office-viewswitch\{margin-inline-start:auto\}\s*\}/);
     assert.match(src, /<StripHome foot=\{phone\(\)\}>/);
-    assert.match(raw("../deliverables.css"), /@container dlv \(max-width:560px\)\{\s*\.dlv-save:not\(\.is-error\):not\(\.is-conflict\)\{position:absolute/, "the bar's word is drawn from 561px");
+    assert.match(raw("../deliverables.css"), /@container dlv \(max-width:560px\)\{\s*\.dlv-save:not\(\.is-error\):not\(\.is-conflict\):not\(\.is-uploading\),[^{}]*\{position:absolute/, "the bar's word is drawn from 561px");
     assert.match(css, /\.dlv \[data-strip\] \.dlv-view-only\+\.dlv-office-viewswitch\{margin-inline-start:4px\}/, "the phone's token keeps its gap");
     assert.match(raw("css/document.css"), /\.dlv-office-docwrap\[data-docs\] \.dlv-cap-pill~\.dlv-office-viewswitch\{margin-inline-start:8px\}/, "the eye's gap unchanged");
     assert.match(src, /<Show when=\{!chromeEdit\(\) && props\.placement !== "compare" && !props\.strip\?\.viewOnlyWhy\?\.\(\)\}>\s*<span class="dlv-view-only">/, "the token is still drawn: a phone shows it");

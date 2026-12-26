@@ -768,14 +768,14 @@ export default function OfficeView(props: DeliverableAdapterProps) {
       </Show>
 
       <Show when={conflict()}>
-        <p class="dlv-notice dlv-office-conflict" role="alert">
+        <p class="dlv-notice dlv-office-conflict dlv-save-notice" role="alert">
           <span>{SESSION_WORDS.conflict}</span>
           <span class="dlv-notice-actions">
             {/* The tool pressed may be gone with the bar's tools (Review 1 M3): focus lands on the first way out, not the page. */}
-            <button type="button" class="dlv-link" ref={(el) => queueMicrotask(() => (!document.activeElement || document.activeElement === document.body) && el.focus({ preventScroll: true }))} onClick={downloadMine}>
+            <button type="button" class="dlv-retry" ref={(el) => queueMicrotask(() => (!document.activeElement || document.activeElement === document.body) && el.focus({ preventScroll: true }))} onClick={downloadMine}>
               {OFFICE_WORDS.keepCopy}
             </button>
-            <button type="button" class="dlv-link" onClick={() => void discard()}>
+            <button type="button" class="dlv-retry" onClick={() => void discard()}>
               {OFFICE_WORDS.discard}
             </button>
           </span>
@@ -795,7 +795,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
         </p>
       </Show>
       <Show when={!conflict() && notice()}>
-        <p class={["dlv-notice", { "dlv-office-failed": failed() }]} role={failed() ? "alert" : "status"}>
+        <p class={["dlv-notice", { "dlv-office-failed": failed(), "dlv-save-notice": failed() }]} role={failed() ? "alert" : "status"}>
           <span>{notice()}</span>
           <span class="dlv-notice-actions">
             {/* A save that failed: tried again now, open drafts first; nothing saves by itself until then or the next edit. */}

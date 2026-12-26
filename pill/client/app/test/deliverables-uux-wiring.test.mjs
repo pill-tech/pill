@@ -834,11 +834,42 @@ describe("Step 4 fix round", () => {
     assert.match(css, /\.dlv-btn\[aria-pressed=true\],\.dlv-tool\[aria-pressed=true\],\.dlv-tab\[aria-selected=true\]\{background-color:var\(--dlv-on\);color:var\(--u-text\)\}/);
     assert.match(css, /@media \(pointer:coarse\)\{[^@]*\.dlv-host-foot :is\(\.btn,button\)\{min-height:44px;min-width:44px\}/);
     // The state word is never cut to a letter (Step 3 P2): it never shrinks, and on a narrow surface a word at rest is
-    // visually hidden but stays the live region; Conflict and Save failed are always drawn (instant auto-save: no
+    // visually hidden but stays the live region; Conflict and Save failed are drawn (instant auto-save: no
     // Unsaved word, no Saving, no unsaved dot anywhere).
     assert.match(css, /\n\.dlv-save\{flex:none;/);
     assert.doesNotMatch(css, /\.dlv-save\{[^}]*(overflow:hidden|flex:0 1000)/);
-    assert.match(css, /@container dlv \(max-width:560px\)\{\s*\.dlv-save:not\(\.is-error\):not\(\.is-conflict\)\{position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/);
+    assert.match(css, /@container dlv \(max-width:560px\)\{\s*\.dlv-save:not\(\.is-error\):not\(\.is-conflict\):not\(\.is-uploading\),\.dlv:not\(\[data-placement=mobile\]\)>\.dlv-bar \.dlv-save\.is-uploading:not\(\.is-error,\.is-conflict\)\{position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/);
+    // They give way to one thing: a line under the bar that says the same and cannot be dismissed (`dlv-save-notice`), on a
+    // narrow surface and in the one bar of a phone on its side. Read out still, never `display:none`; an upload is drawn
+    // on a phone. A line that scrolls away with the file never quiets the bar: Markdown's in Preview, and a PDF's and a table's on its side.
+    const said = [...css.matchAll(/\n\s*([^{}\n]*:has\(\.dlv-save-notice\)[^{}\n]*)\{([^}]*)\}/g)].map((m) => [m[1], /position:absolute;width:1px;height:1px;[^}]*clip-path:inset\(50%\)/.test(m[2])]);
+    assert.deepEqual(said, [
+      [".dlv:has(.dlv-save-notice):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading)", true],
+      ['.dlv[data-placement=mobile][data-short-wide=true]:not([data-adapter="builtin.pdf"],[data-adapter="builtin.data"]):has(.dlv-save-notice):not(:has(.dla-md:not([data-editing])))>.dlv-bar .dlv-save:is(.is-error,.is-conflict):not(.is-uploading)', true],
+    ]);
+    for (const [rule] of [...css.matchAll(/[^{}\n]*\.dlv-save:not\(\.is-error[^{}\n]*\{[^}]*clip-path/g), ...read("deliverables/adapters/adapters.css").matchAll(/[^{}\n]*\.dlv-save:not\(\.is-error[^{}\n]*\{[^}]*clip-path/g)]) assert.match(rule, /\.is-uploading/, `an upload's progress is drawn: ${rule}`);
+    // Every Conflict and Save failed line an editor draws is marked, and nothing that can be dismissed is.
+    const marked = (p) => read(p).split("dlv-save-notice").length - 1;
+    assert.match(read("deliverables/adapters/editChrome.tsx"), /<p class="dlv-notice dla-edit-notice dlv-save-notice" role="alert">\s*<span>\{EDIT_WORDS\.conflict\}/);
+    assert.match(read("deliverables/adapters/editChrome.tsx"), /class=\{\["dlv-notice dla-edit-notice", \{ "dlv-save-notice": props\.edit\.failed\(\) \}\]\}/);
+    assert.match(read("deliverables/office/OfficeView.tsx"), /class="dlv-notice dlv-office-conflict dlv-save-notice"/);
+    assert.match(read("deliverables/office/OfficeView.tsx"), /\{ "dlv-office-failed": failed\(\), "dlv-save-notice": failed\(\) \}/);
+    assert.match(read("deliverables/pdf/PdfEditToolbar.tsx"), /<Show when=\{c\.conflict\(\)\}>\s*<p class="dlv-notice pdfe-notice dlv-save-notice"/);
+    assert.match(read("deliverables/pdf/PdfEditToolbar.tsx"), /<Show when=\{!c\.conflict\(\) && c\.saveError\(\)\}>\s*<p class="dlv-notice pdfe-notice dlv-save-notice"/);
+    assert.match(read("deliverables/adapters/PdfAdapter.tsx"), /\n {2}id: "builtin\.pdf",/, "the PDF's own name, as the surface carries it (`data-adapter`)");
+    assert.match(read("deliverables/adapters/DataGridAdapter.tsx"), /\n {2}id: "builtin\.data",/, "and a table's");
+    // A conflict's two ways out are pills, as Retry is; a line that can be dismissed, or waits, keeps its quiet links.
+    for (const [p, mine, drop] of [["deliverables/adapters/editChrome.tsx", "props\\.edit\\.downloadMine\\(\\)", "props\\.edit\\.discard\\(\\)"], ["deliverables/office/OfficeView.tsx", "downloadMine", "discard\\(\\)"], ["deliverables/pdf/PdfEditToolbar.tsx", "c\\.downloadMine\\(\\)", "c\\.discard\\(\\)"]])
+      assert.match(read(p), new RegExp(`dlv-save-notice" role="alert">(?:(?!</p>)[\\s\\S])*class="dlv-retry"[^\\n]*${mine}\\}>(?:(?!</p>)[\\s\\S])*class="dlv-retry" onClick=\\{\\(\\) => void ${drop}\\}>`), p);
+    assert.match(css, /\n\.dlv-save-notice \.dlv-notice-actions\{gap:8px\}/);
+    assert.deepEqual([marked("deliverables/office/OfficeView.tsx"), marked("deliverables/pdf/PdfEditToolbar.tsx")], [2, 2]);
+    // The proposals' pill is put away only where Version history lists them, for Undo and Redo as a group (never a PDF's
+    // Edit, alone in the same place), a way back to the head or an upload; and `Rev N` says in its name that one waits.
+    assert.match(css, /\.dlv\[data-placement=mobile\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-nav-tools \.dlv-tool-group,\.dlv-head-btn\) \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
+    // For an upload, wherever a phone's bar draws its words (560px), beside Undo and Redo.
+    const upload = String.raw`\.dlv\[data-placement=mobile\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save\.is-uploading\)`;
+    assert.match(css, new RegExp(String.raw`@container dlv \(max-width:560px\)\{(?:[^{}]*\{[^{}]*\})*\s*${upload} \.dlv-nav-tools \.dlv-tool-group,${upload} \.dlv-proposal-pill\[data-listed\]\{display:none\}`));
+    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 2, "nowhere else");
     assert.match(css, /\n\.dlv-save:is\(\.is-conflict,\.is-error\)\{color:var\(--u-text\);font-weight:500\}/);
     assert.doesNotMatch(css, /is-unsaved|dlv-save-tool|dlv-save-busy/);
     // What a rule only asks for (`:has(.dlv-save.is-error) .dlv-sig-n`) is not what it hides.
@@ -1080,7 +1111,7 @@ describe("instant auto-save: the surface takes its own save's revision in place"
     // No held banner flashing while our own save lands; no Saved flicker; the error class and beforeunload guard.
     assert.match(s, /<Show when=\{saveState\(\) !== "saving" \? held\(\) : null\}>/);
     assert.doesNotMatch(s, /savedJustNow|SAVED_SHOWN_MS/);
-    assert.match(s, /class=\{\["dlv-save", stateClass\(saveState\(\), failed\(\)\)\]\}/);
+    assert.match(s, /class=\{\["dlv-save", stateClass\(saveState\(\), failed\(\)\), uploading\(\) !== null && "is-uploading"\]\}/);
     // Step 4 M8 + P2-3: the listener is attached only while something could be lost (a save out, failed, a conflict,
     // or staged PDF redactions, which never save by themselves); a clean card adds none.
     assert.match(s, /const mayLose = createMemo\(\(\) => \{\s*const st = saveState\(\);\s*const d = save\(\)\?\.detail;\s*return st === "saving" \|\| st === "conflict" \|\| failed\(\) \|\| !!d\?\.stagedRedactions \|\| !!d\?\.openDraft;\s*\}\);/);

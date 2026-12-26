@@ -23,20 +23,22 @@ export function EditNotices(props: { edit: EditSave }): JSX.Element {
   return (
     <>
       <Show when={props.edit.conflict()}>
-        <p class="dlv-notice dla-edit-notice" role="alert">
+        <p class="dlv-notice dla-edit-notice dlv-save-notice" role="alert">
           <span>{EDIT_WORDS.conflict}</span>
           <span class="dlv-notice-actions">
-            <button type="button" class="dlv-link" onClick={() => props.edit.downloadMine()}>
+            <button type="button" class="dlv-retry" onClick={() => props.edit.downloadMine()}>
               {EDIT_WORDS.keepCopy}
             </button>
-            <button type="button" class="dlv-link" onClick={() => void props.edit.discard()}>
+            <button type="button" class="dlv-retry" onClick={() => void props.edit.discard()}>
               {EDIT_WORDS.discard}
             </button>
           </span>
         </p>
       </Show>
       <Show when={!props.edit.conflict() && props.edit.notice()}>
-        <p class="dlv-notice dla-edit-notice" role="alert">
+        {/* `dlv-save-notice`: a line that says Conflict or Save failed and stays until it is settled, so a narrow bar
+            need not say it too (deliverables.css). Never one that can be dismissed. */}
+        <p class={["dlv-notice dla-edit-notice", { "dlv-save-notice": props.edit.failed() }]} role="alert">
           <span>{props.edit.notice()}</span>
           <span class="dlv-notice-actions">
             {/* A failed save keeps its Retry in reach (the bar's Save failed has no action of its own): never dismissed

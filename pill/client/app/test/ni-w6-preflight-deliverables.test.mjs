@@ -278,7 +278,7 @@ test("a signed file's bar is its own at every width, and never drops its word or
   assert.equal([...ours.matchAll(/\.dlv-sig-n(?![\w-])[^{}]*\{[^{}]*display:none/g)].length, ranges.length, "never outside them");
   for (const sel of goes) if (sel !== crowded) assert.match(sel, new RegExp(` (?:${lone}|:is\\(${lone}(?:,${lone})*\\))$`), "never the word, the name or a control with no other place");
   // Hidden from sight alone (still read out): a word at rest and Edit Rev H's words, never Conflict or Save failed.
-  for (const m of narrow.matchAll(/([^{}]+)\{[^{}]*clip-path/g)) assert.match(m[1], / \.dlv-(?:head-word|save:not\(\.is-error,\.is-conflict\))$/);
+  for (const m of narrow.matchAll(/([^{}]+)\{[^{}]*clip-path/g)) assert.match(m[1], / \.dlv-(?:head-word|save:not\(\.is-error,\.is-conflict,\.is-uploading\))$/);
   // A finger's pressed `Rev N`: the same clear edge on every side, or its face is an oval.
   assert.ok(!/\.dlv-rev-btn\{[^}]*border-(?:inline|block|top|right|bottom|left)/.test(narrow));
 });
