@@ -10,9 +10,12 @@
 //!   `http://` requests, and absolute-form `https://` ones (axios's way: the
 //!   proxy makes the TLS connection itself, verified against the web's
 //!   roots, its SNI the checked host) alone; `CONNECT` on 443 alone, its
-//!   tunnel carrying TLS alone (a client's first bytes not a TLS handshake
-//!   record end it, nothing sent on: Node's `fetch` tunnels plain `http://`
-//!   too, so such a request gets no answer), a
+//!   tunnel carrying TLS to that very host alone (its ClientHello is read
+//!   whole first, [`pill_proto::client_hello`]: one that names another host,
+//!   none, or hides it (an encrypted ClientHello), and anything but TLS, end
+//!   it with nothing sent on, so an address many hosts share, a CDN's, leads
+//!   to no other; Node's `fetch` tunnels plain `http://` too, so such a
+//!   request gets no answer), a
 //!   request on 80 or 443, and a plain `http://` one carrying a credential
 //!   header (`Authorization`, `Cookie`, `*-Token`, `*-Api-Key`...) refused
 //!   before any lookup ([`credential_header`]); a host on the run's
@@ -55,6 +58,9 @@
 //!   `PATH`): `ssh`, a shell, `curl` or a script it wrote are refused.
 //!
 //! What is left (`SECURITY.md`), said plainly:
+//! - Inside a tunnel's TLS the proxy sees nothing: a request whose `Host`
+//!   names another site of the same CDN than its SNI goes on, for the CDN to
+//!   refuse.
 //! - Under [`Net::LandlockTcp`] Landlock knows ports, not addresses, and
 //!   the run is told its proxy's port (`HTTPS_PROXY`): code running inside
 //!   a run (a script its interpreter runs, a plugin) may connect to any
@@ -745,7 +751,8 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
     if port != 443 {
         return Err((StatusCode::FORBIDDEN, "pill: CONNECT is only allowed on port 443\n"));
     }
-    let found = policy.target(authority.host(), port).await?;
+    let host = authority.host().to_owned();
+    let found = policy.target(&host, port).await?;
     let mut upstream = policy.dial(&found).await?;
     let upgrading = hyper::upgrade::on(request);
     let mut stop = policy.stop.clone();
@@ -757,14 +764,11 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
             // TLS alone goes through (`#20890` R1 P2-1): Node's `fetch`
             // tunnels a plain `http://` request too (undici's `ProxyAgent`),
             // so a tunnel on 443 would carry a cleartext `Authorization`.
-            // The client's first record must be a TLS handshake's; anything
-            // else ends the tunnel with nothing sent on.
-            let mut head = [0u8; 3];
-            let first = tokio::time::timeout(WAIT, tokio::io::AsyncReadExt::read_exact(&mut client, &mut head)).await;
-            if !matches!(first, Ok(Ok(_))) || !tls_handshake_record(&head) {
-                return;
-            }
-            if tokio::io::AsyncWriteExt::write_all(&mut upstream, &head).await.is_err() {
+            // And TLS to the host asked for alone: another behind the same
+            // address would be reached by its SNI. Anything else ends the
+            // tunnel with nothing sent on.
+            let Ok(Some(hello)) = tokio::time::timeout(WAIT, hello_for(&mut client, &host)).await else { return };
+            if tokio::io::AsyncWriteExt::write_all(&mut upstream, &hello).await.is_err() {
                 return;
             }
             let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
@@ -777,11 +781,20 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
     Ok(Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed()))
 }
 
-/// Whether `head` starts a TLS handshake record: content type 22
-/// (handshake), protocol major version 3, minor 0 (SSL 3.0) to 4 (as a
-/// record names TLS 1.0 to 1.3).
-fn tls_handshake_record(head: &[u8; 3]) -> bool {
-    head[0] == 0x16 && head[1] == 0x03 && head[2] <= 0x04
+/// What `client` sent up to the end of its ClientHello (and with it), if that
+/// is for `host`; `None` for anything else, or when it ends first.
+async fn hello_for<S: tokio::io::AsyncRead + Unpin>(client: &mut S, host: &str) -> Option<Vec<u8>> {
+    let mut sent = Vec::new();
+    let mut part = [0u8; 4096];
+    loop {
+        match tokio::io::AsyncReadExt::read(client, &mut part).await {
+            Ok(n) if n > 0 => sent.extend_from_slice(&part[..n]),
+            _ => return None,
+        }
+        if let Some(hello) = pill_proto::client_hello::read(&sent).ok()? {
+            return hello.is_for(host).is_ok().then_some(sent);
+        }
+    }
 }
 
 /// The headers that are one connection's, never passed on: those named in
@@ -1559,120 +1572,12 @@ pub(crate) fn seatbelt_rules(proxy_port: Option<u16>, exec: &ExecAllow) -> Strin
 /// data made before the fork.
 #[cfg(target_os = "linux")]
 pub(crate) mod linux {
-    use std::ffi::CString;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-    use std::os::unix::ffi::OsStrExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+
+    pub(crate) use pill_platform::confinement::linux::*;
 
     use super::{Egress, Net};
     use crate::integrations::Confine;
-
-    const CREATE_RULESET_VERSION: u32 = 1;
-    const RULE_PATH_BENEATH: u32 = 1;
-    const RULE_NET_PORT: u32 = 2;
-    const EXECUTE: u64 = 1 << 0;
-    const WRITE_FILE: u64 = 1 << 1;
-    const READ_FILE: u64 = 1 << 2;
-    const READ_DIR: u64 = 1 << 3;
-    const REMOVE_DIR: u64 = 1 << 4;
-    const REMOVE_FILE: u64 = 1 << 5;
-    const MAKE_CHAR: u64 = 1 << 6;
-    const MAKE_DIR: u64 = 1 << 7;
-    const MAKE_REG: u64 = 1 << 8;
-    const MAKE_SOCK: u64 = 1 << 9;
-    const MAKE_FIFO: u64 = 1 << 10;
-    const MAKE_BLOCK: u64 = 1 << 11;
-    const MAKE_SYM: u64 = 1 << 12;
-    const REFER: u64 = 1 << 13; // ABI 2
-    const TRUNCATE: u64 = 1 << 14; // ABI 3
-    const IOCTL_DEV: u64 = 1 << 15; // ABI 5
-    const NET_BIND_TCP: u64 = 1 << 0; // ABI 4
-    const NET_CONNECT_TCP: u64 = 1 << 1;
-    const SCOPE_ABSTRACT_UNIX: u64 = 1 << 0; // ABI 6
-    const SCOPE_SIGNAL: u64 = 1 << 1;
-    /// What a rule on a file (not a folder) may hold.
-    const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV;
-    /// Read, never run.
-    const READ_DATA: u64 = READ_FILE | READ_DIR;
-    /// Everything a folder's owner does in it but running programs and
-    /// making device nodes.
-    const WRITE_NO_EXEC: u64 = READ_DATA | WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG | MAKE_SOCK | MAKE_FIFO | MAKE_SYM | REFER | TRUNCATE;
-
-    /// The system's own folders, read and never run from (no shared `bin`:
-    /// a loader given `/usr/bin/ssh` cannot read it), and the few files of
-    /// `/proc` a runtime reads to count its processors. Homebrew on Linux
-    /// by its parts, never its `bin`: its `lib` links into its `Cellar`,
-    /// which is read whole (Landlock cannot take a keg's `bin` back out).
-    pub(crate) const SYSTEM: &[&str] = &[
-        "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/libx32", "/usr/share", "/usr/local/lib", "/usr/local/share", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/nix/store", "/snap", "/home/linuxbrew/.linuxbrew/lib", "/home/linuxbrew/.linuxbrew/share", "/home/linuxbrew/.linuxbrew/etc", "/home/linuxbrew/.linuxbrew/Cellar", "/run/systemd/resolve",
-        "/sys/devices/system/cpu", "/sys/fs/cgroup", "/proc/cpuinfo", "/proc/stat",
-    ];
-    /// The devices a program reads and writes: never the rest of `/dev`.
-    const DEVICES: &[&str] = &["/dev/null", "/dev/zero", "/dev/full", "/dev/tty", "/dev/random", "/dev/urandom"];
-
-    #[repr(C)]
-    struct RulesetAttr {
-        handled_access_fs: u64,
-        handled_access_net: u64,
-        scoped: u64,
-    }
-
-    #[repr(C, packed)]
-    struct PathBeneath {
-        allowed_access: u64,
-        parent_fd: i32,
-    }
-
-    #[repr(C)]
-    struct NetPort {
-        allowed_access: u64,
-        port: u64,
-    }
-
-    /// One rule: a path, opened in the child, and what it may do there.
-    pub(crate) struct Rule {
-        path: CString,
-        access: u64,
-    }
-
-    /// A Landlock ruleset, made ready before the fork.
-    pub(crate) struct Plan {
-        fs: u64,
-        net: u64,
-        scoped: u64,
-        size: usize,
-        rules: Vec<Rule>,
-        /// The ports it may connect to (the proxy's alone).
-        connect: Vec<u64>,
-    }
-
-    /// The Landlock ABI this kernel speaks, 0 when it has none.
-    pub(crate) fn abi() -> i64 {
-        // SAFETY: the version query takes no attribute.
-        let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<RulesetAttr>(), 0usize, CREATE_RULESET_VERSION) };
-        abi.max(0)
-    }
-
-    fn handled_fs(abi: i64) -> u64 {
-        let mut fs = EXECUTE | WRITE_FILE | READ_FILE | READ_DIR | REMOVE_DIR | REMOVE_FILE | MAKE_CHAR | MAKE_DIR | MAKE_REG | MAKE_SOCK | MAKE_FIFO | MAKE_BLOCK | MAKE_SYM;
-        if abi >= 2 {
-            fs |= REFER;
-        }
-        if abi >= 3 {
-            fs |= TRUNCATE;
-        }
-        if abi >= 5 {
-            fs |= IOCTL_DEV;
-        }
-        fs
-    }
-
-    fn rule(path: &Path, access: u64, handled: u64) -> Result<Rule, String> {
-        let is_dir = std::fs::metadata(path).map(|meta| meta.is_dir()).unwrap_or(false);
-        let access = access & handled & if is_dir { u64::MAX } else { FILE_RIGHTS };
-        let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("{} has a NUL in it", path.display()))?;
-        Ok(Rule { path, access })
-    }
 
     /// The ruleset for `confine`, its network held as `net` says: the
     /// system's folders and the program's read, never run; its own folders
@@ -1688,432 +1593,16 @@ pub(crate) mod linux {
         if net == Net::LandlockTcp && abi < 4 {
             return Err("this machine's kernel has no Landlock TCP rules (Linux 6.7 or later) and no user namespaces: a call from another machine or a sandbox is never run unconfined".into());
         }
-        let fs = handled_fs(abi);
-        let net_rights = if abi >= 4 { NET_BIND_TCP | NET_CONNECT_TCP } else { 0 };
-        let scoped = if abi >= 6 { SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL } else { 0 };
-        let size = match abi {
-            1..=3 => 8,
-            4 | 5 => 16,
-            _ => std::mem::size_of::<RulesetAttr>(),
+        let policy = pill_platform::confinement::ConfinementPolicy {
+            write: confine.write.clone(),
+            read: confine.read.clone(),
+            private: Vec::new(),
+            exec_files: confine.exec_files.clone(),
+            exec_dirs: confine.exec_dirs.clone(),
+            no_read: confine.no_read.clone(),
+            proxy_port: port,
         };
-        let mut rules = Vec::new();
-        // Read, never under (or above) a shared `bin`.
-        let read = confine.read.iter().filter(|dir| !confine.no_read.iter().any(|bin| bin.starts_with(dir))).cloned();
-        for path in SYSTEM.iter().map(PathBuf::from).chain(read).filter(|path| path.exists()) {
-            rules.push(rule(&path, READ_DATA, fs)?);
-        }
-        for path in DEVICES.iter().map(Path::new).filter(|path| path.exists()) {
-            rules.push(rule(path, READ_FILE | WRITE_FILE, fs)?);
-        }
-        for path in confine.write.iter().filter(|path| path.exists()) {
-            rules.push(rule(path, WRITE_NO_EXEC, fs)?);
-        }
-        for path in confine.exec_files.iter().filter(|path| path.exists()) {
-            rules.push(rule(path, READ_FILE | EXECUTE, fs)?);
-        }
-        for path in confine.exec_dirs.iter().filter(|path| path.exists()) {
-            rules.push(rule(path, READ_DATA | EXECUTE, fs)?);
-        }
-        // Opened in the child, so it is the child's own.
-        rules.push(Rule { path: CString::new("/proc/self").map_err(|_| "a NUL")?, access: READ_DATA & fs });
-        let connect = if net_rights != 0 { port.map(u64::from).into_iter().collect() } else { Vec::new() };
-        Ok(Plan { fs, net: net_rights, scoped, size, rules, connect })
-    }
-
-    /// Applies `plan` to the calling process, for good: only system calls,
-    /// so it may run between fork and exec. A path gone since the plan was
-    /// made is left out (fewer rights, never more).
-    pub(crate) fn apply(plan: &Plan) -> std::io::Result<()> {
-        let attr = RulesetAttr { handled_access_fs: plan.fs, handled_access_net: plan.net, scoped: plan.scoped };
-        // SAFETY: the attribute is read by the kernel during the call, `size` bytes of it.
-        let ruleset = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &attr as *const RulesetAttr, plan.size, 0u32) };
-        if ruleset < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let ruleset = ruleset as i32;
-        let close = |fd: i32| {
-            // SAFETY: closing a descriptor this function opened.
-            unsafe { libc::close(fd) };
-        };
-        for rule in &plan.rules {
-            // SAFETY: open(2) of a NUL-terminated path made before the fork.
-            let fd = unsafe { libc::open(rule.path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-            if fd < 0 {
-                continue;
-            }
-            let beneath = PathBeneath { allowed_access: rule.access, parent_fd: fd };
-            // SAFETY: a path-beneath rule read by the kernel during the call.
-            let rc = unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset, RULE_PATH_BENEATH, &beneath as *const PathBeneath, 0u32) };
-            let err = std::io::Error::last_os_error();
-            close(fd);
-            if rc != 0 {
-                close(ruleset);
-                return Err(err);
-            }
-        }
-        for port in &plan.connect {
-            let rule = NetPort { allowed_access: NET_CONNECT_TCP, port: *port };
-            // SAFETY: a net-port rule read by the kernel during the call.
-            let rc = unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset, RULE_NET_PORT, &rule as *const NetPort, 0u32) };
-            if rc != 0 {
-                let err = std::io::Error::last_os_error();
-                close(ruleset);
-                return Err(err);
-            }
-        }
-        // SAFETY: prctl and landlock_restrict_self on this process, with the
-        // ruleset made above.
-        let restricted = unsafe {
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32) != 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        };
-        close(ruleset);
-        restricted
-    }
-
-    // seccomp (linux/seccomp.h, linux/filter.h, linux/audit.h), as the VM
-    // helper's (`vm/krun/src/confine.rs`).
-    const SECCOMP_SET_MODE_FILTER: u32 = 1;
-    pub(crate) const RET_KILL_PROCESS: u32 = 0x8000_0000;
-    pub(crate) const RET_ERRNO: u32 = 0x0005_0000;
-    pub(crate) const RET_ALLOW: u32 = 0x7fff_0000;
-    const LD_W_ABS: u16 = 0x20;
-    const ALU_AND_K: u16 = 0x54;
-    const JEQ_K: u16 = 0x15;
-    const JSET_K: u16 = 0x45;
-    const RET_K: u16 = 0x06;
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) const ARCH: u32 = 0xc000_003e;
-    #[cfg(target_arch = "aarch64")]
-    pub(crate) const ARCH: u32 = 0xc000_00b7;
-    /// seccomp_data: nr at 0, arch at 4, each argument's low half at 16 + 8n.
-    const NR: u32 = 0;
-    const ARCH_AT: u32 = 4;
-    const ARG0: u32 = 16;
-    const ARG1: u32 = 24;
-    const ARG2: u32 = 32;
-    const ARG3: u32 = 40;
-    const CLONE_NEW: u32 = 0x7e02_0080;
-    /// `SOCK_TYPE_MASK`: a socket's type without `SOCK_NONBLOCK`/`SOCK_CLOEXEC`.
-    const SOCK_TYPE_MASK: u32 = 0xf;
-    /// `TCP_ULP`: attaches an upper-layer protocol to a TCP socket (kTLS,
-    /// espintcp), or a ULP that changes a socket's protocol after `socket()`
-    /// (such as SMC's fallback via `kernel_connect()` without an LSM hook).
-    pub(crate) const TCP_ULP: u32 = libc::TCP_ULP as u32;
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub(crate) struct Insn {
-        code: u16,
-        jt: u8,
-        jf: u8,
-        k: u32,
-    }
-
-    #[repr(C)]
-    struct Prog {
-        len: u16,
-        filter: *const Insn,
-    }
-
-    /// System calls a proxied run never makes: refused with EPERM.
-    ///
-    /// `listen`/`accept`/`accept4`: a proxied CLI only ever connects out (to
-    /// its proxy); it serves nothing. A `listen()` without `bind()` autobinds
-    /// an ephemeral port, which Landlock's `BIND_TCP` never sees; in a
-    /// namespace of its own before Landlock ABI 4 a bind is not held at all.
-    /// The proxy's own listener in a namespace is made before the filter
-    /// ([`enter`]) and accepted on the node, outside it.
-    #[cfg(all(target_arch = "aarch64", target_env = "musl"))]
-    const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
-    #[cfg(not(all(target_arch = "aarch64", target_env = "musl")))]
-    const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
-
-    fn refused() -> Vec<libc::c_long> {
-        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
-        let mut nrs = vec![
-            libc::SYS_ptrace,
-            libc::SYS_process_vm_readv,
-            libc::SYS_process_vm_writev,
-            libc::SYS_process_madvise,
-            libc::SYS_pidfd_getfd,
-            libc::SYS_kexec_load,
-            SYS_KEXEC_FILE_LOAD,
-            libc::SYS_reboot,
-            libc::SYS_mount,
-            libc::SYS_umount2,
-            libc::SYS_pivot_root,
-            libc::SYS_chroot,
-            libc::SYS_open_tree,
-            libc::SYS_move_mount,
-            libc::SYS_fsopen,
-            libc::SYS_fsconfig,
-            libc::SYS_fsmount,
-            libc::SYS_fspick,
-            libc::SYS_mount_setattr,
-            libc::SYS_unshare,
-            libc::SYS_setns,
-            libc::SYS_bpf,
-            libc::SYS_perf_event_open,
-            libc::SYS_userfaultfd,
-            libc::SYS_keyctl,
-            libc::SYS_add_key,
-            libc::SYS_request_key,
-            libc::SYS_init_module,
-            libc::SYS_finit_module,
-            libc::SYS_delete_module,
-            libc::SYS_open_by_handle_at,
-            libc::SYS_name_to_handle_at,
-            libc::SYS_swapon,
-            libc::SYS_swapoff,
-            libc::SYS_acct,
-            libc::SYS_quotactl,
-            libc::SYS_fanotify_init,
-            libc::SYS_io_uring_setup,
-            libc::SYS_io_uring_enter,
-            libc::SYS_io_uring_register,
-            libc::SYS_settimeofday,
-            libc::SYS_clock_settime,
-            libc::SYS_clock_adjtime,
-            libc::SYS_adjtimex,
-            libc::SYS_sethostname,
-            libc::SYS_setdomainname,
-            libc::SYS_listen,
-            libc::SYS_accept,
-            libc::SYS_accept4,
-        ];
-        #[cfg(target_arch = "x86_64")]
-        nrs.extend([libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_modify_ldt, libc::SYS_uselib]);
-        nrs
-    }
-
-    /// A filter written with labels; every jump forward, resolved at the end.
-    struct Asm {
-        code: Vec<Insn>,
-        jumps: Vec<(usize, &'static str, bool)>,
-        labels: Vec<(&'static str, usize)>,
-    }
-
-    impl Asm {
-        fn op(&mut self, code: u16, k: u32) {
-            self.code.push(Insn { code, jt: 0, jf: 0, k });
-        }
-        /// A conditional jump to `to` when it holds (`when_true`), else on.
-        fn jump(&mut self, code: u16, k: u32, to: &'static str, when_true: bool) {
-            self.jumps.push((self.code.len(), to, when_true));
-            self.code.push(Insn { code, jt: 0, jf: 0, k });
-        }
-        fn label(&mut self, name: &'static str) {
-            self.labels.push((name, self.code.len()));
-        }
-        fn done(mut self) -> Vec<Insn> {
-            for (at, to, when_true) in self.jumps {
-                let target = self.labels.iter().find(|(name, _)| *name == to).map(|(_, at)| *at).expect("a label jumped to");
-                let offset = u8::try_from(target - at - 1).expect("a jump of at most 255");
-                if when_true {
-                    self.code[at].jt = offset;
-                } else {
-                    self.code[at].jf = offset;
-                }
-            }
-            self.code
-        }
-    }
-
-    /// The filter. In order:
-    ///   not this architecture (or x32)          -> kill
-    ///   a refused call                           -> EPERM (listen/accept/accept4 among them)
-    ///   clone3                                   -> ENOSYS (glibc then uses clone)
-    ///   clone with a CLONE_NEW* flag             -> EPERM
-    ///   socket: AF_INET/AF_INET6 TCP stream      -> allowed
-    ///           AF_INET/AF_INET6 anything else   -> EPERM (UDP, raw, SCTP, MPTCP)
-    ///           any other family                 -> EAFNOSUPPORT (AF_UNIX, netlink, packet, vsock)
-    ///   socketpair not AF_UNIX                   -> EAFNOSUPPORT
-    ///   socketpair AF_UNIX not stream/seqpacket  -> EPERM (a datagram pair)
-    ///   sendto/sendmsg/sendmmsg with MSG_FASTOPEN -> EOPNOTSUPP (implicit connect bypasses Landlock on unpatched kernels)
-    ///   setsockopt(SOL_TCP, TCP_ULP)             -> EPERM (no kTLS/ULP attached to a socket)
-    ///   anything else                            -> allowed
-    pub(crate) fn filter() -> Vec<Insn> {
-        assemble(&refused(), Sockets::Proxied)
-    }
-
-    /// A reader's filter ([`held_reader`]): the calls a proxied run never
-    /// makes refused too, but a server of its own (`listen`); and of sockets
-    /// the internet's and netlink's (a resolver lists its addresses through
-    /// it) alone, so none to a path (`hub.sock`).
-    pub(crate) fn reader_filter() -> Vec<Insn> {
-        let calls: Vec<libc::c_long> = refused().into_iter().filter(|nr| ![libc::SYS_listen, libc::SYS_accept, libc::SYS_accept4].contains(nr)).collect();
-        assemble(&calls, Sockets::Internet)
-    }
-
-    /// The sockets a filter lets a run make.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Sockets {
-        /// TCP alone, to its proxy ([`filter`]).
-        Proxied,
-        /// Any of the internet's, and netlink's ([`reader_filter`]).
-        Internet,
-    }
-
-    fn assemble(refused: &[libc::c_long], sockets: Sockets) -> Vec<Insn> {
-        let mut a = Asm { code: Vec::new(), jumps: Vec::new(), labels: Vec::new() };
-        a.op(LD_W_ABS, ARCH_AT);
-        a.jump(JEQ_K, ARCH, "kill", false);
-        a.op(LD_W_ABS, NR);
-        #[cfg(target_arch = "x86_64")]
-        a.jump(JSET_K, 0x4000_0000, "kill", true);
-        for nr in refused {
-            a.jump(JEQ_K, *nr as u32, "eperm", true);
-        }
-        a.jump(JEQ_K, libc::SYS_clone3 as u32, "enosys", true);
-        a.jump(JEQ_K, libc::SYS_clone as u32, "clone", true);
-        a.jump(JEQ_K, libc::SYS_socket as u32, "socket", true);
-        a.jump(JEQ_K, libc::SYS_socketpair as u32, "socketpair", true);
-        if sockets == Sockets::Proxied {
-            a.jump(JEQ_K, libc::SYS_sendto as u32, "fastopen_arg3", true);
-            a.jump(JEQ_K, libc::SYS_sendmmsg as u32, "fastopen_arg3", true);
-            a.jump(JEQ_K, libc::SYS_sendmsg as u32, "fastopen_arg2", true);
-            a.jump(JEQ_K, libc::SYS_setsockopt as u32, "setsockopt", true);
-        }
-        a.op(RET_K, RET_ALLOW);
-        a.label("clone");
-        a.op(LD_W_ABS, ARG0);
-        a.jump(JSET_K, CLONE_NEW, "eperm", true);
-        a.op(RET_K, RET_ALLOW);
-        a.label("socket");
-        a.op(LD_W_ABS, ARG0);
-        let inet = if sockets == Sockets::Proxied { "inet" } else { "allow" };
-        a.jump(JEQ_K, libc::AF_INET as u32, inet, true);
-        a.jump(JEQ_K, libc::AF_INET6 as u32, inet, true);
-        if sockets == Sockets::Internet {
-            a.jump(JEQ_K, libc::AF_NETLINK as u32, "allow", true);
-        }
-        a.op(RET_K, RET_ERRNO | libc::EAFNOSUPPORT as u32);
-        a.label("inet");
-        a.op(LD_W_ABS, ARG1);
-        a.op(ALU_AND_K, SOCK_TYPE_MASK);
-        a.jump(JEQ_K, libc::SOCK_STREAM as u32, "eperm", false);
-        a.op(LD_W_ABS, ARG2);
-        a.jump(JEQ_K, 0, "allow", true);
-        a.jump(JEQ_K, libc::IPPROTO_TCP as u32, "allow", true);
-        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
-        a.label("socketpair");
-        a.op(LD_W_ABS, ARG0);
-        a.jump(JEQ_K, libc::AF_UNIX as u32, "unixpair", true);
-        a.op(RET_K, RET_ERRNO | libc::EAFNOSUPPORT as u32);
-        // A datagram pair could `sendto()` any pathname socket on the host
-        // (Landlock mediates no UNIX send): stream and seqpacket alone,
-        // which answer an addressed send with EISCONN or drop its address.
-        a.label("unixpair");
-        a.op(LD_W_ABS, ARG1);
-        a.op(ALU_AND_K, SOCK_TYPE_MASK);
-        a.jump(JEQ_K, libc::SOCK_STREAM as u32, "allow", true);
-        a.jump(JEQ_K, libc::SOCK_SEQPACKET as u32, "allow", true);
-        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
-        // Linux kernels prior to the Landlock TFO fix (7.2-rc4 / 6.18.54 / 6.12.112)
-        // perform an implicit connect inside `tcp_sendmsg_fastopen()` without
-        // invoking `security_socket_connect()`, bypassing `Net::LandlockTcp`.
-        // Rejecting `MSG_FASTOPEN` with EOPNOTSUPP closes the bypass on all kernels
-        // and lets clients fall back to `connect(2)`, which Landlock mediates.
-        a.label("fastopen_arg3");
-        a.op(LD_W_ABS, ARG3);
-        a.jump(JSET_K, libc::MSG_FASTOPEN as u32, "eopnotsupp", true);
-        a.op(RET_K, RET_ALLOW);
-        a.label("fastopen_arg2");
-        a.op(LD_W_ABS, ARG2);
-        a.jump(JSET_K, libc::MSG_FASTOPEN as u32, "eopnotsupp", true);
-        a.op(RET_K, RET_ALLOW);
-        // Defense in depth: a ULP (kTLS, espintcp) moves a socket's sends and
-        // receives into other kernel code, and one may change a socket's
-        // protocol after `socket()` (such as SMC's fallback via
-        // `kernel_connect()` without an LSM hook); a proxied run needs none. `level`
-        // and `optname` are `int`s, so their arguments' low halves alone.
-        a.label("setsockopt");
-        a.op(LD_W_ABS, ARG1);
-        a.jump(JEQ_K, libc::IPPROTO_TCP as u32, "allow", false);
-        a.op(LD_W_ABS, ARG2);
-        a.jump(JEQ_K, TCP_ULP, "eperm", true);
-        a.op(RET_K, RET_ALLOW);
-        a.label("allow");
-        a.op(RET_K, RET_ALLOW);
-        a.label("enosys");
-        a.op(RET_K, RET_ERRNO | libc::ENOSYS as u32);
-        a.label("eopnotsupp");
-        a.op(RET_K, RET_ERRNO | libc::EOPNOTSUPP as u32);
-        a.label("eperm");
-        a.op(RET_K, RET_ERRNO | libc::EPERM as u32);
-        a.label("kill");
-        a.op(RET_K, RET_KILL_PROCESS);
-        a.done()
-    }
-
-    fn seccomp(filter: &[Insn]) -> std::io::Result<()> {
-        let prog = Prog { len: filter.len() as u16, filter: filter.as_ptr() };
-        // SAFETY: the program is read by the kernel during the call; no_new_privs
-        // is set by Landlock's apply already, and again here in case.
-        unsafe {
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-            if libc::syscall(libc::SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0u32, &prog as *const Prog) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn run_filter(filter: &[Insn], arch: u32, nr: u32, args: [u32; 4]) -> u32 {
-        let mut pc = 0usize;
-        let mut acc = 0u32;
-        loop {
-            let i = filter[pc];
-            match i.code {
-                LD_W_ABS => {
-                    acc = match i.k {
-                        NR => nr,
-                        ARCH_AT => arch,
-                        ARG0 => args[0],
-                        ARG1 => args[1],
-                        ARG2 => args[2],
-                        ARG3 => args[3],
-                        k => panic!("loads {k}"),
-                    };
-                    pc += 1;
-                }
-                ALU_AND_K => {
-                    acc &= i.k;
-                    pc += 1;
-                }
-                JEQ_K => pc += 1 + if acc == i.k { i.jt } else { i.jf } as usize,
-                JSET_K => pc += 1 + if acc & i.k != 0 { i.jt } else { i.jf } as usize,
-                RET_K => return i.k,
-                code => panic!("op {code:#x}"),
-            }
-        }
-    }
-
-    /// A user and network namespace of the run's own, as made in the child.
-    struct UserNs {
-        uid_map: Vec<u8>,
-        gid_map: Vec<u8>,
-        /// The proxy's port on its own loopback, and the socket its
-        /// listening socket goes back to the node on.
-        listen: Option<(u16, RawFd)>,
-    }
-
-    /// Everything the child applies to itself before it runs its program.
-    pub(crate) struct ChildPlan {
-        landlock: Plan,
-        filter: Vec<Insn>,
-        userns: Option<UserNs>,
-    }
-
-    fn maps() -> (Vec<u8>, Vec<u8>) {
-        // SAFETY: getuid and getgid cannot fail.
-        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        (format!("{uid} {uid} 1\n").into_bytes(), format!("{gid} {gid} 1\n").into_bytes())
+        run_plan(&policy, abi)
     }
 
     /// The plan for a proxied run held as `egress` says. For a namespace
@@ -2123,251 +1612,17 @@ pub(crate) mod linux {
         let landlock = plan(confine, egress.net(), egress.port())?;
         let userns = match egress.net() {
             Net::UserNetns => {
-                let (uid_map, gid_map) = maps();
                 let listen = match (egress.port(), egress.arm()?) {
                     (Some(port), Some(sock)) => Some((port, sock)),
                     _ => None,
                 };
-                Some(UserNs { uid_map, gid_map, listen })
+                Some(UserNs::new(listen))
             }
             Net::LandlockTcp => None,
             Net::Seatbelt => return Err("Seatbelt is macOS's: a call from elsewhere is never run unconfined".into()),
             Net::AppContainer => return Err("AppContainer is Windows': a call from elsewhere is never run unconfined".into()),
         };
         Ok(ChildPlan { landlock, filter: filter(), userns })
-    }
-
-    fn check(rc: libc::c_int) -> std::io::Result<()> {
-        if rc < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
-    }
-
-    /// Writes `bytes` to the file at `path` (NUL-terminated): system calls alone.
-    fn write_file(path: &std::ffi::CStr, bytes: &[u8]) -> std::io::Result<()> {
-        // SAFETY: open(2), write(2) and close(2) of a static path and bytes made before the fork.
-        unsafe {
-            let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-            check(fd)?;
-            let wrote = libc::write(fd, bytes.as_ptr().cast(), bytes.len());
-            let err = std::io::Error::last_os_error();
-            libc::close(fd);
-            if wrote != bytes.len() as isize {
-                return Err(err);
-            }
-        }
-        Ok(())
-    }
-
-    /// `ifreq` as `SIOCGIFFLAGS` reads it: a name and its flags.
-    #[repr(C)]
-    struct IfFlags {
-        name: [u8; 16],
-        flags: libc::c_short,
-        _rest: [u8; 22],
-    }
-
-    /// The namespace's own loopback, up.
-    fn loopback_up() -> std::io::Result<()> {
-        // SAFETY: a socket, two ioctls on a struct on the stack, and close.
-        unsafe {
-            let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
-            check(fd)?;
-            let mut ifr = IfFlags { name: [0; 16], flags: 0, _rest: [0; 22] };
-            ifr.name[..2].copy_from_slice(b"lo");
-            let mut rc = libc::ioctl(fd, libc::SIOCGIFFLAGS as _, &mut ifr as *mut IfFlags);
-            if rc == 0 {
-                ifr.flags |= libc::IFF_UP as libc::c_short;
-                rc = libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &mut ifr as *mut IfFlags);
-            }
-            let err = std::io::Error::last_os_error();
-            libc::close(fd);
-            if rc != 0 {
-                return Err(err);
-            }
-        }
-        Ok(())
-    }
-
-    /// A user and network namespace, the caller's own ids mapped in it.
-    fn unshare_net(uid_map: &[u8], gid_map: &[u8]) -> std::io::Result<()> {
-        // SAFETY: unshare(2) of this (single-threaded, forked) process.
-        check(unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) })?;
-        write_file(c"/proc/self/setgroups", b"deny")?;
-        write_file(c"/proc/self/uid_map", uid_map)?;
-        write_file(c"/proc/self/gid_map", gid_map)
-    }
-
-    /// The proxy's listening socket on `127.0.0.1:port` in this namespace,
-    /// sent to the node on `sock` without waiting (the kernel holds any
-    /// early connection in its backlog until the node accepts), then closed
-    /// here with `sock`.
-    fn listen_and_send(port: u16, sock: RawFd) -> std::io::Result<()> {
-        // SAFETY: socket, bind, listen, sendmsg and close on data on the stack.
-        unsafe {
-            let ln = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
-            check(ln)?;
-            let addr = libc::sockaddr_in { sin_family: libc::AF_INET as libc::sa_family_t, sin_port: port.to_be(), sin_addr: libc::in_addr { s_addr: u32::from_be_bytes([127, 0, 0, 1]).to_be() }, sin_zero: [0; 8] };
-            let mut rc = libc::bind(ln, (&addr as *const libc::sockaddr_in).cast(), std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t);
-            if rc == 0 {
-                rc = libc::listen(ln, 64);
-            }
-            if rc == 0 {
-                let mut byte = [0u8; 1];
-                let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
-                let mut space = [0u64; 4];
-                let mut msg: libc::msghdr = std::mem::zeroed();
-                msg.msg_iov = &mut iov;
-                msg.msg_iovlen = 1;
-                msg.msg_control = space.as_mut_ptr().cast();
-                msg.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as u32) as _;
-                let cmsg = libc::CMSG_FIRSTHDR(&msg);
-                (*cmsg).cmsg_level = libc::SOL_SOCKET;
-                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-                (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<libc::c_int>() as u32) as _;
-                std::ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast::<libc::c_int>(), ln);
-                rc = if libc::sendmsg(sock, &msg, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) == 1 { 0 } else { -1 };
-            }
-            let err = std::io::Error::last_os_error();
-            libc::close(ln);
-            libc::close(sock);
-            if rc != 0 {
-                return Err(err);
-            }
-        }
-        Ok(())
-    }
-
-    /// No capability left to gain on exec (a run as root keeps none).
-    fn drop_capabilities() {
-        // SAFETY: prctl on this process; a capability it cannot drop (not
-        // root, none to drop) is left as it is.
-        unsafe {
-            for cap in 0..64 {
-                libc::prctl(libc::PR_CAPBSET_DROP, cap, 0, 0, 0);
-            }
-            libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
-        }
-    }
-
-    /// Applies `plan` to this process between fork and exec: its namespace
-    /// (its loopback up and the proxy's socket sent to the node), its
-    /// capabilities dropped, Landlock, then the seccomp filter. System
-    /// calls alone, on data made before the fork; any failure and the
-    /// program never runs.
-    pub(crate) fn enter(plan: &ChildPlan) -> std::io::Result<()> {
-        if let Some(ns) = &plan.userns {
-            unshare_net(&ns.uid_map, &ns.gid_map)?;
-            if let Some((port, sock)) = ns.listen {
-                loopback_up()?;
-                listen_and_send(port, sock)?;
-            }
-        }
-        drop_capabilities();
-        apply(&plan.landlock)?;
-        close_inherited()?;
-        seccomp(&plan.filter)
-    }
-
-    /// Every descriptor but stdio closed on exec: one the node inherited
-    /// without `O_CLOEXEC` (an `AF_UNIX` one above all, or a file no path
-    /// rule holds once it is open) never reaches the program. Where the call
-    /// is refused (a container's own filter), each is marked by itself; when
-    /// that cannot be done either, an error, and the program never runs.
-    fn close_inherited() -> std::io::Result<()> {
-        const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-        // SAFETY: close_range(2) on this process's own descriptor table.
-        if unsafe { libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC) } == 0 {
-            return Ok(());
-        }
-        cloexec_each()
-    }
-
-    /// The most descriptors [`cloexec_each`] goes through.
-    const DESCRIPTORS_MOST: libc::rlim_t = 1 << 20;
-
-    /// Every descriptor but stdio this process may have open marked to close
-    /// on exec, one at a time: system calls alone, so it may run between
-    /// fork and exec. An error where the limit on them is not known, or too
-    /// high to go through.
-    pub(crate) fn cloexec_each() -> std::io::Result<()> {
-        // SAFETY: getrlimit into a struct on the stack; fcntl on this
-        // process's own descriptors, one not open answered with EBADF.
-        unsafe {
-            let mut limit: libc::rlimit = std::mem::zeroed();
-            check(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
-            if limit.rlim_cur > DESCRIPTORS_MOST {
-                return Err(std::io::Error::from_raw_os_error(libc::EMFILE));
-            }
-            for fd in 3..limit.rlim_cur as libc::c_int {
-                if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
-                    let err = std::io::Error::last_os_error();
-                    if err.raw_os_error() != Some(libc::EBADF) {
-                        return Err(err);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// The listening socket a child made in its own namespace, as it sent
-    /// it on `sock` before it ran its program.
-    pub(crate) fn received_listener(sock: &OwnedFd) -> std::io::Result<std::net::TcpListener> {
-        let mut byte = [0u8; 1];
-        let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
-        let mut space = [0u64; 4];
-        // SAFETY: recvmsg into buffers on the stack; a descriptor received
-        // is owned below.
-        unsafe {
-            let mut msg: libc::msghdr = std::mem::zeroed();
-            msg.msg_iov = &mut iov;
-            msg.msg_iovlen = 1;
-            msg.msg_control = space.as_mut_ptr().cast();
-            msg.msg_controllen = std::mem::size_of_val(&space) as _;
-            if libc::recvmsg(sock.as_raw_fd(), &mut msg, libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC) < 1 {
-                return Err(std::io::Error::other("the run sent no listening socket"));
-            }
-            let cmsg = libc::CMSG_FIRSTHDR(&msg);
-            if cmsg.is_null() || (*cmsg).cmsg_level != libc::SOL_SOCKET || (*cmsg).cmsg_type != libc::SCM_RIGHTS {
-                return Err(std::io::Error::other("the run sent no listening socket"));
-            }
-            let fd = std::ptr::read_unaligned(libc::CMSG_DATA(cmsg).cast::<libc::c_int>());
-            if fd < 0 {
-                return Err(std::io::Error::other("the run sent no listening socket"));
-            }
-            Ok(std::net::TcpListener::from(OwnedFd::from_raw_fd(fd)))
-        }
-    }
-
-    /// Whether this kernel gives an unprivileged process a user and
-    /// network namespace whose loopback it can bring up: tried once, in a
-    /// child forked for it alone.
-    pub(crate) fn userns_works() -> bool {
-        static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *WORKS.get_or_init(|| {
-            let (uid_map, gid_map) = maps();
-            // SAFETY: the child makes system calls alone and leaves with
-            // _exit; the parent waits for it by its pid.
-            unsafe {
-                match libc::fork() {
-                    -1 => false,
-                    0 => {
-                        let ok = unshare_net(&uid_map, &gid_map).and_then(|()| loopback_up()).is_ok();
-                        libc::_exit(if ok { 0 } else { 1 });
-                    }
-                    pid => {
-                        let mut status = 0;
-                        loop {
-                            if libc::waitpid(pid, &mut status, 0) == pid {
-                                break libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
-                            }
-                            if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                                break false;
-                            }
-                        }
-                    }
-                }
-            }
-        })
     }
 
     /// The command a proxied run starts on Linux: its program, its child
@@ -2383,122 +1638,6 @@ pub(crate) mod linux {
             command.pre_exec(move || enter(&plan));
         }
         Ok(command)
-    }
-
-    /// What a child held by [`held_reader`] or [`held_probe`] may do with a
-    /// path and all below it.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub(crate) enum Access {
-        /// Listed alone: the names in it and below it, no file's text.
-        List,
-        /// Read, never run from.
-        Read,
-        /// Read, and run from.
-        ReadRun,
-        /// Read, written and run from; no device made.
-        Write,
-        /// Everything its user may do there.
-        All,
-    }
-
-    /// One path a child may reach. `dir` says whether it is a folder: known
-    /// already, so it is never asked of a mount that may not answer.
-    #[derive(Clone, Debug)]
-    pub(crate) struct Grant {
-        pub(crate) path: PathBuf,
-        pub(crate) dir: bool,
-        pub(crate) access: Access,
-    }
-
-    /// What a reader or a probe is held to ([`crate::data_walls`]), made
-    /// ready before the fork: its files, and for a reader its system calls.
-    pub(crate) struct Held {
-        landlock: Plan,
-        filter: Option<Vec<Insn>>,
-    }
-
-    /// The least Landlock ABI a reader or a probe is held with: before 3
-    /// (Linux 6.2) a file is still cut short, by path or by opening it so,
-    /// whatever the rules say.
-    pub(crate) const HELD_ABI: i64 = 3;
-
-    /// A ruleset of files alone (its network left as it is) on a kernel that
-    /// speaks `abi`: `grants`, and the few devices every program reads and
-    /// writes. `own_proc`: its own process's `/proc` entry too.
-    pub(crate) fn files_plan(grants: &[Grant], scoped: u64, own_proc: bool, abi: i64) -> Result<Plan, String> {
-        if abi < HELD_ABI {
-            return Err("this machine's kernel cannot keep Pill's data from it (Linux 6.2 or later, with landlock among its security modules): it is never run unconfined".into());
-        }
-        let fs = handled_fs(abi);
-        let size = match abi {
-            ..=3 => 8,
-            4 | 5 => 16,
-            _ => std::mem::size_of::<RulesetAttr>(),
-        };
-        let mut rules = Vec::new();
-        for path in DEVICES.iter().map(Path::new).filter(|path| path.exists()) {
-            rules.push(rule(path, READ_FILE | WRITE_FILE | IOCTL_DEV, fs)?);
-        }
-        for grant in grants {
-            let access = match grant.access {
-                Access::List => READ_DIR,
-                Access::Read => READ_DATA,
-                Access::ReadRun => READ_DATA | EXECUTE,
-                Access::Write => WRITE_NO_EXEC | EXECUTE,
-                Access::All => u64::MAX,
-            };
-            let access = access & fs & if grant.dir { u64::MAX } else { FILE_RIGHTS };
-            let path = CString::new(grant.path.as_os_str().as_bytes()).map_err(|_| format!("{} has a NUL in it", grant.path.display()))?;
-            rules.push(Rule { path, access });
-        }
-        if own_proc {
-            // Opened in the child, so it is the child's own.
-            rules.push(Rule { path: c"/proc/self".into(), access: READ_DATA & fs });
-        }
-        Ok(Plan { fs, net: 0, scoped: if abi >= 6 { scoped } else { 0 }, size, rules, connect: Vec::new() })
-    }
-
-    /// A reader held to `grants`: no abstract socket or signal outside it
-    /// (ABI 6), its own process's `/proc` entry, and [`reader_filter`].
-    /// Refused where the kernel cannot hold it ([`HELD_ABI`]).
-    pub(crate) fn held_reader(grants: &[Grant]) -> Result<Held, String> {
-        Ok(Held { landlock: files_plan(grants, SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL, true, abi())?, filter: Some(reader_filter()) })
-    }
-
-    /// A probe held to `grants`, its system calls as they are.
-    pub(crate) fn held_probe(grants: &[Grant]) -> Result<Held, String> {
-        Ok(Held { landlock: files_plan(grants, 0, false, abi())?, filter: None })
-    }
-
-    /// Applies `held` to this process between fork and exec, as [`enter`]
-    /// does a proxied run's: system calls alone, and any failure and the
-    /// program never runs. Neither keeps a descriptor of the node's; a reader
-    /// keeps no capability either.
-    pub(crate) fn enter_held(held: &Held) -> std::io::Result<()> {
-        if held.filter.is_some() {
-            drop_capabilities();
-        }
-        apply(&held.landlock)?;
-        close_inherited()?;
-        if let Some(filter) = &held.filter {
-            seccomp(filter)?;
-        }
-        Ok(())
-    }
-
-    /// The rules `plan` holds, for a test: each path and what it may do.
-    #[cfg(test)]
-    pub(crate) fn rules_of(plan: &Plan) -> Vec<(PathBuf, u64)> {
-        plan.rules.iter().map(|rule| (PathBuf::from(std::ffi::OsStr::from_bytes(rule.path.as_bytes())), rule.access)).collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) const RIGHTS: (u64, u64, u64) = (EXECUTE, READ_FILE, WRITE_FILE);
-
-    /// The ports `plan` lets it connect to, and whether TCP is held at all.
-    #[cfg(test)]
-    pub(crate) fn ports_of(plan: &Plan) -> (Vec<u64>, bool) {
-        (plan.connect.clone(), plan.net != 0)
     }
 }
 

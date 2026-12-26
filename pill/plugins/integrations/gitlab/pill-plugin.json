@@ -142,6 +142,11 @@
         "name": "Browser sign-in",
         "note": "Approve the GitLab CLI in your browser with a one-time code",
         "flow": "device_code",
+        "permissions": {
+          "read_only": ["Read projects, merge requests and issues", "Read pipelines, job logs and releases", "See labels, milestones and pipeline schedules"],
+          "standard": ["Change code, merge requests, issues and pipelines", "Publish releases, and change labels and milestones", "Delete projects and releases", "Manage members, variables, keys and access tokens", "From sandboxes and other machines: read only"],
+          "admin": ["Change code, merge requests, issues and pipelines", "Publish releases, and change labels and milestones", "Delete projects and releases", "Manage members, variables, keys and access tokens", "From sandboxes and other machines: read only"]
+        },
         "fields": [{ "name": "host", "label": "Server", "type": "host", "env": "GITLAB_HOST", "default": "gitlab.com", "hint": "Your own GitLab's name, if you run one." }],
         "oauth": { "device_url": "https://{host}/oauth/authorize_device", "token_url": "https://{host}/oauth/token", "client_id": "41d48f9422ebd655dd9cf2947d6979681dfaddc6d0c56f7628f6ada59559af1e", "scopes": ["openid", "profile", "read_user", "write_repository", "api"] },
         "login_args": ["auth", "login", "--device", "--insecure-storage"],
@@ -159,7 +164,8 @@
             "env": "GITLAB_TOKEN",
             "label": "Personal access token",
             "create_url": "https://{host}/-/user_settings/personal_access_tokens",
-            "permissions": { "read_only": ["read_api", "read_repository"], "standard": ["api", "read_repository", "write_repository"], "admin": ["api", "write_repository", "admin_mode"] },
+            "create_note": "Choose Generate token, then Legacy token.",
+            "permissions": { "read_only": ["Read API: projects, issues and merge requests", "Read repository: code and files"], "standard": ["API: full read and write access", "Read repository: code and files", "Write repository: push code"], "admin": ["API: full read and write access", "Write repository: push code", "Admin mode: act as an administrator"] },
             "placeholder": "glpat-..."
           }
         ],

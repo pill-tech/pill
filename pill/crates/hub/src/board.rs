@@ -49,7 +49,7 @@ use pill_proto::command::Expect;
 use pill_proto::reads::{BoardGrantsExplain, BoardListChannels, BoardOnProject, BoardReadArgs, BoardSearchArgs, BoardStatsArgs, BoardTasksArgs};
 use pill_proto::{
     actor_key, member_may, Actor, Applied, BoardPerm, BoardReason, BoardScope, BoardTaskClaim, ClaimGrant, Millis, Output, ProjectId, Rejected,
-    TaskState, Thread, ThreadId,
+    Shown, TaskState, Thread, ThreadId,
 };
 use pill_record::{BoardQuery, ReadGate, RecordStore};
 use serde::{Deserialize, Serialize};
@@ -480,8 +480,10 @@ fn fill_claim(map: &mut serde_json::Map<String, Value>, grant: &ClaimGrant) -> b
 }
 
 /// A board command on its way in: shaped, its claim filled in, waited on
-/// when it asks to wait, and its claim kept once it is answered.
-pub(crate) async fn send(way: &WayIn, actor: Actor, id: Option<String>, name: &str, mut args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
+/// when it asks to wait, and its claim kept once it is answered. The record
+/// is told what its sender `shown` the hub, as of any other command: who it
+/// wakes keeps that mark.
+pub(crate) async fn send(way: &WayIn, shown: Shown, actor: Actor, id: Option<String>, name: &str, mut args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
     if matches!(actor, Actor::Member { .. }) && !member_may(name) {
         let why = match pill_proto::board_perm_of(name) {
             Some(BoardPerm::Claim) => "members seed and settle tasks; agents hold the leases",
@@ -525,9 +527,9 @@ pub(crate) async fn send(way: &WayIn, actor: Actor, id: Option<String>, name: &s
         way.board.take(&actor_key(&actor), way.clock.now()).map_err(rate_limited)?;
     }
     let answer = if name == "board.task_claim" {
-        claim(way, &actor, id, args, expect).await
+        claim(way, shown, &actor, id, args, expect).await
     } else {
-        way.send_now(actor.clone(), id, name, args, expect).await
+        way.send_now_shown(shown, actor.clone(), id, name, args, expect).await
     };
     if let Some(thread) = &thread {
         match &answer {
@@ -619,20 +621,20 @@ async fn restore(way: &WayIn) {
 /// the hub's alone and never goes to the record (B93): a node sends a long
 /// poll again after a reconnect asking only for the wait it has left, and
 /// that must be the same command under the same id, never `id_reused`.
-async fn claim(way: &WayIn, actor: &Actor, id: Option<String>, mut args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
+async fn claim(way: &WayIn, shown: Shown, actor: &Actor, id: Option<String>, mut args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
     let asked: BoardTaskClaim = crate::tool_args::from_args(args.clone()).map_err(|err| Rejected::invalid(format!("`board.task_claim`: {err}")))?;
     if let Some(map) = args.as_object_mut() {
         map.remove("wait");
     }
     let wait = asked.wait.unwrap_or(0).min(CLAIM_WAIT_MOST);
     if wait == 0 || asked.seq.is_some() {
-        return way.send_now(actor.clone(), id, "board.task_claim", args, expect).await;
+        return way.send_now_shown(shown, actor.clone(), id, "board.task_claim", args, expect).await;
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(wait));
     let project = match reader(&way.record, actor, asked.project.clone()).await {
         Ok(who) => who.project,
         // Refused as the record refuses it.
-        Err(_) => return way.send_now(actor.clone(), id, "board.task_claim", args, expect).await,
+        Err(_) => return way.send_now_shown(shown, actor.clone(), id, "board.task_claim", args, expect).await,
     };
     let key = line_key(&project, &asked);
     claim_in_line(&way.board, key, deadline, way.record.follow(), |_| {
@@ -640,7 +642,7 @@ async fn claim(way: &WayIn, actor: &Actor, id: Option<String>, mut args: Value, 
         // next try is the same command again, and the try that claims is
         // kept under the id the call gave. The same claim asked for again
         // (its idempotency key, or the call sent again) is that claim.
-        way.send_now(actor.clone(), id.clone(), "board.task_claim", args.clone(), expect.clone())
+        way.send_now_shown(shown.clone(), actor.clone(), id.clone(), "board.task_claim", args.clone(), expect.clone())
     })
     .await
 }
@@ -1762,6 +1764,11 @@ pub fn read<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, act
     // tool (`pill_proto::reads::VIEW_OFFER_READS`).
     if pill_proto::reads::VIEW_OFFER_READS.contains(&name) {
         return built_on_heap(|| crate::view_offers::read(record, with, actor, name, args));
+    }
+    // An agent-made secret's earlier versions (AVW-1): the owner's Vault
+    // screen's alone, never a tool (`pill_proto::reads::APP_ONLY_READS`).
+    if name == pill_proto::reads::SECRET_HISTORY_READ {
+        return built_on_heap(|| crate::vault_store::history(with, actor, args));
     }
     if sent_to_reads(name) {
         let args = if args.is_null() { json!({}) } else { args };

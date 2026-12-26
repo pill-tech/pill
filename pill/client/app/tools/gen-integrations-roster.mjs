@@ -196,10 +196,9 @@ const input = (f) => pick(f, INPUT);
 const PAIR = ["extension_name", "stores_label", "stores", "enable_instructions", "pair_instructions", "pair_note", "pair_ttl_secs", "verify_poll_ms", "test_note", "trust_disclosure"];
 
 function way(a) {
-  const w = pick(a, ["id", "name", "note", "flow", "preset", "os_permissions", "requires_integrations", "account_from", "local_secret_import", "telegram_auth", "os_support", "scan_hint"]);
+  const w = pick(a, ["id", "name", "note", "flow", "preset", "os_permissions", "requires_integrations", "account_from", "local_secret_import", "telegram_auth", "os_support", "scan_hint", "permissions"]);
   if (Array.isArray(a.fields)) w.fields = a.fields.map(input);
   if (Array.isArray(a.secrets)) w.secrets = a.secrets.map(input);
-  if (a.oauth?.scopes) w.scopes = a.oauth.scopes;
   // The hub signs it in itself (`AuthWay::hub_pkce`): the sheet runs the hub's sign-in, then the program's test.
   if (a.flow === "oauth_pkce" && (a.oauth?.authorize_url || a.oauth?.discovery_url) && a.oauth?.token_env && !(a.login_args ?? []).length) {
     w.hub_signin = true;
@@ -250,7 +249,12 @@ function trim(m, folder) {
   out.runtime = pick(rt, ["mode", "command", "remote_mcp_url", "os_support", "execution_locality", "capability_tiers", "per_machine", "proxy_allowed", "proxy_opt_in", "proxy_max_tier"]);
   // How the program gets onto a machine, by its strategy alone: what "Version" says of it (`versionSays`).
   if (m.install?.strategy) out.install = { strategy: m.install.strategy };
-  if (Array.isArray(m.triggers)) out.triggers = m.triggers.map((t) => pick(t, ["id", "name", "kind", "poll_interval_secs", "description"]));
+  if (Array.isArray(m.triggers))
+    out.triggers = m.triggers.map((t) => {
+      // Of its parameters, those it cannot run without, by name: Settings asks for none (`listedTriggers`).
+      const needs = Object.entries(t.params ?? {}).filter(([, p]) => p.required === true);
+      return { ...pick(t, ["id", "name", "kind", "poll_interval_secs", "description", "subscription_only"]), ...(needs.length ? { params: Object.fromEntries(needs.map(([name]) => [name, { required: true }])) } : {}) };
+    });
   const a = m.auth ?? {};
   out.auth = way(a);
   if (Array.isArray(a.providers)) {

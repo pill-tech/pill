@@ -55,6 +55,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read records and their comments", "See your workspaces, bases, tables and fields"],
+      "standard": ["Read records, comments and base structure", "Add, change and delete records", "Create and change bases, tables, fields, interfaces and automations", "Delete tables, interfaces, pages and turned-off automations", "Comment on records and submit forms"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "scopes": {

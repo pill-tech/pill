@@ -970,6 +970,7 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
     let request = zeron_proto::RunRequest {
         mcp: None,
         prompt: "please fix the login flow".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -1021,6 +1022,7 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
     let request = zeron_proto::RunRequest {
         mcp: None,
         prompt: "another request".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

@@ -849,10 +849,13 @@ hub_provision() {
   echo "pill hub $version is running at http://$clients/"
   echo "  data:    $hub_data (back it up: record.db, and master.key when the hub keeps its key there)"
   echo "  status:  $(hub_status)"
-  said="$(hub_as env "PILL_HUB_DATA=$hub_data" "$install_dir/pill-hub" cmd device.pair_link '{}' 2>/dev/null)" || said=""
+  said="$(hub_as env "PILL_HUB_DATA=$hub_data" "$install_dir/pill-hub" cmd device.pair_link '{}' 2>/dev/null)" || :
   link="$(printf '%s\n' "$said" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p' | head -n 1)"
   if [ -n "$link" ]; then
     echo "  pair:    $link (once, for a little while)"
+  elif [[ "$said" == *"already paired"* ]]; then
+    # The hub pairs the first device from here; each later one is let in by a paired one.
+    echo "  pair:    a device is paired already: add another in Pill, Settings, Devices"
   else
     printf '  pair:    PILL_HUB_DATA=%q %q cmd device.pair_link %q\n' "$hub_data" "$install_dir/pill-hub" '{}'
   fi
@@ -1373,11 +1376,38 @@ place_bins() { # <unpacked release> <install dir>
   done
 }
 
+# Everything in the tarball is under its one folder, and stays there once it
+# is unpacked: no name with `..`, no link to a whole path or up (nothing is
+# then written or read through one outside), and nothing but files, folders
+# and links. What tar says of each entry (`-v`) starts with its kind, and
+# names a link's target after ` -> ` (a hard link's after ` link to `).
+safe_tarball() { # <tarball> <its folder's name>
+  local name entry target
+  name="$(basename "$1")"
+  tar -tzf "$1" | while IFS= read -r entry; do
+    case "$entry" in "$2" | "$2"/*) case "$entry" in *..*) die "$name holds an unsafe path" ;; esac ;; *) die "$name holds a path outside $2/" ;; esac
+  done || return 1
+  LC_ALL=C tar -tvzf "$1" | while IFS= read -r entry; do
+    case "$entry" in
+      -* | d*) ;;
+      l*)
+        target="${entry#* -> }"
+        [ "$target" != "$entry" ] || die "$name holds a link that says no target"
+        # Two arrows: which one names the target cannot be told.
+        case "$target" in "" | /* | *..* | *\\* | *" -> "*) die "$name holds a link that leads out of it" ;; esac
+        ;;
+      h*)
+        target="${entry#* link to }"
+        case "$target" in *..* | *" link to "*) die "$name holds a link that leads out of it" ;; "$2"/*) ;; *) die "$name holds a link that leads out of it" ;; esac
+        ;;
+      *) die "$name holds something that is no file, folder or link" ;;
+    esac
+  done || return 1
+}
+
 # 4. Only now unpacked, checked, and moved into place.
 top="${name%.tar.gz}"
-tar -tzf "$tmp/$name" | while IFS= read -r entry; do
-  case "$entry" in "$top" | "$top"/*) case "$entry" in *..*) die "$name holds an unsafe path" ;; esac ;; *) die "$name holds a path outside $top/" ;; esac
-done
+safe_tarball "$tmp/$name" "$top" || exit 1
 mkdir -p "$tmp/x"
 tar -xzf "$tmp/$name" -C "$tmp/x"
 src="$tmp/x/$top"

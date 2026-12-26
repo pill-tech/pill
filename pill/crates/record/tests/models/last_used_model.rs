@@ -358,9 +358,28 @@ fn an_assistants_chosen_model_that_no_longer_runs_is_to_be_picked_again() {
     w.ok(w.member(), command("workspace.set_assistant_model", json!({ "model": "chosen", "harness": "another harness" })));
     assert_eq!(row(&w, &mine).model.as_deref(), Some("chosen"), "the premise");
     assert!(!w.store.no_model_resolves(&mine).unwrap());
+    assert!(w.store.assistant_resolves().unwrap() && w.store.assistant_own_runs().unwrap());
     w.ok(w.member(), command("account.turn_off", json!({ "account": "another account" })));
     assert_eq!(default_of(&w), is("first", None), "the premise: another runs");
     assert!(w.store.no_model_resolves(&mine).unwrap(), "never read as resolved for it");
+    assert!(!w.store.assistant_resolves().unwrap() && !w.store.assistant_own_runs().unwrap(), "the app holds a send back");
+    // A default he picked stands in for a thread that names no model, never
+    // for the one there already, which keeps its copy of the one that went.
+    set_default(&mut w, "first");
+    assert!(w.store.assistant_resolves().unwrap(), "a new thread has one");
+    assert!(!w.store.assistant_own_runs().unwrap(), "the app holds a send to his back");
+    assert_eq!(row(&w, &mine).model.as_deref(), Some("chosen"));
+    assert!(w.store.no_model_resolves(&mine).unwrap(), "as its next turn would wait");
+}
+
+/// With no model chosen for the Assistant, it has one to run on as soon as
+/// any runs.
+#[test]
+fn an_assistant_with_none_chosen_resolves_once_a_model_runs() {
+    let mut w = World::new();
+    assert!(!w.store.assistant_resolves().unwrap());
+    a_model_comes(&mut w, "first");
+    assert!(w.store.assistant_resolves().unwrap());
 }
 
 /// A new conversation is left with no model too, where the one he chose for
@@ -428,6 +447,24 @@ fn a_yes_drops_an_effort_no_longer_offered() {
     let made = asked_for(&says_yes(&mut w, &ask)).id.expect("made");
     let hive = w.store.find::<Role>(w.project_role(&made, ProjectRole::Hive).as_str()).unwrap().unwrap();
     assert_eq!((hive.model.as_deref(), hive.effort), (Some("first"), None));
+}
+
+/// The same for a team proposed with `project.propose`: the yes makes the
+/// project, its Hive and workhorse each on the model he agreed, with no
+/// effort it lacks and any it still offers.
+#[test]
+fn a_yes_to_a_proposal_drops_an_effort_no_longer_offered() {
+    let mut w = with_models(&["first", "second"]);
+    let home = used(&mut w, None, "first", None);
+    let team = json!({ "name": "Gong", "context": "He asked for one.", "hive": { "model": { "model": "first", "effort": "high" } }, "workhorse": { "model": { "model": "second", "effort": "high" } } });
+    let ask = raised(&w.ok(World::agent(&home), command("project.propose", team)));
+    w.ok(w.member(), Command::ModelUpdate(ModelUpdate { model: "first".into(), names: None, efforts: Some(vec!["low".into()]), accounts: None }));
+    says_yes(&mut w, &ask);
+    let made = w.store.all::<Project>().unwrap().into_iter().find(|p| p.name == "Gong").expect("made").id;
+    let role = |kind| w.store.find::<Role>(w.project_role(&made, kind).as_str()).unwrap().unwrap();
+    let (hive, workhorse) = (role(ProjectRole::Hive), role(ProjectRole::Workhorse));
+    assert_eq!((hive.model.as_deref(), hive.effort), (Some("first"), None));
+    assert_eq!((workhorse.model.as_deref(), workhorse.effort.as_deref()), (Some("second"), Some("high")));
 }
 
 /// P2-4: a model gone since the ask closes it on the yes: nothing is made,

@@ -34,12 +34,13 @@ use std::time::{Duration, Instant};
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::http::header::{
-    HeaderName, HeaderValue, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST,
-    RETRY_AFTER, TRANSFER_ENCODING,
+    HeaderName, HeaderValue, ACCEPT_ENCODING, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE,
+    HOST, RETRY_AFTER, TRANSFER_ENCODING,
 };
 use hyper::http::request::Parts;
-use hyper::http::{Method, StatusCode};
+use hyper::http::{HeaderMap, Method, StatusCode};
 use hyper::{Request, Response};
+use pill_proto::sandbox_tunnel::{connection_names, is_one_hop};
 use pill_proto::{AccountState, Millis};
 use tokio::sync::mpsc;
 
@@ -100,18 +101,24 @@ const PEEK_ATTEMPTS: u32 = 2;
 /// has answered, its stream is given the whole silence a stream may keep.
 const FAILOVER_FIRST_BYTE: Duration = Duration::from_secs(60);
 
-/// Headers that belong to one connection and are not passed on.
-const HOP: &[&str] = &[
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
+/// Takes out the headers that belong to one connection and are not passed
+/// on: the standard ones, and any `Connection` names (RFC 9110, 7.6.1), as
+/// every tunnel of Pill's tells them ([`is_one_hop`]). The length of the body
+/// stays, for whoever sends it to say or drop.
+fn strip_hops(headers: &mut HeaderMap) {
+    let named = connection_names(headers.get_all(CONNECTION).iter().map(HeaderValue::as_bytes));
+    let gone: Vec<HeaderName> = headers.keys().filter(|name| **name != CONTENT_LENGTH && is_one_hop(name.as_str(), &named)).cloned().collect();
+    for name in gone {
+        headers.remove(name);
+    }
+}
+
+/// Whether a header says where a request came from, by way of what: this
+/// machine's business and never a provider's, and never a caller's to make up.
+fn says_whence(name: &HeaderName) -> bool {
+    let name = name.as_str();
+    matches!(name, "forwarded" | "via" | "x-real-ip") || name.starts_with("x-forwarded-")
+}
 
 // ------------------------------------------------------------------- answer
 
@@ -2296,8 +2303,10 @@ async fn send(
         ));
     }
     let mut headers = parts.headers.clone();
-    for name in HOP {
-        headers.remove(*name);
+    strip_hops(&mut headers);
+    let whence: Vec<HeaderName> = headers.keys().filter(|name| says_whence(name)).cloned().collect();
+    for name in whence {
+        headers.remove(name);
     }
     headers.remove(HOST);
     headers.remove(CONTENT_LENGTH);
@@ -2476,9 +2485,7 @@ fn pass_on(
 ) -> Response<AnswerBody> {
     let core = worker.core.clone();
     let (mut head, body) = response.into_parts();
-    for name in HOP {
-        head.headers.remove(*name);
-    }
+    strip_hops(&mut head.headers);
     let events = is_event_stream(&head.headers);
     if events {
         head.headers.remove(CONTENT_LENGTH);
@@ -2965,6 +2972,73 @@ mod tests {
         );
         assert_eq!(no_such_model("messages", "nothing-here", None), "no account that speaks `messages` serves a model named `nothing-here`");
         assert_eq!(no_such_model("messages", "nothing-here", Some("")), no_such_model("messages", "nothing-here", None));
+    }
+
+    // ------------------------------------------- one connection's headers
+
+    fn headers(all: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in all {
+            headers.append(HeaderName::from_bytes(name.as_bytes()).unwrap(), HeaderValue::from_str(value).unwrap());
+        }
+        headers
+    }
+
+    fn names(headers: &HeaderMap) -> Vec<&str> {
+        let mut names: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// What `Connection` names is one connection's too, in any case, on any
+    /// of its lines; the rest goes on, each value of it.
+    #[test]
+    fn a_header_connection_names_goes_no_further() {
+        let mut one = headers(&[
+            ("connection", "keep-alive, X-Internal-Auth"),
+            ("connection", " x-second ,,"),
+            ("keep-alive", "timeout=5"),
+            ("te", "trailers"),
+            ("transfer-encoding", "chunked"),
+            ("proxy-authorization", "Basic x"),
+            ("x-internal-auth", "secret"),
+            ("x-second", "1"),
+            ("anthropic-beta", "a"),
+            ("anthropic-beta", "b"),
+            ("content-length", "2"),
+            ("content-type", "application/json"),
+        ]);
+        one.append("x-opaque", HeaderValue::from_bytes(b"\xff\xfe").unwrap());
+        strip_hops(&mut one);
+        assert_eq!(names(&one), ["anthropic-beta", "content-length", "content-type", "x-opaque"]);
+        assert_eq!(one.get_all("anthropic-beta").iter().count(), 2);
+        assert_eq!(one["x-opaque"].as_bytes(), b"\xff\xfe");
+        // However many there are, one that is not that connection's goes on.
+        let mut many = headers(&[("connection", "x-named")]);
+        for n in 0..400 {
+            many.append("x-many", HeaderValue::from(n));
+            many.insert(HeaderName::try_from(format!("x-{n}")).unwrap(), HeaderValue::from(n));
+        }
+        many.append("x-last", HeaderValue::from_static("1"));
+        many.append("x-named", HeaderValue::from_static("1"));
+        strip_hops(&mut many);
+        assert!(many.contains_key("x-last") && many.contains_key("x-399") && !many.contains_key("x-named") && !many.contains_key("connection"));
+        assert_eq!((many.keys_len(), many.get_all("x-many").iter().count()), (402, 400));
+        // A value that is no text still names what it names.
+        let mut one = headers(&[("x-named", "1"), ("x-kept", "1")]);
+        one.append("connection", HeaderValue::from_bytes(b"\xff, x-named").unwrap());
+        strip_hops(&mut one);
+        assert_eq!(names(&one), ["x-kept"]);
+    }
+
+    #[test]
+    fn where_a_request_came_from_is_told_by_its_names() {
+        for name in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-client-cert", "X-Forwarded-Port", "via", "X-Real-IP"] {
+            assert!(says_whence(&HeaderName::from_bytes(name.as_bytes()).unwrap()), "{name}");
+        }
+        for name in ["x-forward", "forwarded-by", "x-via", "x-real-ip-x", "user-agent", "anthropic-version"] {
+            assert!(!says_whence(&HeaderName::from_bytes(name.as_bytes()).unwrap()), "{name}");
+        }
     }
 
     // ------------------------------------------- a context overflow, named

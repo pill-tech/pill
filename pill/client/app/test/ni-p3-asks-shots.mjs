@@ -51,6 +51,11 @@ const SHOTS = [
   ["od-edited", { surface: "inbox", state: "od-edited" }],
   ["od-invite", { surface: "inbox", state: "od-invite" }],
   ["od-sent", { surface: "inbox", state: "od-sent" }],
+  // On a hub that does not send a draft itself: its card from before NI-W5.
+  ["od-before-email", { surface: "inbox", state: "od-email", drafts: "before" }],
+  ["od-before-invite", { surface: "inbox", state: "od-invite", drafts: "before" }],
+  ["od-before-sent", { surface: "inbox", state: "od-sent", drafts: "before" }],
+  ["card-od-before-email", { surface: "card", state: "od-email", drafts: "before" }],
   ["pf-pandadoc", { surface: "inbox", state: "pf-pandadoc" }],
   ["pf-balanced", { surface: "inbox", state: "pf-balanced" }],
   ["pf-fault", { surface: "inbox", state: "pf-fault" }],
@@ -86,10 +91,10 @@ const AUDIT = `(() => {
   if (!scope.length) out.push("nothing drawn");
   // The member's edit (a recipient added, an attachment taken off, the subject changed in one go) is kept whole.
   if (/state=od-edited/.test(location.search)) {
-    const to = [...document.querySelectorAll(".nip-form > .nip-f:first-child .nip-to-n")].map((n) => n.textContent);
+    const to = document.querySelector(".nip-od .od-row[data-edit] .od-v")?.textContent.split(",").map((n) => n.trim()) ?? [];
     if (to.length !== 3 || !to.includes("lee.wong@northfield.example")) out.push("edit lost a recipient: " + to.join(","));
-    if (document.querySelector(".nip-f input[type=text]")?.value !== "Q4 renewal: signed order form") out.push("edit lost the subject");
-    if (document.querySelectorAll(".nip-att").length !== 1) out.push("edit lost the removed attachment");
+    if (document.querySelector(".nip-od textarea.od-title")?.value !== "Q4 renewal: signed order form") out.push("edit lost the subject");
+    if (document.querySelectorAll(".nip-od .od-file").length !== 1) out.push("edit lost the removed attachment");
   }
   for (const el of scope) {
     const r = el.getBoundingClientRect();
@@ -114,7 +119,7 @@ const AUDIT = `(() => {
     const okH = r.height + 0.5 >= need || (hits(x, y - need / 2 + 1) && hits(x, y + need / 2 - 1));
     const okW = r.width + 0.5 >= need || (hits(x - need / 2 + 1, y) && hits(x + need / 2 - 1, y));
     if (!okH || !okW) out.push("target under " + need + "px: " + (c.getAttribute("aria-label") || c.textContent.trim() || c.className) + " " + Math.round(r.width) + "x" + Math.round(r.height));
-  } else for (const c of document.querySelectorAll(".nip :is(button.u-btn, button.nip-file)")) {
+  } else for (const c of document.querySelectorAll(".nip :is(button.u-btn, button.nip-file, button.od-file-o)")) {
     const r = c.getBoundingClientRect();
     if (r.width && r.height + 0.5 < 32) out.push("target under 32px: " + c.textContent.trim() + " " + Math.round(r.height));
   }

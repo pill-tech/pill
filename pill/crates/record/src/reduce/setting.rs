@@ -1375,6 +1375,10 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::SecretSave(_)
         | Command::SecretDelete(_)
         | Command::SecretSetPolicy(_)
+        | Command::SecretStore(_)
+        | Command::SecretRestoreVersion(_)
+        | Command::SecretSetOwner(_)
+        | Command::HubVaultPolicyFirst(_)
         | Command::SecretIntakeLink(_)
         | Command::SecretTotpCode(_)
         | Command::SecretCardFill(_)
@@ -4116,6 +4120,9 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // (no project, an integration not connected or off, a profile not
         // there, a host or host key not one) is refused now, never asked.
         Command::AgentNodeAttach(a) => super::places::agent_node_checked(ctx, a, &row.id).map(|_| ()),
+        // A size its provider does not have, or a number past its own: only
+        // of a provider the thread reaches, never told of another.
+        Command::SandboxProviderUpdate(a) => super::places::linux_sizing_checked(ctx, mine, a),
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
         Command::NodeSetMcpServers(a) => super::upkeep::node_set_mcp_servers_checked(a),
         // A speed is the member's alone to pick (`run::may_choose_speed`):
@@ -4390,6 +4397,15 @@ fn directed_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
         return Ok(false);
     }
     if !super::containment::allows(ctx, row, command)? {
+        return Ok(false);
+    }
+    // Nor is the hub opened to the outside on it, or moved.
+    if pill_proto::opens_or_moves_hub(command) {
+        return Ok(false);
+    }
+    // Nor is the last paired device revoked on it: he is asked, and answers
+    // from that device.
+    if super::pairing::revokes_last_device(ctx, std::iter::once(command), None)? {
         return Ok(false);
     }
     match command {
@@ -5031,7 +5047,8 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         || uncovered
         || each_command;
     // On the member's own turn alone: not one that let go of his word, nor
-    // one a routine, a peer or a parent steered since.
+    // one a routine, a peer or a parent steered since, nor one that goes back
+    // to the hub's local key alone.
     let asked_by = super::direct::members_own_turn(ctx, &row)?;
     let in_scope = match (&project, &row.project) {
         (Some(project), Some(own)) => project == own,
@@ -5943,7 +5960,9 @@ fn retention_text(retention: &pill_proto::storage::NodeRetentionSettings) -> Str
     parts.join(" · ")
 }
 
-/// Where runs start, in words for the member's ask.
+/// Where runs start, in words for the member's ask. The thread raising it
+/// reads it back, so a sandbox provider its work is outside the reach of is
+/// said as one that is not there is (`plain::sandbox_provider_name`).
 pub(crate) fn target_text(ctx: &Ctx, target: Option<&pill_proto::targets::ExecTarget>) -> R<String> {
     use pill_proto::targets::ExecTarget;
     let node = |id: &NodeId| -> R<String> { Ok(ctx.get::<Node>(id.as_str())?.map(|n| n.name).unwrap_or_else(|| "a machine".into())) };
@@ -5952,19 +5971,17 @@ pub(crate) fn target_text(ctx: &Ctx, target: Option<&pill_proto::targets::ExecTa
         Some(ExecTarget::Vm { node: id }) => format!("The Isolated VM on {}", node(id)?),
         Some(ExecTarget::Node { node: id }) => format!("{}, directly", node(id)?),
         Some(ExecTarget::Sandbox { provider }) => {
-            let named = ctx
-                .get::<Workspace>(WORKSPACE_KEY)?
-                .and_then(|w| w.sandbox_providers.into_iter().find(|p| &p.id == provider).map(|p| p.name))
-                .unwrap_or_else(|| "a provider's".into());
+            let sight = super::plain::sight_of(ctx)?;
+            let named = super::plain::sandbox_provider_name(ctx, provider.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider's".into());
             format!("A {named} sandbox")
         }
         Some(ExecTarget::SandboxAuto) => "A sandbox, from each provider that runs threads in turn".to_owned(),
         Some(ExecTarget::SandboxChain { providers }) => {
-            let ws = ctx.get::<Workspace>(WORKSPACE_KEY)?;
-            let names: Vec<String> = providers
+            let sight = super::plain::sight_of(ctx)?;
+            let names = providers
                 .iter()
-                .map(|id| ws.as_ref().and_then(|w| w.sandbox_providers.iter().find(|p| &p.id == id)).map(|p| p.name.clone()).unwrap_or_else(|| "a provider".into()))
-                .collect();
+                .map(|id| Ok(super::plain::sandbox_provider_name(ctx, id.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider".into())))
+                .collect::<R<Vec<String>>>()?;
             format!("A sandbox: {}", names.join(", else "))
         }
     })
@@ -6879,6 +6896,7 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         job_ended: Vec::new(),
         execution_target: None,
         directed_by: None,
+        local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
     };
     row.queued.push(message.clone());
@@ -7242,6 +7260,84 @@ mod tests {
         assert!(matches!(mark, Command::RuleMark(_)), "{mark:?}");
         assert!(always_asked(&mark));
         assert!(!pill_proto::hard_floor_always_asked(&mark));
+    }
+
+    /// A thread's proposal of a sandbox provider's Linux ceilings is checked
+    /// against what the provider has before the member is asked, and what is
+    /// asked says the ceiling as it is. Of a provider the thread's work does
+    /// not reach, or one not there, nothing is said and nothing refused: the
+    /// two are asked alike, so neither tells the thread a provider is there.
+    #[test]
+    fn a_proposed_job_ceiling_is_checked_only_for_a_provider_the_thread_reaches() {
+        use crate::RecordStore;
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let mut n = 0;
+        let mut send = |store: &mut crate::SqliteStore, actor: &Actor, name: &str, args: Value| {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{n}"), actor.clone(), command), 1).map(|applied| applied.output)
+        };
+        let member = Actor::Member { member: owner };
+        let made = |out: Result<Output, Rejected>| match out {
+            Ok(Output::Created { row }) => row.id,
+            other => panic!("{other:?}"),
+        };
+        let said = |out: Result<Output, Rejected>| match out {
+            Ok(Output::Raised { ask }) => match &ask.parts[0].spec {
+                PartSpec::Change { before, after, .. } => (before.clone(), after.clone()),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("not asked: {other:?}"),
+        };
+        let compartment = made(send(&mut store, &member, "compartment.create", json!({ "name": "Clients", "sealed": true })));
+        let client = made(send(&mut store, &member, "project.create", json!({ "name": "Client A" })));
+        send(&mut store, &member, "project.set_compartment", json!({ "project": client, "compartment": compartment })).unwrap();
+        let office = made(send(&mut store, &member, "project.create", json!({ "name": "Office" })));
+        let inside = Actor::Thread { thread: made(send(&mut store, &member, "thread.create", json!({ "project": client, "title": "Client notes" }))).parse().unwrap() };
+        let outside = Actor::Thread { thread: made(send(&mut store, &member, "thread.create", json!({ "project": office, "title": "Office notes" }))).parse().unwrap() };
+        send(&mut store, &member, "sandbox_provider.add", json!({ "kind": "integrated", "plugin": "modal.com", "name": "Secret Modal" })).unwrap();
+        let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+        send(&mut store, &member, "reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": provider }, "reach": { "projects": { "kind": "only", "projects": [client] }, "threads": { "kind": "none" } }, "force": true })).unwrap();
+        let absent = "sbx_01JD0000000000000000000000";
+        let with = |provider: &str, args: &Value| {
+            let mut args = args.clone();
+            args["provider"] = json!(provider);
+            args
+        };
+
+        let wrong = [
+            (json!({ "max_size": "huge" }), "has no size `huge`"),
+            (json!({ "max_vcpu": 64 }), "at most 16"),
+            (json!({ "max_ram_gb": 64, "use_for_heavy_jobs": true }), "at most 32"),
+        ];
+        for (args, why) in &wrong {
+            // Reached: refused now, as the member's yes would be.
+            match send(&mut store, &inside, "sandbox_provider.update", with(provider.as_str(), args)) {
+                Err(Rejected::Invalid { reason }) => assert!(reason.contains(why), "{args}: {reason}"),
+                other => panic!("{args}: {other:?}"),
+            }
+            // Not reached, and not there: asked, in the same words.
+            let walled = said(send(&mut store, &outside, "sandbox_provider.update", with(provider.as_str(), args)));
+            let missing = said(send(&mut store, &outside, "sandbox_provider.update", with(absent, args)));
+            assert_eq!(walled, missing, "{args}");
+            assert_eq!(walled.0, "", "{args}: a provider past the wall is described");
+            assert!(!walled.1.contains("after this"), "{args}: {}", walled.1);
+            for told in ["Secret Modal", "modal.com", "2c/4G", "16", "xlarge"] {
+                assert!(!walled.1.contains(told), "{args}: `{told}` told past the wall: {}", walled.1);
+            }
+        }
+
+        // One it has: asked, with the ceiling now beside it; a change of
+        // anything else says what it did.
+        let (before, after) = said(send(&mut store, &inside, "sandbox_provider.update", with(provider.as_str(), &json!({ "max_size": " xlarge ", "max_vcpu": 0 }))));
+        assert_eq!(before, "name Secret Modal, plugin modal.com, max job size default · 2c/4G");
+        assert!(after.contains("Max job size: xlarge") && after.contains("Max vCPU: default"), "{after}");
+        assert!(after.ends_with("; Max job size after this: xlarge · 8c/16G"), "{after}");
+        let (before, _) = said(send(&mut store, &inside, "sandbox_provider.update", with(provider.as_str(), &json!({ "use_for_heavy_jobs": true }))));
+        assert_eq!(before, "name Secret Modal, plugin modal.com");
+        let row = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].clone();
+        assert!(row.sizing.is_empty() && !row.use_for_heavy_jobs, "nothing changed before his yes: {row:?}");
     }
 
     /// `hive_may_start` lets only a Hive thread of the asker's own project

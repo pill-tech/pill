@@ -2106,6 +2106,46 @@ mod tests {
         }
     }
 
+    /// pill-router's `400 input_modality_disabled`, turn after turn, retires
+    /// no harness's session: it goes on once the target that can take the
+    /// media is switched back on. A refusal no target can change still does.
+    #[test]
+    fn media_only_a_switched_off_target_can_take_retires_no_session() {
+        use zeron_proto::HarnessId;
+        const BODY: &str = r#"{"error":{"message":"model gpt-6.3-astra has no target switched on that can take pdf input: one that can is disabled or paused by a $0 spend cap","type":"invalid_request_error","code":"input_modality_disabled"}}"#;
+        const MESSAGE: &str = "model gpt-6.3-astra has no target switched on that can take pdf input: one that can is disabled or paused by a $0 spend cap";
+        const REFUSED: &str = "API Error: 400 model gpt-6.3-astra cannot take pdf input on this route";
+        let errors = [
+            BODY.to_owned(),
+            format!("API Error: 400 {BODY}"),
+            format!("The request was rejected as invalid. API Error: 400 {MESSAGE}"),
+            format!("unexpected status 400 Bad Request: {BODY}, url: http://127.0.0.1:4100/v1/responses"),
+            zeron_proto::agent_execution_error("Antigravity", &format!("Agent execution error: {MESSAGE}")),
+        ];
+        for harness in HarnessId::ALL {
+            for in_memory in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let journal = RunJournal::open(dir.path()).unwrap();
+                let chat = "chat";
+                if in_memory {
+                    journal.keep_in_memory(chat);
+                }
+                let first = || journal.is_session_first_strike_poisoned_retired(harness, chat, "s1").unwrap();
+                let failed = || journal.is_session_unsupported_modality_failed(chat, "s1").unwrap();
+                for error in &errors {
+                    journal.append(chat, &turn_end(DoneStatus::Errored, Some(error), "s1")).unwrap();
+                    assert!(!first() && !failed(), "{harness:?}: in_memory={in_memory}: {error}");
+                    for limit in [1, 2] {
+                        let retired = journal.is_session_poisoned_retired_for(harness, chat, "s1", limit).unwrap();
+                        assert!(!retired, "{harness:?}: in_memory={in_memory}: after {limit}: {error}");
+                    }
+                }
+                journal.append(chat, &turn_end(DoneStatus::Errored, Some(REFUSED), "s1")).unwrap();
+                assert!(first() && failed(), "{harness:?}: media no target can take still retires it");
+            }
+        }
+    }
+
     /// A turn that failed with no error on its `Done` (Claude Code's, once
     /// the error was shown) is read by the last error it showed at its top
     /// level, in memory, on disk and after a restart alike: never by another

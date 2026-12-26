@@ -57,6 +57,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["See projects, branches and tables", "Read table rows, logs and advisors"],
+      "standard": ["Read projects, tables, logs and advisors", "Run SQL and migrations on the live database", "Deploy Edge Functions and set their secrets", "Create, reset, merge and delete branches", "Create and pause projects, manage notebooks and storage"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "read_only_enforcement": "tool_annotations"

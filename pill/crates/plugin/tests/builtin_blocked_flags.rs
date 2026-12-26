@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use pill_plugin::integration::{AuthFlow, BlockedFlag, CapabilityTier, IntegrationManifest, RuntimeMode};
+use pill_plugin::integration::{AuthFlow, BlockedFlag, CapabilityTier, IntegrationManifest, RuntimeMode, TriggerParamKind};
 use pill_plugin::runner::{check_blocked_arg_prefixes, check_blocked_arg_substrings, check_blocked_dotted_flags, check_blocked_flag_value_suffixes, check_blocked_flags, check_blocked_flags_for_tier, check_blocked_subcommands, substitute_cursor, RunnerError};
 use serde_json::{json, Value};
 
@@ -473,9 +473,16 @@ fn the_manifests_own_calls_pass() {
         let mut calls: Vec<(String, Vec<String>)> = Vec::new();
         collect_args(value.get("auth").unwrap_or(&Value::Null), "auth", &mut calls);
         for trigger in &manifest.triggers {
+            // Its parameters' words as they are written, then with none set
+            // but those it needs: one value reads as a repository, a name,
+            // an id and a search alike.
             calls.push((format!("trigger {}", trigger.id), trigger.command_args.clone()));
-            if trigger.command_args.iter().any(|a| a.contains("{cursor}")) {
-                let filled = substitute_cursor(&trigger.command_args, "2026-12-14T00:00:00Z").unwrap();
+            let needed = trigger.params.iter().filter(|(_, spec)| spec.required);
+            let params = needed.map(|(name, spec)| (name.clone(), if spec.kind == TriggerParamKind::Integer { "7" } else if name == "repo" { "octo/app" } else { "app" }.to_owned())).collect();
+            let args = manifest.trigger_args(trigger, &params, None).unwrap_or_else(|why| panic!("{folder}: {why}"));
+            calls.push((format!("trigger {} with what it needs", trigger.id), args.clone()));
+            if args.iter().any(|a| a.contains("{cursor}")) {
+                let filled = substitute_cursor(&args, "2026-12-14T00:00:00Z").unwrap();
                 calls.push((format!("trigger {} with a cursor", trigger.id), filled));
             }
         }

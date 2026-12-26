@@ -21,6 +21,7 @@ fn request(dir: &Path, scenario: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: scenario.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

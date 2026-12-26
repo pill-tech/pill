@@ -3,7 +3,7 @@
   "id": "dev.pill.cloudflare",
   "name": "Cloudflare",
   "aliases": ["R2", "D1", "CDN", "Zero Trust"],
-  "version": "0.3.1",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -188,6 +188,144 @@
       }
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "tunnels.status_changed",
+      "name": "Tunnel status changed",
+      "description": "A Cloudflare Tunnel of the account becomes healthy, degraded, down or inactive, or is made, renamed or deleted. It watches the first 100.",
+      "command_args": ["tunnels", "list", "--is-deleted=false", "--per-page", "100"],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id",
+      "diff_fields": ["name", "status"],
+      "filter_fields": ["change", "changed_fields", "current.name", "current.status", "snapshot.id", "snapshot.name", "snapshot.status", "previous.status"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "status": { "type": "string", "description": "healthy, degraded, down or inactive." },
+              "created_at": { "type": "string" },
+              "conns_active_at": { "type": ["string", "null"] },
+              "conns_inactive_at": { "type": ["string", "null"] },
+              "config_src": { "type": "string" },
+              "tun_type": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "workers.deployed",
+      "name": "Worker deployed",
+      "description": "A new deployment of one Worker, by anyone. It reads the newest page of them.",
+      "command_args": ["workers", "deployments", "list", "--worker", "{param:script}"],
+      "poll_interval_secs": 60,
+      "cursor_field": "created_on",
+      "dedupe_key": "id",
+      "items_path": "deployments",
+      "order": "newest_first",
+      "params": {
+        "script": {
+          "type": "string",
+          "description": "The Worker's name.",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_-]*",
+          "max_len": 255,
+          "flag": "--worker"
+        }
+      },
+      "filter_fields": ["source", "author_email", "strategy"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "created_on", "source", "versions"],
+        "properties": {
+          "id": { "type": "string" },
+          "created_on": { "type": "string" },
+          "source": { "type": "string", "description": "What made it (api, wrangler, dash)." },
+          "strategy": { "type": "string" },
+          "author_email": { "type": "string" },
+          "annotations": { "type": "object" },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "version_id": { "type": "string" },
+                "percentage": { "type": "number" }
+              }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "workflows.instance_changed",
+      "name": "Workflow instance changed",
+      "description": "An instance of one Workflow starts or changes status. It watches the newest page of them, so an old one goes off the list (change is removed) as a new one comes. What an instance was given or returned is never read.",
+      "command_args": ["workflows", "instances", "list", "--workflow-name", "{param:workflow}", "--direction", "desc"],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id",
+      "diff_fields": ["status"],
+      "params": {
+        "workflow": {
+          "type": "string",
+          "description": "The Workflow's name.",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_-]*",
+          "max_len": 64,
+          "flag": "--workflow-name"
+        }
+      },
+      "filter_fields": ["change", "changed_fields", "current.status", "snapshot.id", "snapshot.status", "snapshot.trigger_source", "previous.status"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "status": { "type": "string", "description": "queued, running, paused, waiting, waitingForPause, rollingBack, complete, errored or terminated." },
+              "created_on": { "type": "string" },
+              "started_on": { "type": ["string", "null"] },
+              "modified_on": { "type": "string" },
+              "ended_on": { "type": ["string", "null"] },
+              "version_id": { "type": "string" },
+              "workflow_id": { "type": "string" },
+              "trigger_source": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Cloudflare cf CLI: zones, DNS records, Workers, R2, D1, KV, Pages and any Cloudflare API call, with JSON output.",
     "recommend_when": "Use for Cloudflare: domains and DNS records, Workers and Pages deploys, R2 buckets, D1 databases, KV, tunnels, WAF rules, cache purges and any other Cloudflare API call. Not for AWS or Hetzner.",

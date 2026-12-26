@@ -421,6 +421,19 @@ pub fn composer_draft_key(member: &MemberId, target: &DraftTarget) -> String {
     format!("{member}:{target}")
 }
 
+/// Whose the draft kept under `key` ([`composer_draft_key`]) is, by the key
+/// alone: so it may be asked of a draft that is gone, or before any is
+/// looked for. None: the key names no composer of anyone's.
+pub fn composer_draft_member(key: &str) -> Option<&str> {
+    key.split_once(':').map(|(member, _)| member)
+}
+
+/// Whether the draft kept under `key` is `member`'s
+/// ([`composer_draft_member`]).
+pub fn composer_draft_is_of(key: &str, member: &MemberId) -> bool {
+    composer_draft_member(key) == Some(member.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,6 +480,11 @@ mod tests {
         let member = MemberId::parse(MEMBER).unwrap();
         assert_eq!(composer_draft_key(&member, &DraftTarget::NewHome), format!("{MEMBER}:new:home"));
         assert_eq!(composer_draft_key(&member, &DraftTarget::parse(THREAD).unwrap()), format!("{MEMBER}:{THREAD}"));
+        assert!(composer_draft_is_of(&composer_draft_key(&member, &DraftTarget::NewHome), &member));
+        // Another's, or a key that names no member or only begins with one.
+        for key in ["", MEMBER, ":new:home", "mem_01JD0000000000000000000014:new:home", &format!("{MEMBER}0:new:home"), &format!(" {MEMBER}:new:home")] {
+            assert!(!composer_draft_is_of(key, &member), "{key:?}");
+        }
     }
 
     #[test]

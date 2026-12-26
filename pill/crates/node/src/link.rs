@@ -2176,6 +2176,16 @@ fn held_catalogs(node: &Node) -> Vec<String> {
     }
 }
 
+/// Where this node keeps its threads' own folders (`<data>/threads`), links
+/// followed, as an agent working in one sees it: said in its hello when the
+/// hub would take it ([`pill_proto::threads_dir_ok`]).
+fn threads_dir(data: &std::path::Path) -> Option<String> {
+    let threads = data.join("threads");
+    // Before its first thread the folder is not there: its data folder is.
+    let real = std::fs::canonicalize(&threads).or_else(|_| std::fs::canonicalize(data).map(|data| data.join("threads"))).ok()?;
+    pill_proto::threads_dir_ok(real.to_str()?)
+}
+
 /// What this node says it can do in its hello: every one of
 /// [`WIRE_FEATURES`], and `files_reveal` only when its machine has a
 /// desktop to show a path on (`can_reveal`) and it is no cloud sandbox
@@ -2330,6 +2340,7 @@ where
         arch: Some(std::env::consts::ARCH.into()),
         update: outcome.clone(),
         tool_catalogs: held_catalogs(node),
+        threads_dir: threads_dir(&config.data),
     });
     send_within(&mut sink, Message::Text(serde_json::to_string(&hello)?), &progress, WRITE_TIMEOUT).await?;
 
@@ -3542,6 +3553,26 @@ mod tests {
         let asked = tokio::task::spawn_blocking(move || served.join().unwrap()).await.unwrap();
         assert_eq!(asked, Message::Text("hello".into()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A node says where its threads' folders really are, links followed,
+    /// before its first thread too; one the hub would never take, or that is
+    /// not there, it does not say.
+    #[test]
+    #[cfg(unix)]
+    fn a_node_says_where_its_threads_folders_really_are() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pill-link-threads-dir-{}", uuid::Uuid::new_v4()));
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink(&data, dir.join("alias")).unwrap();
+        let real = data.join("threads").to_string_lossy().into_owned();
+        assert_eq!(threads_dir(&data), Some(real.clone()), "before its first thread");
+        std::fs::create_dir_all(data.join("threads")).unwrap();
+        assert_eq!(threads_dir(&data), Some(real.clone()));
+        assert_eq!(threads_dir(&dir.join("alias")), Some(real));
+        assert_eq!(threads_dir(&dir.join("gone")), None);
+        assert_eq!(threads_dir(std::path::Path::new("/")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #36562 R1-N2 (#36848): a welcome from a hub that carries MCP

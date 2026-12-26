@@ -49,6 +49,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["See who is on call, schedules and escalation policies", "Read incidents, their alerts and notes", "Read services, teams and people", "Read status pages, event orchestrations and incident workflows"],
+      "standard": ["Read on-call schedules, incidents, services and status pages", "Acknowledge, reassign and resolve incidents", "Start incident workflows and post status page updates", "Change schedules, services, teams and event orchestrations"]
+    },
     "fields": [
       {
         "name": "region",

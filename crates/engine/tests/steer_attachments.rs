@@ -129,6 +129,7 @@ impl Fixture {
                 CHAT,
                 SessionCommandPayload::Steer {
                     prompt: prompt.into(),
+                    prompt_prefix: None,
                     message_id: Some(id.into()),
                     only_if_running: false,
                     keep_if_orphaned: false,

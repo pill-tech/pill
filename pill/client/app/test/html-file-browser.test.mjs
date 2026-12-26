@@ -9,7 +9,7 @@
 // - Download saves the file as it is, byte for byte, and the browser opens it from disk; the hub's own address for it
 //   never draws it.
 // - Named by a path of its thread's own, its folder not known, it has no address in Files: Expand draws it in place
-//   (itm_01MAKTN084), and the bar and Escape come back to the Side Panel. Expanded there or in Files it takes the
+//   (itm_01MAKTN084), and the bar and Escape come back to the Side Panel, the same page still loaded. Expanded there or in Files it takes the
 //   window: the sidebar folds, and is as it was once the file is left (#67304).
 //
 // Needs `target/release/pill-hub` and a Chrome. Pictures go to `HTML_FILE_SHOTS` (default: a scratch folder).
@@ -328,19 +328,25 @@ test("an index.html by the thread's own path, its folder not known: Expand draws
           assert.equal(await app.run(PLACED), "fullpage", `${as}: Full screen left, still Expanded`);
           await drawsPage(app, `${as} Full screen left`);
 
-          // Back by the bar, then by Escape: the Side Panel again each time, the page drawn in it.
+          // Back by the bar, then by Escape: the Side Panel again each time, the page drawn in it, never loaded again (#59658).
+          const PAGE = `document.querySelector('${SURFACE} .dla-html-live iframe.vfr')`;
+          await app.run(`(() => { const f = ${PAGE}; window.__page = { f, loads: 0 }; f.addEventListener("load", () => window.__page.loads++); return true; })()`);
+          const samePage = async (way) => assert.deepEqual(await app.run(`({ same: ${PAGE} === window.__page.f, loads: window.__page.loads })`), { same: true, loads: 0 }, `${as}, ${way}: the page as it was`);
           await press(app, name === "desktop" ? ".dlv-beside" : ".dlv-back");
           await panel(`${as} beside again`);
+          await samePage("beside again");
           const items = await more(app);
           assert.ok(!items.some((i) => /Open in Files|sidebar|new window|Dim paper/.test(i)), `${as}: no way to an address it has not, and nothing that does nothing: ${J(items)}`);
           await panel(`${as} beside, More closed`);
           await expanded(`${as} Expanded again`);
           await press(app, ".dlv-back");
           await panel(`${as} Back to the thread`);
+          await samePage("Back to the thread");
           await expanded(`${as} Expanded a third time`);
           await app.run(`(document.activeElement?.blur?.(), true)`);
           await escape(app);
           await panel(`${as} beside after Escape`);
+          await samePage("Escape");
           await sleep(400);
           await app.shot(join(shots, `${name}-${look}-own-path-back.png`));
         }
@@ -523,7 +529,11 @@ test("a file Expanded, over its thread or in Files, takes the window: the sideba
       await inPanel(name);
       await drawsPage(app, `${name} before it goes`);
       await app.run(OWN_FOLDER(join(own, "gone")));
-      await press(app, ".dlv-expand");
+      // Expand reads nothing again (#59658): the page loaded stays. It is read as its thread is opened again.
+      await expand(`${name}: gone, still as it was loaded`);
+      await app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
+      await app.until(`!document.querySelector('.th') && !document.querySelector('${SURFACE}')`, 10_000);
+      await app.run(`(__pill.go(${J(thrd)}), true)`);
       const LOST = `!document.querySelector('${SURFACE}') && ${DLP}?.dataset.mode === 'expanded' && !document.querySelector('.dlv-state[aria-label="Opening"]')`;
       await app.until(LOST, 30_000);
       let at = await frame();
@@ -773,7 +783,7 @@ test("an agent's index.html works in its frame and reaches nothing outside it; o
     for (const [name, w, h, touch] of SIZES) {
       await size(app, w, h, touch);
       await sleep(400);
-      const row = await app.run(`(() => { const t = document.querySelector('${SURFACE} .dla-page-tools'), r = t.getBoundingClientRect(), parts = [...t.children].map((e) => e.getBoundingClientRect()); return { over: t.scrollWidth - t.clientWidth, inside: parts.every((p) => p.left >= r.left - 1 && p.right <= innerWidth), apart: parts.every((p, i) => !i || p.left >= parts[i - 1].right - 1), said: (() => { const s = document.querySelector('${SURFACE} .dla-page-linked'), b = s.getBoundingClientRect(), f = document.querySelector('${SURFACE} .dla-html-live').getBoundingClientRect(); return s.scrollWidth <= s.clientWidth && b.left >= 0 && b.right <= innerWidth && b.height < 48 && f.top >= b.bottom - 1; })() }; })()`);
+      const row = await app.run(`(() => { const t = document.querySelector('${SURFACE} .dla-page-tools'), r = t.getBoundingClientRect(), parts = [...t.children].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect()); return { over: t.scrollWidth - t.clientWidth, inside: parts.every((p) => p.left >= r.left - 1 && p.right <= innerWidth), apart: parts.every((p, i) => !i || p.left >= parts[i - 1].right - 1), said: (() => { const s = document.querySelector('${SURFACE} .dla-page-linked'), b = s.getBoundingClientRect(), f = document.querySelector('${SURFACE} .dla-html-live').getBoundingClientRect(); return s.scrollWidth <= s.clientWidth && b.left >= 0 && b.right <= innerWidth && b.height < 48 && f.top >= b.bottom - 1; })() }; })()`);
       console.log(`linked ${name} ${J(row)}`);
       if (process.env.HTML_FILE_SHOTS) await app.shot(join(process.env.HTML_FILE_SHOTS, `${name}-dark-linked-scripts.png`));
       assert.ok(row.over <= 1 && row.inside && row.apart, `${name}: the tools stay on their one line: ${J(row)}`);

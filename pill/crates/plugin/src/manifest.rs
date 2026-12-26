@@ -729,7 +729,9 @@ fn text() -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Permissions {
     /// The hosts it may reach: `api.example.com`, or `*.example.com` for
-    /// any name under it. Nothing else.
+    /// any name under it. Nothing else. On ports 80 and 443, or the one it
+    /// names (`matrix.example.com:8448`); this machine's own services only
+    /// by `127.0.0.1` or `localhost`, on any port or the one named.
     #[serde(default)]
     pub network: Vec<String>,
     /// Whether it needs the hub's public webhook address.
@@ -764,7 +766,36 @@ impl Permissions {
     /// Whether a host is one of these: exactly, or under a `*.` name
     /// (`network_allows`).
     pub fn allows(&self, host: &str) -> bool {
-        network_allows(&self.network, host)
+        self.network.iter().any(|entry| network_allows(&[entry_host(entry).0.to_owned()], host))
+    }
+
+    /// Whether it may reach `port` of `host`: a port an entry for the host
+    /// names, and for an entry that names none 80 and 443, or any port of
+    /// this machine's own ([`Permissions::own_machine`]).
+    pub fn allows_port(&self, host: &str, port: u16) -> bool {
+        self.network.iter().any(|entry| {
+            let (name, named) = entry_host(entry);
+            let any = || matches!(port, 80 | 443) || self.own_machine(host);
+            network_allows(&[name.to_owned()], host) && named.map_or_else(any, |named| named == port)
+        })
+    }
+
+    /// Whether `host` is this machine by name or address (`localhost`,
+    /// `127.0.0.1`) and an entry says exactly that: the one way to a
+    /// loopback address.
+    pub fn own_machine(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        loopback && self.network.iter().any(|entry| entry_host(entry).0.eq_ignore_ascii_case(&host))
+    }
+}
+
+/// A `permissions.network` entry's host, and its port where it names one.
+fn entry_host(entry: &str) -> (&str, Option<u16>) {
+    match entry.rsplit_once(':').map(|(host, port)| (host, port.parse::<u16>())) {
+        // (`::1` is an address, no port.)
+        Some((host, Ok(port))) if !host.contains(':') => (host, Some(port)),
+        _ => (entry, None),
     }
 }
 
@@ -1059,10 +1090,15 @@ impl Manifest {
         if webhook_secrets.iter().any(|field| !field.required) && !caps.backfill {
             wrong.push("an optional webhook secret needs capabilities.backfill: without the secret a webhook's body is never read, and backfill is how messages come in".into());
         }
-        let host = Regex::new(r"^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$").unwrap();
+        let host = Regex::new(r"^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$").unwrap();
         for allowed in &self.permissions.network {
-            if !host.is_match(allowed) {
-                wrong.push(format!("permissions.network {allowed:?} is not a host name or *.name"));
+            if !host.is_match(allowed) || (allowed.contains(':') && entry_host(allowed).1.is_none()) {
+                wrong.push(format!("permissions.network {allowed:?} is not a host name or *.name, with a port (:8443) or without"));
+            }
+        }
+        for file in &self.permissions.files {
+            if file.split(['/', '\\']).any(|part| part == "..") {
+                wrong.push(format!("permissions.files {file:?} goes back up (..): name the file itself"));
             }
         }
         wrong
@@ -1096,7 +1132,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_file_is_named_without_going_back_up() {
+        let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-channel/pill-plugin.json");
+        let mut manifest: Manifest = serde_json::from_str(&std::fs::read_to_string(template).unwrap()).unwrap();
+        let wrong = |manifest: &Manifest| manifest.check(None).into_iter().filter(|why| why.starts_with("permissions.files")).count();
+        manifest.permissions.files = vec!["/srv/a..b".into(), "~/.config/line".into(), "/srv/...".into()];
+        assert_eq!(wrong(&manifest), 0);
+        manifest.permissions.files = ["/srv/../hub/keys.db", "~/..", "..", "C:\\a\\..\\hub", "/srv/x/.."].map(String::from).to_vec();
+        assert_eq!(wrong(&manifest), 5);
+    }
+
+    #[test]
     fn a_permission_allows_its_host_and_names_under_a_star_only() {
+        let ported = Permissions { network: vec!["api.example.com".into(), "matrix.example.com:8448".into(), "127.0.0.1".into(), "localhost:3000".into(), "*.localhost".into()], ..Permissions::default() };
+        for (host, port, may) in [
+            ("api.example.com", 443, true), ("api.example.com", 80, true), ("api.example.com", 22, false), ("matrix.example.com", 8448, true), ("matrix.example.com", 443, false), ("other.example.com", 443, false),
+            ("127.0.0.1", 5000, true), ("localhost", 3000, true), ("localhost", 3001, false), ("a.localhost", 443, true), ("a.localhost", 3000, false),
+        ] {
+            assert_eq!(ported.allows_port(host, port), may, "{host}:{port}");
+        }
+        assert!(ported.allows("matrix.example.com") && ported.own_machine("localhost") && ported.own_machine("127.0.0.1"));
+        assert!(!ported.own_machine("a.localhost") && !ported.own_machine("127.0.0.2") && !ported.own_machine("api.example.com"));
         let permissions = Permissions { network: vec!["api.example.com".into(), "*.cdn.example.com".into()], ..Permissions::default() };
         assert!(permissions.allows("api.example.com") && permissions.allows("API.example.com."));
         assert!(permissions.allows("a.cdn.example.com") && !permissions.allows("cdn.example.com"));

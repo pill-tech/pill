@@ -11,6 +11,8 @@
 //!   no read and no command of a thread's reaches one; sent from the
 //!   composer of one screen, it is gone from the other, and any other
 //!   message leaves it.
+//! - Nor does the hub's socket give one, or say that one was kept or let go,
+//!   to anyone but its own member, whatever is asked of it.
 //!
 //! Run with `cargo test -p pill-hub --test threads composer_sync::`.
 
@@ -19,7 +21,7 @@ use std::sync::Arc;
 use crate::common::*;
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolSpec};
-use pill_proto::{ComposerDraftRow, IdGen, NodeId, Revision, RowKind, SyncCollection, ThreadId};
+use pill_proto::{ComposerDraftRow, IdGen, Member, MemberId, MemberRole, NodeId, Revision, RowKind, SyncCollection, ThreadId};
 use pill_record::RecordStore as _;
 use serde_json::{json, Value};
 
@@ -260,5 +262,199 @@ async fn a_draft_is_on_each_of_the_members_screens_and_no_threads() {
     assert_eq!(late["output"]["reason"].as_str(), Some("cleared"), "{late}");
     for tool in ["composer_draft_put", "composer_draft_clear"] {
         assert!(w.call(&thread, "tool_run", json!({ "name": tool, "args": { "target": thread, "client_updated_at": 1 } })).await.is_err(), "{tool}");
+    }
+}
+
+/// Every page of one of the socket's lists, `limit` at a time: what each
+/// answer said, whole (its cursors too), and what was listed.
+fn pages(client: &mut Client, verb: &str, limit: usize) -> (String, Vec<Value>) {
+    let mut request = json!({ "do": verb, "limit": limit });
+    if verb == "rows" {
+        request["kind"] = json!("composer_draft");
+    }
+    let (mut said, mut listed) = (String::new(), Vec::new());
+    for _ in 0..5_000 {
+        let page = client.ask(request.clone());
+        assert_eq!(page["ok"], true, "{verb}: {page}");
+        said.push_str(&page.to_string());
+        let (list, more) = match verb {
+            "changes" => (&page["result"]["changes"], &page["result"]["has_more"]),
+            _ => (&page["result"], &page["has_more"]),
+        };
+        listed.extend(list.as_array().unwrap().iter().cloned());
+        if *more == false {
+            return (said, listed);
+        }
+        let was = request.clone();
+        match verb {
+            "rows" => request["after"] = page["next_after"].clone(),
+            "changes" => request["rev"] = page["result"]["rev"].clone(),
+            _ => (request["rev"], request["after_seq"]) = (page["next_rev"].clone(), page["next_seq"].clone()),
+        }
+        assert!(request != was && !request.to_string().contains("null"), "{verb}: the next page is no further: {page}");
+    }
+    panic!("{verb}: never done");
+}
+
+/// The drafts named in a list of rows, changes or events, by their keys,
+/// each once.
+fn drafts_named(listed: &[Value]) -> Vec<String> {
+    let mut keys: Vec<String> = listed
+        .iter()
+        .filter_map(|one| {
+            // An event's or a removed row's reference, a row, or a change
+            // that puts one.
+            [&one["row"], one].into_iter().find(|at| at["kind"] == "composer_draft").map(|at| at["id"].as_str().or(at["row"]["id"].as_str()).unwrap_or_else(|| panic!("{one}")).to_owned())
+        })
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// Nobody but its member is given a draft by the socket, nor told that one
+/// was kept or let go: another member, an outside caller; not by a row, a
+/// list, whether a list goes on, a change, an event, the live feed, a
+/// refused `expect`, nor the events of a command that let it go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_socket_gives_a_draft_to_its_own_member_alone() {
+    let scratch = Scratch::new("composer-socket");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(T0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    config.features_override = Some("synced_drafts".into());
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    // A second member, written before the hub opens the record (no command
+    // makes one).
+    let ben_id: MemberId = IdGen::new().id(2);
+    let row = Member { id: ben_id.clone(), name: "Ben".into(), role: MemberRole::Member, revoked: false, whats_new_seen: None, ui_prefs: None, notification_prefs: None, in_app_read_at: None, rev: Revision(1), created_rev: Revision(1) };
+    rusqlite::Connection::open(config.record_path())
+        .unwrap()
+        .execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![ben_id.as_str(), serde_json::to_string(&row).unwrap()])
+        .unwrap();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let outsider = || Client::connect(&hub.config.socket, json!({ "kind": "outside", "name": "a script", "key": hub.keys.local_key() }));
+
+    // Each has one draft kept and one let go.
+    let (owner, ben_id) = (owner.as_str(), ben_id.as_str());
+    let (mut ann, mut ben, mut outside) = (screen(&hub, owner), screen(&hub, ben_id), outsider());
+    ann.harness("a-harness");
+    let thread = ann.created("thread.create", json!({ "title": "Print run", "harness": "a-harness" }));
+    // Followed from the start by each, before any draft: told live.
+    let mut following = [(owner, screen(&hub, owner)), (ben_id, screen(&hub, ben_id)), ("", outsider())].map(|(who, mut client)| {
+        let first = client.ask(json!({ "do": "follow", "events": true, "limit": 5_000 }));
+        assert_eq!((&first["ok"], &first["has_more"]), (&json!(true), &json!(false)), "{first}");
+        (who, client)
+    });
+    for (client, words) in [(&mut ann, "quokka-ann"), (&mut ben, "quokka-ben")] {
+        for target in [thread.as_str(), "new:home"] {
+            client.done("composer_draft.put", json!({ "target": target, "words": words, "client_updated_at": 10 }));
+        }
+        client.done("composer_draft.clear", json!({ "target": "new:home" }));
+    }
+    let keys = |who: &str| -> Vec<String> {
+        let mut keys = vec![format!("{who}:{thread}"), format!("{who}:new:home")];
+        keys.sort();
+        keys
+    };
+    // What an answer may never hold for this caller: any draft's words or
+    // key but the caller's own.
+    let holds_no_others = |who: &str, how: &str, said: &str| {
+        for (other, words) in [(owner, "quokka-ann"), (ben_id, "quokka-ben")] {
+            assert!(other == who || !(said.contains(words) || said.contains(&format!("{other}:"))), "{how}: {who:?} is told of {other}'s: {said}");
+        }
+        assert!(!who.is_empty() || !said.contains("composer_draft"), "{how}: {said}");
+    };
+
+    for (who, client) in [(owner, &mut ann), (ben_id, &mut ben), ("", &mut outside)] {
+        // By its key: another's as one that is not there.
+        for whose in [owner, ben_id] {
+            let found = client.ask(json!({ "do": "row", "kind": "composer_draft", "id": format!("{whose}:{thread}") }));
+            assert_eq!((&found["ok"], found["result"].is_null()), (&json!(true), whose != who), "{who:?} of {whose}'s: {found}");
+        }
+        for limit in [1, 2, 5_000] {
+            for verb in ["rows", "changes", "events"] {
+                let how = format!("{verb} by {limit}");
+                let (said, listed) = pages(client, verb, limit);
+                holds_no_others(who, &how, &said);
+                let own = match (who, verb) {
+                    ("", _) => vec![],
+                    (_, "rows") => vec![format!("{who}:{thread}")],
+                    _ => keys(who),
+                };
+                assert_eq!(drafts_named(&listed), own, "{how}: {who:?}");
+                assert!(verb == "rows" || listed.iter().any(|one| one.to_string().contains(&thread)), "{how}: the rest is everyone's");
+            }
+        }
+        // Asked for from another's place in the list.
+        for after in [format!("{owner}:"), format!("{ben_id}:"), "mem_".into(), "zzz".into()] {
+            let page = client.ask(json!({ "do": "rows", "kind": "composer_draft", "after": after, "limit": 1 }));
+            holds_no_others(who, "rows after a key", &page.to_string());
+        }
+    }
+
+    // A page of a member's drafts says more follow only where more of their
+    // own do: each has one now, and the other's, kept after it for the first
+    // of them, is not told of by an empty page to come.
+    let page = |client: &mut Client, after: Option<&str>| {
+        let page = client.ask(json!({ "do": "rows", "kind": "composer_draft", "after": after, "limit": 1 }));
+        assert_eq!(page["ok"], true, "{page}");
+        (drafts_named(page["result"].as_array().unwrap()), page["has_more"].clone(), page.get("next_after").cloned())
+    };
+    let (first, first_client) = if owner < ben_id { (owner, &mut ann) } else { (ben_id, &mut ben) };
+    let last = if first == owner { ben_id } else { owner };
+    assert_eq!(page(first_client, None), (vec![format!("{first}:{thread}")], json!(false), None), "before {last}'s");
+    // Nor does one that asks from the other's place in the list learn of it.
+    assert_eq!(page(first_client, Some(&format!("{last}:"))), (vec![], json!(false), None));
+    // Two of their own: a page each, and no empty one after.
+    first_client.done("composer_draft.put", json!({ "target": "new:home", "words": "Another", "client_updated_at": 20 }));
+    let home = format!("{first}:new:home");
+    assert_eq!(page(first_client, None), (vec![home.clone()], json!(true), Some(json!(home))));
+    assert_eq!(page(first_client, Some(&home)), (vec![format!("{first}:{thread}")], json!(false), None));
+    first_client.done("composer_draft.clear", json!({ "target": "new:home" }));
+    let last_client = if last == owner { &mut ann } else { &mut ben };
+    assert_eq!(page(last_client, None), (vec![format!("{last}:{thread}")], json!(false), None), "after {first}'s");
+    assert_eq!(page(&mut outside, None), (vec![], json!(false), None));
+
+    // A failed `expect` answers with the rows it names: never another's,
+    // there or not.
+    let rename = |who: &str, target: &str| json!({ "do": "command", "name": "thread.rename", "args": { "thread": thread, "title": "Renamed" }, "expect": [{ "row": { "kind": "composer_draft", "id": format!("{who}:{target}") }, "rev": 1 }] });
+    let refused = ann.ask(rename(ben_id, &thread));
+    assert_eq!(refused["rejected"]["why"], "not_allowed", "{refused}");
+    holds_no_others(owner, "expect", &refused.to_string());
+    assert_eq!(refused, ann.ask(rename(ben_id, "new:none")), "the same for one never kept");
+    let own = ann.ask(rename(owner, &thread));
+    assert!(own["ok"] == false && own.to_string().contains("quokka-ann"), "{own}");
+
+    // Removed by one, the thread takes the other's draft with it: whoever
+    // removed it is not told, and whose draft it was is, though the event is
+    // by the one who removed it.
+    let removed = ann.done("thread.remove", json!({ "thread": thread })).to_string();
+    holds_no_others(owner, "thread.remove", &removed);
+    assert!(removed.contains(&format!("{owner}:{thread}")), "{removed}");
+    let (_, told) = pages(&mut ben, "events", 5_000);
+    let gone = told.iter().find(|event| event["kind"] == "composer_draft.cleared" && event["detail"]["why"] == "thread_removed").expect("told of its own");
+    assert_eq!((&gone["row"]["id"], &gone["actor"]["member"]), (&json!(format!("{ben_id}:{thread}")), &json!(owner)));
+
+    // The live feed, up to a project made last: a line asked for reads the
+    // next one, whatever it says.
+    let last = ann.created("project.create", json!({ "name": "Told last" }));
+    for (who, client) in &mut following {
+        let who = *who;
+        let (mut changes, mut events) = (Vec::new(), Vec::new());
+        loop {
+            let line = client.ask(json!({}));
+            assert_eq!(line["ok"], true, "{line}");
+            holds_no_others(who, "follow", &line.to_string());
+            changes.extend(line["changes"].as_array().unwrap().iter().cloned());
+            events.extend(line["events"].as_array().unwrap().iter().cloned());
+            if line.to_string().contains(&last) {
+                break;
+            }
+        }
+        let own = if who.is_empty() { vec![] } else { keys(who) };
+        assert_eq!((drafts_named(&changes), drafts_named(&events)), (own.clone(), own), "follow: {who:?}");
     }
 }

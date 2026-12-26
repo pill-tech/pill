@@ -15,7 +15,7 @@ import type { ActiveVm, Row } from "@pill/sync";
 import { VM_SLEEP_MINUTES, isMachine, memoryGb, reachOf, sleepMinutes, vmOf, withCurrent } from "@pill/sync";
 import { discussBrief, go, place as where } from "../route";
 import type { Brief } from "../route";
-import { asked, read, send, useHealth, useRow, useRows, useRowsLoaded } from "../sync";
+import { asked, caughtUps, read, send, status, useHealth, useRow, useRows, useRowsLoaded } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { useModel } from "../model";
 import { Ic, ProjectIcon, iso, ran, str } from "../ui";
@@ -59,6 +59,8 @@ import { OUTSIDE, approvalOptions, approvalRule, remoteCommandsFacts, remoteComm
 import type { RemoteRule } from "./remoteCommands";
 import { MachineFolderAccess, WorkspaceFolderAccess } from "./FolderAccess";
 import { inheritedMode, machineAccessValue } from "./folderAccess";
+import type { FolderMode } from "./folderAccess";
+import { knownVolumes } from "../files/Locations";
 import "../design/r5b-ops.css";
 import "../design/places2.css";
 
@@ -463,6 +465,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   const onHost = (h: string) => (h === HUB_LABEL ? "" : ` on ${h}`);
   const healthOf = (n: Row) => ((health()?.places as Row[] | undefined) ?? []).find((x) => x.kind === "node" && (x.id && n.id ? x.id === n.id : x.name === n.name));
   const online = (n: Row) => healthOf(n)?.up === true;
+  // Every online machine's drives are read while Places is open, so each row below says them without its page opened.
+  usePreloadVolumes(() => nodes().filter(online).map((n) => str(n.id)));
+  const fileAccessOf = (n: Row): NodeFileAccess => ({ online: online(n), vols: volumesSeen().get(str(n.id)), loading: volumesLoading().has(str(n.id)) });
   /** A machine's remote commands in one token: Offline, else On or Off with its standing approvals counted. */
   const remoteFacts = (n: Row) => remoteCommandsFacts(n, online(n), remote().filter((r) => r.node === str(n.id)).length);
   const threadsOn = (n: Row) => running().filter((t) => t.node === n.id);
@@ -879,7 +884,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <LSection name="Screen and files">
           <LRows>
             <LRow name="Computer use" value={cuaState(n(), online(n())).word} fault={cuaState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />
-            <LRow name="File access" value={online(n()) ? volumeTally(volumesSeen().get(str(n().id))) : "Offline"} onOpen={() => props.go("places", [str(n().id), "file-access"])} />
+            <LRow name="File access" value={nodeFileAccessValue(fileAccessOf(n()))} onOpen={() => props.go("places", [str(n().id), "file-access"])} />
             <LRow
               name="Remote commands"
               value={
@@ -1211,7 +1216,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <LSection name="Screen and files" id="sf-h">
           <LRows>
             <LRow name="Computer use" value={cuaSummary(nodes().map((n) => ({ n, online: online(n) })))} onOpen={() => props.go("places", ["computer-use"])} />
-            <LRow name="File access" value={fileAccessLine()} onOpen={() => props.go("places", ["file-access"])} />
+            <LRow name="File access" value={fileAccessSummary(nodes().map(fileAccessOf))} onOpen={() => props.go("places", ["file-access"])} />
             <LRow name="Remote commands" value={remoteCommandsSummary(nodes())} onOpen={() => props.go("places", ["remote-commands"])} />
           </LRows>
         </LSection>
@@ -1220,11 +1225,6 @@ export function PlacesArea(props: AreaProps): JSX.Element {
       <SandboxesSection go={props.go} />
     </LPage>
   );
-  /** File access over every machine: the first that needs a look, else what was read. */
-  const fileAccessLine = () => {
-    const seen = nodes().filter(online).map((n) => volumeTally(volumesSeen().get(str(n.id))));
-    return seen.find((w) => w !== PLACE_WORDS.ready && w !== NOT_READ) ?? (seen.includes(PLACE_WORDS.ready) ? PLACE_WORDS.ready : NOT_READ);
-  };
   /**
    * The hub's ways in, as the row "Connection" says them: the relay first, by name (7.12, Connection); the local
    * network while it reaches the hub, else this computer alone.
@@ -1368,10 +1368,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   );
   /** A machine's File access in the list: its folder access and its drives where the hub says the first, else the drives. */
   const filesValue = (n: Row) => {
-    const vols = volumesSeen().get(str(n.id));
-    const tally = volumeTally(vols);
+    const tally = nodeFileAccessValue(fileAccessOf(n));
     if (!hasFeature("folder_access_policy")) return online(n) ? tally : "Offline";
-    return machineAccessValue(inheritedMode(ws() as Row | null, n), online(n), vols ? vols.length : null, tally === PLACE_WORDS.ready || tally === NOT_READ ? "" : tally);
+    return folderAccessValue(inheritedMode(ws() as Row | null, n), fileAccessOf(n));
   };
   const FilesList = () => (
     <LPage>
@@ -1635,7 +1634,8 @@ export { IntegrationsPart };
 // Settings 9 (UNIFIED_SPEC 7.12, Places): each machine's computer use and its drives, both on the one permission row
 // (`PermissionRow.tsx`), whose words are `kit/permission.ts`'s: each `permission_kind` its word and line, and a Linux
 // or Windows machine never a macOS word. Computer use is read from the node's row (`computer_use`, `cua`); a machine's
-// drives from `files.volumes`, read when its fold first opens and again, fresh, only when "Check again" is pressed.
+// drives from `files.volumes`, read for every online machine while Places is open and again, fresh, only when "Check
+// again" is pressed.
 
 /** The permissions a node reported for computer use (`computer_use.permissions.items`). */
 const cuaItems = (n: Row): Row[] => ((((n.computer_use as Row | undefined)?.permissions as Row | undefined)?.items as Row[] | undefined) ?? []);
@@ -1744,6 +1744,40 @@ export function volumeTally(vols: Row[] | null | undefined): string {
   if (need) return `${need} need${need === 1 ? "s" : ""} access`;
   if (bad) return `${bad} can't be read`;
   return PLACE_WORDS.ready;
+}
+
+/** What is known of a machine's drives: whether it is online, what was last read (none: unread), and whether a read is out. */
+export interface NodeFileAccess {
+  online: boolean;
+  vols: Row[] | null | undefined;
+  loading: boolean;
+}
+
+/** A machine's File access in one word: what was read stands while it is read again; "Not read" is unread with no read out (it failed). */
+export function nodeFileAccessValue(a: NodeFileAccess): string {
+  if (!a.online) return "Offline";
+  return !a.vols && a.loading ? PLACE_WORDS.checking : volumeTally(a.vols);
+}
+
+/** Drives that need a look, as `nodeFileAccessValue` words them; "" for a machine with none known. */
+function drivesTrouble(a: NodeFileAccess): string {
+  const word = a.online && a.vols ? volumeTally(a.vols) : "";
+  return word === PLACE_WORDS.ready ? "" : word;
+}
+
+/** The row "File access" on Places: the first online machine that needs a look, else one still read, else one allowed. */
+export function fileAccessSummary(list: NodeFileAccess[]): string {
+  const up = list.filter((a) => a.online);
+  if (!up.length) return "Offline";
+  const trouble = up.map(drivesTrouble).find(Boolean);
+  if (trouble) return trouble;
+  const words = up.map(nodeFileAccessValue);
+  return [PLACE_WORDS.checking, PLACE_WORDS.ready].find((w) => words.includes(w)) ?? NOT_READ;
+}
+
+/** A machine in the File access list where the hub holds folder access: what holds there, then its drives once read. */
+export function folderAccessValue(mode: FolderMode, a: NodeFileAccess): string {
+  return machineAccessValue(mode, a.online, a.vols ? a.vols.length : null, drivesTrouble(a));
 }
 
 /**
@@ -1970,25 +2004,99 @@ function CuaMachine(props: { n: Row; name?: string; online: () => boolean; threa
 
 /** What each machine's drives said when last read, by node: the lists' tallies say it without reading again. */
 const [volumesSeen, setVolumesSeen] = createSignal<Map<string, Row[]>>(new Map(), { ownedWrite: true });
-export { volumesSeen };
+/** The system each machine named with its drives, by node. */
+const [volumesOs, setVolumesOs] = createSignal<Map<string, string>>(new Map(), { ownedWrite: true });
+/** The machines whose drives are being read now. */
+const [volumesLoading, setVolumesLoading] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+export { volumesSeen, volumesLoading };
+
+function keepVolumes(nodeId: string, list: Row[], os: string): void {
+  setVolumesSeen((m) => new Map(m).set(nodeId, list));
+  setVolumesOs((m) => new Map(m).set(nodeId, os));
+}
+
+interface VolumesLook {
+  fresh: boolean;
+  done: Promise<void>;
+}
+/** The newest read out for each machine. */
+const looks = new Map<string, VolumesLook>();
+let lookSeq = 0;
+/** The latest-begun read kept for each machine: one begun before it that answers after it is dropped. */
+const keptLook = new Map<string, number>();
 
 /**
- * One machine's drives and folders (`files.volumes`), its page: read as it opens, and again when the machine comes
- * back online unread (P2-2). "Check again" reads them again with `fresh: true`, one look at a time (a press while one
- * is out sends nothing); only the pressed row reads "Checking", every row stays the same object, and the focus stays
- * on the pill pressed (P1-1).
+ * Reads a machine's drives into `volumesSeen`; rejects when it can't. One read at a time: a call joins the one out,
+ * except that a `fresh` one ("Check again") never settles for a cached one and goes beside it.
  */
-function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean }): JSX.Element {
-  const id = () => str(props.n.id);
-  // The machine as Places names it (`machineName`: the hub's own by `hubLabel`), else its own name.
-  const name = () => props.name || str(props.n.name) || "This machine";
-  const [vols, setVols] = createSignal<Row[] | null>(untrack(() => volumesSeen().get(id()) ?? null), { ownedWrite: true });
-  const [os, setOs] = createSignal("", { ownedWrite: true });
+export function readNodeVolumes(nodeId: string, fresh: boolean): Promise<void> {
+  const out = looks.get(nodeId);
+  if (out && (out.fresh || !fresh)) return out.done;
+  const seq = ++lookSeq;
+  const look: VolumesLook = { fresh, done: Promise.resolve() };
+  looks.set(nodeId, look);
+  setVolumesLoading((s) => new Set(s).add(nodeId));
+  look.done = (async () => {
+    try {
+      const a = await read<Row>("files.volumes", fresh ? { node: nodeId, fresh: true } : { node: nodeId });
+      if (seq < (keptLook.get(nodeId) ?? 0)) return;
+      keptLook.set(nodeId, seq);
+      keepVolumes(nodeId, (a.volumes as Row[] | undefined) ?? [], str(a.os));
+    } finally {
+      if (looks.get(nodeId) === look) {
+        looks.delete(nodeId);
+        setVolumesLoading((s) => new Set([...s].filter((x) => x !== nodeId)));
+      }
+    }
+  })();
+  return look.done;
+}
+
+/** Reads a machine's drives unasked: what Files already knows of them shows at once, and a failure leaves "Not read". */
+function preloadVolumes(nodeId: string): void {
+  const known = knownVolumes(nodeId);
+  if (!untrack(volumesSeen).has(nodeId) && known && !known.fallback && Array.isArray(known.volumes)) keepVolumes(nodeId, known.volumes as unknown as Row[], str(known.os));
+  void readNodeVolumes(nodeId, false).catch(() => {});
+}
+
+/**
+ * While the caller is mounted, reads the drives of each machine in `online` once each time it comes in reach, and, as
+ * the page is shown again (a phone or an iPad back in the app), of those still unread. None is in reach while the
+ * hub's line is down (a read would fail at once), and all come in reach anew at each catch-up (`caughtUps`): after an
+ * app's return the status holds a quick redial back, so the line says "open" throughout while the reads on it failed.
+ */
+export function usePreloadVolumes(online: () => string[]): void {
+  let reach = new Set<string>();
+  let line = -1;
+  createEffect(
+    () => ({ now: caughtUps(), ids: status()?.line === "open" ? online() : [] }),
+    ({ now, ids }) => {
+      const was = now === line ? reach : new Set<string>();
+      line = now;
+      reach = new Set(ids);
+      for (const id of reach) if (!was.has(id)) preloadVolumes(id);
+    },
+  );
+  const shown = () => {
+    if (document.visibilityState !== "visible") return;
+    for (const id of reach) if (!untrack(volumesSeen).has(id)) preloadVolumes(id);
+  };
+  document.addEventListener("visibilitychange", shown);
+  onCleanup(() => document.removeEventListener("visibilitychange", shown));
+}
+
+/**
+ * What a machine's File access page reads: its drives as last read by anyone (`volumesSeen`), its own looks, and why
+ * its last one failed, until a read of this machine answers. `looked` is told the row whose "Check again" ended.
+ */
+export function useMachineDrives(id: () => string, online: () => boolean, looked: (row: string) => void) {
+  // A memo: another machine's answer moves `volumesSeen` too, and an effect on it runs again even for the same drives.
+  const vols = createMemo(() => volumesSeen().get(id()) ?? null);
+  const os = () => volumesOs().get(id()) ?? "";
   const [why, setWhy] = createSignal("", { ownedWrite: true });
-  const [looking, setLooking] = createSignal(false, { ownedWrite: true });
+  const looking = () => volumesLoading().has(id());
   /** The row whose "Check again" is out: it alone reads "Checking". */
   const [pressed, setPressed] = createSignal<string | null>(null, { ownedWrite: true });
-  let box: HTMLDivElement | undefined;
   // A plain flag, read at once: two presses in one tick see the first look under way.
   let out = false;
   let read0 = false;
@@ -1996,29 +2104,37 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
     if (out) return;
     out = true;
     read0 = true;
-    setLooking(true);
     setPressed(from ?? null);
     setWhy("");
     try {
-      const a = await read<Row>("files.volumes", fresh ? { node: id(), fresh: true } : { node: id() });
-      const list = (a.volumes as Row[] | undefined) ?? [];
-      setOs(str(a.os));
-      setVols(list);
-      setVolumesSeen((m) => new Map(m).set(id(), list));
+      await readNodeVolumes(id(), fresh);
     } catch {
       setWhy("Couldn't read this machine's drives.");
     } finally {
       out = false;
-      setLooking(false);
       setPressed(null);
     }
-    if (from !== undefined) giveBack(box, from);
+    if (from !== undefined) looked(from);
   };
   // Read as the page opens, and when the machine comes online before it was read.
-  createEffect(
-    () => props.online(),
-    (up) => void (up && !read0 && look(false)),
-  );
+  createEffect(online, (up) => void (up && !read0 && look(false)));
+  // Read since by Places (the line or the machine back, the page shown again): why an earlier read failed goes.
+  createEffect(vols, (v) => void (v && setWhy("")));
+  return { vols, os, why, looking, pressed, look };
+}
+
+/**
+ * One machine's drives and folders (`files.volumes`), its page: read as it opens (joining Places' own read while that
+ * is out), and shown from `volumesSeen`, so a read made for the lists shows here too. "Check again" reads them again
+ * with `fresh: true`, one look at a time (a press while one is out sends nothing); only the pressed row reads
+ * "Checking", every row stays the same object, and the focus stays on the pill pressed (P1-1).
+ */
+function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean }): JSX.Element {
+  const id = () => str(props.n.id);
+  // The machine as Places names it (`machineName`: the hub's own by `hubLabel`), else its own name.
+  const name = () => props.name || str(props.n.name) || "This machine";
+  let box: HTMLDivElement | undefined;
+  const { vols, os, why, looking, pressed, look } = useMachineDrives(id, () => props.online(), (row) => giveBack(box, row));
   const here = useThisComputer(id);
   const machine = (): Machine => ({ name: name(), os: os() || str(props.n.os), here: here() });
   const build = stableItems<Row>();

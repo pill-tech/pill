@@ -65,6 +65,8 @@
     "flow": "none",
     "test_args": ["version"]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "kicad-cli: DRC and ERC as JSON, Gerbers and drill files, BOM, netlist, STEP and GLB models, board renders, PDFs.",
     "recommend_when": "Use for KiCad electronics projects: run DRC on a .kicad_pcb and ERC on a .kicad_sch as JSON, and export Gerbers, drill files, BOMs, netlists, pick-and-place, STEP models and board renders for fabrication. Not for mechanical CAD parts (FreeCAD, CadQuery).",

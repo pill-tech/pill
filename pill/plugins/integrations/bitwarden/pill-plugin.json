@@ -155,6 +155,8 @@
       "--check"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "sensitive_or_owner_opt_out",
   "agent_hints": {
     "summary_line": "Bitwarden: find vault items, read passwords and TOTP codes, create and edit items and Sends.",
     "recommend_when": "Use when you need a login, password, TOTP code or secure note from the member's Bitwarden vault, or to create, edit or share items and Sends; the member unlocks the vault in Inbox for one item at a time. Not for infrastructure secrets or TLS certificates (OpenBao).",

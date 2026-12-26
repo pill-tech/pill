@@ -81,7 +81,7 @@ use crate::watchdog::{HumanWaits, TurnWatchdog, WatchdogConfig};
 use crate::process::owned::Child;
 use crate::process::{ChildStdin, Command, Stdio};
 use crate::{Harness, HarnessError, RunControls, Signal, send_signal};
-use catalog::{apply_ultrathink, to_effort};
+use catalog::to_effort;
 use fork_tail::ForkTail;
 use normalize::{Normalizer, Transcript, subagent_parent};
 use wire::{
@@ -1858,6 +1858,11 @@ impl Harness for ClaudeHarness {
     fn holds_read_only(&self) -> bool {
         true
     }
+    /// In a text block of its own before the message's
+    /// ([`wire::UserText`]).
+    fn takes_prompt_prefix(&self) -> bool {
+        true
+    }
     /// The CLI's own plan mode; approving `ExitPlanMode` ends it.
     fn supports_plan(&self) -> bool {
         true
@@ -2147,7 +2152,12 @@ fn start_session(
     let lock_dir = refresh_lock::config_dir_for(&request.env);
     let first_command = uuid::Uuid::new_v4().to_string();
     let first = wire::prompt_line(
-        &inline.told(apply_ultrathink(request.reasoning, &request.prompt)),
+        &wire::UserText::new(
+            request.prompt_prefix.as_deref(),
+            &request.prompt,
+            request.reasoning,
+            |text| inline.told(text),
+        ),
         &first_command,
         &inline.blocks,
     );
@@ -3724,7 +3734,12 @@ async fn run_session(session: Session) {
                     let inline = load_inline_blocks(&msg.attachments, pdf_pages).await;
                     pdf_pages = pdf_pages.saturating_add(inline.pdf_pages);
                     let line = wire::steer_message_line_with_images(
-                        &inline.told(apply_ultrathink(config.reasoning, &msg.prompt)),
+                        &wire::UserText::new(
+                            msg.prompt_prefix.as_deref(),
+                            &msg.prompt,
+                            config.reasoning,
+                            |text| inline.told(text),
+                        ),
                         &id,
                         // Read at once (`now`) only when nothing is in
                         // flight to abort, and only the person's own: a
@@ -4637,6 +4652,7 @@ mod tests {
         let request = RunRequest {
             mcp: None,
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -4670,6 +4686,7 @@ mod tests {
         let request = |env: &[(&str, &str)], bare: bool| RunRequest {
             mcp: None,
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -4744,6 +4761,7 @@ mod tests {
             let request = RunRequest {
                 mcp,
                 prompt: "hi".into(),
+                prompt_prefix: None,
                 harness: None,
                 model: None,
                 reasoning: None,
@@ -4828,6 +4846,7 @@ mod tests {
         let mut request = RunRequest {
             mcp: Some(server("zeron")),
             prompt: "summarize this".into(),
+            prompt_prefix: None,
             harness: None,
             model: Some("claude-haiku-5-5".into()),
             reasoning: None,
@@ -4934,6 +4953,7 @@ mod tests {
             let mut request = RunRequest {
                 mcp: None,
                 prompt: "and then?".into(),
+                prompt_prefix: None,
                 harness: None,
                 model: Some("claude-haiku-5-5".into()),
                 reasoning: None,
@@ -4999,6 +5019,7 @@ mod tests {
             let mut request = RunRequest {
                 mcp: None,
                 prompt: "and then?".into(),
+                prompt_prefix: None,
                 harness: None,
                 model: Some("claude-haiku-5-5".into()),
                 reasoning: None,
@@ -5090,6 +5111,7 @@ mod access_tests {
         RunRequest {
             mcp: None,
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -6274,8 +6296,8 @@ mod access_tests {
         let (minimal, low) = (at(Some(ReasoningLevel::Minimal)), at(Some(ReasoningLevel::Low)));
         assert_eq!(ClaudeHarness::launch_args(&default), ClaudeHarness::launch_args(&ultrathink), "one launch");
         assert_eq!(flag_settings(&default), flag_settings(&ultrathink), "nothing to apply live");
-        assert_eq!(apply_ultrathink(ultrathink.reasoning, "go"), "Ultrathink:\ngo");
-        assert_eq!(apply_ultrathink(default.reasoning, "go"), "go");
+        assert_eq!(catalog::apply_ultrathink(ultrathink.reasoning, "go"), "Ultrathink:\ngo");
+        assert_eq!(catalog::apply_ultrathink(default.reasoning, "go"), "go");
         for (live, next) in [(&default, &ultrathink), (&ultrathink, &default), (&minimal, &low)] {
             assert!(!harness.same_runtime(live, next), "{:?} -> {:?}", live.reasoning, next.reasoning);
             assert!(harness.reconfigures_in_place(live, next), "{:?} -> {:?}", live.reasoning, next.reasoning);
@@ -6888,6 +6910,7 @@ mod account_switch_tests {
         RunRequest {
             mcp: None,
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -7178,6 +7201,7 @@ mod parent_id_tests {
         RunRequest {
             mcp: None,
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

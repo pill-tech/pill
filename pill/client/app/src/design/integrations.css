@@ -686,6 +686,10 @@ html[data-mode="paper"] .um-int-qr {
 .um-int-can-wrap > .u-field-h {
   margin: 0;
 }
+/* Under a list of what the level does, as far as the list stands from its choice: a note on the list, not its last line. */
+.um-int-can-wrap > :has(> .um-int-scopes) + .um-int-ro-note {
+  margin-top: 6px;
+}
 .um-int-v {
   margin: 0;
   color: var(--u-text);
@@ -707,28 +711,30 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   margin: 0;
   padding: 0;
   list-style: none;
-  color: var(--u-text-2);
+  color: var(--u-text);
   font: var(--u-t-ui);
+}
+/* Under the level's choice, twice the field's own gap: the list is what the choice says, never crowded by it. */
+.um-int-f > .um-int-scopes {
+  margin-top: 6px;
+}
+/* A long one wraps inside its step on a phone (Zoom's `cloud_recording:read:list_user_recordings`). */
+.um-int-scopes > li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 .um-int-scopes > li {
   display: flex;
   align-items: flex-start;
   gap: 8px;
 }
-/* A permission's own name, in the app's code type (a bare `code` falls to the browser's monospace). */
-.um-int-scopes code {
-  font: var(--u-t-code);
-}
-/* A long one wraps inside its step on a phone (Zoom's `cloud_recording:read:list_user_recordings`). */
-.um-int-scopes > li > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 .um-int-scopes > li > .u-ic {
   flex: none;
   width: 16px;
   height: 16px;
   margin-top: 2px;
+  color: var(--u-text-2);
 }
 /* A sentence of the sheet's own; what it turns on (an account, a time left) is in the text colour. */
 .um-int-say {
@@ -738,7 +744,7 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   font: var(--u-t-ui);
   overflow-wrap: anywhere;
 }
-/* Code in the sheet (a server's name, a permission) is in the face its links are in. `:where`: the large device code
+/* Code in the sheet (a server's name) is in the face its links are in. `:where`: the large device code
    (`.um-int-code-v`) keeps its own size. */
 :where(.um-int-setup) code {
   font: var(--u-t-code);

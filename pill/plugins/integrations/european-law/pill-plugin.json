@@ -125,6 +125,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "European National Law (read-only): statutes of AT, DE, ES, SE, NO, DK, FI, PL and IE, one country per call.",
     "recommend_when": "Use for the domestic statutes and constitutions of Austria, Germany, Spain, Sweden, Norway, Denmark, Finland, Poland or Ireland, one country per call (--country). Not EU-level acts (EUR-Lex), the UK (UK Legislation) or US courts (CourtListener).",

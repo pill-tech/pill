@@ -17,7 +17,9 @@ export const PREFLIGHT_APPROVAL = "preflight_approval";
 
 /** A string as it is drawn: control characters gone, runs of space one, cut to `most`. */
 export function clean(v: unknown, most = 240): string {
-  return s(v).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, most);
+  const line = s(v).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  // Counted as the record counts them (Unicode scalar values): one within its bound is never cut here.
+  return line.length <= most ? line : [...line].slice(0, most).join("");
 }
 
 export type PreflightCategory = "mutation" | "signature" | "finance" | "deploy" | "pull_request";
@@ -96,8 +98,9 @@ export const idOf = (v: unknown): string => (/^[A-Za-z0-9_]{1,64}$/.test(s(v).tr
 /** One fact, read defensively: none without a label and a value. */
 export function readFact(raw: unknown): Fact | null {
   const r = o(raw);
-  const label = clean(r.label, 60);
-  const value = clean(r.value, 240);
+  // The record's own bounds: what is approved is read whole.
+  const label = clean(r.label, 80);
+  const value = clean(r.value, 400);
   if (!label || !value) return null;
   const t = s(r.tone);
   return { label, value, tone: t === "emphasis" || t === "fault" ? t : "normal" };

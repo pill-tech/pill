@@ -78,6 +78,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Search your spaces", "Read pages and their comments"],
+      "standard": ["Search spaces, and read pages and comments", "Create and change pages and spaces", "Comment on pages as you", "Change who can see a page, public links included", "Make visuals that spend your organization's Rovo credits"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "scopes": {

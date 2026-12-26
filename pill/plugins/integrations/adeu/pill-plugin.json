@@ -136,6 +136,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Adeu: read .docx as Markdown with changes inline, apply edits as tracked changes, diff drafts, strip metadata.",
     "recommend_when": "Use to review or redline a Word contract: read it with tracked changes and comments inline, apply edits found by their text as tracked changes with comments, list changes between drafts, or strip names and metadata before sending. Offline.",

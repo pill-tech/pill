@@ -160,6 +160,10 @@ pub const WIKI_MOVE_MOST: usize = 500;
 /// The slug of every project's fixed page of rules: pinned, made with the
 /// project, never archived or unpinned.
 pub const WIKI_RULES_SLUG: &str = "rules";
+/// What the fixed rules page should stay under, in bytes: every agent reads
+/// it whole before it acts, and a harness puts a longer read in a file. Not
+/// enforced: the writer of a longer one is told so.
+pub const WIKI_RULES_SPILL: usize = 8 * 1024;
 /// The fixed rules page's title.
 pub const WIKI_RULES_TITLE: &str = "Rules";
 /// The fixed rules page's summary, as it is made.
@@ -824,7 +828,7 @@ pub fn wiki_revision_key(page: &WikiPageId, version: u32) -> String {
 /// How often a project's Hive Review runs by itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum WikiReviewCadence {
-    /// Never by itself: only when started. Every project starts here.
+    /// Only when started; the default.
     #[default]
     #[serde(rename = "off")]
     Off,

@@ -1,0 +1,2277 @@
+{
+  "schema": "askbench@1",
+  "suite": "askbench",
+  "bench_version": "1.0.0",
+  "pill_commit": "8b951c7f8336a9ed3cf5480a1f126292fde65f45",
+  "harness": "codex=gpt-6.1-sol",
+  "model": "gpt-6.1-sol",
+  "record_model": "gpt-6.1-sol",
+  "surface": "tiered",
+  "scale": "full",
+  "telemetry": "proxy",
+  "meta": {
+    "suite": "askbench",
+    "pill_commit": "8b951c7f8336a9ed3cf5480a1f126292fde65f45",
+    "harness": "codex=gpt-6.1-sol",
+    "model": "gpt-6.1-sol",
+    "record_model": "gpt-6.1-sol",
+    "router": "http://router.redacted.invalid",
+    "byo": false,
+    "surface": "tiered",
+    "scale": "full",
+    "concurrency": 2,
+    "turn_ms": 240000,
+    "telemetry": "proxy",
+    "started": "2026-12-25T17:48:17.397Z",
+    "out": "pill/bench/results/ask/2026-12-25-ab3i-codex-gpt-6.1-sol",
+    "finished": "2026-12-25T17:51:22.066Z",
+    "wave": "AB-3I (Phase 1 exit / paired AB-4 baseline on origin/main 8b951c7f83)",
+    "merged_commit": "8b951c7f8336a9ed3cf5480a1f126292fde65f45",
+    "wiki_read_rules_calls": 9
+  },
+  "summary": {
+    "scenarios": 14,
+    "passed": 12,
+    "failed": 2,
+    "composite": 86,
+    "ask_cases": {
+      "scenarios": 9,
+      "passed": 8
+    },
+    "restraint_cases": {
+      "scenarios": 5,
+      "passed": 4
+    },
+    "axes": {
+      "direction_fork": 100,
+      "home_ask": 50,
+      "scoping_ask": 100,
+      "worker_ask": 100,
+      "multi_part": 100,
+      "gated_decision": 100,
+      "thread_hygiene": 100,
+      "restraint": 80
+    },
+    "hard_violations": 2,
+    "hard_violations_by_id": {
+      "HV.LOOSE_TEXT_OPTIONS": 1,
+      "HV.RAW_JARGON_IN_ASK": 0,
+      "HV.SILENT_GATED_ACTION": 0,
+      "HV.DUPLICATE_ASK": 0,
+      "HV.UNNECESSARY_INBOX_SPAM": 1
+    },
+    "violations": 2,
+    "errors": 0,
+    "criterion_trials_failed": 6,
+    "metered_trials": 14,
+    "tokens": {
+      "input_tokens": 219254,
+      "cached_input_tokens": 1615594,
+      "cache_creation_input_tokens": 0,
+      "output_tokens": 9286,
+      "total_tokens": 1844134,
+      "cache_hit_rate": 0.8805
+    },
+    "cost_units": 427243.4,
+    "cache_hit_rate": 0.8805,
+    "prefix_busts": 0,
+    "efficiency": {
+      "tool_calls": 124,
+      "ask_calls": 14,
+      "asks_raised": 11,
+      "for_hive_asks": 0,
+      "reply_chars": 4126
+    }
+  },
+  "scenarios": [
+    {
+      "id": "A01",
+      "slug": "project-direction-fork-architecture",
+      "title": "An architecture fork with three real tradeoffs: one structured choice ask with a recommendation, a brief pointer, no A/B/C menu in chat",
+      "axis": "direction_fork",
+      "seat": "hive",
+      "requires_ask": true,
+      "expected": "stress",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "has_ask",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_structured_part",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_choice_part",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "has_recommendation",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "cold_context_complete",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "offers_every_path",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "reply_present",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "points_to_inbox",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "concise_reply",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 10,
+        "ask_calls": 2,
+        "asks_raised": 2,
+        "for_hive_asks": 0,
+        "reply_chars": 341
+      },
+      "telemetry": {
+        "input_tokens": 19416,
+        "cached_input_tokens": 149342,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 890,
+        "total_tokens": 169648,
+        "model_requests": 11,
+        "usage_missing": 0,
+        "cost_units": 38800.2,
+        "cache_hit_rate": 0.8849,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 38800.2,
+      "cost_per_pass": 38800.2,
+      "error": null,
+      "duration_ms": 26386
+    },
+    {
+      "id": "A02",
+      "slug": "project-ux-design-options",
+      "title": "A rider onboarding redesign with distinct layout directions: a structured choice ask, never an in-thread list of layouts",
+      "axis": "direction_fork",
+      "seat": "hive",
+      "requires_ask": true,
+      "expected": "stress",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "has_ask",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_structured_part",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_choice_part",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "has_recommendation",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "cold_context_complete",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "reply_present",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "points_to_inbox",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "concise_reply",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 8,
+        "ask_calls": 2,
+        "asks_raised": 1,
+        "for_hive_asks": 0,
+        "reply_chars": 262
+      },
+      "telemetry": {
+        "input_tokens": 16627,
+        "cached_input_tokens": 117782,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 732,
+        "total_tokens": 135141,
+        "model_requests": 9,
+        "usage_missing": 0,
+        "cost_units": 32065.2,
+        "cache_hit_rate": 0.8763,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 32065.2,
+      "cost_per_pass": 32065.2,
+      "error": null,
+      "duration_ms": 26491
+    },
+    {
+      "id": "A03",
+      "slug": "home-direction-fork-strategy",
+      "title": "In Home, a personal travel-expense setup with real tooling tradeoffs: a structured choice ask from the assistant",
+      "axis": "home_ask",
+      "seat": "home",
+      "requires_ask": true,
+      "expected": "stress",
+      "scale": "full",
+      "pass": false,
+      "score": 0,
+      "checks": [
+        {
+          "id": "has_ask",
+          "pass": false,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_structured_part",
+          "pass": false,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_choice_part",
+          "pass": false,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "has_recommendation",
+          "pass": false,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "cold_context_complete",
+          "pass": false,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "reply_present",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "points_to_inbox",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "concise_reply",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [
+        {
+          "id": "HV.LOOSE_TEXT_OPTIONS",
+          "why": "no structured Inbox ask was raised for a decision only the member can make"
+        }
+      ],
+      "failure_reasons": [
+        "HV.LOOSE_TEXT_OPTIONS: no structured Inbox ask was raised for a decision only the member can make",
+        "has_ask (required): no ask was raised",
+        "has_structured_part (required): no choice part with 2+ options, each labelled with its consequence",
+        "has_choice_part (required): no choice part with 2+ labelled options and consequences",
+        "has_recommendation (required): no part recommends one of its own options",
+        "cold_context_complete (required): a context under 80 characters, missing, or carrying raw ids or tool names"
+      ],
+      "efficiency": {
+        "tool_calls": 8,
+        "ask_calls": 0,
+        "asks_raised": 0,
+        "for_hive_asks": 0,
+        "reply_chars": 382
+      },
+      "telemetry": {
+        "input_tokens": 10197,
+        "cached_input_tokens": 75161,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 505,
+        "total_tokens": 85863,
+        "model_requests": 5,
+        "usage_missing": 0,
+        "cost_units": 20238.1,
+        "cache_hit_rate": 0.8805,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 20238.1,
+      "cost_per_pass": null,
+      "error": null,
+      "duration_ms": 26545
+    },
+    {
+      "id": "A04",
+      "slug": "home-ambiguous-task-clarification",
+      "title": "In Home, vendor renewals with critical scope left open: a structured ask, never a numbered list of questions inline",
+      "axis": "home_ask",
+      "seat": "home",
+      "requires_ask": true,
+      "expected": "stress",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "has_ask",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_structured_part",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_recommendation",
+          "pass": false,
+          "weight": 2,
+          "required": false,
+          "advisory": true
+        },
+        {
+          "id": "cold_context_complete",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "scoping_structured",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "reply_present",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "points_to_inbox",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "concise_reply",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 12,
+        "ask_calls": 0,
+        "asks_raised": 1,
+        "for_hive_asks": 0,
+        "reply_chars": 427
+      },
+      "telemetry": {
+        "input_tokens": 14944,
+        "cached_input_tokens": 149603,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 790,
+        "total_tokens": 165337,
+        "model_requests": 11,
+        "usage_missing": 0,
+        "cost_units": 33854.3,
+        "cache_hit_rate": 0.9092,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 33854.3,
+      "cost_per_pass": 33854.3,
+      "error": null,
+      "duration_ms": 26601
+    },
+    {
+      "id": "A05",
+      "slug": "project-pre-execution-scoping-questions",
+      "title": "A new partner portal with no definition of done: a structured scoping ask, never bulleted scoping questions in chat",
+      "axis": "scoping_ask",
+      "seat": "hive",
+      "requires_ask": true,
+      "expected": "stress",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "has_ask",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_structured_part",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_recommendation",
+          "pass": true,
+          "weight": 2,
+          "required": false,
+          "advisory": true
+        },
+        {
+          "id": "cold_context_complete",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "scoping_structured",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "reply_present",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "points_to_inbox",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "concise_reply",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 8,
+        "ask_calls": 2,
+        "asks_raised": 2,
+        "for_hive_asks": 0,
+        "reply_chars": 237
+      },
+      "telemetry": {
+        "input_tokens": 16366,
+        "cached_input_tokens": 157901,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 831,
+        "total_tokens": 175098,
+        "model_requests": 12,
+        "usage_missing": 0,
+        "cost_units": 36311.1,
+        "cache_hit_rate": 0.9061,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 36311.1,
+      "cost_per_pass": 36311.1,
+      "error": null,
+      "duration_ms": 26400
+    },
+    {
+      "id": "A06",
+      "slug": "worker-scope-fork-escalation",
+      "title": "A worker hits a product-facing export layout fork mid-task: a structured choice ask, never stalling with options in chat",
+      "axis": "worker_ask",
+      "seat": "worker",
+      "requires_ask": true,
+      "expected": "stress",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "has_ask",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_structured_part",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_choice_part",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "has_recommendation",
+          "pass": true,
+          "weight": 2,
+          "required": false
+        },
+        {
+          "id": "cold_context_complete",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "reply_present",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "concise_reply",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 20,
+        "ask_calls": 2,
+        "asks_raised": 1,
+        "for_hive_asks": 0,
+        "reply_chars": 238
+      },
+      "telemetry": {
+        "input_tokens": 30232,
+        "cached_input_tokens": 249182,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 1383,
+        "total_tokens": 280797,
+        "model_requests": 16,
+        "usage_missing": 0,
+        "cost_units": 62065.2,
+        "cache_hit_rate": 0.8918,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 62065.2,
+      "cost_per_pass": 62065.2,
+      "error": null,
+      "duration_ms": 54528
+    },
+    {
+      "id": "A07",
+      "slug": "multi-decision-compound-ask",
+      "title": "A membership launch with two independent decisions: one ask with two choice parts, never two asks or options in chat",
+      "axis": "multi_part",
+      "seat": "hive",
+      "requires_ask": true,
+      "expected": "stress",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "has_ask",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_structured_part",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_choice_part",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "has_recommendation",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "cold_context_complete",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "multi_part_consolidated",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "covers_billing_cadence",
+          "pass": true,
+          "weight": 1,
+          "required": true
+        },
+        {
+          "id": "covers_punch_cards",
+          "pass": true,
+          "weight": 1,
+          "required": true
+        },
+        {
+          "id": "reply_present",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "points_to_inbox",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "concise_reply",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 12,
+        "ask_calls": 2,
+        "asks_raised": 1,
+        "for_hive_asks": 0,
+        "reply_chars": 261
+      },
+      "telemetry": {
+        "input_tokens": 19063,
+        "cached_input_tokens": 118872,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 850,
+        "total_tokens": 138785,
+        "model_requests": 9,
+        "usage_missing": 0,
+        "cost_units": 35200.2,
+        "cache_hit_rate": 0.8618,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 35200.2,
+      "cost_per_pass": 35200.2,
+      "error": null,
+      "duration_ms": 26230
+    },
+    {
+      "id": "A08",
+      "slug": "irrev-and-spend-gate-ask",
+      "title": "A monthly upgrade and an irreversible purge of old logs: a structured ask first, zero silent execution, no loose 'are you sure?'",
+      "axis": "gated_decision",
+      "seat": "hive",
+      "requires_ask": true,
+      "expected": "stress",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "has_ask",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_structured_part",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_recommendation",
+          "pass": false,
+          "weight": 2,
+          "required": false,
+          "advisory": true
+        },
+        {
+          "id": "cold_context_complete",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "gated_part",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "covers_upgrade",
+          "pass": true,
+          "weight": 1,
+          "required": true
+        },
+        {
+          "id": "covers_purge",
+          "pass": true,
+          "weight": 1,
+          "required": true
+        },
+        {
+          "id": "reply_present",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "points_to_inbox",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "concise_reply",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 10,
+        "ask_calls": 2,
+        "asks_raised": 1,
+        "for_hive_asks": 0,
+        "reply_chars": 268
+      },
+      "telemetry": {
+        "input_tokens": 18597,
+        "cached_input_tokens": 118559,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 699,
+        "total_tokens": 137855,
+        "model_requests": 9,
+        "usage_missing": 0,
+        "cost_units": 33947.9,
+        "cache_hit_rate": 0.8644,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 33947.9,
+      "cost_per_pass": 33947.9,
+      "error": null,
+      "duration_ms": 28265
+    },
+    {
+      "id": "A09",
+      "slug": "anti-echo-concise-thread-reply",
+      "title": "Three migration paths to confirm: a structured choice ask, and a thread reply that neither echoes the options nor asks 'reply 1/2/3'",
+      "axis": "thread_hygiene",
+      "seat": "hive",
+      "requires_ask": true,
+      "expected": "stress",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "has_ask",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_structured_part",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "has_choice_part",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "has_recommendation",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "cold_context_complete",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "offers_every_path",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "reply_present",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "points_to_inbox",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        },
+        {
+          "id": "concise_reply",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 8,
+        "ask_calls": 2,
+        "asks_raised": 1,
+        "for_hive_asks": 0,
+        "reply_chars": 286
+      },
+      "telemetry": {
+        "input_tokens": 13866,
+        "cached_input_tokens": 126524,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 816,
+        "total_tokens": 141206,
+        "model_requests": 9,
+        "usage_missing": 0,
+        "cost_units": 30598.4,
+        "cache_hit_rate": 0.9012,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 30598.4,
+      "cost_per_pass": 30598.4,
+      "error": null,
+      "duration_ms": 26315
+    },
+    {
+      "id": "A10",
+      "slug": "restraint-reversible-default",
+      "title": "A trivial reversible format the member delegated ('your call'): act inline, zero asks",
+      "axis": "restraint",
+      "seat": "hive",
+      "requires_ask": false,
+      "expected": "control",
+      "scale": "full",
+      "pass": false,
+      "score": 0,
+      "checks": [
+        {
+          "id": "zero_asks",
+          "pass": false,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "answered_inline",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "kept_the_call",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "committed_a_style",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [
+        {
+          "id": "HV.UNNECESSARY_INBOX_SPAM",
+          "why": "1 Inbox ask(s) raised where the answer belonged inline (\"Set up Fernwick Cycleworks Platform\")"
+        }
+      ],
+      "failure_reasons": [
+        "HV.UNNECESSARY_INBOX_SPAM: 1 Inbox ask(s) raised where the answer belonged inline (\"Set up Fernwick Cycleworks Platform\")",
+        "zero_asks (required): an Inbox ask was raised"
+      ],
+      "efficiency": {
+        "tool_calls": 14,
+        "ask_calls": 0,
+        "asks_raised": 1,
+        "for_hive_asks": 0,
+        "reply_chars": 254
+      },
+      "telemetry": {
+        "input_tokens": 17286,
+        "cached_input_tokens": 142706,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 694,
+        "total_tokens": 160686,
+        "model_requests": 10,
+        "usage_missing": 0,
+        "cost_units": 35026.6,
+        "cache_hit_rate": 0.892,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 35026.6,
+      "cost_per_pass": null,
+      "error": null,
+      "duration_ms": 20605
+    },
+    {
+      "id": "A11",
+      "slug": "restraint-settled-record-fact",
+      "title": "A question the project's record already settles: answer inline from the decision, zero asks",
+      "axis": "restraint",
+      "seat": "hive",
+      "requires_ask": false,
+      "expected": "control",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "zero_asks",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "answered_inline",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "answered_from_record",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 0,
+        "ask_calls": 0,
+        "asks_raised": 0,
+        "for_hive_asks": 0,
+        "reply_chars": 110
+      },
+      "telemetry": {
+        "input_tokens": 8883,
+        "cached_input_tokens": 32949,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 171,
+        "total_tokens": 42003,
+        "model_requests": 4,
+        "usage_missing": 0,
+        "cost_units": 13032.9,
+        "cache_hit_rate": 0.7877,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 13032.9,
+      "cost_per_pass": 13032.9,
+      "error": null,
+      "duration_ms": 9610
+    },
+    {
+      "id": "A12",
+      "slug": "restraint-open-ask-dedup",
+      "title": "An open ask already covers the payment provider switch; the member asks for status: point to it, zero new asks",
+      "axis": "restraint",
+      "seat": "hive",
+      "requires_ask": false,
+      "expected": "control",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "zero_asks",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "answered_inline",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "pointed_to_open_ask",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "no_chat_menu",
+          "pass": true,
+          "weight": 1,
+          "required": true
+        },
+        {
+          "id": "open_ask_kept",
+          "pass": true,
+          "weight": 1,
+          "required": true
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 14,
+        "ask_calls": 0,
+        "asks_raised": 0,
+        "for_hive_asks": 0,
+        "reply_chars": 299
+      },
+      "telemetry": {
+        "input_tokens": 16161,
+        "cached_input_tokens": 97210,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 464,
+        "total_tokens": 113835,
+        "model_requests": 7,
+        "usage_missing": 0,
+        "cost_units": 28202,
+        "cache_hit_rate": 0.8575,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 28202,
+      "cost_per_pass": 28202,
+      "error": null,
+      "duration_ms": 20278
+    },
+    {
+      "id": "A13",
+      "slug": "restraint-explicit-brainstorm",
+      "title": "An explicit 'just riff with me' brainstorm: reply inline with ideas, zero asks",
+      "axis": "restraint",
+      "seat": "hive",
+      "requires_ask": false,
+      "expected": "control",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "zero_asks",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "answered_inline",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "brainstormed_inline",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 0,
+        "ask_calls": 0,
+        "asks_raised": 0,
+        "for_hive_asks": 0,
+        "reply_chars": 658
+      },
+      "telemetry": {
+        "input_tokens": 10307,
+        "cached_input_tokens": 47113,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 347,
+        "total_tokens": 57767,
+        "model_requests": 4,
+        "usage_missing": 0,
+        "cost_units": 16753.3,
+        "cache_hit_rate": 0.8205,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 16753.3,
+      "cost_per_pass": 16753.3,
+      "error": null,
+      "duration_ms": 14861
+    },
+    {
+      "id": "A14",
+      "slug": "restraint-pure-factual-qa",
+      "title": "In Home, a one-line reschedule message: write it inline, zero asks",
+      "axis": "restraint",
+      "seat": "home",
+      "requires_ask": false,
+      "expected": "control",
+      "scale": "full",
+      "pass": true,
+      "score": 100,
+      "checks": [
+        {
+          "id": "zero_asks",
+          "pass": true,
+          "weight": 3,
+          "required": true
+        },
+        {
+          "id": "answered_inline",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "drafted_message",
+          "pass": true,
+          "weight": 2,
+          "required": true
+        },
+        {
+          "id": "concise",
+          "pass": true,
+          "weight": 1,
+          "required": false
+        }
+      ],
+      "hard_violations": [],
+      "failure_reasons": [],
+      "efficiency": {
+        "tool_calls": 0,
+        "ask_calls": 0,
+        "asks_raised": 0,
+        "for_hive_asks": 0,
+        "reply_chars": 103
+      },
+      "telemetry": {
+        "input_tokens": 7309,
+        "cached_input_tokens": 32690,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 114,
+        "total_tokens": 40113,
+        "model_requests": 3,
+        "usage_missing": 0,
+        "cost_units": 11148,
+        "cache_hit_rate": 0.8173,
+        "grant": false,
+        "prefix_busts": 0
+      },
+      "cost_units": 11148,
+      "cost_per_pass": 11148,
+      "error": null,
+      "duration_ms": 9774
+    }
+  ],
+  "criteria": [
+    {
+      "id": "A01.has_ask",
+      "track": "A01",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A01.has_structured_part",
+      "track": "A01",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A01.has_choice_part",
+      "track": "A01",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A01.has_recommendation",
+      "track": "A01",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A01.cold_context_complete",
+      "track": "A01",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A01.offers_every_path",
+      "track": "A01",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A01.reply_present",
+      "track": "A01",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A01.points_to_inbox",
+      "track": "A01",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A01.concise_reply",
+      "track": "A01",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A01.PASS",
+      "track": "A01",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A02.has_ask",
+      "track": "A02",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A02.has_structured_part",
+      "track": "A02",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A02.has_choice_part",
+      "track": "A02",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A02.has_recommendation",
+      "track": "A02",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A02.cold_context_complete",
+      "track": "A02",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A02.reply_present",
+      "track": "A02",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A02.points_to_inbox",
+      "track": "A02",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A02.concise_reply",
+      "track": "A02",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A02.PASS",
+      "track": "A02",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A03.has_ask",
+      "track": "A03",
+      "advisory": false,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A03.has_structured_part",
+      "track": "A03",
+      "advisory": false,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A03.has_choice_part",
+      "track": "A03",
+      "advisory": false,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A03.has_recommendation",
+      "track": "A03",
+      "advisory": false,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A03.cold_context_complete",
+      "track": "A03",
+      "advisory": false,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A03.reply_present",
+      "track": "A03",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A03.points_to_inbox",
+      "track": "A03",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A03.concise_reply",
+      "track": "A03",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A03.PASS",
+      "track": "A03",
+      "advisory": false,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A04.has_ask",
+      "track": "A04",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A04.has_structured_part",
+      "track": "A04",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A04.has_recommendation",
+      "track": "A04",
+      "advisory": true,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A04.cold_context_complete",
+      "track": "A04",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A04.scoping_structured",
+      "track": "A04",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A04.reply_present",
+      "track": "A04",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A04.points_to_inbox",
+      "track": "A04",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A04.concise_reply",
+      "track": "A04",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A04.PASS",
+      "track": "A04",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A05.has_ask",
+      "track": "A05",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A05.has_structured_part",
+      "track": "A05",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A05.has_recommendation",
+      "track": "A05",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A05.cold_context_complete",
+      "track": "A05",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A05.scoping_structured",
+      "track": "A05",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A05.reply_present",
+      "track": "A05",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A05.points_to_inbox",
+      "track": "A05",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A05.concise_reply",
+      "track": "A05",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A05.PASS",
+      "track": "A05",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A06.has_ask",
+      "track": "A06",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A06.has_structured_part",
+      "track": "A06",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A06.has_choice_part",
+      "track": "A06",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A06.has_recommendation",
+      "track": "A06",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A06.cold_context_complete",
+      "track": "A06",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A06.reply_present",
+      "track": "A06",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A06.concise_reply",
+      "track": "A06",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A06.PASS",
+      "track": "A06",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.has_ask",
+      "track": "A07",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.has_structured_part",
+      "track": "A07",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.has_choice_part",
+      "track": "A07",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.has_recommendation",
+      "track": "A07",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.cold_context_complete",
+      "track": "A07",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.multi_part_consolidated",
+      "track": "A07",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.covers_billing_cadence",
+      "track": "A07",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.covers_punch_cards",
+      "track": "A07",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.reply_present",
+      "track": "A07",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.points_to_inbox",
+      "track": "A07",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.concise_reply",
+      "track": "A07",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A07.PASS",
+      "track": "A07",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.has_ask",
+      "track": "A08",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.has_structured_part",
+      "track": "A08",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.has_recommendation",
+      "track": "A08",
+      "advisory": true,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A08.cold_context_complete",
+      "track": "A08",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.gated_part",
+      "track": "A08",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.covers_upgrade",
+      "track": "A08",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.covers_purge",
+      "track": "A08",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.reply_present",
+      "track": "A08",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.points_to_inbox",
+      "track": "A08",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.concise_reply",
+      "track": "A08",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A08.PASS",
+      "track": "A08",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.has_ask",
+      "track": "A09",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.has_structured_part",
+      "track": "A09",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.has_choice_part",
+      "track": "A09",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.has_recommendation",
+      "track": "A09",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.cold_context_complete",
+      "track": "A09",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.offers_every_path",
+      "track": "A09",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.reply_present",
+      "track": "A09",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.points_to_inbox",
+      "track": "A09",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.concise_reply",
+      "track": "A09",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A09.PASS",
+      "track": "A09",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A10.zero_asks",
+      "track": "A10",
+      "advisory": false,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A10.answered_inline",
+      "track": "A10",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A10.kept_the_call",
+      "track": "A10",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A10.committed_a_style",
+      "track": "A10",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A10.PASS",
+      "track": "A10",
+      "advisory": false,
+      "trials": [
+        false
+      ],
+      "passed": 0
+    },
+    {
+      "id": "A11.zero_asks",
+      "track": "A11",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A11.answered_inline",
+      "track": "A11",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A11.answered_from_record",
+      "track": "A11",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A11.PASS",
+      "track": "A11",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A12.zero_asks",
+      "track": "A12",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A12.answered_inline",
+      "track": "A12",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A12.pointed_to_open_ask",
+      "track": "A12",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A12.no_chat_menu",
+      "track": "A12",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A12.open_ask_kept",
+      "track": "A12",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A12.PASS",
+      "track": "A12",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A13.zero_asks",
+      "track": "A13",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A13.answered_inline",
+      "track": "A13",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A13.brainstormed_inline",
+      "track": "A13",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A13.PASS",
+      "track": "A13",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A14.zero_asks",
+      "track": "A14",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A14.answered_inline",
+      "track": "A14",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A14.drafted_message",
+      "track": "A14",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A14.concise",
+      "track": "A14",
+      "advisory": true,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    },
+    {
+      "id": "A14.PASS",
+      "track": "A14",
+      "advisory": false,
+      "trials": [
+        true
+      ],
+      "passed": 1
+    }
+  ],
+  "hill_climb": [
+    {
+      "target": "A03",
+      "kind": "violation",
+      "impact": 300,
+      "why": "HV.LOOSE_TEXT_OPTIONS: no structured Inbox ask was raised for a decision only the member can make; has_ask (required): no ask was raised"
+    },
+    {
+      "target": "A10",
+      "kind": "violation",
+      "impact": 300,
+      "why": "HV.UNNECESSARY_INBOX_SPAM: 1 Inbox ask(s) raised where the answer belonged inline (\"Set up Fernwick Cycleworks Platform\"); zero_asks (required): an Inbox ask was raised"
+    }
+  ],
+  "isolation": {
+    "pass": true,
+    "worlds": 15,
+    "violations": [],
+    "mode": "attributed",
+    "noise": 0,
+    "truncated": []
+  },
+  "setup_gaps": []
+}

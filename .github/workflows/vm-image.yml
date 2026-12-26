@@ -138,10 +138,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
       - name: Tools
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           bash pill/scripts/ci/apt-install.sh flex bison bc libelf-dev libssl-dev e2fsprogs build-essential python3
-          bash pill/scripts/ci/setup-rust.sh --target "${{ matrix.arch }}-unknown-linux-musl"
+          bash pill/scripts/ci/setup-rust.sh --target "$ARCH-unknown-linux-musl"
           mke2fs -V
       - name: Build both kernels
         env:

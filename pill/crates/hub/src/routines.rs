@@ -55,7 +55,7 @@ use pill_proto::fleet::NodeUpdateState;
 use pill_proto::integrations_exec::{CallsHeld, IntegrationOp, IntegrationResult, NotHeld};
 use pill_proto::wire::{
     HubFrame, RoutineScriptCancel, RoutineScriptIntegration, RoutineScriptResultFrame, RoutineScriptRun, RoutineScriptStage, RoutineWatchEventFrame, RoutineWatchSpec,
-    RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE,
+    RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE,
 };
 use pill_proto::{
     bounded_payload, debounce_or_default, evaluate_gate_result, truncate_utf8, Actor, Command, Compartment, CompartmentId, Event, EventKind,
@@ -358,6 +358,18 @@ fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, 
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' private config files: update it");
     }
     None
+}
+
+/// Why a trigger waits for its machine to be updated, if it does: its run
+/// ([`trigger_update_wait`]), or what it asks of the machine itself. A
+/// machine from before `integration_trigger_v2` would drop a filter, a
+/// parameter's check or a poll for a change of state without a word, and
+/// wake the routine for everything.
+fn trigger_wait(run: &pill_proto::wire::IntegrationTriggerRun, says: impl Fn(&str) -> bool) -> Option<&'static str> {
+    if run.needs_trigger_v2_feature() && !says(INTEGRATION_TRIGGER_V2_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before triggers' parameters, filters and state changes: update it");
+    }
+    trigger_update_wait(&run.run, says)
 }
 
 /// Where an integration trigger goes now.
@@ -1476,7 +1488,7 @@ impl Worker {
                 if planned.contains_key(&key) {
                     break;
                 }
-                let watch = pill_proto::IntegrationTriggerWatch { integration_id: option.entry.id.clone(), profile_id: profile_id.clone(), trigger_id, poll_interval_secs: None, debounce_ms: None, coalesce: true };
+                let watch = pill_proto::IntegrationTriggerWatch { integration_id: option.entry.id.clone(), profile_id: profile_id.clone(), trigger_id, poll_interval_secs: None, debounce_ms: None, coalesce: true, params: BTreeMap::new(), match_filter: None };
                 let Ok((at, mut run)) = crate::integrations::plan_trigger(&option.entry, &watch, &used, false, VIEW_REFRESH_EPOCH) else { continue };
                 if at != host {
                     continue;
@@ -1491,7 +1503,7 @@ impl Worker {
                 }
                 // On its machine's own system: a drive-relative `C:x` or a
                 // bare `%NAME%` where it is Windows.
-                if crate::integrations::proxied_path_check_for_os(&run.run, Some(hosting.os.as_str())).is_err() || trigger_update_wait(&run.run, |feature| says(node_now, feature)).is_some() {
+                if crate::integrations::proxied_path_check_for_os(&run.run, Some(hosting.os.as_str())).is_err() || trigger_wait(&run, |feature| says(node_now, feature)).is_some() {
                     continue;
                 }
                 planned.insert(key, (watch, run));
@@ -2065,7 +2077,7 @@ impl Worker {
         if let Some(why) = why {
             return TriggerPlaced::Wait(why.into(), Some(host));
         }
-        if let Some(why) = trigger_update_wait(&run.run, |feature| now.capabilities.iter().chain(&now.features).any(|c| c == feature)) {
+        if let Some(why) = trigger_wait(&run, |feature| now.capabilities.iter().chain(&now.features).any(|c| c == feature)) {
             return TriggerPlaced::Wait(why.into(), Some(host));
         }
         let fingerprint = trigger_fingerprint(trigger, &run);
@@ -2692,6 +2704,10 @@ mod tests {
             items_path: None,
             order: Default::default(),
             empty_exit: None,
+            params: Default::default(),
+            param_specs: Default::default(),
+            diff_fields: Vec::new(),
+            match_filter: None,
         };
         // A poll and a stream that name a host, then each that names none.
         let all = |said: &[&str]| [(Poll, true), (Stream, true), (Poll, false), (Stream, false)].map(|(kind, hosts)| trigger_not_held(&now(said), &run(kind, if hosts { &["api.example.com"] } else { &[] }, true)));

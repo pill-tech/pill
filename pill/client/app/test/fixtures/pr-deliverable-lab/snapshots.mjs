@@ -1,6 +1,6 @@
 // The pull request snapshots the NI-W2 card is drawn and seeded with (all made up: no real repository, person or
 // commit): a GitHub pull request open at two revisions (rev 2: a new head, more checks finished, one failing, a new
-// approval), another ready to merge, a GitLab draft merge request in a nested group with its pipeline's jobs, and a Forgejo pull request merged.
+// approval), another ready to merge, one that takes out about as much as it adds with a single check, a GitLab draft merge request in a nested group with its pipeline's jobs, and a Forgejo pull request merged.
 // Read by the unit test (pr-deliverable-card.test.mjs), the lab (main.tsx) and the real app's seed
 // (demo/pr-deliverables.mjs), each exactly as `PullRequestSnapshotV1` says it (crates' git_forge.rs writes the same).
 
@@ -117,6 +117,32 @@ export const GITHUB_READY = {
   ],
   reviews: [{ author: "dana-okafor", verdict: "approved", at: T0 + 20 * MIN }],
   fetched_at: T0 + 25 * MIN,
+};
+
+/** A rewrite: every file takes out about as many lines as it adds, some more; one check alone, passed. */
+export const GITHUB_BALANCED = {
+  ...GITHUB_READY,
+  number: 221,
+  title: "Rewrite the delivery queue on the shared client",
+  url: "https://github.com/northwind/courier/pull/221",
+  author: "tomas-k",
+  head_branch: "refactor/delivery-queue",
+  head_sha: "91c3f7be20d84a5617e9c0b3d2a48f6e5b7c1d09",
+  additions: 236,
+  deletions: 251,
+  changed_files: 6,
+  commits: 7,
+  files: [
+    { path: "src/delivery/queue.ts", status: "modified", additions: 104, deletions: 98 },
+    { path: "src/delivery/client.ts", status: "modified", additions: 52, deletions: 74 },
+    { path: "src/delivery/batch.ts", status: "modified", additions: 41, deletions: 38 },
+    { path: "src/delivery/legacy_writer.ts", status: "modified", additions: 14, deletions: 31 },
+    { path: "test/delivery/queue.test.ts", status: "modified", additions: 21, deletions: 6 },
+    { path: "docs/delivery.md", status: "modified", additions: 4, deletions: 4 },
+  ],
+  checks: [{ name: "ci", state: "passed", url: "https://github.com/northwind/courier/actions/runs/9120311845/job/2801", summary: null }],
+  reviews: [{ author: "priya-n", verdict: "approved", at: T0 + 30 * MIN }],
+  fetched_at: T0 + 35 * MIN,
 };
 
 export const GITLAB_DRAFT = {

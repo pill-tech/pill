@@ -54,6 +54,12 @@ macro_rules! null_as {
     )*};
 }
 
+/// Reads whatever is there, `null` or any other value, and keeps none of it:
+/// for a field the hub alone sets, which a caller sends back as it read it.
+fn null_as_discarded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(|_| ())
+}
+
 null_as! {
     null_as_manual: ClosesOn = manual;
     null_as_default_lease: Millis = default_lease;
@@ -419,8 +425,9 @@ pub struct ProjectRename {
 /// the record where they are, its type and its size.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PictureUpload {
-    /// The picture, in base64: PNG, JPEG, GIF or WebP, at most 1 MiB. The
-    /// hub takes it out before the record sees the command.
+    /// The picture, in base64.
+    ///
+    /// The hub takes it out before the record sees the command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
     /// Where the hub keeps it (`sha256:` and its hash). Filled by the hub.
@@ -615,6 +622,12 @@ pub struct ProjectSetCheckInLedger {
     pub efficiency_marks: Option<Vec<CheckInEfficiencyMarkInput>>,
 }
 
+// The fields typed `()` in the three below are the hub's own, as the ledger
+// is read back (`rows::CheckInEfficiencyMark`, `CheckInHold`,
+// `CheckInPendingAsk`): a row read may be sent again as it is. Whatever they
+// hold is dropped as it is read, never in the schema and never written on;
+// any other unknown key is still refused.
+
 // One bottleneck marked.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -626,6 +639,12 @@ pub struct CheckInEfficiencyMarkInput {
     /// <=120 chars.
     #[serde(default, deserialize_with = "null_as_default")]
     pub note: String,
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub expires_at: (),
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub updated_at: (),
 }
 
 // One ready item held back, with why and what releases it.
@@ -641,6 +660,12 @@ pub struct CheckInHoldInput {
     /// Its close ends the hold; left out on renewal: kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_item: Option<ItemId>,
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub remaining_check_ins: (),
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub updated_at: (),
 }
 
 // One ask to track.
@@ -652,6 +677,9 @@ pub struct CheckInPendingAskInput {
     /// <=160 chars.
     #[serde(default, deserialize_with = "null_as_default")]
     pub note: String,
+    #[serde(default, skip_serializing, deserialize_with = "null_as_discarded")]
+    #[schemars(skip)]
+    pub recorded_at: (),
 }
 
 /// A project's check-in turn ended: what the hub counted of it.
@@ -680,8 +708,8 @@ pub struct ItemSetScope {
     /// `[]` clears them. Left out: kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lanes: Option<Vec<String>>,
-    /// What its work touches (files or leaf folders; at most 32), the
-    /// whole list; `[]` clears them. Left out: kept.
+    /// Files or folders 5+ levels deep (max 32); replaces the list; `[]`
+    /// clears; omitted keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub touches: Option<Vec<String>>,
 }
@@ -1178,7 +1206,7 @@ pub struct ItemFile {
     /// Lanes, for the project's WIP limits.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<String>,
-    /// Relative repo files or leaf folders it touches, for overlaps.
+    /// Relative repo files or folders 5+ levels deep, for overlaps.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub touches: Vec<String>,
     /// Where its thread runs, this task alone, ahead of its role's
@@ -1516,8 +1544,7 @@ pub struct PlaybookFile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OutcomeHandOver {
     pub outcome: OutcomeId,
-    /// The open Hive discussion of its project to keep the outcome next:
-    /// never its current keeper.
+    /// The next keeper's thread id.
     pub to: ThreadId,
     pub why: String,
 }
@@ -2762,6 +2789,7 @@ pub struct ModelAdd {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelUpdate {
+    /// Its name here, as listed: not a harness's or a provider's for it.
     pub model: String,
     #[serde(default)]
     pub names: Option<ModelNames>,
@@ -3475,8 +3503,9 @@ pub const AUTO_SETTLE_MOST_MS: Millis = 365 * 24 * 3_600_000;
 /// How long a quiet discussion or thread waits before it is settled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SetAutoSettle {
-    /// Inactivity in milliseconds, from a minute to 365 days. Null: off.
-    /// Always said: left out (or misspelt) is refused, never read as off.
+    /// Inactivity in ms, a minute to 365 days. Null: off. Left out is refused.
+    ///
+    /// So is a misspelt one: never read as off.
     #[serde(deserialize_with = "explicit_millis")]
     #[schemars(required)]
     pub after_ms: Option<Millis>,
@@ -3841,8 +3870,8 @@ pub struct ThreadsSettleIdle {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadRemove {
     pub thread: ThreadId,
-    /// Only while it holds nothing (no transcript, nothing queued, no turn,
-    /// asleep): else refused, and it stays. Left out: false.
+    /// Only while it holds nothing (no transcript, queue or turn, asleep),
+    /// else refused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not", deserialize_with = "null_as_default")]
     pub only_if_empty: bool,
 }
@@ -4111,15 +4140,14 @@ pub struct ThreadHandoff {
     pub thread: ThreadId,
     #[serde(default)]
     pub model: Option<String>,
-    /// The harness that runs the model, named where 2+ harnesses run it;
-    /// named alone, the thread's model goes on in it.
+    /// Named alone, the thread's model goes on in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     // OpenCode or Pi's source: `account`, `pill_router` or `api:<provider>` (kept out of the schema: tool budgets).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// The effort its turns ask from now (empty: inherit again). Left out with a new model: its
-    /// own kept where that model offers it, else cleared.
+    /// Effort from now (empty: inherit). Left out with a new model: kept where
+    /// that model offers it, else cleared.
     ///
     /// The effort its turns ask from now: one of its model's efforts, or
     /// empty to clear the thread's own, so it goes back to inheriting (its
@@ -4212,15 +4240,14 @@ pub struct ThreadSnooze {
 /// parked with no end, and which helpers it waits on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadWaitHelpers {
-    /// Target thread; defaults to the calling thread when omitted by a thread.
+    /// Left out by a thread: itself.
     #[serde(default)]
     pub thread: Option<ThreadId>,
-    /// `each` (default: wake as each ends), `all` (once all have) or `any` (the first).
+    /// Left out: `each`.
     #[serde(default)]
     pub mode: Option<HelperWaitMode>,
-    /// Explicit indefinite wait: parked, never settled nor archived as idle,
-    /// woken whenever any helper of its own ends, until `clear: true` or
-    /// `indefinite: false`.
+    /// Parked, never settled or archived as idle, woken as any helper of its
+    /// own ends, until `clear: true` or `indefinite: false`.
     #[serde(default)]
     pub indefinite: Option<bool>,
     /// Its helpers or the threads it started to wait on; one already done is reported at once.
@@ -4499,6 +4526,10 @@ pub struct SteerFolded {
     /// the turn's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<crate::RoutineId>,
+    /// Whether any of them was sent with the hub's local key alone while a
+    /// device was paired ([`crate::QueuedMessage::local_key`]).
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// Whether `thread.send_attached` wrote them all
     /// ([`crate::QueuedMessage::attached`]): `Some(true)` only when every
     /// steer folded was; None from an older hub.
@@ -4529,6 +4560,7 @@ impl SteerFolded {
             via_parts: Vec::new(),
             via_from_name: None,
             from_routine: None,
+            local_key: false,
             attached: None,
         }
     }
@@ -5168,10 +5200,10 @@ pub struct ProviderAdd {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SetDecisionModel {
-    /// The decision model, by its name at the provider. Empty clears it:
-    /// a small chat model answers instead.
+    /// The decision model, by its name at the provider. Empty clears it.
     pub model: String,
-    /// The decisions provider it is reached through.
+    /// The decisions provider it is reached through, by its name: one added
+    /// already (`provider_add`).
     #[serde(default, deserialize_with = "null_as_default")]
     pub provider: String,
 }
@@ -5254,6 +5286,7 @@ pub struct OnJob {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConsultCancel {
     /// The consult to cancel (`cst_…`), as `consult_model` returns it.
+    ///
     /// Also read as `id` or `consult`.
     #[serde(default, alias = "id", alias = "consult", skip_serializing_if = "Option::is_none")]
     pub consult_id: Option<String>,
@@ -5269,8 +5302,9 @@ pub struct ConsultCancel {
 /// record; never a cancel (`consult.cancel`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConsultPause {
-    /// The consult to pause (`cst_…`), as `consult_model` returns it. Also
-    /// read as `id` or `consult`.
+    /// The consult to pause (`cst_…`), as `consult_model` returns it.
+    ///
+    /// Also read as `id` or `consult`.
     #[serde(alias = "id", alias = "consult")]
     pub consult_id: String,
     /// Only this turn of it (1 for its first): refused, nothing paused,
@@ -6111,8 +6145,7 @@ pub struct SetFolderAccess {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SetRulesBudget {
-    /// How many words of rules one thread is given at most. Left out,
-    /// there is no budget.
+    /// Left out, there is no budget.
     #[serde(default)]
     pub words: Option<u32>,
 }
@@ -6461,11 +6494,13 @@ pub struct SandboxProviderUpdate {
     pub key: Option<crate::dictation::PastedKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_for_heavy_jobs: Option<bool>,
-    /// Its jobs at once: 1-10000, or `"unlimited"` (no limit of Pill's; the
-    /// provider says when it is out of capacity); 0: the default (8).
+    /// 1-10000 or `"unlimited"`; 0: default (8).
+    ///
+    /// Its jobs at once. With no limit of Pill's, the provider says when it
+    /// is out of capacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_jobs: Option<crate::places::JobCap>,
-    /// When it takes jobs the providers ahead are too full for.
+    // Said by its type (`OverflowPolicy`), once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overflow: Option<crate::places::OverflowPolicy>,
     /// For `after_wait`, in seconds (default 90).
@@ -6477,20 +6512,27 @@ pub struct SandboxProviderUpdate {
     /// Sandbox minutes a month; 0 clears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_minutes: Option<u32>,
-    // The member's ceiling on one heavy job here (Settings, Places): its
-    // max size by name ("" clears), vCPUs and GiB of RAM (0 clears),
-    // whether GPUs are allowed, the most a GPU may be ("" clears), and
-    // whether macOS sandboxes are allowed. Not
-    // offered to a tool: a thread never raises the spend it is held to.
+    // The member's ceiling on one heavy job here (Settings, Places). A
+    // thread may propose the three Linux ones: always asked of the member,
+    // his alone to answer (`settings::hard_floor_always_asked`).
+    /// A size name; "": default.
+    ///
+    /// The largest heavy job it takes, by one of its size names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
     pub max_size: Option<String>,
+    /// 0: default.
+    ///
+    /// The most vCPUs a heavy job may ask for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
     pub max_vcpu: Option<u32>,
+    /// 0: default.
+    ///
+    /// The most GiB of RAM a heavy job may ask for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
     pub max_ram_gb: Option<u32>,
+    // Whether GPUs are allowed, the most a GPU may be ("" clears), and
+    // whether macOS sandboxes are allowed: not offered to a tool, and
+    // refused from a thread at the hub's door.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub allow_gpu: Option<bool>,
@@ -6502,6 +6544,14 @@ pub struct SandboxProviderUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub allow_macos: Option<bool>,
+}
+
+impl SandboxProviderUpdate {
+    /// Whether it sets, or clears, a Linux ceiling on one heavy job here:
+    /// its max size, vCPUs or RAM.
+    pub fn sets_linux_sizing(&self) -> bool {
+        self.max_size.is_some() || self.max_vcpu.is_some() || self.max_ram_gb.is_some()
+    }
 }
 
 /// Puts the workspace's sandbox providers in a new order: every provider,
@@ -6751,6 +6801,9 @@ pub struct NodeReported {
     /// takes that provider's runs and is no machine of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxProviderId>,
+    /// The folder it keeps its threads' own folders in, if it said one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_dir: Option<String>,
 }
 
 // ------------------------------------------------- a node's Isolated VM
@@ -7012,8 +7065,7 @@ pub struct NodeStorageReported {
 /// them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SetTarget {
-    /// `sandbox:<provider>`, `vm:<node>` or `node:<node>`, as
-    /// `places.targets` lists them.
+    /// As `places.targets` lists them.
     #[serde(default)]
     pub target: Option<crate::targets::ExecTarget>,
 }
@@ -7059,6 +7111,7 @@ pub struct ProjectSetVmNetwork {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadSetVmNetwork {
     pub thread: ThreadId,
+    /// The whole of it: `on` and `lan` default true, `tailnet` false.
     /// None: its project's, else the node's default.
     #[serde(default)]
     pub network: Option<crate::vm::VmNetwork>,
@@ -7942,7 +7995,7 @@ commands! {
     "project.set_places" => ProjectSetPlaces(ProjectSetPlaces), Anyone, None, "Set where a project's tasks (`threads` or `tasks`) and jobs may run, in order, with a switch each.";
     "project.set_discussion_target" => ProjectSetDiscussionTarget(ProjectSetDiscussionTarget), Member, None, "Set where a project's new discussions with Hive run (`sandbox:<provider>`; `sandbox:auto` or `sandbox:<provider>,<provider>,...` for sandboxes tried in order; `vm:<node>` or `node:<node>`), unless their starter names another target or asks for the tasks' with `anywhere`; or none, for where its tasks run. A node is named only where its place reaches the project.";
     "project.set_rule" => ProjectSetRule(ProjectSetRule), Anyone, None, "Set the owner's placement rule for a project, as text.";
-    "project.set_sent" => ProjectSetSent(ProjectSetSent), Anyone, None, "Set what is sent with a project's work: folders, credentials by name, connections.";
+    "project.set_sent" => ProjectSetSent(ProjectSetSent), Anyone, None, "Set what is sent with a project's work, whole each time: `folders` (paths, or `{path, node}`), `credentials` (kept secrets' names, never values) and `connections` (ids).\n\nSet what is sent with a project's work: folders, credentials by name, connections.";
     "project.set_folder_access" => ProjectSetFolderAccess(ProjectSetFolderAccess), Member, None, "Set what a project's threads read and write on machines: `all_folders`, or `fine_grained` (its folders and paths the member allowed; elsewhere folders are only listed). `node`: that machine alone. No `mode`: cleared.";
     "project.set_gates" => ProjectSetGates(ProjectSetGates), Member, None, "Set the kinds of action that are checked in a project and who decides each.";
     "project.set_stuck_if_silent" => ProjectSetStuckIfSilent(ProjectSetStuckIfSilent), Anyone, None, "Set Stuck if silent for: how many minutes a running thread may make no progress before it is nudged, and if still quiet, called stuck. A role may set its own. Left out, the hub's own.";
@@ -7962,15 +8015,15 @@ commands! {
     "project.set_check_in_policy" => ProjectSetCheckInPolicy(ProjectSetCheckInPolicy), Anyone, None, "Set a project's check-in policy: lane WIP limits (new starts only; claims already over one stay until they end or are reclaimed), nudge and reclaim timers, stale-item days (0 turns a timer off), micro check-ins, stale-work pushes, path-exempt roles. Only the fields named change. The member or its Hive.";
     "project.set_notifications" => ProjectSetNotifications(crate::notifications::ProjectSetNotifications), Member, None, "Set whether a project notifies the member (`can_notify`, *Can notify you*) and whether its agents may ping him with `notify_user` (`agent_pings_enabled`). Only the fields named change. A thread's call is asked of the member, and his alone to answer.";
     "card.set_public_links" => CardSetPublicLinks(crate::cards::CardSetPublicLinks), Member, None, "Turn a project's (or, with no `project`, the member's own Assistant's) blanket approval for public pill.link card shares on or off: on, its agents make a card a public link without asking each time. A thread's call applies at once on the member's direct word; else, or from an Isolated VM, he is asked, his alone to answer.";
-    "picture.upload" => PictureUpload(PictureUpload), Anyone, None, "Upload a base64 image and get its stored ref. Pass `data` (PNG, JPEG, GIF, WebP <= 1 MiB); returns `at: sha256:...` for icons, inline pictures, or sharing uploaded images.";
+    "picture.upload" => PictureUpload(PictureUpload), Anyone, None, "Upload a base64 image and get its stored ref. Pass `data` (PNG, JPEG, GIF, WebP <= 1 MiB); returns `at: sha256:...` for icons and inline pictures. A thread's file: `thread_send_attached`.";
     "attachment.upload" => AttachmentUpload(AttachmentUpload), Member, None, "Upload a file for a message to carry: any file, of any size, in base64 in `data`, with its `name` and, optionally, its declared `mime`. A file over 25 MiB goes in pieces: the same `upload_id` on each, `offset` where each begins, `done: false` on all but the last (each answered `done`). The hub keeps it, sniffs its type and answers with its id (`att_…`), name, type, size, class and a picture's width and height. `thread.send_attached` carries it by that id, in `attachments` or inline in its words as `[[pill:att:<id>:<name>]]`: a picture goes to a model that takes pictures as one, natively, and every file is staged onto the turn's machine, or, past what a turn copies (25 MiB a file, 8 files, 50 MiB together), handed to it by its path.";
 
-    "outcome.propose" => OutcomePropose(OutcomePropose), Anyone, None, "Propose an outcome from a discussion, as its project's Hive: a title and a first statement (raises a `change` ask; accepted, creates and links it; declined, won't re-offer the same title). If direction or done-criteria are open, raise a `choice` ask first; spend or destructive acts still need an `approve`/`spend` ask.";
-    "outcome.create" => OutcomeCreate(OutcomeCreate), Anyone, None, "Create an outcome, or a part of one when a parent is given. From an agent a top-level outcome is refused (one is made by an accepted proposal), and a part is made by the project's Hive alone.";
+    "outcome.propose" => OutcomePropose(OutcomePropose), Anyone, None, "Propose a new top-level outcome from a discussion, as its project's Hive: a title and a first statement (raises the `change` ask itself; accepted, creates and links it; declined, won't re-offer the same title there). If direction or done-criteria are open, raise a `choice` ask first; spend or destructive acts still need an `approve`/`spend` ask.";
+    "outcome.create" => OutcomeCreate(OutcomeCreate), Anyone, None, "Create an outcome, or with a parent a part of one. An agent makes a new top-level one here only on the member's direct word to make it now, else proposes it (`outcome_propose`). A part is made by the project's Hive alone.";
     "outcome.rename" => OutcomeRename(OutcomeRename), Anyone, None, "Rename an outcome.";
-    "outcome.rank" => OutcomeRank(OutcomeRank), Anyone, None, "Move one outcome to a rank among its siblings (e.g. first/top; use `outcome_reorder` to set the full sibling order list).";
-    "outcome.reorder" => OutcomeReorder(OutcomeReorder), Anyone, None, "Put all sibling outcomes of one project in a new order, first first (to move just one outcome, use `outcome_rank`). The order is their priority: when a role has no room, its queued threads start in the order of their outcomes.";
-    "outcome.hand_over" => OutcomeHandOver(OutcomeHandOver), Anyone, None, "Record another open Hive discussion of its project as an outcome's keeper, with why: sent by its keeper, the member or the project's Hive check-in. Naming the current keeper does nothing; a hidden check-in is refused: start a fresh Hive thread for a stalled or split outcome. Metadata only: events about it go to a hidden Hive check-in, never its keeper.";
+    "outcome.rank" => OutcomeRank(OutcomeRank), Anyone, None, "Move one outcome among its siblings: `rank` is a sort key compared as text, between its new neighbours' (in `record_rows`). To set an order by ids: `outcome_reorder`.";
+    "outcome.reorder" => OutcomeReorder(OutcomeReorder), Anyone, None, "Set the order of a project's sibling outcomes by their ids, first first (one alone: `outcome_rank`). It is their priority: when a role has no room, its queued threads start in that order.";
+    "outcome.hand_over" => OutcomeHandOver(OutcomeHandOver), Anyone, None, "Make another open Hive discussion of its project (`to`, a thread id, never a role) an outcome's keeper, with why: sent by its keeper, the member or the project's Hive check-in. Naming the current keeper does nothing; a hidden check-in is refused: start a fresh Hive thread for a stalled or split outcome. Metadata only: events about it go to a hidden Hive check-in, never its keeper.";
     "outcome.move" => OutcomeMove(OutcomeMove), Anyone, None, "Move an outcome under another, or to the top level.";
     "outcome.park" => OutcomePark(OutcomePark), Anyone, None, "Put an outcome off until a time, or until resumed. To freeze items together behind one hold, use `hold_set`/`hold_release`.";
     "outcome.resume" => OutcomeResume(OnOutcome), Anyone, None, "Bring a parked outcome back.";
@@ -7982,17 +8035,17 @@ commands! {
     "item.renew" => ItemRenew(ItemClaim), Anyone, None, "Renew the lease on a claimed item, never shortening it; a thread leaves `thread` out. A lapsed lease is not renewed.";
     "item.release" => ItemRelease(ItemRelease), Anyone, None, "Give up your claim; the holder stays for another thread to claim. Not needed after `item_hold`, which clears it.";
     "item.hold" => ItemHold(ItemHold), Anyone, None, "Change who holds an item, clearing any claim. Held for a member, it notifies nobody: `ask_raise` what they must do. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq) goes to its next worker.";
-    "item.wait" => ItemWait(ItemWait), Anyone, None, "Set multiple waits on an item at once (`on` list: items, times, events, room, holds). One removable wait: `wait_add`.";
+    "item.wait" => ItemWait(ItemWait), Anyone, None, "Set several waits on an item (`on`: items, times, events, room, holds; `replace` drops the others). A single one: `wait_add`.";
     "item.stuck" => ItemStuck(ItemStuck), Anyone, None, "Say an item is stuck, with the reason in words. Its holder or the project's Hive says so; the reason is shown as the cause until the item next moves.";
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
     "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms), `event` or both, whichever comes first: at least one is required. Name an ask's answer or a job's end by id (`ask.answered:<ask>`, `job.ended:<job>`); bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set` wake. To freeze several together: `hold_set`.";
-    "item.resume" => ItemResume(OnItem), Anyone, None, "Bring a parked item back to open.";
+    "item.resume" => ItemResume(OnItem), Anyone, None, "Bring a parked item (`item_park`) back to open now. To take off one wait: `wait_remove`.";
     "item.close" => ItemClose(ItemClose), Anyone, None, "Close an item with its proof. The proof must be what the item closes on, for the right version.";
     "item.reopen" => ItemReopen(ItemNote), Anyone, None, "Reopen a closed or dropped item as a new round.";
-    "item.drop" => ItemDrop(ItemNote), Anyone, None, "Drop an item no longer owed, with a note why; its solo open asks are withdrawn and reopening does not restore them.";
+    "item.drop" => ItemDrop(ItemNote), Anyone, None, "Drop an item no longer owed, with a note why; its solo open asks are withdrawn and reopening does not restore them. Ask the owner first (`ask_raise`) to drop several, unless just confirmed.";
     "item.move" => ItemMove(ItemMove), Anyone, None, "Move an item to another outcome or another project.";
     "item.set_scope" => ItemSetScope(ItemSetScope), Anyone, None, "Set an item's lanes (for the project's lane WIP limits) and what its work touches (never started beside work that meets it). The member, the project's Hive, or the thread holding its claim.";
-    "item.batch" => ItemBatch(ItemBatch), Anyone, None, "One action on up to 32 of a project's items, each on its own: `dispatch`, `reclaim`, `close_stale` or `hold` (for one shared hold released together, use `hold_set`/`hold_release`). The member or the project's Hive.\n\n`dispatch` starts a worker on each ready item (lane limits, role room and overlaps checked), `reclaim` takes back idle claims, `close_stale` closes items untouched past the stale age, `hold` keeps items from the hub (with `reason` and `recheck_condition`, held in the check-in ledger). A `dispatch` with `target` runs its workers there (`places_targets`), ahead of each item's own target and its role's, never changing the role. Each item answers `ok`, or a `code` and why.";
+    "item.batch" => ItemBatch(ItemBatch), Anyone, None, "One action on up to 32 items already filed, in one call, each on its own: `dispatch`, `reclaim`, `close_stale` or `hold` (one shared hold: `hold_set`; new items: `item_file`). The member or the project's Hive.\n\n`dispatch` starts a worker on each ready item (lane limits, role room and overlaps checked), `reclaim` takes back idle claims, `close_stale` closes items untouched past the stale age, `hold` keeps items from the hub (with `reason` and `recheck_condition`, held in the check-in ledger). A `dispatch` with `target` runs its workers there (`places_targets`), ahead of each item's own target and its role's, never changing the role. Each item answers `ok`, or a `code` and why.";
     "item.decide_overlap" => ItemDecideOverlap(ItemDecideOverlap), Anyone, None, "Decide an overlap of two items about one thing, which holds both from dispatch (`overlap_undecided`) until decided: `parallel` (side by side; explicit waits kept; across projects, `item`'s side only), `queue` (`item` waits on `other`) or `yield` (`item` dropped for `other`, `note` its drop note). `thing` narrows it to one shared thing. The member or the item's project's Hive.";
 
     "playbook.create" => PlaybookCreate(PlaybookCreate), Anyone, None, "Create a legacy playbook row: how this project handles one kind of work, as guidance and its usual steps (each with its role, proof, gate, whether it loops, and what it waits on). The member's, and older records': no thread is offered it, as a project's playbooks are wiki pages in `playbooks/` now.";
@@ -8037,7 +8090,7 @@ commands! {
     "role.update" => RoleUpdate(RoleUpdate), Anyone, Some("it sets or empties the role's model, harness, effort or fallbacks, where its threads run, how many of its threads run at once, what the role may do, or how much its harness asks first"), "Change a role's given fields. A thread's change to a member-only field asks the member just what changes; their yes applies it.";
     "role.remove" => RoleRemove(OnRole), Anyone, None, "Remove a role. Confirm via `ask_raise` before removing existing records (even if told \"go\"); skip only for a throwaway you just created.";
 
-    "model.add" => ModelAdd(ModelAdd), Anyone, None, "Add a model, with its names, the efforts it offers and the accounts that serve it.";
+    "model.add" => ModelAdd(ModelAdd), Anyone, None, "Add a model: `name`, the `names` each harness or provider calls it by, its `efforts`, and the `accounts` that serve it, by name (`accounts_list`).";
     "model.update" => ModelUpdate(ModelUpdate), Anyone, None, "Change a model's names, efforts, or accounts. Only given fields change; update harness or provider aliases via `names` while `model` stays the lookup key for updates and `model_remove`.";
     "model.remove" => ModelRemove(OnModel), Anyone, None, "Remove a model.";
 
@@ -8087,12 +8140,12 @@ commands! {
     "thread.ask_peer" => ThreadAskPeer(ThreadAskPeer), Anyone, None, "Ask another thread of the workspace a question directly. It reaches that thread at its next step, as a steer does (waking it if asleep). With `blocking`, your turn waits up to `wait` for the answer (none: until answered; a later one still arrives); without, it comes at your next step. Ask your own project's Hive with an ask; another project's Hive asks it here (never across a sealed compartment).\n\nAsk another thread of any project of the workspace a question directly, from the thread asking. It reaches that thread at its next step, as a steer does (an asleep thread is woken), and the answer comes back to the asker: with `blocking`, the asking turn waits for it up to `wait` (any length; left out, until it is answered, comes back or the turn ends), then goes on told there is no answer yet (a later answer still arrives); one call is held at most twenty minutes and then answers `waiting` while the turn still waits: the same question asked again (same thread, same words) waits on it again, never asked twice, or with `blocking: false` stops waiting; without, it reaches the asker at its next step. A question to a thread that ends, is removed or cannot answer comes back with why. Hive is not told. A project's own threads ask its Hive with an ask, never this way; another project's Hive (or the owner's thread outside projects) asks a project's Hive directly here, never one across a sealed compartment, nor its hidden check-in.";
     "thread.answer_peer" => ThreadAnswerPeer(ThreadAnswerPeer), Anyone, None, "Answer a question another thread asked this one, in a line or two. It goes back into the asking turn, or to the asking thread as a message when that turn has ended.";
     "thread.rename" => ThreadRename(ThreadRename), Anyone, None, "Rename a thread.";
-    "thread.link" => ThreadLink(ThreadLink), Anyone, None, "Link a thread to an outcome, or remove the link.";
+    "thread.link" => ThreadLink(ThreadLink), Anyone, None, "Link a thread to an outcome, or with `on: false` remove the link.\n\nLink a thread to an outcome, or remove the link.";
     "thread.move" => ThreadMove(ThreadMove), Anyone, Some("it moves a contact's conversation or the owner's own, or a thread into or out of sealed work"), "Move a thread to a project, or outside any. One with no role coming in is a discussion with its Hive; one with Hive leaving has no role. A thread moves one it manages; a project's thread none out to Home nor in with another's Hive, its worker none out of it; none leaves isolation.";
-    "thread.handoff" => ThreadHandoff(ThreadHandoff), Anyone, None, "Continue a thread on another model, harness, effort or place from its next turn; refused while a turn runs or waits. The member, the thread, a thread that started it or its project's Hive may hand it off, to a place its role may use; a contact's conversation's model is the member's. Name the harness with a model 2+ harnesses run; a thread that has run keeps its harness.";
-    "thread.compact" => ThreadCompact(ThreadCompact), Anyone, None, "Compact a thread's context before its next turn; refused while a turn runs or waits. `handoff` says what it must keep. The member, the thread itself or a thread that started it (when its role compacts `auto`), or its project's Hive.";
+    "thread.handoff" => ThreadHandoff(ThreadHandoff), Anyone, None, "Continue this same thread on another model, harness, effort or place from its next turn (`thread_create` is for new work); refused while a turn runs or waits. The member, the thread, a thread that started it or its project's Hive may hand it off, to a place its role may use; a contact's model is the member's. Name the harness with a model 2+ harnesses run; a thread that has run keeps its harness.\n\nContinue a thread on another model, harness, effort or place from its next turn; refused while a turn runs or waits. The member, the thread, a thread that started it or its project's Hive may hand it off, to a place its role may use; a contact's conversation's model is the member's. Name the harness with a model 2+ harnesses run; a thread that has run keeps its harness.";
+    "thread.compact" => ThreadCompact(ThreadCompact), Anyone, None, "Compact a thread's context before its next turn, in the same session (`thread_rotate`: a fresh one); refused while a turn runs or waits. `handoff` says what it must keep. The member, the thread itself or a thread that started it (when its role compacts `auto`), or its project's Hive.\n\nCompact a thread's context before its next turn; refused while a turn runs or waits. `handoff` says what it must keep. The member, the thread itself or a thread that started it (when its role compacts `auto`), or its project's Hive.";
     "thread.rotate" => ThreadRotate(ThreadRotate), Anyone, None, "Rotate a thread's harness session in place: same thread, fresh session from its next turn, opened with a brief (your `handoff`, the last messages, where full history is). `include_recent: false` clears context instead: no message replayed, only your `handoff`. Waits for a running turn; nothing is stopped. The thread itself, the member, the hub, a thread that started it, or its project's Hive.";
-    "thread.restore" => ThreadRestore(ThreadRestore), Anyone, None, "Restore what a thread's turns changed to a point a `changes` entry in its transcript offers; refused while a turn runs or waits, or for a point its transcript does not offer. The member, the thread itself, a thread that started it or its project's Hive.";
+    "thread.restore" => ThreadRestore(ThreadRestore), Anyone, None, "Undo what a thread's turns changed, back to a point a `changes` entry in its transcript offers (an archived thread: `thread_unarchive`); refused while a turn runs or waits. The member, the thread itself, a thread that started it or its project's Hive.";
     "thread.pin_place" => ThreadPinPlace(ThreadPinPlace), Anyone, None, "Pin a thread to a place it moves to, or unpin.";
     "thread.allow_paths" => ThreadAllowPaths(ThreadAllowPaths), Member, None, "Add folders to a task's own: `paths` (absolute, or under the home folder; never `..`) it works in and hands on, saying `why` in a line. Reading files on a node (`files_list_on_node`, `files_read_from_node`) needs this only where folder access there is fine-grained, or on a node too old to read past a task's folders. A thread's call is always asked of the member.";
     "thread.pin" => ThreadPin(ThreadPin), Anyone, None, "Pin a thread, or unpin it.";
@@ -8100,16 +8153,16 @@ commands! {
     "thread.set_prompt_cache_ttl" => ThreadSetPromptCacheTtl(ThreadSetPromptCacheTtl), Anyone, None, "Set a thread's own Claude Code prompt cache lifetime, over its role's: `5m` or `1h` (cache writes cost more for `1h`, so only the member sets it; reads after a long pause stay warm). Null goes back to its role's, else the CLI's own choice. Other harnesses ignore it.";
     "thread.reorder" => ThreadReorder(ThreadReorder), Member, None, "Put discussions of one project, or with no project the Home threads, in a new order, first first: the member's own order. Ones left out keep their places among them; ones never placed show above, newest first.";
     "thread.snooze" => ThreadSnooze(ThreadSnooze), Anyone, None, "Snooze a thread until a time, or end the snooze.";
-    "thread.wait_helpers" => ThreadWaitHelpers(ThreadWaitHelpers), Anyone, None, "Wait on your helpers or threads you started (left out: you): `mode` `each` (default), `all` or `any`; `helpers` names them, one already done is reported at once; `wake_on_blocked` wakes on an ask, stuck item or failure; `timeout_ms` wakes with their status; `indefinite` parks until `clear`. Reports list verified files, items, deliverables and Git state.";
+    "thread.wait_helpers" => ThreadWaitHelpers(ThreadWaitHelpers), Anyone, None, "Wait on your helpers or threads you started (left out: you), never your own commands: `mode` `each` (default), `all` or `any`; `helpers` names them, one already done is reported at once; `wake_on_blocked` wakes on an ask, stuck item or failure; `timeout_ms` wakes with their status; `indefinite` parks until `clear`. Reports list verified files, items, deliverables and Git state.";
     "thread.fork" => ThreadFork(ThreadFork), Member, None, "Fork a thread into a new one of its own (same project, role, model and place) that begins with a copy of its conversation: whole, or up to a transcript piece (`upto`, inclusive) of the version shown (`version`). A settled thread may be forked; the fork starts active. Nothing the source holds or waits on comes with it. A contact's conversation is never forked.";
     "thread.rewind" => ThreadRewind(ThreadRewind), Anyone, None, "Rewind a thread to a member's message: the conversation from it on is set aside as an earlier version and it goes on from just before, its harness started afresh; with `restore_files`, files its turns touched since are put back from its git checkpoints, refused where changed outside the thread unless `confirm_conflicts`. The member, the thread itself, one that started it or its project's Hive.\n\nRewind a thread to a member's message: the conversation from it on is set aside as an earlier version and the thread goes on from just before it, its harness started afresh; with `restore_files`, the files its turns touched since are put back from its git checkpoints, refused where changed outside the thread unless `confirm_conflicts`. The member, the thread itself, a thread that started it or its project's Hive.";
     "thread.edit" => ThreadEdit(ThreadEdit), Member, None, "Edit a message the member sent and run the thread again from it, as a new version in the same thread: the turn running is stopped (its transcript stays under the old version), the old version's open asks are withdrawn, and its tasks and outcomes are left for Hive to keep or close.";
     "thread.queued_edit" => ThreadQueuedEdit(QueuedEdit), Anyone, None, "Edit a message that is queued to be sent.";
     "thread.queued_move" => ThreadQueuedMove(QueuedMove), Anyone, None, "Move a queued message to another place in line.";
     "thread.queued_cancel" => ThreadQueuedCancel(QueuedOne), Anyone, None, "Cancel a message that is queued to be sent.";
-    "thread.archive" => ThreadArchive(OnThread), Anyone, None, "Archive a thread. Its claims are released, its board schedules cancelled, its watches ended and its open asks withdrawn; unarchiving does not bring those back.";
+    "thread.archive" => ThreadArchive(OnThread), Anyone, None, "Archive a thread: kept, back with `thread_unarchive` (`thread_remove` is for good). Its claims, board schedules, watches and open asks end; unarchiving does not bring those back.";
     "thread.unarchive" => ThreadUnarchive(OnThread), Member, None, "Bring an archived thread back, asleep: it takes messages again. Refused while its project is archived.";
-    "thread.remove" => ThreadRemove(ThreadRemove), Member, None, "Remove a thread and what it holds (messages, asks, wakes, claims, helpers); running turns stop, log stays. Ask the owner first (`ask_raise`) unless just confirmed.";
+    "thread.remove" => ThreadRemove(ThreadRemove), Member, None, "Remove a thread for good, with what it holds (messages, asks, wakes, claims, helpers); running turns stop, log stays. To keep it: `thread_archive`. Ask the owner first (`ask_raise`) unless just confirmed.";
     "thread.seen" => ThreadSeen(ThreadSeen), Member, None, "Record the revision a member has seen a thread at.";
     "thread.integration_choose" => ThreadIntegrationChoose(IntegrationChoose), Member, None, "Say which integration of a kind a thread uses, among the equally matched ones of that kind that cover it: no ask need come first, and a later choice changes an earlier one.";
     "thread.register" => ThreadRegister(ThreadRegister), Anyone, None, "Register what this thread is doing (it is registered from its first message; call this to name its paths or when its focus shifts): a `title` (one line, ≤80 characters; optional on updates), a `short_desc` (one line, ≤180; longer is cut at a word) and `focus_paths` (≤12; left out, kept; `[]` clears). Its title becomes the thread's unless the member named it. Others find it with `threads_index`.\n\nA thread is registered from its first message; call this to name the paths it touches or when its focus shifts: a title (one line, at most 80 characters; needed only the first time), a description (one line, at most 180; longer is cut at a word boundary and the answer's `note` says so) and paths (at most 12; left out or `null`, the paths registered stay as they are; `[]` clears them; a list replaces them). `reason: finish` says its work is done: that stays the registration's latest reason until a later change of its fields. The record works its lineage out itself. The first call over an automatic registration is a new revision, the caller's; after that the same fields only confirm it. Its title becomes the thread's unless the member named it. Others find it with `threads_index`, and Memory by any title or description it ever had.";
@@ -8122,7 +8175,7 @@ commands! {
     "wake.set" => WakeSet(WakeSet), Anyone, None, "Wake an item or a thread at `due_at` or on `event`; with both, whichever comes first. At least one is required. `job.ended:<job>` fires once that job ends (at once if it has); never set timed wakes to poll a job.";
     "wake.cancel" => WakeCancel(OnWake), Anyone, None, "Cancel a wake.";
 
-    "routine.propose" => RoutinePropose(RoutineCreate), Anyone, None, "Propose a routine: Hive for a project, Home for workspace (`change` ask; accepted, made on; declined, not re-offered). `when.kind:\"at\"`: `at:{times:[min],days:[...]}`. Polling: `gate`. Report updates where the member reads them.";
+    "routine.propose" => RoutinePropose(RoutineCreate), Anyone, None, "Propose a routine with sensible defaults: Hive for a project, Home for workspace (`change` ask; accepted, made on; declined, not re-offered). `when.kind:\"at\"`: `at:{times:[min],days:[...]}`. Polling: `gate`. Report updates where the member reads them.";
     "routine.create" => RoutineCreate(RoutineCreate), Member, None, "Make a routine, on: `at:{times:[540],days:[\"mon\",...]}` (540=09:00). Agents: `routine_propose`.";
     "routine.update" => RoutineUpdate(RoutineUpdate), Member, None, "Change a routine.";
     "routine.turn_on" => RoutineTurnOn(OnRoutine), Member, None, "Turn a routine on.";
@@ -8172,7 +8225,7 @@ commands! {
     "hub.peer_observed" => HubPeerObserved(PeerObserved), Hub, None, "A thread's wait answered it what came back for a question it asked a peer: the message that would have told it, still queued, is let go.";
     "hub.cancel_peer" => HubCancelPeer(CancelPeer), Hub, None, "A thread withdrew a question it asked a peer: it leaves the peer's open questions and comes back unanswered, never told to the asker.";
 
-    "consult.cancel" => ConsultCancel(ConsultCancel), Anyone, None, "Cancel an in-flight `consult_model` (blocking or not) by `consult_id`, or every consult running for a `thread`. Stops the model's run, settles its card as cancelled and frees its slot; answers with the ids it cancelled. The member, the thread that asked, a thread over it, or its project's Hive.";
+    "consult.cancel" => ConsultCancel(ConsultCancel), Anyone, None, "Cancel a running `consult_model` by `consult_id`, or every consult running for a `thread` (any other operation: `op_cancel`). Stops the model's run, settles its card as cancelled and frees its slot; answers with the ids it cancelled. The member, the thread that asked, a thread over it, or its project's Hive.";
     "consult.pause" => ConsultPause(ConsultPause), Anyone, None, "Pause a running `consult_model` by `consult_id`: its machine stops its turn where it stands and keeps its session for a follow-up, its card settled as paused with what it said so far. With `turn`, only that turn. Answers with the id once paused; refused, nothing stopped, where it is not running, before its turn began, or where it keeps no session. The member, the thread that asked, a thread over it, or its project's Hive.";
 
     "page.create" => PageCreate(PageCreate), Anyone, None, "Create an evidence document with its content in a project or thread (a report, log, plan, or ask evidence), distinct from living wiki docs (`wiki_write`) and sidebar Views (`sidebar_page_upsert`).";
@@ -8198,11 +8251,11 @@ commands! {
     "board.task_block" => BoardTaskBlock(BoardFence), Anyone, None, "Hold a board task you hold for a member (`kind`: `awaiting_approval` or `needs_input`), saying why in `text`. Your claim ends at once: a question holds no worker. A member unblocks or cancels it.";
     "board.task_release" => BoardTaskRelease(BoardFence), Anyone, None, "Give a board task back: it is ready again for the next claim. The holder with its token, or a member, the hub or the project's Hive for a stuck lease.";
     "board.task_unblock" => BoardTaskUnblock(BoardTaskSettle), Anyone, None, "Settle a held board task: it is ready again (or waiting, if what it needs is not done). The member's yes on a verified surface, never a message. A member, the hub or the project's Hive.";
-    "board.task_cancel" => BoardTaskCancel(BoardTaskSettle), Anyone, None, "Cancel a board task, ending any claim on it. A member, the hub or the project's Hive.";
-    "board.task_reopen" => BoardTaskReopen(BoardTaskSettle), Anyone, None, "Reopen a finished board task: it is ready again. A member, the hub or the project's Hive.";
-    "board.task_move" => BoardTaskMove(BoardTaskMove), Anyone, None, "Move a board task on (`note` says what came of it); for direct state transitions or routing also see `board_task_complete`, `board_task_block`, `board_task_release`, `board_task_unblock`, `board_task_cancel`, `board_task_reopen`, `board_task_assign`.\n\nMove a board task on. A held task's claim is filled in for you; tasks waiting only on a completed one become ready. Agents only.";
+    "board.task_cancel" => BoardTaskCancel(BoardTaskSettle), Anyone, None, "Cancel a board task, ending any claim on it. `board_task_reopen` brings it back. A member, the hub or the project's Hive.";
+    "board.task_reopen" => BoardTaskReopen(BoardTaskSettle), Anyone, None, "Reopen a finished or canceled board task: it is ready again. Held for a member: `board_task_unblock`. A member, the hub or the project's Hive.";
+    "board.task_move" => BoardTaskMove(BoardTaskMove), Anyone, None, "Move a board task to a state you name (`to`), `note` saying what came of it: complete, fail, cancel, reopen, block, unblock or release it. Does all of these in one call; the single-step `board_task_*` tools do the same.\n\nMove a board task on. A held task's claim is filled in for you; tasks waiting only on a completed one become ready. Agents only.";
     "board.task_assign" => BoardTaskAssign(BoardTaskAssign), Anyone, None, "Route a board task again: `for` a role, `for_thread` one thread, or neither for the first to claim. A live claim on it ends. A member, the hub or the project's Hive.";
-    "board.schedule" => BoardSchedule(BoardScheduleArgs), Anyone, None, "Schedule a board post as yourself: `in` seconds or `at` a time, once or `every` seconds (at least 60) `for` a while, `times` times or `until` a time. In a channel each send starts a thread; in a `thread` it replies there. Each send wakes you with what it posted; `wake_only` only wakes you (no `channel` or `thread`). Missed sends are not caught up. Agents only.\n\nSchedule a board post as yourself: `in` seconds or `at` a time, once or `every` seconds (at least 60) `for` a while, `times` times or `until` a time. In a channel it starts a new thread each time; in a `thread` it replies there. Each send wakes you with what it posted: a self follow-up. `wake_only` wakes you, posts nothing and needs no `channel` or `thread`. Missed sends are not caught up. Agents only.";
+    "board.schedule" => BoardSchedule(BoardScheduleArgs), Anyone, None, "Schedule a board post as yourself, naming a `channel` or a `thread` and its `body`: `in` seconds or `at` a time, once or `every` seconds (at least 60) `for` a while, `times` times or `until` a time. Each send wakes you with what it posted; `wake_only` only wakes you (neither). Missed sends are not caught up. Agents only.\n\nSchedule a board post as yourself: `in` seconds or `at` a time, once or `every` seconds (at least 60) `for` a while, `times` times or `until` a time. In a channel it starts a new thread each time; in a `thread` it replies there. Each send wakes you with what it posted: a self follow-up. `wake_only` wakes you, posts nothing and needs no `channel` or `thread`. Missed sends are not caught up. Agents only.";
     "board.schedule_cancel" => BoardScheduleCancel(OnBoardSchedule), Anyone, None, "Cancel a board schedule: your own, or any for a member, the hub or the project's Hive.";
     "board.watch" => BoardWatch(BoardWatchArgs), Anyone, None, "Ask to be woken when something on your project's board matches: `on` posts, replies, labels, tasks or acks, in a channel or subtree (`scope`), with filters. A burst of matches is one wake, which says how many matched and the read that shows them. Your own posts never wake you. `once` removes it after it fires; `until_closed` once that item or outcome closes. At most 32 a thread.";
     "board.unwatch" => BoardUnwatch(OnBoardWatch), Anyone, None, "Remove a board watch: your own, or any for a member.";
@@ -8214,11 +8267,11 @@ commands! {
     "wiki.write" => WikiWrite(WikiWrite), Anyone, None, "Write a page of your project's wiki, or with `contact` a contact's (one topic, lowercase slug, folders ≤6 deep; each area's spec in its own subwiki): the whole Markdown body (~16 KB; replace stale facts, never append) and a one-line `summary` (≤120 chars). A new page needs a `title`; a rewrite, a change summary and the `expected_version` read. A pinned page asks the member first, except `rules`.\n\nWrite a page of your project's wiki: its living knowledge, one topic a page under a lowercase slug (`architecture`, `gotchas`), in folders up to six deep (`product/spec/api`; `<folder>/index` is its overview). Give the whole new body in Markdown (about 16 KB at most; replace what is no longer true, never append), a one-line `summary` of at most 120 characters (longer is cut at a word; left out, a new page's is made from its first heading or sentence, and a rewrite keeps its own), a `change_summary` (a line saying what this write changes: required, not empty, to rewrite a page; a new page may leave it out) and in `superseded` what it replaces. A new page needs a `title`; rewriting one needs `expected_version`, the version you read: if the page moved on, the refusal gives it as it is now, to merge and write again. A pinned page is an agreed decision: an agent's write to it asks the member first, except the `rules` page, which a project's threads keep up to date on their own.";
     "wiki.flag_stale" => WikiFlagStale(WikiFlagStale), Anyone, None, "Flag a wiki page as out of date, saying what is wrong in `reason`, the moment you spot it: cheap, and the page shows stale until someone rewrites or verifies it.";
     "wiki.verify" => WikiVerify(WikiVerify), Anyone, None, "Mark a wiki page checked and still true, without changing it: its stale flag and review mark clear and it is fresh again.";
-    "wiki.pin" => WikiPin(WikiPin), Member, None, "Pin or unpin a wiki page (a project's, or with `contact` a contact's). A pinned page is an agreed decision or constraint: agents' writes to it are asked of the member.";
+    "wiki.pin" => WikiPin(WikiPin), Member, None, "Pin or unpin a wiki page by its `slug` (a project's, or with `contact` a contact's). A pinned page is an agreed decision or constraint: agents' writes to it are asked of the member.";
     "wiki.archive" => WikiArchive(WikiOnPage), Anyone, None, "Archive a dead wiki page (leaves index and turn-start list; history stays readable). Confirm via `ask_raise` before archiving existing records (even if told \"go\"); skip only for a throwaway you just created.";
     "wiki.unarchive" => WikiUnarchive(WikiOnPage), Anyone, None, "Bring an archived wiki page back into the index.";
     "wiki.review_start" => WikiReviewStart(WikiReviewStart), Anyone, None, "Start a Hive Review of a project's wiki now: the project's Hive goes through stale and flagged pages and what closed recently, cross-checks against Memory and the work under way, merges duplicates, rewrites or removes what is wrong, verifies what is right and archives dead pages. A review already under way is not started twice; the answer names its thread.";
-    "wiki.review_schedule_set" => WikiReviewScheduleSet(WikiReviewScheduleSet), Anyone, None, "Set how often a project's Hive Review runs by itself (every project starts `off`); `skip_when_inactive` (default on) skips an inactive project.";
+    "wiki.review_schedule_set" => WikiReviewScheduleSet(WikiReviewScheduleSet), Anyone, None, "Set how often a project's wiki Hive Review runs by itself (every project starts `off`); `skip_when_inactive` (default on) skips an inactive project. One now: `wiki_review_start`.";
     "wiki.check_watch_paths" => WikiCheckWatchPaths(WikiCheckWatchPaths), Anyone, None, "Say which paths a change touched, with its commit: every wiki page of the project that watches one of them is marked for review.";
     "wiki.move" => WikiMove(WikiMove), Anyone, None, "Move a wiki page to a new slug, or with `recursive` a whole folder, in one step: history and freshness kept, links in live pages rewritten. Regroups a flat or mixed root into subwikis as disciplines join. Refused for a project's `rules`, onto any page's slug (archived too) and into its own folder. A thread's move of a pinned page, or one rewriting a pinned page's links, asks the member first.\n\nMove a wiki page to a new slug, or with `recursive` a whole folder (archived pages too), in one step: ids, history, sources and freshness kept, a revision saying it moved, and links to it in live pages rewritten (never inside code). Refused for a project's `rules`, onto any page's slug (archived too) and into its own folder. A thread's move of a pinned page, or one rewriting a pinned page's links, asks the member first.";
     "wiki.asset_upload" => WikiAssetUpload(WikiAssetUpload), Anyone, None, "Upload a picture to your wiki (your project's, or with `contact` a contact's) from a `path` on your machine, `data_base64` with a `filename`, or a kept `attachment` id: PNG, JPEG, GIF, WebP, AVIF (8 MiB) or SVG named `.svg` (2 MiB). The same bytes give the same asset. Answers its `uri` (an ask's `src` takes it, never its hash) and `markdown` for `wiki_write`: diagrams, mockups, logos.";
@@ -8231,7 +8284,7 @@ commands! {
     "composer_draft.put" => ComposerDraftPut(crate::composer::ComposerDraftPut), Member, None, "Keep what one of the member's composers holds now, not sent yet, for every device of his. Nothing in it lets the draft go. One older than the draft kept (`client_updated_at`) is skipped as `stale`; one no later than when the draft there was let go, as `cleared`: say what was typed since again, stamped anew.";
     "composer_draft.clear" => ComposerDraftClear(crate::composer::ComposerDraftClear), Member, None, "Let the member's draft in one composer go, on every device of his: sent, or thrown away. One changed after `client_updated_at` stays.";
     "composer_draft.transfer" => ComposerDraftTransfer(crate::composer::ComposerDraftTransfer), Member, None, "Move the member's draft of a new thread whole to another place's composer that holds none (`new:home`, `new:prj_...`).";
-    "sidebar_page.upsert" => SidebarPageUpsert(crate::sidebar_page::SidebarPageUpsert), Anyone, None, "Publish a persistent sidebar View the owner returns to, never a throwaway diff, test or review: one linted `index.html` (read `sidebar_page_guide` first), or pin a `deliverable` or `wiki_page`. Same `slug`: new version. `status: draft` suggests it once.";
+    "sidebar_page.upsert" => SidebarPageUpsert(crate::sidebar_page::SidebarPageUpsert), Anyone, None, "Publish a persistent sidebar View the owner returns to, never a throwaway diff, test or review: one linted `index.html` (read `sidebar_page_guide` first), or pin a `deliverable` or `wiki_page`. Needs a `slug`; the same: new version. `status: draft` suggests it once.";
     "sidebar_page.update_meta" => SidebarPageUpdateMeta(crate::sidebar_page::SidebarPageUpdateMeta), Anyone, None, "Rename a View or pinned deliverable or wiki doc, change its icon, layout or slug, move it to another project (`project`) or Home (`home`; never a wiki doc), or reorder it (`before`/`after` another).";
     "sidebar_page.archive" => SidebarPageArchive(crate::sidebar_page::SidebarPageOn), Anyone, None, "Hide a View or pinned deliverable or wiki doc from the sidebar, kept with its history.";
     "sidebar_page.unarchive" => SidebarPageUnarchive(crate::sidebar_page::SidebarPageOn), Anyone, None, "Put a hidden or draft View or pinned deliverable or wiki doc back on the sidebar.";
@@ -8246,7 +8299,7 @@ commands! {
     "hub.sidebar_page_refresh" => HubSidebarPageRefresh(crate::sidebar_page::SidebarPageRefreshMark), Hub, None, "The hub marks a View dataset's refresh under way, waiting for its node, or called off.";
     "hub.sidebar_page_called" => HubSidebarPageCalled(crate::sidebar_page::SidebarPageCallNoted), Hub, None, "The hub notes a command a View sent through its bridge, as the member viewing it.";
     "deliverable.register" => DeliverableRegister(crate::deliverable::DeliverableRegister), Anyone, None, "Register a file as a deliverable (`name`, `media_type`, `source: { kind: \"node\", node: \"nod_...\", path }`; `nod_` id via `places_list`, not machine name); `source` alone fetches existing.";
-    "deliverable.commit_revision" => DeliverableCommitRevision(crate::deliverable::DeliverableCommitRevision), Anyone, None, "Add a deliverable revision after disk edits. `expect_head` commits; check lineage via `deliverables_revisions` before diff/pin.";
+    "deliverable.commit_revision" => DeliverableCommitRevision(crate::deliverable::DeliverableCommitRevision), Anyone, None, "Add a revision after disk edits (text or bytes: `deliverable_commit`). `expect_head` commits; check lineage via `deliverables_revisions` before diff/pin.\n\nAdd a deliverable revision after disk edits. `expect_head` commits; check lineage via `deliverables_revisions` before diff/pin.";
     "deliverable.resolve_proposal" => DeliverableResolveProposal(crate::deliverable::DeliverableResolveProposal), Anyone, None, "Accept a proposed revision (committed: the head moves to it), reject it, or mark it superseded by a later committed revision that merged it.";
     "deliverable.note_add" => DeliverableNoteAdd(crate::deliverable::DeliverableNoteAdd), Anyone, None, "Add a note to a deliverable's revision (the head when left out), anchored by a selector (`{ kind: \"whole\" }` or `{ kind: \"text\", exact: \"...\" }`; also cells, slide, page, time, geometry, model, dom, code, record). A draft in your pending tray until sent, unless `send`.";
     "deliverable.note_update" => DeliverableNoteUpdate(crate::deliverable::DeliverableNoteUpdate), Anyone, None, "Change a deliverable note: its body (its author's), `status` open or resolved, its anchor carried onto a later revision (`remap`), or add a `reply`. Addressed: `reply` + `status: resolved`; to discuss: `reply` alone.";
@@ -8255,7 +8308,7 @@ commands! {
     "deliverable.archive" => DeliverableArchive(crate::deliverable::DeliverableArchive), Anyone, None, "Archive a deliverable, or restore it (`archived: false`). Ask the owner first (`ask_raise`) before archiving unless just confirmed.";
     "deliverable.promote" => DeliverablePromote(crate::deliverable::DeliverablePromote), Anyone, None, "Promote a working asset (a stem, a clip, a frame a render made on the way) to a Deliverable: listed, on the Deliverables rail and the More menu. Optionally renamed.";
     "deliverable.pin" => DeliverablePinRefs(crate::deliverable::DeliverablePinRefs), Anyone, None, "Pin deliverables (documents, files, UI images) at a revision (head if omitted) on a notice or ask sent; a new one (`notice_post`, `ask_raise`) takes `deliverables`. Replaces pins; on a sidebar: `sidebar_page_upsert`.";
-    "deliverable.answer_review" => DeliverableAnswerReview(crate::deliverable::DeliverableAnswerReview), Anyone, None, "Say what an answer to an ask showing deliverables carried: the revision you edited one to (`edited_revision`) and the notes you attached (your drafts among them are sent to the ask's thread).";
+    "deliverable.answer_review" => DeliverableAnswerReview(crate::deliverable::DeliverableAnswerReview), Anyone, None, "After `ask_answer` on an ask that shows deliverables, say what that answer carried: the revision you edited one to (`edited_revision`) and the notes you attached.";
 
     "channel.add" => ChannelAdd(ChannelAdd), Member, None, "Add a channel, with what the assistant is called there and how long a conversation rests before it starts fresh.";
     "channel.update" => ChannelUpdate(ChannelUpdate), Member, None, "Change a channel's settings, the names of its secrets, whether it is the member's assistant line, and its addresses, or move one stopped at a place back to the hub, which runs every channel (`clear_place`).";
@@ -8279,8 +8332,8 @@ commands! {
     "contact_channel.style_set" => ContactChannelStyleSet(ContactChannelStyleSet), Member, None, "Set how the agent writes to one contact on a channel they have an address on, over the channel's style. Left out, the channel's holds.";
     "contact_channel.voice_set" => ContactChannelVoiceSet(ContactChannelVoiceSet), Member, None, "Set the voice one contact is spoken to in on a channel whose plugin lists voices.";
     "contact_channel.cards_set" => ContactChannelCardsSet(ContactChannelCardsSet), Member, None, "Set how public pill.link cards reach one contact on a channel, by `cards_mode`: `auto` (the default), `native_card` (drawn in the chat, where the line does that) or `plain_link` (the link, with its preview).";
-    "plugin.install" => PluginInstall(PluginInstall), Member, None, "Install a plugin package from a file, a git URL, a URL, or one a thread wrote: its manifest's id, name, version and hash, the folder it is in, and the permissions approved. A thread's applies at once on the member's direct word; else he is asked first, shown the permissions.";
-    "plugin.attach" => PluginAttach(PluginAttach), Member, None, "Attach a member-built plugin: a cloud sandbox (program or folder with `pill-plugin.json`) or a channel folder. Call directly; the hub validates it like `plugin_validate`. A channel's applies at once on the member's direct word; else, and always for a sandbox's or one with a key, he is asked. Attached, it acts like any sandbox provider or channel plugin.\n\nAttach a plugin the member built: a cloud sandbox's (its program, or its folder with a `pill-plugin.json` of kind `sandbox`) or a channel's (its folder with a `pill-plugin.json` of kind `channel`). The hub checks it first, as `plugin.validate` does: its manifest's fields, its program (inside the folder, a file that can be run), and a probe with a deadline. Refused with every check that failed, in words; attached, it is a sandbox provider or an installed channel plugin like any.";
+    "plugin.install" => PluginInstall(PluginInstall), Member, None, "Install a plugin package from a file, a git URL, a URL, or one a thread wrote: its manifest's id, name, version and hash, the folder it is in, and the permissions approved. Applies at once on the member's direct word; else, or from an Isolated VM or most cloud sandboxes, he is asked.";
+    "plugin.attach" => PluginAttach(PluginAttach), Member, None, "Attach a member-built plugin: a cloud sandbox (program or folder with `pill-plugin.json`) or a channel folder. Call directly; the hub checks it like `plugin_validate`. A channel's applies at once on the member's direct word; else he is asked: always for a sandbox's, one with a key, or from an Isolated VM or most cloud sandboxes.\n\nAttach a plugin the member built: a cloud sandbox's (its program, or its folder with a `pill-plugin.json` of kind `sandbox`) or a channel's (its folder with a `pill-plugin.json` of kind `channel`). The hub checks it first, as `plugin.validate` does: its manifest's fields, its program (inside the folder, a file that can be run), and a probe with a deadline. Refused with every check that failed, in words; attached, it is a sandbox provider or an installed channel plugin like any.";
     "plugin.update" => PluginUpdate(PluginUpdate), Member, None, "Bring an installed plugin to a new version. What it asks for that it did not before is named.";
     "plugin.remove" => PluginRemove(OnPlugin), Member, None, "Remove a plugin. Refused while a channel uses it, naming the channels.";
     "compartment.create" => CompartmentCreate(CompartmentCreate), Member, None, "Create a compartment: a company's or a client's projects kept together. Sealed, its projects use only accounts, places, connections, Git accounts and lines whose reach names it or them.";
@@ -8291,27 +8344,27 @@ commands! {
     "workspace.rename" => WorkspaceRename(Named), Anyone, None, "Rename the workspace.";
     "workspace.name_assistant" => WorkspaceNameAssistant(Named), Anyone, None, "Choose the assistant's one name, used in every channel (System). Any non-empty name, trimmed; empty, `Pill-E`.";
     "workspace.set_assistant_picture" => WorkspaceSetAssistantPicture(SetAssistantPicture), Anyone, None, "Set the assistant's picture, shown in the app and on every channel whose provider can show one (System): `picture` is the `at` that `picture.upload` gave. Left out or null, the picture is taken off, and the app shows its own. A JPEG reaches every channel that shows one; Telegram takes no other kind, and some providers no GIF or WebP.";
-    "workspace.set_read_aloud" => WorkspaceSetReadAloud(SetReadAloud), Member, None, "Set how a reply or an ask is read aloud when Play is pressed (never on its own): the voice by name, its speed, and whether it then listens for a spoken answer.";
-    "workspace.set_timezone" => WorkspaceSetTimezone(SetTimezone), Member, None, "Set the workspace's time zone. The days and clock times in a rule's limits and a routine's schedule are read in it.";
-    "workspace.set_rules_budget" => WorkspaceSetRulesBudget(SetRulesBudget), Member, None, "Set how many words of rules one thread is given at most, the same for every project and role.";
-    "workspace.set_asks_first" => WorkspaceSetAsksFirst(SetAsksFirst), Member, None, "Set how much every thread's harness asks before it acts, for each role that does not say: `nothing` (accept everything, the default), `escalated`, `commands` or `everything`. Running threads take it from their next turn.";
-    "workspace.set_decision_model" => WorkspaceSetDecisionModel(SetDecisionModel), Member, None, "Set the decision model the hub asks what only needs deciding (does a past session bear on a turn, can Hive answer an ask, which role takes an item, is a thread stuck or slow, does this need the member now), through a decisions provider. Empty clears it: a small chat model answers instead.";
-    "workspace.set_drafts_window" => WorkspaceSetDraftsWindow(SetDraftsWindow), Member, None, "Set how close together drafts to one person are merged into one To send ask, in milliseconds. Zero: never merged.";
-    "workspace.set_auto_settle" => WorkspaceSetAutoSettle(SetAutoSettle), Member, None, "Settle quiet discussions and threads by themselves after `after_ms` of inactivity (a minute to 365 days), only when nothing of theirs is open or waiting (asks, background work, jobs, helpers, peers, claims, replies, watches, wakes, routines). `after_ms` is required; null turns it off, the default.";
+    "workspace.set_read_aloud" => WorkspaceSetReadAloud(SetReadAloud), Member, None, "Set how a reply or an ask is read aloud when Play is pressed (never on its own): the voice by name, its speed, and whether it then listens for a spoken answer. Call directly; asks the owner unless he said so.";
+    "workspace.set_timezone" => WorkspaceSetTimezone(SetTimezone), Member, None, "Set the workspace's time zone. The days and clock times in a rule's limits and a routine's schedule are read in it. Call directly; asks the owner unless he said so.";
+    "workspace.set_rules_budget" => WorkspaceSetRulesBudget(SetRulesBudget), Member, None, "Set how many words of rules one thread is given at most, the same for every project and role. Call directly; asks the owner unless he said so.";
+    "workspace.set_asks_first" => WorkspaceSetAsksFirst(SetAsksFirst), Member, None, "Set how much every thread's harness asks before it acts, for each role that does not say: `nothing` (accept everything, the default), `escalated`, `commands` or `everything`. Running threads take it from their next turn. Call directly; asks the owner unless he said so, and always to ask less than now.";
+    "workspace.set_decision_model" => WorkspaceSetDecisionModel(SetDecisionModel), Member, None, "Set the decision model the hub asks what only needs deciding (can Hive answer an ask, which role takes an item, is a thread stuck, does this need the member now), through a decisions provider. Empty clears it: a small chat model answers instead. Call directly; asks the owner unless he said so.";
+    "workspace.set_drafts_window" => WorkspaceSetDraftsWindow(SetDraftsWindow), Member, None, "Set how close together drafts to one person are merged into one To send ask. Call directly; asks the owner unless he said so.";
+    "workspace.set_auto_settle" => WorkspaceSetAutoSettle(SetAutoSettle), Member, None, "Settle quiet discussions and threads by themselves after `after_ms` of inactivity, only when nothing of theirs is open or waiting (asks, background work, jobs, helpers, peers, claims, replies, watches, wakes, routines). `after_ms` is required; null turns it off, the default. Call directly; asks the owner unless he said so.";
     "workspace.set_idle_compact" => WorkspaceSetIdleCompact(SetIdleCompact), Member, None, "Compact idle threads not settled shortly before their prompt cache expires, every harness alike: `mode` `off` (default), `waiting` (only threads waiting on jobs, helpers, peers or wakes) or `idle` (every idle thread). Optional `lead_ms` (10-180 s before expiry, default 30 s) and `min_tokens` (10,000 or more, default 30,000).";
-    "workspace.set_session_rotation" => WorkspaceSetSessionRotation(SetSessionRotation), Member, None, "Set how long channel and assistant threads keep one harness session before it rotates in place (`after_ms`) and how often a busy one past it is nudged (`nudge_ms`), for the workspace or one `channel`. Sets both: null is the default (4h, hourly), 0 off (nudged once). The owner's assistant thread follows the workspace's; a channel's own, its conversations.";
+    "workspace.set_session_rotation" => WorkspaceSetSessionRotation(SetSessionRotation), Member, None, "Set how long channel and assistant threads keep one session before rotating in place (`after_ms`) and how often a busy one is nudged (`nudge_ms`), for the workspace or one `channel`. Sets both each time. The assistant follows the workspace's; conversations, their channel's. Call directly; asks the owner unless he said so.";
     "workspace.move_hub" => WorkspaceMoveHub(HubMoveTo), Member, None, "Move the hub to another machine: a node's machine (`dest: {kind: node}`), whose node keeps its identity, or a new machine (`dest: {kind: new}`), standalone or with a new node; `old_node` says what becomes of the node the hub leaves. Answered with the move's token (24 hours), once, and the `pill-hub move-in` line to run there after `pill-hub snapshot export`. Older callers name an https address in `to`. With neither `dest` nor `to`, a move under way is called off. The member's alone.";
-    "workspace.set_hub_node" => WorkspaceSetHubNode(HubSetNode), Member, None, "Switch the node on the hub's own machine on or off. Off, no thread runs on that machine; the hub keeps running. The hub itself never runs a thread.";
-    "workspace.set_default_model" => WorkspaceSetDefaultModel(SetDefaultModel), Member, None, "Set the model, and its harness and effort, that a project made with none for its Hive or its workhorse is given. Name the harness where more than one added harness runs the model. An empty model clears it, and the hub picks one again.";
-    "workspace.set_assistant_model" => WorkspaceSetAssistantModel(SetDefaultModel), Member, None, "Set the model, and its harness and effort, the Assistant runs on: its own thread and every contact's conversation, from their next turn. Name the harness where more than one added harness runs the model. An empty model clears it, and the Assistant runs on the default model.";
+    "workspace.set_hub_node" => WorkspaceSetHubNode(HubSetNode), Member, None, "Switch the node on the hub's own machine on or off. Off, no thread runs on that machine; the hub keeps running. Call directly; asks the owner unless he said so.";
+    "workspace.set_default_model" => WorkspaceSetDefaultModel(SetDefaultModel), Member, None, "Set the model, and its harness and effort, that a project made with none for its Hive or its workhorse is given. Name the harness where 2+ added ones run the model. Call directly; asks the owner unless he said so.";
+    "workspace.set_assistant_model" => WorkspaceSetAssistantModel(SetDefaultModel), Member, None, "Set the model, and its harness and effort, the Assistant runs on: its own thread and every contact's conversation, from their next turn. Name the harness where 2+ added ones run the model. An empty model clears it, and the Assistant runs on the default model. Call directly; asks the owner unless he said so.";
     "workspace.pause_hub" => WorkspacePauseHub(NoArgs), Member, None, "Pause the hub. Nothing runs without it: the node on its machine and every other node finish their running turns and take no new one, until it resumes.";
     "workspace.resume_hub" => WorkspaceResumeHub(NoArgs), Member, None, "Resume a paused hub: every node takes work again as it did before.";
     "workspace.turn_off_hub" => WorkspaceTurnOffHub(NoArgs), Member, None, "Turn off the hub: no node takes work and the hub's process stops. It can only be started again on its machine.";
-    "workspace.set_connection" => WorkspaceSetConnection(SetConnection), Member, None, "Set how screens reach the hub: Tailscale on or off, whether a pairing link prefers the tailnet, an address of the owner's own, and the pill.link relay on or off (`relay`), through pill.link or a relay of the owner's own (`relay_url`). Off, the hub makes no connection to any relay.";
-    "workspace.set_release_channel" => WorkspaceSetReleaseChannel(crate::fleet::SetReleaseChannel), Member, None, "Set the release channel the whole fleet follows: the hub looks for releases on it, and a rollout updates every node to its version. `stable` (public releases) or `redpill` (internal dogfood builds).";
-    "workspace.set_auto_update" => WorkspaceSetAutoUpdate(crate::fleet::SetAutoUpdate), Member, None, "Set whether the hub rolls out verified releases on its release track by itself: `off` (default), `non_interrupting` (none that stop running threads) or `all`.";
+    "workspace.set_connection" => WorkspaceSetConnection(SetConnection), Member, None, "Set how screens reach the hub: Tailscale on or off, whether a pairing link prefers the tailnet, an address of the owner's own, and the pill.link relay on or off (`relay`), through pill.link or a relay of the owner's own (`relay_url`). Call directly; asks the owner unless he said so.";
+    "workspace.set_release_channel" => WorkspaceSetReleaseChannel(crate::fleet::SetReleaseChannel), Member, None, "Set the release channel the whole fleet follows: the hub looks for releases on it, and a rollout updates every node to its version. `stable` (public releases) or `redpill` (internal dogfood builds). Call directly; asks the owner unless he said so.";
+    "workspace.set_auto_update" => WorkspaceSetAutoUpdate(crate::fleet::SetAutoUpdate), Member, None, "Set whether the hub rolls out verified releases on its release track by itself: `off` (default), `non_interrupting` (none that stop running threads) or `all`. Call directly; asks the owner unless he said so.";
     "workspace.set_folder_access" => WorkspaceSetFolderAccess(SetFolderAccess), Member, None, "Set what threads read and write on machines where neither the project nor the machine says: `all_folders` (default) or `fine_grained` (a project's folders and paths the member allowed; elsewhere folders are only listed).";
-    "workspace.set_target" => WorkspaceSetTarget(SetTarget), Member, None, "Set where new runs start: a sandbox provider (`sandbox:<provider>`), a node's Isolated VM (`vm:<node>`) or a node directly (`node:<node>`), as `places.targets` lists them; or none, for wherever the places and the queue send them. A project or a thread that names its own target keeps it.";
+    "workspace.set_target" => WorkspaceSetTarget(SetTarget), Member, None, "Set where new runs start: a sandbox provider (`sandbox:<provider>`), a node's Isolated VM (`vm:<node>`) or a node directly (`node:<node>`), as `places.targets` lists them; or none, for wherever the places and the queue send them. A project or a thread that names its own target keeps it. Call directly; asks the owner unless he said so.";
     "fleet.update_start" => FleetUpdateStart(crate::fleet::FleetUpdateStart), Member, None, "Update the fleet to a release (the verified one found, or a `version`): every persistent node in waves (a canary, then 10%, 25%, the rest), then the hub with its own node unless `include_hub` is false. Each node checks the signature and SHA-256 and keeps its running work; more than 5% failing halts it. An away node updates when back; a sandbox's never. Follow it with `fleet_status`.\n\nUpdate the fleet to a release (the one the hub found and verified, or a `version`): every persistent node, in waves (a canary of one or two, then 10%, then 25%, then the rest), then the hub with the node on its machine as one unless `include_hub` is false. Each node checks the release's signature and SHA-256 itself and keeps its running work through the swap. More than 5% of the nodes tried failing or rolling back halts it. A node that is away is updated when it is back. Nodes a sandbox provider started are never updated in place. Read how it goes with `fleet_status`.";
     "fleet.update_pause" => FleetUpdatePause(NoArgs), Member, None, "Pause a rollout: nodes mid-update finish, no new one starts.";
     "fleet.update_resume" => FleetUpdateResume(NoArgs), Member, None, "Resume a paused rollout, or one the circuit breaker halted once you have looked at why.";
@@ -8334,6 +8387,9 @@ commands! {
     "secret.save" => SecretSave(crate::vault::SecretSave), Member, None, "Keep a typed secret in the vault (a card, a password, a TOTP key, an API key, the member's own fields), or write over one with `replace`. Its value goes to the hub's key store alone, checked for its kind (a card's number by Luhn); only safe metadata is told. The owner's alone.";
     "secret.delete" => SecretDelete(crate::vault::SecretDelete), Member, None, "Let a vaulted secret go, with its metadata and its policy. The owner's alone.";
     "secret.set_policy" => SecretSetPolicy(crate::vault::VaultPolicy), Member, None, "Set who may use a vaulted card without being asked each time: the owner's assistant and each project (`ask_each_time` or `blanket`, with an optional cap), and whether the assistant may approve a use on the owner's word in a channel. The owner's alone.";
+    "secret.store" => SecretStore(crate::vault::SecretStore), Anyone, None, "Keep a credential in the owner's vault (a login, an API key, a TOTP key), or with `replace` rotate one agents of this project (or Home) made. This project (or Home) uses it at once; others ask the owner. Never a payment card, nor over a secret the owner or a password manager keeps. Answers its name and version, never the value. To ask the owner for a secret: `secret_intake_link`.";
+    "secret.restore_version" => SecretRestoreVersion(crate::vault::SecretRestoreVersion), Member, None, "Put an earlier version of an agent-made secret back, as its newest version. The owner's alone.";
+    "secret.set_owner" => SecretSetOwner(crate::vault::SecretSetOwner), Member, None, "Set who reaches a kept secret: the workspace, Home alone or one project. The owner's alone.";
     "secret.intake_link" => SecretIntakeLink(crate::vault::SecretIntakeLink), Anyone, None, "Make a one-use end-to-end encrypted form link (15 minutes, at most 60) for the owner to type a secret into: for an ask's `secret` part (`ask`, `part`) or a new one by `name`. Send the link, never ask for a secret in chat.";
     "secret.totp_code" => SecretTotpCode(crate::vault::SecretTotpCode), Anyone, None, "The current 6-digit code of a vaulted TOTP key the thread reaches, and how long it stays good. Never the key.";
     "secret.card_fill" => SecretCardFill(crate::vault::SecretCardFill), Anyone, None, "Type one field of a vaulted card (number, expiry, code, holder) into a browser page on a machine, as a blanket grant or an approved `spend` naming the card allows. Answers the card's last four, never a value.";
@@ -8352,17 +8408,18 @@ commands! {
     "vault.settings_unlock" => VaultSettingsUnlock(crate::vault::VaultSettingsUnlock), Member, None, "Unlock Settings' Vault with the Vault password or the recovery key, until 15 minutes pass unused. Unlocks nothing for a thread. The owner's alone.";
     "vault.settings_lock" => VaultSettingsLock(crate::vault::VaultSettingsLock), Member, None, "Lock Settings' Vault again now. The owner's alone.";
     "vault.unlock_for_ask" => VaultUnlockForAsk(crate::vault::VaultUnlockForAsk), Member, None, "Say yes to a `vault_unlock` part, or to a spend naming a card, with the Vault password in the same step, for one use by the asking thread within 4 hours; or say no. The owner's alone.";
+    "hub.vault_policy_first" => HubVaultPolicyFirst(crate::vault::VaultPolicy), Hub, None, "The hub gives a secret an agent just made the policy it starts with: the project's (or Home's) that made it uses it, everyone else asks. Never one the owner set.";
     "hub.vault_lock" => HubVaultLock(crate::vault::VaultLockSettings), Hub, None, "The hub notes whether a Vault password locks the vault, and whether a channel link may unlock it. Never the password.";
     "hub.vault_source_status" => HubVaultSourceStatus(crate::vault::VaultSourceStatusSet), Hub, None, "The hub notes how a vault source's sync stands: when it last pulled and pushed, what is due, pending, failed or in conflict, and its last error's code. Never a value.";
     "notifications.test" => NotificationsTest(crate::notifications::NotificationsTest), Member, None, "Send the member's devices a test notification through every way a real one would go: live to a connected screen and as an end-to-end encrypted push. The member's own.";
     "node.pair" => NodePair(NodePair), Member, None, "Pair a node: its name and `public_key` (`sha256:` and the digest of its key, in hex).";
     "node.rename" => NodeRename(NodeRename), Member, None, "Rename a node.";
-    "node.revoke" => NodeRevoke(OnNode), Member, None, "Remove a node's access. Its row stays, revoked; the turns it ran are interrupted by the hub.";
+    "node.revoke" => NodeRevoke(OnNode), Member, None, "Remove a node's access. Its row stays, revoked; the turns it ran are interrupted by the hub. Ask the owner first (`ask_raise`) unless just confirmed.";
     "node.set_skills" => NodeSetSkills(NodeSetSkills), Member, None, "Set the skills of one node: every harness on that node is given them, and no other node is. Name `node` or `place`. The whole list, each with where it comes from, whether it is on, and `projects`: the projects whose threads alone get it (empty: every thread). Keep each entry's `projects` as it is unless changing it: an entry sent without them becomes every thread's.";
     "node.set_mcp_servers" => NodeSetMcpServers(NodeSetMcpServers), Member, None, "Set the MCP servers of one node, given to every harness on it and no other node: name `node` or `place`; send the whole list, each with its command or https address, whether it is on, and `projects` (only those projects' threads get it; empty: every thread). Keep each entry's `projects` unless changing it: an entry sent without them becomes every thread's.\n\nSet the MCP servers of one node: every harness on that node is given them, and no other node is. The whole list, each with its command or https address, whether it is on, and `projects`: the projects whose threads alone get it (empty: every thread; one named for projects is named `[A-Za-z0-9_-]`, never `pill` or `zeron`, and an http(s) address of one is a whole one, a host right after the scheme, reached from the node's host over Streamable HTTP POST only: no GET stream, custom headers or legacy HTTP+SSE). An address carries no user name or password (`https://user:token@...` is refused): a key goes in a secret header of an MCP server the hub keeps (`mcp_server.add`). Keep each entry's `projects` as it is unless changing it: an entry sent without them becomes every thread's.";
     "node.pause" => NodePause(OnNode), Member, None, "Pause a node: the turns running on it finish, and it takes no new one until it is resumed.";
     "node.resume" => NodeResume(OnNode), Member, None, "Resume a paused node, or turn on one that is off: it takes work again.";
-    "node.turn_off" => NodeTurnOff(OnNode), Member, None, "Turn off a node: the turns running on it are interrupted now, and it takes no new one until it is turned on again.";
+    "node.turn_off" => NodeTurnOff(OnNode), Member, None, "Turn off a node: the turns running on it are interrupted now, and it takes no new one until it is turned on again. Ask the owner first (`ask_raise`) unless just confirmed.";
     "node.enable_on_hub" => NodeEnableOnHub(NodeEnableOnHub), Member, None, "Run a node on the hub's own machine: a standalone hub becomes a hub with a node. Refused when the hub was started with no node program.";
     "node.disable_on_hub" => NodeDisableOnHub(NodeDisableOnHub), Member, None, "Stop the node on the hub's own machine taking work, paused or off: the hub keeps running, standalone.";
     "node.vm_configure" => NodeVmConfigure(NodeVmConfigure), Member, None, "Set a node's Isolated VM: on or off, `idle_sleep_ms` before an idle VM sleeps (1 to 60 minutes), the `memory_mb` one VM may grow to, and `network` (`on`, `lan`, `tailnet`; never host loopback or cloud metadata) unless a project or thread narrows it. Turned off, its VMs stop; targets naming it are kept, failing loudly. The node is sent the settings at once.\n\nSet a node's Isolated VM: on or off, how long a VM with nothing to do waits before it sleeps (`idle_sleep_ms`, 1 to 60 minutes; asleep it holds no CPU and no memory), the memory one VM may grow to (`memory_mb`; what it does not use goes back to the machine), and how its VMs reach the network unless a project or thread narrows it (`network`: `on`, `lan`, `tailnet`; host loopback and cloud metadata never). Turned off, the VMs it runs stop, and every target that names it is kept as it is: what would run there is refused with the reason, never moved elsewhere, until it is turned on again or another is chosen. The node is sent the settings at once.";
@@ -8411,7 +8468,9 @@ commands! {
 
     "token.revoke" => TokenRevoke(OnEnrollment), Member, None, "Revoke a join or pairing token at once: nothing more joins with it.";
     "sandbox_provider.add" => SandboxProviderAdd(SandboxProviderAdd), Member, None, "Add a sandbox provider: an integrated one by its id with the name of its kept secret, or a CLI plugin on the Pill Sandbox Plugin API by its path, which must answer `describe` first. Only the fields it reports are shown.";
-    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), and its job limits (`max_jobs`, `overflow`, minute budgets). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
+    // Its tool says the first paragraph alone, to stay within its 2 KB; a
+    // call's label is read from the second (`hub::tools::label_in`).
+    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider: its name, kept secret, whether every heavy job goes to it (`use_for_heavy_jobs`), its job limits (`max_jobs`, `overflow`, minute budgets) and its Linux max job size (`max_size`, `max_vcpu`, `max_ram_gb`: the owner alone approves it, in Inbox).\n\nChange a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), its job limits (`max_jobs`, `overflow`, minute budgets), and the most one Linux heavy job may ask for (`max_size`, `max_vcpu`, `max_ram_gb`: always the owner's to approve, in Inbox). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
     "sandbox_provider.reorder" => SandboxProviderReorder(SandboxProviderReorder), Member, None, "Put the sandbox providers in a new order: `providers` names every provider once, first to last, and `jobs_at_once` caps sandbox jobs across them. A heavy job with no provider named goes to the first one that takes heavy jobs, and when it cannot take the job (out of capacity, paused, unreachable) fails over to the next, in this order; never to the thread's own machine.";
     "sandbox_provider.remove" => SandboxProviderRemove(OnSandboxProvider), Member, None, "Remove a sandbox provider. Its sandboxes are left as they are, and the key the hub kept for it alone is dropped from the key store.";
     "sandbox.stop" => SandboxStop(SandboxStop), Member, None, "Stop a sandbox of a provider that offers it: its work is synced back first, or with `kill` it stops now and unsynced work is lost.";
@@ -8498,7 +8557,7 @@ commands! {
     "assistant.request.reveal" => AssistantRequestReveal(crate::assistant::RequestReveal), Member, None, "Show one held attachment from a waiting sender: the owner's explicit choice. Until then it is never fetched or shown; once chosen the hub fetches it through the line's plugin into quarantine.";
     "assistant.policy.set_unknown" => AssistantPolicySetUnknown(crate::assistant::PolicySetUnknown), Anyone, None, "Set what happens to messages from unknown senders, 1:1 and groups alike: hold them and text the owner a fixed notice on their own line (with quiet hours and bundling; no agent is told), hold in Requests (with an optional daily digest), or ignore. Never answered either way. The owner, or their own assistant thread.";
     "assistant.line.update" => AssistantLineUpdate(crate::assistant::LineUpdate), Anyone, None, "Change a line's own unknown-sender policy over the default, or pause it. A line a channel plugin runs waits as its plugin's manifest says (`channels_catalog`), so `debounce` is refused for it; `debounce` (none, 1.5s, 2s waiting while typing, 5s) is kept only for a line with no plugin. The owner, or his own assistant thread.";
-    "assistant.routine.upsert" => AssistantRoutineUpsert(crate::assistant::RoutineUpsert), Anyone, None, "Make or change an Assistant routine owned by one person: You, or one approved contact (their agent included). There is no list of who else may run it. It runs where its owner runs, with its owner's tier and memory. The owner, or his own assistant thread.";
+    "assistant.routine.upsert" => AssistantRoutineUpsert(crate::assistant::RoutineUpsert), Anyone, None, "Make or change an Assistant routine owned by one person: You, or one approved contact (their agent included). Any other routine: `routine_propose`. It runs where its owner runs, with its owner's tier and memory. The owner, or his own assistant thread.";
     "assistant.routine.toggle" => AssistantRoutineToggle(crate::assistant::RoutineToggle), Anyone, None, "Turn an Assistant routine on or off. The owner, or his own assistant thread.";
     "assistant.a2a.send" => AssistantA2aSend(crate::assistant::A2aSend), Anyone, None, "Send an agent-to-agent message to the owner's assistant: a request you cannot do yourself (reading his messages or email, his Mac, spending), a spend or approval (always routed here), a handoff you were asked for, or an urgent alert. Not for other projects: Hives coordinate directly, and a project's thread asks its own Hive. The assistant decides what to do.\n\nSend an agent-to-agent message to the owner's assistant: a request for something you cannot do yourself (reading his messages or email, his Mac, spending), a spend or approval (always routed here, never per contact), a handoff you were asked for, or an urgent alert you raise yourself. The owner's assistant decides whether to handle it, answer you, or tell the owner; it is never passed straight to him. It is not for coordinating with another project of the workspace, which is internal: a project's Hive coordinates with another project's Hive directly (`thread_ask_peer`, `thread_send`, `discussion_create`), and a project's own thread asks its own Hive (`ask_raise`). Any task, job, discussion or thread may send; a contact's agent only where agent-to-agent is on for them. The owner's assistant may also send to them.";
     "assistant.a2a.reply" => AssistantA2aReply(crate::assistant::A2aReply), Anyone, None, "The owner's assistant records its decision on an agent-to-agent message: `handled` (silently), `replied` (answered to its sender), or `escalated` (a record only, never sent to the owner: tell him with `channel_send`). Only the owner's assistant thread, or the owner.";
@@ -8565,6 +8624,26 @@ pub struct Envelope {
     /// command changes nothing and the current rows come back.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub expect: Vec<Expect>,
+    /// What its sender showed the hub: the hub's own word, set where the
+    /// command comes in. Never read from a line, nor written anywhere.
+    #[serde(skip)]
+    pub shown: Shown,
+}
+
+/// What a command's sender showed the hub to be let in ([`Envelope::shown`]).
+/// A member's commands say the same `Actor` however they came, and some
+/// ask for more than the hub's local key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Shown {
+    /// Nothing of note: the hub's own doing, a thread's, or a member's by a
+    /// way that proved them.
+    #[default]
+    Unsaid,
+    /// The hub's local key and nothing more, which any program of the same
+    /// user on the hub's machine can read.
+    LocalKey,
+    /// The token of one of the member's paired devices.
+    Device(DeviceId),
 }
 
 impl Envelope {
@@ -8574,6 +8653,7 @@ impl Envelope {
             actor,
             command,
             expect: Vec::new(),
+            shown: Shown::Unsaid,
         }
     }
 
@@ -8665,6 +8745,66 @@ mod tests {
         assert_eq!(a.pending_asks.unwrap()[0].note, "");
         assert_eq!(a.efficiency_marks, Some(Vec::new()), "`[]` kept: it clears");
         assert!(a.commitments.is_none(), "left out stays left out");
+    }
+
+    /// A ledger row sent back as it was read is taken: what the hub alone
+    /// sets of it is dropped, whatever it holds, and never written on. A key
+    /// neither side knows is still refused, and the schema names none of
+    /// the dropped ones.
+    #[test]
+    fn a_check_in_ledger_row_read_is_sent_back_as_it_is() {
+        fn back<T: serde::de::DeserializeOwned + Serialize>(row: Value, dropped: &[&str]) {
+            let sent = |row: &Value| serde_json::from_value::<T>(row.clone());
+            let mut bare = row.clone();
+            for key in dropped {
+                bare.as_object_mut().unwrap().remove(*key).unwrap_or_else(|| panic!("the premise: the row read says `{key}`: {row}"));
+            }
+            let taken = sent(&row).unwrap_or_else(|why| panic!("{row}: {why}"));
+            assert_eq!(serde_json::to_value(&taken).unwrap(), bare, "what the hub sets is not written on");
+            for key in dropped {
+                for value in [Value::Null, serde_json::json!("soon"), serde_json::json!(-1), serde_json::json!({ "at": [1, null] })] {
+                    let mut odd = row.clone();
+                    odd[*key] = value;
+                    let taken = sent(&odd).unwrap_or_else(|why| panic!("{odd}: {why}"));
+                    assert_eq!(serde_json::to_value(&taken).unwrap(), bare, "{odd}");
+                }
+            }
+            let mut unknown = row.clone();
+            unknown["why"] = serde_json::json!("x");
+            let why = sent(&unknown).err().expect("`why` is no key").to_string();
+            assert!(why.contains("unknown field `why`"), "{why}");
+        }
+        let item: ItemId = "itm_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let release: ItemId = "itm_01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+        let ask: AskId = "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let mark = CheckInEfficiencyMark { key: "review.queue".into(), status: CheckInEfficiencyStatus::Applied, note: "one per three".into(), expires_at: Some(9), updated_at: 7 };
+        back::<CheckInEfficiencyMarkInput>(serde_json::to_value(&mark).unwrap(), &["expires_at", "updated_at"]);
+        let hold = CheckInHold { item, reason: "proofs".into(), recheck_condition: "back".into(), remaining_check_ins: 1, updated_at: 7, release_item: Some(release) };
+        back::<CheckInHoldInput>(serde_json::to_value(&hold).unwrap(), &["remaining_check_ins", "updated_at"]);
+        let pending = CheckInPendingAsk { ask, note: "the printer".into(), recorded_at: 7 };
+        back::<CheckInPendingAskInput>(serde_json::to_value(&pending).unwrap(), &["recorded_at"]);
+
+        // The hub's own fields never swap in for one of another row's.
+        let error = serde_json::from_value::<CheckInPendingAskInput>(serde_json::json!({ "ask": pending.ask, "expires_at": 9 })).unwrap_err().to_string();
+        assert!(error.contains("unknown field `expires_at`"), "{error}");
+
+        // The schema is the one a caller had before: only what it may set.
+        let spec = registry().into_iter().find(|spec| spec.name == "project.set_check_in_ledger").expect("the command");
+        let schema = spec.args.to_string();
+        for hidden in ["expires_at", "updated_at", "recorded_at", "remaining_check_ins"] {
+            assert!(!schema.contains(hidden), "`{hidden}` in {schema}");
+        }
+        for (list, keys) in [
+            ("upsert_holds", &["item", "reason", "recheck_condition", "release_item"][..]),
+            ("pending_asks", &["ask", "note"]),
+            ("efficiency_marks", &["key", "note", "status"]),
+        ] {
+            let of = spec.args["properties"][list]["items"]["properties"].as_object().unwrap_or_else(|| panic!("{list}: {schema}"));
+            let (mut named, mut wanted): (Vec<&str>, Vec<&str>) = (of.keys().map(String::as_str).collect(), keys.to_vec());
+            named.sort_unstable();
+            wanted.sort_unstable();
+            assert_eq!(named, wanted, "{list}");
+        }
     }
 
     /// `thread.remove`'s `only_if_empty` is left out as false, as every
@@ -9386,6 +9526,31 @@ mod tests {
         }
     }
 
+    /// A provider's Linux ceilings are offered to a tool, each saying what
+    /// clears it; its key, GPUs and macOS are the member's, from Settings.
+    #[test]
+    fn a_sandbox_providers_linux_ceilings_are_offered_and_its_gpus_macos_and_key_are_not() {
+        let schema = schema_of::<SandboxProviderUpdate>();
+        for (field, clears) in [("max_size", "\"\": default"), ("max_vcpu", "0: default"), ("max_ram_gb", "0: default")] {
+            let said = schema.pointer(&format!("/properties/{field}/description")).and_then(serde_json::Value::as_str).unwrap_or_else(|| panic!("{field} is not offered: {schema}"));
+            assert!(said.contains(clears), "{field}: {said}");
+        }
+        for field in ["key", "allow_gpu", "max_gpu", "allow_macos"] {
+            assert!(schema.pointer(&format!("/properties/{field}")).is_none(), "{field} is offered to a tool: {schema}");
+        }
+        let update = |args: serde_json::Value| -> SandboxProviderUpdate {
+            let mut args = args;
+            args["provider"] = serde_json::json!("sbx_01ARZ3NDEKTSV4RRFFQ69G5FAV");
+            serde_json::from_value(args).unwrap()
+        };
+        for sizing in [serde_json::json!({ "max_size": "" }), serde_json::json!({ "max_vcpu": 0 }), serde_json::json!({ "max_ram_gb": 32 })] {
+            assert!(update(sizing.clone()).sets_linux_sizing(), "{sizing}");
+        }
+        for other in [serde_json::json!({}), serde_json::json!({ "use_for_heavy_jobs": true, "max_jobs": 4 }), serde_json::json!({ "allow_gpu": true, "max_gpu": "L4", "allow_macos": true })] {
+            assert!(!update(other.clone()).sets_linux_sizing(), "{other}");
+        }
+    }
+
     #[test]
     fn a_role_sent_with_both_text_and_when_to_use_reads_as_one() {
         let read = |args: serde_json::Value| -> Command {
@@ -9943,7 +10108,7 @@ mod tests {
             ("device", vec!["pair", "rename", "revoke", "pair_link", "approve_pairing", "deny_pairing", "set_push_meta"]),
             // The vault (VC-1): typed secrets, card grants, safe use and
             // one-use secret forms.
-            ("secret", vec!["save", "delete", "set_policy", "intake_link", "totp_code", "card_fill", "login_fill"]),
+            ("secret", vec!["save", "delete", "set_policy", "store", "restore_version", "set_owner", "intake_link", "totp_code", "card_fill", "login_fill"]),
             // Password manager sync (VS-1): the owner's sources.
             ("vault", vec!["source_probe", "source_add", "source_update", "source_delete", "source_sync", "conflict_resolve", "lock_status", "password_enable", "password_change", "password_disable", "password_set_options", "settings_unlock", "settings_lock", "unlock_for_ask"]),
             ("notifications", vec!["test"]),
@@ -10118,12 +10283,14 @@ mod tests {
         // its files put back from per-turn git checkpoints).
         // `thread.set_prompt_cache_ttl` and `workspace.set_idle_compact`
         // (+2, opt-in 1h prompt cache and pre-expiry idle compaction).
+        // `secret.store`, `.restore_version` and `.set_owner` (+3, AVW-1
+        // agent vault writes).
         // `workspace.`, `node.` and `project.set_folder_access` (+3, the
         // folder access policy).
         // `snippet.save`, `snippet.remove`, `composer_draft.put`, `.clear`
         // and `.transfer` (+5, C12 and C13: the composer's snippets and
         // drafts on every screen).
-        assert_eq!(wanted.len(), 477);
+        assert_eq!(wanted.len(), 480);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

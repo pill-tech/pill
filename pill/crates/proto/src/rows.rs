@@ -870,6 +870,12 @@ pub struct Node {
     /// or integration reaches it unless named for it alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_managed: Option<AgentManagedNode>,
+    /// The folder it keeps its threads' own folders in, as it said when it
+    /// last connected and [`crate::node_files::threads_dir_ok`] took it: a
+    /// thread's own folder on it is `<threads_dir>/<thread>`. None for a
+    /// node that said none, or whose data lies under a home's `.pill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_dir: Option<String>,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -1460,7 +1466,7 @@ pub enum JobBox {
 pub struct Sent {
     #[serde(default)]
     pub folders: Vec<SentFolder>,
-    /// Names of credentials in the hub's store. Never the values.
+    /// Kept secrets' names.
     #[serde(default)]
     pub credentials: Vec<String>,
     #[serde(default)]
@@ -2688,8 +2694,8 @@ pub enum Capacity {
     Account {
         account: String,
     },
-    /// Nothing of this kind reaches the work: no place, or no account of
-    /// its model, covers its project or compartment.
+    /// No place, or no account of its model, covers the work's project or
+    /// compartment.
     Reach {
         needs: ReachNeeds,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2759,16 +2765,14 @@ pub enum WaitOn {
     Hold {
         hold: HoldId,
     },
-    /// A place, a connection or an account the work needs. It stands: the
-    /// wait is open while what it needs is down, and opens again each time
-    /// it goes down.
+    /// A place, connection or account the work needs. It stands: open whenever
+    /// that is down.
     Needs {
         of: Needs,
     },
 }
 
-/// What work can need to be up: a place, an account, or a connection of
-/// any kind. Each has a health the hub checks.
+/// A place, an account or a connection of any kind; the hub checks its health.
 #[derive(
     Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -3383,6 +3387,12 @@ pub struct Item {
     /// for a person's or another agent's, and on a row an older hub wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<RoutineId>,
+    /// Its words, or what it was handed on with, came by the hub's local key
+    /// alone while a device was paired, or from a thread whose turns go back
+    /// to it ([`Thread::local_key`]): so do the turns of a worker the hub
+    /// starts on it. Kept once set, as its words are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// The structured handoff packet it was last handed on with
     /// (`item.hold`'s `handoff` or `handoff_post`): told to the worker
     /// started on it, and taken by a thread made to claim it that names
@@ -4401,8 +4411,8 @@ impl From<String> for Fallback {
     }
 }
 
-/// How much of what its harness does comes up for the judge first. The hub's own commands are
-/// checked against the project's gates whatever this says.
+/// How much of what its harness does is asked first. The hub's own commands
+/// are held to the project's gates regardless.
 ///
 /// How much of what a thread's harness does comes up for the judge before
 /// it happens. What a value confines beside that is the harness's own. What
@@ -4463,14 +4473,14 @@ pub enum ModelState {
     Off,
 }
 
-/// What one provider calls a model.
+// What one provider calls a model. Not in the schema: `providers` says it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderName {
     pub provider: String,
     pub name: String,
 }
 
-/// What one harness calls a model.
+// What one harness calls a model. Not in the schema: `harnesses` says it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HarnessName {
     pub harness: String,
@@ -5509,8 +5519,9 @@ pub enum ParentAs {
     Fork,
 }
 
-/// How a parent waiting on its helpers is woken by them
-/// (`thread.wait_helpers`, `hub.helper_wanted`'s `wait_mode`).
+/// How a parent is woken by its helpers.
+///
+/// As `thread.wait_helpers` and `hub.helper_wanted`'s `wait_mode` set it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HelperWaitMode {
@@ -5788,6 +5799,10 @@ pub struct QueuedMessage {
     /// ([`Thread::directed_by`]); never one a routine's run sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directed_by: Option<DirectAuth>,
+    /// Sent with the hub's local key alone while a device was paired
+    /// ([`Thread::local_key`]): it carries no [`QueuedMessage::directed_by`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// The jobs whose end a hub's `job-ended:` message tells, one entry
     /// each: its `text` is rendered from them. Empty for any other.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -6553,6 +6568,16 @@ pub struct Thread {
     /// this says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub let_go_turn: Option<TurnId>,
+    /// The last the member said here was sent with the hub's local key
+    /// alone while a device was paired, or came through a thread of which
+    /// that is so. Any program of the same user can read that key, so it is
+    /// not taken for the owner's say: no turn applies a setting as him, and
+    /// his assistant neither answers an ask nor lets a device in. Kept
+    /// through the turns that follow (a timer's, a job's end), so none of
+    /// them does it for that message later, until a message of the
+    /// member's that a device or his own line sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// The assistant's conversations the member let this thread read by
     /// attaching them to a message of his (`thread.send_attached`), in the
     /// order given: only for a thread of work outside any project and any
@@ -7301,6 +7326,11 @@ pub struct Wake {
     /// (invariant 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<RoutineId>,
+    /// Made with the hub's local key alone while a device was paired, or by
+    /// a thread whose turns go back to it ([`Thread::local_key`]): the
+    /// thread it wakes is one too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -7436,18 +7466,16 @@ pub enum RoutineDoes {
     /// Starts a turn with a text, in a named thread or a fresh one, as a role.
     Turn {
         text: String,
-        /// The thread it turns in, as routines named it before `to`: the
-        /// same as `to: {kind: "thread"}`.
+        /// Older form of `to: {kind: "thread"}`.
         #[serde(default)]
         thread: Option<ThreadId>,
         #[serde(default)]
         role: Option<RoleId>,
-        /// Where each run goes: a thread (new, the same one every time, or a
-        /// named one) or a task (new, the same one, or a named one).
+        /// Where each run goes: a new, the same or a named thread or task.
         #[serde(default, skip_serializing_if = "RoutineTarget::is_default")]
         to: RoutineTarget,
-        /// The model a thread it starts runs on, as the member chose it.
-        /// Outside a project only: a project's routine runs as its Hive.
+        /// The member's model for a thread it starts. Outside a project only:
+        /// a project's runs as its Hive.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         /// The harness that runs `model`.
@@ -7523,12 +7551,11 @@ impl RoutineDoes {
     }
 }
 
-/// Where a turning routine's runs go.
+// Where a turning routine's runs go. Not in the schema: `to` says it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RoutineTarget {
-    /// A fresh thread each run: outside a project, a thread; in a project,
-    /// a new discussion with Hive.
+    /// A fresh thread each run; in a project, a new discussion with Hive.
     #[default]
     NewThread,
     /// The thread its last run went to while it is there, else a new one.
@@ -7540,8 +7567,7 @@ pub enum RoutineTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<OutcomeId>,
     },
-    /// The task its last run filed, reopened when it is done; the first run
-    /// files it.
+    /// The same task each run, reopened when done; the first run files it.
     SameTask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<OutcomeId>,
@@ -7604,8 +7630,8 @@ pub struct RoutineSettings {
     pub ends: RoutineEnds,
     #[serde(default)]
     pub place: Option<PlaceId>,
-    /// Where a thread it starts runs: `sandbox:<provider>`, `vm:<node>` or
-    /// `node:<node>`. Left out: where new threads start.
+    /// Where its threads run: `sandbox:<provider>`, `vm:<node>` or
+    /// `node:<node>`. Left out: as new threads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<crate::targets::ExecTarget>,
     // Set when it is proposed, and shown in the proposal. (Said in a `//`
@@ -7652,20 +7678,20 @@ impl Default for RoutineSettings {
     }
 }
 
-/// How far a routine goes on its own. A limit reached stops it quietly; only failed runs in a
-/// row ask.
+/// How far it goes on its own. A limit reached stops it quietly; only failed
+/// runs in a row ask.
 ///
 /// How far a routine goes on its own. Reaching a limit stops it quietly:
 /// its run log says which, and nobody is asked. Only failed runs, one after
 /// another, ask (see `ROUTINE_FAILURES_ASK`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RoutineLimits {
-    /// Wakes in any 24 hours, at most. Reached, it waits for the day to
-    /// move on. A run asked for with `routine.run_now` is not a wake.
+    /// Most wakes in any 24 hours; reached, it waits. `routine.run_now` is not
+    /// a wake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_day: Option<u32>,
-    /// Runs before a checkpoint: after this many since it was last turned
-    /// on, it turns off until it is turned on again.
+    /// After this many runs since last turned on, it turns off until turned on
+    /// again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<u32>,
     /// Runs in all. Reached, it turns off.
@@ -7802,6 +7828,12 @@ pub struct Routine {
     /// the run goes ahead, and what it is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<crate::routine_script::RoutineGate>,
+    /// Made with the hub's local key alone while a device was paired, or by
+    /// a thread whose turns go back to it ([`Thread::local_key`]): what
+    /// it says is no more than that key's word. Cleared once what it does is
+    /// said anew by a way that proves the member.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// How its watcher stands, for a routine that watches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<crate::routine_script::RoutineWatchHealth>,
@@ -9255,6 +9287,11 @@ pub struct Job {
     /// Who started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Actor>,
+    /// Made with the hub's local key alone while a device was paired, or by
+    /// a thread whose turns go back to it ([`Thread::local_key`]): the
+    /// thread told of its end is one too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// When it was asked for, started and ended.
     #[serde(default)]
     pub at: Millis,
@@ -9846,7 +9883,7 @@ pub struct PluginOffers {
     #[serde(default)]
     pub voices: bool,
     /// What it does in 1:1 conversations (`typing`, `read_receipt`,
-    /// `reaction`, `reply_to`), as its manifest declares them.
+    /// `reaction`, `reply_to`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct_features: Vec<String>,
     /// What it does in group conversations.
@@ -9876,7 +9913,7 @@ impl PluginOffers {
     }
 }
 
-/// Whom a channel plugin can message.
+// Whom a channel plugin can message. Not in the schema: `audience` says it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Audience {

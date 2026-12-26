@@ -39,6 +39,7 @@ async fn managed_install_reaches_session_started() {
     let request = RunRequest {
         mcp: None,
         prompt: "say the word ok and stop".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

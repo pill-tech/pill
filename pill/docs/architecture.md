@@ -326,7 +326,9 @@ whole yet is read from its node. The person's files are never copied as files: t
 the entries, each long part cut at 256 KiB, and an entry still over 1 MiB as a note that says
 so. Setup offers two kinds. What this machine's node
 finds: each agent program's own folder of sessions, read by that program's entry, so no
-program is named in the product. And a folder in pill.dev's open session format
+program is named in the product (but for one part, `session_roots.rs` in the node: where the
+hub offers `onboarding_memory_import`, it knows the other folders a few programs' sessions are
+in, a second home or one an app like Orca keeps). And a folder in pill.dev's open session format
 (`sessions-format.md`), into which any history can be written; the same document carries a
 prompt a person can hand to an agent to do the writing. Both can be added later too. A past
 session is found by search and by a question about past work, and opens to be read. It

@@ -5437,6 +5437,7 @@ mod tests {
         RunRequest {
             mcp: None,
             prompt: String::new(),
+            prompt_prefix: None,
             harness: None,
             model: Some("gpt-5.6-sol".into()),
             reasoning: None,
@@ -6117,6 +6118,7 @@ mod mcp_injection_tests {
         RunRequest {
             mcp: None,
             prompt: "Which file holds the parser?".into(),
+            prompt_prefix: None,
             harness: None,
             model: Some("gpt-5.6-sol".into()),
             reasoning: None,
@@ -6286,6 +6288,7 @@ mod mcp_injection_tests {
         let mut run = RunRequest {
             mcp: None,
             prompt: "Go on.".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -6549,6 +6552,7 @@ done"#;
         RunRequest {
             mcp: Some(zeron_proto::McpServer { name: "zeron".into(), command: "/opt/zeron".into(), ..Default::default() }),
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

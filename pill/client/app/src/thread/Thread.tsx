@@ -5508,7 +5508,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             const sentDictated = () => dictatedMessage(raw(), briefed(), pAttachable(), pDictatable());
             let bubble: HTMLElement | undefined;
             onSettled(() => {
-              if (bubble) arriveSent(bubble, p().id, p().at);
+              // The member's own words alone: a contact's or a channel's, handed to the turn while the member types, did not
+              // come from this composer.
+              if (bubble && pDictatable()) arriveSent(bubble, p().id, p().at);
             });
             return (
               <article class="me me-snt" data-bub="" data-pending={p().id} ref={(el: HTMLElement) => (bubble = el)}>
@@ -5842,8 +5844,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           // On a phone a file opens its Full screen, never a panel over the thread (2.1).
           const surfacePlacement = (): DeliverablePlacement => (phone() ? "mobile" : b().view === "compare" ? "compare" : b().view === "expanded" ? "fullpage" : "panel");
           /**
-           * A move in place that ran the surface's close steps (the phone's Compare, Expanded for a file with no address
-           * of its own) mounts the file again, as a close would (`#14990` P2-N1).
+           * A move in place that ran the surface's close steps (Compare from the panel or a phone) mounts the file again,
+           * as a close would (`#14990` P2-N1). Expand and back run none: the same mount (`#59658`).
            */
           const movedInPlace = (from: DeliverablePlacement, to: DeliverablePlacement) => {
             if (placementCloses(from, to)) remountSurface();
@@ -5854,10 +5856,18 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
            * read beside it.
            */
           const focus = useExpandedFocus(() => !!beside()?.view && !props.split && !isPopoutWindow());
-          /** Expanded in place back to the Side Panel, its close steps already run: the file is mounted again. */
+          /** Compare in place back to the Side Panel, its close steps already run: the file is mounted again. */
           const toPanel = () => {
             setBesideView(props.id, undefined);
             remountSurface();
+          };
+          /** Expanded in place back to the Side Panel: nothing closes, the file stays as it is (`#59658`). */
+          const backToPanel = () => (b().view === "expanded" && !phone() ? () => setBesideView(props.id, undefined) : undefined);
+          /** Escape's way back, as the bar's: from Compare the close steps come first. */
+          const collapse = async () => {
+            const back = backToPanel();
+            if (back) return back();
+            if (await mayLeaveBeside(props.id)) toPanel();
           };
           // Pin to sidebar from beside the thread (Sidebar Pages S4, Surface 5), as Expanded and Files offer it: a
           // Deliverable on its own project's sidebar (Home's for one of no project), once read so whether it is archived
@@ -5890,7 +5900,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             if (at) void toggleFilePin(views, { node: at.node, path: at.path, name: at.path.split("/").pop() || at.path }, null, pinned);
           };
           return (
-            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)} onCollapse={async () => void ((await mayLeaveBeside(props.id)) && toPanel())}>
+            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)} onCollapse={collapse}>
               {/* The app's one shared surface (sharedSurface.tsx): Expanded at its own address takes the same mount. */}
               <SharedSurface
                 // False once the file was closed (Close, Escape, the lineage): the shared surface lets it go at once.
@@ -5908,7 +5918,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                 context="thread"
                 backLabel={b().view ? "Back to the thread" : undefined}
                 closeCheck={(c) => setBesideCheck(props.id, c)}
-                // The surface ran its close steps already: Expanded in place goes back to the panel, else the file goes.
+                // Back from Expanded in place: the panel again, the file as it is.
+                onBack={backToPanel()}
+                // The surface ran its close steps already: Compare in place goes back to the panel, else the file goes.
                 onClose={() => {
                   if (!b().view || phone()) return closeBeside(props.id);
                   toPanel();
@@ -5920,7 +5932,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                     return movedInPlace(from, p);
                   }
                   if (p !== "fullpage" && p !== "compare") return;
-                  // Expanded in place (a phone, a file with no address of its own): the same frame, mounted again.
+                  // In place (a phone, a file with no address of its own): the same frame.
                   const inPlace = phone() || !routedOf(b().target);
                   // Expanded at its own address: the same mount.
                   void expand(p);

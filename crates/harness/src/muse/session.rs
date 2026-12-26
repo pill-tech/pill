@@ -2949,6 +2949,7 @@ mod default_tier_tests {
         let (tx, _rx) = mpsc::channel(8);
         let request = RunRequest {
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: Some("muse-spark-1.3".into()),
             reasoning: None,
@@ -3008,6 +3009,7 @@ mod drain_tests {
         let (tx, rx) = mpsc::channel(8);
         let request = RunRequest {
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

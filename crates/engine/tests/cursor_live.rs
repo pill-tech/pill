@@ -75,6 +75,7 @@ fn start(core: &EngineCore, cwd: &std::path::Path, prompt: String) {
                 request: RunRequest {
                     mcp: None,
                     prompt,
+                    prompt_prefix: None,
                     harness: Some(HarnessId::Cursor),
                     model: Some("muse-spark-1.3".into()),
                     reasoning: None,
@@ -137,7 +138,7 @@ async fn remote_steer_batch_reaches_real_muse_with_every_message() {
     for (i, token) in tokens.iter().enumerate().skip(1) {
         handle.doc().queue_command(&zeron_doc::SessionCommandEntry {
             id: format!("remote-{i}"),
-            payload: SessionCommandPayload::Steer {prompt: format!("Remember {token}. Reply with the immediately previous user token and this token. Do not use tools."), message_id: Some(format!("message-{i}")), only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments: Vec::new()},
+            payload: SessionCommandPayload::Steer {prompt: format!("Remember {token}. Reply with the immediately previous user token and this token. Do not use tools."), prompt_prefix: None, message_id: Some(format!("message-{i}")), only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments: Vec::new()},
             issued_by: "remote-viewer".into(), issued_at: now + i as i64,
             based_on: None, expires_at: None, status: zeron_doc::SessionCommandStatus::Pending, resolution: None,
         }).unwrap();

@@ -635,6 +635,10 @@ pub const WAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 /// refused. It names no row, so it reads the same whatever was named.
 const EXPECT_REFUSED: &str = "`expect` is a member's: send the command without it";
 
+/// Why a command that expects a draft not its sender's own is refused: the
+/// same whether that draft is there, was let go or never was.
+const EXPECT_DRAFT_REFUSED: &str = "`expect` names a draft that is not the caller's own: a draft is its member's alone";
+
 /// What [`SqliteStore::kept_secret_answers`] fails with on a kept secret
 /// answer whose `kept_for` is in no shape it knows: words that name no
 /// secret, pin or project, since any caller's `secrets.list`, job or routine
@@ -642,10 +646,16 @@ const EXPECT_REFUSED: &str = "`expect` is a member's: send the command without i
 const KEPT_FOR_MALFORMED: &str = "a kept secret answer's `kept_for` is malformed";
 
 /// Whether `actor` may send a command with `expect`: a failed one answers
-/// with the rows it names, so only a member (who sees the whole record)
-/// and the hub may.
+/// with the rows it names, so only a member (who sees the whole record but
+/// others' drafts: [`may_expect_row`]) and the hub may.
 fn may_expect(actor: &Actor) -> bool {
     matches!(actor, Actor::Member { .. } | Actor::Hub)
+}
+
+/// Whether `actor` may name `row` in `expect`: any row, but a draft not sent
+/// only by the member it is kept for. By the row's key, with nothing read.
+fn may_expect_row(actor: &Actor, row: &RowRef) -> bool {
+    row.kind != RowKind::ComposerDraft || matches!(actor, Actor::Member { member } if composer_draft_is_of(&row.id, member))
 }
 
 /// The last revision and the last event's number in the history.
@@ -883,6 +893,36 @@ impl SqliteStore {
         Self::with(Connection::open(path)?, laps)
     }
 
+    /// Opens the database at `path` for this connection alone, or answers
+    /// `None` when another has it open: a hub that runs, whatever became of
+    /// its socket's file. A connection to a database in WAL mode keeps a
+    /// shared lock on its file for as long as it is open, and this one takes
+    /// the exclusive lock before it reads anything, waiting for nobody, and
+    /// keeps it until it is dropped: no hub opens the record meanwhile. The
+    /// system holds both locks, so one left by a process that ended however
+    /// it ended is never in the way.
+    ///
+    /// No database is made where there is none, and one at another schema
+    /// than this build's is refused, untouched: bringing it up to date is a
+    /// hub's start to do, with its copy taken first.
+    pub fn open_alone(path: impl AsRef<Path>) -> Result<Option<SqliteStore>, StoreError> {
+        use rusqlite::{ErrorCode, OpenFlags};
+        let laps = schema::Laps::start();
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI)?;
+        conn.busy_timeout(Duration::ZERO)?;
+        match conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;") {
+            Ok(()) => {}
+            Err(err) if matches!(err.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        }
+        migrate::refuse_newer(&conn, CURRENT_SCHEMA_VERSION)?;
+        let found = migrate::user_version(&conn)?;
+        if found != CURRENT_SCHEMA_VERSION {
+            return Err(StoreError::Other(format!("the record is at schema {found} and this build writes {CURRENT_SCHEMA_VERSION}: start the hub once with this build, then stop it")));
+        }
+        Self::with(conn, laps).map(Some)
+    }
+
     /// How long each step of opening this store took, in order, together
     /// the whole of it: `file` (the file opened and its version read, its
     /// log recovered), `pragmas`, `migrate` (the steps from an older
@@ -953,6 +993,8 @@ impl SqliteStore {
                 project_check_in_told: Vec::new(),
                 acting_for: None,
                 directed: None,
+                shown: Shown::Unsaid,
+                local_key: false,
                 in_turn: None,
             };
             f(&mut ctx)
@@ -986,6 +1028,8 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            shown: Shown::Unsaid,
+            local_key: false,
             in_turn: None,
         };
         let out = f(&mut ctx);
@@ -1015,6 +1059,8 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            shown: Shown::Unsaid,
+            local_key: false,
             in_turn: None,
         };
         read(&ctx)
@@ -1372,6 +1418,8 @@ impl SqliteStore {
                 project_check_in_told: Vec::new(),
                 acting_for: None,
                 directed: None,
+                shown: Shown::Unsaid,
+                local_key: false,
                 in_turn: None,
             };
             let mut row = Workspace {
@@ -2850,6 +2898,14 @@ impl SqliteStore {
         Ok(crate::reduce::assistant::owner_contact_on(&self.conn)?)
     }
 
+    /// Whether `command` could make what someone else sends arrive as the
+    /// owner's own word (`direct::speaks_for_him`): a paired device's to
+    /// do. The record holds it to one itself as the change is made; the
+    /// hub's socket asks first, before a pasted key is kept.
+    pub fn speaks_for_the_owner(&self, command: &Command) -> Result<bool, StoreError> {
+        Ok(reduce::direct::speaks_for_him(&self.conn, command)?)
+    }
+
     /// Whether a thread, as its row is given (which may be newer than, or
     /// not yet in, the record), has no side in a sealed compartment
     /// (`open_thread_on`): a contact's conversation sealed in reaches no
@@ -3879,6 +3935,19 @@ impl SqliteStore {
         refusable(crate::wiki::turn_index(&self.conn, project, now))
     }
 
+    /// The project's `rules` wiki page, whole, for a thread that is told it
+    /// beside its wiki index: held to the wall [`Self::wiki_turn_index`] is
+    /// (none outside projects, none for a straddler), and none unless the
+    /// page is live and compact, as a check-in's digest says it
+    /// (`check_in::rules_page`, at most `RULES_INLINE_MOST_BYTES`).
+    pub fn wiki_rules_inline(&self, row: &Thread) -> Result<Option<crate::check_in::DigestRulesPage>, StoreError> {
+        let Some(project) = &row.project else { return Ok(None) };
+        if self.straddles(row)? {
+            return Ok(None);
+        }
+        self.reading(0, |ctx| crate::check_in::rules_page(ctx, project))
+    }
+
     /// What `reader` may read of a project's board, channel by channel.
     pub fn board_read_gate(&self, project: &ProjectId, reader: &Actor) -> Result<crate::board::ReadGate, StoreError> {
         refusable(crate::board::read_gate(&self.conn, project, reader))
@@ -4099,6 +4168,8 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            shown: Shown::Unsaid,
+            local_key: false,
             in_turn: None,
         };
         refusable(read(&ctx))
@@ -4163,6 +4234,22 @@ impl SqliteStore {
         })
     }
 
+    /// Whether an Assistant thread that names no model of its own has one to
+    /// run on: false where the model the member chose for the Assistant
+    /// cannot run and no default stands in for it
+    /// ([`reduce::channel::assistant_resolves`]).
+    pub fn assistant_resolves(&self) -> Result<bool, StoreError> {
+        self.reading(wall_clock(), reduce::channel::assistant_resolves)
+    }
+
+    /// Whether the Assistant's own model runs ([`reduce::channel::assistant_runs`]):
+    /// what an Assistant thread there already waits for, its row holding a
+    /// copy of that model, where a new one would run on the default
+    /// ([`Self::assistant_resolves`]).
+    pub fn assistant_own_runs(&self) -> Result<bool, StoreError> {
+        self.reading(wall_clock(), |ctx| Ok(reduce::channel::assistant_runs(ctx)?.is_some()))
+    }
+
     /// Whether nothing `thread` could run on resolves: not its own model,
     /// the Assistant's (for a thread that follows it), the workspace's
     /// default, the one last used, nor the hub's pick. By what could run
@@ -4195,6 +4282,8 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            shown: Shown::Unsaid,
+            local_key: false,
             in_turn: None,
         };
         refusable(read(&ctx))
@@ -4225,6 +4314,8 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            shown: Shown::Unsaid,
+            local_key: false,
             in_turn: None,
         };
         refusable(crate::reduce::channel::location_target(&ctx, channel, to))
@@ -4767,6 +4858,11 @@ impl SqliteStore {
         if !env.expect.is_empty() && !may_expect(&env.actor) {
             return ctx::not_allowed(EXPECT_REFUSED);
         }
+        // Nor does a member see the whole of what another has not sent: so
+        // refused too before a row is read, whichever way the command came.
+        if env.expect.iter().any(|expect| !may_expect_row(&env.actor, &expect.row)) {
+            return ctx::not_allowed(EXPECT_DRAFT_REFUSED);
+        }
         // The same command id again: the first result, and nothing changes.
         // What the hub fills in before the record sees a command (a token's
         // digest, a plugin's fields) is left out: the same command told
@@ -4829,6 +4925,13 @@ impl SqliteStore {
             },
             _ => None,
         };
+        // Letting a device in is the owner's say: never on a message sent
+        // with the hub's local key alone. Turning one away is anyone's.
+        if let (Some(_), Actor::Thread { thread }, Command::DeviceApprovePairing(_)) = (&owner_admin, &env.actor, &env.command) {
+            if ctx::get::<Thread>(&self.conn, thread.as_str())?.is_some_and(|row| row.local_key) {
+                return ctx::not_allowed(crate::reduce::direct::LOCAL_KEY_REFUSED);
+            }
+        }
         // A job Hive said yes to is started by the hub, on that yes alone
         // (`setting::hive_approved_job` checks it): a member's yes sends a
         // job again as him.
@@ -4928,8 +5031,13 @@ impl SqliteStore {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            shown: env.shown.clone(),
+            local_key: false,
             in_turn: None,
         };
+        // Read here, in the change itself, so no device paired or revoked
+        // meanwhile is missed.
+        ctx.local_key = env.shown == Shown::LocalKey && reduce::pairing::held_by_a_device(&ctx, env.actor.member())?;
         // What a thread's command names is checked before the command's own
         // checks, so none of them tells a missing row from a sealed one
         // (`setting::guard`): a caller whose own row is gone is refused as
@@ -5556,6 +5664,8 @@ impl SqliteStore {
                 project_check_in_told: Vec::new(),
                 acting_for: None,
                 directed: None,
+                shown: Shown::Unsaid,
+                local_key: false,
                 in_turn: None,
             };
             t.hub = hub::tick_timed(&mut ctx, sweep_idle, &mut hives)?;
@@ -7623,6 +7733,8 @@ mod contact_model_choice_tests {
             project_check_in_told: Vec::new(),
             acting_for: None,
             directed: None,
+            shown: Shown::Unsaid,
+            local_key: false,
             in_turn: None,
         };
         assert!(ctx.put(&mut row).is_ok(), "the contact's tag is written");
@@ -7792,6 +7904,8 @@ mod pulse_held_tests {
                 project_check_in_told: Vec::new(),
                 acting_for: None,
                 directed: None,
+                shown: Shown::Unsaid,
+                local_key: false,
                 in_turn: None,
             };
             assert!(ctx.put(&mut row).is_ok(), "the row is written");

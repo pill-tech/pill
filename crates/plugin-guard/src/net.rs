@@ -70,11 +70,12 @@ fn place_v6(ip: Ipv6Addr) -> Place {
         return place_v4(v4);
     }
     let s = ip.segments();
-    // IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::/96), 6to4 (2002::/16).
+    // IPv4-compatible (::a.b.c.d), IPv4-translated (::ffff:0:a.b.c.d), NAT64
+    // (64:ff9b::/96), 6to4 (2002::/16).
     if s[..6] == [0, 0, 0, 0, 0, 0] && !ip.is_loopback() && !ip.is_unspecified() {
         return place_v4(Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8));
     }
-    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || s[..6] == [0, 0, 0, 0, 0xffff, 0] {
         return place_v4(Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8));
     }
     if s[0] == 0x2002 {
@@ -88,7 +89,16 @@ fn place_v6(ip: Ipv6Addr) -> Place {
         return Place::Never;
     }
     // Teredo (2001::/32) tunnels to an address it hides: not reachable here.
-    if (s[0], s[1]) == (0x2001, 0) {
+    // Nor are benchmarking (2001:2::/48), ORCHIDv2 (2001:20::/28), the newer
+    // documentation space (3fff::/20), a network's own NAT64 (64:ff9b:1::/48)
+    // or discard (100::/64).
+    if (s[0], s[1]) == (0x2001, 0)
+        || s[..3] == [0x2001, 2, 0]
+        || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x20)
+        || (s[0] == 0x3fff && s[1] < 0x1000)
+        || s[..3] == [0x64, 0xff9b, 1]
+        || s[..4] == [0x100, 0, 0, 0]
+    {
         return Place::Never;
     }
     if ip.is_loopback() || (s[0] & 0xfe00) == 0xfc00 {
@@ -339,6 +349,20 @@ mod tests {
             ("64:ff9b::a9fe:a9fe", Place::Never),
             ("2002:7f00:1::", Place::Private),
             ("2001:0:4136:e378:8000:63bf:3fff:fdd2", Place::Never),
+            // As `ip_is_public` has them.
+            ("64:ff9b:1::a00:1", Place::Never),
+            ("::ffff:0:127.0.0.1", Place::Private),
+            ("::ffff:0:169.254.169.254", Place::Never),
+            ("::ffff:0:8.8.8.8", Place::Public),
+            ("100::1", Place::Never),
+            ("100:0:0:1::1", Place::Public),
+            ("2001:2::1", Place::Never),
+            ("2001:2:1::1", Place::Public),
+            ("2001:20::1", Place::Never),
+            ("2001:2f:ffff::1", Place::Never),
+            ("2001:30::1", Place::Public),
+            ("3fff::1", Place::Never),
+            ("3fff:1000::1", Place::Public),
             ("172.32.0.1", Place::Public),
         ] {
             assert_eq!(place(ip(addr)), want, "{addr}");

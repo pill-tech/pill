@@ -441,6 +441,7 @@ mod tests {
             via_from_name: Some("Ana B".into()),
             // So does whose routine's run it is (invariant 9).
             routine: Some(ids.id(2)),
+            local_key: false,
             attached: Some(true),
         };
         let signal = crate::channels::TurnSignal { channel: "Custom chat".into(), to: from, message_id: Some("c-2".into()), read: true, typing: false };

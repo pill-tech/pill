@@ -39,6 +39,7 @@ fn request(prompt: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: Some("grok-4.5".into()),
         reasoning: None,
@@ -447,6 +448,7 @@ async fn steering_extension_injects_mid_turn() {
                 steer
                     .send(SteerMessage {
                         prompt: "redirect please".into(),
+                        prompt_prefix: None,
                         message_id: None,
                         attachments: Vec::new(),
                         config: None,
@@ -496,6 +498,7 @@ async fn steer_racing_the_turn_end_never_emits_steered_after_done() {
                 steer
                     .send(SteerMessage {
                         prompt: "redirect please".into(),
+                        prompt_prefix: None,
                         message_id: None,
                         attachments: Vec::new(),
                         config: None,
@@ -550,6 +553,7 @@ async fn rejected_steer_queues_and_delivers_at_the_turn_boundary() {
                 steer
                     .send(SteerMessage {
                         prompt: "redirect please".into(),
+                        prompt_prefix: None,
                         message_id: None,
                         attachments: Vec::new(),
                         config: None,
@@ -2716,6 +2720,7 @@ async fn acp_boundary_steer(scenario: &str, trigger_on_done: bool) {
                 sender
                     .send(zeron_harness::SteerMessage {
                         prompt: "second".into(),
+                        prompt_prefix: None,
                         message_id: None,
                         attachments: Vec::new(),
                         config: None,
@@ -6231,6 +6236,7 @@ async fn the_message_after_a_stop_the_turns_end_beat_survives_the_agent_spending
                                 .unwrap()
                                 .send(SteerMessage {
                                     prompt: "next".into(),
+                                    prompt_prefix: None,
                                     message_id: None,
                                     attachments: Vec::new(),
                                     config: None,
@@ -7718,6 +7724,7 @@ async fn confirm_run(
                     sender
                         .send(SteerMessage {
                             prompt: text.into(),
+                            prompt_prefix: None,
                             message_id: None,
                             attachments: Vec::new(),
                             config: None,

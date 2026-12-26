@@ -64,6 +64,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Kiwi.com (hosted, public): flight search with prices, stops, durations and booking links; search only",
     "recommend_when": "Use to search flights and fares between places on given dates, with prices, stops, durations and booking links. It books nothing. Not for tracking a flight already booked (Flighty).",

@@ -1021,6 +1021,11 @@ pub struct PluginExecution {
     /// one server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_mcp_servers: Vec<String>,
+    /// The fixed headers sent to a hosted MCP server with every call
+    /// (`runtime.remote_mcp_headers`), by name, their values as written: a
+    /// manifest's own text, never a secret.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub remote_mcp_headers: std::collections::BTreeMap<String, String>,
     /// Variables set on every run (`runtime.env_overrides`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub env_overrides: std::collections::BTreeMap<String, String>,
@@ -2586,7 +2591,7 @@ mod tests {
         assert_eq!((said["manifest_sha256"].as_str(), said["execution"]["proxy_allowed"].as_bool()), (Some("sha256:ab"), Some(false)));
         assert_eq!(said["execution"]["install"], serde_json::json!({ "strategy": "npm", "version": "1.0.0", "package": "weatherdesk-mcp" }));
         assert!(said["execution"].get("sign_ins").is_none(), "left out where no sign-in is set");
-        assert!(said["execution"].get("remote_mcp_url").is_none() && said["execution"]["install"].get("downloads").is_none());
+        assert!(said["execution"].get("remote_mcp_url").is_none() && said["execution"].get("remote_mcp_headers").is_none() && said["execution"]["install"].get("downloads").is_none());
         assert_eq!(serde_json::from_value::<Output>(said).unwrap(), checked);
         // A hub from before the pin said neither: still read.
         let older = serde_json::json!({ "kind": "integration_plugin_checked", "id": "x.y", "name": "X", "plugin_kind": "cli", "file": "/x/pill-plugin.json" });

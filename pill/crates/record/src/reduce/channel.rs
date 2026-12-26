@@ -711,6 +711,21 @@ pub(crate) fn assistant_runs(ctx: &Ctx) -> R<Option<(String, Option<String>)>> {
     assistant_runs_on(ctx, None)
 }
 
+/// Whether one of the Assistant's threads that names no model of its own has
+/// one to run on, as its next turn resolves it ([`crate::hub`]'s
+/// `model_for`): the Assistant's, else the workspace's default, but never
+/// one inferred past a model the member chose for the Assistant.
+pub(crate) fn assistant_resolves(ctx: &Ctx) -> R<bool> {
+    if assistant_runs(ctx)?.is_some() {
+        return Ok(true);
+    }
+    let workspace: Option<Workspace> = ctx.get(WORKSPACE_KEY)?;
+    if workspace.is_some_and(|w| w.assistant_model.is_some() && w.default_model.is_none()) {
+        return Ok(false);
+    }
+    Ok(crate::hub::default_run(ctx, None)?.is_some())
+}
+
 /// What the Assistant runs on now ([`assistant_runs`]), for one of its
 /// threads when `on` is given. A model that names no harness, where two or
 /// more added harnesses run it, runs in the oldest row the record has of
@@ -1354,7 +1369,7 @@ pub(crate) fn contact_cards_set(ctx: &mut Ctx, a: &ContactChannelCardsSet) -> R<
 
 // ----------------------------------------------------------------- received
 
-fn same_address(a: &ChannelAddress, b: &ChannelAddress) -> bool {
+pub(super) fn same_address(a: &ChannelAddress, b: &ChannelAddress) -> bool {
     a.kind == b.kind && a.address.trim() == b.address.trim()
 }
 
@@ -1939,13 +1954,14 @@ fn deliver(
         job_ended: Vec::new(),
         execution_target: None,
         directed_by: None,
+        local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
     };
     let mut message = message;
     // The member's own word on his line carries his direct instruction; a
     // contact's, or a routine's run's, none.
     if message.from_routine.is_none() {
-        message.directed_by = super::direct::of_message(&row, &message.by);
+        message.directed_by = super::direct::of_message(&row, &message.by, message.local_key);
     }
     // A turn of the thread that runs now takes it at once, steered in, as
     // it does whatever else comes for it: never kept waiting for that turn
@@ -2084,6 +2100,7 @@ pub(crate) fn coalesce_after(into: &mut QueuedMessage, later: QueuedMessage) {
     into.set_channel_parts(parts);
     into.text = joined_text(&into.text, &later.text);
     into.attached = pill_proto::joined_attached(into.attached, later.attached);
+    into.local_key |= later.local_key;
     into.attachments.extend(later.attachments);
     into.mentions = joined_mentions(&into.mentions, &later.mentions);
     if later.via_event.is_message() || later.via_id.is_some() {
@@ -2107,6 +2124,7 @@ pub(crate) fn coalesce_before(into: &mut QueuedMessage, earlier: QueuedMessage) 
     into.set_channel_parts(parts);
     into.text = joined_text(&earlier.text, &into.text);
     into.attached = pill_proto::joined_attached(earlier.attached, into.attached);
+    into.local_key |= earlier.local_key;
     let mut attachments = earlier.attachments;
     attachments.append(&mut into.attachments);
     into.attachments = attachments;
@@ -4009,6 +4027,7 @@ mod tests {
             job_ended: Vec::new(),
             execution_target: None,
             directed_by: None,
+            local_key: false,
             attached: None,
         }
     }

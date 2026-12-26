@@ -256,7 +256,8 @@ test("F4, F7 and DL-2C: the reader's pane is the Deliverable Surface; the file s
   const files = code(read("files/Files.tsx"));
   // A machine file that is a deliverable opens as that deliverable, with its thread (DL-2C follow-up R7, 11.3).
   assert.match(files, /<DeliverableView\s+target=\{match \? \{ kind: "deliverable", id: match\.id \} : \{ kind: "node", node: s\.node, path: s\.path \}\}/);
-  assert.match(files, /placement=\{onPhone \? "mobile"/, "the phone's file is its Full screen");
+  assert.match(files, /placementIn = \(onPhone: boolean\): DeliverablePlacement => \(onPhone \? "mobile" :/, "the phone's file is its Full screen");
+  assert.match(files, /placement=\{placementIn\(onPhone\)\}/);
   assert.match(files, /closeLabel="Close file"/);
   assert.match(files, /onCopyPath=/);
   assert.match(files, /\bstandalone\b/, "a file with no thread: Start thread");

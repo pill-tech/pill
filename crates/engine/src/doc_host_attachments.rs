@@ -95,14 +95,10 @@ impl DocHost {
         let mut waiting: Vec<WaitingMessage> = pending
             .into_iter()
             .filter_map(|c| {
-                let (message_id, prompt) = match &c.payload {
-                    SessionCommandPayload::Run {
-                        request,
-                        message_id,
-                    } => (Some(message_id.clone()), request.prompt.clone()),
-                    SessionCommandPayload::Steer { prompt, message_id, .. } => {
-                        (message_id.clone(), prompt.clone())
-                    }
+                let prompt = c.payload.message_text()?.into_owned();
+                let message_id = match &c.payload {
+                    SessionCommandPayload::Run { message_id, .. } => Some(message_id.clone()),
+                    SessionCommandPayload::Steer { message_id, .. } => message_id.clone(),
                     _ => return None,
                 };
                 if message_id.as_ref().is_some_and(|id| landed.contains(id)) {

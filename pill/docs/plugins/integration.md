@@ -76,6 +76,7 @@ Integration fields:
 | `profiles` | How several accounts are kept apart. |
 | `auth` | How a member signs in: one setup flow, or several ways in (see [sign-in](#setup-and-sign-in-flows)). |
 | `triggers` | Events routines can watch. |
+| `triggers_policy`, `triggers_none_reason` | Whether it offers triggers, said outright: see [Triggers, or why none](#triggers-or-why-none). |
 | `agent_hints` | What agents are told about it. |
 | `retention` | What the provider's terms let Pill keep of what it reads (see [`retention`](#retention)). Optional. |
 | `provides`, `adapters` | The typed data contracts it serves a View, and how it serves each (see [`provides` and `adapters`](#provides-and-adapters)). Optional. |
@@ -1644,6 +1645,24 @@ nothing: it signs in with Pill's own Telegram app, so it has no `fields` or `sec
 machine whose Pill says `integration_telegram_auth`, and `integration_telegram_default_app` (it
 holds that app, as every official build does), is sent one.
 
+`permissions` (optional, on any way) says in words what each level lets agents
+do, and is what "Can do" lists as the member connects and on the profile:
+
+```json
+"permissions": {
+  "read_only": ["Read tickets and their comments", "Look up customers and organizations"],
+  "standard": ["Read tickets, customers and organizations", "Reply to, assign and solve tickets"]
+}
+```
+
+Two to five short lines a level, and only levels in
+`runtime.capability_tiers`. Say everything the level allows, including what a
+lower level also allows; two levels held to the same rules and scopes say the
+same list. Write what agents can do, never a scope:
+`oauth.scopes` and `remote_mcp_oauth.scopes` are what the sign-in asks the
+service for, and are never shown. A way with no `permissions` says the level's
+own plain line ("Reads and makes changes").
+
 `scan_hint` (optional, on a `qr_code` way only) says where on the phone the
 code is scanned, and is shown under the QR: `"In WhatsApp, open Linked
 Devices and tap Link a Device."`. One line, not blank, at most 120
@@ -1873,6 +1892,21 @@ its tools are held to these rules, whatever the server says:
   if called. `_meta` is taken out of every tool agents see and out
   of every call's result and content, so a token meant for an app's view
   never reaches a model. A tool that is unknown or listed twice is refused.
+- **Fixed headers.** `runtime.remote_mcp_headers` names up to 16 headers
+  the hub sends with every MCP request to the server (each of a
+  bundle's), for a switch the vendor reads from one:
+  `{"x-vendor-mode": "split"}`. A name is lower case (a letter, then
+  letters, digits and `-`, at most 64, not ending in `-`) and never one a
+  sign-in, the connection or the MCP transport sets (`authorization`,
+  `cookie`, `host`, `content-type`, `mcp-*`, `proxy-*`, `sec-*`; the
+  schema lists every one). A value is 1 to 256 printable ASCII
+  characters, no space at either end, written out: no `{` or `}`, and
+  never a secret, since a manifest is public. They go to the MCP server
+  alone: finding the sign-in, registering a client and the token requests
+  carry none. Where they change, an open session is ended and opened
+  again. Only packages pill ships may name one: a plugin of the owner's
+  own is refused it, since its approval does not list its fixed headers
+  yet.
 - **Several servers, one sign-in.** `runtime.remote_mcp_servers` names a
   bundle instead of `remote_mcp_url`: one to 16 servers, each
   `{ "id", "name"?, "url" }`, behind the profile's one sign-in (Google
@@ -2008,7 +2042,7 @@ A sign-in is drawn from two lists, in this order:
 | `create_url` | The exact `https://` page where it is made. |
 | `create_label` | The step's title, where "Create a/an " and the label is not it: "Create an AccessKey pair". |
 | `create_note` | One line on where to look on that page. Not drawn where the sheet draws `setup_steps`: put what the member must do in the steps. A client from before the guide still shows it. |
-| `permissions` | The vendor's own names for what to tick, by level: `{ "read_only": ["Zone: Read"], "standard": ["Zone: Read", "DNS: Edit"] }`. Only levels in `runtime.capability_tiers`. |
+| `permissions` | What to tick on that page, by level, in the vendor's own words: `{ "read_only": ["Zone: Read"], "standard": ["Zone: Read", "DNS: Edit"] }`. Written to be read, never as a raw tag: "Repository: Read", not `read:repository`. Only levels in `runtime.capability_tiers`. |
 | `hint`, `placeholder`, `pattern`, `required` | As before. |
 
 Inputs that share a `create_url` are one step. A `create_url` (and an
@@ -2179,7 +2213,10 @@ listener:
   is kept durably per profile.
 
 `dedupe_key` names the field that identifies an event, so one already seen
-is never passed on twice. `event_schema` describes an event's payload. pill
+is never passed on twice. Join 2 to 4 with `+` to know an event by all of them
+together: with `id+updated_at` an issue is an event again each time it is
+updated. (Its `item_id` is then the values joined with U+001F.) An event missing
+one of them is known by its whole payload instead. `event_schema` describes an event's payload. pill
 wraps each event as `{integration_id, profile_id, event_type, item_id,
 cursor, timestamp, payload}` and hands it to routines. Routines bring
 debounce, caps, quiet hours and loop prevention with them. A trigger runs on
@@ -2283,6 +2320,159 @@ so a sign-in or network error is never read as quiet. `poll` only: a
 "empty_exit": { "code": 1, "stderr_contains": "No result found" }
 ```
 
+### Parameters: `params`
+
+A trigger watches everything its command returns. `params` lets a routine
+narrow the call itself, to one repository or one flight:
+
+```json
+"command_args": ["search", "prs", "--repo", "{param:repo}", "--created", ">{cursor}", "--json", "number,url"],
+"params": {
+  "repo": {
+    "type": "string",
+    "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+    "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+    "max_len": 140,
+    "flag": "--repo"
+  }
+}
+```
+
+| Field | Default | Rules |
+| --- | --- | --- |
+| `type` | | `string`, `integer` (as `42` or `-5` is written, never `042` or `+42`) or `boolean` (`true` or `false`). |
+| `description` | | What it is, for whoever fills it: one line. |
+| `required` | `false` | A routine that leaves it out is refused. |
+| `pattern` | | A `string`'s: a regular expression the **whole** value matches, whether or not it says `^` and `$`. Rust's `regex` syntax, at most 512 bytes. |
+| `max_len` | `256` | A `string`'s longest, in bytes: at most 1024. |
+| `flag` | | The flag it is the value of, just before it in `command_args`. |
+
+At most 16 per trigger, each named in lower-case letters, digits and `_`,
+and each used in `command_args` as `{param:<name>}`. A value only ever
+fills an argument, never a shell's words:
+
+- **Not set.** The word that holds the parameter is left out, with the
+  `flag` before it, as `{cursor}` is on a first poll. `--repo={param:repo}`
+  goes whole and needs no `flag`.
+- **Never beside `{cursor}`.** A word that fills both is refused: a first poll
+  has no cursor, and would drop the parameter with it.
+- **Never a subcommand.** A parameter is a flag's value, or a word of its
+  own that is not the first and, for a `string`, has a `pattern`.
+- **Never a flag, a path or a second line.** A value that is empty, starts
+  with `-`, holds a control character (tab, line break, NUL) or names a path
+  outside the integration's folder is refused. One exception: an `integer`
+  with a `flag` may be negative.
+- **Filled once.** A value that itself says `{cursor}` or `{param:x}` stays
+  that text.
+
+The hub checks the values, and the filled command against the manifest's
+blocked subcommands and flags, when the routine is saved and each time it is
+sent. The machine that runs it checks both again before every run. Changing a
+parameter starts the trigger's state afresh: the next poll only takes note.
+
+### Filters: `filter_fields`
+
+`filter_fields` names the parts of an event a routine may filter on without
+a script, as dotted paths into its payload (at most 32). Leave it out and
+the trigger takes no filter. Name only fields the output really carries: a
+filter on one that is never there passes nothing on.
+
+```json
+"filter_fields": ["chat_jid", "sender_name", "is_from_me"]
+```
+
+A routine then gives a [`match_filter`](#routines-the-trigger-and-gate-json-shapes).
+It is read in code on the machine that runs the trigger: no script, no agent
+and no model tokens, and an event that does not match never leaves that
+machine. `filter_script_supported: false` is about scripts alone and does not
+refuse one.
+
+### Polling a state: `diff_fields`
+
+Some commands print what is so now, not what is new: `uber rides status`,
+a flight, a build. A `poll` with `diff_fields` watches such a state and
+passes on an event only when one of those fields changes:
+
+```json
+{
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "rides.status_changed",
+      "name": "Ride status changed",
+      "command_args": ["rides", "status", "--json"],
+      "poll_interval_secs": 15,
+      "items_path": "result",
+      "dedupe_key": "trip.uuid",
+      "diff_fields": ["state", "trip.status"],
+      "subscription_only": true,
+      "filter_fields": ["changed_fields", "current.state", "snapshot.trip.status"]
+    }
+  ]
+}
+```
+
+- **What it prints.** One JSON value, or the one at `items_path`: an object;
+  `null`, for nothing now (every watched field is then null, or the list is
+  empty); or an array of at most 1,000 objects, told apart by `dedupe_key`,
+  which an array must have. Anything else, a missing `items_path` included,
+  fails the poll and changes nothing. `empty_exit` says it found nothing, as
+  `null` does. Blank output says nothing about the state: it changes nothing,
+  and does not count as the first poll.
+- **The first poll takes note** and passes nothing on.
+- **Then each change is one event**, with this payload:
+
+  ```json
+  {
+    "change": "changed",
+    "previous": { "state": "Dispatching", "trip.status": null },
+    "current": { "state": "OnTrip", "trip.status": "EnRoute" },
+    "changed_fields": ["state", "trip.status"],
+    "snapshot": { "state": "OnTrip", "trip": { "status": "EnRoute" } }
+  }
+  ```
+
+  `previous` and `current` are keyed by the whole path. `item_id` is the value at `dedupe_key`. If the event
+  would pass 64 KiB, `snapshot` is null and `snapshot_dropped` is true.
+- **An array is compared item by item**, by `dedupe_key`. `change` says what
+  happened to each: `changed`; `added`, for one not listed before (`previous`
+  is null); or `removed`, for one no longer listed (`current` and `snapshot`
+  are null, `previous` is what it was). A command that lists only the newest
+  few drops old items as new ones come, and each is a `removed` event: filter
+  them out with `change` (`not_eq` `removed`), or list everything. An object is
+  always `changed`.
+- **Choose fields that hold still.** A countdown, a position or a timestamp
+  is a change at every poll.
+- **Filters** read that payload: `change`, `changed_fields` (with `contains`),
+  `current.<field>` and `previous.<field>` for a watched field with no dot
+  in it, and `snapshot.<path>` for any other.
+- It takes no `cursor_field`, `{cursor}` or `order`, and is never a `stream`.
+
+The watched fields of the last poll are kept with the trigger's cursors, on
+the machine that runs it, readable by its user alone. Changing `diff_fields`
+starts them afresh.
+
+### Not for routines: `subscription_only`
+
+A routine stays on until someone turns it off, so its trigger runs around the
+clock. Where that is not safe (a private API that may close the account of
+whoever polls it all day), set `"subscription_only": true`. The hub then
+refuses the trigger to every routine and View, when one is saved and each time
+it would be sent. Only a live subscription, which ends by itself, may use it.
+Live subscriptions are not offered yet, so for now nothing runs such a trigger.
+
+### Triggers, or why none
+
+A manifest says outright whether it offers triggers:
+
+| `triggers_policy` | Needs |
+| --- | --- |
+| `"enabled"` | At least one entry in `triggers`. |
+| `"none"` | No `triggers`, and `triggers_none_reason`: `"stateless_local_tool"` (keeps nothing between runs), `"reference_lookup"` (reference reading; nothing in it happens to the member), `"write_only_action"` (it only acts, with nothing to read back) `"no_upstream_read_api"` (its upstream offers no way to read what is new) or `"sensitive_or_owner_opt_out"` (it must not be watched: a password vault, or the owner ruled it out). |
+
+`scripts/audit-integrations.mjs` refuses one that contradicts itself, and
+reports the built-ins that have neither triggers nor a reason.
+
 ### Routines: the trigger and gate JSON shapes
 
 A routine names a trigger in its `when`, and can make its gate call an
@@ -2300,7 +2490,14 @@ within its size ceiling), so this section is their reference.
   "trigger_id": "prs.opened",
   "poll_interval_secs": 300,
   "debounce_ms": 5000,
-  "coalesce": true
+  "coalesce": true,
+  "params": { "repo": "octo/app" },
+  "match_filter": {
+    "clauses": [
+      { "field": "author.login", "op": "not_eq", "value": "dependabot" },
+      { "field": "title", "op": "contains", "value": "hotfix", "case_insensitive": true }
+    ]
+  }
 }
 ```
 
@@ -2312,6 +2509,38 @@ within its size ceiling), so this section is their reference.
 | `poll_interval_secs` | no | the manifest's | `poll` only: 5 to 86400. It can slow the manifest's interval but never speed it up: a value faster than the manifest's is refused when the routine is saved, not clamped. The interval used is the largest of this value, the manifest's `poll_interval_secs` and 5. A `stream` refuses it. |
 | `debounce_ms` | no | 5000 | 1000 to 3600000. The minimum gap between two runs. With `coalesce` on, events arriving in the gap wait and fold into the next run; with it off, they are dropped and counted. |
 | `coalesce` | no | `true` | Events that arrive during the wait fold into one run. Their payloads are kept oldest first, up to the run's limits. `false`: events that arrive during the wait are dropped (and counted as dropped), not queued. |
+| `params` | no | `{}` | Values for the trigger's own [`params`](#parameters-params), each a string (`"42"`, `"true"`). A name it does not declare, a missing required one or a value it does not allow is refused when the routine is saved. |
+| `match_filter` | no | | `clauses`: 1 to 16, **all** of which an event must match. See below. |
+
+Each clause is `{field, op, value, case_insensitive}`. `field` is one of the
+trigger's [`filter_fields`](#filters-filter_fields):
+
+| `op` | Matches when | `value` |
+| --- | --- | --- |
+| `eq` | the field is the value | text, number, boolean or null (null: also a field that is not there) |
+| `not_eq` | it is not (a field that is not there matches, unless the value is null) | the same |
+| `in` | it is one of the values | a list of 1 to 64 |
+| `contains` | its text holds the text, or its list holds the value | not empty |
+| `prefix` | its text starts with the text | text, not empty |
+
+`case_insensitive` (default `false`) compares text whatever its case. A
+number or a boolean matches its own text too, so `42` and `"42"` are the same
+id. An event a filter leaves out counts as seen: changing the filter later
+does not bring it back. `params` and `match_filter` together are at most 4 KiB
+as JSON, so whoever approves the routine can read all of it.
+
+**WhatsApp contacts.** `chat_jid` and `sender_jid` are phone JIDs
+(`15551234567@s.whatsapp.net`) wherever this device knows the contact's number,
+and stay a LID (`…@lid`) where it does not. To follow someone it may not know
+by number, name both: `{"field": "chat_jid", "op": "in", "value":
+["15551234567@s.whatsapp.net", "111222333@lid"]}`.
+
+**Going back to an older Pill.** A version from before `params` and
+`match_filter` cannot apply them. A routine that uses either is saved with
+`#narrowed` after its `trigger_id`, so that version leaves it waiting instead of
+waking it for every event. If that version changed the routine meanwhile, what
+narrowed it is gone: after updating again it still waits, and says to set its
+trigger again. Never write `#narrowed` yourself.
 
 When a routine is created, proposed or updated, the hub checks it against
 the catalog first. The integration must exist and must not be a remote MCP
@@ -2874,7 +3103,9 @@ Before an integration is offered:
 5. **Network.** `permissions.network` lists only the hosts it calls.
 6. **Secrets.** Secrets are read only from the `env` variables `auth`
    names, and none is printed.
-7. **Triggers.** A poll's output carries `cursor_field` and `dedupe_key`.
+7. **Triggers.** A poll's output carries `cursor_field` and `dedupe_key`, or
+   it watches a state with `diff_fields`. Every `filter_fields` entry is in
+   the output. With no triggers, `triggers_policy` says why.
    A stream reconnects by itself and prints only JSON lines.
 8. **Agents.** `summary_line` reads well on its own. Destructive commands
    are named in `safety_notes`, and `capability_tiers` says which tiers

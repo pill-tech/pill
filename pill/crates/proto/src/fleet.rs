@@ -461,21 +461,26 @@ pub struct UpdateChecked {
 /// `workspace.set_release_channel`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SetReleaseChannel {
-    /// Named `release_channel`, not `channel`: a `channel` argument names a
-    /// messaging channel everywhere else in a setting's ask and reach.
+    /// `stable` or `redpill`; never a messaging `channel`.
+    ///
+    /// So named because a `channel` argument names a messaging channel
+    /// everywhere else in a setting's ask and reach.
     pub release_channel: String,
 }
 
-/// Whether the hub rolls out verified releases on the track by itself
-/// (`workspace.set_auto_update`). Off by default.
+/// What the hub rolls out by itself.
+///
+/// Verified releases on the track (`workspace.set_auto_update`). Off by
+/// default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoUpdate {
     /// Never by itself: the member starts every rollout.
     #[default]
     Off,
-    /// Only a release whose taking interrupts no running thread
-    /// (`UpdateAvailable::interrupts_threads` false).
+    /// Only a release that interrupts no running thread.
+    ///
+    /// Told by `UpdateAvailable::interrupts_threads` being false.
     NonInterrupting,
     /// Every release on the track.
     All,

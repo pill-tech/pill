@@ -46,7 +46,13 @@ pub enum SessionCommandPayload {
     },
     #[serde(rename_all = "camelCase")]
     Steer {
+        /// The message's own words (`RunRequest::prompt`).
         prompt: String,
+        /// What the host says before them, as `RunRequest::prompt_prefix`
+        /// for a run: the two are the steer's whole text. Absent on the
+        /// wire when there is none, so older readers and writers agree.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_prefix: Option<String>,
         message_id: Option<String>,
         /// Only into a turn running when the host gets to it: rejected,
         /// never held for the turn's end nor started as a new turn, and
@@ -91,6 +97,19 @@ pub enum SessionCommandPayload {
 }
 
 impl SessionCommandPayload {
+    /// The whole text of the message a run or a steer brings, what its host
+    /// says before it included, as the transcript keeps it. `None` for any
+    /// other command.
+    pub fn message_text(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self {
+            Self::Run { request, .. } => Some(request.combined_prompt()),
+            Self::Steer { prompt, prompt_prefix, .. } => {
+                Some(zeron_proto::combine_prompt(prompt_prefix.as_deref(), prompt))
+            }
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> SessionCommandKind {
         match self {
             SessionCommandPayload::Run { .. } => SessionCommandKind::Run,
@@ -229,6 +248,7 @@ mod tests {
             id,
             SessionCommandPayload::Steer {
                 prompt: "go".into(),
+                prompt_prefix: None,
                 message_id: None,
                 only_if_running: false,
                 keep_if_orphaned: false,
@@ -261,6 +281,7 @@ mod tests {
     fn steer_non_preemptive_is_absent_unless_set() {
         let steer = |non_preemptive| SessionCommandPayload::Steer {
             prompt: "notice".into(),
+            prompt_prefix: None,
             message_id: Some("m1".into()),
             only_if_running: false,
             keep_if_orphaned: false,
@@ -315,6 +336,7 @@ mod tests {
                         &format!("c{i}"),
                         SessionCommandPayload::Steer {
                             prompt: format!("unique message {i}"),
+                            prompt_prefix: None,
                             message_id: Some(format!("m{i}")),
                             only_if_running: false,
                             keep_if_orphaned: false,
@@ -415,6 +437,7 @@ mod tests {
         RunRequest {
             mcp: None,
             prompt: "hello".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

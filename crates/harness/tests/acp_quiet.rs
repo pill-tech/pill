@@ -43,6 +43,7 @@ fn request(prompt: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: Some("grok-4.5".into()),
         reasoning: None,
@@ -165,6 +166,7 @@ async fn delayed_turn(scenario: &str) {
         .send(SteerMessage {
             message_id: None,
             prompt: "second".into(),
+            prompt_prefix: None,
             attachments: Vec::new(),
             config: None,
             non_preemptive: false,
@@ -175,6 +177,7 @@ async fn delayed_turn(scenario: &str) {
         .send(SteerMessage {
             message_id: None,
             prompt: "third".into(),
+            prompt_prefix: None,
             attachments: Vec::new(),
             config: None,
             non_preemptive: false,
@@ -220,6 +223,7 @@ async fn delayed_turn(scenario: &str) {
         .send(SteerMessage {
             message_id: None,
             prompt: "fourth".into(),
+            prompt_prefix: None,
             attachments: Vec::new(),
             config: None,
             non_preemptive: false,
@@ -287,6 +291,7 @@ async fn cancel_quiet(scenario: &str) {
         .send(SteerMessage {
             message_id: None,
             prompt: "must not run".into(),
+            prompt_prefix: None,
             attachments: Vec::new(),
             config: None,
             non_preemptive: false,
@@ -395,6 +400,7 @@ async fn late_first_output_in_turn_closing_drain_blocks_preempt_resend() {
             .send(SteerMessage {
                 message_id: None,
                 prompt: "second".into(),
+                prompt_prefix: None,
                 attachments: Vec::new(),
                 config: None,
                 non_preemptive: false,

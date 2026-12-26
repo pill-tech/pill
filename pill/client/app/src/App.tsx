@@ -36,6 +36,7 @@ import { isReviewQueueActive } from "./asks/reviewQueue";
 import { frameStill } from "./kit/motion";
 import { playPhoneTransition } from "./shell/spatialTransition";
 import { startPressTint } from "./shell/pressTint";
+import { useArriving } from "./kit/arriving";
 import { BulkBar, SweepPill, ThreadActions, settleManySaid, settleSaid, useThreadGroups } from "./shell/settle";
 import { createSweep, lastPointerType } from "./shell/sweep";
 import { swipeable } from "./shell/swipe";
@@ -589,15 +590,18 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // before it is first painted, as the one it goes to (`shell/spatialTransition.ts`). Off a phone, or with less motion,
   // none. A push from the list keeps it drawn under the pane; one into another project (or to
   // Settings), whose own list the column turns to, goes over a still picture of it, as any other screen left does.
+  // Every other move (Wave N9d-2): the mark of the place open glides to it, and its screen comes up (`kit/navMotion.ts`).
+  const arriving = useArriving(() => frame, place, () => ({ project: shownProject(), screen: shown() }), phone);
   onSettled(() =>
-    onNavTransition((dir, from, to) =>
+    onNavTransition((dir, from, to, _behind, carried) => {
+      arriving.move(dir, from, to, carried);
       playPhoneTransition(dir, frame, {
         under: from.project === to.project,
         onPeek: (on) => setPeeking(on, "push"),
         still: frameStill,
         left: from.screen.kind === "thread" ? from.screen.id : null,
-      }),
-    ),
+      });
+    }),
   );
   onSettled(() => startPressTint());
   // Where the desktop shell tells this window to go (a pop-out asked again on another route, "Open in main").

@@ -62,6 +62,7 @@ import { UPLOADED_REVISION_SUMMARY, heldEditsSummary, type UnreturnedEditsSummar
 import { markEditsReturned, returnedRevision } from "./returnedEdits";
 import type { Actor, DeliverableCommandName, HeldEditsRecord, DeliverableNoteRecord, DeliverablePinRecord, DeliverableRecord, DeliverableRevisionRecord, DeliverableSelector, ThreadId } from "./types";
 import { DELIVERABLE_COMMANDS, describeSelector } from "./types";
+import { FileSteps, focusStep } from "./FileSteps";
 import { deliverableBrief, fileBrief, seedNewDraft } from "./threadBrief";
 import { OWN_DRAFTS_MOST, mergeRevisions, ownDrafts, withOwnDrafts } from "./startFacts";
 import { LOCAL_AUTHOR, bridgeSendCommand, bridgedNotes, noteSinkKey, replyKeyOf, type DeliverableNoteSink } from "./noteSinkBridge";
@@ -117,6 +118,7 @@ export interface DeliverableViewProps
   extends Pick<
     DeliverableSurfaceProps,
     | "onClose"
+    | "onBack"
     | "context"
     | "backLabel"
     | "closeLabel"
@@ -136,6 +138,7 @@ export interface DeliverableViewProps
     | "canShowBeside"
     | "onSaid"
     | "sidebarPin"
+    | "siblings"
     | "appSidebar"
     | "onToggleSidebarPin"
     | "onRestore"
@@ -1143,13 +1146,16 @@ export function DeliverableView(props: DeliverableViewProps) {
 
   /**
    * What the reader's trouble says of the file, and its Download where one may still land (`troubleDownloads`). `named`:
-   * the bar over it names the file already.
+   * whether the bar over it names the file already.
    */
-  const troubleFile = (why: string, named = false): TroubleFile | null => {
+  const troubleFile = (why: string, named: () => boolean): TroubleFile | null => {
     const r = record();
     if (!r) return null;
     return {
-      name: named ? null : r.name,
+      // Read as it is drawn, as `busy` is: the bar over it may go while the trouble stands.
+      get name() {
+        return named() ? null : r.name;
+      },
       size: wanted()?.byte_size ?? null,
       // Read as it is drawn: a host's `fallback` is called once, and its Download still dims while the file is read.
       get busy() {
@@ -1164,6 +1170,8 @@ export function DeliverableView(props: DeliverableViewProps) {
   };
   /** The state shell's bar is drawn over the trouble: it names the file. */
   const shelled = () => props.placement !== "inline" && !!props.onClose && !props.fallback;
+  /** Reached by a step from another of the thread's files, Expanded: its bar stands over the trouble too (`steppedBar`). */
+  const steppedTo = () => props.placement === "fullpage" && !!props.siblings?.stepped;
 
   /**
    * Opening, or why it did not open: a skeleton, the reader's trouble (outside a card), or a card's compact words. A
@@ -1173,9 +1181,9 @@ export function DeliverableView(props: DeliverableViewProps) {
     <Show when={failed()} fallback={<div class="dlv-state" role="status" aria-label="Opening"><span class="dlv-skel" /><span class="dlv-skel" /><span class="dlv-skel" /></div>}>
       {(why) =>
         props.fallback ? (
-          props.fallback(why(), retry, troubleFile(why()))
+          props.fallback(why(), retry, troubleFile(why(), steppedTo))
         ) : props.placement !== "inline" ? (
-          <ReaderTrouble why={why()} machine={troubleMachine()} reason={deliverableReason(why())} file={troubleFile(why(), shelled())} onRetry={retry} />
+          <ReaderTrouble why={why()} machine={troubleMachine()} reason={deliverableReason(why())} file={troubleFile(why(), shelled)} onRetry={retry} />
         ) : (
           <div class="dlv-state dlv-trouble" role="alert">
             <p>{loadErrorMessage(record()?.name, why())}</p>
@@ -1184,17 +1192,59 @@ export function DeliverableView(props: DeliverableViewProps) {
       }
     </Show>
   );
-  const stateName = () => record()?.name ?? "Deliverable";
+  const stateName = () => record()?.name ?? props.siblings?.name ?? "Deliverable";
   /** The branch drawn below, in its order: the surface once read and shown, else its trouble, else its skeleton. */
   const viewPhase = createMemo<DlvViewPhase>(() => (record() && view() ? "ready" : failed() ? "failed" : "opening"));
   createEffect(viewPhase, (ph) => {
     props.onPhase?.(ph);
   });
 
+  /**
+   * Stepped to from another of the thread's files: the bar stands while this one opens, or did not, so the way on is
+   * never gone between two files, nor the keyboard's place in it. Once it failed the bar is the file's name and the way on
+   * alone: its Back is the reader's trouble's own, and the sidebar's way back the window's edge (`DlvViewPhase`).
+   */
+  const steppedBar = () => (
+    <div class="dlv-state-shell" data-placement={props.placement}>
+      <header
+        class="dlv-bar"
+        ref={(el: HTMLElement) =>
+          queueMicrotask(() => {
+            const dir = untrack(() => props.siblings?.heldStep(false));
+            if (dir && el.isConnected) focusStep(el, dir);
+          })
+        }
+      >
+        <div class="dlv-bar-slot" data-slot="left">
+          <Show when={!failed() && props.appSidebar}>
+            {(side) => (
+              <button type="button" class="dlv-icon-btn dlv-sb-toggle" aria-label="Sidebar" title="Sidebar" aria-pressed={side().open ? "true" : "false"} onClick={() => side().onToggle()}>
+                <Ic i="i-sidebar" />
+              </button>
+            )}
+          </Show>
+          <Show when={props.onClose && !failed()}>
+            <button type="button" class="dlv-icon-btn dlv-back" aria-label={props.backLabel ?? "Close"} title={props.backLabel ?? "Close"} onClick={() => props.onClose!()}>
+              <Ic i="i-back" />
+            </button>
+          </Show>
+          <h2 class="dlv-title" dir="auto" title={stateName()}>
+            {stateName()}
+          </h2>
+        </div>
+        <div class="dlv-bar-slot" data-slot="right">
+          <FileSteps siblings={props.siblings!} end={props.siblings!.end} onStep={(dir, from) => props.siblings?.onStep(dir, from)} />
+        </div>
+      </header>
+      {stateBody()}
+    </div>
+  );
+
   return (
     <Show
       when={record() && view()}
       fallback={
+        <Show when={steppedTo()} fallback={
         // Until the surface mounts its own bar, a host that can close the file gets the same bar's way out: never a
         // pane that is opening for ever, or failed, with nothing to press but Try again.
         <Show when={props.placement !== "inline" && props.onClose && !props.fallback} fallback={stateBody()}>
@@ -1202,7 +1252,7 @@ export function DeliverableView(props: DeliverableViewProps) {
             <header class="dlv-bar">
               <div class="dlv-bar-slot" data-slot="left">
                 <Show when={props.placement !== "panel"}>
-                  <button type="button" class="dlv-icon-btn dlv-back" aria-label={props.backLabel ?? "Close"} title={props.backLabel ?? "Close"} onClick={() => props.onClose!()}>
+                  <button type="button" class="dlv-icon-btn dlv-back" aria-label={props.backLabel ?? "Close"} title={props.backLabel ?? "Close"} onClick={() => (props.onBack ?? props.onClose!)()}>
                     <Ic i="i-back" />
                   </button>
                 </Show>
@@ -1220,6 +1270,9 @@ export function DeliverableView(props: DeliverableViewProps) {
             </header>
             {stateBody()}
           </div>
+        </Show>
+        }>
+          {steppedBar()}
         </Show>
       }
     >
@@ -1243,6 +1296,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         compare={before()}
         canCompare={isDeliverable() && hasCompare(revisions(), proposedCount())}
         onClose={props.onClose}
+        onBack={props.onBack}
         onSteer={thread() ? steer : undefined}
         onOpenThread={props.onOpenThread}
         remintFileUrl={remint}
@@ -1289,6 +1343,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         canShowBeside={props.canShowBeside}
         onSaid={props.onSaid}
         sidebarPin={props.sidebarPin}
+        siblings={props.siblings}
         appSidebar={props.appSidebar}
         onToggleSidebarPin={props.onToggleSidebarPin}
         onRestore={props.onRestore}

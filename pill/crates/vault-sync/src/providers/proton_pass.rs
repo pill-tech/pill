@@ -35,11 +35,20 @@
 //!   without it. Its fingerprint is read back from what upstream then holds;
 //!   a write that applied but could not be read back is still `Applied`
 //!   (with no fingerprint), never retried into a duplicate.
+//!   Both are said of a change before it is kept here too
+//!   ([`VaultSyncAdapter::check_writeback_edit`]).
 //! - A delete moves the item to Proton Pass's trash (`item trash`),
-//!   recoverable there, never `item delete` (permanent).
+//!   recoverable there, never `item delete` (permanent). One in the trash is
+//!   gone as far as Pill is told: never pulled, fetched or written to, and
+//!   its delete is done.
 //!
-//! External ids are `<share_id>:<item_id>` (an item id is unique only
-//! within its share); a bare `<item_id>` is looked for in every vault.
+//! External ids are `<vault_id>:<item_id>`: a vault's id is the same under
+//! every token, a share's is not (each token is given its own), so a source
+//! whose token is changed keeps what it synced. A command takes the share's,
+//! looked up by the vault's at each call. An id from before that
+//! (`<share_id>:<item_id>`), its share the token's no more, and a bare
+//! `<item_id>` are looked for in every vault. A share the token cannot open is
+//! never read as an item gone (`share_not_found`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -88,6 +97,12 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 const HIDDEN_BY_POLICY: &str = "hidden_by_policy";
 /// `--show-secrets` refused to an agent token: each login viewed instead.
 const AGENT_SESSION: &str = "agent_session";
+/// A vault the token cannot open (any more): of its items, nothing is known.
+const SHARE_NOT_FOUND: &str = "share_not_found";
+/// An item id found in more than one vault, with nothing to tell which.
+const AMBIGUOUS_ITEM: &str = "ambiguous_item_id";
+/// `item trash` of one in the trash already.
+const ALREADY_TRASHED: &str = "already_trashed";
 /// A new login with a note (the create template has no note field).
 pub const NOTES_REFUSED: &str = "pass_cli_cannot_write_notes";
 /// A patch that would put a value on an argument list.
@@ -136,6 +151,10 @@ impl ProtonPassAdapter {
         // read item by item.
         let mut agent = false;
         let take = |view: ViewItem, items: &mut Vec<ExternalItem>| {
+            // Trashed since it was listed: gone, as one deleted is.
+            if is_trashed(&view) {
+                return;
+            }
             if let Some(item) = to_external(view, &vaults, &req.secrets.salt) {
                 if scope_takes(&req.scope, &item) {
                     items.push(item);
@@ -184,44 +203,60 @@ impl ProtonPassAdapter {
         Ok(PullBatch { items, complete, truncated: false, supports_writeback: None })
     }
 
-    /// The item an external id names: its share, its id and what upstream
-    /// holds. A bare item id is looked for in every vault.
-    async fn locate(&self, session: &Session<'_>, vaults: &[VaultEntry], external_id: &str) -> Result<(String, String, ViewItem), SyncError> {
+    /// The item an external id names: its share now, its id and what
+    /// upstream holds. Its vault is the one of that id (or, from before ids
+    /// were a vault's, of that share); one the token has no such vault of, and
+    /// a bare item id, is looked for in every vault, first in `vault` (as its
+    /// last pull named it), and refused where several hold it.
+    async fn locate(&self, session: &Session<'_>, vaults: &[VaultEntry], external_id: &str, vault: Option<&str>) -> Result<(String, String, ViewItem), SyncError> {
         let external_id = external_id.trim();
         if external_id.is_empty() {
             return Err(SyncError::Invalid("empty_external_id".into()));
         }
-        if let Some((share_id, item_id)) = external_id.split_once(':') {
-            let (share_id, item_id) = (share_id.trim(), item_id.trim());
-            if share_id.is_empty() || item_id.is_empty() {
-                return Err(SyncError::Invalid("bad_external_id".into()));
-            }
-            // Refused before a run, as an id an ask or a row gave.
-            cli_id(share_id).and(cli_id(item_id))?;
-            let view = session.view(share_id, item_id).await?;
-            return Ok((share_id.to_owned(), item_id.to_owned(), view));
+        let (prefix, item_id) = match external_id.split_once(':') {
+            Some((prefix, item_id)) => (Some(prefix.trim()), item_id.trim()),
+            None => (None, external_id),
+        };
+        if prefix.is_some_and(str::is_empty) || item_id.is_empty() {
+            return Err(SyncError::Invalid(BAD_ID.into()));
         }
-        cli_id(external_id)?;
-        for vault in vaults.iter().filter(|vault| cli_id(&vault.share_id).is_ok()) {
-            match session.view(&vault.share_id, external_id).await {
-                Ok(view) => return Ok((vault.share_id.clone(), external_id.to_owned(), view)),
-                Err(SyncError::NotFound) => continue,
+        // Refused before a run, as an id an ask or a row gave.
+        prefix.map_or(Ok(""), cli_id).and(cli_id(item_id))?;
+        if let Some(named) = prefix.and_then(|prefix| vault_of_prefix(vaults, prefix)) {
+            let view = session.view(&named.share_id, item_id).await?;
+            return Ok((named.share_id.clone(), item_id.to_owned(), view));
+        }
+        let usable = || vaults.iter().filter(|vault| cli_id(&vault.share_id).is_ok());
+        let hinted = vault.map(str::trim).filter(|wanted| !wanted.is_empty()).and_then(|wanted| {
+            // Two vaults of one name tell nothing.
+            let mut named = usable().filter(|vault| vault.share_id == wanted || vault.vault_id == wanted || vault.name.trim().eq_ignore_ascii_case(wanted));
+            named.next().filter(|_| named.next().is_none())
+        });
+        let mut found: Option<(String, String, ViewItem)> = None;
+        if let Some(first) = hinted {
+            match session.view(&first.share_id, item_id).await {
+                Ok(view) => return Ok((first.share_id.clone(), item_id.to_owned(), view)),
+                Err(SyncError::NotFound) => {}
                 Err(err) => return Err(err),
             }
         }
-        Err(SyncError::NotFound)
+        for vault in usable().filter(|vault| hinted.is_none_or(|first| first.share_id != vault.share_id)) {
+            match session.view(&vault.share_id, item_id).await {
+                Ok(_) if found.is_some() => return Err(SyncError::Provider(AMBIGUOUS_ITEM.into())),
+                Ok(view) => found = Some((vault.share_id.clone(), item_id.to_owned(), view)),
+                Err(SyncError::NotFound) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        found.ok_or(SyncError::NotFound)
     }
 
     async fn jit_in(&self, session: &Session<'_>, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
-        let mut vaults = session.vaults().await?;
-        // The vault its last pull named is looked in first (VS-1R3 X3).
-        if let Some(wanted) = req.vault.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-            if let Some(at) = vaults.iter().position(|vault| vault.share_id == wanted || vault.name.trim().eq_ignore_ascii_case(wanted)) {
-                let first = vaults.remove(at);
-                vaults.insert(0, first);
-            }
+        let vaults = session.vaults().await?;
+        let (_, _, view) = self.locate(session, &vaults, &req.external_id, req.vault.as_deref()).await?;
+        if is_trashed(&view) {
+            return Err(SyncError::NotFound);
         }
-        let (_, _, view) = self.locate(session, &vaults, &req.external_id).await?;
         let item = to_external(view, &vaults, &req.secrets.salt).ok_or(SyncError::NotFound)?;
         Ok(Zeroizing::new(item))
     }
@@ -261,7 +296,10 @@ impl ProtonPassAdapter {
     }
 
     async fn update_in(&self, session: &Session<'_>, vaults: &[VaultEntry], req: &PushRequest) -> Result<PushOutcome, SyncError> {
-        let (share_id, item_id, view) = self.locate(session, vaults, &req.item.external_id).await?;
+        let (share_id, item_id, view) = self.locate(session, vaults, &req.item.external_id, req.item.vault.as_deref()).await?;
+        if is_trashed(&view) {
+            return Err(SyncError::NotFound);
+        }
         let upstream = to_external(view, vaults, &req.secrets.salt).ok_or(SyncError::NotFound)?;
         if req.base_revision.as_deref() != Some(upstream.external_hash.as_str()) {
             return Ok(PushOutcome::Conflict { upstream });
@@ -283,18 +321,40 @@ impl ProtonPassAdapter {
         if req.item.external_id.trim().is_empty() {
             return Err(SyncError::Invalid("empty_external_id".into()));
         }
-        let (share_id, item_id, view) = match self.locate(session, vaults, &req.item.external_id).await {
+        let deleted = |external_id: String| Ok(PushOutcome::Applied { external_id, new_hash: String::new(), updated_at: None });
+        let asked = req.item.external_id.trim();
+        let (share_id, item_id, view) = match self.locate(session, vaults, asked, req.item.vault.as_deref()).await {
             Ok(found) => found,
+            // In none of the token's vaults, but its own is not one of them:
+            // it may well be there still, so its delete is never taken as done.
+            Err(SyncError::NotFound) if asked.split_once(':').is_some_and(|(prefix, _)| vault_of_prefix(vaults, prefix.trim()).is_none()) => return Err(SyncError::Provider(SHARE_NOT_FOUND.into())),
             // Already gone upstream: nothing left to delete.
-            Err(SyncError::NotFound) => return Ok(PushOutcome::Applied { external_id: req.item.external_id.trim().to_owned(), new_hash: String::new(), updated_at: None }),
+            Err(SyncError::NotFound) => return deleted(asked.to_owned()),
             Err(err) => return Err(err),
         };
+        // In the trash already, whatever it was when last synced.
+        if is_trashed(&view) {
+            return deleted(external_id_of(vaults, &view.vault_id, &share_id, &item_id));
+        }
         let upstream = to_external(view, vaults, &req.secrets.salt).ok_or(SyncError::NotFound)?;
         if req.base_revision.as_deref() != Some(upstream.external_hash.as_str()) {
             return Ok(PushOutcome::Conflict { upstream });
         }
-        session.run(session.spec(["item", "trash", &share_flag(&share_id)?, &item_flag(&item_id)?], CALL_TIMEOUT), Stage::Write).await?;
-        Ok(PushOutcome::Applied { external_id: upstream.external_id.clone(), new_hash: String::new(), updated_at: None })
+        match session.run(session.spec(["item", "trash", &share_flag(&share_id)?, &item_flag(&item_id)?], CALL_TIMEOUT), Stage::ItemTrash).await {
+            Ok(_) => {}
+            // Trashed there since it was read.
+            Err(SyncError::Provider(code)) if code == ALREADY_TRASHED => {}
+            // Said to be gone since it was read: done only if it is, never
+            // where the server refused the request for something else.
+            Err(SyncError::NotFound) => match session.view(&share_id, &item_id).await {
+                Err(SyncError::NotFound) => {}
+                Ok(view) if is_trashed(&view) => {}
+                Ok(_) => return Err(SyncError::Provider(CLI_FAILED.into())),
+                Err(err) => return Err(err),
+            },
+            Err(err) => return Err(err),
+        }
+        deleted(upstream.external_id.clone())
     }
 
     /// A write applied: what upstream now holds, read back. One that cannot
@@ -302,7 +362,7 @@ impl ProtonPassAdapter {
     /// no fingerprint: an error would have it retried (a second login
     /// created, a patch taken for a conflict).
     async fn applied(&self, session: &Session<'_>, vaults: &[VaultEntry], share_id: &str, item_id: &str, salt: &[u8]) -> PushOutcome {
-        let unread = || PushOutcome::Applied { external_id: format!("{share_id}:{item_id}"), new_hash: String::new(), updated_at: None };
+        let unread = || PushOutcome::Applied { external_id: external_id_of(vaults, "", share_id, item_id), new_hash: String::new(), updated_at: None };
         let Ok(view) = session.view(share_id, item_id).await else { return unread() };
         match to_external(view, vaults, salt) {
             Some(written) => PushOutcome::Applied { external_id: written.external_id.clone(), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at },
@@ -319,6 +379,27 @@ impl VaultSyncAdapter for ProtonPassAdapter {
 
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities { supports_writeback: true, supports_jit: true, supports_hub_cloud: true, supports_machine_local: false, default_locality: SyncLocality::Hub }
+    }
+
+    /// What its patch would refuse of the change ([`patch_fields`]), before
+    /// anything is kept: a name and urls added are all it writes.
+    fn check_writeback_edit(&self, settings: &BTreeMap<String, String>, existing: &ExternalItem, wanted: &ExternalItem, changed: &BTreeSet<pill_proto::vault::ItemField>) -> Result<(), SyncError> {
+        use pill_proto::vault::ItemField;
+        self.edits_existing(settings)?;
+        patch_fields(existing, wanted, changed)?;
+        // `existing` may hold a change of these never written (from before
+        // it was refused): not as last synced, it is not upstream's.
+        if [ItemField::Username, ItemField::Password, ItemField::TotpUri, ItemField::Notes].iter().any(|field| changed.contains(field)) {
+            return Err(SyncError::Invalid(SECRET_UPDATE_REFUSED.into()));
+        }
+        Ok(())
+    }
+
+    fn check_writeback_create(&self, settings: &BTreeMap<String, String>, wanted: &ExternalItem) -> Result<(), SyncError> {
+        if !self.writes_back(settings) {
+            return Err(SyncError::ReadOnly);
+        }
+        creatable(wanted)
     }
 
     async fn probe(&self, ctx: &ProbeContext) -> ProbeResult {
@@ -367,10 +448,15 @@ impl VaultSyncAdapter for ProtonPassAdapter {
 /// login with a note (the create template has none) or without a title.
 fn refuse_unwritable(req: &PushRequest) -> Result<(), SyncError> {
     let creating = req.op == WritebackOp::Upsert && req.item.external_id.trim().is_empty();
-    if creating && req.item.notes.as_deref().is_some_and(|notes| !notes.trim().is_empty()) {
+    if creating { creatable(&req.item) } else { Ok(()) }
+}
+
+/// Whether `item` can be made upstream: one with no note, and a title.
+fn creatable(item: &ExternalItem) -> Result<(), SyncError> {
+    if item.notes.as_deref().is_some_and(|notes| !notes.trim().is_empty()) {
         return Err(SyncError::Invalid(NOTES_REFUSED.into()));
     }
-    if creating && req.item.label.trim().is_empty() {
+    if item.label.trim().is_empty() {
         return Err(SyncError::Invalid("empty_label".into()));
     }
     Ok(())
@@ -424,7 +510,14 @@ enum Stage {
     Login,
     Read,
     Write,
+    /// `item view` of one item, in a vault the token lists.
+    ItemView,
+    /// `item trash` of one item, in a vault the token lists.
+    ItemTrash,
 }
+
+/// A failure read as no other.
+const CLI_FAILED: &str = "pass_cli_failed";
 
 /// A failed run's fixed error, read from what it printed (never carried).
 fn classify(out: &CliOutput, stage: Stage) -> SyncError {
@@ -435,6 +528,10 @@ fn classify(out: &CliOutput, stage: Stage) -> SyncError {
     // message (base64, `ab401Xy`) is never read as one.
     let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
     let word = |words: &[&str]| words.iter().any(|w| has_word(&text, w));
+    // What Proton's server answers of one item it does not have: 422 once
+    // it was deleted for good, 400 for an id it never gave. The status alone
+    // says nothing of an item.
+    let item_refused = || word(&["422", "400"]) && has(&["error fetching item", "error retrieving item", "error creating trash item request"]);
     let err = if word(&["429"]) || has(&["too many requests", "rate limit", "rate-limit"]) {
         SyncError::Provider("rate_limited".into())
     } else if has(&["not allowed with an agent session"]) {
@@ -449,15 +546,21 @@ fn classify(out: &CliOutput, stage: Stage) -> SyncError {
         SyncError::Locked
     } else if word(&["401", "403"]) || has(&["personal access token", "access token", "unauthorized", "unauthorised", "expired", "revoked", "invalid token", "invalid credentials"]) {
         SyncError::BadCredential
-    } else if stage != Stage::Login && has(&["item not found", "item does not exist", "no item found"]) {
-        // Only what names an item as missing: a delete takes it as done.
-        SyncError::NotFound
     } else if word(&["dns"]) || has(&["network", "connection refused", "connection reset", "unreachable"]) {
         SyncError::Provider("network_error".into())
     } else if stage == Stage::Login {
         SyncError::BadCredential
+    } else if has(&["share with id", "error retrieving share", "error getting share", "reason: notexists"]) {
+        // The vault, not the item: read before what names an item, so a
+        // token's share gone is never a login deleted.
+        SyncError::Provider(SHARE_NOT_FOUND.into())
+    } else if stage == Stage::ItemTrash && has(&["must be in active state to be trashed", "current state: trashed"]) {
+        SyncError::Provider(ALREADY_TRASHED.into())
+    } else if has(&["item not found", "item does not exist", "no item found"]) || (matches!(stage, Stage::ItemView | Stage::ItemTrash) && item_refused()) {
+        // Only what names an item as missing: a delete takes it as done.
+        SyncError::NotFound
     } else {
-        SyncError::Provider("pass_cli_failed".into())
+        SyncError::Provider(CLI_FAILED.into())
     };
     text.zeroize();
     err
@@ -563,7 +666,11 @@ impl<'r> Session<'r> {
     }
 
     async fn json<T: DeserializeOwned>(&self, spec: CliSpec) -> Result<T, SyncError> {
-        self.run(spec, Stage::Read).await?.stdout_json()
+        self.json_at(spec, Stage::Read).await
+    }
+
+    async fn json_at<T: DeserializeOwned>(&self, spec: CliSpec, stage: Stage) -> Result<T, SyncError> {
+        self.run(spec, stage).await?.stdout_json()
     }
 
     async fn vaults(&self) -> Result<Vec<VaultEntry>, SyncError> {
@@ -583,7 +690,7 @@ impl<'r> Session<'r> {
     }
 
     async fn view(&self, share_id: &str, item_id: &str) -> Result<ViewItem, SyncError> {
-        let view: ViewOutput = self.json(self.spec(["item", "view", &share_flag(share_id)?, &item_flag(item_id)?, "--output", "json"], CALL_TIMEOUT)).await?;
+        let view: ViewOutput = self.json_at(self.spec(["item", "view", &share_flag(share_id)?, &item_flag(item_id)?, "--output", "json"], CALL_TIMEOUT), Stage::ItemView).await?;
         Ok(view.item)
     }
 
@@ -649,6 +756,14 @@ struct ViewItem {
     content: ItemData,
     #[serde(default)]
     modify_time: Option<String>,
+    /// `Active` or `Trashed`.
+    #[serde(default)]
+    state: Option<String>,
+}
+
+/// Whether an item is in Proton Pass's trash.
+fn is_trashed(view: &ViewItem) -> bool {
+    view.state.as_deref().is_some_and(|state| state.trim().eq_ignore_ascii_case("trashed"))
 }
 
 /// An item's content; its note wiped when it goes.
@@ -728,10 +843,30 @@ fn setting<'a>(settings: &'a BTreeMap<String, String>, key: &str) -> Option<&'a 
     settings.get(key).map(|value| value.trim()).filter(|value| !value.is_empty())
 }
 
-/// A vault by its share id, else by its name (case aside).
+/// A vault by its share's id or its own, else by its name (case aside).
 fn pick_vault<'v>(vaults: &'v [VaultEntry], wanted: &str) -> Option<&'v VaultEntry> {
     let wanted = wanted.trim();
-    vaults.iter().find(|vault| vault.share_id == wanted).or_else(|| vaults.iter().find(|vault| vault.name.trim().eq_ignore_ascii_case(wanted)))
+    vaults.iter().find(|vault| vault.share_id == wanted || vault.vault_id == wanted).or_else(|| vaults.iter().find(|vault| vault.name.trim().eq_ignore_ascii_case(wanted)))
+}
+
+/// The vault an external id's first part names, of those a command can be
+/// given: by the vault's id, else (an id from before) by its share's.
+fn vault_of_prefix<'v>(vaults: &'v [VaultEntry], prefix: &str) -> Option<&'v VaultEntry> {
+    let usable = || vaults.iter().filter(|vault| cli_id(&vault.share_id).is_ok());
+    usable().find(|vault| vault.vault_id.trim() == prefix).or_else(|| usable().find(|vault| vault.share_id == prefix))
+}
+
+/// An item's external id: `<vault_id>:<item_id>`, its vault's id as the item
+/// says it, else as the list of vaults does; its share's only where neither
+/// does (or it is no id).
+fn external_id_of(vaults: &[VaultEntry], vault_id: &str, share_id: &str, item_id: &str) -> String {
+    let id = |id: &str| cli_id(id.trim()).ok().map(str::to_owned);
+    let listed = || vaults.iter().find(|vault| !share_id.is_empty() && vault.share_id == share_id).and_then(|vault| id(&vault.vault_id));
+    match id(vault_id).or_else(listed) {
+        Some(vault_id) => format!("{vault_id}:{item_id}"),
+        None if share_id.is_empty() => item_id.to_owned(),
+        None => format!("{share_id}:{item_id}"),
+    }
 }
 
 /// Where a new login goes: the item's vault, else the source's `vault`
@@ -834,7 +969,7 @@ pub(crate) fn civil_millis(text: &str) -> Option<pill_proto::Millis> {
     total.checked_mul(1000)?.checked_add(millis)
 }
 
-/// A viewed login as Pill keeps it: `<share_id>:<item_id>`, its vault's
+/// A viewed login as Pill keeps it: its id ([`external_id_of`]), its vault's
 /// name, its urls (both lists, each once), its TOTP key as a URI and its
 /// keyed fingerprint. Not a login: none.
 fn to_external(mut view: ViewItem, vaults: &[VaultEntry], salt: &[u8]) -> Option<ExternalItem> {
@@ -848,7 +983,7 @@ fn to_external(mut view: ViewItem, vaults: &[VaultEntry], salt: &[u8]) -> Option
     let note = std::mem::take(&mut view.content.note);
     let modify_time = view.modify_time.take();
     let login = view.content.content.login.as_mut()?;
-    let external_id = if share_id.is_empty() { item_id } else { format!("{share_id}:{item_id}") };
+    let external_id = external_id_of(vaults, &view.vault_id, &share_id, &item_id);
     let mut item = ExternalItem::new(external_id, title);
     item.vault = vault;
     // Copied trimmed: the originals are wiped with the login.
@@ -886,9 +1021,12 @@ fn patch_fields(upstream: &ExternalItem, want: &ExternalItem, changed: &BTreeSet
             }
             ItemField::Urls => {
                 let have: BTreeSet<String> = upstream.urls.iter().map(|url| url_key(url)).collect();
+                // One Pill never keeps (an app link, one too long) is missing
+                // here with nothing removed.
+                let kept: BTreeSet<String> = urls_kept(&upstream.urls).collect();
                 let wanted = dedup_urls(&want.urls);
                 let wanted_keys: BTreeSet<String> = wanted.iter().map(|url| url_key(url)).collect();
-                if !have.is_subset(&wanted_keys) {
+                if !kept.is_subset(&wanted_keys) {
                     return Err(SyncError::Invalid(URL_REMOVAL_REFUSED.into()));
                 }
                 let added: Vec<&String> = wanted.iter().filter(|url| !have.contains(&url_key(url))).collect();
@@ -927,6 +1065,9 @@ mod tests {
     const SALT: &[u8] = b"source-salt";
     const WORK: &str = "shareWork==";
     const PERSONAL: &str = "sharePersonal==";
+    /// The same two vaults as another token is given them.
+    const WORK_ROTATED: &str = "shareWork2==";
+    const PERSONAL_ROTATED: &str = "sharePersonal2==";
 
     fn secrets() -> SourceSecrets {
         SourceSecrets { salt: Zeroizing::new(SALT.to_vec()), credential: Some(Zeroizing::new(PAT.into())) }
@@ -972,11 +1113,20 @@ mod tests {
         }
     }
 
+    /// The vault each token's share of it stands for.
+    fn vault_id(share: &str) -> &'static str {
+        match share {
+            WORK | WORK_ROTATED => "vWork",
+            PERSONAL | PERSONAL_ROTATED => "vPersonal",
+            _ => "vDash",
+        }
+    }
+
     fn item_value(login: &Login<'_>) -> serde_json::Value {
         json!({
             "id": login.id,
             "share_id": login.share,
-            "vault_id": "v",
+            "vault_id": vault_id(login.share),
             "content": {
                 "title": login.title,
                 "note": login.note,
@@ -1110,7 +1260,7 @@ mod tests {
         mock.push_ok(view_json(&Login::default()));
         mock.push_ok("bye");
         let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
-        assert_eq!(batch.items.iter().map(|item| item.external_id.clone()).collect::<Vec<_>>(), vec![format!("{WORK}:itemA")]);
+        assert_eq!(batch.items.iter().map(|item| item.external_id.clone()).collect::<Vec<_>>(), vec!["vWork:itemA"]);
         assert!(!batch.complete);
     }
 
@@ -1132,7 +1282,7 @@ mod tests {
         mock.push_ok("bye");
         let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
         assert!(batch.complete, "nothing left out");
-        assert_eq!(batch.items.iter().map(|item| item.external_id.clone()).collect::<Vec<_>>(), vec![format!("{SHARE}:{ITEM}")]);
+        assert_eq!(batch.items.iter().map(|item| item.external_id.clone()).collect::<Vec<_>>(), vec![format!("vDash:{ITEM}")]);
         let flags = [format!("--share-id={SHARE}"), format!("--item-id={ITEM}")];
         assert_eq!(mock.runs()[4].args, ["item", "view", &flags[0], &flags[1], "--output", "json"]);
 
@@ -1164,7 +1314,7 @@ mod tests {
         assert!(batch.complete && !batch.truncated);
         assert_eq!(batch.items.len(), 2, "a note is no login");
         let a = &batch.items[0];
-        assert_eq!(a.external_id, format!("{WORK}:itemA"));
+        assert_eq!(a.external_id, "vWork:itemA");
         assert_eq!((a.label.as_str(), a.vault.as_deref(), a.username.as_str(), a.password.as_str()), ("GitHub", Some("Work"), "alice", PASSWORD));
         assert_eq!(a.urls, vec!["https://github.com/login".to_owned(), "https://gist.github.com".to_owned()], "both url lists, each once");
         assert_eq!(a.totp_uri.as_deref(), Some("otpauth://totp/GitHub?secret=JBSWY3DPEHPK3PXP"));
@@ -1200,7 +1350,7 @@ mod tests {
         mock.push_ok(view_json(&Login { share: PERSONAL, id: "p1", ..Default::default() }));
         mock.push_ok("bye");
         let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
-        assert_eq!(batch.items.iter().map(|i| i.external_id.clone()).collect::<Vec<_>>(), vec![format!("{WORK}:itemA"), format!("{PERSONAL}:p1")]);
+        assert_eq!(batch.items.iter().map(|i| i.external_id.clone()).collect::<Vec<_>>(), vec!["vWork:itemA", "vPersonal:p1"]);
         assert!(!batch.complete, "a listed item not read leaves the pull incomplete: nothing taken as deleted");
         let runs = mock.runs();
         assert_eq!(runs.iter().filter(|run| run.args.iter().any(|arg| arg == "--show-secrets")).count(), 1, "asked once");
@@ -1246,7 +1396,7 @@ mod tests {
         mock.push_ok("bye");
         let scope = VaultSourceScope { vaults: vec!["personal".into()], allow_domains: vec!["github.com".into()], ..Default::default() };
         let batch = adapter(&mock).pull(&pull_req(scope, &[])).await.unwrap();
-        assert_eq!(batch.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), vec![format!("{PERSONAL}:p1")]);
+        assert_eq!(batch.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), vec!["vPersonal:p1"]);
         assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == WORK)), "the Work vault is never listed");
         assert_hygiene(&mock);
 
@@ -1369,7 +1519,7 @@ mod tests {
         mock.push_ok(view_json(&Login { share: PERSONAL, ..Default::default() }));
         mock.push_ok("bye");
         let item = adapter(&mock).jit_fetch(&JitFetchRequest { external_id: "itemA".into(), ..req.clone() }).await.unwrap();
-        assert_eq!(item.external_id, format!("{PERSONAL}:itemA"));
+        assert_eq!(item.external_id, "vPersonal:itemA");
 
         // Not found anywhere, and a refused token.
         let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
@@ -1401,7 +1551,7 @@ mod tests {
         });
         let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, None, &ItemField::ALL)).await.unwrap();
         let written = upstream(&Login { share: PERSONAL, id: "newItem42", title: "Bank", autofill: &["https://bank.example"], totp: "otpauth://totp/Bank?secret=JBSWY3DPEHPK3PXP", ..Default::default() });
-        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{PERSONAL}:newItem42"), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at });
+        assert_eq!(outcome, PushOutcome::Applied { external_id: "vPersonal:newItem42".into(), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at });
         let runs = mock.runs();
         assert_eq!(runs[2].args, ["item", "create", "login", format!("--share-id={PERSONAL}").as_str(), "--from-template", "-"]);
         assert!(runs[2].stdin_bytes.is_some());
@@ -1441,7 +1591,7 @@ mod tests {
         item.external_hash = String::new();
         let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, Some(base.external_hash.clone()), &[ItemField::Label, ItemField::Urls, ItemField::Password])).await.unwrap();
         let written = upstream(&after);
-        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:itemA"), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at });
+        assert_eq!(outcome, PushOutcome::Applied { external_id: "vWork:itemA".into(), new_hash: written.external_hash.clone(), updated_at: written.external_updated_at });
         assert_ne!(written.external_hash, base.external_hash);
         let update = &mock.runs()[3];
         assert_eq!(update.args, ["item", "update", format!("--share-id={WORK}").as_str(), "--item-id=itemA", "--field", "title=GitHub (work)", "--field", "urls=https://github.com/enterprise"]);
@@ -1503,7 +1653,7 @@ mod tests {
         mock.push_ok("Item successfully moved to trash");
         mock.push_ok("bye");
         let outcome = adapter(&mock).push(&push_req(WritebackOp::Delete, current.clone(), Some(current.external_hash.clone()), &[])).await.unwrap();
-        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:itemA"), new_hash: String::new(), updated_at: None });
+        assert_eq!(outcome, PushOutcome::Applied { external_id: "vWork:itemA".into(), new_hash: String::new(), updated_at: None });
         assert_eq!(mock.runs()[3].args, ["item", "trash", format!("--share-id={WORK}").as_str(), "--item-id=itemA"]);
         assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg == "delete")), "never a permanent delete");
         assert_hygiene(&mock);
@@ -1600,7 +1750,7 @@ mod tests {
             i.password = PASSWORD.into();
         });
         let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, None, &ItemField::ALL)).await.unwrap();
-        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:newItem42"), new_hash: String::new(), updated_at: None });
+        assert_eq!(outcome, PushOutcome::Applied { external_id: "vWork:newItem42".into(), new_hash: String::new(), updated_at: None });
         assert_hygiene(&mock);
 
         // Patched, then the read back is rate limited: the same.
@@ -1615,7 +1765,7 @@ mod tests {
         mock.push_ok("bye");
         let item = current.clone().with(|i| i.label = "Renamed".into());
         let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item, Some(current.external_hash.clone()), &[ItemField::Label])).await.unwrap();
-        assert_eq!(outcome, PushOutcome::Applied { external_id: format!("{WORK}:itemA"), new_hash: String::new(), updated_at: None });
+        assert_eq!(outcome, PushOutcome::Applied { external_id: "vWork:itemA".into(), new_hash: String::new(), updated_at: None });
 
         // The write itself failing is still an error.
         let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
@@ -1655,5 +1805,306 @@ mod tests {
         assert_eq!(err, SyncError::Provider("pass_cli_failed".into()));
         assert!(!err.to_string().contains(PASSWORD));
         assert_eq!(classify(&out, Stage::Login), SyncError::BadCredential);
+    }
+
+    // ------------------------------------------------------------ VS-4R3
+
+    /// The two vaults as the token they were rotated to lists them.
+    fn rotated_json() -> String {
+        json!({"vaults": [
+            {"name": "Work", "vault_id": "vWork", "share_id": WORK_ROTATED},
+            {"name": "Personal", "vault_id": "vPersonal", "share_id": PERSONAL_ROTATED},
+        ]})
+        .to_string()
+    }
+
+    /// A mock logged in, its vaults listed, then `answers`, then logged out.
+    fn session(vaults: String, answers: Vec<Result<CliOutput, CliError>>) -> Arc<MockCommandRunner> {
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        mock.push_ok("ok");
+        mock.push_ok(vaults);
+        for answer in answers {
+            mock.push(answer);
+        }
+        mock.push_ok("bye");
+        mock
+    }
+
+    fn ok(stdout: impl Into<Vec<u8>>) -> Result<CliOutput, CliError> {
+        Ok(CliOutput::new(0, stdout))
+    }
+
+    fn trashed_json(login: &Login<'_>) -> String {
+        let mut item = item_value(login);
+        item["state"] = json!("Trashed");
+        json!({"item": item, "attachments": []}).to_string()
+    }
+
+    fn jit_req(external_id: &str, vault: Option<&str>) -> JitFetchRequest {
+        JitFetchRequest { source_id: "vs_pp".into(), external_id: external_id.into(), vault: vault.map(str::to_owned), secrets: secrets(), settings: BTreeMap::new() }
+    }
+
+    /// The runs between the vaults' listing and the logout.
+    fn item_runs(mock: &MockCommandRunner) -> Vec<Vec<String>> {
+        let runs = mock.runs();
+        assert_eq!(runs.last().unwrap().args, ["logout"], "every answer was taken");
+        runs[2..runs.len() - 1].iter().map(|run| run.args.clone()).collect()
+    }
+
+    fn view_args(share: &str, item: &str) -> Vec<String> {
+        ["item", "view", &format!("--share-id={share}"), &format!("--item-id={item}"), "--output", "json"].map(str::to_owned).to_vec()
+    }
+
+    // As `pass-cli` 2.8.2 says each.
+    const SHARE_GONE: &str = "Error: Error retrieving share\n\nCaused by:\n    Share with id shareWork== not found";
+    const LIST_SHARE_GONE: &str = "Error: Error listing items\n\nCaused by:\n    Could not perform operation. Reason: NotExists";
+    const VIEW_GONE: &str = "Error: Error retrieving item\n\nCaused by:\n    0: Error fetching item\n    1: Invalid status code: 422 Unprocessable Entity";
+    const TRASH_GONE: &str = "Error: Error creating trash item request\n\nCaused by:\n    0: Error fetching item\n    1: Invalid status code: 422 Unprocessable Entity";
+    const VIEW_NEVER: &str = "Error: Error fetching item\n\nCaused by:\n    Invalid status code: 400 Bad Request";
+    const TRASHED_ALREADY: &str = "Error: Item must be in Active state to be trashed. Current state: Trashed";
+
+    /// A login keeps its id when the token changes, whichever way it is read,
+    /// and is reached through the new token's own share.
+    #[tokio::test]
+    async fn an_id_is_the_vaults_and_outlives_the_token() {
+        let mut ids = Vec::new();
+        for (vaults, share) in [(vaults_json(), WORK), (rotated_json(), WORK_ROTATED)] {
+            let login = Login { share, ..Default::default() };
+            let mock = session(vaults.clone(), vec![ok(whole_json(vec![item_value(&login)])), ok(whole_json(vec![]))]);
+            let whole = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+            let mock = session(vaults, vec![failed(AGENT_REFUSED), ok(list_json(share, &["itemA"])), ok(view_json(&login)), ok(list_json(PERSONAL, &[]))]);
+            let viewed = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+            assert_eq!(whole.items, viewed.items);
+            ids.push((whole.items[0].external_id.clone(), whole.items[0].external_hash.clone()));
+        }
+        assert_eq!(ids[0].0, "vWork:itemA");
+        assert_eq!(ids[0], ids[1]);
+
+        let login = Login { share: WORK_ROTATED, ..Default::default() };
+        let mock = session(rotated_json(), vec![ok(view_json(&login))]);
+        assert_eq!(adapter(&mock).jit_fetch(&jit_req("vWork:itemA", None)).await.unwrap().external_id, "vWork:itemA");
+        assert_eq!(item_runs(&mock), [view_args(WORK_ROTATED, "itemA")]);
+        // The `vault` setting takes the vault's own id too.
+        let mock = session(rotated_json(), vec![ok(whole_json(vec![]))]);
+        adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[("vault", "vWork")])).await.unwrap();
+        assert_eq!(item_runs(&mock), [whole_args(WORK_ROTATED)]);
+
+        // An item that says no vault is given its share's; its share's own
+        // id only where the list says none either.
+        let of = |vaults: &str, item: serde_json::Value| {
+            let list: VaultList = serde_json::from_str(vaults).unwrap();
+            to_external(serde_json::from_value(item).unwrap(), &list.vaults, SALT).unwrap().external_id.clone()
+        };
+        let mut bare = item_value(&Login::default());
+        bare["vault_id"] = json!("");
+        assert_eq!(of(&vaults_json(), bare.clone()), "vWork:itemA");
+        assert_eq!(of(&json!({"vaults": [{"name": "Work", "share_id": WORK}]}).to_string(), bare.clone()), format!("{WORK}:itemA"));
+        bare["share_id"] = json!("");
+        assert_eq!(of(&vaults_json(), bare), "itemA");
+    }
+
+    /// An id from before ids were a vault's, its token changed since: looked
+    /// for in every vault, the old share never put on a command line.
+    #[tokio::test]
+    async fn an_old_tokens_id_is_looked_for_in_every_vault() {
+        let old = format!("{PERSONAL}:itemA");
+        let login = Login { share: PERSONAL_ROTATED, ..Default::default() };
+        let current = upstream(&login);
+        let never_old = |mock: &MockCommandRunner| assert!(!mock.runs().iter().any(|run| run.args.iter().any(|arg| arg.contains(PERSONAL))), "the old share");
+
+        let mock = session(rotated_json(), vec![failed(VIEW_NEVER), ok(view_json(&login))]);
+        assert_eq!(adapter(&mock).jit_fetch(&jit_req(&old, None)).await.unwrap().external_id, "vPersonal:itemA");
+        assert_eq!(item_runs(&mock), [view_args(WORK_ROTATED, "itemA"), view_args(PERSONAL_ROTATED, "itemA")]);
+        never_old(&mock);
+        // Its vault named: there first, and nowhere else.
+        let mock = session(rotated_json(), vec![ok(view_json(&login))]);
+        adapter(&mock).jit_fetch(&jit_req(&old, Some(" personal "))).await.unwrap();
+        assert_eq!(item_runs(&mock), [view_args(PERSONAL_ROTATED, "itemA")]);
+
+        // A patch and a delete, each on the new share; its id the vault's after.
+        let renamed = Login { title: "Renamed", ..Login { share: PERSONAL_ROTATED, ..Default::default() } };
+        let item = current.clone().with(|i| {
+            i.external_id.clone_from(&old);
+            i.label = "Renamed".into();
+        });
+        let mock = session(rotated_json(), vec![ok(view_json(&login)), ok("Updated field: title"), ok(view_json(&renamed))]);
+        let outcome = adapter(&mock).push(&push_req(WritebackOp::Upsert, item.clone(), Some(current.external_hash.clone()), &[ItemField::Label])).await.unwrap();
+        assert!(matches!(&outcome, PushOutcome::Applied { external_id, .. } if external_id == "vPersonal:itemA"), "{outcome:?}");
+        assert_eq!(item_runs(&mock)[1][2], format!("--share-id={PERSONAL_ROTATED}"));
+        never_old(&mock);
+        let mock = session(rotated_json(), vec![ok(view_json(&login)), ok("moved to trash")]);
+        let outcome = adapter(&mock).push(&push_req(WritebackOp::Delete, item.clone(), Some(current.external_hash.clone()), &[])).await.unwrap();
+        assert!(matches!(&outcome, PushOutcome::Applied { external_id, .. } if external_id == "vPersonal:itemA"), "{outcome:?}");
+        assert_eq!(item_runs(&mock)[1], ["item", "trash", &format!("--share-id={PERSONAL_ROTATED}"), "--item-id=itemA"]);
+        never_old(&mock);
+
+        // In both, and nothing to tell which: never guessed. A name both
+        // vaults have tells nothing.
+        let work = Login { share: WORK_ROTATED, ..Default::default() };
+        let twins = json!({"vaults": [{"name": "Same", "vault_id": "vWork", "share_id": WORK_ROTATED}, {"name": "same", "vault_id": "vPersonal", "share_id": PERSONAL_ROTATED}]}).to_string();
+        for (vaults, hint) in [(rotated_json(), None), (rotated_json(), Some("Elsewhere")), (twins, Some("Same"))] {
+            let mock = session(vaults, vec![ok(view_json(&work)), ok(view_json(&login))]);
+            assert_eq!(adapter(&mock).jit_fetch(&jit_req(&old, hint)).await.unwrap_err(), SyncError::Provider(AMBIGUOUS_ITEM.into()), "{hint:?}");
+        }
+
+        // In none: gone for a fetch. A delete is never taken as done, its
+        // own vault being none of the token's.
+        let mock = session(rotated_json(), vec![failed(VIEW_NEVER), failed(VIEW_GONE)]);
+        assert_eq!(adapter(&mock).jit_fetch(&jit_req(&old, None)).await.unwrap_err(), SyncError::NotFound);
+        for id in [old.as_str(), "vElsewhere:itemA"] {
+            let mock = session(rotated_json(), vec![failed(VIEW_NEVER), failed(VIEW_NEVER)]);
+            let item = current.clone().with(|i| {
+                i.external_id = id.into();
+                i.vault = None;
+            });
+            let err = adapter(&mock).push(&push_req(WritebackOp::Delete, item, Some(current.external_hash.clone()), &[])).await.unwrap_err();
+            assert_eq!(err, SyncError::Provider(SHARE_NOT_FOUND.into()), "{id}");
+        }
+    }
+
+    /// A vault the token cannot open is never a login gone.
+    #[tokio::test]
+    async fn a_share_not_found_is_never_an_item_deleted() {
+        let current = upstream(&Login::default());
+        let gone = SyncError::Provider(SHARE_NOT_FOUND.into());
+        for op in [WritebackOp::Delete, WritebackOp::Upsert] {
+            let mock = session(vaults_json(), vec![failed(SHARE_GONE)]);
+            assert_eq!(adapter(&mock).push(&push_req(op, current.clone(), Some(current.external_hash.clone()), &[ItemField::Label])).await.unwrap_err(), gone, "{op:?}");
+        }
+        let mock = session(vaults_json(), vec![ok(view_json(&Login::default())), failed(SHARE_GONE)]);
+        assert_eq!(adapter(&mock).push(&push_req(WritebackOp::Delete, current.clone(), Some(current.external_hash.clone()), &[])).await.unwrap_err(), gone, "as it is trashed");
+        let mock = session(vaults_json(), vec![failed(SHARE_GONE)]);
+        assert_eq!(adapter(&mock).jit_fetch(&jit_req("vWork:itemA", None)).await.unwrap_err(), gone);
+        let mock = session(vaults_json(), vec![failed(LIST_SHARE_GONE)]);
+        assert_eq!(adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap_err(), gone, "the pull fails: nothing is taken as deleted");
+        for text in [SHARE_GONE, LIST_SHARE_GONE, "Error: Share with id x not found: item not found", "Error: Error retrieving share: Invalid status code: 422"] {
+            for stage in [Stage::Read, Stage::Write, Stage::ItemView, Stage::ItemTrash] {
+                assert_eq!(classify(&failed(text).unwrap(), stage), gone, "{text} at {stage:?}");
+            }
+            assert_eq!(classify(&failed(text).unwrap(), Stage::Login), SyncError::BadCredential);
+        }
+    }
+
+    /// What the server says of one item it does not have is the item's only
+    /// where one item was asked for.
+    #[test]
+    fn a_422_or_a_400_is_an_item_gone_only_of_one_item() {
+        for text in [VIEW_GONE, TRASH_GONE, VIEW_NEVER] {
+            for stage in [Stage::ItemView, Stage::ItemTrash] {
+                assert_eq!(classify(&failed(text).unwrap(), stage), SyncError::NotFound, "{text} at {stage:?}");
+            }
+            for stage in [Stage::Read, Stage::Write] {
+                assert_eq!(classify(&failed(text).unwrap(), stage), SyncError::Provider(CLI_FAILED.into()), "{text} at {stage:?}");
+            }
+            assert_eq!(classify(&failed(text).unwrap(), Stage::Login), SyncError::BadCredential);
+        }
+        // Not a number inside an id, nor any other status.
+        // Nor a status of something that is not said to be the item.
+        for text in ["Error: Error fetching item x422y", "Error: Error fetching item: Invalid status code: 500", "Error: 422", "Error: Invalid status code: 422 Unprocessable Entity", "Error: Error refreshing session: Invalid status code: 400 Bad Request"] {
+            for stage in [Stage::ItemView, Stage::ItemTrash] {
+                assert_eq!(classify(&failed(text).unwrap(), stage), SyncError::Provider(CLI_FAILED.into()), "{text} at {stage:?}");
+            }
+        }
+        assert_eq!(classify(&failed(TRASHED_ALREADY).unwrap(), Stage::ItemTrash), SyncError::Provider(ALREADY_TRASHED.into()));
+    }
+
+    /// A login in Proton Pass's trash is gone: neither pulled, fetched nor
+    /// written to, and its delete is done with nothing run for it.
+    #[tokio::test]
+    async fn a_trashed_login_is_gone() {
+        let login = Login::default();
+        let current = upstream(&login);
+        let trashed: serde_json::Value = serde_json::from_str(&trashed_json(&login)).unwrap();
+        let mock = session(vaults_json(), vec![ok(whole_json(vec![trashed["item"].clone(), item_value(&Login { id: "itemB", ..Default::default() })])), ok(whole_json(vec![]))]);
+        let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+        assert_eq!((batch.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), batch.complete), (vec!["vWork:itemB"], true));
+        let mock = session(vaults_json(), vec![failed(AGENT_REFUSED), ok(list_json(WORK, &["itemA"])), ok(trashed_json(&login)), ok(list_json(PERSONAL, &[]))]);
+        let batch = adapter(&mock).pull(&pull_req(VaultSourceScope::default(), &[])).await.unwrap();
+        assert!(batch.items.is_empty() && batch.complete, "trashed as it was read");
+
+        let mock = session(vaults_json(), vec![ok(trashed_json(&login))]);
+        assert_eq!(adapter(&mock).jit_fetch(&jit_req("vWork:itemA", None)).await.unwrap_err(), SyncError::NotFound);
+        let mock = session(vaults_json(), vec![ok(trashed_json(&login))]);
+        let item = current.clone().with(|i| i.label = "Renamed".into());
+        assert_eq!(adapter(&mock).push(&push_req(WritebackOp::Upsert, item, Some(current.external_hash.clone()), &[ItemField::Label])).await.unwrap_err(), SyncError::NotFound);
+        assert_eq!(item_runs(&mock).len(), 1, "nothing written");
+
+        // Its delete, on whichever revision.
+        let done = PushOutcome::Applied { external_id: "vWork:itemA".into(), new_hash: String::new(), updated_at: None };
+        let delete = |base: &str| push_req(WritebackOp::Delete, current.clone(), Some(base.to_owned()), &[]);
+        for base in [current.external_hash.as_str(), "h1:older"] {
+            let mock = session(vaults_json(), vec![ok(trashed_json(&login))]);
+            assert_eq!(adapter(&mock).push(&delete(base)).await.unwrap(), done);
+            assert_eq!(item_runs(&mock), [view_args(WORK, "itemA")], "no trash run");
+        }
+        // Trashed, or deleted for good, between the two runs.
+        for answers in [vec![failed(TRASHED_ALREADY)], vec![failed(TRASH_GONE), failed(VIEW_GONE)], vec![failed(TRASH_GONE), ok(trashed_json(&login))]] {
+            let mock = session(vaults_json(), [vec![ok(view_json(&login))], answers].concat());
+            assert_eq!(adapter(&mock).push(&delete(&current.external_hash)).await.unwrap(), done);
+            item_runs(&mock);
+        }
+        // Refused for something else, the login still there: not done.
+        let mock = session(vaults_json(), vec![ok(view_json(&login)), failed("Error: Error creating trash item request\n\nCaused by:\n    Invalid status code: 422 Unprocessable Entity"), ok(view_json(&login))]);
+        assert_eq!(adapter(&mock).push(&delete(&current.external_hash)).await.unwrap_err(), SyncError::Provider(CLI_FAILED.into()));
+        // Deleted for good before: done.
+        let mock = session(vaults_json(), vec![failed(VIEW_GONE)]);
+        assert_eq!(adapter(&mock).push(&delete(&current.external_hash)).await.unwrap(), done);
+    }
+
+    /// What a patch would refuse is said before the change is kept, with
+    /// nothing run; a name, and a website added, are taken.
+    #[test]
+    fn a_change_no_patch_writes_is_refused_before_it_is_kept() {
+        let mock = Arc::new(MockCommandRunner::new().installed(PASS_CLI));
+        let proton = adapter(&mock);
+        let none = BTreeMap::new();
+        let kept = upstream(&Login { note: "kept", ..Default::default() });
+        let check = |wanted: &ExternalItem, changed: &[ItemField]| proton.check_writeback_edit(&none, &kept, wanted, &changed.iter().copied().collect());
+        let refused = |code: &str| Err(SyncError::Invalid(code.into()));
+        let renamed = kept.clone().with(|i| {
+            i.label = "Renamed".into();
+            i.urls.push("https://github.com/enterprise".into());
+        });
+        assert_eq!(check(&renamed, &[ItemField::Label, ItemField::Urls]), Ok(()));
+        assert_eq!(check(&kept, &[]), Ok(()));
+        for (field, wanted) in [
+            (ItemField::Password, kept.clone().with(|i| i.password = "another".into())),
+            (ItemField::Username, kept.clone().with(|i| i.username = "bob".into())),
+            (ItemField::Notes, kept.clone().with(|i| i.notes = Some("another".into()))),
+            (ItemField::TotpUri, kept.clone().with(|i| i.totp_uri = Some("JBSWY3DPEHPK3PXP".into()))),
+            // Changed here before it was refused, and still not upstream's.
+            (ItemField::Password, kept.clone()),
+        ] {
+            assert_eq!(check(&wanted, &[ItemField::Label, field]), refused(SECRET_UPDATE_REFUSED), "{field:?}");
+        }
+        assert_eq!(check(&kept.clone().with(|i| i.urls.clear()), &[ItemField::Urls]), refused(URL_REMOVAL_REFUSED));
+        assert_eq!(check(&kept.clone().with(|i| i.urls.push("https://a.example/x,y".into())), &[ItemField::Urls]), refused("url_with_comma"));
+        assert_eq!(check(&kept.clone().with(|i| i.label = "  ".into()), &[ItemField::Label]), refused("empty_label"));
+        let new = kept.clone().with(|i| i.external_id.clear());
+        assert_eq!(proton.check_writeback_create(&none, &new), refused(NOTES_REFUSED));
+        assert_eq!(proton.check_writeback_create(&none, &new.with(|i| i.notes = None)), Ok(()));
+        assert!(mock.runs().is_empty());
+    }
+
+    /// An address Pill cannot read is never kept here, so a website added is
+    /// no removal of it.
+    #[test]
+    fn an_app_link_left_out_here_is_no_url_removed() {
+        let there = upstream(&Login { autofill: &["https://github.com/login", "android://com.github"], ..Default::default() });
+        let wanted = there.clone().with(|i| i.urls = vec!["https://github.com/login".into(), "https://gist.github.com".into()]);
+        assert_eq!(patch_fields(&there, &wanted, &BTreeSet::from([ItemField::Urls])).unwrap(), ["urls=https://gist.github.com"]);
+        // Nor is one a pull leaves out: too long, or past the most it carries.
+        let long = format!("https://github.com/{}", "x".repeat(URL_BYTES_MOST));
+        let many: Vec<String> = (0..=URLS_MOST).map(|n| format!("https://h{n}.example/")).collect();
+        for (there, kept) in [(vec!["https://github.com/login".to_owned(), long], 1), (many, URLS_MOST)] {
+            let there = ExternalItem::new("a", "GitHub").with(|i| i.urls = there);
+            let wanted = there.clone().with(|i| {
+                i.urls.truncate(kept);
+                i.urls.push("https://gist.github.com".into());
+            });
+            assert_eq!(patch_fields(&there, &wanted, &BTreeSet::from([ItemField::Urls])).unwrap(), ["urls=https://gist.github.com"]);
+            let fewer = wanted.with(|i| drop(i.urls.remove(0)));
+            assert_eq!(patch_fields(&there, &fewer, &BTreeSet::from([ItemField::Urls])).unwrap_err(), SyncError::Invalid(URL_REMOVAL_REFUSED.into()));
+        }
     }
 }

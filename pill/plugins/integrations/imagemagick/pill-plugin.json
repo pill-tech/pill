@@ -55,6 +55,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "ImageMagick: convert, resize, crop, compose and identify images.",
     "recommend_when": "Use for image files in bulk: resize, crop, convert between PNG, JPEG and WebP or from HEIC, compress, add borders or text, make thumbnails and contact sheets, and read dimensions or metadata. Not for video (FFmpeg) or AI images from a prompt (Replicate).",

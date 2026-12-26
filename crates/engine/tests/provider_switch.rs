@@ -159,6 +159,7 @@ fn run_request(harness: HarnessId, prompt: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: Some(harness),
         model: None,
         reasoning: None,

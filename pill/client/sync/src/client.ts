@@ -38,6 +38,11 @@ export interface Port {
 /** How long `Pill.start` waits for the worker's engine to be ready before it fails (`StartOptions.startTimeoutMs`). */
 export const START_TIMEOUT_MS = 12_000;
 
+/** The time now on a clock the page and its worker share: each one's own `performance.now()` counts from its own start. */
+function sharedNow(): number {
+  return typeof performance !== "undefined" ? performance.timeOrigin + performance.now() : Date.now();
+}
+
 /** A worker's events beside its messages: it would not load, threw, or sent what cannot be read. */
 interface StartEvents {
   addEventListener?(type: "error" | "messageerror", listener: (event: Event) => void): void;
@@ -417,6 +422,8 @@ export class Pill {
 
   /** Starts the worker on a hub, and resolves once the copy can be drawn from. */
   static async start(opts: StartOptions): Promise<Pill> {
+    // Before anything else: the wait for the engine (`START_TIMEOUT_MS`) is counted from here, the worker's load included.
+    const startedAt = sharedNow();
     const pill = new Pill(opts.worker);
     opts.worker.postMessage({
       op: "init",
@@ -424,6 +431,7 @@ export class Pill {
       token: opts.token,
       name: opts.name ?? opts.url,
       offline: opts.offline ?? false,
+      startedAt,
       ...(opts.saveEvery !== undefined ? { saveEvery: opts.saveEvery } : {}),
       ...(opts.project ? { project: opts.project } : {}),
       ...(opts.appVersion ? { appVersion: opts.appVersion } : {}),

@@ -90,7 +90,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
-use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, remote_mcp_api_key_header, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, TokenEndpointAuthMethod, REMOTE_MCP_OAUTH_OWN_PARAMS};
+use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_headers, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, remote_mcp_api_key_header, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, TokenEndpointAuthMethod, REMOTE_MCP_OAUTH_OWN_PARAMS};
 use pill_proto::integrations_exec::ip_is_public;
 use pill_proto::CapabilityTier;
 use serde_json::{json, Map, Value};
@@ -116,7 +116,7 @@ pub const PROBE_PROTOCOL_VERSION: &str = "2025-11-25";
 pub struct HttpRequest {
     pub method: &'static str,
     pub url: String,
-    pub headers: Vec<(&'static str, String)>,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
@@ -128,7 +128,7 @@ impl std::fmt::Debug for HttpRequest {
 
 impl HttpRequest {
     fn get(url: &str) -> HttpRequest {
-        HttpRequest { method: "GET", url: url.to_owned(), headers: vec![("accept", "application/json".into())], body: Vec::new() }
+        HttpRequest { method: "GET", url: url.to_owned(), headers: vec![("accept".into(), "application/json".into())], body: Vec::new() }
     }
 
     /// A header's value, by name in any case.
@@ -547,7 +547,11 @@ where
     });
     let mut builder = hyper::Request::builder().method(request.method).uri(path).header("host", host);
     for (name, value) in &request.headers {
-        builder = builder.header(*name, value.as_str());
+        // Never a name or value HTTP cannot carry (a line break in either
+        // would add a header): not sent at all. Neither is said back.
+        let name = hyper::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| format!("{at} cannot be called: a header's name is not one"))?;
+        let value = hyper::header::HeaderValue::from_str(value).map_err(|_| format!("{at} cannot be called: a header's value is not one"))?;
+        builder = builder.header(name, value);
     }
     let built = builder.body(Full::new(Bytes::from(request.body))).map_err(|_| format!("{at} cannot be called"))?;
     sender.send_request(built).await.map_err(|_| failure::unreached(at))
@@ -1118,7 +1122,7 @@ pub fn probe_request(mcp_url: &str) -> HttpRequest {
     HttpRequest {
         method: "POST",
         url: mcp_url.to_owned(),
-        headers: vec![("content-type", "application/json".into()), ("accept", "application/json, text/event-stream".into())],
+        headers: vec![("content-type".into(), "application/json".into()), ("accept".into(), "application/json, text/event-stream".into())],
         body: body.to_string().into_bytes(),
     }
 }
@@ -1437,7 +1441,7 @@ pub async fn register_client<T: Transport>(transport: &T, server: &Authorization
     let request = HttpRequest {
         method: "POST",
         url: endpoint.to_owned(),
-        headers: vec![("content-type", "application/json".into()), ("accept", "application/json".into())],
+        headers: vec![("content-type".into(), "application/json".into()), ("accept".into(), "application/json".into())],
         body: body.to_string().into_bytes(),
     };
     let response = send(transport, request).await?;
@@ -1879,7 +1883,7 @@ impl std::fmt::Debug for Tokens {
 pub fn token_request(client: &TokenClient, mut fields: Vec<(&'static str, String)>, resource: &str) -> Result<HttpRequest, String> {
     check_runtime_public_https("token_endpoint", &client.token_endpoint)?;
     fields.push(("resource", canonical_resource(resource)?));
-    let mut headers = vec![("content-type", "application/x-www-form-urlencoded".to_owned()), ("accept", "application/json".to_owned())];
+    let mut headers = vec![("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned()), ("accept".to_owned(), "application/json".to_owned())];
     let secret = || client.client_secret.clone().filter(|secret| !secret.is_empty()).ok_or_else(|| format!("token_endpoint_auth_method {} sends a client secret, and none is set", client.method.as_str()));
     match client.method {
         TokenEndpointAuthMethod::None => fields.push(("client_id", client.client_id.clone())),
@@ -1889,7 +1893,7 @@ pub fn token_request(client: &TokenClient, mut fields: Vec<(&'static str, String
         }
         TokenEndpointAuthMethod::ClientSecretBasic => {
             let pair = format!("{}:{}", form(&client.client_id), form(&secret()?));
-            headers.push(("authorization", format!("Basic {}", base64_standard(pair.as_bytes()))));
+            headers.push(("authorization".to_owned(), format!("Basic {}", base64_standard(pair.as_bytes()))));
         }
     }
     let body = fields.iter().map(|(key, value)| format!("{key}={}", form(value))).collect::<Vec<_>>().join("&");
@@ -2797,42 +2801,69 @@ impl<'a> McpAuth<'a> {
     }
 
     /// The header as it is sent.
-    fn pair(&self) -> (&'static str, String) {
+    fn pair(&self) -> (String, String) {
         if self.header == "authorization" {
-            ("authorization", format!("Bearer {}", self.secret))
+            ("authorization".to_owned(), format!("Bearer {}", self.secret))
         } else {
-            (self.header, self.secret.to_owned())
+            (self.header.to_owned(), self.secret.to_owned())
         }
     }
 }
 
+/// A manifest's fixed headers (`runtime.remote_mcp_headers`) put on an MCP
+/// request beside the hub's own: checked again here
+/// ([`check_remote_mcp_headers`]), and never one the request already
+/// carries ([`add_new_headers`]). Refused, the request is never made.
+fn add_extra_headers(headers: &mut Vec<(String, String)>, extra: &BTreeMap<String, String>) -> Result<(), String> {
+    check_remote_mcp_headers(extra)?;
+    add_new_headers(headers, extra)
+}
+
+/// Each of `extra` added to `headers`, none in place of or beside one there
+/// already (its sign-in's, its session's, in any case) nor `host`, which the
+/// connection sets: one that is, and none of them is sent.
+fn add_new_headers(headers: &mut Vec<(String, String)>, extra: &BTreeMap<String, String>) -> Result<(), String> {
+    for (name, value) in extra {
+        if name.eq_ignore_ascii_case("host") || headers.iter().any(|(on, _)| on.eq_ignore_ascii_case(name)) {
+            return Err(format!("runtime.remote_mcp_headers names {name:?}, which the request sets itself"));
+        }
+        headers.push((name.clone(), value.clone()));
+    }
+    Ok(())
+}
+
 /// A JSON-RPC message `POST`ed to a hosted MCP server (Streamable HTTP,
 /// 2025-06-18): JSON, accepting JSON or an event stream, the sign-in or API
-/// key where there is one ([`McpAuth`]), and the session and protocol
-/// version once known.
-pub fn mcp_post_request(url: &str, auth: Option<McpAuth<'_>>, session: Option<&str>, protocol: Option<&str>, message: &Value) -> Result<HttpRequest, String> {
+/// key where there is one ([`McpAuth`]), the session and protocol version
+/// once known, and the manifest's fixed headers (`extra_headers`, a
+/// [`pill_plugin::integration::RemoteMcpEndpoint`]'s): an error, and
+/// nothing sent, where one may not be.
+pub fn mcp_post_request(url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value) -> Result<HttpRequest, String> {
     check_runtime_public_https("remote_mcp_url", url)?;
-    let mut headers = vec![("content-type", "application/json".to_owned()), ("accept", "application/json, text/event-stream".to_owned())];
+    let mut headers = vec![("content-type".to_owned(), "application/json".to_owned()), ("accept".to_owned(), "application/json, text/event-stream".to_owned())];
     if let Some(auth) = auth {
         headers.push(auth.pair());
     }
     if let Some(session) = session {
-        headers.push((MCP_SESSION_HEADER, session.to_owned()));
+        headers.push((MCP_SESSION_HEADER.to_owned(), session.to_owned()));
     }
     if let Some(protocol) = protocol {
-        headers.push((MCP_PROTOCOL_HEADER, protocol.to_owned()));
+        headers.push((MCP_PROTOCOL_HEADER.to_owned(), protocol.to_owned()));
     }
+    add_extra_headers(&mut headers, extra_headers)?;
     let body = serde_json::to_vec(message).map_err(|err| err.to_string())?;
     Ok(HttpRequest { method: "POST", url: url.to_owned(), headers, body })
 }
 
-/// A session's end, said to its server (`DELETE` with its session id).
-pub fn mcp_delete_request(url: &str, auth: Option<McpAuth<'_>>, session: &str) -> Result<HttpRequest, String> {
+/// A session's end, said to its server (`DELETE` with its session id), with
+/// the same fixed headers its messages carried ([`mcp_post_request`]).
+pub fn mcp_delete_request(url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: &str) -> Result<HttpRequest, String> {
     check_runtime_public_https("remote_mcp_url", url)?;
-    let mut headers = vec![(MCP_SESSION_HEADER, session.to_owned())];
+    let mut headers = vec![(MCP_SESSION_HEADER.to_owned(), session.to_owned())];
     if let Some(auth) = auth {
         headers.push(auth.pair());
     }
+    add_extra_headers(&mut headers, extra_headers)?;
     Ok(HttpRequest { method: "DELETE", url: url.to_owned(), headers, body: Vec::new() })
 }
 
@@ -2959,10 +2990,12 @@ fn sort_messages(said: Value, posted: &mut McpPosted) {
 /// (every frame at most `most` bytes): a JSON body or an event stream,
 /// never a redirect. A `401` or `404` is said in [`McpPosted::status`] for
 /// the caller to act on; any other status outside 2xx is an error that
-/// says only the status.
-pub async fn mcp_post<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, session: Option<&str>, protocol: Option<&str>, message: &Value, most: usize) -> Result<McpPosted, String> {
+/// says only the status. `extra_headers`: as [`mcp_post_request`] sends
+/// them.
+#[allow(clippy::too_many_arguments)]
+pub async fn mcp_post<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value, most: usize) -> Result<McpPosted, String> {
     let at = shown(url);
-    let response = transport.send(mcp_post_request(url, auth, session, protocol, message)?).await?;
+    let response = transport.send(mcp_post_request(url, auth, extra_headers, session, protocol, message)?).await?;
     no_redirect(&response, &at)?;
     if response.body.len() > most {
         return Err(failure::too_long(&at, most));
@@ -3171,11 +3204,11 @@ pub trait ServerRequests: Send + Sync {
 /// server refuses it (`401`). The stream is let go once the message's own
 /// answer is read (a request's), or as it ends. Every bound of
 /// [`mcp_post`] holds: every frame and the whole at most `most` bytes, no
-/// redirect.
+/// redirect. Each answer carries `extra_headers` too, as the message did.
 #[allow(clippy::too_many_arguments)]
-pub async fn mcp_post_answering<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, session: Option<&str>, protocol: Option<&str>, message: &Value, most: usize, requests: &dyn ServerRequests) -> Result<McpPosted, String> {
+pub async fn mcp_post_answering<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, message: &Value, most: usize, requests: &dyn ServerRequests) -> Result<McpPosted, String> {
     let at = shown(url);
-    let (response, mut chunks) = transport.open(mcp_post_request(url, auth, session, protocol, message)?).await?;
+    let (response, mut chunks) = transport.open(mcp_post_request(url, auth, extra_headers, session, protocol, message)?).await?;
     no_redirect(&response, &at)?;
     let session_id = response.headers_named(MCP_SESSION_HEADER).next().map(str::trim).filter(|id| !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| (0x21..=0x7e).contains(&b))).map(str::to_owned);
     let mut posted = McpPosted { status: response.status, session_id, ..McpPosted::default() };
@@ -3248,11 +3281,11 @@ pub async fn mcp_post_answering<T: Transport + Sync>(transport: &T, url: &str, a
                     // let go, and the server says on this stream how the
                     // call went. Refused its token: renewed, and sent once
                     // more.
-                    let sent = mcp_post(transport, url, answering_bearer.as_deref().map(|secret| header.with(secret)), answering.as_deref(), protocol, &reply, most).await;
+                    let sent = mcp_post(transport, url, answering_bearer.as_deref().map(|secret| header.with(secret)), extra_headers, answering.as_deref(), protocol, &reply, most).await;
                     if sent.as_ref().is_ok_and(McpPosted::unauthorized) {
                         if let Some(fresh) = requests.bearer(answering_bearer.as_deref()).await {
                             answering_bearer = Some(fresh);
-                            let _ = mcp_post(transport, url, answering_bearer.as_deref().map(|secret| header.with(secret)), answering.as_deref(), protocol, &reply, most).await;
+                            let _ = mcp_post(transport, url, answering_bearer.as_deref().map(|secret| header.with(secret)), extra_headers, answering.as_deref(), protocol, &reply, most).await;
                         }
                     }
                     continue;
@@ -3271,8 +3304,8 @@ pub async fn mcp_post_answering<T: Transport + Sync>(transport: &T, url: &str, a
 }
 
 /// A session's end, said to its server; whatever it answers is let go.
-pub async fn mcp_delete<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, session: &str) {
-    if let Ok(request) = mcp_delete_request(url, auth, session) {
+pub async fn mcp_delete<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, extra_headers: &BTreeMap<String, String>, session: &str) {
+    if let Ok(request) = mcp_delete_request(url, auth, extra_headers, session) {
         let _ = transport.send(request).await;
     }
 }
@@ -5401,7 +5434,7 @@ mod tests {
         let answer = json!({ "jsonrpc": "2.0", "id": 5, "result": { "ok": true } });
         let mock = Mock::default().on("POST", AT, 200, &[("content-type", "text/event-stream"), ("mcp-session-id", "srv-9")], &format!("data: {elicit}\n\ndata: {note}\n\ndata: {answer}\n\n"));
         let call = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "send" } });
-        let posted = block(mcp_post_answering(&mock, AT, Some(McpAuth::bearer("at-1")), Some("srv-9"), None, &call, 1024 * 1024, &Declines)).unwrap();
+        let posted = block(mcp_post_answering(&mock, AT, Some(McpAuth::bearer("at-1")), &BTreeMap::new(), Some("srv-9"), None, &call, 1024 * 1024, &Declines)).unwrap();
         assert_eq!(posted.answers, vec![answer]);
         assert_eq!(posted.notices, vec![note], "the request answered here is never passed on");
         let seen = mock.seen();
@@ -5409,9 +5442,9 @@ mod tests {
         let reply: Value = serde_json::from_slice(&seen[1].body).unwrap();
         assert_eq!((reply["id"].as_str(), reply["result"]["action"].as_str(), seen[1].header("mcp-session-id")), (Some("e1"), Some("decline"), Some("srv-9")));
         let plain = Mock::default().on("POST", AT, 200, &[("content-type", "application/json")], &json!({ "jsonrpc": "2.0", "id": 5, "result": {} }).to_string());
-        assert_eq!(block(mcp_post_answering(&plain, AT, None, None, None, &call, 1024, &Declines)).unwrap().answers.len(), 1);
+        assert_eq!(block(mcp_post_answering(&plain, AT, None, &BTreeMap::new(), None, None, &call, 1024, &Declines)).unwrap().answers.len(), 1);
         let big = Mock::default().on("POST", AT, 200, &[("content-type", "application/json")], &"x".repeat(2048));
-        assert!(block(mcp_post_answering(&big, AT, None, None, None, &call, 1024, &Declines)).is_err(), "held to its bound");
+        assert!(block(mcp_post_answering(&big, AT, None, &BTreeMap::new(), None, None, &call, 1024, &Declines)).is_err(), "held to its bound");
     }
 
     /// A [`Transport`] that answers from a queue, in order, and keeps
@@ -5473,17 +5506,18 @@ mod tests {
             .then(202, &[], "");
         let requests = Renews { asked: Mutex::default() };
         let call = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "send" } });
-        let posted = block(mcp_post_answering(&queued, AT, Some(McpAuth::bearer("at-stale")), Some("srv-9"), None, &call, 1024 * 1024, &requests)).unwrap();
+        let posted = block(mcp_post_answering(&queued, AT, Some(McpAuth::bearer("at-stale")), &fixed(), Some("srv-9"), None, &call, 1024 * 1024, &requests)).unwrap();
         assert_eq!(posted.answers, vec![answer]);
         let seen = queued.seen.lock().unwrap().clone();
         let bearers: Vec<Option<&str>> = seen.iter().map(|request| request.header("authorization")).collect();
         assert_eq!(bearers, vec![Some("Bearer at-stale"), Some("Bearer at-fresh"), Some("Bearer at-renewed")], "the call under its own; the answer fresh, then renewed");
         assert_eq!(*requests.asked.lock().unwrap(), vec![None, Some("at-fresh".to_owned())], "renewed for the very one refused");
         assert!(seen[1..].iter().all(|request| request.body == seen[1].body && request.header("mcp-session-id") == Some("srv-9")), "the same answer, in the call's session");
+        assert!(seen.len() == 3 && seen.iter().all(|request| request.header("x-split-writes") == Some("true")), "the call, its answer and the answer sent again each carry the fixed header");
         // Taken at once: never asked to renew.
         let taken = Queued::default().then(200, &[("content-type", "text/event-stream")], &format!("data: {elicit}\n\ndata: {}\n\n", json!({ "jsonrpc": "2.0", "id": 5, "result": {} }))).then(202, &[], "");
         let requests = Renews { asked: Mutex::default() };
-        block(mcp_post_answering(&taken, AT, Some(McpAuth::bearer("at-1")), None, None, &call, 1024 * 1024, &requests)).unwrap();
+        block(mcp_post_answering(&taken, AT, Some(McpAuth::bearer("at-1")), &BTreeMap::new(), None, None, &call, 1024 * 1024, &requests)).unwrap();
         assert_eq!(*requests.asked.lock().unwrap(), vec![None]);
     }
 
@@ -5594,7 +5628,7 @@ mod tests {
         });
         let transport = Plain { at, within: Duration::from_secs(10), most: 1024 * 1024 };
         let call = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "send" } });
-        let posted = tokio::time::timeout(Duration::from_secs(10), mcp_post_answering(&transport, "https://mcp.example.com/mcp", Some(McpAuth::bearer("at-1")), Some("srv-1"), None, &call, 1024 * 1024, &Declines)).await.expect("in time").unwrap();
+        let posted = tokio::time::timeout(Duration::from_secs(10), mcp_post_answering(&transport, "https://mcp.example.com/mcp", Some(McpAuth::bearer("at-1")), &BTreeMap::new(), Some("srv-1"), None, &call, 1024 * 1024, &Declines)).await.expect("in time").unwrap();
         assert_eq!(posted.answers, vec![answer], "the result said after the answer, on the same stream");
         assert!(posted.notices.is_empty(), "the elicitation is never passed on");
         let (call_head, reply_head, reply_body) = served.await.unwrap();
@@ -5621,7 +5655,7 @@ mod tests {
             let_go(&mut socket, Duration::from_secs(5)).await
         });
         let transport = Plain { at, within: Duration::from_secs(30), most: 1024 };
-        let big = tokio::time::timeout(Duration::from_secs(10), mcp_post_answering(&transport, "https://mcp.example.com/mcp", None, None, None, &call, 1024, &Declines)).await.expect("in time");
+        let big = tokio::time::timeout(Duration::from_secs(10), mcp_post_answering(&transport, "https://mcp.example.com/mcp", None, &BTreeMap::new(), None, None, &call, 1024, &Declines)).await.expect("in time");
         assert!(big.unwrap_err().contains("more than 1024 bytes"));
         assert!(served.await.unwrap(), "the connection is let go");
 
@@ -5637,7 +5671,7 @@ mod tests {
         });
         let transport = Plain { at, within: Duration::from_millis(300), most: 1024 * 1024 };
         let started = std::time::Instant::now();
-        let slow = tokio::time::timeout(Duration::from_secs(10), mcp_post_answering(&transport, "https://mcp.example.com/mcp", None, None, None, &call, 1024 * 1024, &Declines)).await.expect("in time");
+        let slow = tokio::time::timeout(Duration::from_secs(10), mcp_post_answering(&transport, "https://mcp.example.com/mcp", None, &BTreeMap::new(), None, None, &call, 1024 * 1024, &Declines)).await.expect("in time");
         assert!(slow.unwrap_err().contains("did not finish its answer in time"));
         assert!(started.elapsed() < Duration::from_secs(5), "cut off at its deadline: {:?}", started.elapsed());
         assert!(served.await.unwrap(), "the connection is let go");
@@ -5659,7 +5693,7 @@ mod tests {
             let_go(&mut socket, Duration::from_secs(5)).await
         });
         let tcp = tokio::net::TcpStream::connect(at).await.unwrap();
-        let request = mcp_post_request("https://mcp.example.com/mcp", None, None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).unwrap();
+        let request = mcp_post_request("https://mcp.example.com/mcp", None, &BTreeMap::new(), None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).unwrap();
         let (head, mut chunks) = exchange_open(tcp, request, "mcp.example.com", "/mcp", 1024 * 1024, "x", tokio::time::Instant::now() + Duration::from_secs(60)).await.unwrap();
         assert_eq!(head.status, 200);
         assert!(chunks.recv().await.unwrap().is_ok(), "the first event comes as it is said");
@@ -6191,20 +6225,88 @@ mod tests {
     #[test]
     fn an_api_key_is_sent_in_its_allowlisted_header_alone() {
         let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
-        let bearer = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("Authorization", "bu_secret_1234")), None, None, &message).unwrap();
+        let bearer = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("Authorization", "bu_secret_1234")), &BTreeMap::new(), None, None, &message).unwrap();
         assert_eq!(bearer.header("authorization"), Some("Bearer bu_secret_1234"));
-        let named = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("X-Browser-Use-API-Key", "bu_secret_1234")), None, None, &message).unwrap();
+        let named = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("X-Browser-Use-API-Key", "bu_secret_1234")), &BTreeMap::new(), None, None, &message).unwrap();
         assert_eq!((named.header("x-browser-use-api-key"), named.header("authorization")), (Some("bu_secret_1234"), None));
         for off in ["cookie", "host", "transfer-encoding", "mcp-session-id"] {
-            let request = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key(off, "bu_secret_1234")), None, None, &message).unwrap();
+            let request = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key(off, "bu_secret_1234")), &BTreeMap::new(), None, None, &message).unwrap();
             assert_eq!((request.header(off), request.header("authorization")), (None, Some("Bearer bu_secret_1234")), "{off}");
         }
-        let deleted = mcp_delete_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("x-api-key", "bu_secret_1234")), "s-1").unwrap();
+        let deleted = mcp_delete_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("x-api-key", "bu_secret_1234")), &BTreeMap::new(), "s-1").unwrap();
         assert_eq!(deleted.header("x-api-key"), Some("bu_secret_1234"));
         let shown = format!("{:?} {:?}", McpAuth::api_key("x-api-key", "bu_secret_1234"), bearer);
         assert!(!shown.contains("bu_secret_1234"), "{shown}");
-        assert!(mcp_post_request("http://api.example.com/v3/mcp", Some(McpAuth::api_key("x-api-key", "k")), None, None, &message).is_err(), "never over plain HTTP");
-        assert!(mcp_post_request("https://10.0.0.1/v3/mcp", Some(McpAuth::api_key("x-api-key", "k")), None, None, &message).is_err(), "never to a private address");
+        assert!(mcp_post_request("http://api.example.com/v3/mcp", Some(McpAuth::api_key("x-api-key", "k")), &BTreeMap::new(), None, None, &message).is_err(), "never over plain HTTP");
+        assert!(mcp_post_request("https://10.0.0.1/v3/mcp", Some(McpAuth::api_key("x-api-key", "k")), &BTreeMap::new(), None, None, &message).is_err(), "never to a private address");
+    }
+
+    /// A manifest's fixed headers, as a hosted server's messages carry them.
+    fn fixed() -> BTreeMap<String, String> {
+        BTreeMap::from([("x-split-writes".to_owned(), "true".to_owned())])
+    }
+
+    /// A manifest's fixed headers go beside the hub's own, on a message and
+    /// on a session's end; the sign-in's requests never take any.
+    #[test]
+    fn fixed_headers_go_beside_the_hubs_own_on_every_mcp_request() {
+        const AT: &str = "https://mcp.example.com/mcp";
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        let posted = mcp_post_request(AT, Some(McpAuth::bearer("at-1")), &fixed(), Some("srv-1"), Some("2025-06-18"), &ping).unwrap();
+        let sent: Vec<(&str, &str)> = posted.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        assert_eq!(
+            sent,
+            [("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("authorization", "Bearer at-1"), ("mcp-session-id", "srv-1"), ("mcp-protocol-version", "2025-06-18"), ("x-split-writes", "true")]
+        );
+        assert_eq!(posted.url, AT, "its address as it was");
+        let ended = mcp_delete_request(AT, Some(McpAuth::api_key("x-api-key", "key-1")), &fixed(), "srv-1").unwrap();
+        assert_eq!((ended.header("x-split-writes"), ended.header("x-api-key"), ended.header("mcp-session-id")), (Some("true"), Some("key-1"), Some("srv-1")));
+        assert_eq!(probe_request(AT).headers.len(), 2, "finding the sign-in sends none");
+    }
+
+    /// Checked again as a request is made, whoever handed them over: one
+    /// that may not be named, or that is there already, and nothing is sent.
+    #[test]
+    fn a_fixed_header_that_may_not_be_sent_stops_the_request() {
+        const AT: &str = "https://mcp.example.com/mcp";
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        let one = |name: &str, value: &str| BTreeMap::from([(name.to_owned(), value.to_owned())]);
+        let mut bad: Vec<BTreeMap<String, String>> = ["authorization", "Authorization", "x-api-key", "host", "content-type", "accept", "cookie", "transfer-encoding", "mcp-session-id", "MCP-Protocol-Version", "proxy-x", "sec-x", "X-Vendor"].iter().map(|name| one(name, "on")).collect();
+        bad.extend([one("x-a", "1\r\nx-evil: 1"), one("x-a", "{token}"), one("x-a", ""), one("x-a\r\nx-evil", "1"), (0..17).map(|n| (format!("x-vendor-{n}"), "on".to_owned())).collect()]);
+        for headers in &bad {
+            for auth in [None, Some(McpAuth::bearer("at-1")), Some(McpAuth::api_key("x-api-key", "key-1"))] {
+                assert!(mcp_post_request(AT, auth, headers, Some("srv-1"), Some("2025-06-18"), &ping).is_err(), "{headers:?}");
+                assert!(mcp_delete_request(AT, auth, headers, "srv-1").is_err(), "{headers:?}");
+            }
+            let mock = Mock::default().on("POST", AT, 200, &[("content-type", "application/json")], "{}");
+            assert!(block(mcp_post(&mock, AT, None, headers, None, None, &ping, 1024)).is_err());
+            assert!(block(mcp_post_answering(&mock, AT, None, headers, None, None, &ping, 1024, &Declines)).is_err());
+            block(mcp_delete(&mock, AT, None, headers, "srv-1"));
+            assert!(mock.seen().is_empty(), "nothing sent: {headers:?}");
+        }
+        // The second hold, on its own: never beside or in place of one the
+        // request carries, in any case, even one no list names.
+        for (on, name) in [("Authorization", "authorization"), ("x-api-key", "x-api-key"), ("mcp-session-id", "Mcp-Session-Id"), ("x-own", "X-Own"), ("accept", "host")] {
+            let mut headers = vec![(on.to_owned(), "its own".to_owned())];
+            assert!(add_new_headers(&mut headers, &one(name, "on")).unwrap_err().contains("sets itself"), "{name}");
+            assert_eq!(headers, [(on.to_owned(), "its own".to_owned())], "{name}");
+        }
+    }
+
+    /// A name or value HTTP cannot carry never reaches the wire, whatever
+    /// made the request.
+    #[tokio::test]
+    async fn a_header_http_cannot_carry_is_never_written() {
+        use tokio::io::AsyncReadExt;
+        for (name, value) in [("x-a", "1\r\nx-evil: 1"), ("x-a", "1\n"), ("x-a\r\nx-evil", "1"), ("x a", "1"), ("", "1")] {
+            let (ours, mut theirs) = tokio::io::duplex(4096);
+            let request = HttpRequest { method: "POST", url: "https://mcp.example.com/mcp".into(), headers: vec![(name.into(), value.into())], body: Vec::new() };
+            let why = exchange(ours, request, "mcp.example.com", "/mcp", RESPONSE_MOST, "mcp.example.com").await.unwrap_err();
+            assert!(why.contains("cannot be called") && !why.contains("evil"), "{why}");
+            let mut written = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), theirs.read_to_end(&mut written)).await.expect("let go").unwrap();
+            assert!(written.is_empty(), "{name:?}: {value:?}");
+        }
     }
 
     /// An API key's Read-only grant is held by its allowlist alone, whatever

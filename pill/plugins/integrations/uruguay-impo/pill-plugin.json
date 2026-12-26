@@ -89,6 +89,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Uruguay IMPO (read-only): read one article of a Uruguayan law by law number, year and article.",
     "recommend_when": "Use for Uruguayan national law: one article at a time by law number, year and article (Law 18.331 of 2008, art. 1), in Spanish. Article lookup only. Not search, site crawling or US courts (CourtListener).",

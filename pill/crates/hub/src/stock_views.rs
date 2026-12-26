@@ -494,6 +494,21 @@ mod tests {
         assert!(embedded().contains_key(&bundle_sha256(findings)));
     }
 
+    /// `build.rs` writes each file's text into the program as a literal.
+    #[test]
+    fn every_shipped_stock_view_carries_its_files_byte_for_byte() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("stock_views");
+        assert!(!STOCK_VIEWS.is_empty());
+        assert_eq!(STOCK_VIEWS.len(), STOCK_VIEW_PACKAGES.len());
+        for (view, package) in STOCK_VIEWS.iter().zip(STOCK_VIEW_PACKAGES) {
+            let dir = root.join(package.niche).join(package.slug);
+            assert_eq!(view.template_id, package.template_id);
+            for (file, carried) in [("index.html", view.html), ("sample.json", view.sample_json)] {
+                assert!(std::fs::read(dir.join(file)).unwrap() == carried.as_bytes(), "{}: {file}", view.template_id);
+            }
+        }
+    }
+
     #[test]
     fn a_package_off_its_niche_or_its_catalog_is_refused() {
         // A starter contract (`accounting.ledger@1`): BUDGET's own are a test catalog's.

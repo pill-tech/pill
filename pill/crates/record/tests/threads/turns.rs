@@ -573,3 +573,24 @@ fn a_turns_lease_wait_is_its_running_turns_alone_and_gone_once_handed_on_or_ende
     w.hub(ends(&writer, &next, HowEnded::Failed, Some("the account could not be leased"))).unwrap();
     assert_eq!(row(&w, &writer).lease_wait, None, "gone once the turn fails");
 }
+
+/// A steer with no turn to take it is refused, naming the tool that does
+/// send, and is never sent for the caller: nothing waits and no turn is
+/// wanted.
+#[test]
+fn a_steer_to_an_idle_thread_names_thread_send_and_sends_nothing() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    let thread = w.thread(Some(&p), "Worker");
+    let before = row(&w, &thread);
+    let steer = Command::ThreadSteer(ThreadText { thread: thread.clone(), text: "Look here".into(), mentions: Vec::new(), execution_target: None, draft: None });
+    for by in [w.member(), World::agent(&thread)] {
+        match w.refused(by, steer.clone()) {
+            Rejected::Conflict { reason } => assert_eq!(reason, "no turn is running in this thread; send the message instead (`thread_send`)"),
+            other => panic!("{other:?}"),
+        }
+    }
+    let after = row(&w, &thread);
+    assert!(after.queued.is_empty() && after.turn.is_none(), "{after:?}");
+    assert_eq!((after.state, after.rev), (before.state, before.rev), "nothing changed");
+}

@@ -54,6 +54,7 @@ async fn main() {
     let request = RunRequest {
         mcp: None,
         prompt,
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

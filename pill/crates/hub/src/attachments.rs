@@ -491,7 +491,7 @@ pub struct Wanted<'a> {
 }
 
 /// Fetches a file through its channel's plugin into a staging file in
-/// `staging` (the plugin's own `tmp`), then stores it by content under
+/// `staging` (the host's own, which no plugin writes), then stores it by content under
 /// `root`. The staging file is always removed. `max_bytes` is cut to the
 /// plugin's own `media_bytes`.
 ///
@@ -3991,7 +3991,7 @@ mod tests {
     }
 
     fn queued_with(attachments: Vec<AttachmentMeta>) -> pill_proto::QueuedMessage {
-        pill_proto::QueuedMessage { id: "m1".into(), text: "look".into(), by: pill_proto::Actor::Hub, at: 0, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, attached: None }
+        pill_proto::QueuedMessage { id: "m1".into(), text: "look".into(), by: pill_proto::Actor::Hub, at: 0, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None }
     }
 
     #[test]

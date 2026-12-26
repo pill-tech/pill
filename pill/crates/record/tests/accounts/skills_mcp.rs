@@ -197,7 +197,7 @@ fn a_sandboxs_node_is_never_named_as_a_machine() {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
     let provider = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let boxed = node(&mut w, "bt-1f2e", 9);
-    w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None })).unwrap();
     let mut named = create("notes", vec![skill_md()]);
     named.access = Some(AccessPolicy { audience: AudienceScope::All, runtime: RuntimeScope::Scoped { nodes: NodeScope::Specific { nodes: vec![boxed.clone()] }, sandboxes: false, vms: false } });
     invalid(w.refused(w.member(), Command::SkillCreate(named)), "`sandboxes`");

@@ -97,7 +97,7 @@ const never = () => assert.fail("not called here");
 const PLACES = [
   { name: "HtmlView's Dark or Light", path: "viz/HtmlView.tsx", from: "function useDark()", to: "return dark;\n}", back: "useDark", start: (f) => f(), holds: 1 },
   { name: "HtmlView's phone width", path: "viz/HtmlView.tsx", from: "function usePhone()", to: "return on;\n}", given: () => ({ PHONE_MAX: 700 }), back: "usePhone", start: (f) => f(), holds: 1 },
-  { name: "HtmlView's stage", path: "viz/HtmlView.tsx", from: "let stageWatch:", to: "stageWatch?.disconnect());", given: () => ({ setStageW: never }), back: "watchStage", start: (f) => f(el()), holds: 1 },
+  { name: "HtmlView's stage", path: "viz/HtmlView.tsx", from: "let stageWatch:", to: "stageWatch?.disconnect());", given: () => ({ setStageW: never, putMiddle: never }), back: "watchStage", start: (f) => f(el()), holds: 1 },
   {
     name: "HtmlView's frame",
     path: "viz/HtmlView.tsx",

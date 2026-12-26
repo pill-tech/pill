@@ -70,11 +70,12 @@ test("UX-03 Row.tsx: a still row's #channel is words (its tap opens the thread, 
 
 test("UX-17: the rail's open button carries a bar at the rail's edge (a desktop, an iPad) or under it (a phone), never a dot", () => {
   assert.match(APP, /\.bd \.app\.r27>\.rail>button\[aria-current\]\{color:var\(--text\);background:var\(--control-g\)\}/);
-  const bar = /\.bd \.app\.r27>\.rail>button\[aria-current\]:not\(\.dpb\)::before\{([^}]*)\}/.exec(APP)?.[1];
+  // Said once for the tile and for its mark on the way to another (Wave N9d-2, kit/motion.ts `glideMark`).
+  const bar = /\.bd \.app\.r27>\.rail>:is\(button\[aria-current\]:not\(\.dpb\),\[data-u-mark=mark\]\)::before\{([^}]*)\}/.exec(APP)?.[1];
   assert.ok(bar, "the bar");
   assert.match(bar, /left:calc\(\(100% - var\(--u-rail,52px\)\) \/ 2\)/);
   assert.match(bar, /width:3px;height:20px/);
-  const phone = /\.bd \.app\.r27\.phn>\.rail>button\[aria-current\]:not\(\.dpb\)::before\{([^}]*)\}/.exec(APP)?.[1];
+  const phone = /\.bd \.app\.r27\.phn>\.rail>:is\(button\[aria-current\]:not\(\.dpb\),\[data-u-mark=mark\]\)::before\{([^}]*)\}/.exec(APP)?.[1];
   assert.ok(phone, "the phone's bar");
   assert.match(phone, /bottom:1px;left:50%;width:16px;height:3px/);
   // Never a circle: no 50% radius, no equal small width and height.

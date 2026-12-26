@@ -1055,6 +1055,7 @@ async fn a_message_that_waited_days_for_its_machine_goes_once_when_woken() {
         request: zeron_proto::RunRequest {
             mcp: None,
             prompt: prompt.into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

@@ -86,6 +86,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read and search Gmail", "Read Drive files, Docs, Sheets and Slides", "Read Calendar events and availability", "Read Chat spaces, members and messages", "Read Tasks and contacts"],
+      "standard": ["Read Gmail, Drive, Calendar, Chat, Tasks and contacts", "Draft, send, label and trash mail", "Create, edit and share Drive files", "Create, change and delete Calendar events and Tasks", "Send Chat messages, add spaces and manage members"]
+    },
     "fields": [
       {
         "name": "client_id",
@@ -181,7 +185,9 @@
       "Google's Workspace AI tools terms: use what you read only for the task at hand; never copy Workspace content into the wiki, the board, Memory or a rule; keep derived notes 30 days at most and nothing once the profile is disconnected.",
       "Google asks the member before sending mail or Chat messages, sharing files, changing Chat members and deleting events or tasks, and Pill brings that ask to Inbox. It may not ask (a saved approval skips it for 90 days; a work account's admin decides), and trash and spam moves are never asked about: say exactly what will be sent, shared or deleted, and to whom, and confirm with the member first.",
       "Never create Gmail filters or forwarding: Pill never asks Google for that access.",
-      "Read-only profiles hold Google's read-only access alone and list read tools only: never try to write there."
+      "Read-only profiles hold Google's read-only access alone and list read tools only: never try to write there.",
+      "Sending mail, replying, and new events with attendees are held for Inbox: raise an outward_draft ask first (an invite with Start, End and Time zone facts). Once the member approves it, call send_message (replyThreadId to reply) or create_event with the argument _pill_outward_draft {\"ask\": \"<ask id>\", \"part\": \"<part id>\"} naming it: Pill sends that draft and its files, whatever else the call says, once. A call that names none is refused. Forwarding and RSVPs are refused. Changing or deleting an event emails its guests by default: it runs only with notificationLevel NONE, adding no one.",
+      "In an outward_draft for this integration, from_label is a display name only (Pill Ops), never an email address: Pill may not know which address this sign-in sends as, and then refuses an approved draft that shows one, wasting the approval."
     ]
   },
   "permissions": {

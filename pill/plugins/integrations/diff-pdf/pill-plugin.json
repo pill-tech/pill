@@ -57,6 +57,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "diff-pdf: tell whether two PDFs differ and write a PDF highlighting every changed page.",
     "recommend_when": "Use to see what changed between two versions of a PDF, such as contract redlines or a revised report: says whether they differ and writes a PDF highlighting every changed page. Not for merging or splitting PDFs (QPDF).",

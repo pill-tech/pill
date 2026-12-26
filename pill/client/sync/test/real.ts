@@ -48,6 +48,9 @@ export class RealHub {
         PILL_HUB_CLIENTS: "127.0.0.1:0",
         // Never asks releases.pill.dev for a release.
         PILL_HUB_RELEASE_CHECK_MS: "0",
+        // Several devices paired from the command line, which a hub otherwise takes for the first alone
+        // (crates/hub/src/socket.rs). For demos and tests: no real hub sets it.
+        PILL_HUB_DEMO_SEATS: "1",
         ...env,
       }),
       stdio: ["ignore", "ignore", "pipe"],

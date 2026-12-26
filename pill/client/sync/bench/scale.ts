@@ -494,7 +494,7 @@ class Hub {
     if (!made.ok) throw new Error(`init: ${JSON.stringify(made)}`);
     this.member = made.owner;
     this.child = spawn(this.program, ["run"], {
-      env: cleanEnv({ PILL_HUB_DATA: this.data, PILL_HUB_NODES: "127.0.0.1:0", PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: "127.0.0.1:0", PILL_HUB_RELEASE_CHECK_MS: "0", ...extra }),
+      env: cleanEnv({ PILL_HUB_DATA: this.data, PILL_HUB_NODES: "127.0.0.1:0", PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: "127.0.0.1:0", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_DEMO_SEATS: "1" /* many devices paired from the command line: demos and tests alone */, ...extra }),
       stdio: ["ignore", "ignore", "pipe"],
     });
     this.child.stderr!.on("data", (d) => {

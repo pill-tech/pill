@@ -46,6 +46,25 @@
   min-width: 0;
   min-height: 0;
 }
+/* It is the reader that stood beside the list, never drawn again (Files.tsx `whole`): every box around it gives it the
+   whole pane. */
+.fx-page.dlv-page > .fx-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+.fx-page.dlv-page > .fx-body > .fx-split.on {
+  grid-template-columns: minmax(0, 1fr);
+}
+.fx-page.dlv-page > .fx-body > .fx-split.on > .fx-read {
+  border-inline-start: 0;
+}
+.fx-page.dlv-page .fx-read > .dlv {
+  border-radius: 0;
+}
 .fx .u-bar-tools .u-kbd,
 .fx-goto-b .u-kbd {
   margin-inline-start: 4px;

@@ -83,6 +83,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Opengrep: local static analysis (SAST) with your own Semgrep-syntax rules; JSON/SARIF findings, taint tracking.",
     "recommend_when": "Use to find security bugs in source code with pattern or taint rules you write or keep in the repo, and to test those rules. Not for dependency CVEs (OSV-Scanner, Trivy) or leaked secrets in git history (Betterleaks).",

@@ -2352,16 +2352,30 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   });
   createEffect(
     compareKey,
-    (key) => {
-      if (!key) return;
+    (key, was) => {
+      if (!key) {
+        // Stepped onto a change with no cells of its own (a sheet's new name): the last one's mark goes, on both sides.
+        // Out of Compare, what is picked is the reader's.
+        if (was && untrack(() => props.placement) === "compare") {
+          void commitDraft();
+          shiftFrom = null;
+          setSel(null);
+        }
+        return;
+      }
       const target = JSON.parse(key) as { sheet_name: string; range: string };
       // `parseRange` counts from 1, the grid from 0; a whole row or column marks its first cell (`anchorCell`).
       const whole = parseRange(target.range);
       const at = anchorCell(target.range);
       const range = whole ? { r0: whole.r0 - 1, c0: whole.c0 - 1, r1: whole.r1 - 1, c1: whole.c1 - 1 } : at ? { r0: at.r, c0: at.c, r1: at.r, c1: at.c } : null;
       const s = untrack(sheets).find((x) => x.name === target.sheet_name) ?? (target.sheet_name ? undefined : untrack(sheet));
-      if (!range || !s) return;
+      if (!range) return;
       void commitDraft();
+      // A sheet this side has not (renamed, or added since): nothing here is the change, so the last one's mark goes.
+      if (!s) {
+        shiftFrom = null;
+        return void setSel(null);
+      }
       const go = () => {
         shiftFrom = null;
         setSel({ r0: range.r0, c0: range.c0, r1: range.r1, c1: range.c1 });

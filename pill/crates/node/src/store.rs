@@ -783,6 +783,11 @@ pub struct MessageRow {
     /// (whose order brings its prompt anew). Never to be given to the
     /// engine from a row whose turn is over.
     pub prompt: String,
+    /// The message's own words at the end of [`Self::prompt`], with its
+    /// files named after them ([`crate::drive`]'s `own_words`): what goes to
+    /// the engine apart from what Pill put before them. Never kept: a
+    /// message read back is given as the one text its prompt is.
+    pub words: Option<String>,
     pub steer: bool,
     pub model: Option<String>,
     /// The roles, models or projects it tags, as the hub sent them, in JSON.
@@ -3903,6 +3908,7 @@ impl Store {
             sender: row.get(1)?,
             text: row.get(2)?,
             prompt: row.get(3)?,
+            words: None,
             steer: row.get::<_, i64>(4)? != 0,
             model: row.get(5)?,
             mentions: row.get(6)?,
@@ -5154,7 +5160,7 @@ mod tests {
         let mut ids = IdGen::new();
         let a = row(&mut ids);
         store.add_thread(&a).unwrap();
-        let message = MessageRow { id: "m1".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = MessageRow { id: "m1".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
         store.add_message(&a.thread, &message).unwrap();
         assert!(!store.message_answered(&a.thread, "m1").unwrap());
         store.run_refused(&a.thread, "m1").unwrap();
@@ -5173,7 +5179,7 @@ mod tests {
         let a = row(&mut ids);
         store.add_thread(&a).unwrap();
         for id in ["ran", "cut"] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
             store.add_message(&a.thread, &message).unwrap();
         }
         // "cut"'s turn was cut; a turn answered both.
@@ -5416,7 +5422,7 @@ mod tests {
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert_eq!(store.message(&thread, "old").unwrap().unwrap().mentions, "[]");
         let tags = r#"[{"kind":"model","model":"Opus","harness":"claude"}]"#;
-        let message = MessageRow { id: "new".into(), sender: "{}".into(), text: "Ask @Opus".into(), prompt: "[Tagged in this message]\n\nAsk @Opus".into(), steer: false, model: None, mentions: tags.into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = MessageRow { id: "new".into(), sender: "{}".into(), text: "Ask @Opus".into(), prompt: "[Tagged in this message]\n\nAsk @Opus".into(), words: None, steer: false, model: None, mentions: tags.into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
         store.add_message(&thread, &message).unwrap();
         let back = store.message(&thread, "new").unwrap().unwrap();
         assert_eq!((back.text.as_str(), back.mentions.as_str()), ("Ask @Opus", tags));
@@ -5445,7 +5451,7 @@ mod tests {
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert_eq!(store.message(&thread, "old").unwrap().unwrap().ephemeral, None);
         for (id, ephemeral) in [("durable", Some(false)), ("reminder", Some(true))] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
             store.add_message(&thread, &message).unwrap();
             assert_eq!(store.message(&thread, id).unwrap().unwrap().ephemeral, ephemeral);
         }
@@ -5472,7 +5478,7 @@ mod tests {
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let old = store.message(&thread, "old").unwrap().unwrap();
         assert_eq!((old.via, old.in_app), (None, false));
-        let row = |id: &str, via: Option<&str>, in_app: bool| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: via.map(str::to_owned), in_app, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let row = |id: &str, via: Option<&str>, in_app: bool| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: via.map(str::to_owned), in_app, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
         store.add_message(&thread, &row("texted", Some("iMessage"), false)).unwrap();
         store.add_message(&thread, &row("typed", None, true)).unwrap();
         let texted = store.message(&thread, "texted").unwrap().unwrap();
@@ -5510,7 +5516,7 @@ mod tests {
         let old = store.message(&thread, "old").unwrap().unwrap();
         assert_eq!((old.via.as_deref(), old.via_from, old.sender_name), (Some("iMessage"), None, None));
         let from = serde_json::to_string(&pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550199".into() }).unwrap();
-        let row = |id: &str, steer: bool, via_from: Option<String>, sender_name: Option<&str>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: Some("iMessage".into()), in_app: false, attachments: Vec::new(), via_from, sender_name: sender_name.map(str::to_owned), silent: false, attached: None };
+        let row = |id: &str, steer: bool, via_from: Option<String>, sender_name: Option<&str>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: Some("iMessage".into()), in_app: false, attachments: Vec::new(), via_from, sender_name: sender_name.map(str::to_owned), silent: false, attached: None };
         store.add_message(&thread, &row("named", false, Some(from.clone()), Some("~Maya"))).unwrap();
         store.add_message(&thread, &row("nameless", false, Some(from.clone()), None)).unwrap();
         store.add_message(&thread, &row("steered", true, Some(from.clone()), Some("Maya"))).unwrap();
@@ -5542,7 +5548,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert!(!store.message(&thread, "old").unwrap().unwrap().silent, "none kept before was silent");
-        let row = |id: &str, silent: bool| MessageRow { id: id.into(), sender: "{}".into(), text: "/compact".into(), prompt: "/compact".into(), steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent, attached: None };
+        let row = |id: &str, silent: bool| MessageRow { id: id.into(), sender: "{}".into(), text: "/compact".into(), prompt: "/compact".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent, attached: None };
         store.add_message(&thread, &row("compact", true)).unwrap();
         store.add_message(&thread, &row("said", false)).unwrap();
         assert!(store.message(&thread, "compact").unwrap().unwrap().silent);
@@ -5570,7 +5576,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert_eq!(store.message(&thread, "old").unwrap().unwrap().attached, None, "one kept before says nothing");
-        let row = |id: &str, steer: bool, attached: Option<bool>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached };
+        let row = |id: &str, steer: bool, attached: Option<bool>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached };
         store.add_message(&thread, &row("yes", false, Some(true))).unwrap();
         store.add_message(&thread, &row("no", false, Some(false))).unwrap();
         store.add_message(&thread, &row("unsaid", false, None)).unwrap();
@@ -5597,7 +5603,7 @@ mod tests {
         let mut ids = IdGen::new();
         let a = row(&mut ids);
         store.add_thread(&a).unwrap();
-        let message = MessageRow { id: "s1".into(), sender: "{}".into(), text: "steer".into(), prompt: "steer".into(), steer: true, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = MessageRow { id: "s1".into(), sender: "{}".into(), text: "steer".into(), prompt: "steer".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
         store.add_message(&a.thread, &message).unwrap();
         store.append(&a.thread, &[(1, 0, "s1 piece".into())], &["s1".into()], &[], &[], r#"{"seq":1,"early_steers":["s1"]}"#).unwrap();
         assert!(store.seen(&a.thread).unwrap().contains("s1"));
@@ -5670,7 +5676,7 @@ mod tests {
         assert!(store.message(&thread, "old").unwrap().unwrap().attachments.is_empty());
         let files = vec!["/n/staged/a.png".to_owned(), "/n/staged/b.jpg".to_owned()];
         for (id, steer) in [("turn", false), ("steer", true)] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: files.clone(), via_from: None, sender_name: None, silent: false, attached: None };
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: files.clone(), via_from: None, sender_name: None, silent: false, attached: None };
             store.add_message(&thread, &message).unwrap();
             assert_eq!(store.message(&thread, id).unwrap().unwrap().attachments, files, "{id}");
         }
@@ -7543,6 +7549,7 @@ mod tests {
             sender: "{\"kind\":\"member\"}".into(),
             text: format!("text of {id}"),
             prompt: format!("the opening, then the text of {id}"),
+            words: None,
             steer,
             model: Some("m".into()),
             mentions: "[\"hive\"]".into(),

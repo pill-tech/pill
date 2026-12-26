@@ -72,6 +72,7 @@ pub(crate) fn add_wake(
         state: WakeState::Pending,
         fired_at: None,
         from_routine,
+        local_key: crate::reduce::direct::by_local_key(ctx)?,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -385,6 +386,8 @@ struct WakeDelivery {
     text: String,
     /// The routine whose run's doing the wake fired on (invariant 9).
     from_routine: Option<RoutineId>,
+    /// It was set with the hub's local key alone ([`Wake::local_key`]).
+    local_key: bool,
     /// Told already, in the change that fired it, of what fired it (an
     /// ask's answer, to the thread that asked): no wake message is said,
     /// only the runner is kicked when that told message joined one
@@ -522,6 +525,7 @@ fn fire_wake_as(
             if let Some(routine) = &wake.from_routine {
                 it.from_routine = Some(routine.clone());
             }
+            it.local_key |= wake.local_key;
             // Back from a park: the park is over, so its other wakes go
             // (one stacked by `wake.set`, the time half of a park whose
             // event came first), never to bring it back again later. What
@@ -562,6 +566,7 @@ fn fire_wake_as(
                 thread: row.id,
                 wake: wake.id,
                 item: Some(it.id),
+                local_key: wake.local_key,
                 event: event.map(str::to_owned),
                 due_at: wake.due_at,
                 thing: thing.map(|t| t.id.clone()),
@@ -618,6 +623,7 @@ fn fire_wake_as(
                 quiet: told == Some(&thread),
                 text: wake_text(&wake, event, thing),
                 thread,
+                local_key: wake.local_key,
                 wake: wake.id,
                 item: None,
                 event: event.map(str::to_owned),
@@ -682,6 +688,10 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
     if group.len() > 1 {
         detail["wakes"] = json!(group.iter().map(|d| &d.wake).collect::<Vec<_>>());
     }
+    let local_key = group.iter().any(|d| d.local_key);
+    if local_key {
+        detail["local_key"] = json!(true);
+    }
     if group.iter().all(|d| d.quiet) {
         return kick_told(ctx, row, detail);
     }
@@ -720,6 +730,7 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
             let message = &mut row.queued[at];
             message.text.push('\n');
             message.text.push_str(&text);
+            message.local_key |= local_key;
             // A wake on a routine's run's doing makes all of it that run's.
             if message.from_routine.is_none() {
                 message.from_routine = mark;
@@ -751,6 +762,7 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
                 job_ended: Vec::new(),
                 execution_target: None,
                 directed_by: None,
+                local_key,
                 attached: Some(false),
             };
             row.queued.push(message.clone());
@@ -3645,7 +3657,9 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
     // one that started or asked for it; never one only watching it, nor
     // the thread it ran in when another started it), and never on a
     // routine's run's doing.
-    let directed = match (&mark, ctx.get::<Job>(job.as_str())?) {
+    let started = ctx.get::<Job>(job.as_str())?;
+    let local_key = started.as_ref().is_some_and(|started| started.local_key);
+    let directed = match (&mark, started) {
         (None, Some(started)) if started.notify_thread.as_ref() == Some(&row.id) => crate::reduce::direct::back_to_asker(ctx, &row, started.directed_by.as_ref())?,
         _ => None,
     };
@@ -3657,6 +3671,7 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
                 message.job_ended.push(entry);
             }
             message.text = job_ended_text(ctx, &message.job_ended)?;
+            message.local_key |= local_key;
             if message.from_routine.is_none() {
                 message.from_routine = mark;
             }
@@ -3687,6 +3702,7 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
                 job_ended: entries,
                 execution_target: None,
                 directed_by: directed,
+                local_key,
                 attached: Some(false),
             };
             let id = message.id.clone();
@@ -7838,6 +7854,8 @@ fn tell_owner(ctx: &mut Ctx, owner: &Thread, item: &ItemId, lines: &[&str]) -> R
     }
     match at {
         Some(at) => {
+            // Told on the hub's local key's doing, what it joins is held too.
+            row.queued[at].local_key |= crate::reduce::direct::by_local_key(ctx)?;
             for line in &fresh {
                 row.queued[at].text.push('\n');
                 row.queued[at].text.push_str(line);
@@ -7991,9 +8009,11 @@ fn retell_owner_lines(ctx: &mut Ctx, event: &Event) -> R<()> {
     }
     let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
     let acting_for = ctx.acting_for.take();
+    let local_key = ctx.local_key;
     let done = tell_on(ctx, &project, &owner, &told);
     ctx.actor = by;
     ctx.acting_for = acting_for;
+    ctx.local_key = local_key;
     done
 }
 
@@ -8001,8 +8021,11 @@ fn retell_owner_lines(ctx: &mut Ctx, event: &Event) -> R<()> {
 /// `owner` ([`retell_owner_lines`], which acts as the hub).
 fn tell_on(ctx: &mut Ctx, project: &ProjectId, owner: &ThreadId, told: &[QueuedMessage]) -> R<()> {
     let mut work = None;
+    let local_key = ctx.local_key;
     for message in told {
         ctx.acting_for = message.from_routine.clone();
+        // What went back to the hub's local key does wherever it is told on.
+        ctx.local_key = local_key || message.local_key;
         for (id, line) in owner_lines(&message.text) {
             let Some(item) = ctx.get::<Item>(id.as_str())? else { continue };
             let settled = !matches!(item.state, ItemState::Open | ItemState::Later);
@@ -8381,7 +8404,7 @@ pub(crate) fn tell_ask_thread(ctx: &mut Ctx, thread: &ThreadId, lines: &[&str], 
         // (never a contact's thread, nor one a routine opened,
         // `direct::of_message`).
         if approving && matches!(ctx.actor, Actor::Member { .. }) && row.state != ThreadState::Archived {
-            let directed = crate::reduce::direct::of_message(&row, &ctx.actor.clone());
+            let directed = crate::reduce::direct::of_message(&row, &ctx.actor.clone(), ctx.local_key);
             return told_carrying(ctx, thread, lines, true, attachments, directed);
         }
         return queue_told_all_with_attachments(ctx, thread, lines, attachments);
@@ -8585,10 +8608,14 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
     // On a project's check-in or an outcome's worker, joined only to one
     // of the same routine's run (or of none): a routine's word never makes
     // other items' work its run, nor waits in a person's or the hub's turn.
+    // Told on the doing of someone who showed the hub's local key alone, it
+    // is no better than what they send themselves.
+    let local_key = crate::reduce::direct::by_local_key(ctx)?;
     match told_open_for(&row, mark.as_ref()) {
         Some(at) => {
             let message = &mut row.queued[at];
             message.text.push_str(&lines);
+            message.local_key |= local_key;
             for att in attachments {
                 if !message.attachments.iter().any(|kept| kept.id == att.id) {
                     message.attachments.push(att.clone());
@@ -8630,6 +8657,7 @@ fn push_told(ctx: &mut Ctx, row: &mut Thread, text: String, attachments: &[Attac
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,
+        local_key: crate::reduce::direct::by_local_key(ctx)?,
         attached: Some(false),
     };
     row.queued.push(message.clone());
@@ -8847,6 +8875,7 @@ fn open_hub_thread(
         routine_hold: None,
         granted_threads: Vec::new(),
         let_go_turn: None,
+        local_key: false,
         reply_on: None,
         turn_reply_on: None,
         peer_turn: false,
@@ -14384,7 +14413,17 @@ pub(crate) fn try_start_worker(ctx: &mut Ctx, item: &Item, role: &Role, trigger:
         WorkerStart::Batch { .. } => Some(ctx.actor.clone()),
         WorkerStart::Hub => placed_by_of(ctx.get::<Item>(item.id.as_str())?.as_ref().unwrap_or(item)),
     };
+    // Whether the work goes back to the hub's local key: as the item is
+    // stored, or as a batch's caller is, read before the start runs as the
+    // hub. Everything the start makes is marked so (`direct::by_local_key`).
+    let local_key = ctx.get::<Item>(item.id.as_str())?.map_or(item.local_key, |row| row.local_key)
+        || match how {
+            WorkerStart::Batch { .. } => crate::reduce::direct::by_local_key(ctx)?,
+            WorkerStart::Hub => false,
+        };
     let mark = Mark::take(ctx)?;
+    let local_key_was = ctx.local_key;
+    ctx.local_key |= local_key;
     let acting_for = match routine {
         Some(routine) => ctx.acting_for.replace(routine),
         None => ctx.acting_for.clone(),
@@ -14397,6 +14436,7 @@ pub(crate) fn try_start_worker(ctx: &mut Ctx, item: &Item, role: &Role, trigger:
     });
     ctx.actor = by;
     ctx.acting_for = acting_for;
+    ctx.local_key = local_key_was;
     match made {
         Ok(thread) => {
             if !by_hub {
@@ -14548,6 +14588,7 @@ fn start_as_hub(ctx: &mut Ctx, create: &pill_proto::command::ThreadCreate, text:
         job_ended: Vec::new(),
         execution_target: None,
         directed_by: None,
+        local_key: crate::reduce::direct::by_local_key(ctx)?,
         attached: Some(false),
     };
     row.queued.push(message.clone());
@@ -16451,6 +16492,7 @@ mod wake_line_tests {
             state: WakeState::Pending,
             fired_at: None,
             from_routine: None,
+            local_key: false,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }

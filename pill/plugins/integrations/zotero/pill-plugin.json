@@ -145,6 +145,8 @@
       "--help"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Zotero (read-only MCP): search the member's library, read an item's metadata and its saved full text.",
     "recommend_when": "Use when the member asks about papers in their own Zotero library: find what they saved on a topic, pull an item's citation details, or read its indexed full text to quote or summarize. Not for finding new papers (OpenAlex).",

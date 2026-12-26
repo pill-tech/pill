@@ -122,20 +122,14 @@ fn same(kept: &(String, Vec<String>, Vec<String>, String)) -> (String, Vec<Strin
     (kept.0.clone(), kept.1.clone(), kept.2.clone())
 }
 
-/// Held by every test here that probes. The probe folders are named by
-/// the process, so under `cargo test` a sibling test's probe still running
-/// would read as one left behind.
-static PROBING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// The throwaway folders of this process's probes still on disk.
-fn probe_folders() -> Vec<PathBuf> {
-    let mine = format!("pill-probe-{}-", std::process::id());
-    std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(&mine)).map(|entry| entry.path()).collect()
+/// The throwaway folders of a hub's probes still on disk.
+fn probe_folders(data: &Path) -> Vec<PathBuf> {
+    let probes = |entry: &std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with("probe-");
+    std::fs::read_dir(data.join(pill_plugin::host::HOST_FOLDER)).into_iter().flatten().flatten().filter(probes).map(|entry| entry.path()).collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_check_tries_what_was_pasted_and_keeps_nothing_whatever_it_finds() {
-    let _probing = PROBING.lock().await;
     let h = Hubbed::start("channel-check").await;
     let dir = package(&h.scratch.dir);
     let install = pill_hub::channels::install_of(&Package::open(&dir).unwrap(), PluginSource::File { path: dir.display().to_string() }).unwrap();
@@ -156,7 +150,7 @@ async fn a_check_tries_what_was_pasted_and_keeps_nothing_whatever_it_finds() {
     let after = h.kept().await;
     assert_eq!(same(&after), same(&before), "a passed check keeps nothing");
     assert!(!after.3.contains(token), "the key is written nowhere");
-    assert!(probe_folders().is_empty(), "the probe's folder is gone: {:?}", probe_folders());
+    assert!(probe_folders(&h.data).is_empty(), "the probe's folder is gone: {:?}", probe_folders(&h.data));
     // Told again (the same id), it checks again: never a record's replay.
     let again = h.check("check-2", json!({ "plugin": PLUGIN, "secrets": [{ "name": "token", "value": token }] })).await;
     assert_eq!(again["ok"], true);
@@ -191,12 +185,11 @@ async fn a_check_tries_what_was_pasted_and_keeps_nothing_whatever_it_finds() {
     let refused = h.hub.way.apply(Envelope::new("check-7".to_owned(), thread, command)).await;
     assert!(matches!(refused, Err(Rejected::MembersOnly { .. })), "{refused:?}");
     assert_eq!(h.names(), names);
-    assert!(probe_folders().is_empty(), "every probe's folder is gone: {:?}", probe_folders());
+    assert!(probe_folders(&h.data).is_empty(), "every probe's folder is gone: {:?}", probe_folders(&h.data));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_address_the_plugin_may_not_reach_is_said_at_its_field_never_as_refused_keys() {
-    let _probing = PROBING.lock().await;
     let h = Hubbed::start("channel-check-blocked").await;
     let dir = package(&h.scratch.dir);
     // As the built-in channels do: a 403 from its address reads as keys
@@ -265,6 +258,37 @@ async fn pairing_right_after_a_channel_is_added_waits_for_it_to_start_and_says_w
     h.feed("remove", "channel.remove", json!({ "channel": "Line" })).await.expect("removed");
 }
 
+/// An address on this machine that keeps the paths it is asked for: how a
+/// plugin, which writes nowhere a test could look, says what it did.
+struct Told {
+    url: String,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Told {
+    fn start() -> Told {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let kept = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut lines = std::io::BufReader::new(&stream).lines().map_while(Result::ok);
+                let path = lines.next().and_then(|line| line.split(' ').nth(1).map(str::to_owned)).unwrap_or_default();
+                for _ in lines.take_while(|line| !line.is_empty()) {}
+                kept.lock().unwrap().push(path);
+                let _ = (&stream).write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        Told { url, asked }
+    }
+
+    fn times(&self, path: &str) -> usize {
+        self.asked.lock().unwrap().iter().filter(|asked| *asked == path).count()
+    }
+}
+
 /// The legacy webhook fixture, its claim a phrase taken when `claim.json` is written to
 /// its folder, and what it reads in written to `emit.json` there, as a
 /// provider read again after a restart.
@@ -280,18 +304,21 @@ fn claiming(dir: &Path, id: &str) -> PathBuf {
         "  async pair_start() { return { show: { kind: \"code\", value: \"pill-amber-cove-krtv\", code: \"pill-amber-cove-krtv\" } }; },\n",
         "  async pair_finish() { const file = `${config.data_dir}/claim.json`; for (let i = 0; i < 100; i++) { try { const claim = JSON.parse(readFileSync(file, \"utf8\")); unlinkSync(file); return claim; } catch {} await new Promise((done) => setTimeout(done, 100)); } return { paired: false }; },\n",
     );
-    // Each health asked in a check leaves a mark in the setting `marks`;
-    // each asked of a running channel, one in the setting `asks`.
+    // Each health is told to the address in the setting `tell` ([`Told`]):
+    // at `/mark` when asked in a check, at `/ask` of a running channel.
     let marked = concat!(
         "  async health() {\n",
-        "    if (config?.check_only && config.settings?.marks) writeFileSync(`${config.settings.marks}/${process.pid}`, \"\");\n",
-        "    if (!config?.check_only && config?.settings?.asks) writeFileSync(`${config.settings.asks}/${process.pid}-${Date.now()}-${Math.random()}`, \"\");\n",
+        "    if (config?.settings?.tell) {\n",
+        "      const { connect } = await import(\"node:net\");\n",
+        "      const [proxy, to] = [new URL(process.env.HTTP_PROXY), new URL(config.settings.tell)];\n",
+        "      await new Promise((done) => { const socket = connect(Number(proxy.port), proxy.hostname, () => socket.write(`GET ${to.origin}/${config.check_only ? \"mark\" : \"ask\"} HTTP/1.1\\r\\nHost: ${to.host}\\r\\n\\r\\n`)); socket.once(\"data\", () => (done(), socket.destroy())); socket.on(\"error\", done); });\n",
+        "    }\n",
     );
     let patched = main
         .replacen("import { createWriteStream,", "import { unlinkSync, createWriteStream,", 1)
         .replacen("const handlers = {\n", handlers, 1)
         .replacen("  async health() {\n", marked, 1);
-    assert!(patched.contains("unlinkSync, createWriteStream") && patched.contains("emit.json") && patched.contains("settings.marks"), "the fixture was patched");
+    assert!(patched.contains("unlinkSync, createWriteStream") && patched.contains("emit.json") && patched.contains("settings.tell"), "the fixture was patched");
     std::fs::write(to.join("main.mjs"), patched).unwrap();
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(from.join("pill-plugin.json")).unwrap()).unwrap();
     for field in manifest["auth"].as_array_mut().unwrap() {
@@ -302,6 +329,7 @@ fn claiming(dir: &Path, id: &str) -> PathBuf {
     manifest["id"] = json!(id.replace('-', "."));
     manifest["name"] = json!(format!("Example ({id})"));
     manifest["features"] = json!(["pairing"]);
+    manifest["permissions"]["network"].as_array_mut().unwrap().push(json!("127.0.0.1"));
     assert_eq!(manifest["capabilities"]["check_only"], true, "the fixture honours a check as shipped");
     std::fs::write(to.join("pill-plugin.json"), manifest.to_string()).unwrap();
     to
@@ -410,16 +438,12 @@ async fn a_channel_moved_to_another_plugin_carries_none_of_the_old_ones_keys_or_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_one_reader_channel_checked_on_its_own_keys_is_answered_live_and_nothing_is_started() {
-    let _probing = PROBING.lock().await;
     let h = Hubbed::start("one-reader").await;
     // As WhatsApp: one reader a key, a second cuts the first off.
     let dir = claiming(&h.scratch.dir, "dev-pill-whatsapp");
     install_built_in(&h, &dir).await;
-    let marks = h.scratch.dir.join("marks");
-    std::fs::create_dir_all(&marks).unwrap();
-    let asks = h.scratch.dir.join("asks");
-    std::fs::create_dir_all(&asks).unwrap();
-    let settings = json!({ "marks": marks.display().to_string(), "asks": asks.display().to_string() });
+    let told = Told::start();
+    let settings = json!({ "tell": told.url });
     h.feed("add", "channel.add", json!({ "name": "WA", "plugin": "dev.pill.whatsapp", "settings": settings, "secrets": [{ "name": "token", "value": "wa-token-0123456789" }, { "name": "webhook", "value": "a-webhook-secret" }] })).await.expect("added");
     // Running: it has said how it is.
     let needs = pill_proto::Needs::Channel { channel: "WA".into() }.key();
@@ -430,8 +454,8 @@ async fn a_running_one_reader_channel_checked_on_its_own_keys_is_answered_live_a
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    let marked = || std::fs::read_dir(&marks).unwrap().count();
-    let asked = || std::fs::read_dir(&asks).unwrap().count();
+    let marked = || told.times("/mark");
+    let asked = || told.times("/ask");
     // The health the hub kept of the channel: a write of its own each time
     // the running plugin is asked.
     let hub = &h.hub;

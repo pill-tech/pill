@@ -1,5 +1,6 @@
 // The keys beside "3 of 10" on an open ask (`asks/AskView.tsx`, `.akv-kh`; `asks/ask-view.css`): a hint shown on a pane
-// wider than 560px and gone at 560px and under, decided by the pane through the `akv-pane` size container (ruling 4).
+// wider than 592px (560px of column, 16px each side) and gone at 592px and under, decided by the pane through the
+// `akv-pane` size container (ruling 4).
 //
 // The shell names the same element's container for the other screens (`design/sidebar-ux.css`, `pane mn main`, 0,4,0),
 // more specifically than `.bd .main.akv` (0,3,0) named it: the ask keeps its own name beside the shell's, or the
@@ -60,7 +61,7 @@ const paneWidth = (id, w) => `(async () => {
   return true;
 })()`;
 
-test("the open ask's keys show on a pane wider than 560px and are gone at 560px and under (akv-pane kept beside the shell's names)", async (t) => {
+test("the open ask's keys show on a pane wider than 592px and are gone at 592px and under (akv-pane kept beside the shell's names)", async (t) => {
   for (const mode of ["ink", "paper"]) {
     const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
     try {
@@ -99,12 +100,12 @@ test("the open ask's keys show on a pane wider than 560px and are gone at 560px 
       const say = (at) => `${mode}: ${J(at)}`;
       for (const n of ["pane", "mn", "main", "akv-pane"]) assert.ok(wide.names.includes(n), `the pane keeps the name ${n}: ${say(wide)}`);
       assert.equal(wide.type, "inline-size", say(wide));
-      assert.ok(wide.inner > 560, `1440 wide, the pane is past 560px: ${say(wide)}`);
+      assert.ok(wide.inner > 592, `1440 wide, the pane is past 592px: ${say(wide)}`);
       assert.equal(wide.shown, true, `the keys show on a wide pane: ${say(wide)}`);
       if (SHOTS) await jpeg(app, join(SHOTS, `ask-keys-1440-${mode}.jpg`));
 
-      step(`${mode}: 560px of pane and under, the keys are gone; past it, back`);
-      for (const [w, shown] of [[560, false], [480, false], [561, true], [720, true]]) {
+      step(`${mode}: 592px of pane and under, the keys are gone; past it, back`);
+      for (const [w, shown] of [[592, false], [480, false], [593, true], [720, true]]) {
         // A scrollbar takes from the content box: set again by what was measured, so the query sees exactly w.
         await app.run(paneWidth(id, w));
         let at = await app.run(KEYS(id));

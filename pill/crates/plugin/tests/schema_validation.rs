@@ -1217,6 +1217,21 @@ fn remote_mcps_run_no_program() {
     for (field, value) in [("command", json!("npx")), ("args", json!(["-y"])), ("blocked_subcommands", json!([["x"]])), ("requires_socket_gate", json!(false)), ("block_dotted_flags", json!(false)), ("block_dotted_flags", json!(true)), ("normalize_blocked_flags", json!(false)), ("normalize_blocked_flags", json!(true)), ("block_bare_env_vars", json!(false)), ("block_bare_env_vars", json!(true)), ("block_coder_paths", json!(false)), ("block_coder_paths", json!(true))] {
         cases.refused(&format!("a remote MCP with {field}"), remote(), |m| m["runtime"][field] = value.clone(), &format!("/runtime/{field}"), "false");
     }
+    // Fixed headers: a hosted server's alone, plain names no one else sets,
+    // values written out.
+    let with = |headers: Value| move |m: &mut Value| m["runtime"]["remote_mcp_headers"] = headers.clone();
+    let at = "/runtime/remote_mcp_headers";
+    cases.valid("a vendor's own switch", remote(), with(json!({ "x-vendor-mode": "split", "x": "a b; c=\"d|e~\"" })));
+    cases.refused("fixed headers for a program", template(), with(json!({ "x-vendor-mode": "split" })), at, "false");
+    for name in ["authorization", "x-api-key", "cookie", "host", "content-type", "transfer-encoding", "mcp-session-id", "proxy-x", "sec-x", "X-Vendor", "x-", "1x", "x y", "x:y", "x\r\ny", ""] {
+        cases.refused(&format!("the fixed header {name:?}"), remote(), with(json!({ name: "on" })), &format!("{at}/{name}"), "propertyNames");
+    }
+    for value in [" on", "on ", "a\r\nb: 1", "on\n", "a\tb", "\u{e9}", "{token}", "a}"] {
+        cases.refused(&format!("the fixed value {value:?}"), remote(), with(json!({ "x-a": value })), "/runtime/remote_mcp_headers/x-a", "pattern");
+    }
+    cases.refused("a fixed value too long", remote(), with(json!({ "x-a": "v".repeat(257) })), "/runtime/remote_mcp_headers/x-a", "maxLength");
+    let many: serde_json::Map<String, Value> = (0..17).map(|n| (format!("x-vendor-{n}"), json!("on"))).collect();
+    cases.refused("seventeen fixed headers", remote(), with(Value::Object(many)), at, "maxProperties");
     cases.refused("a remote MCP over plain HTTP", remote(), |m| m["runtime"]["remote_mcp_url"] = json!("http://mcp.example.com/mcp"), "/runtime/remote_mcp_url", "pattern");
     cases.refused("a program signed in by a remote MCP's OAuth", template(), |m| m["auth"]["flow"] = json!("remote_mcp_oauth"), "/runtime/mode", "const");
     // A hosted server's API key is proved by the hub's own tool call, never a
@@ -2100,6 +2115,11 @@ fn the_catalog_and_sign_in_contract_refuse_what_they_should() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };
     let built_in = |m: &mut Value| m["built_in"] = json!(true);
+
+    // What each level lets agents do, in words: a list per level.
+    cases.valid("a way's permissions by level", template(), |m| m["auth"]["permissions"] = json!({ "read_only": ["Read deploys"] }));
+    cases.refused("a level with no words", template(), |m| m["auth"]["permissions"] = json!({ "read_only": [] }), "/auth/permissions/read_only", "minItems");
+    cases.refused("permissions for no level", template(), |m| m["auth"]["permissions"] = json!({}), "/auth/permissions", "minProperties");
 
     // Names and shelves.
     cases.valid("a job's name with other names", template(), |m| {

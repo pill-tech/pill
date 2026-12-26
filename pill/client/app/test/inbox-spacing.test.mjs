@@ -487,7 +487,7 @@ test("A4 guardrails: the answer bar and the rows use unified tokens only, and no
   // own step fill (--step: the selected row and a question's heading read 9c's; only inside the bar is it set, from
   // --u-panel), the phone's inline pad (--phx) and the ask's own gap (--_akv-gap, set once in ask-view.css), which the
   // phone's foot spacer gives back. Nothing else, legacy or new.
-  const own = new Set(["var(--lab)", "var(--mw)", "var(--step)", "var(--phx,16px)", "var(--_akv-gap)", "var(--akv-tab-mb,0px)"]);
+  const own = new Set(["var(--mw)", "var(--step)", "var(--phx,16px)", "var(--_akv-gap)", "var(--akv-tab-mb,0px)"]);
   for (const v of focus.match(/var\(--[^)]*\)/g) ?? []) assert.ok(v.startsWith("var(--u-") || own.has(v), v);
   // The rules this wave touched: unified tokens only.
   const touched = rules(focus).filter(([s]) => /\.akb-acts|\.akb-row|li\.akr>\.ar\.akr|\.akr>\.ar>\.bn/.test(s));

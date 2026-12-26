@@ -2361,10 +2361,13 @@ fn the_socket_is_its_owners_alone_and_a_hub_takes_away_only_its_own() {
     let path = dir.join("hub.sock");
     // A file left there by a run that was killed is no obstacle.
     std::fs::write(&path, b"left behind").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     let first = HubLink::serve(&path, MemoryHub::default().hub()).unwrap();
     let made = std::fs::metadata(&path).unwrap();
     assert!(made.file_type().is_socket());
     assert_eq!(made.permissions().mode() & 0o777, 0o600);
+    // Nor may anyone else enter its folder.
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
     // It was never there under its name with any other mode: it is made
     // under another name, and nothing of that is left.
     assert_eq!(names_in(&dir), ["hub.sock"]);

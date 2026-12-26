@@ -34,7 +34,7 @@
 //! one to renew with: its server renews it on the machine, and here this proxy
 //! does, for itself alone.)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
@@ -44,6 +44,7 @@ use hyper::body::Frame;
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use pill_platform::sealed_root::FileIdentity;
+use pill_proto::sandbox_tunnel::{connection_names, is_one_hop};
 
 /// The guest's address for the proxy: the gateway's egress port
 /// (`pill-vm-net`, `vnet.EgressPort`).
@@ -244,20 +245,11 @@ const STRIPPED: &[&str] = &[
     "openai-project",
     "chatgpt-account-id",
     "host",
+    // (And any other `x-forwarded-...`: [`stripped`].)
     "forwarded",
-    "x-forwarded-for",
-    "x-forwarded-host",
-    "x-forwarded-proto",
     "x-real-ip",
     "via",
-    // Hop by hop.
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
+    // Its body's, set again as it is sent. (Those of one hop: [`one_hops`].)
     "content-length",
 ];
 
@@ -1338,8 +1330,9 @@ impl Proxy {
             self.gcp_terms.store(said["paidTier"]["usesGcpTos"] == true, std::sync::atomic::Ordering::SeqCst);
         }
         let mut response = Response::builder().status(status);
+        let hops = one_hops(&headers);
         for (name, value) in &headers {
-            if passed_back(name) && name != hyper::header::CONTENT_LENGTH {
+            if passed_back(name, &hops) && name != hyper::header::CONTENT_LENGTH {
                 response = response.header(name, value);
             }
         }
@@ -1471,8 +1464,9 @@ impl Proxy {
             Err(refused) => return *refused,
         };
         let mut response = Response::builder().status(upstream.status());
+        let hops = one_hops(upstream.headers());
         for (name, value) in upstream.headers() {
-            if passed_back(name) {
+            if passed_back(name, &hops) {
                 response = response.header(name, value);
             }
         }
@@ -1516,8 +1510,9 @@ impl Proxy {
         };
         let body = http_body_util::Limited::new(body, BODY_MOST).collect().await.map_err(|err| Box::new(refuse(StatusCode::PAYLOAD_TOO_LARGE, &format!("the request's body: {err}"))))?.to_bytes();
         let mut headers = reqwest::header::HeaderMap::new();
+        let hops = one_hops(&parts.headers);
         for (name, value) in &parts.headers {
-            if !stripped(name, route) {
+            if !hops.contains(name) && !stripped(name, route) {
                 headers.append(name.clone(), value.clone());
             }
         }
@@ -1586,12 +1581,20 @@ impl Proxy {
     }
 }
 
-const HOP_BY_HOP: &[&str] = &["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade"];
+/// The headers of these that are one connection's and never passed on: the
+/// standard ones, and any `Connection` names (RFC 9110, 7.6.1), as every
+/// tunnel of Pill's tells them ([`is_one_hop`]).
+fn one_hops(headers: &hyper::HeaderMap) -> HashSet<HeaderName> {
+    let named = connection_names(headers.get_all(hyper::header::CONNECTION).iter().map(HeaderValue::as_bytes));
+    headers.keys().filter(|name| is_one_hop(name.as_str(), &named)).cloned().collect()
+}
 
-/// Whether an answer's header is the guest's to see: a provider's cookies are
-/// the machine's.
-fn passed_back(name: &HeaderName) -> bool {
-    !HOP_BY_HOP.contains(&name.as_str()) && name.as_str() != "set-cookie"
+/// Whether an answer's header is the guest's to see, `hops` being those of
+/// its one connection ([`one_hops`]): a provider's cookies are the machine's.
+fn passed_back(name: &HeaderName, hops: &HashSet<HeaderName>) -> bool {
+    // (The length of an answer passed on as it is stays its length, whatever
+    // `Connection` says of it.)
+    (!hops.contains(name) || *name == hyper::header::CONTENT_LENGTH) && name.as_str() != "set-cookie"
 }
 
 fn framed_two_ways(headers: &hyper::HeaderMap) -> bool {
@@ -1600,7 +1603,7 @@ fn framed_two_ways(headers: &hyper::HeaderMap) -> bool {
 
 fn stripped(name: &HeaderName, route: &Route) -> bool {
     let name = name.as_str();
-    STRIPPED.contains(&name) || name.starts_with("proxy-") || route.inject.iter().any(|(n, _)| n.as_str() == name)
+    STRIPPED.contains(&name) || name.starts_with("proxy-") || name.starts_with("x-forwarded-") || route.inject.iter().any(|(n, _)| n.as_str() == name)
 }
 
 fn refuse(status: StatusCode, why: &str) -> Response<Body> {
@@ -2062,6 +2065,50 @@ mod tests {
             assert!(get(gone).is_empty(), "{gone} reached the upstream: {headers:?}");
         }
         assert_eq!(get("anthropic-version"), ["2023-06-01"]);
+    }
+
+    /// What a guest's `Connection` names is that connection's alone, as an
+    /// answer's is; and nothing says where a request came from.
+    #[tokio::test]
+    async fn a_header_connection_names_goes_no_further_than_the_proxy() {
+        let (base, mut seen) = upstream().await;
+        let (route, placeholder) = route_to(&base);
+        let proxy = Proxy::new(vec![route]).unwrap();
+        let given = [
+            ("x-api-key", placeholder.as_str()),
+            ("connection", "keep-alive, X-Smuggled"),
+            ("connection", "x-second"),
+            ("x-smuggled", "1"),
+            ("x-second", "1"),
+            ("trailers", "x"),
+            ("x-forwarded-client-cert", "x"),
+            ("x-forwarded-port", "1"),
+            ("anthropic-beta", "kept"),
+        ];
+        let (status, _, body) = text(proxy.handle(request("POST", "/anthropic/v1/messages", &given)).await).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, headers) = seen.recv().await.unwrap();
+        for gone in ["x-smuggled", "x-second", "trailers", "x-forwarded-client-cert", "x-forwarded-port"] {
+            assert!(!headers.iter().any(|(name, _)| name == gone), "{gone} reached the upstream: {headers:?}");
+        }
+        assert!(headers.iter().any(|(name, value)| name == "anthropic-beta" && value == "kept"), "{headers:?}");
+
+        let mut answer = hyper::HeaderMap::new();
+        for (name, value) in [("connection", "close, x-internal"), ("x-internal", "1"), ("proxy-authenticate", "Basic"), ("set-cookie", "a=b"), ("content-length", "2"), ("request-id", "r")] {
+            answer.append(HeaderName::from_static(name), HeaderValue::from_static(value));
+        }
+        let hops = one_hops(&answer);
+        let mut passed: Vec<&str> = answer.keys().filter(|name| passed_back(name, &hops)).map(HeaderName::as_str).collect();
+        passed.sort_unstable();
+        assert_eq!(passed, ["content-length", "request-id"]);
+        // However many there are, one that is not that connection's goes on.
+        for n in 0..400 {
+            answer.append("x-many", HeaderValue::from(n));
+        }
+        answer.append("x-last", HeaderValue::from_static("1"));
+        let hops = one_hops(&answer);
+        let is_hop = |name: &'static str| hops.contains(&HeaderName::from_static(name));
+        assert!(!is_hop("x-last") && !is_hop("x-many") && is_hop("x-internal"));
     }
 
     /// The hub's MCP servers from the guest: only a server the run was

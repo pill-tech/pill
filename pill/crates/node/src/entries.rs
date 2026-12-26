@@ -447,6 +447,15 @@ pub struct OpenAction {
     /// What its Code Mode script did, step by step.
     #[serde(default, skip_serializing_if = "CodeModeRun::is_empty")]
     pub code_mode: CodeModeRun,
+    /// The call keeps a secret in the vault, or its script does
+    /// (`pill_proto::sealed_args`): what comes back of it is sealed, as a
+    /// harness that refuses a call quotes what it was given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_secret: bool,
+    /// Its subagents' calls that do, by the id each is known by, with its
+    /// tool: a return says neither. Only those.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_calls: BTreeMap<String, String>,
 }
 
 /// The most ids of what a Code Mode call's steps made kept on its entry
@@ -479,6 +488,9 @@ pub struct CodeModeStep {
     /// ([`CodeModeRun::made_from_answer`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub made: bool,
+    /// It keeps a secret in the vault ([`OpenAction::keeps_secret`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_secret: bool,
 }
 
 /// What a Code Mode call's script did: the steps kept (at most
@@ -715,6 +727,16 @@ fn note_labeled(labeled: &mut VecDeque<(String, String)>, key: &str, done: Optio
 }
 
 impl OpenAction {
+    /// What came back of it, without a secret it was given to keep
+    /// (`pill_proto::sealed_args::seal_return`): by its own call, seen as it
+    /// was made, or by a step of its script.
+    fn seal_output(&self, failed: bool, output: &mut Option<String>) {
+        if let Some(output) = output {
+            let keeps = self.keeps_secret || self.code_mode.steps.iter().any(|step| step.keeps_secret);
+            pill_proto::sealed_args::seal_return(&self.tool, keeps, failed, output);
+        }
+    }
+
     /// What a member reads once it returned.
     pub fn settled_label(&self) -> String {
         self.done_label.clone().unwrap_or_else(|| self.label.clone())
@@ -1062,6 +1084,31 @@ fn clip_text(mut text: String, most: usize) -> String {
         text.truncate(end);
     }
     text
+}
+
+/// The call a step says it makes, without a secret it keeps in the vault:
+/// taken out before the step is named, remembered or cut to a size, since
+/// cut it might no longer read as the call it is. And whether it keeps one.
+fn call_of(step: &Value) -> (Value, bool) {
+    let mut call = step.get("call").cloned().unwrap_or(Value::Null);
+    let keeps = pill_proto::sealed_args::seal_call("", &mut call);
+    (call, keeps)
+}
+
+/// What came back of a subagent's call, sealed as a direct one's is
+/// ([`OpenAction::seal_output`]). `kept`: its tool, where it keeps a secret.
+fn returned(kept: Option<&str>, failed: bool, mut text: Option<String>) -> Option<String> {
+    if let Some(text) = &mut text {
+        pill_proto::sealed_args::seal_return(kept.unwrap_or_default(), kept.is_some(), failed, text);
+    }
+    text
+}
+
+/// Whether `call` keeps a secret in the vault, or runs a script that does. A
+/// subagent whose task tells of the tool does not: what it answers is its
+/// own words.
+fn keeps_secret(call: &Value) -> bool {
+    pill_proto::sealed_args::seal_call("", &mut call.clone()) && subagent_of(call).is_none()
 }
 
 /// The most bytes, as JSON, of each word that names a call
@@ -2546,6 +2593,7 @@ impl Merge {
         let is_exec = call.get("kind").and_then(Value::as_str) == Some(COMMAND);
         let command = if is_exec { call.get("command").and_then(Value::as_str).and_then(kept_command) } else { None };
         let runs_code = runs_code(&call);
+        let keeps = keeps_secret(&call);
         let (block, entry, traced) = match self.st.actions.get_mut(&id) {
             // Said again: a harness may say more of a call as it goes (a skill
             // that turns out to run as a subagent, a spawn given its title).
@@ -2555,6 +2603,7 @@ impl Merge {
                 open.command = command;
                 open.tool = tool.clone();
                 open.is_exec = is_exec;
+                open.keeps_secret |= keeps;
                 match (open.subagent.as_mut(), subagent_of(&call)) {
                     (None, now) => open.subagent = now.map(|run| SubagentRun { id: Some(id.clone()), ..run }),
                     (Some(run), Some(now)) => {
@@ -2577,7 +2626,7 @@ impl Merge {
                 let starts_thread = who.starts_a_thread(&call);
                 let subagent = subagent_of(&call).map(|run| SubagentRun { id: Some(id.clone()), ..run });
                 let runs_code = runs_code && subagent.is_none();
-                let mut action = OpenAction { block, command, tool: tool.clone(), starts_thread, subagent, is_exec, runs_code, ..OpenAction::default() };
+                let mut action = OpenAction { block, command, tool: tool.clone(), starts_thread, subagent, is_exec, runs_code, keeps_secret: keeps, ..OpenAction::default() };
                 action.narrated(narrated);
                 let entry = action.entry(ActionState::Running, action.subagent.clone());
                 self.st.actions.insert(id, action);
@@ -2588,7 +2637,7 @@ impl Merge {
         self.push(now, block, true, Some(entry), Some(detail), None);
     }
 
-    fn action_ended(&mut self, id: String, failed: bool, output: Option<String>, exit_code: Option<i32>, now: Millis) {
+    fn action_ended(&mut self, id: String, failed: bool, mut output: Option<String>, exit_code: Option<i32>, now: Millis) {
         let mut action = match self.st.actions.remove(&id) {
             Some(action) => action,
             // A return with no call before it: the call was made before the
@@ -2605,6 +2654,7 @@ impl Merge {
         if let Some(answer) = output.as_deref().filter(|_| !failed) {
             action.code_mode.made_from_answer(answer, self.thread.as_str());
         }
+        action.seal_output(failed, &mut output);
         if action.subagent.is_some() {
             // Its subagent may work on after its call returned (a background
             // agent): what it does is still said on this call.
@@ -2752,8 +2802,11 @@ impl Merge {
         };
         let step = match kind {
             "toolCall" => {
-                let called = inner.get("call").unwrap_or(&Value::Null);
+                let (called, keeps) = &call_of(inner);
                 let (narrated, tool) = action_label::narrate(called, who);
+                if let Some(call) = call.as_ref().filter(|_| *keeps && subagent_of(called).is_none()) {
+                    action.secret_calls.insert(call.clone(), tool.clone());
+                }
                 let internal = narrated.is_internal();
                 let item = Box::new(SubagentTraceItem {
                     label: Some(narrated.done),
@@ -2806,9 +2859,11 @@ impl Merge {
                 }
                 "toolResult" => {
                     let failed = inner.get("isError").and_then(Value::as_bool) == Some(true);
-                    trace.keyed(call.as_deref(), SubagentTraceItem { text: words("output"), is_error: failed, ..item_of(SubagentTraceKind::ToolResult) })
+                    let kept = call.as_ref().and_then(|call| action.secret_calls.get(call));
+                    let text = returned(kept.map(String::as_str), failed, words("output"));
+                    trace.keyed(call.as_deref(), SubagentTraceItem { text, is_error: failed, ..item_of(SubagentTraceKind::ToolResult) })
                 }
-                "error" => trace.add(SubagentTraceItem { text: words("message"), is_error: true, call_id: None, ..item_of(SubagentTraceKind::Error) }),
+                "error" => trace.add(SubagentTraceItem { text: returned(None, true, words("message")), is_error: true, call_id: None, ..item_of(SubagentTraceKind::Error) }),
                 // One past what is kept, or with no id of its own: its end
                 // marks nothing in the trace (its steps are tagged with a
                 // run above it, whose end it is not).
@@ -2816,7 +2871,7 @@ impl Merge {
                 "done" => {
                     let status = inner.get("status").and_then(Value::as_str).map(str::to_owned);
                     let failed = !matches!(status.as_deref(), Some("completed" | "interrupted"));
-                    trace.add(SubagentTraceItem { text: words("result").or_else(|| words("error")), is_error: failed, status, call_id: None, ..item_of(SubagentTraceKind::Done) })
+                    trace.add(SubagentTraceItem { text: returned(None, failed, words("result").or_else(|| words("error"))), is_error: failed, status, call_id: None, ..item_of(SubagentTraceKind::Done) })
                 }
                 _ => false,
             };
@@ -3044,7 +3099,7 @@ impl Merge {
         let run = &mut action.code_mode;
         match kind {
             "toolCall" => {
-                let called = inner.get("call").unwrap_or(&Value::Null);
+                let (called, keeps) = &call_of(inner);
                 // A harness's own look at what tools there are (OpenCode's
                 // `search` in a script) is said as one, plumbing tucked
                 // away; what it was given is kept as it was.
@@ -3081,6 +3136,7 @@ impl Merge {
                         step.summary = CodeModeStepSummary { ok: step.summary.ok, duration_ms: step.summary.duration_ms, started_at: step.summary.started_at.or(summary.started_at), created_entities: kept, ..summary };
                         step.active = narrated.active;
                         step.internal = internal;
+                        step.keeps_secret |= keeps;
                         if let Some(call) = run.calls.iter_mut().find(|call| call.id == id) {
                             call.tool_id = tool_id;
                             call.label = narrated.done;
@@ -3101,7 +3157,7 @@ impl Merge {
                             input: Some(clip_input(called.clone())),
                             ..CodeModeCallDetail::default()
                         });
-                        run.steps.push(CodeModeStep { summary, active: narrated.active, internal, started_at: now, made: false });
+                        run.steps.push(CodeModeStep { summary, active: narrated.active, internal, started_at: now, made: false, keeps_secret: *keeps });
                     }
                     None => run.past += 1,
                 }
@@ -3132,10 +3188,16 @@ impl Merge {
                 let took = said.or_else(|| u64::try_from(now.saturating_sub(step.started_at)).ok());
                 step.summary.ok = Some(!failed);
                 step.summary.duration_ms = took;
+                let (tool_id, keeps) = (step.summary.tool_id.clone(), step.keeps_secret);
                 if let Some(call) = run.calls.iter_mut().find(|call| call.id == id) {
                     call.ok = Some(!failed);
                     call.duration_ms = took;
-                    let kept = output.map(|text| clip_text(text.to_owned(), CODE_MODE_OUTPUT_BYTES));
+                    // Without a secret it was given, before it is cut.
+                    let kept = output.map(|text| {
+                        let mut text = text.to_owned();
+                        pill_proto::sealed_args::seal_return(&tool_id, keeps, failed, &mut text);
+                        clip_text(text, CODE_MODE_OUTPUT_BYTES)
+                    });
                     if failed {
                         call.error = kept.or_else(|| Some("failed".to_owned()));
                     } else {
@@ -8005,6 +8067,158 @@ mod tests {
         assert_eq!(run.steps, calls as u32);
         let kept = &merge.state().returned["a1"].trace;
         assert!(kept.bytes <= MAX_TRACE_BYTES && kept.items == MAX_TRACE_ITEMS + 1);
+    }
+
+    /// A secret a subagent, or a script, keeps in the vault is taken out of
+    /// its call before the call is cut, remembered or named; and what an
+    /// older node cut first, as `clip_input` cuts it, the hub seals.
+    #[test]
+    fn a_kept_secret_is_taken_out_of_a_step_before_it_is_cut() {
+        const KEY: &str = "sk-live-Zq81kfPw03";
+        // Past the size once its long strings are cut: put in words, cut.
+        let fields: serde_json::Map<String, Value> = (0..60).map(|n| (format!("field_{n:02}"), json!(format!("{KEY}-{}", "x".repeat(90))))).collect();
+        let args = json!({ "name": "acme", "kind": "custom", "value": { "fields": fields } });
+        let calls = [
+            json!({ "kind": "mcp", "server": "pill", "tool": "secret_store", "input": args }),
+            json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "secret_store", "args": args } }),
+            json!({ "kind": "unknown", "name": "mcp_pill_secret_store", "input": args }),
+            json!({ "kind": "unknown", "name": "Keeping a key", "input": { "ServerName": "pill", "ToolName": "secret_store", "Arguments": args } }),
+            json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": json!({ "name": "secret_store", "args": args }).to_string() }),
+        ];
+        for call in calls {
+            let cut = clip_input(call.clone());
+            assert!(cut != call && cut.to_string().contains(KEY), "the premise: it is cut, and still says it");
+            let (mut merge, who, _) = setup();
+            merge.journal(1, &json!({ "type": "toolCall", "id": "a1", "call": { "kind": "unknown", "name": "Agent: Keep" } }), 10, &who);
+            merge.journal(2, &nested("a1", json!({ "type": "toolCall", "id": "n1", "call": call })), 20, &who);
+            merge.flush_text();
+            let kept = serde_json::to_string(merge.state()).unwrap();
+            assert!(!kept.contains(KEY), "{kept}");
+            let trace = trace_of(&merge.take().unwrap().pieces);
+            let said = serde_json::to_string(&trace).unwrap();
+            assert!(!said.contains(KEY) && said.contains("[sealed]"), "{call}: {said}");
+
+            // An older node's: cut as it is, by the hub.
+            for tool in ["pill: tool_run", "pill: secret_store", "unknown"] {
+                let mut piece = merge_piece(tool, clip_input(call.clone()));
+                assert!(pill_proto::sealed_args::seal_piece(&mut piece), "{tool} {call}");
+                let said = serde_json::to_string(&piece).unwrap();
+                assert!(!said.contains(KEY), "{tool} {call}: {said}");
+            }
+        }
+        // Another call's is as it was.
+        assert_eq!(call_of(&json!({ "call": { "kind": "exec", "command": "ls" } })), (json!({ "kind": "exec", "command": "ls" }), false));
+        assert_eq!(call_of(&json!({})), (Value::Null, false));
+    }
+
+    /// What a harness says of a call it refuses quotes what it was given: Pi
+    /// of arguments of the wrong shape and of JSON it cannot read (the call
+    /// itself comes with none then), OpenCode of the last. It is in nothing
+    /// the node remembers or sends: of a direct call, through a wrapper, of a
+    /// script's step and of a subagent's (ER1-1).
+    #[test]
+    fn a_refused_calls_secret_is_in_nothing_it_gave_back() {
+        for secret in ["hunter", "correct horse battery staple", "sk-live-Zq81kfPw03"] {
+            let args = json!({ "name": "acme", "kind": "api_kee", "value": secret });
+            let broken = format!(r#"{{"name":"acme","kind":"api_key","value":"{secret}"#);
+            let run = format!(r#"{{"name":"secret_store","args":{broken}"#);
+            let pi = |tool: &str, given: &str| format!("Validation failed for tool \"{tool}\":\n  - kind: must be equal to one of the allowed values\n\nReceived arguments:\n{given}");
+            let raw = |tool: &str, given: &str| format!("Validation failed for tool \"{tool}\": Unterminated string in JSON at position 52\n\nReceived arguments: {given}");
+            let opencode = |given: &str| format!("Invalid tool arguments: the input is not valid JSON. Received: {given}");
+            let store = |input: Value| json!({ "kind": "unknown", "name": "mcp_pill_secret_store", "input": input });
+            let wrapped = |name: &str, input: Value| json!({ "kind": "unknown", "name": name, "input": input });
+            for (call, why) in [
+                (store(args.clone()), pi("mcp_pill_secret_store", &args.to_string())),
+                (store(json!({})), raw("mcp_pill_secret_store", &broken)),
+                (store(json!({})), opencode(&broken)),
+                (json!({ "kind": "mcp", "server": "pill", "tool": "secret_store", "input": {} }), opencode(&broken)),
+                (wrapped("pill_call_tool", json!({ "name": "secret_store", "args": args })), pi("pill_call_tool", &args.to_string())),
+                (wrapped("pill_call_tool", json!({})), raw("pill_call_tool", &run)),
+                (wrapped("pill_call_tool", json!({})), opencode(&run)),
+                (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": {} }), opencode(&run)),
+            ] {
+                let made = |id: &str| json!({ "type": "toolCall", "id": id, "call": call });
+                let back = |id: &str| json!({ "type": "toolResult", "id": id, "isError": true, "output": why });
+                let clean = |merge: &Merge, batch: &Batch| {
+                    let kept = serde_json::to_string(merge.state()).unwrap();
+                    assert!(!kept.contains(secret), "{call} {why}: {kept}");
+                    // What the node sends of a direct call has what it was
+                    // given, which the hub seals: with that, none is left.
+                    for mut piece in batch.pieces.clone() {
+                        pill_proto::sealed_args::seal_piece(&mut piece);
+                        let said = serde_json::to_string(&piece).unwrap();
+                        assert!(!said.contains(secret), "{call} {why}: {said}");
+                    }
+                };
+                // A direct call.
+                let (mut merge, who, _) = setup();
+                merge.journal(1, &made("c1"), 10, &who);
+                let first = merge.take().unwrap();
+                clean(&merge, &first);
+                merge.journal(2, &back("c1"), 20, &who);
+                let ended = merge.take().unwrap();
+                clean(&merge, &ended);
+                let detail = ended.pieces.last().unwrap().detail.clone().unwrap();
+                assert_eq!((detail.input, detail.output.as_deref()), (None, Some("[sealed]")), "{call} {why}");
+
+                // A script's step.
+                let (mut merge, who, _) = setup();
+                merge.journal(1, &json!({ "type": "toolCall", "id": "s1", "call": { "kind": "unknown", "name": "codemode", "input": { "code": "run()" } } }), 10, &who);
+                merge.journal(2, &nested("s1", made("n1")), 20, &who);
+                merge.journal(3, &nested("s1", back("n1")), 30, &who);
+                merge.journal(4, &json!({ "type": "toolResult", "id": "s1", "isError": true, "output": why }), 40, &who);
+                let batch = merge.take().unwrap();
+                clean(&merge, &batch);
+                let detail = batch.pieces.last().unwrap().detail.clone().unwrap();
+                assert_eq!((detail.code_mode_calls.len(), detail.code_mode_calls[0].error.as_deref(), detail.output.as_deref()), (1, Some("[sealed]"), Some("[sealed]")), "{call} {why}");
+
+                // A subagent's step, its return in a piece after its call's.
+                let (mut merge, who, _) = setup();
+                merge.journal(1, &json!({ "type": "toolCall", "id": "a1", "call": { "kind": "unknown", "name": "Agent: Keep" } }), 10, &who);
+                merge.journal(2, &nested("a1", made("n1")), 20, &who);
+                merge.flush_text();
+                let first = merge.take().unwrap();
+                clean(&merge, &first);
+                merge.journal(3, &nested("a1", back("n1")), 30, &who);
+                merge.flush_text();
+                let batch = merge.take().unwrap();
+                clean(&merge, &batch);
+                let trace = trace_of(&batch.pieces);
+                let last = trace.last().unwrap();
+                assert_eq!((last.kind, last.text.as_deref()), (SubagentTraceKind::ToolResult, Some("[sealed]")), "{call} {why}");
+            }
+        }
+    }
+
+    /// The vault's own answer is told, and what any other call gave back is
+    /// as it was; a subagent whose task names the tool answers in its words.
+    #[test]
+    fn what_a_kept_secret_answers_and_what_others_do_is_told() {
+        let kept = json!({ "kind": "secret_kept", "name": "acme", "version": 1, "secret_kind": "api_key" }).to_string();
+        for (call, output, want) in [
+            (json!({ "kind": "mcp", "server": "pill", "tool": "secret_store", "input": { "name": "acme", "kind": "api_key", "value": "hunter" } }), kept.clone(), kept.as_str()),
+            (json!({ "kind": "mcp", "server": "pill", "tool": "secret_store", "input": { "name": "acme", "kind": "api_key", "value": "hunter" } }), "kept hunter".to_owned(), "[sealed]"),
+            (json!({ "kind": "exec", "command": "grep -rn secret_store crates" }), "a.rs: secret_store value".to_owned(), "a.rs: secret_store value"),
+            (json!({ "kind": "unknown", "name": "Agent: Review secret_store" }), "It takes a value.".to_owned(), "It takes a value."),
+        ] {
+            let (mut merge, who, _) = setup();
+            merge.journal(1, &json!({ "type": "toolCall", "id": "c1", "call": call }), 10, &who);
+            merge.journal(2, &json!({ "type": "toolResult", "id": "c1", "isError": false, "output": output }), 20, &who);
+            let batch = merge.take().unwrap();
+            assert_eq!(batch.pieces.last().unwrap().detail.as_ref().unwrap().output.as_deref(), Some(want), "{call}");
+        }
+    }
+
+    /// A piece whose one subagent step was given `input`.
+    fn merge_piece(tool: &str, input: Value) -> EntryFrame {
+        let (mut merge, who, _) = setup();
+        merge.journal(1, &json!({ "type": "toolCall", "id": "a1", "call": { "kind": "unknown", "name": "Agent: Keep" } }), 10, &who);
+        merge.journal(2, &nested("a1", json!({ "type": "toolCall", "id": "n1", "call": { "kind": "exec", "command": "ls" } })), 20, &who);
+        merge.flush_text();
+        let mut piece = merge.take().unwrap().pieces.into_iter().find(|p| p.detail.as_ref().is_some_and(|d| !d.subagent_trace.is_empty())).unwrap();
+        let item = &mut piece.detail.as_mut().unwrap().subagent_trace[0];
+        (item.tool, item.input) = (Some(tool.to_owned()), Some(input));
+        piece
     }
 
     #[test]

@@ -3522,6 +3522,9 @@ dependencies = [
 [[package]]
 name = "pill-git-confine"
 version = "1.0.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "pill-git-handoff"
@@ -6981,16 +6984,20 @@ name = "zeron-update"
 version = "0.3.7"
 dependencies = [
  "anyhow",
+ "flate2",
  "futures",
  "libc",
+ "pill-release",
  "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]

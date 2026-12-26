@@ -84,7 +84,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: CANCEL.to_owned(),
-            description: "Stop an operation of this thread still running in the background. One settled already is said as it ended.".to_owned(),
+            description: "Stop an operation of this thread still running in the background (a consult, a job, a peer question), by its handle. One settled already is said as it ended.".to_owned(),
             input: crate::tools::compact_schema(json!({
                 "type": "object",
                 "properties": {

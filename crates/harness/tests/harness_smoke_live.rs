@@ -647,6 +647,7 @@ struct Turn {
 fn request(cwd: &Path, model: Option<String>, reasoning: Option<ReasoningLevel>, env: BTreeMap<String, String>, resume: Option<String>, prompt: &str) -> RunRequest {
     RunRequest {
         prompt: prompt.to_owned(),
+        prompt_prefix: None,
         harness: None,
         model,
         reasoning,

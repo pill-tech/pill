@@ -52,6 +52,8 @@
     "flow": "none",
     "test_args": ["help"]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "gltf-transform: inspect and validate glTF/GLB; optimize, Draco/Meshopt/KTX2/WebP, resize, prune, merge.",
     "recommend_when": "Use for glTF or GLB files: validate against the Khronos spec, report meshes, vertices, textures, draw calls and GPU memory against a budget, and compress, resize or prune them for web and AR. Not for modeling or scene lighting (Blender) or CAD parts.",

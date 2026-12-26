@@ -152,13 +152,16 @@ pub mod reads;
 pub mod rewinds;
 pub mod secret_intake;
 pub mod vault;
+pub mod vault_store;
 pub mod vault_sync;
 pub mod vault_unlock;
 mod entity_detail;
+pub use pill_proto::sealed_args;
 pub mod setup;
 pub mod memory_import;
 pub mod git_setup;
 pub mod record;
+pub mod reset_devices;
 pub mod recall;
 pub mod recall_backfill;
 pub mod recall_budget;
@@ -914,6 +917,8 @@ impl Hub {
         let catalog = catalog.await.map_err(|err| format!("the hub's tools could not be made: {err}"))?;
         // Nothing of the Vault password is said where it is not offered.
         let catalog = if vault_unlock::offered(&config, &keys) { catalog } else { catalog.without_vault_password() };
+        // Nor of agents' vault writes.
+        let catalog = if way.offers_feature(vault_store::FEATURE) { catalog } else { catalog.without_agent_vault_writes() };
         // Nor of a vault's secret leases.
         let catalog = if way.offers_feature(integrations::vault_lease::FEATURE) { catalog } else { catalog.without_vault_leases() };
         // Nor of the composer's snippets, nor are their tools listed.
@@ -954,7 +959,7 @@ impl Hub {
             }));
         }
         let shapes = forges::load(config.forges.as_deref())?;
-        let setup = Arc::new(setup::Setup::with_forges(shapes.clone()));
+        let setup = Arc::new(setup::Setup::with_forges(shapes.clone()).with_more_sessions(way.offers_feature(setup::MORE_SESSIONS_FEATURE)));
         let files = files::Files::new(outbox.clone(), keys.clone());
         let jobs = jobs::Jobs::new(record.clone(), outbox.clone(), transcripts.clone());
         jobs.use_shared_sandboxes(places.sandboxes.clone(), keys.clone(), &config.data);
@@ -1215,7 +1220,8 @@ impl Hub {
         mcp_hub.set_custom_plugins(way.custom_plugins.clone());
         mcp_hub.set_sessions(&supervised);
         // A program's own sign-in the hub keeps (`oauth_pkce`), renewed and
-        // handed to its machine as its MCP server is opened there.
+        // handed to its machine as its MCP server is opened there; and a
+        // hosted mail or calendar server's sends held to approved drafts (NI-W5).
         mcp_hub.set_way(Arc::downgrade(&way));
         // DocuSign envelopes sent under a pre-flight approval (NI-W6): their
         // ledger loaded now, read by the app, polled by the leader alone.
@@ -1732,6 +1738,7 @@ impl Hub {
         // one that hangs holds only its own channel.
         let host_options = pill_plugin::host::Options {
             check_every: Some(Duration::from_millis(config.channel_check_ms)),
+            data: Some(config.data.clone()),
             start_wait: startup_bound("PILL_HUB_STARTUP_CHANNEL_START_TIMEOUT_MS", pill_plugin::host::START_WAIT),
             ..pill_plugin::host::Options::default()
         };
@@ -2220,6 +2227,7 @@ impl Hub {
             usage: usage_store.clone(),
             sweeps: sweeps.clone(),
             routines: routines.clone(),
+            data: config.data.clone(),
         };
         if !shadow {
             tasks.push(socket.listen(&config.socket)?);

@@ -526,6 +526,38 @@ describe("shown only where the hub says so (feat:media_renders)", () => {
     }
   });
 
+  test("the same file Expanded and put back is not read again, its working assets or its parent's name (#59658)", async () => {
+    const h = await onHub([FEAT]);
+    const id = "del_01MA7RAAAAAAAAAAAAAAAAAAA1";
+    h.hub.answer = (name) => (name === "deliverables.get" ? { deliverable: { name: "Film.mp4" } } : { deliverables: [{ id: "del_01MA7RAAAAAAAAAAAAAAAAAAA2", name: "Stem.wav", role: "working_asset" }] });
+    const [placement, setPlacement] = createSignal("panel");
+    let list, name;
+    const dispose = createRoot((d) => {
+      const of = () => (placement() === "compare" ? null : id);
+      list = h.W.useWorkingAssets(of);
+      name = h.W.useDeliverableName(of);
+      return d;
+    });
+    try {
+      await settled();
+      assert.equal(h.reads.length, 2, "each read once");
+      for (const p of ["fullpage", "panel", "mobile", "panel"]) {
+        setPlacement(p);
+        await settled();
+        assert.equal(h.reads.length, 2, `${p}: nothing read again`);
+        assert.deepEqual([list().length, name()], [1, "Film.mp4"], `${p}: nor let go of`);
+      }
+      setPlacement("compare");
+      await settled();
+      assert.deepEqual([list().length, name()], [0, ""]);
+      setPlacement("panel");
+      await settled();
+      assert.equal(h.reads.length, 4, "another file, or none, is another answer");
+    } finally {
+      dispose();
+    }
+  });
+
   test("the surface's banner is behind the same answer; the list read has no other caller", () => {
     const s = code("deliverables/DeliverableSurface.tsx");
     assert.match(s, /const showsRenders = useMediaRenders\(\);/);

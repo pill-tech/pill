@@ -76,6 +76,7 @@ fn main() {
         id: "cmd-1".into(),
         payload: SessionCommandPayload::Steer {
             prompt: "also run clippy".into(),
+            prompt_prefix: None,
             message_id: None,
             only_if_running: false,
             keep_if_orphaned: false,

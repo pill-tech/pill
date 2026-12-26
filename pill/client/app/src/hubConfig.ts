@@ -2,8 +2,8 @@
 // version 1 kept them), and every way to the hub the person added (`docs/places.md`, "Many ways in").
 //
 // Version 1 was `{ url, token, device?, mode?, relayUrl?, hubId?, hubKey? }`: the way the device was paired by and
-// its token. The desktop app still writes that shape before a page loads, when nothing is kept yet
-// (`pill/desktop/src/script.rs`). Version 2 keeps every one of those fields where it was, unchanged, so an earlier
+// its token. The desktop app still writes that shape before a page loads, when nothing is kept yet, without the token,
+// which it hands over in memory (`pill/desktop/src/script.rs`). Version 2 keeps every one of those fields where it was, unchanged, so an earlier
 // app (a rollback) and the desktop both read it as before, and adds:
 // - `v: 2`;
 // - `cacheName`: the name of the device's copy (its IndexedDB database), the first `url` it was kept with, never

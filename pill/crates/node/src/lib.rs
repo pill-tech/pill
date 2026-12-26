@@ -113,6 +113,7 @@ pub mod run_usage;
 #[cfg(unix)]
 pub mod sandbox_pack;
 pub mod sandbox_server;
+pub mod session_roots;
 pub mod sessions;
 pub mod settings;
 pub mod setup;

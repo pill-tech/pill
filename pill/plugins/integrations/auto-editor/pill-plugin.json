@@ -127,6 +127,8 @@
       }
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Auto-Editor: cut or speed up silent or still parts; export the cut or a Premiere, Resolve or Final Cut timeline.",
     "recommend_when": "Use to tighten talking-head video, podcasts or screen recordings: cut or speed up silence and still parts by threshold and margin, keep or cut ranges, add markers, export the cut or a Premiere, Resolve, Final Cut or Shotcut timeline. Not for general transcoding (FFmpeg).",

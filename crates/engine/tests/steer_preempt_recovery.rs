@@ -98,6 +98,7 @@ fn request(rig: &Rig, prompt: &str) -> RunRequest {
         env: Default::default(),
         bare_system_prompt: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: Some(HarnessId::Antigravity),
         model: None,
         reasoning: None,
@@ -314,6 +315,7 @@ fn steer_only_into_the_turn(
             CHAT,
             zeron_doc::SessionCommandPayload::Steer {
                 prompt: prompt.into(),
+                prompt_prefix: None,
                 message_id: Some(message_id.into()),
                 only_if_running: true,
                 keep_if_orphaned,
@@ -501,6 +503,7 @@ fn steer_command(rig: &Rig, prompt: &str, message_id: &str, non_preemptive: bool
             CHAT,
             zeron_doc::SessionCommandPayload::Steer {
                 prompt: prompt.into(),
+                prompt_prefix: None,
                 message_id: Some(message_id.into()),
                 only_if_running: false,
                 keep_if_orphaned: false,

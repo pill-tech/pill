@@ -798,6 +798,10 @@ async fn the_catalog_marks_metered_integrations_and_a_narrow_lookup_says_how_to_
         assert!(!found.is_empty() && found.len() <= 3, "{name}: {narrow}");
         let eleven = found.iter().find(|i| i["id"] == "elevenlabs").unwrap_or_else(|| panic!("{name}: {narrow}"));
         assert_eq!(eleven["media_render"], marker("elevenlabs"), "{name}");
+        // Over the inline cap by itself, and the only match: it is all
+        // there, so it is never said to be cut, nor to ask again.
+        assert!(serde_json::to_vec(&narrow).unwrap().len() > pill_hub::projection::AGENT_READ_BYTE_CAP && narrow["total"] == 1, "{name}: the premise: {narrow}");
+        assert!(narrow.get("truncated").is_none() && narrow.get("note").is_none(), "{name}: {narrow}");
         assert!(eleven["safety_notes"].to_string().contains("Every generation spends credits") && eleven["quick_examples"].to_string().contains("elevenlabs say"), "{name}: {eleven}");
         // The render tools are named only by a hub that has them, suggested too.
         assert_eq!(narrow.to_string().contains("media_render_"), offered, "{name}: {narrow}");

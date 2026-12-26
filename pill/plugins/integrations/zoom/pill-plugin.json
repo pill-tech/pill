@@ -92,6 +92,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Find past and upcoming meetings", "Read meeting summaries, transcripts and recordings"],
+      "standard": ["Find meetings, and read their summaries, transcripts and recordings", "Schedule and change meetings", "Cancel meetings, a whole recurring series included", "Start and stop recording and Zoom AI in a live meeting", "Call people into a live meeting"]
+    },
     "fields": [
       {
         "name": "client_id",

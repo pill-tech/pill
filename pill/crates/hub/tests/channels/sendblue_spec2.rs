@@ -129,7 +129,7 @@ fn the_members_files_are_fetched_by_the_plugin_and_strangers_never_are() {
     let asked = fetched(&hub.data);
     assert_eq!(asked.iter().map(|one| one["media_ref"].as_str().unwrap_or_default()).collect::<Vec<_>>(), vec!["png"], "only the member's file was fetched: {asked:?}");
     let dest = PathBuf::from(asked[0]["dest"].as_str().unwrap());
-    assert!(dest.starts_with(hub.data.join("channels")), "fetched into the plugin's own folder: {}", dest.display());
+    assert!(dest.starts_with(hub.data.join(pill_plugin::host::HOST_FOLDER)), "fetched where the host passes files: {}", dest.display());
     assert!(!dest.exists(), "the staging file is gone");
     assert_eq!(files.len(), 1, "{files:?}");
     let file = &files[0];

@@ -62,8 +62,8 @@
         "create_url": "https://buildkite.com/user/api-access-tokens/new",
         "create_note": "Pick the organization, then tick the scopes below. Give it an expiry.",
         "permissions": {
-          "read_only": ["read_builds", "read_build_logs", "read_pipelines", "read_artifacts", "read_agents", "read_clusters", "read_suites", "read_test_pool", "read_organizations", "read_user"],
-          "standard": ["read_builds", "read_build_logs", "read_pipelines", "read_artifacts", "read_agents", "read_clusters", "read_suites", "read_test_pool", "read_organizations", "read_user", "write_builds", "retry_builds", "write_pipelines"]
+          "read_only": ["Pipelines, Builds, Build Logs, Artifacts: Read", "Agents, Clusters: Read", "Organizations, User, Suites: Read", "Test Pools: Read, if listed"],
+          "standard": ["Pipelines, Builds: Read and Write", "Build Logs, Artifacts, Agents, Clusters: Read", "Organizations, User, Suites: Read", "Test Pools: Read, if listed"]
         },
         "placeholder": "bkua_..."
       }

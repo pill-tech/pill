@@ -850,6 +850,8 @@ fn a_members_own_turn_outside_projects_applies_his_word_but_asks_the_hard_floor(
     let audit = w.discussion(&client_a, "Client A audit");
     let node: NodeId = made(&w.ok(w.member(), command("node.pair", serde_json::json!({ "name": "Office", "public_key": format!("sha256:{}", "7c".repeat(32)) }))));
     let device: DeviceId = made(&w.ok(w.member(), command("device.pair", serde_json::json!({ "name": "A tablet", "public_key": format!("sha256:{}", "5d".repeat(32)) }))));
+    // Another keeps its access: the last one is never revoked on his word.
+    w.ok(w.member(), command("device.pair", serde_json::json!({ "name": "A phone", "public_key": format!("sha256:{}", "5e".repeat(32)) })));
     // A setting on a row is asked only about a row that is there.
     w.account("Claude");
     w.ok(w.member(), command("channel.add", serde_json::json!({ "name": "web", "kind": "web" })));
@@ -2104,4 +2106,48 @@ fn a_projects_thread_sets_its_repos_memory_filters_and_review_schedule_itself() 
     });
     assert_eq!(w.refused(World::agent(&hive), peek), Rejected::NotFound { row: RowRef::new(RowKind::Project, client_a.to_string()) });
     assert_eq!(w.store.find::<Project>(launch.as_str()).unwrap().unwrap().settings.repos.len(), 1);
+}
+
+fn a_device(w: &mut World, name: &str, n: u8) -> DeviceId {
+    let m = w.member();
+    made(&w.ok(m, command("device.pair", serde_json::json!({ "name": name, "public_key": format!("sha256:{}", format!("{n:02x}").repeat(32)) }))))
+}
+
+fn has_access(w: &World, device: &DeviceId) -> bool {
+    !w.store.find::<Device>(device.as_str()).unwrap().unwrap().revoked
+}
+
+/// On his word a thread revokes a device while another keeps its access;
+/// the last is asked of him, and his assistant thread never says yes to it.
+#[test]
+fn the_last_paired_device_is_revoked_only_by_the_owner_himself() {
+    let mut w = World::new();
+    w.ok(w.member(), command("channel.add", serde_json::json!({ "name": "Line", "kind": "example", "assistant": true })));
+    let mine = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant thread");
+    let home = w.thread(None, "Setting up");
+    let (tablet, phone) = (a_device(&mut w, "A tablet", 0x5d), a_device(&mut w, "A phone", 0x5e));
+    let m = w.member();
+    w.ok(m.clone(), send(&home, "Remove my old devices"));
+    w.ok(Actor::Hub, wants(&home));
+    let revoke = |device: &DeviceId| command("device.revoke", serde_json::json!({ "device": device }));
+
+    let first = w.ok(World::agent(&home), revoke(&tablet));
+    assert!(!matches!(first.output, Output::Raised { .. }) && !has_access(&w, &tablet), "{:?}", first.output);
+    let last = w.ok(World::agent(&home), revoke(&phone));
+    let Output::Raised { ask } = &last.output else { panic!("the last device was revoked on his word: {:?}", last.output) };
+    assert!(has_access(&w, &phone));
+
+    let part = w.store.find::<Ask>(ask.id.as_str()).unwrap().unwrap().parts[0].id.clone();
+    let yes = serde_json::json!({ "ask": ask.id, "part": part, "value": { "kind": "yes" } });
+    assert!(matches!(w.refused(World::agent(&mine), command("ask.answer", yes.clone())), Rejected::NotAllowed { .. }));
+    assert!(matches!(w.refused(World::agent(&mine), command("ask.answer_many", serde_json::json!({ "answers": [yes] }))), Rejected::NotAllowed { .. }));
+    assert!(has_access(&w, &phone));
+    // His own yes is taken: the hub then sends the revoke as him
+    // (`pill_proto::hub_finishes`; `pill-hub`'s tests/direct_authority.rs).
+    w.ok(m.clone(), command("ask.answer", yes));
+    let row = w.store.find::<Ask>(ask.id.as_str()).unwrap().unwrap();
+    assert_eq!(row.state, AskState::Answered);
+    assert!(pill_proto::hub_finishes(&revoke(&phone)) && has_access(&w, &phone));
+    w.ok(m, revoke(&phone));
+    assert!(!has_access(&w, &phone));
 }

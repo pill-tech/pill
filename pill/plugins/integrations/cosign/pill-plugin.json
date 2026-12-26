@@ -135,6 +135,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Cosign: verify and make Sigstore signatures and attestations for container images and files.",
     "recommend_when": "Use to check that a container image, release file or SBOM was signed by who it claims (keyed or keyless Sigstore), read its attestations or provenance, or to sign and attest your own builds. Not for finding vulnerabilities (Trivy, OSV-Scanner).",

@@ -3130,7 +3130,10 @@ impl Transcripts {
 
     /// Hands a taken piece to the writer. Waits when too many are waiting
     /// already, which makes the node wait in turn.
-    pub async fn write(&self, node: &NodeId, piece: EntryFrame) {
+    pub async fn write(&self, node: &NodeId, mut piece: EntryFrame) {
+        // Done already to a node's piece, before it was heard (`nodes`):
+        // whatever else hands one in writes no secret an agent kept either.
+        crate::sealed_args::seal_piece(&mut piece);
         let room = self.inner.room.clone().acquire_owned().await.ok();
         let _ = self.inner.tx.send(Write::Piece { node: node.clone(), piece: Box::new(piece), _room: room });
     }

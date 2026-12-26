@@ -874,8 +874,8 @@ export function NoticeView(props: { id: string }): JSX.Element {
 
 /**
  * One file a notice delivers, in Notice Focus's column or over the window (Expanded, Compare, Full screen): its cue and a
- * way to compare when it moved on since, then the file itself, delivered. Back to the column runs the file's close
- * steps (Office saves first) and mounts the file again in the column.
+ * way to compare when it moved on since, then the file itself, delivered. Back from Expanded or Full screen keeps the
+ * file as it is; Back from Compare runs its close steps (Office saves first) and mounts it again in the column.
  */
 function NoticeFile(props: {
   /** The notice it is delivered by: a revision picked here is let go once another notice is opened. */
@@ -908,7 +908,7 @@ function NoticeFile(props: {
   /** Hands Notice Focus what waits on this file, live; null once no surface of it is mounted. */
   pendingCheck: (p: DeliverablePending | null) => void;
 }): JSX.Element {
-  /** Back from Expanded or Compare to the column: the file is mounted again. */
+  /** Bumped to mount the file again: a move that ran its close steps (Back from Compare), never Expand and back. */
   const [mount, setMount] = createSignal(0, { ownedWrite: true });
   /**
    * The revision switched to here (`Rev N ▾`, the head button, the proposal pill); null: the delivered one. Let go once the notice pins
@@ -924,11 +924,12 @@ function NoticeFile(props: {
    * A file past the first opens once its slot comes near the screen (`useNearViewport`), as the Inbox's cards do: a
    * notice of twelve files never reads, mints and draws all twelve at once. Until then its slot keeps a file's room
    * (`.akn-file-wait`), so the slots below stay out of reach of the margin rather than all counting as near together.
-   * Open over the window, it is drawn whatever its slot.
+   * Open over the window, it is drawn whatever its slot, and once drawn it stays: back in a slot never yet near the
+   * screen, the file keeps what it loaded.
    */
   const [slot, setSlot] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
   const near = useNearViewport(slot);
-  const drawn = () => props.eager || props.placement !== "panel" || near();
+  const drawn = createMemo<boolean>((was) => was || props.eager || props.placement !== "panel" || near());
   let check: (() => Promise<boolean>) | null = null;
   /**
    * What a mount hands up (its close steps, its save state), the newest mount's alone: an older mount going after it
@@ -968,12 +969,16 @@ function NoticeFile(props: {
     props.onOpen("panel");
     setMount((n) => n + 1);
   };
+  /** Back from Expanded: the same mount, in the column again (`#59658`). */
+  const collapse = () => props.onOpen("panel");
+  const expanded = () => !placementCloses(surfacePlacement(), "panel");
   const escape = async () => {
+    if (expanded()) return collapse();
     if (check && !(await check())) return;
     back();
   };
-  /** The placement the surface is given. */
-  const surfacePlacement = (): DeliverablePlacement => (phone() && props.placement !== "panel" ? "mobile" : props.placement);
+  /** The placement the surface is given: a phone keeps Compare, drawn for its width, as an ask's pin does (`AskPin`). */
+  const surfacePlacement = (): DeliverablePlacement => (phone() && props.placement !== "panel" && props.placement !== "compare" ? "mobile" : props.placement);
   // Gone, its checks go with it: Dismiss never waits on a file no longer drawn.
   onCleanup(() => {
     props.closeCheck(null);
@@ -999,7 +1004,7 @@ function NoticeFile(props: {
           </div>
         }
       >
-        <PinFrame placement={props.placement} onEscape={() => void escape()} unsaved={() => !!save && save() !== null} steps={async () => !check || (await check())}>
+        <PinFrame placement={props.placement} onEscape={() => void escape()} unsaved={() => !expanded() && !!save && save() !== null} steps={async () => expanded() || !check || (await check())}>
           <Show when={`${props.pin.deliverable}#${mount()}`} keyed>
             {(_key) => {
               const close = closeOf();
@@ -1021,11 +1026,12 @@ function NoticeFile(props: {
                   onPlacementChange={(pl) => {
                     const from = surfacePlacement();
                     props.onOpen(pl === "compare" ? "compare" : pl === "fullpage" ? "fullpage" : "panel");
-                    // The surface ran its close steps for this move: mounted again, as Back does.
+                    // Only a move that ran the surface's close steps mounts it again, as Back from Compare does.
                     if (placementCloses(from, pl)) setMount((n) => n + 1);
                   }}
-                  // The surface ran its close steps already (Back): back in the column, mounted again.
+                  // The surface ran its close steps already (Back from Compare): in the column, mounted again.
                   onClose={props.placement !== "panel" ? back : undefined}
+                  onBack={props.placement !== "panel" && expanded() ? collapse : undefined}
                   closeCheck={close}
                   saveCheck={saveHere}
                   pendingCheck={pendingHere}

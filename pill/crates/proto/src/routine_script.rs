@@ -602,7 +602,7 @@ impl GateMode {
     }
 }
 
-/// Checked before each run: whether the run goes ahead.
+/// Checked before each run: whether it goes ahead.
 // A program run before each run. What it prints (output mode) is given to what the routine does. Its
 // timeout left out is 30 s.
 //
@@ -1028,7 +1028,17 @@ pub const TRIGGER_RETRY_AFTER_MOST_SECS: u64 = 3_600;
 /// outbound `stream` or a cursor `poll`, run on the node that keeps the
 /// integration's profile, never a webhook. Each event comes wrapped
 /// ([`NormalizedTriggerEvent`]) and debounces like a watcher's line.
+///
+/// Rollback: a hub from before `params` and `match_filter` reads neither,
+/// and writes the row back without them at the routine's next change. So one
+/// that has either (a narrowed one) is written with [`NARROWED_MARK`] after
+/// its `trigger_id`: that hub knows no such trigger, and the routine waits,
+/// saying so, rather than wake for every event. Where that hub wrote the row
+/// back, the mark is all that is left: this hub keeps it from running too
+/// ([`IntegrationTriggerWatch::lost_scope`]) until its trigger is set again.
+/// One with neither is written as it always was.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "StoredTriggerWatch", into = "StoredTriggerWatch")]
 pub struct IntegrationTriggerWatch {
     /// The catalog's id (`github`).
     pub integration_id: String,
@@ -1043,6 +1053,215 @@ pub struct IntegrationTriggerWatch {
     pub debounce_ms: Option<u64>,
     #[serde(default = "yes")]
     pub coalesce: bool,
+    /// What fills the trigger's own `params`, by name: each one its
+    /// manifest declares, held to its type and pattern by the hub and again
+    /// by the node.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    /// Only the events that match set the routine off, on the trigger's
+    /// `filter_fields` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_filter: Option<TriggerMatchFilter>,
+}
+
+/// What follows the `trigger_id` of a narrowed trigger as it is written
+/// ([`IntegrationTriggerWatch`]): no trigger's id holds a `#`.
+pub const NARROWED_MARK: &str = "#narrowed";
+
+/// [`IntegrationTriggerWatch`] as it is written and read: field for field,
+/// but for the mark on a narrowed one's `trigger_id`. One with no mark reads
+/// as it is, so a person or an agent never has to write it.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "IntegrationTriggerWatch")]
+struct StoredTriggerWatch {
+    integration_id: String,
+    profile_id: String,
+    trigger_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poll_interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    debounce_ms: Option<u64>,
+    #[serde(default = "yes")]
+    coalesce: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    params: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    match_filter: Option<TriggerMatchFilter>,
+}
+
+impl From<StoredTriggerWatch> for IntegrationTriggerWatch {
+    fn from(stored: StoredTriggerWatch) -> Self {
+        let StoredTriggerWatch { integration_id, profile_id, mut trigger_id, poll_interval_secs, debounce_ms, coalesce, params, match_filter } = stored;
+        // With nothing left that narrows it, the mark stays: it lost that.
+        if !params.is_empty() || match_filter.is_some() {
+            if let Some(id) = trigger_id.strip_suffix(NARROWED_MARK) {
+                trigger_id = id.to_owned();
+            }
+        }
+        IntegrationTriggerWatch { integration_id, profile_id, trigger_id, poll_interval_secs, debounce_ms, coalesce, params, match_filter }
+    }
+}
+
+impl From<IntegrationTriggerWatch> for StoredTriggerWatch {
+    fn from(watch: IntegrationTriggerWatch) -> Self {
+        let IntegrationTriggerWatch { integration_id, profile_id, mut trigger_id, poll_interval_secs, debounce_ms, coalesce, params, match_filter } = watch;
+        if !params.is_empty() || match_filter.is_some() {
+            trigger_id.push_str(NARROWED_MARK);
+        }
+        StoredTriggerWatch { integration_id, profile_id, trigger_id, poll_interval_secs, debounce_ms, coalesce, params, match_filter }
+    }
+}
+
+/// The most what narrows a trigger may be, its parameters and its filter
+/// together as JSON, in bytes: little enough that whoever approves it is
+/// shown, and can read, all of it.
+pub const TRIGGER_SCOPE_MAX: usize = 4_096;
+/// The most clauses a [`TriggerMatchFilter`] holds.
+pub const TRIGGER_FILTER_CLAUSES_MAX: usize = 16;
+/// The most values one `in` names.
+pub const TRIGGER_FILTER_VALUES_MAX: usize = 64;
+/// The longest a text to match may be, in bytes.
+pub const TRIGGER_FILTER_TEXT_MAX: usize = 512;
+/// The most fields a trigger's `filter_fields` or `diff_fields` names.
+pub const TRIGGER_FIELDS_MAX: usize = 32;
+
+/// How a clause compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerMatchOp {
+    /// The field is this value.
+    Eq,
+    /// It is not (a field that is not there is not).
+    NotEq,
+    /// It is one of these (`value` is a list).
+    In,
+    /// Its text holds this text, or its list this value.
+    Contains,
+    /// Its text starts with this text.
+    Prefix,
+}
+
+/// One thing an event must be: the value at `field` (a dotted path into its
+/// payload, one of the trigger's `filter_fields`) compared with `value`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TriggerMatchClause {
+    pub field: String,
+    pub op: TriggerMatchOp,
+    pub value: serde_json::Value,
+    /// Text is compared whatever its case.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub case_insensitive: bool,
+}
+
+/// What an event must match to be passed on: every clause of it. Read from
+/// the event's payload in code, on the node, with no script and no model.
+/// A number or a boolean matches its own text too (`42` and `"42"`), so an
+/// id matches however it is written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TriggerMatchFilter {
+    pub clauses: Vec<TriggerMatchClause>,
+}
+
+/// Whether two scalars are the same: numbers by value, else by their text.
+fn same_scalar(have: &serde_json::Value, want: &serde_json::Value, any_case: bool) -> bool {
+    use serde_json::Value;
+    let text = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    if have == want {
+        return true;
+    }
+    if let (Value::Number(a), Value::Number(b)) = (have, want) {
+        // `1` and `1.0`; two whole numbers were compared exactly above.
+        return (a.is_f64() || b.is_f64()) && a.as_f64() == b.as_f64();
+    }
+    match (text(have), text(want)) {
+        (Some(a), Some(b)) if any_case => a.to_lowercase() == b.to_lowercase(),
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+impl TriggerMatchClause {
+    fn validate(&self) -> Result<(), String> {
+        let field = &self.field;
+        if !crate::integrations_exec::trigger_items_path_ok(field) {
+            return Err(format!("a filter's field is a dotted path of letters, digits, `_` and `-`, at most {TRIGGER_PATH_DEPTH_MAX} parts"));
+        }
+        let scalar = |value: &serde_json::Value| match value {
+            serde_json::Value::String(text) if text.len() > TRIGGER_FILTER_TEXT_MAX => Err(format!("what `{field}` is matched with is at most {TRIGGER_FILTER_TEXT_MAX} bytes")),
+            serde_json::Value::String(text) if text.chars().any(char::is_control) => Err(format!("what `{field}` is matched with holds no control character")),
+            serde_json::Value::Array(_) | serde_json::Value::Object(_) => Err(format!("`{field}` is matched with a text, a number, a boolean or null")),
+            _ => Ok(()),
+        };
+        match (self.op, &self.value) {
+            (TriggerMatchOp::In, serde_json::Value::Array(values)) if !values.is_empty() && values.len() <= TRIGGER_FILTER_VALUES_MAX => values.iter().try_for_each(scalar),
+            (TriggerMatchOp::In, _) => Err(format!("`in` on `{field}` takes a list of 1 to {TRIGGER_FILTER_VALUES_MAX} values")),
+            (TriggerMatchOp::Prefix, serde_json::Value::String(text)) if !text.is_empty() => scalar(&self.value),
+            (TriggerMatchOp::Prefix, _) => Err(format!("`prefix` on `{field}` takes a text that is not empty")),
+            (TriggerMatchOp::Contains, serde_json::Value::Null) => Err(format!("`contains` on `{field}` takes a value")),
+            (TriggerMatchOp::Contains, serde_json::Value::String(text)) if text.is_empty() => Err(format!("`contains` on `{field}` takes a text that is not empty")),
+            _ => scalar(&self.value),
+        }
+    }
+
+    fn matches(&self, payload: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        let found = json_path(payload, &self.field).unwrap_or(&Value::Null);
+        let same = |have: &Value, want: &Value| same_scalar(have, want, self.case_insensitive);
+        let cased = |text: &str| if self.case_insensitive { text.to_lowercase() } else { text.to_owned() };
+        match self.op {
+            TriggerMatchOp::Eq => same(found, &self.value),
+            TriggerMatchOp::NotEq => !same(found, &self.value),
+            TriggerMatchOp::In => self.value.as_array().is_some_and(|values| values.iter().any(|want| same(found, want))),
+            TriggerMatchOp::Contains => match (found, &self.value) {
+                (Value::Array(items), want) => items.iter().any(|item| same(item, want)),
+                (Value::String(text), Value::String(want)) => cased(text).contains(&cased(want)),
+                _ => false,
+            },
+            TriggerMatchOp::Prefix => match (found, &self.value) {
+                (Value::String(text), Value::String(want)) => cased(text).starts_with(&cased(want)),
+                _ => false,
+            },
+        }
+    }
+}
+
+impl TriggerMatchFilter {
+    /// Whether it is well formed by itself; that each field is one the
+    /// trigger's manifest lets a routine filter on is the hub's to check
+    /// ([`TriggerMatchFilter::fields`]).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.clauses.is_empty() || self.clauses.len() > TRIGGER_FILTER_CLAUSES_MAX {
+            return Err(format!("a trigger's filter holds 1 to {TRIGGER_FILTER_CLAUSES_MAX} clauses"));
+        }
+        self.clauses.iter().try_for_each(TriggerMatchClause::validate)
+    }
+
+    /// The fields it reads.
+    pub fn fields(&self) -> impl Iterator<Item = &str> {
+        self.clauses.iter().map(|clause| clause.field.as_str())
+    }
+
+    /// Whether an event is passed on: every clause holds of its payload.
+    pub fn matches(&self, event: &NormalizedTriggerEvent) -> bool {
+        self.clauses.iter().all(|clause| clause.matches(&event.payload))
+    }
+}
+
+/// JSON with each character that reorders or hides the text around it (a
+/// bidirectional control, a zero-width one) as its `\u` escape: the same
+/// JSON, read the way it is written.
+fn visible_json(json: &str) -> String {
+    json.chars()
+        .map(|c| match c {
+            '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => format!("\\u{:04x}", c as u32),
+            c => c.to_string(),
+        })
+        .collect()
 }
 
 /// Whether an id is plain: lower-case letters, digits and `-`, `_`, `.`,
@@ -1071,6 +1290,9 @@ impl IntegrationTriggerWatch {
         if !profile_named(&self.profile_id) {
             return Err("name the profile by its id or its slug".into());
         }
+        if let Some(why) = self.lost_scope() {
+            return Err(why);
+        }
         if !plain_id(&self.trigger_id) {
             return Err("a trigger's id is lower-case letters, digits, `-`, `_` and `.` (`prs.opened`)".into());
         }
@@ -1079,7 +1301,57 @@ impl IntegrationTriggerWatch {
                 return Err(format!("a poll runs every {TRIGGER_POLL_LEAST_SECS} to {TRIGGER_POLL_MOST_SECS} seconds"));
             }
         }
+        if self.params.len() > crate::integrations_exec::TRIGGER_PARAMS_MAX {
+            return Err(format!("a trigger takes at most {} parameters", crate::integrations_exec::TRIGGER_PARAMS_MAX));
+        }
+        for (name, value) in &self.params {
+            if !crate::integrations_exec::trigger_param_name_ok(name) {
+                return Err("a parameter's name is lower-case letters, digits and `_`, starting with a letter".into());
+            }
+            crate::integrations_exec::trigger_param_text_ok(name, value)?;
+        }
+        if let Some(filter) = &self.match_filter {
+            filter.validate()?;
+        }
+        if self.scope_json().iter().map(|(_, json)| json.len()).sum::<usize>() > TRIGGER_SCOPE_MAX {
+            return Err(format!("a trigger's parameters and filter are at most {TRIGGER_SCOPE_MAX} bytes together, so whoever approves them can read them all"));
+        }
         validate_debounce(self.debounce_ms)
+    }
+
+    /// Why it may not run, where an older hub dropped what narrowed it
+    /// (see its `Rollback:` note): run as it is, it would wake its routine
+    /// for every event, which nobody approved.
+    pub fn lost_scope(&self) -> Option<String> {
+        self.trigger_id.strip_suffix(NARROWED_MARK).map(|id| format!("an older version of Pill dropped the parameters and filter that narrowed its trigger `{id}`: set the routine's trigger again"))
+    }
+
+    /// Its parameters and its filter as JSON, each with what it is.
+    fn scope_json(&self) -> Vec<(&'static str, String)> {
+        let params = (!self.params.is_empty()).then(|| ("With the parameters", serde_json::to_string(&self.params).unwrap_or_default()));
+        let filter = self.match_filter.as_ref().map(|filter| ("Only for events that match all of", serde_json::to_string(&filter.clauses).unwrap_or_default()));
+        params.into_iter().chain(filter).collect()
+    }
+
+    /// Whether anything narrows it, in a few words ending in `; `, for a
+    /// line of its own ([`IntegrationTriggerWatch::scope_verbatim`] says
+    /// what). Empty when nothing does.
+    pub fn scope_words(&self) -> String {
+        let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+        let params = (!self.params.is_empty()).then(|| count(self.params.len(), "parameter"));
+        let clauses = self.match_filter.as_ref().map(|filter| count(filter.clauses.len(), "filter clause"));
+        let parts: Vec<String> = params.into_iter().chain(clauses).collect();
+        if parts.is_empty() { String::new() } else { format!("narrowed by {}; ", parts.join(" and ")) }
+    }
+
+    /// What narrows it, whole and word for word, for the member's yes: each
+    /// part as JSON in a fence no text in it can close, a character that
+    /// would turn the text around it (a bidirectional control) written as
+    /// its escape. Never cut: more than [`TRIGGER_SCOPE_MAX`] is refused
+    /// when the routine is made. None when nothing does.
+    pub fn scope_verbatim(&self) -> Option<String> {
+        let parts: Vec<String> = self.scope_json().into_iter().map(|(what, json)| format!("{what}:\n{}", fenced_verbatim(&visible_json(&json)))).collect();
+        (!parts.is_empty()).then(|| parts.join("\n"))
     }
 
     /// The interval a poll runs at: the slowest of the manifest's, the
@@ -1156,7 +1428,7 @@ pub enum TriggerRunKind {
 
 /// One event of an integration's trigger, as every routine is given it:
 /// the same shape for a stream's line and a poll's item. `item_id` is the
-/// value at the manifest's `dedupe_key`, `cursor` the value at its
+/// value at the manifest's `dedupe_key` ([`dedupe_id`]), `cursor` the value at its
 /// `cursor_field` (each a scalar, else none); `timestamp` is when the node
 /// read it, in ms since the epoch; `payload` the event as the integration
 /// printed it, scrubbed of every secret.
@@ -1267,6 +1539,26 @@ pub fn parse_poll_items(stdout: &str) -> Result<Vec<serde_json::Value>, String> 
     Ok(items)
 }
 
+/// What joins a trigger's `dedupe_key` of several paths, as its manifest
+/// writes it (`id+updated_at`).
+pub const TRIGGER_KEY_PARTS: char = '+';
+/// The most paths one `dedupe_key` joins.
+pub const TRIGGER_KEY_PARTS_MAX: usize = 4;
+
+/// Whether a `dedupe_key` joins several paths.
+pub fn is_composite_key(dedupe_key: &str) -> bool {
+    dedupe_key.contains(TRIGGER_KEY_PARTS)
+}
+
+/// What an event is known by: the scalar at its `dedupe_key`, or, for one
+/// of several paths (`id+updated_at`: an issue is an event again each time
+/// it is updated), the scalar at each, joined with U+001F, which none of
+/// them holds. None where any is not there.
+pub fn dedupe_id(payload: &serde_json::Value, dedupe_key: &str) -> Option<String> {
+    let parts: Option<Vec<String>> = dedupe_key.split(TRIGGER_KEY_PARTS).map(|path| json_path(payload, path).and_then(scalar_text)).collect();
+    parts.map(|parts| parts.join("\u{1f}"))
+}
+
 /// One event wrapped as routines are given it ([`NormalizedTriggerEvent`]),
 /// its `item_id` and `cursor` read at the manifest's paths.
 pub fn normalize_trigger_event(
@@ -1283,7 +1575,7 @@ pub fn normalize_trigger_event(
         integration_id: integration_id.to_owned(),
         profile_id: profile_id.to_owned(),
         event_type: trigger_id.to_owned(),
-        item_id: read(dedupe_key),
+        item_id: dedupe_key.and_then(|key| dedupe_id(&payload, key)),
         cursor: read(cursor_field),
         timestamp: now,
         payload,
@@ -1805,6 +2097,173 @@ mod tests {
     }
 
     #[test]
+    fn a_trigger_from_before_params_and_filters_reads_and_writes_as_it_did() {
+        let before = serde_json::json!({ "integration_id": "github", "profile_id": "work", "trigger_id": "prs.opened", "coalesce": true });
+        let watch: IntegrationTriggerWatch = serde_json::from_value(before.clone()).unwrap();
+        assert!(watch.params.is_empty() && watch.match_filter.is_none() && watch.scope_words().is_empty());
+        assert_eq!(serde_json::to_value(&watch).unwrap(), before, "nothing new is written, so its fingerprint stays");
+
+        let scoped = IntegrationTriggerWatch {
+            params: BTreeMap::from([("repo".to_owned(), "octo/app".to_owned())]),
+            match_filter: Some(TriggerMatchFilter { clauses: vec![clause("author.login", TriggerMatchOp::Eq, serde_json::json!("octo"))] }),
+            ..watch.clone()
+        };
+        assert!(scoped.validate().is_ok());
+        assert_eq!(scoped.scope_words(), "narrowed by 1 parameter and 1 filter clause; ");
+        let shown = scoped.scope_verbatim().unwrap();
+        assert!(shown.contains(r#"{"repo":"octo/app"}"#) && shown.contains(r#""field":"author.login""#) && shown.contains(r#""value":"octo""#), "{shown}");
+        assert_eq!(watch.scope_verbatim(), None);
+        let with = |name: &str, value: &str| IntegrationTriggerWatch { params: BTreeMap::from([(name.to_owned(), value.to_owned())]), ..watch.clone() }.validate();
+        assert!(with("count", "-5").is_ok(), "a whole number may be negative; its manifest says whether it is one");
+        for (name, value) in [("repo", ""), ("repo", "a\nb"), ("repo", "a\tb"), ("repo", "a\0b"), ("repo", "a\rb"), ("repo", "--hostname=x"), ("repo", "-x"), ("repo", "-05"), ("Repo", "a"), ("re po", "a"), ("", "a")] {
+            assert!(with(name, value).is_err(), "{name:?}={value:?}");
+        }
+        assert!(with("repo", &"x".repeat(crate::integrations_exec::TRIGGER_PARAM_LEN_MAX + 1)).is_err());
+        let many = (0..=crate::integrations_exec::TRIGGER_PARAMS_MAX).map(|n| (format!("p{n}"), "x".to_owned())).collect();
+        assert!(IntegrationTriggerWatch { params: many, ..watch.clone() }.validate().is_err());
+        assert!(IntegrationTriggerWatch { match_filter: Some(TriggerMatchFilter { clauses: Vec::new() }), ..watch }.validate().is_err(), "a filter that filters nothing");
+    }
+
+    /// What narrows a trigger is shown whole, in a fence nothing in it can
+    /// close, and none of it can turn the words around it.
+    #[test]
+    fn what_narrows_a_trigger_is_shown_whole_and_only_ever_as_much_as_can_be_read() {
+        let base: IntegrationTriggerWatch = serde_json::from_value(serde_json::json!({ "integration_id": "wacli", "profile_id": "me", "trigger_id": "messages.new" })).unwrap();
+        let named = |value: serde_json::Value| IntegrationTriggerWatch { match_filter: Some(TriggerMatchFilter { clauses: vec![clause("chat_name", TriggerMatchOp::Eq, value)] }), ..base.clone() };
+        let shown = named(serde_json::json!("``` \u{202e}evil\u{2066} \u{200b}")).scope_verbatim().unwrap();
+        assert!(shown.contains("\n````\n"), "a longer fence: {shown}");
+        assert!(shown.contains(r"\u202eevil\u2066 \u200b") && !shown.contains('\u{202e}') && !shown.contains('\u{200b}'), "{shown}");
+        let listed = |n: usize| named(serde_json::Value::from(vec!["x".repeat(100); n])).match_filter.map(|mut f| {
+            f.clauses[0].op = TriggerMatchOp::In;
+            IntegrationTriggerWatch { match_filter: Some(f), ..base.clone() }
+        }).unwrap();
+        assert!(listed(38).validate().is_ok());
+        assert!(listed(40).validate().unwrap_err().contains("at most 4096 bytes together"), "refused, never shown in part");
+    }
+
+    /// The `Rollback:` note on [`IntegrationTriggerWatch`], held to: an older
+    /// hub, which reads and writes only the fields it knows, never runs a
+    /// narrowed trigger wide, nor does this one after it.
+    #[test]
+    fn an_older_hub_never_runs_a_narrowed_trigger_wide_and_nor_does_this_one_after_it() {
+        /// The struct as it was before `params` and `match_filter`.
+        #[derive(Serialize, Deserialize)]
+        struct Older {
+            integration_id: String,
+            profile_id: String,
+            trigger_id: String,
+            #[serde(default = "yes")]
+            coalesce: bool,
+        }
+        let json = |watch: &IntegrationTriggerWatch| serde_json::to_value(watch).unwrap();
+        let plain: IntegrationTriggerWatch = serde_json::from_value(serde_json::json!({ "integration_id": "github", "profile_id": "work", "trigger_id": "prs.opened" })).unwrap();
+        assert_eq!(json(&plain)["trigger_id"], "prs.opened", "one with nothing to lose is written as ever");
+        for narrowed in [
+            IntegrationTriggerWatch { params: BTreeMap::from([("repo".to_owned(), "octo/app".to_owned())]), ..plain.clone() },
+            IntegrationTriggerWatch { match_filter: Some(TriggerMatchFilter { clauses: vec![clause("state", TriggerMatchOp::Eq, "open".into())] }), ..plain.clone() },
+        ] {
+            let stored = json(&narrowed);
+            assert_eq!(serde_json::from_value::<IntegrationTriggerWatch>(stored.clone()).unwrap(), narrowed, "read back as it is, its id its own");
+            assert_eq!(narrowed.trigger_id, "prs.opened");
+            let older: Older = serde_json::from_value(stored).unwrap();
+            assert!(!plain_id(&older.trigger_id), "no id an older hub's catalog or checks take: {}", older.trigger_id);
+            // It wrote the row back; this hub reads what is left.
+            let left: IntegrationTriggerWatch = serde_json::from_value(serde_json::to_value(&older).unwrap()).unwrap();
+            assert_ne!(left.trigger_id, "prs.opened");
+            assert!(left.lost_scope().is_some_and(|why| why.contains("set the routine's trigger again")));
+            assert!(left.validate().is_err());
+            assert_eq!(serde_json::from_value::<IntegrationTriggerWatch>(json(&left)).unwrap(), left, "and stays so, however often it is written");
+        }
+    }
+
+    fn clause(field: &str, op: TriggerMatchOp, value: serde_json::Value) -> TriggerMatchClause {
+        TriggerMatchClause { field: field.into(), op, value, case_insensitive: false }
+    }
+
+    #[test]
+    fn a_filter_reads_an_events_payload_and_every_clause_of_it_must_hold() {
+        use serde_json::json;
+        use TriggerMatchOp::*;
+        let payload = json!({
+            "chat_id": 42, "ratio": 1.0, "is_from_me": false, "sender": "Straße Ada", "none": null, "list": ["status", 7],
+            "author": { "login": "Octo" }, "big": 9_007_199_254_740_993_u64
+        });
+        let event = normalize_trigger_event("x", "work", "messages.new", None, None, payload, 1);
+        let holds = |field: &str, op: TriggerMatchOp, value: serde_json::Value, any_case: bool| {
+            let filter = TriggerMatchFilter { clauses: vec![TriggerMatchClause { case_insensitive: any_case, ..clause(field, op, value) }] };
+            assert!(filter.validate().is_ok(), "{filter:?}");
+            filter.matches(&event)
+        };
+        for (field, op, value, any_case, want) in [
+            ("chat_id", Eq, json!(42), false, true),
+            ("chat_id", Eq, json!("42"), false, true),
+            ("chat_id", Eq, json!(43), false, false),
+            ("ratio", Eq, json!(1), false, true),
+            ("big", Eq, json!(9_007_199_254_740_992_u64), false, false),
+            ("is_from_me", Eq, json!(false), false, true),
+            ("is_from_me", NotEq, json!(true), false, true),
+            ("author.login", Eq, json!("octo"), false, false),
+            ("author.login", Eq, json!("octo"), true, true),
+            ("author.login", NotEq, json!("octo"), true, false),
+            // Not there is null: no value of anyone's, and not any value.
+            ("missing.path", Eq, json!("x"), false, false),
+            ("missing.path", NotEq, json!("x"), false, true),
+            ("missing.path", Eq, json!(null), false, true),
+            ("none", NotEq, json!(null), false, false),
+            ("author", Eq, json!("Octo"), false, false),
+            ("chat_id", In, json!([1, "42"]), false, true),
+            ("chat_id", In, json!([1, 2]), false, false),
+            ("missing", In, json!([1, 2]), false, false),
+            ("sender", Contains, json!("Ada"), false, true),
+            ("sender", Contains, json!("ada"), false, false),
+            ("sender", Contains, json!("STRASSE"), true, false),
+            ("sender", Contains, json!("STRAßE"), true, true),
+            ("list", Contains, json!("status"), false, true),
+            ("list", Contains, json!("stat"), false, false),
+            ("list", Contains, json!("7"), false, true),
+            ("chat_id", Contains, json!("4"), false, false),
+            ("missing", Contains, json!("x"), false, false),
+            ("sender", Prefix, json!("Stra"), false, true),
+            ("sender", Prefix, json!("Ada"), false, false),
+            ("sender", Prefix, json!("stra"), true, true),
+            ("chat_id", Prefix, json!("4"), false, false),
+        ] {
+            assert_eq!(holds(field, op, value.clone(), any_case), want, "{field} {op:?} {value} (any case: {any_case})");
+        }
+        let both = |second: &str| TriggerMatchFilter { clauses: vec![clause("chat_id", Eq, json!(42)), clause("author.login", Eq, json!(second))] }.matches(&event);
+        assert!(both("Octo") && !both("someone"), "every clause, never any one");
+    }
+
+    #[test]
+    fn a_filter_that_is_not_well_formed_is_refused() {
+        use serde_json::json;
+        use TriggerMatchOp::*;
+        let refused = |clauses: Vec<TriggerMatchClause>| TriggerMatchFilter { clauses }.validate().unwrap_err();
+        assert!(TriggerMatchFilter { clauses: vec![clause("a", Eq, json!(1)); TRIGGER_FILTER_CLAUSES_MAX] }.validate().is_ok());
+        assert!(refused(vec![clause("a", Eq, json!(1)); TRIGGER_FILTER_CLAUSES_MAX + 1]).contains("1 to 16 clauses"));
+        for field in ["", "a..b", "$.a", "a[0]", "a b", &["a"; TRIGGER_PATH_DEPTH_MAX + 1].join(".")] {
+            assert!(refused(vec![clause(field, Eq, json!(1))]).contains("dotted path"), "{field:?}");
+        }
+        for (op, value) in [
+            (Eq, json!({ "a": 1 })),
+            (Eq, json!([1])),
+            (Eq, json!("a\nb")),
+            (NotEq, json!("x".repeat(TRIGGER_FILTER_TEXT_MAX + 1))),
+            (In, json!("x")),
+            (In, json!([])),
+            (In, json!([[1]])),
+            (In, json!(vec![1; TRIGGER_FILTER_VALUES_MAX + 1])),
+            (Contains, json!("")),
+            (Contains, json!(null)),
+            (Prefix, json!("")),
+            (Prefix, json!(4)),
+        ] {
+            assert!(TriggerMatchFilter { clauses: vec![clause("a", op, value.clone())] }.validate().is_err(), "{op:?} {value}");
+        }
+        assert!(serde_json::from_value::<TriggerMatchFilter>(json!({ "clauses": [{ "field": "a", "op": "regex", "value": "x" }] })).is_err(), "no other op");
+    }
+
+    #[test]
     fn a_gates_integration_poll_is_backward_compatible_and_checked() {
         let gate: RoutineGate = serde_json::from_value(serde_json::json!({
             "script": {"kind": "inline", "interpreter": "python3", "content": "print('x')"}
@@ -1873,6 +2332,20 @@ mod tests {
         let lean: NormalizedTriggerEvent = serde_json::from_str(&big.line()).unwrap();
         assert!(lean.payload_dropped && lean.payload.is_null());
         assert!(big.line().len() <= ROUTINE_PAYLOAD_MAX);
+    }
+
+    #[test]
+    fn an_event_may_be_known_by_several_fields_together() {
+        let id = |payload: serde_json::Value, key: &str| dedupe_id(&payload, key);
+        let issue = serde_json::json!({ "id": 7, "fields": { "updated": "2026-12-24T10:00:00Z" }, "none": null });
+        assert_eq!(id(issue.clone(), "id").as_deref(), Some("7"), "one path, as ever");
+        assert_eq!(id(issue.clone(), "id+fields.updated").as_deref(), Some("7\u{1f}2026-12-24T10:00:00Z"));
+        assert_eq!(id(issue.clone(), "id+none"), None, "a part that is not there: never known by the rest alone");
+        assert_eq!(id(issue, "id+"), None);
+        // Never two events under one id, wherever the parts are cut.
+        assert_ne!(id(serde_json::json!({ "a": "1", "b": "23" }), "a+b"), id(serde_json::json!({ "a": "12", "b": "3" }), "a+b"));
+        assert_eq!(id(serde_json::json!({ "a": "1\u{1f}2", "b": "3" }), "a+b"), None, "nor by a value holding the joint");
+        assert!(is_composite_key("id+updated_at") && !is_composite_key("fields.id"));
     }
 
     #[test]

@@ -1770,20 +1770,32 @@ export const UUX_EXPR = String.raw`(() => {
     return c;
   };
   const wholeIn = (el, r) => { const c = clipOf(el); return r.left >= c.left - 1 && r.top >= c.top - 1 && r.right <= c.right + 1 && r.bottom <= c.bottom + 1; };
-  // An ask's answer bar docked on its pane's foot (asks-focus.css, Step 3 #24147): sticky, its foot corners square,
+  // An ask's answer bar docked on its pane's foot, a secret's own bar or a notice's foot (asks-focus.css, Step 3 #24147): sticky, its foot corners square,
   // its foot on the ask pane's own foot to the pixel, and that foot the window's own (within 1px). There it is the
   // pane's bottom edge, not a card near it: at the end of a tall ask's scroll (or an ask that just fills its pane) it
-  // stands 0px from the window's foot by design. Its bottom edge only: across and up it is measured as any card; a bar
-  // a few pixels up (rows peeking under it), one with round foot corners, one not sticky (the phone's), one outside an
-  // ask's own pane (a thread's script ask), or one flush on a pane that itself ends 1-7px short of the window's foot (the
+  // stands 0px from the window's foot by design. Its bottom edge, and its sides too only when it runs the pane's
+  // whole width (dockedWide, below); otherwise it is measured as any card: a bar a few pixels up (rows peeking under
+  // it), one with round foot corners, one not sticky (the phone's), one outside an ask's own pane (a thread's script ask), or one flush on a pane that itself ends 1-7px short of the window's foot (the
   // bar then a card near the edge, #34348) is said; and nothing else in the pane (a composer, a card, a dialog's
   // button) is ever let off.
-  const DOCKED_FOOT = '.main.akv .akb';
+  const DOCKED_FOOT = '.main.akv :is(.akb, .akn-foot, .um-secret-bar)';
   const dockedFoot = (el, r) => {
     if (!el.matches(DOCKED_FOOT)) return false;
     const s = getComputedStyle(el);
     if (s.position !== 'sticky' || parseFloat(s.borderBottomLeftRadius) > 0 || parseFloat(s.borderBottomRightRadius) > 0) return false;
     return Math.abs(el.closest('.main.akv').getBoundingClientRect().bottom - r.bottom) <= 1 && H - r.bottom <= 1;
+  };
+  // That bar end to end across its pane (owner, 23 Dec 2026): docked on the foot, square at the top too, both its sides
+  // on the pane's own (its client box: a scrollbar is not the bar's) to the pixel. There its sides are the pane's edges,
+  // not a card's near them. One side on the edge and the other short of it, or round top corners against the sides, is a
+  // card and is said. What it holds is no longer inside a card, so its controls are measured against the bar (below).
+  const dockedWide = (el, r) => {
+    if (!dockedFoot(el, r)) return false;
+    const s = getComputedStyle(el);
+    if (parseFloat(s.borderTopLeftRadius) > 0 || parseFloat(s.borderTopRightRadius) > 0) return false;
+    const p = el.closest('.main.akv');
+    const left = p.getBoundingClientRect().left + p.clientLeft;
+    return Math.abs(r.left - left) <= 1 && Math.abs(r.right - (left + p.clientWidth)) <= 1;
   };
   // The scroller that moves it along an axis: none past a fixed box (the document's scroll does not move what is fixed).
   const scrollerOf = (el, axis) => {
@@ -1848,8 +1860,9 @@ export const UUX_EXPR = String.raw`(() => {
     const k = keyOf(el);
     const flush = (g) => g > -1 && g < 7.5;
     const flag = (edge, g) => say('uux-edge-clearance', k + '@' + edge, labelOf(el) + ' is ' + px(g) + 'px from the ' + edge.replace('-', ' ') + ' edge (needs 8px)');
-    if (flush(r.left)) flag('viewport-left', r.left);
-    if (flush(W - r.right)) flag('viewport-right', W - r.right);
+    const wide = dockedWide(el, r);
+    if (!wide && flush(r.left)) flag('viewport-left', r.left);
+    if (!wide && flush(W - r.right)) flag('viewport-right', W - r.right);
     const sc = scrollerOf(el, 'y');
     const whole = wholeIn(el, r);
     // A bar's own controls (its Back, a tool with a face, as Routines' New routine) are set up and down by the bar,
@@ -1864,7 +1877,19 @@ export const UUX_EXPR = String.raw`(() => {
     if (!barred && whole && (!sc || sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 0.5) && flush(H - r.bottom) && !dockedFoot(el, r)) flag('viewport-bottom', H - r.bottom);
     let edge = -Infinity;
     for (const { p, r: pr } of panes) if (!p.contains(el) && pr.right <= r.left + 1 && pr.bottom > r.top && pr.top < r.bottom) edge = Math.max(edge, pr.right);
-    if (edge > 0 && flush(r.left - edge)) flag('pane-left', r.left - edge);
+    if (!wide && edge > 0 && flush(r.left - edge)) flag('pane-left', r.left - edge);
+  }
+  // The controls of a docked foot that runs its pane's whole width: 8px clear of every edge of the bar, whatever their size.
+  for (const bar of document.querySelectorAll(DOCKED_FOOT)) {
+    if (!vis(bar)) continue;
+    const b = bar.getBoundingClientRect();
+    if (!dockedWide(bar, b)) continue;
+    for (const el of bar.querySelectorAll('button, a[href], input, select, textarea')) {
+      if (!vis(el) || !shown(el)) continue;
+      const r = el.getBoundingClientRect();
+      for (const [edge, g] of [['bar-left', r.left - b.left], ['bar-right', b.right - r.right], ['bar-top', r.top - b.top], ['bar-bottom', b.bottom - r.bottom]])
+        if (g < 7.5) say('uux-edge-clearance', keyOf(el) + '@' + edge, labelOf(el) + ' is ' + px(g) + 'px from the answer bar edge (' + edge.slice(4) + ', needs 8px)');
+    }
   }
 
   // 3. A horizontal strip never scrolls downwards: a sideways scroller (or a named strip: the rails, chip and tab

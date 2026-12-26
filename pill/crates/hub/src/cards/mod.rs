@@ -109,7 +109,7 @@ pub const SET_FOR_CONTACT: &str = "contact_channel_cards_set";
 pub const FEATURE: &str = "pill_link_cards";
 
 /// The id of the approval ask's one part.
-pub const APPROVAL_PART: &str = "share";
+pub use pill_proto::cards::APPROVAL_PART;
 /// Its choices.
 pub const ALLOW_ONCE: &str = "allow_once";
 pub const ALWAYS: &str = "always";

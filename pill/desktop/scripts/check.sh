@@ -17,7 +17,10 @@ fi
 if ! command -v cargo >/dev/null 2>&1; then
   [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 fi
-command -v cargo >/dev/null 2>&1 || { curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >&2; . "$HOME/.cargo/env"; }
+if ! command -v cargo >/dev/null 2>&1; then
+  RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$here/../../rust-toolchain.toml")" bash "$here/../scripts/ci/setup-rust.sh" --own-rustup >&2
+  . "$HOME/.cargo/env"
+fi
 bash "$here/scripts/placeholders.sh"
 rustc --version
 cargo check --locked --all-targets

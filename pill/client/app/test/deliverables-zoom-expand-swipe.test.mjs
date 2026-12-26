@@ -452,8 +452,10 @@ describe("the contracts", () => {
   test("the iPad shell: a trackpad's pinch alone (indirect pointer), handed to the page, the web view's own zoom held off when taken", () => {
     const sw = readFileSync(resolve(APP, "../../mobile/ios/App/App/MainViewController.swift"), "utf8");
     assert.match(sw, /final class TrackpadPinchBridge: NSObject, UIGestureRecognizerDelegate/);
-    assert.match(sw, /recognizer\.allowedTouchTypes = \[NSNumber\(value: UITouch\.TouchType\.indirectPointer\.rawValue\)\]/);
-    assert.doesNotMatch(sw, /TouchType\.direct\b/, "never a finger on the glass");
+    // A trackpad's alone unless said: `TrackpadPinchBridge()` never hears a finger on the glass.
+    assert.match(sw, /recognizer\.allowedTouchTypes = \[NSNumber\(value: touches\.rawValue\)\]/);
+    assert.match(sw, /init\(touches: UITouch\.TouchType = \.indirectPointer, within: String\? = nil\)/);
+    assert.match(sw, /let pinch = TrackpadPinchBridge\(\)\s*pinch\.install/);
     assert.match(sw, /static let eventName = "pill:trackpad-pinch"/);
     assert.ok(sw.includes(String.raw`new CustomEvent(\"\(eventName)\",{bubbles:true,cancelable:true,detail:{phase:p,scale:\(s),clientX:x,clientY:y}});`));
     assert.match(sw, /document\.elementFromPoint\(x,y\)/);
@@ -466,6 +468,28 @@ describe("the contracts", () => {
     // Before iOS 17 a trackpad's pinch is simulated finger touches unless the app says it takes indirect input.
     assert.match(readFileSync(resolve(APP, "../../mobile/ios/App/App/Info.plist"), "utf8"), /<key>UIApplicationSupportsIndirectInputEvents<\/key>\s*<true\/>/);
     assert.equal(PINCH.TRACKPAD_PINCH_EVENT, "pill:trackpad-pinch");
+  });
+
+  test("two fingers on the glass: handed on by the iOS and Android shells over an HTML file's frame alone (#59658)", () => {
+    const sw = readFileSync(resolve(APP, "../../mobile/ios/App/App/MainViewController.swift"), "utf8");
+    assert.match(sw, /let frame = TrackpadPinchBridge\(touches: \.direct, within: TrackpadPinchBridge\.frameSelector\)\s*frame\.install\(on: webView\)\s*framePinch = frame/);
+    assert.equal((sw.match(/touches: \.direct/g) ?? []).length, 2, "one such bridge (and the words on it)");
+    assert.ok(sw.includes(`static let frameSelector = "[${PINCH.PINCH_FRAME_ATTR}]"`));
+    // Refused where it did not start on the frame, so a picture's or a PDF's own fingers are never sent a second pinch.
+    assert.match(sw, /self\.refused = self\.within != nil/);
+    assert.match(sw, /guard !refused \|\| phase == "end" else \{ return \}/);
+    const kt = readFileSync(resolve(APP, "../../mobile/android/app/src/main/java/dev/pill/app/FramePinchBridge.kt"), "utf8");
+    assert.ok(kt.includes(`FRAME_PINCH_EVENT = "${PINCH.TRACKPAD_PINCH_EVENT}"`));
+    assert.ok(kt.includes(`FRAME_PINCH_SELECTOR = "[${PINCH.PINCH_FRAME_ATTR}]"`));
+    assert.match(kt, /detector\.onTouchEvent\(event\)\s*false/, "it only watches: every touch is still the WebView's");
+    assert.match(readFileSync(resolve(APP, "../../mobile/android/app/src/main/java/dev/pill/app/MainActivity.kt"), "utf8"), /webView\?\.let \{ FramePinchBridge\(it\)\.install\(\) \}/);
+    // The two shells' scripts are one script: the Swift literals unescaped, each figure's place left as a mark.
+    const swift = sw.slice(sw.indexOf("static func script("));
+    const line = (name) => JSON.parse(`"${new RegExp(`let ${name} = "((?:[^"\\\\]|\\\\.|\\\\\\((?:[^()]|\\([^()]*\\))*\\))*)"`).exec(swift)[1].replace(/\\\((?:[^()]|\([^()]*\))*\)/g, "@")}"`);
+    const ios = line("open") + line("start") + line("held") + line("fire") + line("send");
+    const body = kt.slice(kt.indexOf("return \"(function()"), kt.indexOf("})()\"") + 5);
+    const android = [...body.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1].replace(/\$\{[^}]*\}|\$\w+/g, "@")}"`)).join("");
+    assert.equal(android, ios);
   });
 });
 

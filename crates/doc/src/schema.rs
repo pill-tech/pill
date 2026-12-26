@@ -3565,7 +3565,7 @@ mod tests {
         for n in 0..3 {
             doc.queue_command(&SessionCommandEntry {
                 id: format!("c{n}"),
-                payload: SessionCommandPayload::Steer { prompt: "focus".into(), message_id: None, only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments: Vec::new() },
+                payload: SessionCommandPayload::Steer { prompt: "focus".into(), prompt_prefix: None, message_id: None, only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments: Vec::new() },
                 issued_by: "dev".into(),
                 issued_at: n,
                 based_on: None,
@@ -4830,6 +4830,7 @@ mod tests {
             id: "c1".into(),
             payload: SessionCommandPayload::Steer {
                 prompt: "focus".into(),
+                prompt_prefix: None,
                 message_id: None,
                 only_if_running: false,
                 keep_if_orphaned: false,
@@ -5269,6 +5270,7 @@ mod change_guard_tests {
             id: "c1".into(),
             payload: crate::commands::SessionCommandPayload::Steer {
                 prompt: "go on".into(),
+                prompt_prefix: None,
                 message_id: None,
                 only_if_running: false,
                 keep_if_orphaned: false,

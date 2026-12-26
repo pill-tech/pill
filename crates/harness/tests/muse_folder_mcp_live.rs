@@ -47,6 +47,7 @@ async fn a_folders_mcp_json_starts_nothing_and_the_sessions_own_server_starts() 
         let (command, args) = marks(&own);
         let mut request = RunRequest {
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: Some("muse-spark-1.3".into()),
             reasoning: None,
@@ -119,6 +120,7 @@ async fn a_session_stored_for_a_repository_is_not_reopened_from_the_home_folder(
         let (command, args) = marks(&own);
         let mut request = RunRequest {
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: Some("muse-spark-1.3".into()),
             reasoning: None,
@@ -245,6 +247,7 @@ async fn a_session_pinned_to_another_folder_starts_the_servers_of_the_one_it_was
     let env = [("HOME", &home), ("XDG_CONFIG_HOME", &config), ("XDG_DATA_HOME", &data)];
     let mut request = RunRequest {
         prompt: "hi".into(),
+        prompt_prefix: None,
         harness: None,
         model: Some("muse-spark-1.3".into()),
         reasoning: None,

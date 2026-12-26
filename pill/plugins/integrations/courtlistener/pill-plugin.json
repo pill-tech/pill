@@ -46,6 +46,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Search and read opinions, dockets and filings", "Check citations", "See your account name and email address"],
+      "standard": ["Search opinions, dockets and filings, and check citations", "Create and delete search alerts, docket alerts and tags", "Request documents for the RECAP archive", "See your account name and email address"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": ["openid", "api", "email", "profile"],
@@ -54,6 +58,8 @@
       "read_only_enforcement": "both"
     }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "CourtListener (hosted): search US case law, dockets and RECAP filings; read opinions; check citations.",
     "recommend_when": "Use for US legal research: search case law and court opinions, follow dockets and RECAP (PACER) filings, and verify that cited cases exist and say what is claimed, catching made-up citations. Not legal advice; covers US courts only.",

@@ -23,7 +23,7 @@ mod common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{EVENT_COALESCE_MS, OWNER_REACT_LINE, TOLD};
+use pill_record::{RecordStore, EVENT_COALESCE_MS, OWNER_REACT_LINE, TOLD};
 use serde_json::json;
 
 const SECOND: Millis = 1_000;
@@ -614,6 +614,45 @@ fn an_owner_that_blocks_on_an_ask_hands_on_what_it_never_read() {
         assert!(thread_row(&l.w, &heard[0]).origin.is_hidden_hub(), "{line}");
     }
     assert_ne!(l.w.item(&items[0].0).placing.as_ref(), Some(&coord), "nor kept for it");
+}
+
+/// A turn of `thread` on a message sent with the hub's local key alone,
+/// while a device is paired.
+fn on_the_local_keys_word(w: &mut World, thread: &ThreadId) {
+    w.ok(w.member(), command("device.pair", json!({ "name": "A phone", "public_key": format!("sha256:{}", "5d".repeat(32)) })));
+    let mut sent = w.envelope(w.member(), command("thread.send", json!({ "thread": thread, "text": "Let go of it" })));
+    sent.shown = Shown::LocalKey;
+    w.store.apply(&sent, w.now).unwrap();
+    begin(w, thread);
+    assert!(thread_row(w, thread).local_key, "the premise");
+}
+
+/// What an owner is told on the doing of a thread the local key's word set
+/// off goes back to that key ([`QueuedMessage::local_key`]): told first, or
+/// joined to what waits already; and it does wherever it is told on, never
+/// read, as the owner goes.
+#[test]
+fn what_an_owner_hears_of_the_local_keys_doing_keeps_its_mark() {
+    for keys in [Some(0), Some(1), None] {
+        let mut l = Launch::new();
+        let (coord, items) = owned(&mut l);
+        if let Some(keys) = keys {
+            on_the_local_keys_word(&mut l.w, &items[keys].1);
+        }
+        let mut marked = false;
+        for (n, (item, worker)) in items.iter().enumerate() {
+            assert!(routed(&mut l, &coord, item, worker), "{keys:?}: the premise");
+            marked |= keys == Some(n);
+            let marks: Vec<bool> = thread_row(&l.w, &coord).queued.iter().map(|m| m.local_key).collect();
+            assert_eq!(marks, [marked], "{keys:?}, after {n}: one message");
+        }
+        l.w.ok(l.w.member(), command("thread.archive", json!({ "thread": coord })));
+        for (item, _) in &items {
+            let waiting = waiting_for(&l.w, item);
+            assert_eq!(waiting.len(), 1, "{keys:?}: told on, once: {waiting:?}");
+            assert_eq!(waiting[0].1.local_key, marked, "{keys:?}: told on: {waiting:?}");
+        }
+    }
 }
 
 /// Interrupted, its turn goes on: it is still told what it was told.

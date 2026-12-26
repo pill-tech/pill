@@ -249,6 +249,7 @@ async fn rows_dropped_by_their_owner_never_reach_the_agent_and_the_rest_go() {
             CHAT,
             SessionCommandPayload::Steer {
                 prompt: "Hourly check-in: stale".into(),
+                prompt_prefix: None,
                 message_id: Some("m-hub".into()),
                 only_if_running: false,
                 keep_if_orphaned: false,

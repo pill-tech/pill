@@ -553,8 +553,10 @@ In a second terminal with the same `PILL_HUB_DATA`, ask for a pairing link and o
 ./pill/target/release/pill-hub cmd device.pair_link '{}'
 ```
 
-Each link pairs one screen, once. To reach the hub from a phone or an iPad, use Tailscale, an
-address of your own, or a pill.link relay.
+Each link pairs one screen, once. The command line pairs the first device only: after that, make
+links in Pill under Settings, Devices. If you lose every paired device, stop the hub and run
+`pill-hub reset-devices`, which signs them all out and lets you start from a new link. To reach the
+hub from a phone or an iPad, use Tailscale, an address of your own, or a pill.link relay.
 
 ### Add a machine
 

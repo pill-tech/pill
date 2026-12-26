@@ -49,6 +49,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["See simulators, emulators and their screens", "See uploaded apps and builds"],
+      "standard": ["Start, control and stop simulators and emulators", "Upload, install and delete apps", "Build Xcode projects"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": ["simulators.read", "apps.read", "builds.read", "offline_access"],

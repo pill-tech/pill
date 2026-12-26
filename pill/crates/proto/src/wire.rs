@@ -287,6 +287,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     HARNESS_UPDATES_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_FEATURE,
     INTEGRATION_TRIGGERS_FEATURE,
+    INTEGRATION_TRIGGER_V2_FEATURE,
     JOB_ENV_FEATURE,
     HARNESS_WARM_FEATURE,
     CREATE_BASE_FEATURE,
@@ -675,6 +676,16 @@ pub const CAP_ROUTINE_SCRIPTS: &str = "routine_scripts";
 /// run as its integration's `stream` or `poll` ([`IntegrationTriggerRun`]),
 /// never as its placeholder script. A node without it is never sent one.
 pub const INTEGRATION_TRIGGERS_FEATURE: &str = "integration_triggers";
+
+/// The feature that says a node fills a trigger's parameters
+/// ([`IntegrationTriggerRun::params`]), passes on only the events its
+/// filter matches ([`IntegrationTriggerRun::match_filter`]), polls for a
+/// change of state ([`IntegrationTriggerRun::diff_fields`]) and knows an
+/// event by several fields together ([`crate::dedupe_id`]). A node without
+/// it would pass each of them over without a word, so it is never sent a trigger
+/// that uses one ([`IntegrationTriggerRun::needs_trigger_v2_feature`]): the
+/// routine waits, saying to update that machine.
+pub const INTEGRATION_TRIGGER_V2_FEATURE: &str = "integration_trigger_v2";
 
 /// The capability that says a node runs Sidebar Pages' actions
 /// ([`HubFrame::PageActionRun`], answered by [`NodeFrame::PageActionResult`]).
@@ -1360,6 +1371,12 @@ pub struct Hello {
     /// from before, which is sent each list once per connection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_catalogs: Vec<String>,
+    /// The folder it keeps its threads' own folders in
+    /// (`<node data>/threads`), links followed. The hub takes it only as
+    /// [`crate::node_files::threads_dir_ok`] does. None from a node from
+    /// before, or one with no such folder to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_dir: Option<String>,
 }
 
 impl Hello {
@@ -5160,6 +5177,12 @@ pub struct LookAround {
     /// in. Data: the node names no forge.
     #[serde(default)]
     pub forges: Vec<ForgeCli>,
+    /// Look for the harnesses' sessions in the other folders they may be in
+    /// too ([`HarnessFound::sessions_extra`]), and for the apps that run them
+    /// ([`FoundFrame::apps`]). Said only by a hub that offers
+    /// `onboarding_memory_import`; unsaid, none of those folders is touched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more_sessions: bool,
 }
 
 /// A forge's own command-line tool, as data: how to find it, how it says
@@ -5318,6 +5341,11 @@ pub struct FoundFrame {
     /// setup does not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage_only: Vec<HarnessFound>,
+    /// Apps on this machine that run these harnesses, by the name a person
+    /// knows them by (`T3 Code`, `Orca`): that each one's folder is there,
+    /// never opened. Only when asked ([`LookAround::more_sessions`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
     /// When it was looked at, milliseconds since the epoch.
     pub at: i64,
 }
@@ -5374,6 +5402,12 @@ pub struct HarnessFound {
     /// Its own folder of sessions, when its settings say where that is.
     #[serde(default)]
     pub sessions: Option<FolderFound>,
+    /// Every other folder of its sessions on this machine: its archive, a
+    /// second home, one an app keeps for it. A folder is here once, whatever
+    /// links lead to it, and never the one in `sessions`. Only when asked
+    /// ([`LookAround::more_sessions`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions_extra: Vec<FolderFound>,
     /// Whether it says it is signed in, when its settings say how to ask.
     #[serde(default)]
     pub signed_in: Option<bool>,
@@ -5400,6 +5434,13 @@ pub struct FolderFound {
     /// privacy prompt not yet answered): why, and what lets it be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
+    /// Whose folder it is, as shown: an app (`Orca`), or the home it is in
+    /// (`~/.claude-work`). None: the harness's own home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Which folder of that home it is, where it has several (`archive`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// How the install of a harness goes.
@@ -7583,6 +7624,29 @@ pub struct IntegrationTriggerRun {
     /// Left out when none, so an older node reads the frame as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub empty_exit: Option<crate::integrations_exec::TriggerEmptyExit>,
+    /// What fills the `{param:<name>}`s in `run.argv`, and what each is
+    /// held to: both sent only where the routine sets one (with none set
+    /// the hub leaves their words out itself, so an older node reads the
+    /// frame as it always has). The node checks them again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub param_specs: BTreeMap<String, crate::integrations_exec::TriggerParamSpec>,
+    /// A poll's that reads a state rather than a list of events: the fields
+    /// whose change is the event. Empty: a poll by cursor, as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_fields: Vec<String>,
+    /// Only the events that match are passed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_filter: Option<crate::routine_script::TriggerMatchFilter>,
+}
+
+impl IntegrationTriggerRun {
+    /// Whether only a node with [`INTEGRATION_TRIGGER_V2_FEATURE`] may be
+    /// sent it.
+    pub fn needs_trigger_v2_feature(&self) -> bool {
+        !self.params.is_empty() || !self.param_specs.is_empty() || !self.diff_fields.is_empty() || self.match_filter.is_some() || self.dedupe_key.as_deref().is_some_and(crate::is_composite_key)
+    }
 }
 
 fn routine_debounce_default() -> u64 {
@@ -9591,6 +9655,26 @@ mod tests {
         assert_eq!(frame, HubFrame::Ack(Ack { thread: thread(), seq: 3 }));
     }
 
+    /// What a look says of more folders is new beside what was there: an
+    /// older hub's order and an older node's answer read as asking for none
+    /// and saying none, and neither says a word of it when there is none.
+    #[test]
+    fn a_look_for_more_sessions_is_unsaid_unless_asked() {
+        let order: LookAround = serde_json::from_str(r#"{"id":"l"}"#).unwrap();
+        assert!(!order.more_sessions);
+        assert!(!serde_json::to_string(&order).unwrap().contains("more_sessions"));
+        assert!(serde_json::to_string(&LookAround { more_sessions: true, ..order }).unwrap().contains(r#""more_sessions":true"#));
+        let old = r#"{"id":"l","harnesses":[{"harness":"codex","installed":true,"sessions":{"folder":"~/.codex/sessions","exists":true,"count":3,"bytes":9}}],"at":1}"#;
+        let found: FoundFrame = serde_json::from_str(old).unwrap();
+        assert!(found.apps.is_empty() && found.harnesses[0].sessions_extra.is_empty());
+        let folder = found.harnesses[0].sessions.as_ref().unwrap();
+        assert!(folder.via.is_none() && folder.label.is_none());
+        let said = serde_json::to_string(&found).unwrap();
+        for new in ["sessions_extra", "apps", "via", "label"] {
+            assert!(!said.contains(&format!("\"{new}\"")), "{new}: {said}");
+        }
+    }
+
     #[test]
     fn every_frame_goes_out_and_comes_back_the_same() {
         let piece = EntryFrame {
@@ -9648,6 +9732,7 @@ mod tests {
                 arch: None,
                 update: None,
                 tool_catalogs: Vec::new(),
+                threads_dir: None,
             }),
             NodeFrame::Entry(piece.clone()),
             NodeFrame::Entry(EntryFrame {
@@ -9711,7 +9796,17 @@ mod tests {
                         version: Some("1.2.3".into()),
                         path: Some("/usr/bin/p".into()),
                         can_install: true,
-                        sessions: Some(FolderFound { folder: "~/.p/sessions".into(), exists: true, count: 3, bytes: 300, newest: Some(9), unreadable: None }),
+                        sessions: Some(FolderFound { folder: "~/.p/sessions".into(), exists: true, count: 3, bytes: 300, newest: Some(9), ..FolderFound::default() }),
+                        sessions_extra: vec![FolderFound {
+                            folder: "~/.p-work/archive".into(),
+                            exists: true,
+                            count: 1,
+                            bytes: 100,
+                            newest: Some(8),
+                            unreadable: None,
+                            via: Some("~/.p-work".into()),
+                            label: Some("archive".into()),
+                        }],
                         signed_in: Some(true),
                         error: None,
                     },
@@ -9729,9 +9824,10 @@ mod tests {
                 repos: vec![RepoFound { path: "/w/app".into(), branch: Some("main".into()), remote: Some("https://forge.invalid/a/app.git".into()), host: Some("forge.invalid".into()) }],
                 usage_only: vec![HarnessFound {
                     harness: "hermes".into(),
-                    sessions: Some(FolderFound { folder: "~/.hermes".into(), exists: true, count: 2, bytes: 200, newest: Some(9), unreadable: None }),
+                    sessions: Some(FolderFound { folder: "~/.hermes".into(), exists: true, count: 2, bytes: 200, newest: Some(9), ..FolderFound::default() }),
                     ..HarnessFound::default()
                 }],
+                apps: vec!["Orca".into()],
                 at: 9,
             }),
             NodeFrame::SignInLink(SignInLinkFrame { id: "sign-in:a".into(), account: "gemini".into(), link: "https://p.invalid/sign-in".into(), code: Some("AB-12".into()) }),
@@ -10298,6 +10394,7 @@ mod tests {
                     )]),
                     api: None,
                 }],
+                more_sessions: true,
             }),
             HubFrame::ReadChanges(ReadChanges { id: "c".into(), thread: thread(), scope: ChangesScope::Branch, base: Some("main".into()), turn_seq: None }),
             HubFrame::ReadChanges(ReadChanges { id: "c2".into(), thread: thread(), scope: ChangesScope::Turn, base: None, turn_seq: Some(12) }),
@@ -11707,12 +11804,28 @@ mod tests {
             arch: None,
             update: None,
             tool_catalogs: Vec::new(),
+            threads_dir: None,
         };
         let back: Hello = serde_json::from_str(&serde_json::to_string(&hello).unwrap()).unwrap();
         assert!(back.capabilities().iter().any(|c| c == CAP_ROUTINE_SCRIPTS));
         assert!(back.can(CAP_ROUTINE_SCRIPTS));
         let older = Hello { features: vec!["sends_bodies".into()], ..back };
         assert!(!older.can(CAP_ROUTINE_SCRIPTS));
+    }
+
+    /// Where a node keeps its threads' folders is said beside the rest: a
+    /// hello without it reads as before, and one that says none writes none.
+    #[test]
+    fn a_node_says_where_its_threads_folders_are_and_an_older_one_does_not() {
+        let (_, _, node) = routine_ids();
+        let older = serde_json::json!({ "wire": WIRE_VERSION, "node": node, "key": "k", "engine": "e" });
+        let hello: Hello = serde_json::from_value(older).unwrap();
+        assert_eq!(hello.threads_dir, None);
+        assert!(serde_json::to_value(&hello).unwrap().get("threads_dir").is_none());
+        let said = Hello { threads_dir: Some("/srv/pill/threads".into()), ..hello };
+        let json = serde_json::to_value(&said).unwrap();
+        assert_eq!(json["threads_dir"], "/srv/pill/threads");
+        assert_eq!(serde_json::from_value::<Hello>(json).unwrap(), said);
     }
 
     #[test]
@@ -11791,6 +11904,10 @@ mod tests {
                 items_path: None,
                 order: crate::integrations_exec::TriggerOrder::OldestFirst,
                 empty_exit: None,
+                params: BTreeMap::new(),
+                param_specs: BTreeMap::new(),
+                diff_fields: Vec::new(),
+                match_filter: None,
             }),
         };
         let json = round_trip_hub(HubFrame::RoutineWatchSync(RoutineWatchSync { watches: vec![spec.clone()] }));
@@ -11822,6 +11939,10 @@ mod tests {
             items_path: Some("data".into()),
             order: TriggerOrder::NewestFirst,
             empty_exit: Some(crate::integrations_exec::TriggerEmptyExit { code: 1, stderr_contains: "No result found".into() }),
+            params: BTreeMap::new(),
+            param_specs: BTreeMap::new(),
+            diff_fields: Vec::new(),
+            match_filter: None,
         };
         let json = serde_json::to_value(&run).unwrap();
         assert_eq!(json["empty_exit"], serde_json::json!({ "code": 1, "stderr_contains": "No result found" }), "{json}");
@@ -11841,6 +11962,37 @@ mod tests {
         later["empty_exit"]["stdout_contains"] = serde_json::json!("later");
         let read: IntegrationTriggerRun = serde_json::from_value(later).unwrap();
         assert_eq!(read.empty_exit, run.empty_exit);
+    }
+
+    /// Trigger Engine v2: what a trigger with none of it sends is what it
+    /// always sent, and one that uses any of it goes only to a node that
+    /// says so.
+    #[test]
+    fn a_triggers_params_filter_and_diff_ride_only_when_used_and_need_their_own_feature() {
+        use crate::integrations_exec::{TriggerParamKind, TriggerParamSpec};
+        use crate::routine_script::{TriggerMatchClause, TriggerMatchFilter, TriggerMatchOp};
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_TRIGGER_V2_FEATURE));
+        let older = serde_json::json!({
+            "run": { "integration_id": "github", "profile": "work", "program": "gh" },
+            "integration_id": "github", "profile_id": "work", "trigger_id": "prs.opened", "kind": "poll", "poll_interval_secs": 60
+        });
+        let plain: IntegrationTriggerRun = serde_json::from_value(older).unwrap();
+        assert!(!plain.needs_trigger_v2_feature() && !IntegrationTriggerRun { dedupe_key: Some("fields.id".into()), ..plain.clone() }.needs_trigger_v2_feature());
+        let said = serde_json::to_value(&plain).unwrap();
+        for field in ["params", "param_specs", "diff_fields", "match_filter"] {
+            assert!(said.get(field).is_none(), "{field}: {said}");
+        }
+        let spec = TriggerParamSpec { kind: TriggerParamKind::String, description: String::new(), required: false, pattern: None, max_len: None, flag: Some("--repo".into()) };
+        let filter = TriggerMatchFilter { clauses: vec![TriggerMatchClause { field: "author.login".into(), op: TriggerMatchOp::Eq, value: "octo".into(), case_insensitive: false }] };
+        for scoped in [
+            IntegrationTriggerRun { params: BTreeMap::from([("repo".to_owned(), "octo/app".to_owned())]), param_specs: BTreeMap::from([("repo".to_owned(), spec)]), ..plain.clone() },
+            IntegrationTriggerRun { diff_fields: vec!["status".into()], ..plain.clone() },
+            IntegrationTriggerRun { match_filter: Some(filter), ..plain.clone() },
+            IntegrationTriggerRun { dedupe_key: Some("id+updated_at".into()), ..plain.clone() },
+        ] {
+            assert!(scoped.needs_trigger_v2_feature(), "{scoped:?}");
+            assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(serde_json::to_value(&scoped).unwrap()).unwrap(), scoped);
+        }
     }
 
     #[test]

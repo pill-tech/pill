@@ -143,6 +143,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "OpenTimelineIO: inspect, filter, flatten, redact and verify .otio timelines; media, marker and track lists.",
     "recommend_when": "Use to read or reshape an editorial timeline kept as OpenTimelineIO: list its media, markers and tracks, stats, check every range, flatten or redact, write .otio, .otioz or .otiod. Not for rendering or transcoding media (FFmpeg) or silence removal (Auto-Editor).",

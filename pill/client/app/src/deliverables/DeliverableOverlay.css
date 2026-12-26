@@ -4,6 +4,8 @@
    column height or its rounded border. */
 .dlo{position:fixed;inset:var(--vv-top,0px) 0 auto 0;z-index:60;height:var(--app-h,min(100%,100dvh));background:var(--u-ground);color:var(--u-text)}
 .dlo>.akp-file,.dlo>.akp-file[data-placement]{position:absolute;inset:0;z-index:auto;width:100%;height:100%;min-width:0;border:0;border-radius:0;overflow:hidden;background:var(--u-ground)}
+/* No column here to keep the file's place in. */
+.dlo>.akp-hold{display:none}
 /* `inset:0` stands inside the overlay's box, never inside its padding: the file's box itself keeps the bar clear of the
    status bar and the Dynamic Island, and its sides clear of a phone's cutout (an iPad, a notched phone, a standalone
    PWA). A phone's surface is fixed and clears the top itself (`.dlv[data-placement=mobile]`): nothing more under it. */

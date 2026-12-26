@@ -7,7 +7,7 @@
     "Codeberg",
     "tea"
   ],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -693,20 +693,8 @@
         "create_url": "https://{server}/user/settings/applications",
         "create_note": "Under Access tokens, give it a name, pick its permissions and choose Generate token.",
         "permissions": {
-          "read_only": [
-            "read:repository",
-            "read:issue",
-            "read:user",
-            "read:organization",
-            "read:notification"
-          ],
-          "standard": [
-            "write:repository",
-            "write:issue",
-            "read:user",
-            "read:organization",
-            "write:notification"
-          ]
+          "read_only": ["Repository: Read", "Issue: Read", "User: Read", "Organization: Read", "Notification: Read"],
+          "standard": ["Repository: Read and write", "Issue: Read and write", "User: Read", "Organization: Read", "Notification: Read and write"]
         }
       }
     ],
@@ -717,6 +705,405 @@
       "1"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "notifications.new",
+      "name": "New notification",
+      "description": "An unread notification arrives, in any repository, or one already there is updated. Needs a token with read:notification. It reads the newest 50 unread: with more than that, reading one can bring an older one up as new.",
+      "command_args": [
+        "notifications",
+        "list",
+        "--mine",
+        "--states",
+        "unread",
+        "--fields",
+        "id,status,updated,index,type,state,title,repository",
+        "--limit",
+        "50",
+        "--output",
+        "json"
+      ],
+      "poll_interval_secs": 60,
+      "cursor_field": "updated",
+      "dedupe_key": "id+updated",
+      "order": "newest_first",
+      "filter_fields": [
+        "type",
+        "state",
+        "title",
+        "repository"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "id",
+          "updated",
+          "type",
+          "title",
+          "repository"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "string",
+            "description": "RFC 3339 in UTC."
+          },
+          "index": {
+            "type": "string",
+            "description": "The issue's or pull request's number; empty for anything else."
+          },
+          "type": {
+            "type": "string",
+            "description": "Issue, Pull, Commit or Repository."
+          },
+          "state": {
+            "type": "string",
+            "description": "open, closed or merged; empty where it has none."
+          },
+          "title": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string",
+            "description": "OWNER/REPO."
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "pulls.changed",
+      "name": "Pull request changed",
+      "description": "An open pull request of one repository is opened, updated (a push, a comment, a label), or closed or merged, which takes it off the list (change is removed). It watches the newest 50 open ones: with more than that, one can come onto or go off the list only because another did. One closed or merged has only its title, state and time before: a filter on its author, branches or labels never passes it on.",
+      "command_args": [
+        "pulls",
+        "list",
+        "--repo",
+        "{param:repo}",
+        "--state",
+        "open",
+        "--fields",
+        "index,title,state,author-id,base,head,labels,updated,url",
+        "--limit",
+        "50",
+        "--output",
+        "json"
+      ],
+      "poll_interval_secs": 60,
+      "dedupe_key": "index",
+      "diff_fields": [
+        "state",
+        "title",
+        "updated"
+      ],
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "The repository to watch, as OWNER/REPO.",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+",
+          "max_len": 200,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": [
+        "change",
+        "changed_fields",
+        "current.title",
+        "snapshot.index",
+        "snapshot.author-id",
+        "snapshot.base",
+        "snapshot.head",
+        "snapshot.labels",
+        "previous.title"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "previous",
+          "current",
+          "changed_fields",
+          "snapshot"
+        ],
+        "properties": {
+          "change": {
+            "enum": [
+              "added",
+              "changed",
+              "removed"
+            ],
+            "description": "What happened to it."
+          },
+          "previous": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields before; null for one that was not listed."
+          },
+          "current": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields now; null for one no longer listed."
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "snapshot": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "index": {
+                "type": "string",
+                "description": "The pull request's number."
+              },
+              "title": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "author-id": {
+                "type": "string",
+                "description": "Its author's username."
+              },
+              "base": {
+                "type": "string",
+                "description": "The branch it goes into."
+              },
+              "head": {
+                "type": "string",
+                "description": "The branch it comes from."
+              },
+              "labels": {
+                "type": "string",
+                "description": "Its labels' names, joined by a space."
+              },
+              "updated": {
+                "type": "string",
+                "description": "RFC 3339 in UTC."
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "issues.new",
+      "name": "New issue",
+      "description": "An issue is opened in one repository. Pull requests are left out. It reads the newest 50, open or closed.",
+      "command_args": [
+        "issues",
+        "list",
+        "--repo",
+        "{param:repo}",
+        "--state",
+        "all",
+        "--kind",
+        "issues",
+        "--fields",
+        "index,title,state,author-id,labels,created,url",
+        "--limit",
+        "50",
+        "--output",
+        "json"
+      ],
+      "poll_interval_secs": 60,
+      "cursor_field": "created",
+      "dedupe_key": "index",
+      "order": "newest_first",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "The repository to watch, as OWNER/REPO.",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+",
+          "max_len": 200,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": [
+        "index",
+        "title",
+        "state",
+        "author-id",
+        "labels"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "index",
+          "title",
+          "state",
+          "created",
+          "url"
+        ],
+        "properties": {
+          "index": {
+            "type": "string",
+            "description": "The issue's number."
+          },
+          "title": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "author-id": {
+            "type": "string",
+            "description": "Its author's username."
+          },
+          "labels": {
+            "type": "string",
+            "description": "Its labels' names, joined by a space."
+          },
+          "created": {
+            "type": "string",
+            "description": "RFC 3339 in UTC."
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "runs.status_changed",
+      "name": "Actions run changed",
+      "description": "An Actions run of one repository starts or changes status. It watches the newest 50 runs, so an old run goes off the list (change is removed) as a new one comes. A repository with no run yet cannot be watched: the check fails until its first.",
+      "command_args": [
+        "actions",
+        "runs",
+        "list",
+        "--repo",
+        "{param:repo}",
+        "--limit",
+        "50",
+        "--output",
+        "json"
+      ],
+      "poll_interval_secs": 30,
+      "dedupe_key": "id",
+      "diff_fields": [
+        "status"
+      ],
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "The repository to watch, as OWNER/REPO.",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+",
+          "max_len": 200,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": [
+        "change",
+        "changed_fields",
+        "current.status",
+        "snapshot.id",
+        "snapshot.workflow",
+        "snapshot.branch",
+        "snapshot.event"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "previous",
+          "current",
+          "changed_fields",
+          "snapshot"
+        ],
+        "properties": {
+          "change": {
+            "enum": [
+              "added",
+              "changed",
+              "removed"
+            ],
+            "description": "What happened to it."
+          },
+          "previous": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields before; null for one that was not listed."
+          },
+          "current": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields now; null for one no longer listed."
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "snapshot": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "description": "The server's own word for it (Forgejo: running, success, failure; Gitea: in_progress, completed)."
+              },
+              "workflow": {
+                "type": "string",
+                "description": "The run's title, or its workflow file."
+              },
+              "branch": {
+                "type": "string"
+              },
+              "event": {
+                "type": "string"
+              },
+              "started": {
+                "type": "string"
+              },
+              "duration": {
+                "type": "string",
+                "description": "Counts up while it runs, so never watched."
+              }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Forgejo via tea: repos, issues, pull requests, releases, wiki and Actions on any Forgejo or Gitea server.",
     "recommend_when": "Use for anything on a Forgejo or Gitea server, codeberg.org or self-hosted: issues, pull requests and reviews, releases, labels, milestones, wiki pages, Actions runs and raw API calls through tea. Not for GitHub or GitLab.",

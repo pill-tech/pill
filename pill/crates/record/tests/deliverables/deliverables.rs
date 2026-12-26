@@ -1381,6 +1381,54 @@ fn a_deliverable_that_may_not_be_pinned_refuses_the_whole_ask_or_notice() {
     assert!(w.store.find::<Notice>(old.as_str()).unwrap().unwrap().past);
 }
 
+/// Every deliverable of another project a pin names is said at once, in the
+/// order sent, five at most and how many more, by id alone. One the caller
+/// does not see is never among them: beside those it does, it still reads
+/// as not there, word for word as one that never was. Nothing is pinned.
+#[test]
+fn a_refused_pin_names_each_deliverable_of_another_project() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let legal = w.project("Legal affairs");
+    let worker = World::agent(&w.thread(Some(&p), "Forecast agent"));
+    let human = w.member();
+    let d = register(&mut w, Some(&p), "Q3 forecast.xlsx");
+    let theirs: Vec<DeliverableId> = (0..7).map(|n| register(&mut w, Some(&legal), &format!("Contract {n}.docx"))).collect();
+    let notice: NoticeId = made(&w.ok(worker.clone(), posting("Q3 forecast started", Some(&p), None, Vec::new(), Vec::new())));
+    let pin = |files: &[&DeliverableId]| Command::DeliverablePinRefs(DeliverablePinRefs { notice: Some(notice.clone()), ask: None, deliverables: files.iter().map(|file| block(file)).collect() });
+    let said = |ids: &[&DeliverableId], more: &str| format!("{}{more}: a notice or an ask pins deliverables of its own project alone", ids.iter().map(|id| id.as_str()).collect::<Vec<_>>().join(", "));
+    let t: Vec<&DeliverableId> = theirs.iter().collect();
+
+    for (sent, wanted) in [
+        (vec![t[0]], said(&t[..1], "")),
+        (vec![t[1], &d, t[0]], said(&[t[1], t[0]], "")),
+        (t[..5].to_vec(), said(&t[..5], "")),
+        ([&[&d][..], &t[..6]].concat(), said(&t[..5], " +1 more")),
+        (t.clone(), said(&t[..5], " +2 more")),
+    ] {
+        let refused = w.refused(human.clone(), pin(&sent));
+        assert!(matches!(&refused, Rejected::Invalid { reason } if *reason == wanted), "{refused:?}, not `{wanted}`");
+        assert!(!refused.to_string().contains("Legal") && !refused.to_string().contains(legal.as_str()), "{refused}");
+        assert!(w.store.all::<DeliverablePin>().unwrap().is_empty(), "nothing is pinned, the project's own neither");
+    }
+
+    // The worker sees none of the other project's: each reads as one that
+    // never was, wherever it stands.
+    let ghost = DeliverableId::from_ulid(ulid::Ulid::new());
+    let as_one = |refused: &Rejected, id: &DeliverableId| format!("{refused} | {refused:?}").replace(id.as_str(), "<id>");
+    for (kept, missing) in [(vec![t[0]], vec![&ghost]), (vec![&d, t[0]], vec![&d, &ghost])] {
+        let (kept, missing) = (w.refused(worker.clone(), pin(&kept)), w.refused(worker.clone(), pin(&missing)));
+        assert!(not_found(&kept), "{kept:?}");
+        assert_eq!(as_one(&kept, t[0]), as_one(&missing, &ghost));
+    }
+    // One not there beside another project's the caller sees: not there.
+    for sent in [vec![t[0], &ghost], vec![&ghost, t[0]]] {
+        let refused = w.refused(human.clone(), pin(&sent));
+        assert!(not_found(&refused) && !refused.to_string().contains(t[0].as_str()), "{refused:?}");
+    }
+    assert!(w.store.all::<DeliverablePin>().unwrap().is_empty());
+}
+
 /// A repeat of a notice's key is still dropped before its deliverables are
 /// read, so a retry whose file has gone since is no error.
 #[test]
@@ -2147,6 +2195,72 @@ fn a_thread_registers_a_file_in_its_own_folder_in_pills_state_and_no_other_threa
         let refused = register_in(&mut w, by, Some(&p), "Not its", file(path.clone())).unwrap_err();
         assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains(why)), "{path}: {refused:?}");
         assert_eq!(count(&w), before, "{path}: nothing recorded");
+    }
+}
+
+/// A machine whose data lies elsewhere says where it keeps its threads'
+/// folders: a thread that runs there names a file in its own, as it does
+/// under a home. Never another thread's, one on another machine, one that
+/// only looks like it, a key inside it, nor anything by a folder too broad
+/// or secret to be a node's, which is never kept.
+#[test]
+fn a_thread_registers_a_file_in_its_own_folder_where_its_machine_keeps_it() {
+    let mut w = World::new();
+    let p = w.project("Finance");
+    let studio = paired(&mut w, "Studio", "1a");
+    let laptop = paired(&mut w, "Laptop", "2b");
+    let place = place_of(&w, &studio);
+    let mut create = new_thread(Some(&p), "Draft the plan");
+    create.place = Some(place.clone());
+    let me: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    let mut create = new_thread(Some(&p), "Someone else's");
+    create.place = Some(place);
+    let other: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    let actor = World::agent(&me);
+    let file = |node: &NodeId, path: String| DeliverableSource::Node { node: node.clone(), place: None, path };
+    let say = |w: &mut World, node: &NodeId, threads_dir: Option<&str>| {
+        let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) }));
+        w.store.find::<Node>(node.as_str()).unwrap().unwrap().threads_dir
+    };
+    let refused = |w: &mut World, by: &Actor, node: &NodeId, path: &str, why: &str| {
+        let before = w.store.all::<Deliverable>().unwrap().len();
+        let refused = register_in(w, by.clone(), Some(&p), "Not its", file(node, path.to_owned())).unwrap_err();
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains(why)), "{path}: {refused:?}");
+        assert_eq!(w.store.all::<Deliverable>().unwrap().len(), before, "{path}: nothing recorded");
+    };
+
+    for (n, threads) in ["/tmp/bench-x/hub-data/local-node/data/threads", "/var/lib/pill-hub/local-node/data/threads"].into_iter().enumerate() {
+        let own = format!("{threads}/{me}/plan.docx");
+        refused(&mut w, &actor, &studio, &own, "outside the folders");
+        // Said by another machine: nothing of this one.
+        assert_eq!(say(&mut w, &laptop, Some(threads)).as_deref(), Some(threads));
+        refused(&mut w, &actor, &studio, &own, "outside the folders");
+        assert_eq!(say(&mut w, &studio, Some(&format!("{threads}/"))).as_deref(), Some(threads), "kept in one form");
+        register_in(&mut w, actor.clone(), Some(&p), &format!("Plan {n}"), file(&studio, own.clone())).expect("its own folder's file");
+        register_in(&mut w, actor.clone(), Some(&p), &format!("Deep {n}"), file(&studio, format!("file://{threads}/{me}/tree/deep/q3.xlsx"))).expect("inside it");
+        for (by, node, path, why) in [
+            (World::agent(&other), &studio, own.clone(), "outside the folders"),
+            (actor.clone(), &studio, format!("{threads}/{other}/plan.docx"), "outside the folders"),
+            // The machine it runs on alone, whatever another one said.
+            (actor.clone(), &laptop, own.clone(), "outside the folders"),
+            (actor.clone(), &studio, format!("/srv/uploads{own}"), "outside the folders"),
+            (actor.clone(), &studio, format!("{threads}/{me}x/plan.docx"), "outside the folders"),
+            (actor.clone(), &studio, format!("{threads}/{me}/../{other}/plan.docx"), "`..`"),
+            (actor.clone(), &studio, format!("{threads}/{me}/.ssh/id_ed25519"), "secrets"),
+            (actor.clone(), &studio, format!("{threads}/{me}/tree/.aws/credentials"), "secrets"),
+        ] {
+            refused(&mut w, &by, node, &path, why);
+        }
+        // Said no more: none.
+        assert_eq!(say(&mut w, &studio, None), None);
+        refused(&mut w, &actor, &studio, &own, "outside the folders");
+        say(&mut w, &laptop, None);
+    }
+
+    for bad in ["/", "/tmp", "/tmp/threads", "/var/lib/threads", "/home/ana/threads", "threads", "~/threads", "/srv/pill/../x/threads", "/srv/pill", "/home/ana/.ssh/threads", "/Volumes/Disk/threads"] {
+        assert_eq!(say(&mut w, &studio, Some(bad)), None, "{bad} kept");
+        let path = format!("{}/{me}/plan.docx", bad.trim_end_matches('/'));
+        assert!(register_in(&mut w, actor.clone(), Some(&p), "Not its", file(&studio, path.clone())).is_err(), "{path}");
     }
 }
 
@@ -3804,7 +3918,7 @@ fn deliverable_promote_lists_a_working_asset_and_is_idempotent() {
 #[cfg(not(feature = "next-schema"))]
 #[test]
 fn deliverable_roles_need_no_schema_change() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 19);
 }
 
 // ------------------------------------------------------- autosave squashing

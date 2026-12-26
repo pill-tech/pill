@@ -103,6 +103,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Tectonic: compile .tex documents to PDF in one pass, with BibTeX and packages fetched on demand.",
     "recommend_when": "Use to build LaTeX or XeTeX sources into a PDF: papers, theses, journal and conference templates, Beamer slides, with BibTeX and package downloads handled in one run. Not for writing new documents from scratch in a modern markup (Typst).",

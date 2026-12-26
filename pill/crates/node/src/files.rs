@@ -700,6 +700,37 @@ fn agent_walls(data: &std::path::Path, key_file: Option<&std::path::Path>, allow
     allowed.map(|allowed| pill_files::Walls::of_roots(data, &pill_roots(data), allowed).with_secret_files(&pill_secret_files(key_file)))
 }
 
+/// The folders of the node's own that hold, for each thread, a home apart of
+/// a harness of its (and, once a run renews it, a sign-in of its own).
+const OVERLAYS_APART: [&str; 2] = [crate::harness_tools::CODEX_OVERLAYS, crate::harness_tools::MUSE_OVERLAYS];
+
+/// The walls a change of a file is held to here, and what is said of one
+/// that is not read ([`pill_files::write::WriteTarget::walled`]): the files
+/// it never touches under any name, by what each really is. Pill's records
+/// and secrets as an agent's read is held off them ([`agent_walls`]), and
+/// what no one reads through Pill at all: this machine's host proof and the
+/// hub's keys for its projects' servers. The machine's keys and logins too,
+/// but for a member's own (`allowed` none), held off those by path.
+pub(crate) fn change_walls(data: &std::path::Path, key_file: Option<&std::path::Path>, allowed: Option<&[String]>) -> Option<pill_files::Walls> {
+    let mut never: Vec<std::path::PathBuf> = vec![data.join(crate::integrations::DIR).join(crate::integrations::HOST_PROOF)];
+    for root in crate::drive::pill_data_roots(data, data) {
+        for project in std::fs::read_dir(root.join(HUB_AGENT_DIR)).into_iter().flatten().flatten() {
+            never.push(project.path());
+            never.extend(std::fs::read_dir(project.path()).into_iter().flatten().flatten().map(|key| key.path()));
+        }
+    }
+    // Deeper in the node's data, by another name alone: the integrations'
+    // kept secrets and sign-ins, the harnesses' homes, the versions kept of
+    // files, and other threads' own folders (a member's change is held off
+    // none of those: they are his).
+    let integrations = data.join(crate::integrations::DIR);
+    let folders = vec![data.join("homes"), integrations.join(crate::integrations::PROFILES), data.join(crate::file_write::HISTORY_FOLDER)];
+    let walls = agent_walls(data, key_file, Some(allowed.unwrap_or_default()))?
+        .with_secret_files(&never)
+        .with_nested(vec![integrations.join(crate::integrations::SECRETS)], folders, vec![data.join("threads")], OVERLAYS_APART.iter().map(|apart| data.join(apart)).collect(), allowed.is_some());
+    Some(if allowed.is_some() { walls } else { walls.without_host_vaults() })
+}
+
 /// Every folder of Pill's own data on this machine beside the node's
 /// (`data`): a hub's kept beside it, the `.pill` folder holding both,
 /// `PILL_HUB_DATA`, the system's places ([`crate::drive::pill_data_roots`]),
@@ -717,7 +748,7 @@ fn pill_roots(data: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// took the variable out of the process), wherever it lies, and the hub's
 /// own records and keys at the top of a `PILL_HUB_DATA` the system shares
 /// with everything (never walled whole: [`crate::drive::shared_hub_files`]).
-fn pill_secret_files(key_file: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+pub(crate) fn pill_secret_files(key_file: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
     key_file.map(std::path::Path::to_path_buf).into_iter().chain(crate::drive::shared_hub_files()).collect()
 }
 

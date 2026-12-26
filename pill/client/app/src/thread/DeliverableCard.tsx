@@ -17,7 +17,6 @@ import { isLocalAbsolutePath, localNodeOr, mintedStage, useNativeFileDrag } from
 import { useThisComputer } from "./thisComputer";
 import type { DragOut } from "../files/desktopNative";
 import { DeliverableView } from "../deliverables/DeliverableView";
-import { hasNoPreview } from "../deliverables/registry";
 import { useNearViewport } from "../deliverables/viewport";
 import type { DeliverableDetail, DeliverableRecord, DeliverableRevisionRecord, ThreadDeliverableRevisionLatest } from "../deliverables/types";
 import { besideOf, openBeside, sameTarget } from "./besideStore";
@@ -26,6 +25,7 @@ import { WEB_DEPLOY_CARD_WORD, isReleaseDeliverable, isWebDeploySource } from ".
 import { isPullRequestDeliverable, prCardWord } from "../deliverables/pullRequest/prTypes";
 import { prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { providerNameOf } from "../deliverables/providerUrl";
+import { glyphFor, previewable } from "../deliverables/library";
 import { keepRecords } from "./deliverablePlacement";
 import { canOpenNewWindow, capturePopoutClicks, deliverablePopoutTarget, openInNewWindow, takePopoutClick } from "../shell/popout";
 import type { PlacedDeliverable } from "./deliverablePlacement";
@@ -33,14 +33,14 @@ import { captureOrigin } from "../shell/spatialTransition";
 import { SignatureToken, useSignature } from "../deliverables/DeliverableSignatureBadge";
 
 /**
- * The card's revision words (16.1): `Rev 12`, `Proposed · Rev 13` (the crop shows that proposal too), and once a proposal is answered `Rev 13, accepted`,
+ * The card's revision words (16.1): `Rev 12`, `Proposed rev 13` (as the bar says it; the crop shows that proposal too), and once a proposal is answered `Rev 13, accepted`,
  * `Rev 13, rejected`, `Rev 13, gave way to yours` or `Rev 13, gave way to rev 15`.
  */
 export function cardStatus(r: Pick<DeliverableRevisionRecord, "seq" | "state" | "resolved_at" | "superseded_by"> | null, opts: { mine?: boolean; byRev?: (id: string) => DeliverableRevisionRecord | undefined } = {}): string {
   if (!r) return "";
   switch (r.state) {
     case "proposed":
-      return `Proposed · Rev ${r.seq}`;
+      return `Proposed rev ${r.seq}`;
     case "rejected":
       return `Rev ${r.seq}, rejected`;
     case "superseded": {
@@ -147,14 +147,24 @@ export function openDeliverable(thread: string, id: string, host?: () => number,
   go({ project: place().project, screen: { kind: "deliverable", id, ...(compare ? { view: "compare" as const } : {}), ...(rev ? { rev } : {}) } });
 }
 
+/** A thread's files as read: `of` is the thread, `more` whether it has older ones than these. */
+export interface ThreadFiles {
+  list: readonly DeliverableRecord[];
+  more: boolean;
+  of: string;
+}
+
 /**
  * A thread's files, read as it opens, as the link comes back, every REREAD_MS while the page is seen (no timer runs
  * while it is hidden; shown again, they are read at once), and whenever `settle` moves (a turn ends, a call that writes
- * a file returns): kept as the same list while nothing in it changed.
+ * a file returns): kept as the same list while nothing in it changed. With no thread nothing is read, and no timer or
+ * listener is kept. `seed`: the list as another page of the same thread last read it, drawn until this one's own read
+ * lands. `of`: the thread the list is of, null until it has one.
  */
-export function useThreadDeliverables(thread: () => string | null, settle: () => unknown): { list: Accessor<readonly DeliverableRecord[]>; more: Accessor<boolean> } {
-  const [list, setList] = createSignal<readonly DeliverableRecord[]>([], { ownedWrite: true });
-  const [more, setMore] = createSignal(false, { ownedWrite: true });
+export function useThreadDeliverables(thread: () => string | null, settle: () => unknown, seed?: ThreadFiles): { list: Accessor<readonly DeliverableRecord[]>; more: Accessor<boolean>; of: Accessor<string | null> } {
+  const [list, setList] = createSignal<readonly DeliverableRecord[]>(seed?.list ?? [], { ownedWrite: true });
+  const [more, setMore] = createSignal(seed?.more ?? false, { ownedWrite: true });
+  const [of, setOf] = createSignal<string | null>(seed?.of ?? null, { ownedWrite: true });
   let asked = 0;
   const read = async () => {
     const id = untrack(thread);
@@ -171,10 +181,13 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
       for (const moved of movedDeliverables(untrack(list), fresh)) notifyDeliverableChanged(moved);
       setList((was) => keepRecords(was, fresh));
       setMore(!!got.more);
+      setOf(id);
     } catch {
       // A hub with no deliverables yet, or none to see: no cards.
     }
   };
+  // A memo: an effect never compares, and one thread turned into another keeps the timer it has.
+  const reads = createMemo(() => thread() !== null);
   let timer: ReturnType<typeof setInterval> | undefined;
   /** Keeps the one reread timer: running while the page is seen, none while it is hidden. Safe to call at any time. */
   const follow = () => {
@@ -186,10 +199,11 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
   createEffect(
     () => [thread(), link()] as const,
     ([id], was) => {
-      if (was && was[0] !== id) (setList([]), setMore(false));
+      if (was && was[0] !== id) (setList([]), setMore(false), setOf(null));
       void read();
-      // A web view may say `visibilitychange` late or never (sync client `resumed`): a line that opens also starts the reread.
-      follow();
+      // A web view may say `visibilitychange` late or never (sync client `resumed`): a line that opens also starts the
+      // reread, where there is a thread to read.
+      if (id) follow();
     },
   );
   createEffect(settle, (_, was) => {
@@ -199,13 +213,17 @@ export function useThreadDeliverables(thread: () => string | null, settle: () =>
     if (timer === undefined && document.visibilityState !== "hidden") void read();
     follow();
   };
-  follow();
-  if (typeof document !== "undefined") document.addEventListener("visibilitychange", seen);
-  onCleanup(() => {
-    clearInterval(timer);
-    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", seen);
+  createEffect(reads, (on) => {
+    if (!on) return;
+    follow();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", seen);
+    return () => {
+      clearInterval(timer);
+      timer = undefined;
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", seen);
+    };
   });
-  return { list, more };
+  return { list, more, of };
 }
 
 /** The cards a turn holds, after its blocks: each file's live card, and a quiet line where an earlier revision was made. */
@@ -305,7 +323,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
     return p && (!h || p.seq > h.seq) ? p : (h ?? p);
   };
   /**
-   * The proposal the head names (`Proposed · Rev N`), the thread's own pinned one or one newer than the head: the crop
+   * The proposal the head names (`Proposed rev N`), the thread's own pinned one or one newer than the head: the crop
    * shows it and pressing the crop or Open opens it. Else null: a pinned committed build crops its own revision
    * (`inlineRev`), yet Open opens the live file.
    */
@@ -361,8 +379,10 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   const signature = useSignature(() => (release() ? null : props.deliverable.id));
   /** A cloud provider's product (`Google Docs`), said in the head as quiet metadata; null for any other file. */
   const providerName = () => (release() ? null : providerNameOf(props.deliverable));
-  /** Whether there is a file to crop: a provider's document never pulled into Pill has none. */
-  const hasCrop = () => release() || props.deliverable.source.kind !== "provider" || Boolean(props.deliverable.head_revision || shownRev());
+  /** Whether anything here draws this kind of file: one nothing opens keeps its head alone, never an empty tile under it. */
+  const drawn = () => previewable(props.deliverable.name, props.deliverable.media_type, props.deliverable.source);
+  /** Whether there is a file to crop: a provider's document never pulled into Pill has none, nor a kind with no preview. */
+  const hasCrop = () => release() || (props.deliverable.source.kind === "provider" ? Boolean(props.deliverable.head_revision || shownRev()) : drawn());
   // Its file dragged out into Finder, Mail or the desktop from the head's grip (the desktop app, a mouse; Wave N4): the
   // file where it is on this computer, else its latest revision staged from the hub first. Never a release.
   const drag = useNativeFileDrag();
@@ -398,7 +418,6 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
       data-release={release() && !pr() ? "true" : undefined}
       data-pr={pr() ? "true" : undefined}
       data-compact={hasCrop() ? undefined : "true"}
-      data-bare={props.deliverable.source.kind !== "provider" && hasNoPreview(props.deliverable) ? "true" : undefined}
       onClick={(e: MouseEvent) => !hasCrop() && !takePopoutClick(e, popout) && open(false)}
     >
       <header class="dlc-head">
@@ -420,7 +439,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
             fallback={<span class="dlc-name">{releaseCardWord(props.deliverable)}</span>}
           >
             <Show when={!hasCrop()}>
-              <Ic i="i-doc" class="ic s dlc-ic" />
+              <Ic i={glyphFor(props.deliverable.name, props.deliverable.media_type, props.deliverable.source)} class="ic s dlc-ic" />
             </Show>
             <span class="dlc-name">{props.deliverable.name}</span>
             <Show when={providerName()}>{(p) => <span class="dlc-prov dlv-prov-badge">{p()}</span>}</Show>

@@ -52,13 +52,61 @@
 [data-u-glide="line"]::before {
   inset: -2px;
 }
-[data-u-glide="fill"] :is([aria-checked="true"], [aria-selected="true"], input:checked + span) {
+[data-u-glide="fill"] :is([aria-checked="true"], [aria-selected="true"]) {
   background-color: transparent !important;
   box-shadow: none !important;
   transition: none !important;
 }
 [data-u-glide="line"] [aria-selected="true"]::after {
   opacity: 0 !important;
+}
+
+/* The mark of the place open on its way down a list, along the rail or across the dock (kit/motion.ts `glideMark`): there
+   only while it moves, in the list's own content (it scrolls with the rows and is cut where they are), over the list's
+   ground and under every row's words. The row it goes to stands its own fill aside for it, on whichever layer it draws it,
+   and the rail's bar beside it. */
+[data-u-marking] {
+  isolation: isolate;
+}
+[data-u-marking="at"] {
+  position: relative;
+}
+[data-u-mark] {
+  position: absolute;
+  z-index: -1;
+  box-sizing: border-box;
+  margin: 0;
+  pointer-events: none;
+}
+[data-u-marked] {
+  background-color: transparent !important;
+}
+:is(.row, .rail > button)[data-u-marked]::before {
+  opacity: 0 !important;
+}
+
+/* A thread's row pressed under the mouse has its actions over its name's end, on a plate in the row's own tone
+   (settle-touch.css). While the mark is on its way there is none: the mark passes under them as under the rest of the row,
+   and the name is faded out where the plate stood (`--_plate`, its opaque part), exactly as the plate hid it: down to its
+   foot (`--_plate-h`) and no further, for a name on two lines runs on under it, and beside the round corner it has there
+   (the third layer). The last is all that is beside the plate, whole: where the first two meet between two device pixels
+   (a page zoomed), a line across the name would be dimmed. As long as the actions show, no longer: the pointer gone, the
+   row's end is its own again. */
+li.trw:is(:hover, :focus-within) > .row[data-u-marked="plate"] {
+  --_side: to left;
+  --_end: right;
+  --_r: calc(var(--_plate-h) / 2);
+  mask-image: linear-gradient(var(--_side), transparent var(--_plate), #000 calc(var(--_plate) + 12px)), linear-gradient(#000, #000), radial-gradient(circle at var(--_end) top, transparent calc(var(--_r) - 0.5px), #000 calc(var(--_r) + 0.5px)), linear-gradient(#000, #000);
+  mask-size: 100% var(--_plate-h), 100% calc(100% - var(--_plate-h)), var(--_r) var(--_r), 100% 100%;
+  mask-position: 0 0, 0 100%, var(--_end) calc(var(--_plate) + 12px - var(--_r)) top var(--_r), var(--_end) calc(var(--_plate) + 12px) top 0;
+  mask-repeat: no-repeat;
+}
+li.trw:is(:hover, :focus-within) > .row[data-u-marked="plate"]:is([dir="rtl"], [dir="rtl"] *) {
+  --_side: to right;
+  --_end: left;
+}
+li.trw:is(:hover, :focus-within) > .row[data-u-marked="plate"] ~ .ra {
+  background: none !important;
 }
 
 /* The picture of what just closed (kit/motion.ts `leave`): over the page, never in its way. */
@@ -179,9 +227,24 @@
 
   /* The words take their colour as the fill reaches them. */
   :root:not([data-u-still]) :is(.u-seg, .aseg, .seg) > :is(button, [data-slot="segmented-control-item"]),
-  :root:not([data-u-still]) .seg input + span,
   :root:not([data-u-still]) .bd .mbi .mbi-tab {
     transition: color 140ms linear;
+  }
+  /* The dock's tab takes its ink as the pill comes under it (its other motion is the hover lift's, pointer-hover.css). */
+  :root:not([data-u-still]) .bd .u-dock-b:not(.u-dock-new) {
+    transition:
+      translate 0.16s var(--u-ease),
+      background-color var(--u-fast) linear,
+      color 140ms linear;
+  }
+  /* What stands on a place's mark in a tone of its own, over it or off it: a project's letter tile in the rail, and the
+     ring of the dock's Health dot. Each goes between its two tones as the mark comes or goes, or the tile would be lost in
+     the mark leaving it, and the ring show before the pill is there. */
+  :root:not([data-u-still]) .bd .rail > button .pic.ltr {
+    transition: background-color 140ms linear;
+  }
+  :root:not([data-u-still]) .bd .u-dock-b > .u-dock-dot {
+    transition: border-color 140ms linear;
   }
   /* An ask's choice: its mark fills, its row's ground with it. */
   :root:not([data-u-still]) .aop .aop-o {

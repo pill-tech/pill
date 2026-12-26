@@ -954,7 +954,7 @@ async fn a_helpers_leave_is_judged_while_every_shared_reader_is_held() {
     let pooled: NodeId = made("node.pair", serde_json::json!({ "name": "pool-1", "public_key": format!("sha256:{}", "03".repeat(32)) })).await.parse().unwrap();
     made("sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": "/opt/pool", "name": "Pool", "fields": {} })).await;
     let pool = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.clone();
-    let reported = pill_proto::command::NodeReported { node: pooled.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool), capacity: None };
+    let reported = pill_proto::command::NodeReported { node: pooled.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool), capacity: None, threads_dir: None };
     hub.record.hub("pool-1-reported".to_owned(), Command::HubNodeReported(reported)).await.unwrap();
     let vault = made("compartment.create", serde_json::json!({ "name": "Vault", "sealed": true })).await;
     let project = made("project.create", serde_json::json!({ "name": "Client" })).await;

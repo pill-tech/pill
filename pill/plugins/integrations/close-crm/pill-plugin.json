@@ -79,6 +79,11 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read leads, contacts and opportunities", "Read calls, emails, notes and tasks"],
+      "standard": ["Read leads, opportunities, calls and emails", "Create and change leads, contacts and opportunities", "Add and change tasks and notes"],
+      "admin": ["Read leads, opportunities, calls and emails", "Create and change leads, contacts and opportunities", "Add and change tasks and notes", "Delete and merge records", "Cancel scheduled sends and change tasks in bulk"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

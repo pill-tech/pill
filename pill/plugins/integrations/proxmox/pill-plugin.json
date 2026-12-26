@@ -106,11 +106,13 @@
         "name": "token_secret",
         "env": "PVE_CLI_TOKEN_SECRET",
         "label": "Token secret",
-        "create_note": "Datacenter, Permissions, API Tokens, Add: the secret is shown once. Grant the token's user (or the token, with Privilege Separation) a role on the paths agents manage.",
+        "create_url": "https://{server}/",
+        "create_label": "Create an API token",
+        "create_note": "Datacenter, Permissions, API Tokens, Add: the secret is shown once. Grant the token's user (or the token, with Privilege Separation) a role on the paths agents manage. In Proxmox's Role menu, Auditor, VM Admin and Datastore User start with PVE.",
         "permissions": {
-          "read_only": ["PVEAuditor"],
-          "standard": ["PVEVMAdmin", "PVEDatastoreUser"],
-          "admin": ["Administrator"]
+          "read_only": ["Auditor role: view everything"],
+          "standard": ["VM Admin role: manage VMs and containers", "Datastore User role: use storage and make backups"],
+          "admin": ["Administrator role: full access"]
         },
         "placeholder": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
         "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"

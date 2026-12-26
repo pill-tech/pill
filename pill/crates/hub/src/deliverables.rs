@@ -423,22 +423,64 @@ fn secret_path(path: &str) -> bool {
 /// The `own` folder in Pill's state of the thread reading
 /// (`~/.pill/node/threads/<own>`, as the path writes it) when `path` lies
 /// in it, with nothing inside it that holds secrets
-/// ([`pill_proto::own_thread_workspace_path`]). Only the reader's own: a
-/// folder of a thread it comes from is read only inside the folders it
-/// may read ([`thread_reach`]).
-fn own_workspace(path: &str, own: &str) -> Option<String> {
-    let path = folded(path);
-    pill_proto::own_thread_workspace_path(&path, own).then(|| pill_proto::thread_workspace_root(&path)).flatten()
+/// ([`pill_proto::own_thread_workspace_root_under`]); or its folder where
+/// the machine it runs on said it keeps them (`threads_dir`,
+/// [`threads_dir_on`]). Only the reader's own: a folder of a thread it
+/// comes from is read only inside the folders it may read
+/// ([`thread_reach`]).
+fn own_workspace(path: &str, own: &str, threads_dir: Option<&str>) -> Option<String> {
+    pill_proto::own_thread_workspace_root_under(&folded(path), own, threads_dir)
+}
+
+/// Where `node` keeps its threads' own folders, as it said
+/// ([`pill_proto::Node::threads_dir`]), when `thread` runs on it: none for
+/// any other machine, a thread that is not there, or a machine gone.
+fn threads_dir_on(store: &pill_record::SqliteStore, row: &Thread, node: &pill_proto::NodeId) -> Result<Option<String>, pill_record::StoreError> {
+    let runs_on = match (&row.node, &row.place) {
+        (Some(node), _) => Some(node.clone()),
+        (None, Some(place)) => store.find::<pill_proto::Place>(place.as_str())?.and_then(|place| place.node),
+        (None, None) => None,
+    };
+    if runs_on.as_ref() != Some(node) {
+        return Ok(None);
+    }
+    Ok(store.find::<pill_proto::Node>(node.as_str())?.filter(|node| !node.revoked).and_then(|node| node.threads_dir))
+}
+
+/// What a thread reads on a machine: the folders it may read there
+/// ([`thread_reach`]), and where that machine keeps its threads' own
+/// ([`threads_dir_on`]).
+struct ThreadReach {
+    within: Vec<String>,
+    threads_dir: Option<String>,
+}
+
+impl ThreadReach {
+    /// The folders `path` is read inside for the thread `own`, or why it is
+    /// refused ([`thread_read_refused`]). A file in its own folder names
+    /// that folder too, for the machine to read it in; a folder of a thread
+    /// it comes from is named only as `within` already holds it.
+    fn within_for(self, path: &str, own: &str) -> Result<Vec<String>, String> {
+        let ThreadReach { mut within, threads_dir } = self;
+        if let Some(why) = thread_read_refused(path, &within, own, threads_dir.as_deref()) {
+            return Err(why);
+        }
+        if let Some(root) = own_workspace(path, own, threads_dir.as_deref()).filter(|root| !within.contains(root)) {
+            within.push(root);
+        }
+        Ok(within)
+    }
 }
 
 /// Why the thread `own` may not read `path` on a machine where it may read
 /// `within` (its granted folders), if it may not: a path that climbs out
 /// with `..`, one not named in full, one that holds secrets, or one
 /// outside every folder it may read. A path in its own folder in Pill's
-/// state is its to read, as the machine reads it for it; another thread's,
+/// state, or in the folder its machine keeps for it (`threads_dir`), is its
+/// to read, as the machine reads it for it; another thread's,
 /// even one it comes from, only inside `within` (the folder it works in,
 /// or one it was passed). Said without anything of the file.
-pub fn thread_read_refused(path: &str, within: &[String], own: &str) -> Option<String> {
+pub fn thread_read_refused(path: &str, within: &[String], own: &str, threads_dir: Option<&str>) -> Option<String> {
     let bare = path.trim();
     let bare = bare.strip_prefix("file://").unwrap_or(bare);
     if bare.split(['/', '\\']).any(|part| part == "..") {
@@ -447,7 +489,7 @@ pub fn thread_read_refused(path: &str, within: &[String], own: &str) -> Option<S
     if !absolute_on_machine(bare) {
         return Some(format!("{bare} is not a full path on its machine"));
     }
-    if own_workspace(bare, own).is_some() {
+    if own_workspace(bare, own, threads_dir).is_some() {
         return None;
     }
     if secret_path(bare) {
@@ -472,7 +514,7 @@ pub fn thread_read_refused(path: &str, within: &[String], own: &str) -> Option<S
 /// folder in Pill's state, [`thread_read_refused`] lets through. Refused
 /// for a thread that is not there, or a contact's conversation (which
 /// reads nothing of the owner's machines).
-async fn thread_reach(way: &WayIn, thread: &pill_proto::ThreadId, node: &pill_proto::NodeId) -> Result<Vec<String>, ByteSourceError> {
+async fn thread_reach(way: &WayIn, thread: &pill_proto::ThreadId, node: &pill_proto::NodeId) -> Result<ThreadReach, ByteSourceError> {
     let actor = Actor::Thread { thread: thread.clone() };
     if let crate::attachments::Sender::Contact(_) = way.sender_of(&actor).await {
         return Err(ByteSourceError::Refused("this conversation reads no files on the owner's machines".into()));
@@ -498,7 +540,7 @@ async fn thread_reach(way: &WayIn, thread: &pill_proto::ThreadId, node: &pill_pr
                     within.push(folder);
                 }
             }
-            Ok(Some(Ok(within)))
+            Ok(Some(Ok(ThreadReach { within, threads_dir: threads_dir_on(store, &row, &on)? })))
         })
         .await
         .map_err(|err| ByteSourceError::Unavailable(err.to_string()))?;
@@ -576,19 +618,7 @@ async fn node_file_most(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, p
     }
     let within = match &thread {
         // A thread's: checked against its folders before anything is asked.
-        Some(thread) => {
-            let mut within = thread_reach(way, thread, node).await?;
-            if let Some(why) = thread_read_refused(path, &within, thread.as_str()) {
-                return Err(ByteSourceError::Refused(why));
-            }
-            // A file in its own folder in Pill's state: that folder named,
-            // for the machine to read it in. A folder of a thread it comes
-            // from is named only as `within` already holds it.
-            if let Some(own) = own_workspace(path, thread.as_str()).filter(|own| !within.contains(own)) {
-                within.push(own);
-            }
-            within
-        }
+        Some(thread) => thread_reach(way, thread, node).await?.within_for(path, thread.as_str()).map_err(ByteSourceError::Refused)?,
         None => vec![parent_folder(path)],
     };
     // Said in fixed words, never `node_named`'s own (which names every
@@ -1861,8 +1891,13 @@ fn text(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
 
+/// An id's field, with no `description` when it is empty.
 fn id_field(prefix: &str, description: &str) -> Value {
-    json!({ "type": "string", "pattern": format!("^{prefix}[0-9A-HJKMNP-TV-Z]{{26}}$"), "description": description })
+    let mut field = json!({ "type": "string", "pattern": format!("^{prefix}[0-9A-HJKMNP-TV-Z]{{26}}$") });
+    if !description.is_empty() {
+        field["description"] = json!(description);
+    }
+    field
 }
 
 /// The patches a thread may send. Two tools carry it, each held to 2 KB as
@@ -1874,20 +1909,20 @@ fn patches_field() -> Value {
         "type": "array",
         "minItems": 1,
         "maxItems": PATCHES_MOST,
-        "description": "All or none. `expect`/`expect_text` must match what is there. A wrong field is refused with those its `op` takes.",
+        "description": "All or none. `expect`/`expect_text` must match now. A refusal lists its `op`'s fields.",
         "items": {
             "type": "object",
             "required": ["op"],
             "properties": {
                 "op": {
                     "enum": PATCH_OPS,
-                    "description": "Word: text edits take `track_changes`, `author`; accept/reject `revision_ids`, `author` or `all`; comments `text`, `author`, `comment_id`; cells `row`, `col`.",
+                    "description": "Word: edits `track_changes`, `author`; accept/reject `revision_ids`, `author` or `all`; comments `text`, `author`, `comment_id`; cells `row`, `col`.",
                 },
-                "sheet": { "description": "Name, or 0-based index." },
+                "sheet": { "description": "Name or 0-based index." },
                 "cell": { "type": "string" },
                 "value": {},
                 "formula": text("Without `=`."),
-                "expect": { "type": "object", "description": "`xlsx_*`: `{value?, formula?}` held now." },
+                "expect": { "type": "object", "description": "`xlsx_*`: `{value?, formula?}` now." },
                 "new_name": { "type": "string" },
                 "block_index": { "type": "integer" },
                 "para_id": { "type": "string" },
@@ -1927,7 +1962,7 @@ const PATCH_OPS: [&str; 18] = [
 ];
 
 fn deliverable_field() -> Value {
-    id_field("del_", "The deliverable.")
+    id_field("del_", "")
 }
 
 /// The ten deliverable tools as a thread is offered them, compact: the six
@@ -1938,15 +1973,15 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: INSPECT.to_owned(),
-            description: "Read a deliverable's live file bytes/structure (sheets, blocks, slides, text preview, `head_revision`); requires file read access. For metadata/head/proposals without reading file bytes, use `deliverables_get`. `range` (A1) with `sheet` reads cells. A PNG, JPEG, GIF or WebP is shown; `deliverable_save` saves the full file.".to_owned(),
+            description: "Read a deliverable's live file (sheets, blocks, slides, text preview, `head_revision`); needs file read access. Metadata, head, proposals alone: `deliverables_get`. Shows PNG, JPEG, GIF, WebP. Full file: `deliverable_save`.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
                     "deliverable": deliverable_field(),
-                    "sheet": { "description": "Sheet name, or 0-based index; default the first." },
+                    "sheet": { "description": "Name or 0-based index; default first." },
                     "range": text("Cells to read, A1 (`B2:D10`)."),
-                    "max_items": { "type": "integer", "minimum": 1, "maximum": ITEMS_MOST, "description": "Most items per list. Default 50." },
-                    "max_px": { "type": "integer", "minimum": crate::visual_render::THUMB_PX_LEAST, "maximum": crate::visual_render::THUMB_PX_MOST, "description": "A smaller PNG: most pixels per side." },
+                    "max_items": { "type": "integer", "minimum": 1, "maximum": ITEMS_MOST, "description": "Per list; default 50." },
+                    "max_px": { "type": "integer", "minimum": crate::visual_render::THUMB_PX_LEAST, "maximum": crate::visual_render::THUMB_PX_MOST, "description": "A smaller PNG: most px per side." },
                 },
                 "required": ["deliverable"],
             })),
@@ -1955,12 +1990,12 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PATCH.to_owned(),
-            description: "Edit an Office deliverable with typed patches, verified before writing. `writable: false` in `deliverable_inspect`: MUST pass `propose_only: true` (else `write_refused`). Active human edits also propose. Moved head: `stale_revision`.".to_owned(),
+            description: "Edit an Office deliverable with typed patches, verified first. `writable: false` in `deliverable_inspect`: MUST pass `propose_only: true` (else `write_refused`). Active human edits also propose. Moved head: `stale_revision`.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
-                    "deliverable": id_field("del_", ""),
-                    "base_revision": id_field("rev_", "The head you read."),
+                    "deliverable": deliverable_field(),
+                    "base_revision": id_field("rev_", "Head you read."),
                     "patches": patches_field(),
                     "summary": text("One line."),
                     "propose_only": { "type": "boolean" },
@@ -1972,12 +2007,12 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROPOSE.to_owned(),
-            description: "Propose typed patches to an Office deliverable against `base_revision` (its head), verified, for a person to accept or reject; the file is never written.".to_owned(),
+            description: "Propose typed patches to an Office deliverable, verified, for a person to accept or reject; never writes the file.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
-                    "deliverable": id_field("del_", ""),
-                    "base_revision": id_field("rev_", "The head you read."),
+                    "deliverable": deliverable_field(),
+                    "base_revision": id_field("rev_", "Head you read."),
                     "patches": patches_field(),
                     "summary": text("One line."),
                 },
@@ -1988,14 +2023,14 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: DIFF.to_owned(),
-            description: "Compare two revisions of a deliverable (`from_revision`, `to_revision`; list revision ids and lineage with `deliverables_revisions` first): cells, paragraphs and slides (0-based) or lines, with a one-line summary.".to_owned(),
+            description: "Compare two deliverable revisions (ids and lineage: `deliverables_revisions`): cells, paragraphs, slides (0-based) or lines, and a summary.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
                     "deliverable": deliverable_field(),
-                    "from_revision": id_field("rev_", "The earlier revision."),
-                    "to_revision": id_field("rev_", "The later one; default the head."),
-                    "max_items": { "type": "integer", "minimum": 1, "maximum": ITEMS_MOST, "description": "Most changes listed. Default 50." },
+                    "from_revision": id_field("rev_", ""),
+                    "to_revision": id_field("rev_", "Default: head."),
+                    "max_items": { "type": "integer", "minimum": 1, "maximum": ITEMS_MOST, "description": "Default 50." },
                 },
                 "required": ["deliverable", "from_revision"],
             })),
@@ -2946,7 +2981,8 @@ impl Deliverables {
                             return Ok(false);
                         }
                         let roots = crate::file_write::writable_roots(store, &row)?;
-                        Ok(pill_proto::own_thread_workspace_path(path, tid.as_str()) || pill_proto::path_within(path, &roots))
+                        let threads_dir = threads_dir_on(store, &row, node)?;
+                        Ok(pill_proto::own_thread_workspace_path_under(path, tid.as_str(), threads_dir.as_deref()) || pill_proto::path_within(path, &roots))
                     }
                 }
             })
@@ -3631,13 +3667,9 @@ fn sandbox_reach_of(path: &str, workspace: &str, works_in: Option<String>, own: 
     if let Some(folder) = works_in.filter(|folder| !within.contains(folder)) {
         within.push(folder);
     }
-    if let Some(why) = thread_read_refused(path, &within, own) {
-        return Err(why);
-    }
-    if let Some(root) = own_workspace(path, own).filter(|root| !within.contains(root)) {
-        within.push(root);
-    }
-    Ok(within)
+    // The machine its row names is not where this file is: only its folder
+    // in Pill's state, by its name, is its own in a sandbox.
+    ThreadReach { within, threads_dir: None }.within_for(path, own)
 }
 
 /// The bytes of the file at `path` where `thread` runs ([`file_at`]), read
@@ -3728,13 +3760,7 @@ pub(crate) async fn thread_reach_for(way: &WayIn, thread: &ThreadId, path: &str)
             // no longer paired.
             let files = way.files.get().ok_or("this hub reads no files yet")?;
             files.reachable_for(&way.record, &Actor::Thread { thread: thread.clone() }, &node).await.map_err(str::to_owned)?;
-            let mut within = thread_reach(way, thread, &node).await.map_err(|err| err.to_string())?;
-            if let Some(why) = thread_read_refused(path, &within, thread.as_str()) {
-                return Err(why);
-            }
-            if let Some(own) = own_workspace(path, thread.as_str()).filter(|own| !within.contains(own)) {
-                within.push(own);
-            }
+            let within = thread_reach(way, thread, &node).await.map_err(|err| err.to_string())?.within_for(path, thread.as_str())?;
             Ok((node, within))
         }
     }
@@ -3939,7 +3965,7 @@ impl Deliverables {
                 }
             },
         };
-        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable: id, .. } } = registered else {
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable: id, warning, .. } } = registered else {
             forget_kept(way, &kept).await;
             return Err(ToolError::new("internal", "the record answered the registration with something else"));
         };
@@ -3974,16 +4000,22 @@ impl Deliverables {
         let commit_id = command_id(thread, call, "commit");
         let output = match Box::pin(way.send(actor, Some(commit_id.clone()), "deliverable.commit_revision", args, Vec::new())).await {
             Ok(applied) => applied.output,
-            Err(refused) => {
-                if let Some(output) = replayed(&way.record, &refused, &commit_id).await {
-                    return Self::commit_answer(&way.record, &deliverable, created, &output, None).await;
+            Err(refused) => match replayed(&way.record, &refused, &commit_id).await {
+                Some(output) => output,
+                None => {
+                    return Err(rejected(refused)
+                        .with("deliverable", &deliverable.id)
+                        .with("hint", "the deliverable is registered with no revision yet: call `deliverable_commit` again naming it as `deliverable`"));
                 }
-                return Err(rejected(refused)
-                    .with("deliverable", &deliverable.id)
-                    .with("hint", "the deliverable is registered with no revision yet: call `deliverable_commit` again naming it as `deliverable`"));
-            }
+            },
         };
-        Self::commit_answer(&way.record, &deliverable, created, &output, None).await
+        let mut answer = Self::commit_answer(&way.record, &deliverable, created, &output, None).await?;
+        // What the registration warned of (its project near the most
+        // deliverables it keeps), told here: the caller sees no other answer.
+        if let Some(warning) = warning {
+            answer["warnings"] = json!([warning]);
+        }
+        Ok(answer)
     }
 
     /// The next revision of a deliverable the thread sees, built on
@@ -6565,9 +6597,9 @@ mod tests {
     fn a_thread_reads_inside_its_folders_alone_and_never_a_secret() {
         let within = vec!["/srv/finance".to_owned(), "~/work".to_owned()];
         for ok in ["/srv/finance/q3.xlsx", "file:///srv/finance/q3.xlsx", "/srv/finance/./deep/q3.xlsx", "~/work/plan.docx"] {
-            assert_eq!(thread_read_refused(ok, &within, ""), None, "{ok}");
+            assert_eq!(thread_read_refused(ok, &within, "", None), None, "{ok}");
         }
-        let refused = |path: &str| thread_read_refused(path, &within, "").unwrap_or_else(|| panic!("{path} was let through"));
+        let refused = |path: &str| thread_read_refused(path, &within, "", None).unwrap_or_else(|| panic!("{path} was let through"));
         for outside in ["/srv/payroll/salaries.xlsx", "/srv/financeX/q3.xlsx", "/srv", "~/other/plan.docx"] {
             assert!(refused(outside).contains("outside the folders"), "{outside}");
         }
@@ -6576,15 +6608,15 @@ mod tests {
         // Inside its folders or not, a secret is never read.
         let home = vec!["~".to_owned(), "/srv/finance".to_owned()];
         for secret in ["~/.ssh/id_ed25519", "/srv/finance/.ssh/id_rsa", "/etc/shadow"] {
-            assert!(thread_read_refused(secret, &home, "").is_some_and(|why| why.contains("secrets")), "{secret}");
+            assert!(thread_read_refused(secret, &home, "", None).is_some_and(|why| why.contains("secrets")), "{secret}");
         }
         assert!(secret_path("/home/a/.ssh/config") && !secret_path("/srv/finance/q3.xlsx"));
         // A Windows path is compared with its `\` read as `/`.
         let drive = vec!["C:/work".to_owned()];
-        assert_eq!(thread_read_refused("C:\\work\\q3.xlsx", &drive, ""), None);
-        assert_eq!(thread_read_refused("C:\\work\\deep\\q3.xlsx", &["C:\\work".to_owned()], ""), None);
-        assert!(thread_read_refused("C:\\workX\\q3.xlsx", &drive, "").is_some_and(|why| why.contains("outside the folders")));
-        assert!(thread_read_refused("C:\\work\\..\\payroll.xlsx", &drive, "").is_some_and(|why| why.contains("`..`")));
+        assert_eq!(thread_read_refused("C:\\work\\q3.xlsx", &drive, "", None), None);
+        assert_eq!(thread_read_refused("C:\\work\\deep\\q3.xlsx", &["C:\\work".to_owned()], "", None), None);
+        assert!(thread_read_refused("C:\\workX\\q3.xlsx", &drive, "", None).is_some_and(|why| why.contains("outside the folders")));
+        assert!(thread_read_refused("C:\\work\\..\\payroll.xlsx", &drive, "", None).is_some_and(|why| why.contains("`..`")));
     }
 
     /// A thread reads in its own folder in Pill's state, worktree or not;
@@ -6600,30 +6632,30 @@ mod tests {
         let me = own.as_str();
         let nothing: Vec<String> = Vec::new();
         for ok in [format!("~/.pill/node/threads/{own}/tree/q3.xlsx"), format!("/Users/ana/.pill/node/threads/{own}/tree/q3.xlsx"), format!("/home/ana/.pill/node/threads/{own}/q3.xlsx")] {
-            assert_eq!(thread_read_refused(&ok, &nothing, me), None, "{ok}");
+            assert_eq!(thread_read_refused(&ok, &nothing, me, None), None, "{ok}");
             assert!(!secret_path(&ok), "a thread's own folder is not a secret: {ok}");
         }
-        assert_eq!(own_workspace(&format!("/Users/ana/.pill/node/threads/{own}/tree/q3.xlsx"), me), Some(format!("/Users/ana/.pill/node/threads/{own}")));
-        assert_eq!(own_workspace(&format!("~/.pill/node/threads/{parent}/tree/q3.xlsx"), me), None);
-        assert_eq!(own_workspace(&format!("~/.pill/node/threads/{other}/tree/q3.xlsx"), me), None);
+        assert_eq!(own_workspace(&format!("/Users/ana/.pill/node/threads/{own}/tree/q3.xlsx"), me, None), Some(format!("/Users/ana/.pill/node/threads/{own}")));
+        assert_eq!(own_workspace(&format!("~/.pill/node/threads/{parent}/tree/q3.xlsx"), me, None), None);
+        assert_eq!(own_workspace(&format!("~/.pill/node/threads/{other}/tree/q3.xlsx"), me, None), None);
         // The folder of a thread it comes from: not its own, so only inside
         // the folders it may read.
         let starters = format!("~/.pill/node/threads/{parent}/tree/plan.docx");
-        assert!(thread_read_refused(&starters, &nothing, me).is_some_and(|why| why.contains("outside the folders")), "{starters}");
+        assert!(thread_read_refused(&starters, &nothing, me, None).is_some_and(|why| why.contains("outside the folders")), "{starters}");
         let works_in = vec![format!("~/.pill/node/threads/{parent}/tree")];
-        assert_eq!(thread_read_refused(&starters, &works_in, me), None);
+        assert_eq!(thread_read_refused(&starters, &works_in, me, None), None);
         for beside in [format!("~/.pill/node/threads/{parent}/notes.md"), format!("~/.pill/node/threads/{parent}/other/plan.docx")] {
-            assert!(thread_read_refused(&beside, &works_in, me).is_some_and(|why| why.contains("outside the folders")), "{beside}");
+            assert!(thread_read_refused(&beside, &works_in, me, None).is_some_and(|why| why.contains("outside the folders")), "{beside}");
         }
         // Another thread's: not a secret, but none of its folders.
         let theirs = format!("~/.pill/node/threads/{other}/tree/q3.xlsx");
-        assert!(thread_read_refused(&theirs, &nothing, me).is_some_and(|why| why.contains("outside the folders")), "{theirs}");
+        assert!(thread_read_refused(&theirs, &nothing, me, None).is_some_and(|why| why.contains("outside the folders")), "{theirs}");
         // A key inside its own, and the rest of Pill's state: secrets.
         for secret in [format!("~/.pill/node/threads/{own}/tree/.ssh/id"), format!("/Users/ana/.pill/node/threads/{own}/.aws/credentials"), "~/.pill/node/keys.db".to_owned(), "~/.pill/node/threads".to_owned()] {
-            assert!(thread_read_refused(&secret, &["~".to_owned()], me).is_some_and(|why| why.contains("secrets")), "{secret}");
+            assert!(thread_read_refused(&secret, &["~".to_owned()], me, None).is_some_and(|why| why.contains("secrets")), "{secret}");
             assert!(secret_path(&secret), "{secret}");
         }
-        assert!(thread_read_refused(&format!("~/.pill/node/threads/{own}/../{other}/x"), &nothing, me).is_some_and(|why| why.contains("`..`")));
+        assert!(thread_read_refused(&format!("~/.pill/node/threads/{own}/../{other}/x"), &nothing, me, None).is_some_and(|why| why.contains("`..`")));
     }
 
     /// In its cloud sandbox a thread's `file_path` is read inside its

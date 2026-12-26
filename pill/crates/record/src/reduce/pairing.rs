@@ -89,6 +89,7 @@ pub(crate) fn pair_node(ctx: &mut Ctx, id: NodeId, name: &str, public_key: &str,
         retention: Default::default(),
         storage: None,
         agent_managed: None,
+        threads_dir: None,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -427,8 +428,74 @@ pub(crate) fn device_rename(ctx: &mut Ctx, a: &DeviceRename) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// Whether a device among `devices` stands for the workspace: one with its
+/// access that is an owner's, or nobody's (from before devices were a
+/// member's), or `caller`'s own where one is given. While one does, what
+/// lets something in is done from a paired device: the hub's local key
+/// alone is refused it (`pill-hub`'s `socket`). An owner's stands for every
+/// member, since the local key says which member it speaks as; a
+/// reviewer's for them alone.
+pub fn device_holds(devices: &[Device], members: &[Member], caller: Option<&MemberId>) -> bool {
+    let owner = |id: &MemberId| members.iter().any(|row| &row.id == id && row.role == MemberRole::Owner && !row.revoked);
+    devices.iter().any(|device| !device.revoked && device.member.as_ref().is_none_or(|of| Some(of) == caller || owner(of)))
+}
+
+/// [`device_holds`], by the devices as they are in this change.
+pub(crate) fn held_by_a_device(ctx: &Ctx, caller: Option<&MemberId>) -> R<bool> {
+    Ok(device_holds(&ctx.list::<Device>("1", &[])?, &ctx.list::<Member>("1", &[])?, caller))
+}
+
+/// Whether `command`s together would revoke the last device that stands
+/// for the workspace, or for `caller` ([`device_holds`]): the hub would then pair the next
+/// one for whoever holds its local key, as at its first launch. That is
+/// the owner's own to say, from a device: never done on his word by a
+/// thread, which a message sent with the local key could have asked
+/// (`setting::directed_allows`), nor answered by his assistant thread
+/// (`ask::assistant_may_answer`). Each asks early, to say so; what holds is
+/// asked as the device is revoked ([`device_revoke`]).
+pub(crate) fn revokes_last_device<'a>(ctx: &Ctx, commands: impl Iterator<Item = &'a Command>, caller: Option<&MemberId>) -> R<bool> {
+    let going: Vec<&DeviceId> = commands
+        .filter_map(|command| match command {
+            Command::DeviceRevoke(on) => Some(&on.device),
+            _ => None,
+        })
+        .collect();
+    if going.is_empty() {
+        return Ok(false);
+    }
+    let members = ctx.list::<Member>("1", &[])?;
+    let mut devices = ctx.list::<Device>("1", &[])?;
+    if !device_holds(&devices, &members, caller) {
+        return Ok(false);
+    }
+    devices.retain(|device| !going.contains(&&device.id));
+    Ok(!device_holds(&devices, &members, caller))
+}
+
+/// Why the last device is not revoked for one who is not signed in on it.
+pub const LAST_DEVICE_REFUSED: &str = "a device is already paired with this hub, and this is the last one: it is signed out in Pill, on that device. If it is lost, stop the hub and run `pill-hub reset-devices` on its machine";
+
+/// Whether the revoke done now is on another's word than a signed-in
+/// device's: the hub's local key alone, a thread's turn on the member's
+/// direct word, or a yes his assistant thread gave for him, however long
+/// ago (the hub finishes it as `setting-approved:<ask>:<part>`).
+fn on_anothers_word(ctx: &Ctx) -> R<bool> {
+    if ctx.local_key || ctx.directed.is_some() {
+        return Ok(true);
+    }
+    let Cause::Command { id } = &ctx.cause else { return Ok(false) };
+    let Some((ask, part)) = id.strip_prefix("setting-approved:").and_then(|rest| rest.rsplit_once(':')) else { return Ok(false) };
+    let given = ctx.get::<Ask>(ask)?.and_then(|ask| ask.part(part).and_then(|part| part.answer.clone()));
+    // One that is gone, or answered no more, says nobody's yes: not the
+    // owner's.
+    Ok(given.is_none_or(|given| super::ask::members_own(&given).is_none()))
+}
+
 /// A member revokes their own devices; a device that names no member (from
-/// before devices were a member's) any member may revoke.
+/// before devices were a member's) any member may revoke. The last that
+/// stands for the workspace is revoked only from a device
+/// ([`on_anothers_word`]), weighed here in the change itself: of two revokes
+/// at once, by whatever ways they came, the second finds the first done.
 pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
     let member = ctx.member("device.revoke")?;
     let mut row: Device = ctx.need(a.device.as_str())?;
@@ -439,6 +506,15 @@ pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
         return Ok(Output::Skipped {
             reason: "already revoked".into(),
         });
+    }
+    // Sent by a device just before it was revoked itself.
+    if let Shown::Device(sender) = &ctx.shown {
+        if ctx.get::<Device>(sender.as_str())?.is_none_or(|sender| sender.revoked) {
+            return not_allowed("the device that sent this no longer has access");
+        }
+    }
+    if on_anothers_word(ctx)? && revokes_last_device(ctx, std::iter::once(&Command::DeviceRevoke(a.clone())), Some(&member))? {
+        return not_allowed(LAST_DEVICE_REFUSED);
     }
     row.revoked = true;
     ctx.put(&mut row)?;

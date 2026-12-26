@@ -1,9 +1,11 @@
 // The box a pinned file stands in, in an ask or a notice (DELIVERABLES_UNIFIED_SPEC 11.4, 11.5): in the column, or,
 // Expanded and in Compare, over the whole window. Over the window, what is behind it is inert (no tab stop, no press
-// reaches it) and Escape goes back to the column, through the file's close steps first (an Office save, R-5). A menu or a
-// dialog that is open takes Escape first.
+// reaches it) and Escape goes back to the column: from Expanded at once, the file as it is; from Compare through the
+// file's close steps first (an Office save, R-5). A menu or a dialog that is open takes Escape first. Its place in the
+// column is kept meanwhile (`.akp-hold`, ask-view.css): the page behind is as long as it was, so Back finds it scrolled
+// to where the reader left it (`#59658`).
 
-import { createEffect } from "solid-js";
+import { Show, createEffect } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { TOAST_HOST } from "../kit/Toast";
 import { composing } from "../shell/inlineRename";
@@ -58,7 +60,10 @@ export function escapeTaken(e: KeyboardEvent, box: Element | null | undefined): 
   return !!from && !frames(from);
 }
 
-/** `unsaved` and `steps`: the file's unsaved work and its close steps, for a file a finger pulls away (`onEscape` runs them itself). */
+/**
+ * `unsaved` and `steps`: the file's unsaved work and its close steps, for a file a finger pulls away (`onEscape` runs them
+ * itself). None where leaving closes nothing: back in the column from Expanded, the file is the same mount (`#59658`).
+ */
 export function PinFrame(props: { placement: string; onEscape: () => void; unsaved?: () => boolean; steps?: () => Promise<boolean>; children: JSX.Element }): JSX.Element {
   let box: HTMLDivElement | undefined;
   const over = () => props.placement !== "panel" && props.placement !== "inline";
@@ -99,8 +104,14 @@ export function PinFrame(props: { placement: string; onEscape: () => void; unsav
     });
   });
   return (
-    <div class="akp-file" data-placement={props.placement} ref={(el) => (box = el)}>
-      {props.children}
-    </div>
+    <>
+      <div class="akp-file" data-placement={props.placement} ref={(el) => (box = el)}>
+        {props.children}
+      </div>
+      {/* After the file, never ahead of it: put in there, it would set off the sheets' sibling rules over the whole file (`.akp-cue-at`, AskPin.tsx). */}
+      <Show when={over()}>
+        <div class="akp-hold" aria-hidden="true" />
+      </Show>
+    </>
   );
 }

@@ -84,6 +84,8 @@
       "--help"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "OpenSCAD (MCP): render and export .scad models (STL, 3MF), measure, check clearances and printability, validate.",
     "recommend_when": "Use for code-built 3D-printable parts: write .scad (BOSL2) models, render and export STL or 3MF, measure clearances, hole fits and overhangs, and check printability before printing. Not for artistic scenes (Blender) or GUI CAD (FreeCAD).",

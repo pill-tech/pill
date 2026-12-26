@@ -3,7 +3,7 @@
   "id": "dev.pill.github",
   "name": "GitHub",
   "aliases": ["Git", "GitHub Actions"],
-  "version": "0.3.0",
+  "version": "0.5.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -239,6 +239,11 @@
   },
   "auth": {
     "flow": "device_code",
+    "permissions": {
+      "read_only": ["Read repositories, pull requests and issues", "Read Actions runs and logs, releases and projects", "See gists, organizations, keys and secret names"],
+      "standard": ["Change code, pull requests, issues and workflows", "Manage releases, projects, packages and codespaces", "Delete repositories and packages", "Manage organization members, teams and webhooks", "Manage your profile, SSH keys and GPG keys"],
+      "admin": ["Change code, pull requests, issues and workflows", "Manage releases, projects, packages and codespaces", "Delete repositories and packages", "Manage organization members, teams and webhooks", "Manage your profile, SSH keys and GPG keys"]
+    },
     "oauth": {
       "device_url": "https://github.com/login/device/code",
       "token_url": "https://github.com/login/oauth/access_token",
@@ -248,16 +253,27 @@
     "login_args": ["auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https", "--insecure-storage", "--scopes", "repo,read:org,gist,workflow,admin:org,project,notifications,user,delete_repo,write:packages,delete:packages,write:discussion,admin:public_key,admin:gpg_key,admin:repo_hook,admin:org_hook,codespace"],
     "test_args": ["api", "user"]
   },
+  "triggers_policy": "enabled",
   "triggers": [
     {
       "kind": "poll",
       "id": "prs.opened",
       "name": "Pull request opened",
       "description": "A pull request that involves you (author, assignee, mention, commenter or review request) was created.",
-      "command_args": ["search", "prs", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,isDraft,repository,author"],
+      "command_args": ["search", "prs", "--repo", "{param:repo}", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,isDraft,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "createdAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state", "isDraft"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "createdAt", "repository"],
@@ -290,10 +306,20 @@
       "id": "issues.created",
       "name": "Issue created",
       "description": "An issue that involves you (author, assignee, mention or commenter) was created.",
-      "command_args": ["search", "issues", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,labels,repository,author"],
+      "command_args": ["search", "issues", "--repo", "{param:repo}", "--involves", "@me", "--created", ">{cursor}", "--sort", "created", "--order", "asc", "--limit", "100", "--json", "number,title,url,createdAt,state,labels,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "createdAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "createdAt", "repository"],
@@ -326,10 +352,20 @@
       "id": "prs.review_requested",
       "name": "Review requested",
       "description": "An open pull request newly asks for your review (once per PR).",
-      "command_args": ["search", "prs", "--review-requested", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,isDraft,repository,author"],
+      "command_args": ["search", "prs", "--repo", "{param:repo}", "--review-requested", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,isDraft,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "updatedAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state", "isDraft"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "updatedAt", "repository"],
@@ -362,10 +398,20 @@
       "id": "prs.merged",
       "name": "Pull request merged",
       "description": "A pull request that involves you (author, assignee, mention, commenter or review request) was merged.",
-      "command_args": ["search", "prs", "--involves", "@me", "--merged", "--merged-at", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,closedAt,state,repository,author"],
+      "command_args": ["search", "prs", "--repo", "{param:repo}", "--involves", "@me", "--merged", "--merged-at", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,closedAt,state,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "closedAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "closedAt", "repository"],
@@ -397,10 +443,20 @@
       "id": "issues.assigned",
       "name": "Issue assigned to you",
       "description": "An open issue is newly assigned to you (once per issue).",
-      "command_args": ["search", "issues", "--assignee", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,labels,repository,author"],
+      "command_args": ["search", "issues", "--repo", "{param:repo}", "--assignee", "@me", "--state", "open", "--updated", ">{cursor}", "--sort", "updated", "--order", "asc", "--limit", "100", "--json", "number,title,url,updatedAt,state,labels,repository,author"],
       "poll_interval_secs": 60,
       "cursor_field": "updatedAt",
       "dedupe_key": "url",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "Only this repository, as OWNER/REPO. Left out: every repository.",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["repository.nameWithOwner", "repository.name", "author.login", "title", "state"],
       "event_schema": {
         "type": "object",
         "required": ["number", "title", "url", "updatedAt", "repository"],
@@ -424,6 +480,159 @@
               "login": { "type": "string" }
             }
           }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "pr.changed",
+      "name": "One pull request changed",
+      "description": "One pull request is pushed to, reviewed, merged, closed or reopened, its checks move on, or whether it can merge changes. A comment alone sets nothing off.",
+      "command_args": ["pr", "view", "{param:pr}", "--repo", "{param:repo}", "--json", "number,title,url,state,isDraft,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup,updatedAt"],
+      "poll_interval_secs": 20,
+      "dedupe_key": "url",
+      "diff_fields": ["state", "isDraft", "headRefOid", "mergeStateStatus", "reviewDecision", "statusCheckRollup"],
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "The pull request's repository, as OWNER/REPO.",
+          "required": true,
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        },
+        "pr": { "type": "integer", "description": "The pull request's number.", "required": true }
+      },
+      "filter_fields": ["changed_fields", "current.state", "current.isDraft", "current.headRefOid", "current.mergeStateStatus", "current.reviewDecision", "previous.state", "previous.reviewDecision", "previous.mergeStateStatus"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "const": "changed" },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "number": { "type": "integer" },
+              "title": { "type": "string" },
+              "url": { "type": "string" },
+              "state": { "type": "string", "description": "OPEN, CLOSED or MERGED." },
+              "isDraft": { "type": "boolean" },
+              "headRefOid": { "type": "string", "description": "The commit it is at." },
+              "mergeStateStatus": { "type": "string", "description": "CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE and others; UNKNOWN while GitHub works it out." },
+              "reviewDecision": { "type": "string", "description": "APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or empty." },
+              "statusCheckRollup": { "type": ["array", "null"], "description": "Its checks: a check run has name, status and conclusion, a commit status context and state." },
+              "updatedAt": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "runs.status_changed",
+      "name": "Workflow run changed",
+      "description": "An Actions run of one repository starts, changes status or ends, on any branch and workflow or the ones named. It watches the newest 50 runs, so an old run goes off the list (change is removed) as a new one comes.",
+      "command_args": ["run", "list", "--repo", "{param:repo}", "--branch", "{param:branch}", "--workflow", "{param:workflow}", "--limit", "50", "--json", "databaseId,number,attempt,status,conclusion,workflowName,displayTitle,headBranch,headSha,event,createdAt,url"],
+      "poll_interval_secs": 30,
+      "dedupe_key": "databaseId",
+      "diff_fields": ["status", "conclusion", "attempt"],
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "The repository to watch, as OWNER/REPO.",
+          "required": true,
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        },
+        "branch": {
+          "type": "string",
+          "description": "Only runs on this branch. Left out: every branch.",
+          "pattern": "[\\p{L}\\p{N}_][\\p{L}\\p{N}_./#+@-]*",
+          "max_len": 255,
+          "flag": "--branch"
+        },
+        "workflow": {
+          "type": "string",
+          "description": "Only this workflow, by its name, file (ci.yml) or id. Left out: every workflow.",
+          "pattern": "\\S(?:.*\\S)?",
+          "max_len": 200,
+          "flag": "--workflow"
+        }
+      },
+      "filter_fields": ["change", "changed_fields", "current.status", "current.conclusion", "snapshot.databaseId", "snapshot.workflowName", "snapshot.headBranch", "snapshot.headSha", "snapshot.event", "previous.status"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "databaseId": { "type": "integer", "description": "The run's id." },
+              "number": { "type": "integer" },
+              "attempt": { "type": "integer" },
+              "status": { "type": "string", "description": "queued, in_progress, completed and others." },
+              "conclusion": { "type": "string", "description": "success, failure, cancelled and others; empty until it ends." },
+              "workflowName": { "type": "string" },
+              "displayTitle": { "type": "string" },
+              "headBranch": { "type": "string" },
+              "headSha": { "type": "string" },
+              "event": { "type": "string" },
+              "createdAt": { "type": "string" },
+              "url": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "releases.new",
+      "name": "New release",
+      "description": "A release of one repository is published. Drafts are left out until then. It reads the newest 100.",
+      "command_args": ["release", "list", "--repo", "{param:repo}", "--exclude-drafts", "--limit", "100", "--json", "tagName,name,publishedAt,isPrerelease,isLatest"],
+      "poll_interval_secs": 300,
+      "cursor_field": "publishedAt",
+      "dedupe_key": "tagName",
+      "order": "newest_first",
+      "params": {
+        "repo": {
+          "type": "string",
+          "description": "The repository to watch, as OWNER/REPO.",
+          "required": true,
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+",
+          "max_len": 140,
+          "flag": "--repo"
+        }
+      },
+      "filter_fields": ["tagName", "name", "isPrerelease", "isLatest"],
+      "event_schema": {
+        "type": "object",
+        "required": ["tagName", "publishedAt", "isPrerelease"],
+        "properties": {
+          "tagName": { "type": "string" },
+          "name": { "type": "string" },
+          "publishedAt": { "type": "string" },
+          "isPrerelease": { "type": "boolean" },
+          "isLatest": { "type": "boolean" }
         }
       },
       "filter_script_supported": true

@@ -29,5 +29,7 @@ pill-workspace-hack = { path = "../workspace-hack" }
 pill-files = { path = "../files" }
 # The record the tests fill with its own commands.
 pill-record = { path = "../record" }
+# A second member, written into that record: no command makes one.
+rusqlite.workspace = true
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "io-util", "io-std"] }
 ulid.workspace = true

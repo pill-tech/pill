@@ -16,7 +16,7 @@ const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
 
 globalThis.__features = { status: null };
 const SYNC = "const status = () => globalThis.__features.status;";
-const [F, H] = await loadMany(["features", "asks/historyOffered"], { "./sync": SYNC });
+const [F, H, OD] = await loadMany(["features", "asks/historyOffered", "asks/outwardDraftOffered"], { "./sync": SYNC });
 // Solid's client build: the server's, which node is given, runs no effect.
 const { createEffect, createRoot, createSignal, flush } = await import(resolve(dirname(fileURLToPath(import.meta.resolve("solid-js"))), "solid.js"));
 
@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, pill.link cards, the Vault password, the pull request card, the composer's superpowers, a machine's disk cleanup, the rebuilt setup guide and a Settings search handed to an agent are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, pill.link cards, the Vault password, the pull request card, outward drafts, the composer's superpowers, a machine's disk cleanup, the rebuilt setup guide, a Settings search handed to an agent, a picture's Compare slider and the stepper through a thread's files are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -50,9 +50,12 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "integration_code_sign_in", stage: "Stable" },
     { id: "telegram_in_app_login", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
+    { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "composer_superpowers", stage: "Redpill" },
     { id: "onboarding_flow", stage: "Redpill" },
     { id: "settings_search_ask_agent", stage: "Redpill" },
+    { id: "deliverable_image_compare_slider", stage: "Redpill" },
+    { id: "deliverable_thread_stepper", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -122,6 +125,21 @@ test("Inbox History: its link, its page and search's entry each wait for the hub
   assert.match(search, /const screenOffered = \(screen: Screen\): boolean => !terminalAway\(screen\) && \(!\(screen\.kind === "needs" && screen\.history\) \|\| hasFeature\("inbox_history"\)\);/);
   assert.match(search, /screens: SCREENS\.filter\(\(\[, screen\]\) => screenOffered\(screen\)\)\.map\(/, "Go to");
   assert.match(search, /if \(!baseName \|\| !screen \|\| !screenOffered\(screen\)\) return null;/, "Recent");
+});
+
+test("an outward draft's card, and Answer in words with it, follow the hub's word: the new one only where the hub sends it", () => {
+  for (const [status, on] of [[null, false], [{ features: WIRE }, false], [{ features: [...WIRE, "feat:outward_email_cal_drafts"] }, true], [{ features: ["outward_email_cal_drafts"] }, false]]) {
+    globalThis.__features.status = status;
+    assert.equal(OD.outwardDraftsOffered(), on, JSON.stringify(status));
+  }
+  globalThis.__features.status = null;
+  const part = source("asks/OutwardDraftPart.tsx");
+  assert.match(part, /export function OutwardDraftPart\(props: OutwardDraftPartProps\): JSX\.Element \{\s*return \(\s*<Show when=\{outwardDraftsOffered\(\)\} fallback=\{<OutwardDraftPartLegacy \{\.\.\.props\} \/>\}>\s*<OutwardDraftCard \{\.\.\.props\} \/>\s*<\/Show>/);
+  assert.equal((part.match(/<OutwardDraftCard /g) ?? []).length, 1, "drawn in that one place");
+  const view = source("asks/AskView.tsx");
+  assert.match(view, /trail=\{outwardDraftsOffered\(\) \? inWords\(p\) : undefined\}/);
+  assert.match(view, /<Show\s*when=\{outwardDraftsOffered\(\)\}\s*fallback=\{\s*<div class="ask akv-ctl">\s*<div class="pt">\s*<PartControls [^\n]* always=\{false\} words beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} \/>/);
+  assert.equal((view.match(/outwardDraftsOffered\(\)/g) ?? []).length, 2, "asked in those two places");
 });
 
 test("Background auto-compact waits for the hub's word; Code mode does not", () => {

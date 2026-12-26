@@ -481,7 +481,8 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+            "description": "A host, or `*.` and a domain; a channel's may name a port (`matrix.example.com:8448`).",
+            "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$"
           }
         },
         "public_webhook": {
@@ -1825,6 +1826,7 @@
           "args",
           "remote_mcp_url",
           "remote_mcp_servers",
+          "remote_mcp_headers",
           "env_overrides",
           "blocked_subcommands",
           "blocked_flags",
@@ -1902,6 +1904,111 @@
                 "description": "Its address, held as `remote_mcp_url` is, and never one that names a `text` field."
               }
             }
+          }
+        },
+        "remote_mcp_headers": {
+          "type": "object",
+          "maxProperties": 16,
+          "description": "Fixed headers the hub sends with every MCP request to the hosted server (each of a bundle's), for `remote_mcp` only: a vendor's own switch, e.g. `{\"x-vendor-mode\": \"split\"}`. A name is lower case: a letter, then letters, digits and `-`, at most 64, not ending in `-`. A value is written out: 1 to 256 printable ASCII characters, no space at either end, no `{` or `}` (never a placeholder, never a secret). A header a sign-in, the connection or the MCP transport sets is refused (`authorization`, `cookie`, `host`, `content-type`, `mcp-*`, `proxy-*`, `sec-*` and the rest listed). Never sent to the sign-in's own addresses: its discovery, registration and token requests carry none. Only packages pill ships may name one: a plugin of the owner's own is refused it until its approval lists them.",
+          "propertyNames": {
+            "allOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$"
+              },
+              {
+                "not": {
+                  "pattern": "^(mcp|proxy|sec)-"
+                }
+              },
+              {
+                "not": {
+                  "enum": [
+                    "authorization",
+                    "x-api-key",
+                    "api-key",
+                    "x-browser-use-api-key",
+                    "proxy-authorization",
+                    "www-authenticate",
+                    "proxy-authenticate",
+                    "cookie",
+                    "cookie2",
+                    "set-cookie",
+                    "apikey",
+                    "x-goog-api-key",
+                    "x-amz-security-token",
+                    "dpop",
+                    "x-auth-token",
+                    "x-access-token",
+                    "x-csrf-token",
+                    "x-xsrf-token",
+                    "private-token",
+                    "host",
+                    "origin",
+                    "referer",
+                    "forwarded",
+                    "via",
+                    "x-forwarded-for",
+                    "x-forwarded-host",
+                    "x-forwarded-proto",
+                    "x-forwarded-port",
+                    "x-forwarded-user",
+                    "x-remote-user",
+                    "x-real-ip",
+                    "x-remote-ip",
+                    "x-client-ip",
+                    "x-cluster-client-ip",
+                    "x-originating-ip",
+                    "client-ip",
+                    "x-original-url",
+                    "x-rewrite-url",
+                    "x-original-host",
+                    "x-original-method",
+                    "x-http-method",
+                    "x-http-method-override",
+                    "x-method-override",
+                    "x-override-method",
+                    "true-client-ip",
+                    "cf-connecting-ip",
+                    "fastly-client-ip",
+                    "connection",
+                    "keep-alive",
+                    "proxy-connection",
+                    "te",
+                    "trailer",
+                    "transfer-encoding",
+                    "upgrade",
+                    "http2-settings",
+                    "content-length",
+                    "content-type",
+                    "content-encoding",
+                    "content-range",
+                    "expect",
+                    "accept",
+                    "accept-encoding",
+                    "accept-ranges",
+                    "range",
+                    "if-match",
+                    "if-none-match",
+                    "if-modified-since",
+                    "if-unmodified-since",
+                    "if-range",
+                    "cache-control",
+                    "pragma",
+                    "max-forwards",
+                    "date",
+                    "user-agent",
+                    "last-event-id"
+                  ]
+                }
+              }
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[!-z|~]([ -z|~]*[!-z|~])?$"
           }
         },
         "env_overrides": {
@@ -2495,7 +2602,8 @@
                 "type": "object",
                 "properties": {
                   "remote_mcp_url": false,
-                  "remote_mcp_servers": false
+                  "remote_mcp_servers": false,
+                  "remote_mcp_headers": false
                 }
               },
               {
@@ -3102,7 +3210,7 @@
       "pattern": "^[a-z][a-z0-9_]*$"
     },
     "levels": {
-      "description": "Something listed per capability level: a vendor's own permission names, or OAuth scopes. A level left out lists nothing of its own; a level given lists at least one.",
+      "description": "Something listed per capability level: what it lets agents do in words, a vendor's own permission names, or OAuth scopes. A level left out lists nothing of its own; a level given lists at least one.",
       "type": "object",
       "propertyNames": {
         "enum": [
@@ -4928,6 +5036,7 @@
           "preset",
           "env_overrides",
           "oauth",
+          "permissions",
           "login_args",
           "login_stdin_code",
           "login_complete_args",
@@ -5014,6 +5123,10 @@
         },
         "oauth": {
           "$ref": "#/$defs/integration_oauth"
+        },
+        "permissions": {
+          "$ref": "#/$defs/levels",
+          "description": "What each level lets agents do, a short line each in plain words, shown under \"Can do\": `{ \"read_only\": [\"Read pull requests and issues\"] }`. Only levels in `runtime.capability_tiers`. Never a scope: those are `oauth.scopes` and `remote_mcp_oauth.scopes`, which are not shown."
         },
         "login_args": {
           "$ref": "#/$defs/argv",
@@ -5178,6 +5291,7 @@
           "secrets",
           "preset",
           "oauth",
+          "permissions",
           "login_args",
           "login_stdin_code",
           "login_complete_args",
@@ -5244,6 +5358,10 @@
         },
         "oauth": {
           "$ref": "#/$defs/integration_oauth"
+        },
+        "permissions": {
+          "$ref": "#/$defs/levels",
+          "description": "What each level lets agents do, a short line each in plain words, shown under \"Can do\": `{ \"read_only\": [\"Read pull requests and issues\"] }`. Only levels in `runtime.capability_tiers`. Never a scope: those are `oauth.scopes` and `remote_mcp_oauth.scopes`, which are not shown."
         },
         "login_args": {
           "$ref": "#/$defs/argv",
@@ -5486,6 +5604,79 @@
         }
       ]
     },
+    "trigger_fields": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 256,
+        "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$"
+      }
+    },
+    "trigger_param": {
+      "description": "One parameter of a trigger. A value is one line of text, never empty, with no control character, and never starts with `-` (but a negative `integer` after its own `flag`).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "boolean"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*\\S[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "What it is, for whoever fills it: one line."
+        },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "A routine must set it. Left out, a word whose parameter is not set is left out of the call."
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "A `string`'s: a regular expression the whole value matches (Rust's `regex`: no look-around, no back-references). Needed where the value is a word of its own rather than a flag's."
+        },
+        "max_len": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024,
+          "default": 256,
+          "description": "A `string`'s longest, in UTF-8 bytes."
+        },
+        "flag": {
+          "type": "string",
+          "pattern": "^--?[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "description": "The flag its word is the value of (`--repo` in `[\"--repo\", \"{param:repo}\"]`), just before it in `command_args`: left out with it when it is not set."
+        }
+      },
+      "required": [
+        "type",
+        "description"
+      ],
+      "if": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "string"
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "pattern": false,
+          "max_len": false
+        }
+      }
+    },
     "integration_trigger": {
       "description": "An event source routines can watch. Outbound only: a stream it keeps open, or a cursor it polls. There is no webhook or inbound-listener field, and none is accepted.",
       "type": "object",
@@ -5503,7 +5694,11 @@
           "filter_script_supported",
           "items_path",
           "order",
-          "empty_exit"
+          "empty_exit",
+          "params",
+          "filter_fields",
+          "diff_fields",
+          "subscription_only"
         ]
       },
       "properties": {
@@ -5545,7 +5740,7 @@
         "dedupe_key": {
           "type": "string",
           "minLength": 1,
-          "description": "The field that names an event, so one seen is not passed on again."
+          "description": "The field that names an event, so one seen is not passed on again; or 2 to 4 joined with `+` (`id+updated_at`), so one that is updated is an event again."
         },
         "event_schema": {
           "type": "object",
@@ -5592,6 +5787,31 @@
             "code",
             "stderr_contains"
           ]
+        },
+        "params": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/trigger_param"
+          },
+          "description": "What a routine may narrow it by, by name: each fills `{param:<name>}` in `command_args`, as part of one argument, never through a shell. Each is used there."
+        },
+        "filter_fields": {
+          "$ref": "#/$defs/trigger_fields",
+          "description": "The dotted paths of an event's payload a routine's `match_filter` may read; no other field is. With `diff_fields`: `change`, `changed_fields`, `current.<field>`, `previous.<field>` or `snapshot.<path>`."
+        },
+        "diff_fields": {
+          "$ref": "#/$defs/trigger_fields",
+          "description": "A poll's that prints what is so now, not what is new: the dotted paths whose change is the event (`trip.status`). It prints one JSON object (or null), or an array told apart by `dedupe_key`, at `items_path` when that is given. The first poll only takes note. Takes no `cursor_field`, `{cursor}` or `order`; never on a stream."
+        },
+        "subscription_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Only for a live subscription, which ends by itself: refused to a routine or a View, which would run it around the clock."
         }
       },
       "required": [
@@ -5616,13 +5836,38 @@
           "then": {
             "type": "object",
             "properties": {
-              "poll_interval_secs": true,
-              "cursor_field": true
+              "poll_interval_secs": true
             },
             "required": [
-              "poll_interval_secs",
-              "cursor_field"
-            ]
+              "poll_interval_secs"
+            ],
+            "if": {
+              "type": "object",
+              "properties": {
+                "diff_fields": true
+              },
+              "required": [
+                "diff_fields"
+              ]
+            },
+            "then": {
+              "type": "object",
+              "properties": {
+                "cursor_field": false,
+                "order": {
+                  "const": "oldest_first"
+                }
+              }
+            },
+            "else": {
+              "type": "object",
+              "properties": {
+                "cursor_field": true
+              },
+              "required": [
+                "cursor_field"
+              ]
+            }
           },
           "else": {
             "type": "object",
@@ -5630,6 +5875,7 @@
               "poll_interval_secs": false,
               "items_path": false,
               "empty_exit": false,
+              "diff_fields": false,
               "order": {
                 "const": "oldest_first"
               }
@@ -5835,6 +6081,8 @@
           "profiles",
           "auth",
           "triggers",
+          "triggers_policy",
+          "triggers_none_reason",
           "agent_hints",
           "permissions",
           "retention",
@@ -5978,6 +6226,23 @@
             "$ref": "#/$defs/integration_trigger"
           }
         },
+        "triggers_policy": {
+          "enum": [
+            "enabled",
+            "none"
+          ],
+          "description": "Whether it offers triggers, said outright: `enabled` with at least one in `triggers`, `none` with none and a `triggers_none_reason`."
+        },
+        "triggers_none_reason": {
+          "enum": [
+            "stateless_local_tool",
+            "reference_lookup",
+            "write_only_action",
+            "no_upstream_read_api",
+            "sensitive_or_owner_opt_out"
+          ],
+          "description": "Why it has no triggers, with `triggers_policy` `none` alone: a local tool that keeps nothing between runs; reference reading; it only acts and has nothing to read back; its upstream offers no way to read what is new; it must not be watched (a password vault, or the owner ruled it out)."
+        },
         "agent_hints": {
           "$ref": "#/$defs/agent_hints"
         },
@@ -6074,6 +6339,63 @@
         "agent_hints"
       ],
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "triggers_policy": {
+                "const": "enabled"
+              }
+            },
+            "required": [
+              "triggers_policy"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "required": [
+              "triggers"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "triggers_policy": {
+                "const": "none"
+              }
+            },
+            "required": [
+              "triggers_policy"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "triggers_none_reason": true
+            },
+            "required": [
+              "triggers_none_reason"
+            ]
+          },
+          "else": {
+            "type": "object",
+            "properties": {
+              "triggers_none_reason": false
+            }
+          }
+        },
         {
           "if": {
             "type": "object",

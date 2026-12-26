@@ -133,8 +133,12 @@ async fn a_save_goes_through_the_node_fenced_by_the_hubs_lease_and_held_to_the_h
         assert_eq!(refused.error.as_ref().map(|e| e.kind), Some(FileWriteErrorKind::Refused), "{n}: {refused:?}");
     }
     assert!(!other.join("notes.md").exists() && !work.join(".git/hooks/pre-commit").exists());
-    let NodeFrame::FileStatResult(readable) = ask(&hub, "stat-2", HubFrame::FileStat(FileStatOrder { id: "stat-2".into(), authority: agent.clone(), args: FileStatArgs { path: text(&other.join("readable.txt")), ..FileStatArgs::default() } })).await else { panic!() };
-    assert!(!readable.reply.unwrap().writable, "readable, not the agent's to write");
+    // It is told of what lies in its roots, written or not; of nothing else.
+    std::fs::write(work.join(".env"), b"A=1").unwrap();
+    for (id, path, told) in [("stat-2", work.join(".env"), Some(false)), ("stat-3", other.join("readable.txt"), None)] {
+        let NodeFrame::FileStatResult(stat) = ask(&hub, id, HubFrame::FileStat(FileStatOrder { id: id.into(), authority: agent.clone(), args: FileStatArgs { path: text(&path), ..FileStatArgs::default() } })).await else { panic!() };
+        assert_eq!(stat.reply.map(|reply| reply.writable), told, "{}", path.display());
+    }
     let agents_own = text(&work.join("draft.md"));
     let token = staged(&hub, "d", "thread:t", &agent, &agents_own, b"draft", 64).await;
     assert!(matches!(commit(&hub, "commit-5", "thread:t", &agent, &agents_own, &token, 1, None).await.outcome, Some(FileCommitOutcome::Committed { .. })));

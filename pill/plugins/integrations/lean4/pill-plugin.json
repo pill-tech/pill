@@ -74,6 +74,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Lean 4: type-check proofs and definitions in .lean files and print the result as JSON.",
     "recommend_when": "Use to check math formally: type-check Lean 4 proofs and definitions (with Mathlib), confirm that a theorem or step really holds, and read precise errors where it fails. Not for numeric computing or plotting.",

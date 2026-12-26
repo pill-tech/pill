@@ -821,6 +821,7 @@ mod tests {
             retention: Default::default(),
             storage: None,
             agent_managed: None,
+            threads_dir: None,
             rev: crate::rows::Revision(1),
             created_rev: crate::rows::Revision(1),
         }

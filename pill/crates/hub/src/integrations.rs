@@ -68,6 +68,7 @@ use pill_proto::{
 use pill_record::SqliteStore;
 use serde_json::{json, Value};
 
+use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
 use crate::way_in::WayIn;
 
 pub mod appdrop;
@@ -78,6 +79,7 @@ pub mod oauth_pkce;
 pub mod media_render;
 mod owner_step;
 pub mod reconcile;
+pub mod outward_email_cal;
 pub mod run_cloud_guard;
 pub mod stripe_link;
 pub mod web_deploy;
@@ -124,7 +126,7 @@ pub const EXTENSION_PAIR_TOOL: &str = "integration_extension_pair";
 pub const SETUP_TOOLS: [&str; 8] = [PLUGIN_CHECK_TOOL, PROFILE_TEST_TOOL, OWNER_STEP_TOOL, OWNER_STEP_START_TOOL, OWNER_STEP_POLL_TOOL, OWNER_STEP_CANCEL_TOOL, OWNER_STEP_INPUT_TOOL, EXTENSION_PAIR_TOOL];
 /// The hub's Layer-2 integration tools, metered renders' among them
 /// ([`media_render::TOOLS`], NI-W7).
-pub const TOOLS: [&str; 22] = [
+pub const TOOLS: [&str; 23] = [
     CATALOG_TOOL,
     EXEC_TOOL,
     SUGGEST_TOOL,
@@ -147,6 +149,8 @@ pub const TOOLS: [&str; 22] = [
     media_render::TOOLS[4],
     git_forge::TOOLS[0],
     git_forge::TOOLS[1],
+    // NI-W5: an email or invite the member approved in Inbox, sent once.
+    outward_email_cal::OUTWARD_SEND_TOOL,
 ];
 /// What the catalog lists at most in one answer.
 pub const CATALOG_MOST: usize = 40;
@@ -2079,6 +2083,7 @@ pub fn specs() -> Vec<ToolSpec> {
     all.extend(appdrop::specs());
     all.extend(media_render::specs());
     all.extend(git_forge::specs());
+    all.push(outward_email_cal::spec());
     all
 }
 
@@ -2131,7 +2136,7 @@ fn base_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: REQUEST_ACCESS_TOOL.to_owned(),
-            description: "Ask the owner for an integration, or one profile, this thread's place lacks: one `integration_catalog` lists that is not connected or not granted to this thread, never one it does not list. Say why in plain words.".to_owned(),
+            description: "Ask the owner to grant this project a connected integration, or one profile of it, that its threads lack (`integration_catalog` lists it). Never one not connected yet: suggest connecting it. Say why in plain words.".to_owned(),
             input: crate::tools::compact_schema(json!({
                 "type": "object",
                 "properties": {
@@ -2247,6 +2252,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
         appdrop if appdrop::TOOLS.contains(&appdrop) => Box::pin(appdrop::call(way, thread, appdrop, args)).await,
         render if media_render::TOOLS.contains(&render) => Box::pin(media_render::call(way, thread, render, args)).await,
         forge if git_forge::TOOLS.contains(&forge) => Box::pin(git_forge::call(way, thread, forge, args)).await,
+        outward_email_cal::OUTWARD_SEND_TOOL => Box::pin(outward_email_cal::send(way, thread, args)).await,
         other => Err(format!("`{other}` is not an integration tool")),
     };
     match done {
@@ -2417,15 +2423,17 @@ enum ExecFor {
 }
 
 /// `integration_exec`: held to the thread's access, then run on the
-/// machine that keeps it.
+/// machine that keeps it. A send as the member through a mail or calendar
+/// integration is refused here before anything else
+/// ([`outward_email_cal::exec_gate`]): it goes through an approved draft.
 pub async fn exec(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
-    exec_inner(way, thread, args, ExecFor::Agent).await
+    exec_inner(way, thread, args, ExecFor::Agent, None).await
 }
 
 /// [`exec`] for a render `media_render_start` tracks: held to the same
 /// access and checks, but not turned back to the render tools it came from.
 pub(crate) async fn exec_for_media_render(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
-    exec_inner(way, thread, args, ExecFor::MediaRender).await
+    exec_inner(way, thread, args, ExecFor::MediaRender, None).await
 }
 
 /// Where `integration_exec` with `args` would run, held to the same access
@@ -2433,7 +2441,7 @@ pub(crate) async fn exec_for_media_render(way: &WayIn, thread: &ThreadId, args: 
 /// its machine is not where the thread runs (a metered render's output
 /// could not be read back, `media_render`).
 pub async fn exec_plan(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
-    exec_inner(way, thread, args, ExecFor::Plan).await
+    exec_inner(way, thread, args, ExecFor::Plan, None).await
 }
 
 /// Whether a connected hosted (`remote_mcp`) integration has no sign-in to
@@ -2473,7 +2481,60 @@ async fn mcp_not_run(way: &WayIn, entry: &Entry) -> String {
     format!("{} is an MCP server, not a program run once per call: use it through its MCP tools", entry.name())
 }
 
-async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecFor) -> Result<Value, String> {
+/// [`exec`] of an argv the hub built itself from a draft the member
+/// approved (`integration_outward_send`): every access check held as for
+/// any call, then `claim` (the yes spent) awaited right before the machine
+/// is sent the run, so a refusal never spends it.
+pub(crate) async fn exec_claiming(way: &WayIn, thread: &ThreadId, args: &Value, claim: outward_email_cal::Claim<'_>) -> Result<Value, String> {
+    exec_inner(way, thread, args, ExecFor::Agent, Some(claim)).await
+}
+
+/// What a thread's run of an integration uses: where it runs, the profile
+/// and its access, and the connection (and whether other machines may reach
+/// it).
+struct RunAs {
+    runtime: EffectiveRuntime,
+    profile: Option<IntegrationProfileRow>,
+    access: EffectiveIntegrationAccess,
+    connection: (pill_proto::IntegrationConnectionId, Option<bool>),
+}
+
+/// What `thread` runs the integration `key` as, naming the profile `named`
+/// or none: the one it may use, or why there is no such one. The one copy:
+/// a run ([`exec_inner`]) and what is checked before it ([`run_profile`]).
+fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>, offered: &[CapabilityTier], now: pill_proto::Millis) -> Result<Result<RunAs, String>, pill_record::StoreError> {
+    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Err(format!("there is no thread {thread}"))) };
+    let runtime = crate::access_policy::runtime_of(store, &row)?;
+    let Some(runtime) = runtime else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
+    let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key) else {
+        return Ok(Err(format!("{key} is not connected: suggest it to the owner (`integration_suggest`)")));
+    };
+    let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+    let usable = usable(store, thread, key, &profiles, Some(&runtime), now)?;
+    // Picked among those the live manifest lets run, as the catalog
+    // lists them: one held below every offered level never asks a
+    // call to name a profile, nor is named. A lone one still falls
+    // through, to be refused below in words.
+    let live_usable: Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)> = usable.iter().filter(|(p, access)| live(offered, p.as_ref(), access)).cloned().collect();
+    let among = if live_usable.is_empty() { &usable } else { &live_usable };
+    let picked = match pick(among, named, key) {
+        // One of several to be named is asked for as it is; a use given
+        // below every level offered is said to be that.
+        Err(why) if usable.is_empty() || named.is_some() => Err(given_below_offered(store, thread, key, &profiles, named, &runtime, offered, now)?.unwrap_or(why)),
+        picked => picked,
+    };
+    Ok(picked.map(|(profile, access)| RunAs { runtime, profile: profile.clone(), access: access.clone(), connection: (connection.id, connection.proxy_allowed) }))
+}
+
+/// The profile a run of `integration` by `thread` naming `named` would use
+/// now ([`run_as`]); none where it has no profiles.
+pub(crate) async fn run_profile(way: &WayIn, thread: &ThreadId, integration: &str, named: Option<&str>) -> Result<Option<IntegrationProfileRow>, String> {
+    let offered = way.custom_plugins.for_agents().get(integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.offered_tiers();
+    let (thread, key, named, now) = (thread.clone(), integration.to_owned(), named.map(str::to_owned), way.clock.now());
+    way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &offered, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
+}
+
+async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecFor, claim: Option<outward_email_cal::Claim<'_>>) -> Result<Value, String> {
     let integration = text_arg(args, "integration").ok_or("name the `integration`, by its id")?.to_lowercase();
     let argv: Vec<String> = match args.get("args") {
         Some(Value::Array(items)) => items.iter().map(|item| item.as_str().map(str::to_owned).ok_or("`args` is a list of strings")).collect::<Result<_, _>>()?,
@@ -2481,6 +2542,13 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         None | Some(Value::Null) => Vec::new(),
         Some(_) => return Err("`args` is a list of strings".into()),
     };
+    // A send as the member, on a thread's word alone: refused before
+    // anything runs (NI-W5). The hub's own send of an approved draft
+    // carries its claim instead. Where drafts are not offered, none is held.
+    let drafts = way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
+    if claim.is_none() && drafts {
+        outward_email_cal::exec_gate(&integration, &argv)?;
+    }
     let timeout_ms = match args.get("timeout_s").and_then(Value::as_u64) {
         Some(secs) => secs.saturating_mul(1_000).clamp(1_000, EXEC_TIMEOUT_MOST_MS),
         None => EXEC_TIMEOUT_DEFAULT_MS,
@@ -2499,6 +2567,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     }
     // The built-ins and the owner's approved plugins: one in test is never run.
     let entry = way.custom_plugins.for_agents().get(&integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.clone();
+    let entry = if drafts { entry } else { outward_email_cal::before_drafts(&entry).into_owned() };
     // An MCP server is used through its MCP tools, wherever its caller is:
     // said before any machine is looked for, as `plan_program` says it.
     if is_mcp(&entry) {
@@ -2522,34 +2591,8 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     let named = text_arg(args, "profile").map(str::to_owned);
     let offered = entry.offered_tiers();
     let (id, key, now) = (thread.clone(), integration.clone(), way.clock.now());
-    let decided = way
-        .record
-        .read(move |store| {
-            let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(Err(format!("there is no thread {id}"))) };
-            let runtime = crate::access_policy::runtime_of(store, &row)?;
-            let Some(runtime) = runtime else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
-            let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key) else {
-                return Ok(Err(format!("{key} is not connected: suggest it to the owner (`integration_suggest`)")));
-            };
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
-            let usable = usable(store, &id, &key, &profiles, Some(&runtime), now)?;
-            // Picked among those the live manifest lets run, as the catalog
-            // lists them: one held below every offered level never asks a
-            // call to name a profile, nor is named. A lone one still falls
-            // through, to be refused below in words.
-            let live_usable: Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)> = usable.iter().filter(|(p, access)| live(&offered, p.as_ref(), access)).cloned().collect();
-            let among = if live_usable.is_empty() { &usable } else { &live_usable };
-            let picked = match pick(among, named.as_deref(), &key) {
-                // One of several to be named is asked for as it is; a use
-                // given below every level offered is said to be that.
-                Err(why) if usable.is_empty() || named.is_some() => Err(given_below_offered(store, &id, &key, &profiles, named.as_deref(), &runtime, &offered, now)?.unwrap_or(why)),
-                picked => picked,
-            };
-            Ok(picked.map(|(profile, access)| (runtime.clone(), profile.clone(), access.clone(), (connection.id.clone(), connection.proxy_allowed))))
-        })
-        .await
-        .map_err(|err| err.to_string())??;
-    let (runtime, profile, access, (connection_id, owner_proxy)) = decided;
+    let decided = way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &offered, now)).await.map_err(|err| err.to_string())??;
+    let RunAs { runtime, profile, access, connection: (connection_id, owner_proxy) } = decided;
     // A run of an integration that bounds what Pill keeps of its data
     // taints the thread: what it writes to the record from now on is
     // tagged with it, and purged with it.
@@ -2702,6 +2745,13 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         preflight::Gate::Held(need) => Some(preflight::Guard::new(&way.record, preflight::claim(&way.record, thread, need, profile.as_ref().map(|p| &p.id), preflight::Call::Cli(&argv)).await?)),
         preflight::Gate::Pass => None,
     };
+    // An approved draft's yes, spent only now: after every check, its
+    // machine there and able to run it, right before it is sent the run.
+    let claimed = claim.is_some();
+    if let Some(claim) = claim {
+        files.integration_ready(&host, &op)?;
+        claim.await?;
+    }
     // Lost on the way (a timeout, the machine gone): it may have run, so the
     // guard keeps its outcome unknown.
     let result = files.integration(&host, op, Duration::from_millis(timeout_ms) + grace).await?;
@@ -2814,6 +2864,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             }
             Ok(answer)
         }
+        // A refusal of the hub's own send is told from a lost answer
+        // (`outward_email_cal::send_via`).
+        IntegrationResult::Refused { reason } if claimed => Ok(json!({ "refused": reason })),
         IntegrationResult::Refused { reason } => Err(reason),
         other => Err(format!("the machine answered something else: {}", kind(&other))),
     }
@@ -2991,31 +3044,8 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let known = way.custom_plugins.for_agents();
     let all = &*known;
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
-    let entries: Vec<Entry> = all.iter().filter(|e| !is_hidden_built_in(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| all.words(&e.id).is_some_and(|words| matches_query(words, q)))).cloned().collect();
-    let (id, now) = (thread.clone(), way.clock.now());
-    let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
-    let mut listed = way
-        .record
-        .read(move |store| {
-            let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
-            let runtime = crate::access_policy::runtime_of(store, &row)?;
-            let connections = store.all::<IntegrationConnectionRow>()?;
-            let profiles = store.all::<IntegrationProfileRow>()?;
-            let mut out = Vec::new();
-            for entry in &entries {
-                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, Some(&tokens), now)?;
-                if !usable_only || one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
-                    if let Some(fields) = one.as_object_mut() {
-                        fields.extend(catalog_note(entry));
-                    }
-                    out.push(one);
-                }
-            }
-            Ok(Some(out))
-        })
-        .await
-        .map_err(|err| err.to_string())?
-        .ok_or_else(|| format!("there is no thread {thread}"))?;
+    let entries: Vec<Entry> = all.iter().filter(|e| !is_hidden_built_in(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
+    let mut listed = described_for(way, thread, entries, usable_only).await?;
     let total = listed.len();
     // A few looked up by name are about to be used: how to use them well is
     // said too. A broad listing stays compact, but always says which are
@@ -3036,7 +3066,150 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
             fields.insert("media_render".into(), marker);
         }
     }
-    Ok(json!({ "integrations": prioritize_catalog(listed), "total": total }))
+    let listed = prioritize_catalog(listed, query.as_deref());
+    let whole = json!({ "integrations": listed, "total": total });
+    if listed.len() == total && json_bytes(&whole) <= AGENT_READ_BYTE_CAP {
+        return Ok(whole);
+    }
+    // Past what a harness keeps inline: the index, and with a query as many
+    // of its matches in full as fit.
+    let note = if query.is_some() {
+        "Cut short: a row of `id`, `name`, `connected` and `usable` alone is the index. Pass one's id as `query` for all of it, or narrower words."
+    } else {
+        "The index alone, cut short: pass `query` (an id or a few words) for what one does and any not listed here, or `usable_only: true`."
+    };
+    let named = query.as_deref().is_some_and(|q| listed.first().is_some_and(|one| is_named(one, q)));
+    let rows = listed.into_iter().map(|one| FitRow { brief: index_row(&one, &["id", "name", "connected", "usable", "state", "media_render"]), full: query.is_some().then_some(one) }).collect();
+    Ok(fit_rows(rows, named, |shown| listing(shown, total, note)))
+}
+
+/// The plain listing's answer of the rows `shown` of `total`: `truncated`,
+/// with `note` on how to read on, only where something was left out (a row,
+/// or all but its line of the index). One that matched alone and is over the
+/// cap by itself goes out whole, so nothing is said to be cut.
+fn listing(shown: &[Value], total: usize, note: &str) -> Value {
+    let mut said = json!({ "integrations": shown, "total": total });
+    // [`catalog_note`] says when to reach for each one given in full.
+    if shown.len() < total || shown.iter().any(|one| one.get("recommend_when").is_none()) {
+        said["truncated"] = json!(true);
+        said["note"] = json!(note);
+    }
+    said
+}
+
+/// What `thread` is told of each of `entries` ([`described`], with its
+/// [`catalog_note`]), in their order; with `usable_only`, only of those it
+/// may use now.
+async fn described_for(way: &WayIn, thread: &ThreadId, entries: Vec<Entry>, usable_only: bool) -> Result<Vec<Value>, String> {
+    let (id, now) = (thread.clone(), way.clock.now());
+    let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
+    way.record
+        .read(move |store| {
+            let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
+            let runtime = crate::access_policy::runtime_of(store, &row)?;
+            let connections = store.all::<IntegrationConnectionRow>()?;
+            let profiles = store.all::<IntegrationProfileRow>()?;
+            let mut out = Vec::new();
+            for entry in &entries {
+                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, Some(&tokens), now)?;
+                if !usable_only || one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
+                    if let Some(fields) = one.as_object_mut() {
+                        fields.extend(catalog_note(entry));
+                    }
+                    out.push(one);
+                }
+            }
+            Ok(Some(out))
+        })
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("there is no thread {thread}"))
+}
+
+/// Whether a query is the name of the integration `one` tells of: its id,
+/// name or display name, word for word (`run cloud`, `run-cloud`). Such a
+/// one is what was asked for, whatever else its words match.
+fn is_named(one: &Value, query: &str) -> bool {
+    let asked: Vec<String> = raw_words(query).collect();
+    !asked.is_empty() && ["id", "name", "display_name"].iter().filter_map(|key| one[*key].as_str()).any(|name| raw_words(name).eq(asked.iter().cloned()))
+}
+
+/// Whether a thread's catalog query finds `entry`: its words match
+/// ([`matches_query`]), or it is named whole ([`is_named`]), so its id finds
+/// it even where a word of that is one no query is matched on
+/// (`scancode-toolkit`, [`PROGRAM_WORDS`]).
+fn asked_for(catalog: &Catalog, entry: &Entry, query: &str) -> bool {
+    catalog.words(&entry.id).is_some_and(|words| matches_query(words, query)) || is_named(&json!({ "id": entry.id, "name": entry.name(), "display_name": entry.manifest.display_name }), query)
+}
+
+/// A catalog row's line in an index: those of `keys` it has.
+fn index_row(one: &Value, keys: &[&str]) -> Value {
+    Value::Object(keys.iter().filter_map(|key| one.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect())
+}
+
+/// One row of a catalog answer held to [`AGENT_READ_BYTE_CAP`]
+/// ([`fit_rows`]): its line of the index, and all of it where the answer may
+/// give that.
+struct FitRow {
+    brief: Value,
+    full: Option<Value>,
+}
+
+/// What the index beside a row that is over the cap by itself may take: that
+/// answer is past the cap whatever is left out, so what else matched is
+/// still said, in short.
+const INDEX_BESIDE_OVER_CAP: usize = 1_024;
+
+/// `answer` of as much of `rows` as [`AGENT_READ_BYTE_CAP`] holds, measured
+/// as it is sent. `answer` is given the rows shown, in order.
+///
+/// Where rows have a `full`, one always goes out whole, never cut inside,
+/// even past the cap: the first when `lead` (the one asked for by name),
+/// else the first that fits, else the first; it is put first. The rest go
+/// in the index while they fit, and then each in full that still fits. At
+/// least one row is always kept.
+fn fit_rows(mut rows: Vec<FitRow>, lead: bool, answer: impl Fn(&[Value]) -> Value) -> Value {
+    if rows.is_empty() {
+        return answer(&[]);
+    }
+    let size = |shown: &[Value]| json_bytes(&answer(shown));
+    // All of them, where that fits: measured first, as only a cut answer
+    // says how to read on.
+    let whole: Vec<Value> = rows.iter().map(|row| row.full.as_ref().unwrap_or(&row.brief).clone()).collect();
+    if size(&whole) <= AGENT_READ_BYTE_CAP {
+        return answer(&whole);
+    }
+    if !lead {
+        if let Some(at) = rows.iter().position(|row| row.full.as_ref().is_some_and(|full| size(std::slice::from_ref(full)) <= AGENT_READ_BYTE_CAP)) {
+            let first = rows.remove(at);
+            rows.insert(0, first);
+        }
+    }
+    let mut shown = vec![rows[0].full.clone().unwrap_or_else(|| rows[0].brief.clone())];
+    let alone = size(&shown);
+    let most = if alone > AGENT_READ_BYTE_CAP { alone + INDEX_BESIDE_OVER_CAP } else { AGENT_READ_BYTE_CAP };
+    let indexed: Vec<Value> = shown.iter().cloned().chain(rows[1..].iter().map(|row| row.brief.clone())).collect();
+    if size(&indexed) <= most {
+        shown = indexed;
+    } else {
+        for row in &rows[1..] {
+            shown.push(row.brief.clone());
+            if size(&shown) > most {
+                shown.pop();
+                break;
+            }
+        }
+    }
+    if alone <= AGENT_READ_BYTE_CAP {
+        for at in 1..shown.len() {
+            let Some(full) = rows[at].full.clone() else { continue };
+            let brief = std::mem::replace(&mut shown[at], full);
+            if size(&shown) > AGENT_READ_BYTE_CAP {
+                shown[at] = brief;
+            }
+        }
+    }
+    answer(&shown)
 }
 
 /// Where a catalog entry ([`described`]) ranks: 0, usable by this thread; 1,
@@ -3054,13 +3227,14 @@ fn catalog_rank(one: &Value) -> u8 {
     }
 }
 
-/// The first [`CATALOG_MOST`] of `listed`, by [`catalog_rank`]: what a thread
-/// may use, then what is connected, then the rest, each in the order given
-/// (the catalog's, by id), so a connected integration is never cut behind
-/// unconnected ones that sort before it.
-fn prioritize_catalog(mut listed: Vec<Value>) -> Vec<Value> {
+/// The first [`CATALOG_MOST`] of `listed`: the one `query` names
+/// ([`is_named`]), then by [`catalog_rank`] what a thread may use, what is
+/// connected and the rest, each in the order given (the catalog's, by id),
+/// so a connected integration is never cut behind unconnected ones that
+/// sort before it.
+fn prioritize_catalog(mut listed: Vec<Value>, query: Option<&str>) -> Vec<Value> {
     // Stable: the order within each rank holds.
-    listed.sort_by_key(catalog_rank);
+    listed.sort_by_key(|one| (!query.is_some_and(|q| is_named(one, q)), catalog_rank(one)));
     listed.truncate(CATALOG_MOST);
     listed
 }
@@ -3878,7 +4052,10 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
-    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_hidden_built_in(&e.id) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, e.clone())).collect();
+    // Where drafts are not offered, what is said of one says nothing of them.
+    let drafts = way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
+    let said = |entry: &Entry| if drafts { entry.clone() } else { outward_email_cal::before_drafts(entry).into_owned() };
+    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_hidden_built_in(&e.id) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, said(e))).collect();
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
     let suggested = way
@@ -7009,20 +7186,36 @@ pub fn routine_use(store: &SqliteStore, scope: &pill_proto::Scope, integration: 
 /// (blocked subcommands and flags, the cursor's, secrets in its
 /// environment alone, scrubbing) kept.
 pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, filtered: bool, cursor_epoch: &str) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+    if let Some(why) = trigger.lost_scope() {
+        return Err(why);
+    }
     let spec = entry.manifest.routine_trigger(&trigger.trigger_id, trigger.poll_interval_secs, filtered)?;
     let slug = used.profile.as_ref().map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
+    // As the routine narrows it, its parameters filled: every check below
+    // reads the words that run.
+    let args = entry.manifest.trigger_args(spec, &trigger.params, trigger.match_filter.as_ref())?;
     // At the level its place is given: a level's own blocked flags hold.
     let tier = effective_tier(entry, used.access.capability_tier).unwrap_or(used.access.capability_tier);
-    let mut run = plan_profile(entry, used.profile.as_ref(), plan_run_for_tier(entry, &slug, tier, &spec.command_args)?)?;
+    let mut run = plan_profile(entry, used.profile.as_ref(), plan_run_for_tier(entry, &slug, tier, &args)?)?;
     let own_tier = used.profile.as_ref().map_or(CapabilityTier::Admin, |p| p.capability_tier);
-    // The manifest's own words, never a caller's (as its probe and sign-in
+    // The manifest's own words, but for a parameter's value (which its
+    // manifest holds to a flag's value or a pattern, so it names no
+    // subcommand), never a caller's (as its probe and sign-in
     // check are): held to the levels it offers and the read-only rule, but
     // not to a level's list (`tier_subcommands`), which names what a
     // caller may run. GitLab's read-only list leaves out `api`, which its
     // pinned read-only polls run (`#20329` Review 1 P2-1).
-    tier_allows_offered(&IntegrationTierRules::default(), &entry.offered_tiers(), used.access.capability_tier, own_tier, &spec.command_args)?;
-    bound_args(&run, &spec.command_args)?;
+    tier_allows_offered(&IntegrationTierRules::default(), &entry.offered_tiers(), used.access.capability_tier, own_tier, &args)?;
+    bound_args(&run, &args)?;
     run.proxied = trigger_confined(entry);
+    // One that sets a parameter goes as its manifest wrote it, for the node
+    // to check and fill again; one that sets none goes with those words
+    // already left out, as a trigger always has.
+    let mut param_specs = std::collections::BTreeMap::new();
+    if !trigger.params.is_empty() {
+        run.argv = spec.command_args.clone();
+        param_specs = spec.params.iter().map(|(name, spec)| (name.clone(), pill_proto::integrations_exec::TriggerParamSpec { description: String::new(), ..spec.clone() })).collect();
+    }
     let host = used.access.node_id.clone().ok_or_else(|| format!("no machine keeps {}: the owner picks one in Settings, Integrations", entry.name()))?;
     let kind = match spec.kind {
         pill_plugin::integration::TriggerKind::Stream => pill_proto::TriggerRunKind::Stream,
@@ -7045,6 +7238,10 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
             items_path: spec.items_path.clone(),
             order: spec.order,
             empty_exit: spec.empty_exit.clone(),
+            params: trigger.params.clone(),
+            param_specs,
+            diff_fields: spec.diff_fields.clone(),
+            match_filter: trigger.match_filter.clone(),
         },
     ))
 }
@@ -7124,9 +7321,10 @@ pub fn check_routine_in(catalog: &Catalog, when: &pill_proto::RoutineWhen, gate:
         trigger.validate()?;
         let entry = catalog.get(&trigger.integration_id).ok_or_else(|| format!("no integration `{}` in the catalog", trigger.integration_id))?;
         let spec = entry.manifest.routine_trigger(&trigger.trigger_id, trigger.poll_interval_secs, gate.is_some())?;
+        let args = entry.manifest.trigger_args(spec, &trigger.params, trigger.match_filter.as_ref())?;
         // Its place's level is the record's to say: held here to what holds
         // at every level, and to its level's own flags once it is planned.
-        plan_run_for_tier(entry, DEFAULT_PROFILE, CapabilityTier::Admin, &spec.command_args)?;
+        plan_run_for_tier(entry, DEFAULT_PROFILE, CapabilityTier::Admin, &args)?;
     }
     if let Some(poll) = gate.and_then(|gate| gate.integration_poll.as_ref()) {
         poll.validate()?;
@@ -7210,18 +7408,139 @@ pub async fn setup_thread_owner(way: &WayIn, thread: &ThreadId) -> Result<Actor,
         .map_err(|err| err.to_string())?
 }
 
-/// The whole catalog for a thread (`integration_catalog` with `setup`, or
-/// the `integration.catalog` read): as Settings reads it for anyone but
-/// the owner ([`client_catalog`]: the built-ins, the approved plugins with
-/// no file path, each machine's capabilities), never a secret. Never a
-/// contact's conversation.
+/// Settings' catalog for a thread (`integration_catalog` with `setup`, or
+/// the `integration.catalog` read): what it holds for anyone but the owner
+/// ([`client_catalog`]: the built-ins, the approved plugins with no file
+/// path, each machine's capabilities), never a secret. Never a contact's
+/// conversation.
+///
+/// A member's screen reads all of it at once; a thread is given what it asks
+/// for, held to [`AGENT_READ_BYTE_CAP`] ([`fit_rows`]). With no `query`, the
+/// index alone (`setup_omitted`), what is connected first. With one, the
+/// integrations it matches: in full while they fit (one always whole, the one
+/// it names first), the rest a line each marked `setup_omitted`. `total` is
+/// all that matched, `truncated` said where some are not listed at all, and
+/// `note` how to read on. None matching is an empty answer, never an error.
 pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
     let id = thread.clone();
     let contact = way.record.read(move |store| Ok(store.find::<Thread>(id.as_str())?.is_none_or(|row| row.contact_conversation()))).await.map_err(|err| err.to_string())?;
     if contact {
         return Err("the integrations catalog is not read from a contact's conversation".into());
     }
-    client_catalog(way, &Actor::Thread { thread: thread.clone() }, args).await
+    let actor = Actor::Thread { thread: thread.clone() };
+    // What each machine can do, alone: small, and asked for by name.
+    if args.get("only").and_then(Value::as_str) == Some(CATALOG_ONLY_CAPABILITIES) {
+        return client_catalog(way, &actor, args).await;
+    }
+    let query = text_arg(args, "query").map(str::to_lowercase);
+    let known = way.custom_plugins.for_agents();
+    let asked = |entry: &Entry, own: bool| query.as_deref().is_none_or(|q| asked_for(&known, entry, q) || (own && plugin_says(entry, q)));
+    let mut plugins: BTreeMap<String, Value> = way.custom_plugins.rows(false).into_iter().filter_map(|row| Some((row["id"].as_str()?.to_owned(), row))).filter(|(id, _)| catalog().get(id).is_none()).collect();
+    let own: BTreeSet<String> = plugins.keys().cloned().collect();
+    let mut found: Vec<Entry> = catalog().iter().filter(|e| !is_hidden_built_in(&e.id)).filter(|e| asked(e, false)).cloned().collect();
+    found.extend(plugins.keys().filter_map(|id| known.get(id)).filter(|e| asked(e, true)).cloned());
+    let total = found.len();
+    let machines = machines_for(node_capabilities(way, &actor).await?, query.is_some().then_some(found.as_slice()));
+
+    let mut listed = described_for(way, thread, found, false).await?;
+    listed.sort_by_key(|one| (!query.as_deref().is_some_and(|q| is_named(one, q)), catalog_rank(one), one["connected"] != true));
+    let named = query.as_deref().is_some_and(|q| listed.first().is_some_and(|one| is_named(one, q)));
+    // A thread draws nothing: it starts Telegram's sign-in with its own
+    // tools (`integration_owner_step_start`), and learns its way's id here.
+    let in_app_login = way.offers_feature(IN_APP_LOGIN);
+    let rows: Vec<FitRow> = listed
+        .iter()
+        .filter_map(|one| {
+            let id = one["id"].as_str()?;
+            let mut brief = index_row(one, &["id", "name", "connected", "state"]);
+            if query.is_none() {
+                return Some(FitRow { brief, full: None });
+            }
+            brief["setup_omitted"] = json!(true);
+            let full = match plugins.remove(id) {
+                Some(row) => row,
+                None => known.get(id).map(|entry| if in_app_login { catalog_entry(entry) } else { catalog_entry(&before_in_app_login(entry)) })?,
+            };
+            Some(FitRow { brief, full: Some(full) })
+        })
+        .collect();
+    Ok(fit_rows(rows, named, |shown| {
+        let (plugins, entries): (Vec<&Value>, Vec<&Value>) = shown.iter().partition(|one| one["id"].as_str().is_some_and(|id| own.contains(id)));
+        let mut said = json!({ "entries": entries, "plugins": plugins, "node_capabilities": machines.said, "total": total });
+        let mut notes: Vec<String> = Vec::new();
+        if shown.len() < total {
+            said["truncated"] = json!(true);
+            notes.push(format!("{} more not listed.", total - shown.len()));
+        }
+        if query.is_none() {
+            said["setup_omitted"] = json!(true);
+            notes.push("The index alone: pass `query` (an id or a few words) for an integration's full setup manifest.".into());
+        } else if total == 0 {
+            notes.push("No integration matches: try fewer or other words, or leave `query` out for the index.".into());
+        } else if shown.len() < total || shown.iter().any(|one| one["setup_omitted"] == true) {
+            notes.push("One marked `setup_omitted` is its index line: pass its id as `query` for its setup, or narrower words.".into());
+        }
+        notes.extend(machines.note.clone());
+        if !notes.is_empty() {
+            said["note"] = json!(notes.join(" "));
+        }
+        said
+    }))
+}
+
+/// Whether one of the owner's plugins says `query` (lowercase) anywhere in
+/// its id, name, summary, description, tags or aliases: found by a part of a
+/// word too, as its owner may call it.
+fn plugin_says(entry: &Entry, query: &str) -> bool {
+    let manifest = &entry.manifest;
+    let lists = ["tags", "aliases"].iter().filter_map(|key| entry.raw.get(*key).and_then(Value::as_array)).flatten().filter_map(Value::as_str);
+    let texts = ["description", "about"].iter().filter_map(|key| entry.raw.get(*key).and_then(Value::as_str));
+    [entry.id.as_str(), manifest.name.as_str(), entry.name(), entry.summary()].into_iter().chain(lists).chain(texts).any(|text| text.to_lowercase().contains(query))
+}
+
+/// What a thread's catalog answer says of the machines it is told of
+/// ([`machines_for`]).
+struct Machines {
+    said: serde_json::Map<String, Value>,
+    note: Option<String>,
+}
+
+/// The most of a thread's catalog answer its `node_capabilities` take, so
+/// the integrations asked for are what fills it.
+const MACHINES_BYTES_MOST: usize = 1_024;
+
+/// `capabilities` ([`node_capabilities`]) as a thread's catalog answer says
+/// them: only of machines whose system runs one of `found` (None: no query,
+/// so every machine, each its system and whether it is connected alone),
+/// within [`MACHINES_BYTES_MOST`]: in full, else shortened the same way, else
+/// those connected first with how many were left out. `only:
+/// "node_capabilities"` gives every one in full.
+fn machines_for(capabilities: serde_json::Map<String, Value>, found: Option<&[Entry]>) -> Machines {
+    let runs_one = |machine: &Value| {
+        found.is_none_or(|found| found.iter().any(|entry| entry.manifest.runtime.mode != RuntimeMode::RemoteMcp && machine["os"].as_str().is_none_or(|os| os_refusal(entry, os).is_none())))
+    };
+    let kept: serde_json::Map<String, Value> = capabilities.into_iter().filter(|(_, machine)| runs_one(machine)).collect();
+    let fits = |said: &serde_json::Map<String, Value>| json_bytes(&json!(said)) <= MACHINES_BYTES_MOST;
+    if kept.is_empty() || (found.is_some() && fits(&kept)) {
+        return Machines { said: kept, note: None };
+    }
+    let mut brief: Vec<(String, Value)> = kept.into_iter().map(|(id, machine)| (id, index_row(&machine, &["os", "online"]))).collect();
+    brief.sort_by_key(|(_, machine)| machine["online"] != true);
+    let total = brief.len();
+    let mut said = serde_json::Map::new();
+    for (id, machine) in brief {
+        said.insert(id.clone(), machine);
+        if !fits(&said) {
+            said.remove(&id);
+            break;
+        }
+    }
+    let left = match total - said.len() {
+        0 => String::new(),
+        1 => "1 machine left out: ".to_owned(),
+        left => format!("{left} machines left out: "),
+    };
+    Machines { said, note: Some(format!("{left}`only: \"node_capabilities\"` gives what each machine can do in full.")) }
 }
 
 /// The owner's read `integration.profile_secrets_status` for a thread:
@@ -7627,6 +7946,103 @@ mod tests {
         Catalog::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"))
     }
 
+    /// An integration's own id or name as a query finds it and says it was
+    /// named, so an answer that lists only its id can say to ask by it.
+    #[test]
+    fn every_integration_is_found_and_named_by_its_own_id() {
+        let catalog = bundled();
+        for entry in catalog.iter() {
+            let one = json!({ "id": entry.id, "name": entry.name(), "display_name": entry.manifest.display_name });
+            for said in [entry.id.clone(), entry.id.replace('-', " "), entry.name().to_lowercase()] {
+                assert!(asked_for(&catalog, entry, &said) && is_named(&one, &said), "{said}");
+            }
+        }
+        let one = json!({ "id": "run-cloud", "name": "Run Cloud" });
+        assert!(is_named(&one, "run cloud") && !is_named(&one, "cloud") && !is_named(&one, "run cloud builds") && !is_named(&one, " - "));
+    }
+
+    /// An answer held to the cap: whole where it fits; else one row whole
+    /// (the one asked for by name, or the first that fits), the rest in
+    /// short while they fit, and in full where there is room.
+    #[test]
+    fn a_catalog_answer_keeps_one_row_whole_and_the_rest_while_they_fit() {
+        let rows = |sizes: &[usize]| -> Vec<FitRow> { sizes.iter().enumerate().map(|(n, size)| FitRow { brief: json!({ "id": n }), full: Some(json!({ "id": n, "text": "x".repeat(*size) })) }).collect() };
+        let fit = |sizes: &[usize], lead: bool| {
+            let said = fit_rows(rows(sizes), lead, |shown| json!({ "rows": shown, "left": sizes.len() - shown.len() }));
+            let shown: Vec<(u64, bool)> = said["rows"].as_array().unwrap().iter().map(|row| (row["id"].as_u64().unwrap(), row.get("text").is_some())).collect();
+            (shown, json_bytes(&said))
+        };
+        assert_eq!(fit(&[], false).0, []);
+        assert_eq!(fit(&[1_000, 1_000], false).0, [(0, true), (1, true)]);
+        // In full where there is room, in short where there is not.
+        let (shown, bytes) = fit(&[2_000, 3_000, 1_000], false);
+        assert_eq!(shown, [(0, true), (1, false), (2, true)]);
+        assert!(bytes <= AGENT_READ_BYTE_CAP);
+        // Past the cap by itself: whole where it is the one named or the only
+        // one, with the others in short; else one that fits goes first.
+        let (shown, bytes) = fit(&[9_000, 3_000], true);
+        assert_eq!(shown, [(0, true), (1, false)]);
+        assert!(bytes > 9_000 && bytes < 9_000 + INDEX_BESIDE_OVER_CAP + 100);
+        assert_eq!(fit(&[9_000], false).0, [(0, true)]);
+        assert_eq!(fit(&[9_000, 3_000], false).0, [(1, true), (0, false)]);
+        assert_eq!(fit(&[9_000, 8_000], false).0, [(0, true), (1, false)], "none fits: the first");
+        // Far more than fit: cut, never over.
+        let (shown, bytes) = fit(&[500; 2_000], false);
+        assert!(shown[0] == (0, true) && shown.len() > 100 && shown.len() < 2_000 && bytes <= AGENT_READ_BYTE_CAP, "{} rows, {bytes} B", shown.len());
+        // An index alone: none in full.
+        let index: Vec<FitRow> = (0..2_000).map(|n| FitRow { brief: json!({ "id": n }), full: None }).collect();
+        let said = fit_rows(index, false, |shown| json!({ "rows": shown }));
+        assert!(json_bytes(&said) <= AGENT_READ_BYTE_CAP && said["rows"].as_array().unwrap().len() > 100);
+    }
+
+    /// The plain listing says it was cut only where it was: never of a
+    /// single match given whole, over the cap though it is.
+    #[test]
+    fn a_listing_is_said_to_be_cut_only_where_something_is_left_out() {
+        let full = |id: &str, size: usize| json!({ "id": id, "recommend_when": "x".repeat(size) });
+        let cut = |said: &Value| (said.get("truncated").is_some(), said.get("note").is_some());
+        let row = |id: &str, size: usize| FitRow { brief: json!({ "id": id }), full: Some(full(id, size)) };
+        let fit = |rows: Vec<FitRow>, total: usize| fit_rows(rows, true, |shown| listing(shown, total, "read on"));
+
+        let alone = fit(vec![row("a", 9_000)], 1);
+        assert_eq!(alone, json!({ "integrations": [full("a", 9_000)], "total": 1 }), "whole, and nothing left out");
+        assert_eq!(cut(&fit(vec![row("a", 10), row("b", 10)], 2)), (false, false));
+        assert_eq!(cut(&fit(vec![row("a", 9_000), row("b", 10)], 2)), (true, true), "one in short");
+        assert_eq!(cut(&fit(vec![row("a", 10)], 2)), (true, true), "one not listed");
+        assert_eq!(cut(&listing(&[], 0, "read on")), (false, false));
+    }
+
+    /// The machines a thread's catalog answer tells of: those that run one
+    /// of what was found, in a bounded part of the answer.
+    #[test]
+    fn a_catalog_answer_tells_of_the_machines_that_run_what_was_found() {
+        let catalog = bundled();
+        let of = |ids: &[&str]| -> Vec<Entry> { ids.iter().map(|id| catalog.get(id).unwrap().clone()).collect() };
+        let machine = |os: &str, online: bool| json!({ "os": os, "online": online, "profiles_v2": true });
+        let two: serde_json::Map<String, Value> = [("mac".to_owned(), machine("macOS 27", true)), ("box".to_owned(), machine("Ubuntu 24.04", true))].into_iter().collect();
+        let mac_only = catalog.iter().find(|e| e.manifest.runtime.mode != RuntimeMode::RemoteMcp && os_support_of(&e.manifest) == ["macos"]).expect("one runs on Macs alone").id.clone();
+        let told = |found: Option<&[Entry]>| machines_for(two.clone(), found);
+        assert_eq!(told(Some(&of(&["github"]))).said, two, "it runs on both, each said in full");
+        let mac = told(Some(&of(&[&mac_only])));
+        assert!(mac.said.len() == 1 && mac.said["mac"] == two["mac"] && mac.note.is_none(), "{mac_only}: {:?}", mac.said);
+        assert!(told(Some(&of(&["better-stack"]))).said.is_empty(), "a hosted server runs on none");
+        assert!(told(Some(&[])).said.is_empty());
+        let index = told(None);
+        assert_eq!(index.said["box"], json!({ "os": "Ubuntu 24.04", "online": true }));
+        assert!(index.note.is_some_and(|note| note.contains("node_capabilities")));
+        // Many: those connected first, bounded, the rest counted.
+        let many: serde_json::Map<String, Value> = (0..100).map(|n| (format!("nod_{n:026}"), machine("Ubuntu 24.04", n >= 95))).collect();
+        let some = machines_for(many, Some(&of(&["github"])));
+        assert!(json_bytes(&json!(some.said)) <= MACHINES_BYTES_MOST && (95..100).all(|n| some.said.contains_key(&format!("nod_{n:026}"))), "{:?}", some.said);
+        assert!(some.note.is_some_and(|note| note.starts_with(&format!("{} machines left out", 100 - some.said.len()))));
+        // One left out is one machine.
+        let fit = some.said.len();
+        let one_more: serde_json::Map<String, Value> = (0..=fit).map(|n| (format!("nod_{n:026}"), machine("Ubuntu 24.04", true))).collect();
+        let but_one = machines_for(one_more, None);
+        assert_eq!(but_one.said.len(), fit);
+        assert!(but_one.note.is_some_and(|note| note.starts_with("1 machine left out: ")));
+    }
+
     /// itm_01MA5VXVKJ0332P5SZC2KDMVZJ: the catalog keeps what a thread may
     /// use, then what is connected, then the rest, each by id, before it is
     /// cut to [`CATALOG_MOST`]: a connected integration that sorts late is
@@ -7643,7 +8059,7 @@ mod tests {
         for (n, connected, usable) in [(3, true, false), (45, true, true), (12, true, true), (50, true, false), (59, true, true)] {
             listed[n] = one(format!("tool-{n:02}"), connected, usable);
         }
-        let kept = prioritize_catalog(listed);
+        let kept = prioritize_catalog(listed, None);
         let ids: Vec<&str> = kept.iter().map(|i| i["id"].as_str().unwrap()).collect();
         assert_eq!(kept.len(), CATALOG_MOST);
         assert_eq!(ids[..5], ["tool-12", "tool-45", "tool-59", "tool-03", "tool-50"], "usable, then connected, each by id: {ids:?}");
@@ -7652,9 +8068,9 @@ mod tests {
         assert_eq!(kept.iter().map(catalog_rank).collect::<Vec<_>>()[..6], [0, 0, 0, 1, 1, 2]);
 
         // Fewer than the cut: every one kept, reordered alone.
-        let few = prioritize_catalog(vec![one("a".into(), false, false), one("b".into(), true, false), one("c".into(), true, true)]);
+        let few = prioritize_catalog(vec![one("a".into(), false, false), one("b".into(), true, false), one("c".into(), true, true)], None);
         assert_eq!(few.iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), ["c", "b", "a"]);
-        assert!(prioritize_catalog(Vec::new()).is_empty());
+        assert!(prioritize_catalog(Vec::new(), None).is_empty());
         // A missing field ranks as neither.
         assert_eq!(catalog_rank(&json!({ "id": "x" })), 2);
     }
@@ -8764,9 +9180,10 @@ mod tests {
         raw["runtime"]["capability_tiers"] = json!(["read_only"]);
         raw["runtime"]["tier_subcommands"] = json!({ "read_only": [["store", "info"]] });
         // This copy tests the levels, not GitHub's contract adapters, whose
-        // ops its narrowed levels no longer offer.
+        // ops its narrowed levels no longer offer, nor its words for them.
         raw.as_object_mut().unwrap().remove("provides");
         raw.as_object_mut().unwrap().remove("adapters");
+        raw["auth"].as_object_mut().unwrap().remove("permissions");
         let entry = checked(raw);
         assert_eq!(entry.offered_tiers(), vec![CapabilityTier::ReadOnly]);
         let run = |granted, own, argv: &[&str]| tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own, &v(argv));

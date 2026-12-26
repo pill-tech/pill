@@ -40,7 +40,7 @@ test("zero AppDrop anywhere in Run Cloud's plugin or NI-P4's UI", () => {
 
 test("the sync package knows the session rows, the live frame, the frames read and the stop kept off the disk", () => {
   const frames = sync("src/frames.ts");
-  assert.match(frames, /open: \[[^\]]*"integration_session"\]/, "an Open collection kind, never a fourth collection");
+  assert.match(frames, /open: \[[^\]]*"integration_session"[,\]]/, "an Open collection kind, never a fourth collection");
   assert.match(frames, /export const COLLECTIONS: readonly Collection\[\] = \["core", "open", "threads"\];/);
   assert.match(frames, /integration_pip: \["session_id", "thread_id", "kind", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "last_action_label", "url"\]/);
   assert.match(frames, /integration_session_frames: \["req", "session_id", "frames", "live_url", "live_url_seq"\]/);

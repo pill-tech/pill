@@ -85,6 +85,7 @@ async fn real_pi_mock_lifecycle() {
         };
         let request = RunRequest {
             prompt: prompt.into(),
+            prompt_prefix: None,
             harness: None,
             model: Some("zeron-probe/mock".into()),
             reasoning: None,
@@ -124,6 +125,7 @@ async fn real_pi_mock_lifecycle() {
                                 .unwrap()
                                 .send(SteerMessage {
                                     prompt: "redirect".into(),
+                                    prompt_prefix: None,
                                     message_id: None,
                                     attachments: Vec::new(),
                                     config: None,
@@ -192,6 +194,7 @@ async fn real_pi_mock_lifecycle() {
     };
     let request = RunRequest {
         prompt: "after loss".into(),
+        prompt_prefix: None,
         harness: None,
         model: Some("zeron-probe/mock".into()),
         reasoning: None,
@@ -270,6 +273,7 @@ async fn real_pi_steering_bursts_share_the_next_model_call() {
     };
     let request = RunRequest {
         prompt: "burst hold".into(),
+        prompt_prefix: None,
         harness: None,
         model: Some("zeron-probe/mock".into()),
         reasoning: None,
@@ -298,6 +302,7 @@ async fn real_pi_steering_bursts_share_the_next_model_call() {
     for (i, prompt) in burst.iter().enumerate() {
         tx.send(SteerMessage {
             prompt: prompt.clone(),
+            prompt_prefix: None,
             message_id: Some(format!("burst-user-{i}")),
             attachments: Vec::new(),
             config: None,

@@ -9,7 +9,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{SqliteStore, StoreError};
+use pill_record::{DigestRulesPage, SqliteStore, StoreError, RULES_INLINE_MOST_BYTES};
 use serde_json::Value;
 
 fn write(project: &ProjectId, slug: &str, summary: &str, body: &str, expected: Option<u32>) -> WikiWrite {
@@ -686,6 +686,64 @@ fn the_turn_start_index_lists_pages_in_a_line_each_and_never_a_body() {
     // The Rules page is never archived: it is all that is left.
     let left = turn_index(&mut w, &p).unwrap();
     assert_eq!(left, only_rules);
+}
+
+/// The `rules` page a new root thread of `project` is told whole beside
+/// its index (`wiki_rules_inline`).
+fn rules_inline(w: &mut World, project: Option<&ProjectId>) -> Option<DigestRulesPage> {
+    let thread = w.thread(project, "Turn");
+    let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    w.store.wiki_rules_inline(&row).unwrap()
+}
+
+/// A compact live `rules` page is read whole, trimmed, at its version; one
+/// past [`RULES_INLINE_MOST_BYTES`] (of its trimmed bytes), with nothing in
+/// it or archived is not, nor any outside a project. The index never holds
+/// it.
+#[test]
+fn a_compact_rules_page_is_read_whole_for_a_turn_and_a_long_or_empty_one_is_not() {
+    let dir = std::env::temp_dir().join(format!("pill-wiki-rules-inline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let p = w.project("Engineering");
+    let other = w.project("Design");
+    let me = w.member();
+    let seeded = page(&w, &p, WIKI_RULES_SLUG);
+    assert_eq!(rules_inline(&mut w, Some(&p)), Some(DigestRulesPage { version: 1, body: seeded.body.trim().to_owned() }), "as every project starts");
+    let mut version = 1;
+    let mut rewrite = |w: &mut World, body: &str| {
+        w.ok(me.clone(), Command::WikiWrite(write(&p, WIKI_RULES_SLUG, "How we work", body, Some(version))));
+        version += 1;
+    };
+    rewrite(&mut w, "\n\n- Ship on Fridays only.\n");
+    assert_eq!(rules_inline(&mut w, Some(&p)), Some(DigestRulesPage { version: 2, body: "- Ship on Fridays only.".into() }));
+    assert!(!turn_index(&mut w, &p).unwrap().contains("Ship on Fridays only"), "the index holds no body");
+    // Another project's thread is told its own page, never this one's.
+    assert!(!rules_inline(&mut w, Some(&other)).unwrap().body.contains("Ship on Fridays only"));
+    // At the limit once trimmed, then a byte past it. Bytes, not characters.
+    let at_most = "é".repeat(RULES_INLINE_MOST_BYTES / 2);
+    rewrite(&mut w, &format!("{at_most}\n\n"));
+    assert_eq!(rules_inline(&mut w, Some(&p)), Some(DigestRulesPage { version: 3, body: at_most.clone() }));
+    rewrite(&mut w, &format!("{at_most}x"));
+    assert_eq!(rules_inline(&mut w, Some(&p)), None, "past the limit");
+    assert!(turn_index(&mut w, &p).unwrap().contains("- rules [v4, "), "the index still names it");
+    assert_eq!(rules_inline(&mut w, None), None, "outside projects");
+    // Empty (whitespace alone) or archived, which no command makes of it:
+    // written behind the record's back.
+    rewrite(&mut w, "- Ship on Mondays only.");
+    assert!(rules_inline(&mut w, Some(&p)).is_some(), "the premise: compact again");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let id = page(&w, &p, WIKI_RULES_SLUG).id;
+    let set = |sql: &str| assert_eq!(raw.execute(sql, [id.as_str()]).unwrap(), 1, "{sql}");
+    set("UPDATE r_wiki_page SET body = json_set(body, '$.archived', json('true')), archived = 1 WHERE id = ?1");
+    assert_eq!(rules_inline(&mut w, Some(&p)), None, "archived");
+    set("UPDATE r_wiki_page SET body = json_set(body, '$.archived', json('false'), '$.body', '  ' || char(10)), archived = 0 WHERE id = ?1");
+    assert!(page(&w, &p, WIKI_RULES_SLUG).body.trim().is_empty(), "the premise: empty");
+    assert_eq!(rules_inline(&mut w, Some(&p)), None, "nothing in it");
+    drop((raw, w));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn review_thread(applied: &Applied) -> (ThreadId, bool) {

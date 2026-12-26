@@ -59,6 +59,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "ScanCode: detect licenses, copyrights, packages and emails in a codebase; write JSON or SPDX/CycloneDX.",
     "recommend_when": "Use to audit open-source licensing: detect licenses, copyrights and packages across a codebase and write SPDX or CycloneDX SBOMs, before shipping or for due diligence. Not for security vulnerabilities (Trivy).",

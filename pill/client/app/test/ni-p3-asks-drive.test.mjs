@@ -4,8 +4,9 @@
 // member presses them.
 //
 // Pinned here:
-// - Minor 3 (P2-A, in the part itself): Save, then Send while the saved edit is still held (the part not caught up to
-//   it), sends exactly one `ask.edit` (at the revision the edit began on), and the answer goes at that save's revision;
+// - NI-W5 (the envelope): recipients are words until their row is pressed, and words again once it is left;
+// - NI-W5 (one press): Send with edits sends exactly one `ask.edit` (at the revision the edit began on), then the yes at
+//   that edit's revision; Reset edits draws the hub's draft again and sends nothing;
 // - Minor 1: `data-verifier` is said only where the part is answerable: a lease read alone (settled) leaves it out, so
 //   no selector reads a stale "checking" there; a live one says how this device proves its owner.
 // - NI-W4 (single-item leases): locked, one borderless field for the vault's credential (Master password, or Unlock
@@ -94,6 +95,8 @@ async function until(expr, ms = 10_000) {
 
 /** Presses the part's button that reads `words`. */
 const press = (words) => b.run(`(() => { const x = [...document.querySelectorAll(".nip .nip-acts button")].find((x) => x.textContent.trim() === ${J(words)}); if (!x) throw new Error("no " + ${J(words)}); if (x.disabled) throw new Error(${J(words)} + " is disabled"); x.click(); return true; })()`);
+/** Types `text` into the draft's field `sel`, as the browser says it. */
+const type = (sel, text) => b.run(`(() => { const f = document.querySelector(".nip-od " + ${J(sel)}); f.value = ${J(text)}; f.dispatchEvent(new InputEvent("input", { bubbles: true })); })()`);
 /** The commands the part sent the hub stand-in, in order: `[name, args]`. */
 const sent = () => b.run("globalThis.__nip.sent");
 const buttons = () => b.run(`[...document.querySelectorAll(".nip .nip-acts button")].map((x) => x.textContent.trim())`);
@@ -111,21 +114,14 @@ after(async () => {
   await server?.close();
 });
 
-test("Minor 3 (P2-A): Save, then Send while the saved edit is held, sends one ask.edit and answers at the save's revision", async () => {
+test("NI-W5: one press sends the edit, then the yes; Reset edits puts the draft back as the hub holds it", async () => {
   for (const surface of ["inbox", "card"]) {
     // The lab's edit, made as the member makes it: an attachment taken off, a recipient added, the subject changed.
     await open({ surface, state: "od-edited" });
     assert.deepEqual(await sent(), [], `${surface}: nothing sent before a press`);
-    assert.ok((await buttons()).includes("Save edits"), `${surface}: unsaved edits offer Save`);
-
-    await press("Save edits");
-    await until(`globalThis.__nip.sent.some(([c]) => c === "ask.edit")`);
-    // Held: the hub took the edit (rev 41), the part still reads the draft from before (the lab's row never moves), so
-    // the saved edit is drawn and held, nothing in it editable, until the part catches up.
-    await until(`document.querySelector(".nip-f input[type=text]")?.disabled === true`);
-    assert.equal(await b.run(`document.querySelector(".nip-f input[type=text]").value`), "Q4 renewal: signed order form", `${surface}: the saved edit is what is drawn`);
-    assert.ok(!(await buttons()).includes("Save edits"), `${surface}: nothing left to save while held`);
-    assert.equal(await b.run(`document.querySelector(".nip-od").hasAttribute("data-dirty")`), false, `${surface}: not dirty while held`);
+    const offered = await buttons();
+    assert.ok(offered.includes("Reset edits") && offered.includes("Send email"), `${surface}: edits offer Reset edits beside Send: ${J(offered)}`);
+    assert.ok(!offered.includes("Save edits") && !offered.includes("Discard"), `${surface}: one press sends; no separate save: ${J(offered)}`);
 
     await press("Send email");
     await until(`globalThis.__nip.sent.some(([c]) => c === "ask.answer")`);
@@ -142,12 +138,256 @@ test("Minor 3 (P2-A): Save, then Send while the saved edit is held, sends one as
     assert.equal(edit.expect_rev, 40, `${surface}: the edit at the revision it was made over`);
     assert.deepEqual(edit.patch.remove_attachments, [0], `${surface}: the attachment taken off`);
     assert.equal(edit.patch.subject, "Q4 renewal: signed order form");
-    // answerOnce: the answer at the save's revision (41), never the part's stale one (40) nor none.
+    // answerOnce: the answer at the edit's revision (41), never the part's stale one (40) nor none.
     const [, answer] = answers[0];
     assert.deepEqual({ ask: answer.ask, part: answer.part, value: answer.value, through: answer.through, expect_rev: answer.expect_rev }, { ask: "ask_lab", part: "p1", value: { kind: "yes" }, through: "web", expect_rev: 41 }, surface);
-    assert.ok(all.findIndex(([c]) => c === "ask.edit") < all.findIndex(([c]) => c === "ask.answer"), `${surface}: saved before it is answered`);
+    assert.ok(all.findIndex(([c]) => c === "ask.edit") < all.findIndex(([c]) => c === "ask.answer"), `${surface}: edited before it is answered`);
     assert.equal(await b.run(`document.querySelector(".nip .nip-why")?.textContent.trim() ?? ""`), "", `${surface}: no refusal said`);
     assert.deepEqual(b.said, [], `${surface}: nothing went wrong on the page`);
+
+    // Reset edits: the hub's draft again, nothing sent.
+    await open({ surface, state: "od-edited" });
+    await press("Reset edits");
+    await until(`!document.querySelector(".nip-od").hasAttribute("data-dirty")`);
+    assert.equal(await b.run(`document.querySelectorAll(".nip-od .od-file").length`), 2, `${surface}: the attachment back`);
+    assert.ok(!(await buttons()).includes("Reset edits"), `${surface}: nothing left to reset`);
+    assert.deepEqual(await sent(), [], `${surface}: Reset sends nothing`);
+  }
+});
+
+test("NI-W5: a settled draft says how its outward action went, never Sent for one that failed", async () => {
+  const said = () => b.run(`[...document.querySelectorAll(".nip-od .nip-done .u-chip")].map((x) => x.textContent.trim())`);
+  for (const surface of ["inbox", "card"]) {
+    for (const [state, words] of [
+      ["od-approved", ["Approved"]],
+      ["od-sending", ["Sending"]],
+      ["od-sent", ["Sent", "Edited", "Logged"]],
+      ["od-failed", ["Not sent"]],
+      ["od-unsure", ["Not confirmed"]],
+    ]) {
+      await open({ surface, state });
+      assert.deepEqual(await said(), words, `${surface} ${state}`);
+      assert.equal(await b.run(`document.querySelectorAll(".nip-od .nip-ok").length`), state === "od-sent" ? 2 : 0, `${surface} ${state}: only what went is ticked`);
+      assert.deepEqual(b.said, []);
+    }
+  }
+});
+
+test("NI-W5: a long subject, recipient, file name and message are read whole before they are approved, on a phone too", async () => {
+  try {
+    for (const width of [390, 834, 1440]) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await open({ surface: "inbox", state: "od-long" });
+      const cut = () => b.run(`[...document.querySelectorAll(".nip-od .od-title, .nip-od .od-body, .nip-od .od-who, .nip-od .od-file-n")].filter((x) => getComputedStyle(x).display !== "inline" && (x.scrollWidth > x.clientWidth + 1 || x.scrollHeight > x.clientHeight + 1)).map((x) => x.className)`);
+      assert.deepEqual(await cut(), [], `${width}: nothing cut`);
+      assert.ok(await b.run(`document.documentElement.scrollWidth <= innerWidth`), `${width}: nothing sideways`);
+      // A message of any length grows its field: it never scrolls inside the card.
+      await type(".od-body", Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of a long message.`).join("\n"));
+      assert.deepEqual(await cut(), [], `${width}: a long message whole`);
+    }
+    // A line break typed or pasted is a space: the subject stays one line to the hub.
+    await type(".od-title", "Two\nlines");
+    assert.equal(await b.run(`document.querySelector(".nip-od .od-title").value`), "Two lines");
+    // A quoted name's comma never cuts it, and what the hub cannot send to says so before the yes.
+    await b.run(`document.querySelector(".nip-od .od-plus").click()`);
+    await type(".od-add", '"Doe, Alex" <alex@x.example>,');
+    await until(`[...document.querySelectorAll(".nip-od .od-one > .od-who")].some((x) => x.textContent === "Doe, Alex alex@x.example")`);
+    await type(".od-add", "alice,");
+    await until(`document.querySelector(".nip-od .nip-why")?.textContent.trim() === "Not an address: alice"`);
+    assert.ok(await b.run(`[...document.querySelectorAll(".nip-od .nip-acts button")].find((x) => x.textContent.trim() === "Send email").disabled`));
+  } finally {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  }
+});
+
+test("NI-W5: where the engine does not size a field itself, both are fitted, and again as Reset edits puts their words back", async () => {
+  // An engine without `field-sizing` (WebKit before 26): it says so, and draws a field at its rows alone.
+  const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `{ const yes = CSS.supports.bind(CSS); CSS.supports = (...a) => (/field-sizing/.test(a.join(" ")) ? false : yes(...a)); addEventListener("DOMContentLoaded", () => document.head.append(Object.assign(document.createElement("style"), { textContent: "* { field-sizing: fixed !important; }" }))); }`,
+  });
+  try {
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
+    await open({ surface: "inbox", state: "od-long" });
+    const tall = (sel) => b.run(`(() => { const f = document.querySelector(".nip-od " + ${J(sel)}); return { box: f.clientHeight, words: f.scrollHeight, sizing: getComputedStyle(f).fieldSizing }; })()`);
+    const fitted = (sel) => until(`(() => { const f = document.querySelector(".nip-od " + ${J(sel)}); return Math.abs(f.scrollHeight - f.clientHeight) <= 1; })()`);
+    // The app's font may come in after a field is fitted, which does not fit it again: once it is in, both are changed
+    // and put back, so each is measured in it.
+    await until(`[...document.fonts].some((f) => f.family.includes("Instrument Sans") && f.status === "loaded")`);
+    for (const sel of [".od-title", ".od-body"]) await type(sel, "Short");
+    await until(`document.querySelector(".nip-od").hasAttribute("data-dirty")`);
+    await press("Reset edits");
+    await until(`document.querySelector(".nip-od .od-title").value !== "Short" && document.querySelector(".nip-od .od-body").value !== "Short"`);
+    await b.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+    for (const sel of [".od-title", ".od-body"]) await fitted(sel);
+    const was = { title: await tall(".od-title"), body: await tall(".od-body") };
+    assert.equal(was.title.sizing, "fixed", "the engine sizes nothing here");
+    await type(".od-title", "Short");
+    await type(".od-body", Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`).join("\n"));
+    await until(`document.querySelector(".nip-od .od-title").clientHeight < ${was.title.box} && document.querySelector(".nip-od .od-body").clientHeight > ${was.body.box}`);
+    await fitted(".od-body");
+    await press("Reset edits");
+    await until(`document.querySelector(".nip-od .od-title").clientHeight === ${was.title.box} && document.querySelector(".nip-od .od-body").clientHeight === ${was.body.box}`);
+    // Narrower and wider: fitted at any width.
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await until(`document.querySelector(".nip-od .od-title").clientHeight < ${was.title.box}`);
+    await fitted(".od-title");
+    assert.deepEqual(b.said, []);
+  } finally {
+    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  }
+});
+
+test("NI-W5: recipients read as words; their row opens in place, and closes as it is left", async () => {
+  const words = () => b.run(`[...document.querySelectorAll(".nip-od .od-v")].map((x) => x.innerText.replace(/\\s+/g, " ").trim())`);
+  const opened = () => b.run(`document.querySelectorAll(".nip-od .od-row[data-open]").length`);
+  /** A real press at the middle of `sel`: down, up and the click the browser makes of them. */
+  const tap = async (sel) => {
+    const [x, y] = await b.run(`(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await b.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  };
+  const key = async (k, code) => {
+    for (const type of ["keyDown", "keyUp"]) await b.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code });
+  };
+  for (const surface of ["inbox", "card"]) {
+    await open({ surface, state: "od-email" });
+    assert.deepEqual((await words()).slice(1), ["dana.kim@northfield.example, ops@northfield.example", "finance@northfield.example"], `${surface}: as words`);
+    assert.equal(await b.run(`document.querySelectorAll('.nip-od .od-row [aria-label^="Remove"], .nip-od .od-add').length`), 0, `${surface}: no control of theirs until it is opened`);
+    // Pressed anywhere: open, the caret in the field, the first person where they were read.
+    const top = () => b.run(`document.querySelector(".nip-od .od-row[data-edit] .od-who").getBoundingClientRect().top`);
+    const was = await top();
+    await tap(".nip-od .od-row[data-edit] .od-who");
+    await until(`document.activeElement === document.querySelector(".nip-od .od-add")`);
+    assert.equal(await opened(), 1);
+    assert.equal(await top(), was, `${surface}: nobody moved as it opened`);
+    // Off, with the row left open for the next.
+    await tap('.nip-od [aria-label="Remove ops@northfield.example"]');
+    await until(`!document.querySelector('.nip-od [aria-label="Remove ops@northfield.example"]')`);
+    assert.equal(await opened(), 1, `${surface}: still open after a Remove`);
+    assert.ok(await b.run(`document.activeElement === document.querySelector(".nip-od .od-add")`), `${surface}: the caret still in the field`);
+    // A press beside its words keeps it open, the caret still in it.
+    await tap(".nip-od .od-row[data-open] .od-k");
+    await sleep(80);
+    assert.ok((await opened()) === 1 && (await b.run(`document.activeElement === document.querySelector(".nip-od .od-add")`)), `${surface}: open under a press on its label`);
+    // Half an address is not one yet, nor a fault; pressed with it, Send says so and nothing goes.
+    await b.send("Input.insertText", { text: "lee.wong" });
+    await sleep(80);
+    assert.equal(await b.run(`document.querySelector(".nip-od .nip-why")?.textContent ?? ""`), "", `${surface}: never called wrong as it is typed`);
+    // Typed and left: taken in, and words again.
+    await b.send("Input.insertText", { text: "@northfield.example" });
+    await tap(".nip-od .od-title");
+    await until(`document.querySelectorAll(".nip-od .od-row[data-open]").length === 0`);
+    assert.equal((await words())[1], "dana.kim@northfield.example, lee.wong@northfield.example", `${surface}: what was typed is kept`);
+    // Enter with nothing typed is done, Escape leaves what was typed out: both back on the row's own mark.
+    for (const [k, code, text] of [["Enter", 13, ""], ["Escape", 27, "someone@else.example"]]) {
+      await tap(".nip-od .od-plus");
+      await until(`document.activeElement === document.querySelector(".nip-od .od-add")`);
+      if (text) await b.send("Input.insertText", { text });
+      await key(k, code);
+      await until(`document.activeElement === document.querySelector(".nip-od .od-plus")`);
+      assert.equal(await opened(), 0, `${surface}: ${k} closes it`);
+      assert.equal((await words())[1], "dana.kim@northfield.example, lee.wong@northfield.example", `${surface}: ${k} adds nothing`);
+    }
+    // Held down in an empty field, Backspace takes one off and stops.
+    await tap(".nip-od .od-plus");
+    await until(`document.activeElement === document.querySelector(".nip-od .od-add")`);
+    for (const [type, autoRepeat] of [["keyDown", false], ["keyDown", true], ["keyDown", true], ["keyUp", false]]) await b.send("Input.dispatchKeyEvent", { type, autoRepeat, key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+    await until(`document.querySelectorAll(".nip-od .od-one > .od-who").length === 1`);
+    await b.send("Input.insertText", { text: "lee.wong" });
+    await tap(".nip-od .nip-acts .u-btn.pri");
+    await until(`document.querySelector(".nip-od .nip-why")?.textContent.trim() === "Not an address: lee.wong"`);
+    assert.deepEqual(await sent(), [], `${surface}: nothing sent`);
+    await press("Reset edits");
+    await until(`!document.querySelector(".nip-od").hasAttribute("data-dirty")`);
+    assert.equal(await b.run(`document.querySelector(".nip-od .nip-why")?.textContent ?? ""`), "", `${surface}: nothing said of an edit that is gone`);
+    // Left by the press on Send, To closes: until it has, the first + on the card is Cc's.
+    await until(`!document.querySelector(".nip-od .od-row[data-open]")`);
+    await tap(".nip-od .od-plus");
+    await until(`!!document.querySelector(".nip-od .od-add")`);
+    await tap('.nip-od [aria-label="Remove ops@northfield.example"]');
+    await b.send("Input.insertText", { text: "lee.wong@northfield.example," });
+    await until(`document.querySelectorAll(".nip-od .od-one > .od-who").length === 2`);
+    await key("Escape", 27);
+    await until(`!document.querySelector(".nip-od .od-add")`);
+    // A press on Send with the row still open: the row closing never moves Send out from under it.
+    await tap(".nip-od .od-plus");
+    await until(`!!document.querySelector(".nip-od .od-add")`);
+    await b.send("Input.insertText", { text: "sam@northfield.example" });
+    await tap(".nip-od .nip-acts .u-btn.pri");
+    await until(`globalThis.__nip.sent.some(([c]) => c === "ask.answer")`);
+    const all = await sent();
+    assert.deepEqual(all.map(([c]) => c), ["ask.edit", "ask.answer"], `${surface}: one press`);
+    assert.deepEqual(all[0][1].patch.to, ["dana.kim@northfield.example", "lee.wong@northfield.example", "sam@northfield.example"], `${surface}: with what was still typed`);
+    assert.deepEqual(b.said, [], `${surface}: nothing went wrong on the page`);
+  }
+});
+
+test("NI-W5: a press on Send right after a row opens is kept, however late the page's timers run", async () => {
+  for (const surface of ["inbox", "card"]) {
+    await open({ surface, state: "od-email" });
+    // Every timer of the page runs 150 ms late, as a browser may hold them back behind input.
+    await b.run(`(() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, (ms ?? 0) + 150, ...a); return true; })()`);
+    const at = (sel) => b.run(`(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    const mouse = (type, [x, y]) => b.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    const plus = await at(".nip-od .od-plus");
+    await mouse("mousePressed", plus);
+    await mouse("mouseReleased", plus);
+    await until(`document.activeElement === document.querySelector(".nip-od .od-add")`);
+    await b.send("Input.insertText", { text: "sam@northfield.example" });
+    const send = await at(".nip-od .nip-acts .u-btn.pri");
+    await mouse("mousePressed", send);
+    await sleep(400);
+    assert.deepEqual(await at(".nip-od .nip-acts .u-btn.pri"), send, `${surface}: Send stays under the press`);
+    await mouse("mouseReleased", send);
+    await until(`globalThis.__nip.sent.some(([c]) => c === "ask.answer")`);
+    assert.deepEqual((await sent()).map(([c]) => c), ["ask.edit", "ask.answer"], `${surface}: one press`);
+    await until(`!document.querySelector(".nip-od .od-row[data-open]")`);
+  }
+});
+
+test("NI-W5: a row's + opens it whatever is selected on the page; words picked out of the row to copy do not", async () => {
+  const mouse = (type, x, y, more = {}) => b.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1, ...more });
+  const box = (sel) => b.run(`(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); return [r.left, r.top + r.height / 2, r.width]; })()`);
+  const picked = () => b.run(`getSelection().toString()`);
+  const shut = () => b.run(`!document.querySelector(".nip-od .od-row[data-open]")`);
+  const ways = {
+    click: async (plus) => {
+      const [x, y, w] = await box(plus);
+      for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, x + w / 2, y);
+    },
+    Enter: async (plus) => {
+      await b.run(`document.querySelector(${J(plus)}).focus()`);
+      await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+      await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    },
+    Space: async (plus) => {
+      await b.run(`document.querySelector(${J(plus)}).focus()`);
+      await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
+      await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    },
+  };
+  for (const [surface, state, labels] of [["inbox", "od-email", ["To", "Cc"]], ["card", "od-invite", ["Attendees", "Optional"]]]) {
+    await open({ surface, state });
+    for (const label of labels) for (const [how, go] of Object.entries(ways)) {
+      // Words picked out of the card, to copy.
+      await b.run(`getSelection().selectAllChildren(document.querySelector(".nip-od .od-from .od-who"))`);
+      assert.match(await picked(), /^Sam Rivera/, `${surface}: picked`);
+      await go(`.nip-od [aria-label="Edit ${label}"]`);
+      await until(`document.activeElement === document.querySelector(".nip-od .od-add")`);
+      assert.equal(await b.run(`document.querySelector(".nip-od .od-row[data-open] .od-k").textContent.trim()`), label, `${surface}: ${label} opened by ${how}`);
+      assert.equal(await b.run(`document.querySelector(".nip-od .od-add").value`), "", `${surface}: ${how} types nothing into it`);
+      await b.run(`document.activeElement.blur()`);
+      await until(`!document.querySelector(".nip-od .od-row[data-open]")`);
+    }
+    // Dragged over in the row itself: picked, and the row stays words.
+    const [x, y, w] = await box(".nip-od .od-row[data-edit] .od-who");
+    await mouse("mousePressed", x + 4, y);
+    await mouse("mouseMoved", x + w / 2, y, { buttons: 1 });
+    await mouse("mouseReleased", x + w / 2, y);
+    await sleep(80);
+    assert.ok((await picked()).length > 3, `${surface}: words picked out of the row`);
+    assert.ok(await shut(), `${surface}: which stays shut under them`);
+    assert.deepEqual(b.said, []);
   }
 });
 
@@ -165,6 +405,40 @@ test("Minor 3: Send with unsaved edits (no Save first) also sends one ask.edit, 
     ],
   );
   assert.deepEqual(b.said, []);
+});
+
+test("NI-W5: a hub that does not send a draft itself has its card from before; one that does has the new one, never both", async () => {
+  const drawn = () => b.run(`["nip-odl", "nip-form", "nip-od", "od-card"].filter((c) => document.querySelector("." + c))`);
+  const words = () => b.run(`[...document.querySelectorAll("button")].filter((x) => x.textContent.trim() === "Answer in words").map((x) => (x.closest(".nip") ? "in the card" : "under it"))`);
+  for (const surface of ["inbox", "card"]) {
+    for (const state of ["od-email", "od-invite", "od-sent"]) {
+      await open({ surface, state });
+      assert.deepEqual(await drawn(), ["nip-od", "od-card"], `${surface} ${state}: sent by the hub`);
+      if (surface === "inbox") assert.deepEqual(await words(), state === "od-sent" ? [] : ["in the card"]);
+      await open({ surface, state, drafts: "before" });
+      assert.deepEqual(await drawn(), ["nip-odl", "nip-form"], `${surface} ${state}: not sent by the hub`);
+      if (surface === "inbox") assert.deepEqual(await words(), state === "od-sent" ? [] : ["under it"]);
+      assert.deepEqual(b.said, [], `${surface} ${state}: nothing went wrong on the page`);
+    }
+    // Settled there, it is approved: the hub sent nothing, whatever the action says.
+    assert.deepEqual(await b.run(`[...document.querySelectorAll(".nip-done .u-chip")].map((x) => x.textContent.trim())`), ["Approved", "Edited", "Logged"], surface);
+
+    // Its own Save edits, then Send: one edit, one yes at its revision.
+    await open({ surface, state: "od-email", drafts: "before" });
+    assert.deepEqual((await buttons()).slice(0, 2), ["Send email", "Not now"], surface);
+    await b.run(`(() => { const f = document.querySelector(".nip-odl .nip-in-w"); f.value = "Q4 renewal"; f.dispatchEvent(new InputEvent("input", { bubbles: true })); })()`);
+    await until(`[...document.querySelectorAll(".nip-odl .nip-acts button")].some((x) => x.textContent.trim() === "Save edits")`);
+    assert.deepEqual((await buttons()).slice(0, 4), ["Send email", "Save edits", "Discard", "Not now"], surface);
+    await press("Save edits");
+    await until(`globalThis.__nip.sent.some(([c]) => c === "ask.edit")`);
+    await sleep(100);
+    await press("Send email");
+    await until(`globalThis.__nip.sent.some(([c]) => c === "ask.answer")`);
+    const all = await sent();
+    assert.deepEqual(all.map(([c]) => c), ["ask.edit", "ask.answer"], `${surface}: ${J(all)}`);
+    assert.deepEqual([all[0][1].patch, all[0][1].expect_rev, all[1][1].expect_rev], [{ kind: "outward_draft", subject: "Q4 renewal" }, 40, 41], surface);
+    assert.deepEqual(b.said, [], `${surface}: nothing went wrong on the page`);
+  }
 });
 
 test("Minor 1: data-verifier only where the lease is answerable; a lease read alone never reads \"checking\"", async () => {

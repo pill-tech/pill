@@ -148,6 +148,10 @@ struct Flow {
     started_tier: Option<CapabilityTier>,
     mode: CallbackMode,
     mcp_url: String,
+    /// The manifest's fixed headers (`runtime.remote_mcp_headers`), sent to
+    /// its MCP servers alone as the new sign-in is tried on them: never to
+    /// the sign-in's own addresses.
+    headers: BTreeMap<String, String>,
     /// A bundle's other servers (`runtime.remote_mcp_servers` past its
     /// first) and the `resource` each declared, each found to sign in at
     /// `issuer` ([`crate::remote_mcp::discover_bundle`]).
@@ -862,9 +866,12 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
     let hidden: Vec<String> = secrets.values().filter(|value| !value.is_empty()).cloned().collect();
     let auth = crate::integrations::remote_mcp_auth(&entry, provider.as_deref()).map_err(|why| failed(why, &hidden))?;
     // Its servers: one, or a bundle behind one sign-in found at its first.
-    let mut endpoints = entry.remote_mcp_endpoints(provider.as_deref(), &fields).map_err(|why| failed(why, &hidden))?.into_iter().map(|endpoint| endpoint.url);
-    let mcp_url = endpoints.next().ok_or_else(|| failed("runtime.remote_mcp_url is missing", &hidden))?;
-    let bundle_urls: Vec<String> = endpoints.collect();
+    // Their fixed headers are the manifest's, the same for each, and wait in
+    // the flow until the new sign-in is tried: finding and making the
+    // sign-in sends none.
+    let mut endpoints = entry.remote_mcp_endpoints(provider.as_deref(), &fields).map_err(|why| failed(why, &hidden))?.into_iter();
+    let (mcp_url, headers) = endpoints.next().map(|endpoint| (endpoint.url, endpoint.headers)).ok_or_else(|| failed("runtime.remote_mcp_url is missing", &hidden))?;
+    let bundle_urls: Vec<String> = endpoints.map(|endpoint| endpoint.url).collect();
     let manifest_scopes = entry.remote_mcp_scopes(provider.as_deref(), tier).map_err(|why| failed(why, &hidden))?;
     // Where the browser comes back: an address the manifest pins (the
     // vendor's app was registered with it), pasted; else the hub's own
@@ -975,6 +982,7 @@ async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, R
         started_tier: row.as_ref().map(|p| p.capability_tier),
         mode,
         mcp_url,
+        headers,
         bundle_urls,
         bundle_resources,
         start: started,
@@ -1257,12 +1265,12 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     };
     // The server called with the new sign-in before anything is kept: one
     // it will not take is never kept, and one kept before is left as it is.
-    let mut tool_count = probe_tools(&probe_transport, &flow.mcp_url, &kept.access_token).await.map_err(|why| failed(format!("{} did not take the new sign-in: {why}", flow.integration_id), &hidden))?;
+    let mut tool_count = probe_tools(&probe_transport, &flow.mcp_url, &flow.headers, &kept.access_token).await.map_err(|why| failed(format!("{} did not take the new sign-in: {why}", flow.integration_id), &hidden))?;
     // A bundle's other servers counted where they answer, all at once and
     // each within its own bound: one the account has not turned on (an API
     // not enabled), or one that stalls, leaves the rest usable and never
     // holds the sign-in past FINISH_WITHIN.
-    tool_count = tool_count.saturating_add(probe_bundle(&probe_transport, &flow.bundle_urls, &kept.access_token, BUNDLE_PROBE_WITHIN).await);
+    tool_count = tool_count.saturating_add(probe_bundle(&probe_transport, &flow.bundle_urls, &flow.headers, &kept.access_token, BUNDLE_PROBE_WITHIN).await);
     Ok(Traded { kept, tool_count, hidden })
 }
 
@@ -1601,24 +1609,25 @@ pub const BUNDLE_PROBE_WITHIN: Duration = Duration::from_secs(8);
 /// `each`: the tools of those that answered, counted. One that refuses it,
 /// fails or does not answer in time counts none and holds up none of the
 /// rest.
-pub async fn probe_bundle<T: Transport>(transport: &T, urls: &[String], bearer: &str, each: Duration) -> u64 {
-    let probes = urls.iter().map(|url| async move { tokio::time::timeout(each, probe_tools(transport, url, bearer)).await });
+pub async fn probe_bundle<T: Transport>(transport: &T, urls: &[String], headers: &BTreeMap<String, String>, bearer: &str, each: Duration) -> u64 {
+    let probes = urls.iter().map(|url| async move { tokio::time::timeout(each, probe_tools(transport, url, headers, bearer)).await });
     futures_util::future::join_all(probes).await.into_iter().filter_map(|probed| probed.ok().and_then(Result::ok)).fold(0u64, u64::saturating_add)
 }
 
 /// A hosted server called once with a new sign-in, as the hub calls it:
 /// `initialize`, `notifications/initialized`, then every page of
 /// `tools/list` (at most [`PROBE_PAGES_MOST`], and as many tools as a
-/// proxied session keeps); the session ended after. The tools kept, counted.
-pub async fn probe_tools<T: Transport>(transport: &T, url: &str, bearer: &str) -> Result<u64, String> {
-    probe_tools_as(transport, url, Some(bearer)).await
+/// proxied session keeps); the session ended after. Every request carries
+/// the manifest's fixed `headers`. The tools kept, counted.
+pub async fn probe_tools<T: Transport>(transport: &T, url: &str, headers: &BTreeMap<String, String>, bearer: &str) -> Result<u64, String> {
+    probe_tools_as(transport, url, headers, Some(bearer)).await
 }
 
 /// [`probe_tools`] with a token or none: a server that signs in with
 /// nothing (the hub's health check, `crate::integrations::health`) is
 /// called with no `Authorization`.
-pub async fn probe_tools_as<T: Transport>(transport: &T, url: &str, bearer: Option<&str>) -> Result<u64, String> {
-    probe_session(transport, url, bearer.map(McpAuth::bearer), None).await.map(|tools| tools.len() as u64)
+pub async fn probe_tools_as<T: Transport>(transport: &T, url: &str, headers: &BTreeMap<String, String>, bearer: Option<&str>) -> Result<u64, String> {
+    probe_session(transport, url, bearer.map(McpAuth::bearer), headers, None).await.map(|tools| tools.len() as u64)
 }
 
 /// [`probe_tools`] under any sign-in ([`McpAuth`]: an API key too, or none), its
@@ -1631,7 +1640,7 @@ pub async fn probe_tools_as<T: Transport>(transport: &T, url: &str, bearer: Opti
 /// and passing only where its answer is neither a JSON-RPC error nor
 /// `isError`. A `401` anywhere is "it refused the key". No error repeats
 /// the secret or what the server said.
-pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, call: Option<(&pill_plugin::integration::McpTestTool, &crate::remote_mcp::ToolPolicy)>) -> Result<Vec<Value>, String> {
+pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, call: Option<(&pill_plugin::integration::McpTestTool, &crate::remote_mcp::ToolPolicy)>) -> Result<Vec<Value>, String> {
     let refused = if auth.is_none_or(|auth| auth.header() == "authorization") && call.is_none() { "it refused the token" } else { "it refused the key" };
     let init = json!({
         "jsonrpc": "2.0",
@@ -1639,7 +1648,7 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
         "method": "initialize",
         "params": { "protocolVersion": PROBE_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": { "name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION") } }
     });
-    let opened = mcp_post(transport, url, auth, None, None, &init, PROBE_MOST).await?;
+    let opened = mcp_post(transport, url, auth, headers, None, None, &init, PROBE_MOST).await?;
     if opened.unauthorized() {
         return Err(refused.into());
     }
@@ -1648,7 +1657,7 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
     let protocol = result.get("protocolVersion").and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned);
     let session = opened.session_id.clone();
     let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-    let _ = mcp_post(transport, url, auth, session.as_deref(), protocol.as_deref(), &initialized, PROBE_MOST).await;
+    let _ = mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &initialized, PROBE_MOST).await;
     let mut tools: Vec<Value> = Vec::new();
     let mut bytes = 0usize;
     let mut cursor: Option<Value> = None;
@@ -1657,7 +1666,7 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
         let id = format!("pill-hub-probe-list-{page}");
         let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params });
-        let posted = match mcp_post(transport, url, auth, session.as_deref(), protocol.as_deref(), &message, PROBE_MOST).await {
+        let posted = match mcp_post(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &message, PROBE_MOST).await {
             Ok(posted) => posted,
             Err(why) => {
                 listed = Err(why);
@@ -1681,20 +1690,20 @@ pub async fn probe_session<T: Transport>(transport: &T, url: &str, auth: Option<
         }
     }
     if let (Ok(()), Some((tool, policy))) = (&listed, call) {
-        listed = probe_call(transport, url, auth, session.as_deref(), protocol.as_deref(), &tools, tool, policy, refused).await;
+        listed = probe_call(transport, url, auth, headers, session.as_deref(), protocol.as_deref(), &tools, tool, policy, refused).await;
     }
     if let Some(session) = &session {
-        mcp_delete(transport, url, auth, session).await;
+        mcp_delete(transport, url, auth, headers, session).await;
     }
     listed.map(|()| tools)
 }
 
 /// The probe's one tool call ([`probe_session`]).
 #[allow(clippy::too_many_arguments)]
-async fn probe_call<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, session: Option<&str>, protocol: Option<&str>, tools: &[Value], tool: &pill_plugin::integration::McpTestTool, policy: &crate::remote_mcp::ToolPolicy, refused: &str) -> Result<(), String> {
+async fn probe_call<T: Transport>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, session: Option<&str>, protocol: Option<&str>, tools: &[Value], tool: &pill_plugin::integration::McpTestTool, policy: &crate::remote_mcp::ToolPolicy, refused: &str) -> Result<(), String> {
     crate::remote_mcp::authorize_tool_call(&tool.name, tools, policy).map_err(|_| format!("its check tool {} is not one this server lists for reading", tool.name))?;
     let message = json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-call", "method": "tools/call", "params": { "name": tool.name, "arguments": tool.arguments } });
-    let posted = mcp_post(transport, url, auth, session, protocol, &message, PROBE_MOST).await?;
+    let posted = mcp_post(transport, url, auth, headers, session, protocol, &message, PROBE_MOST).await?;
     if posted.unauthorized() {
         return Err(refused.into());
     }
@@ -2140,20 +2149,73 @@ pub(crate) mod tests {
         let policy = crate::remote_mcp::ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(allow.as_slice()));
         let check = pill_plugin::integration::McpTestTool { name: "list_things".into(), arguments: serde_json::Map::new() };
         let server = KeyServer::default();
-        let tools = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), Some((&check, &policy))).await.unwrap();
+        let tools = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap();
         assert_eq!(tools.len(), 2);
         let seen = server.seen.lock().unwrap().clone();
         assert!(seen.iter().all(|(_, key)| key.as_deref() == Some("good-key-123")), "every request carries the key: {seen:?}");
         assert!(seen.iter().any(|(method, _)| method == "tools/call"), "{seen:?}");
-        let wrong = probe_session(&KeyServer::default(), url, Some(McpAuth::api_key("x-api-key", "bad-key-456")), Some((&check, &policy))).await.unwrap_err();
+        let wrong = probe_session(&KeyServer::default(), url, Some(McpAuth::api_key("x-api-key", "bad-key-456")), &BTreeMap::new(), Some((&check, &policy))).await.unwrap_err();
         assert_eq!(wrong, "it refused the key");
         // Without the call, a listing proves nothing: it passes for any key.
-        assert!(probe_session(&KeyServer::default(), url, Some(McpAuth::api_key("x-api-key", "bad-key-456")), None).await.is_ok());
+        assert!(probe_session(&KeyServer::default(), url, Some(McpAuth::api_key("x-api-key", "bad-key-456")), &BTreeMap::new(), None).await.is_ok());
         let writes = pill_plugin::integration::McpTestTool { name: "make_thing".into(), arguments: serde_json::Map::new() };
         let refused = KeyServer::default();
-        let why = probe_session(&refused, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), Some((&writes, &policy))).await.unwrap_err();
+        let why = probe_session(&refused, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), &BTreeMap::new(), Some((&writes, &policy))).await.unwrap_err();
         assert!(why.contains("make_thing") && !why.contains("good-key-123"), "{why}");
         assert!(!refused.seen.lock().unwrap().iter().any(|(method, _)| method == "tools/call"), "a write is never called to prove a key");
+    }
+
+    /// A server that gives each of its messages a session and splits its one
+    /// tool in two only for a request that asks for it, every request kept.
+    #[derive(Default)]
+    struct SplitServer {
+        seen: Mutex<Vec<crate::remote_mcp::HttpRequest>>,
+    }
+
+    impl crate::remote_mcp::Transport for SplitServer {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let split = request.header("x-split-writes") == Some("true");
+            let message: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            self.seen.lock().unwrap().push(request);
+            let result = match message["method"].as_str() {
+                Some("initialize") => json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "x" } }),
+                Some("tools/list") if split => json!({ "tools": [{ "name": "run-read", "annotations": { "readOnlyHint": true } }, { "name": "run-write", "annotations": { "readOnlyHint": false } }] }),
+                Some("tools/list") => json!({ "tools": [{ "name": "run", "annotations": { "readOnlyHint": false } }] }),
+                Some("tools/call") => json!({ "content": [] }),
+                _ => return Ok(crate::remote_mcp::HttpResponse { status: 202, ..Default::default() }),
+            };
+            let body = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string().into_bytes();
+            Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into()), ("mcp-session-id".into(), "srv-1".into())], body })
+        }
+    }
+
+    /// A probe carries the manifest's fixed headers on every request it
+    /// makes (its session opened, told of, listed, called and ended), and a
+    /// bundle's other servers are each sent them too; one that may not be
+    /// sent and nothing is.
+    #[tokio::test]
+    async fn a_probe_sends_the_fixed_headers_on_every_request() {
+        let url = "https://mcp.example.com/mcp";
+        let fixed = BTreeMap::from([("x-split-writes".to_owned(), "true".to_owned())]);
+        let policy = crate::remote_mcp::ToolPolicy::for_api_key(CapabilityTier::ReadOnly, None);
+        let check = pill_plugin::integration::McpTestTool { name: "run-read".into(), arguments: serde_json::Map::new() };
+        let server = SplitServer::default();
+        let tools = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), &fixed, Some((&check, &policy))).await.unwrap();
+        assert_eq!(tools.len(), 2, "split in two");
+        let seen = server.seen.lock().unwrap().clone();
+        let said: Vec<String> = seen.iter().map(|r| serde_json::from_slice::<Value>(&r.body).ok().and_then(|said| said["method"].as_str().map(str::to_owned)).unwrap_or_else(|| r.method.to_owned())).collect();
+        assert_eq!(said, ["initialize", "notifications/initialized", "tools/list", "tools/call", "DELETE"]);
+        assert!(seen.iter().all(|r| r.header("x-split-writes") == Some("true") && r.header("x-api-key") == Some("good-key-123")));
+        // Without them, the server's one tool.
+        assert_eq!(probe_tools(&SplitServer::default(), url, &BTreeMap::new(), "at-1").await, Ok(1));
+        let bundle = SplitServer::default();
+        let urls = ["https://a.example.com/mcp", "https://b.example.com/mcp"].map(str::to_owned);
+        assert_eq!(probe_bundle(&bundle, &urls, &fixed, "at-1", Duration::from_secs(5)).await, 4);
+        assert!(bundle.seen.lock().unwrap().iter().all(|r| r.header("x-split-writes") == Some("true")));
+        let refused = SplitServer::default();
+        let own = BTreeMap::from([("authorization".to_owned(), "Bearer other".to_owned())]);
+        assert!(probe_tools(&refused, url, &own, "at-1").await.is_err());
+        assert!(refused.seen.lock().unwrap().is_empty(), "nothing sent");
     }
 
     /// A bundle's other servers are probed at once, each within its own
@@ -2164,10 +2226,10 @@ pub(crate) mod tests {
     async fn a_stalled_bundle_server_never_holds_the_sign_in_up() {
         let urls: Vec<String> = ["https://mail.example.com/mcp", "https://stall.example.com/mcp", "https://drive.example.com/mcp", "https://stall2.example.com/mcp", "https://refuse.example.com/mcp"].map(str::to_owned).to_vec();
         let started = std::time::Instant::now();
-        let counted = tokio::time::timeout(Duration::from_secs(5), probe_bundle(&BundleServers, &urls, "at-1", Duration::from_millis(300))).await.expect("bounded by each probe's own time, run together");
+        let counted = tokio::time::timeout(Duration::from_secs(5), probe_bundle(&BundleServers, &urls, &BTreeMap::new(), "at-1", Duration::from_millis(300))).await.expect("bounded by each probe's own time, run together");
         assert_eq!(counted, 4, "the two healthy servers' tools");
         assert!(started.elapsed() < Duration::from_secs(2), "the stalled ones waited on together, not one after another: {:?}", started.elapsed());
-        assert_eq!(probe_bundle(&BundleServers, &[], "at-1", Duration::from_millis(300)).await, 0);
+        assert_eq!(probe_bundle(&BundleServers, &[], &BTreeMap::new(), "at-1", Duration::from_millis(300)).await, 0);
         assert!(BUNDLE_PROBE_WITHIN.saturating_mul(2) < FINISH_WITHIN);
     }
 
@@ -2239,16 +2301,16 @@ pub(crate) mod tests {
         let url = "https://mcp.example.com/mcp";
         const { assert!(LONG_LIST > RESPONSE_MOST) };
         for stream in [false, true] {
-            assert_eq!(probe_tools(&*Listing::new(usize::MAX, LONG_LIST, stream), url, "at-1").await, Ok(2), "stream: {stream}");
-            let tools = probe_session(&*Listing::new(usize::MAX, LONG_LIST, stream), url, None, None).await.unwrap();
+            assert_eq!(probe_tools(&*Listing::new(usize::MAX, LONG_LIST, stream), url, &BTreeMap::new(), "at-1").await, Ok(2), "stream: {stream}");
+            let tools = probe_session(&*Listing::new(usize::MAX, LONG_LIST, stream), url, None, &BTreeMap::new(), None).await.unwrap();
             assert_eq!(tools[0]["description"].as_str().map(str::len), Some(LONG_LIST), "read whole, stream: {stream}");
-            let why = probe_session(&*Listing::new(usize::MAX, PROBE_MOST, stream), url, None, None).await.unwrap_err();
+            let why = probe_session(&*Listing::new(usize::MAX, PROBE_MOST, stream), url, None, &BTreeMap::new(), None).await.unwrap_err();
             assert_eq!(why, failure::too_long(url, pill_proto::MCP_PROXY_REPLY_MOST), "stream: {stream}");
             assert_eq!(PostFailure::of(&why), PostFailure::Body);
         }
         // To the byte: a body of the bound is read, one more is refused.
         for (len, taken) in [(PROBE_MOST, true), (PROBE_MOST + 1, false)] {
-            let posted = mcp_post(&Padded(len), url, None, None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), PROBE_MOST).await;
+            let posted = mcp_post(&Padded(len), url, None, &BTreeMap::new(), None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), PROBE_MOST).await;
             assert_eq!(posted.is_ok(), taken, "{len} bytes: {:?}", posted.err());
         }
     }
@@ -2301,11 +2363,11 @@ pub(crate) mod tests {
         let url = "https://mcp.example.com/mcp";
         // 400 KiB a page: full within the third. 2,000 tools a page: too.
         let (wordy, many) = (Endless::new(8, 50 * 1024), Endless::new(2_000, 0));
-        let tools = probe_session(&wordy, url, None, None).await.unwrap();
+        let tools = probe_session(&wordy, url, None, &BTreeMap::new(), None).await.unwrap();
         let kept: usize = tools.iter().map(|tool| tool.to_string().len()).sum();
         assert!(kept <= TOOLS_CACHE_BYTES_MOST && kept > TOOLS_CACHE_BYTES_MOST - 60 * 1024, "{kept} bytes kept");
         assert_eq!(tools.len(), 20, "past two pages, short of three");
-        assert_eq!(probe_tools(&many, url, "at-1").await, Ok(TOOLS_KEPT_MOST as u64));
+        assert_eq!(probe_tools(&many, url, &BTreeMap::new(), "at-1").await, Ok(TOOLS_KEPT_MOST as u64));
         for server in [&wordy, &many] {
             assert_eq!((server.asked("tools/list"), server.asked("DELETE")), (3, 1), "asked no further, its session ended");
         }
@@ -2316,7 +2378,7 @@ pub(crate) mod tests {
         for (name, called) in [("t0", 1), ("t23", 0)] {
             let server = Endless::new(8, 50 * 1024);
             let check = pill_plugin::integration::McpTestTool { name: name.into(), arguments: serde_json::Map::new() };
-            let said = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), Some((&check, &policy))).await;
+            let said = probe_session(&server, url, Some(McpAuth::api_key("x-api-key", "good-key-123")), &BTreeMap::new(), Some((&check, &policy))).await;
             assert_eq!((said.is_ok(), server.asked("tools/call")), (called == 1, called), "{name}: {:?}", said.err());
         }
     }
@@ -2416,6 +2478,7 @@ pub(crate) mod tests {
             started_tier: None,
             mode: CallbackMode::Hub,
             mcp_url: "https://mcp.example.com/mcp".into(),
+            headers: BTreeMap::new(),
             bundle_urls: Vec::new(),
             bundle_resources: Vec::new(),
             start,

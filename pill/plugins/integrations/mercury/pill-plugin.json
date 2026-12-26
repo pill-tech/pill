@@ -84,6 +84,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read balances, transactions and statements", "See recipients and approval requests"],
+      "standard": ["Read balances, transactions and statements", "Request payments, transfers and new recipients, for approval in Mercury", "Cancel approval requests", "Change transactions, categories, budgets, receipts and reimbursements"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

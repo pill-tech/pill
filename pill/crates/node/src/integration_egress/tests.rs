@@ -48,9 +48,11 @@ fn test_net(upstream: SocketAddr) -> Arc<TestNet> {
     })
 }
 
-/// What a test sends through a tunnel: a TLS handshake record's head
-/// (handshake, TLS 1.0 record version), then `ping`.
-const TLS_PING: &[u8; 7] = b"\x16\x03\x01ping";
+/// What a test sends through a tunnel: a ClientHello for `host`, then
+/// `ping`.
+fn tls_ping(host: &str) -> Vec<u8> {
+    [pill_proto::client_hello::for_tests(Some(host), &[], 1 << 14), b"ping".to_vec()].concat()
+}
 
 /// An upstream that counts every byte it is sent and answers none.
 async fn counting_upstream() -> (SocketAddr, Arc<AtomicUsize>) {
@@ -255,11 +257,12 @@ async fn an_allowed_host_is_tunnelled_on_443_and_forwarded_on_80_in_origin_form(
     for host in ["api.example.com", "s3.us-east-1.amazonaws.com"] {
         let (head, mut stream) = ask(port, &format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n")).await;
         assert_eq!(status(&head), 200, "{host}: {head}");
-        // A TLS handshake record's head first: a tunnel carries TLS alone.
-        stream.write_all(TLS_PING).await.unwrap();
-        let mut back = [0u8; TLS_PING.len()];
+        // A ClientHello for the host first: a tunnel carries TLS to it alone.
+        let ping = tls_ping(host);
+        stream.write_all(&ping).await.unwrap();
+        let mut back = vec![0u8; ping.len()];
         tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut back)).await.unwrap().unwrap();
-        assert_eq!(&back, TLS_PING, "bytes pass both ways");
+        assert_eq!(back, ping, "bytes pass both ways");
     }
     assert_eq!(*net.dialed.lock().unwrap(), vec![SocketAddr::new(PUBLIC, 443); 2], "the checked, pinned address");
 
@@ -339,21 +342,54 @@ async fn a_tunnel_carries_tls_alone_and_a_cleartext_request_in_it_never_leaves()
     stream.shutdown().await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(got.load(Ordering::SeqCst), 0, "not one byte of a cleartext request reached the host");
-    // A TLS handshake's head goes through, whole.
+    // A ClientHello goes through whole, in the pieces it comes in.
     let (head, mut stream) = ask(port, "CONNECT api.example.com:443 HTTP/1.1\r\n\r\n").await;
     assert_eq!(status(&head), 200, "{head}");
-    stream.write_all(TLS_PING).await.unwrap();
+    let ping = tls_ping("API.example.com");
+    let (first, rest) = ping.split_at(40);
+    stream.write_all(first).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(got.load(Ordering::SeqCst), 0, "nothing of it is sent on before it is read whole");
+    stream.write_all(rest).await.unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while got.load(Ordering::SeqCst) < TLS_PING.len() && tokio::time::Instant::now() < deadline {
+    while got.load(Ordering::SeqCst) < ping.len() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(got.load(Ordering::SeqCst), TLS_PING.len(), "the record's head and what follows it");
+    assert_eq!(got.load(Ordering::SeqCst), ping.len(), "the hello and what follows it");
 }
 
-#[test]
-fn a_tls_handshake_records_head_is_told_from_anything_else() {
-    assert!(tls_handshake_record(b"\x16\x03\x01") && tls_handshake_record(b"\x16\x03\x00") && tls_handshake_record(b"\x16\x03\x04"));
-    assert!(!tls_handshake_record(b"GET") && !tls_handshake_record(b"\x16\x03\x05") && !tls_handshake_record(b"\x17\x03\x03") && !tls_handshake_record(b"\x16\x02\x01"));
+/// H-5: a tunnel opened for a host the run may reach carries TLS to that host
+/// alone. Another named in the ClientHello (behind the same CDN address),
+/// none, or a hidden one ends it, and not one byte of it leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tunnel_carries_tls_to_the_host_it_was_opened_for_alone() {
+    use pill_proto::client_hello::for_tests;
+    let (upstream, got) = counting_upstream().await;
+    let egress = proxy(&["api.example.com", "*.cdn.example.com"], test_net(upstream));
+    let port = egress.port().unwrap();
+    let whole = 1 << 14;
+    let mut cut_short = for_tests(Some("api.example.com"), &[], whole);
+    cut_short.truncate(cut_short.len() - 1);
+    for (what, sent) in [
+        ("another host", for_tests(Some("evil.example.net"), &[], whole)),
+        ("another host the run may reach", for_tests(Some("a.cdn.example.com"), &[], whole)),
+        ("a host under it", for_tests(Some("x.api.example.com"), &[], whole)),
+        ("another host, a byte a record", for_tests(Some("evil.example.net"), &[], 1)),
+        ("no host", for_tests(None, &[(43, vec![2, 3, 4])], whole)),
+        ("an encrypted hello", for_tests(Some("api.example.com"), &[(0xfe0d, vec![0; 64])], whole)),
+        ("a malformed server_name", for_tests(None, &[(0, vec![0, 0])], whole)),
+        ("one cut short", cut_short),
+    ] {
+        let (head, mut stream) = ask(port, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n").await;
+        assert_eq!(status(&head), 200, "{what}: {head}");
+        stream.write_all(&sent).await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut byte = [0u8; 1];
+        let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await.expect("the tunnel ends at once");
+        assert!(matches!(ended, Ok(0) | Err(_)), "{what}: {ended:?}");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(got.load(Ordering::SeqCst), 0, "not one byte reached the shared address");
 }
 
 #[test]
@@ -1044,9 +1080,10 @@ fn probe_child() {
                         }
                         let code = status(&String::from_utf8_lossy(&head));
                         if code == 200 {
-                            stream.write_all(TLS_PING).unwrap();
-                            let mut back = [0u8; TLS_PING.len()];
-                            let echoed = stream.read_exact(&mut back).is_ok() && back == *TLS_PING;
+                            let ping = tls_ping(target);
+                            stream.write_all(&ping).unwrap();
+                            let mut back = vec![0u8; ping.len()];
+                            let echoed = stream.read_exact(&mut back).is_ok() && back == ping;
                             format!("{code}{}", if echoed { "+echo" } else { "" })
                         } else {
                             code.to_string()

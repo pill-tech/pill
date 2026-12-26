@@ -226,3 +226,50 @@ async fn the_real_harnesses_are_installed_by_their_own_commands() {
     node.stop();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Asked for no more than before, a node touches none of the harnesses' other
+/// folders and says nothing of them; asked for more, it says them and the
+/// apps, beside what it always said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_folders_of_sessions_are_looked_for_only_when_asked() {
+    let scratch = Scratch::new("setup-more");
+    let home = scratch.dir.join("home");
+    let id = |n: usize| format!("0199a213-81a0-7800-8aa0-{n:012}");
+    for (at, n) in [(".claude", 0), (".claude-work", 1)] {
+        let path = home.join(at).join("projects/-work").join(format!("{}.jsonl", id(n)));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}\n").unwrap();
+    }
+    let settings = home.join(".t3/userdata/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "{}").unwrap();
+    // Older than its last write, so any read of it moves it.
+    let read_at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    std::fs::File::options().write(true).open(&settings).unwrap().set_times(std::fs::FileTimes::new().set_accessed(read_at)).unwrap();
+    let last_read = || std::fs::metadata(&settings).unwrap().accessed().unwrap();
+
+    let hub = Hub::start().await;
+    let node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[]);
+    hub.hellos(1, SOON).await;
+    let claude = HarnessSettings {
+        harness: "claude-code".into(),
+        sessions: Some(SessionShape { folder: "~/.claude/projects".into(), files: "*/{id}.jsonl".into(), ..SessionShape::default() }),
+        setup: Some(HarnessSetup { command: format!("no-such-{}", std::process::id()), ..HarnessSetup::default() }),
+        ..HarnessSettings::default()
+    };
+    assert!(hub.order("settings-1", &HubFrame::Settings(Settings { id: "settings-1".into(), harnesses: vec![claude], ..Settings::default() })).await.ok);
+
+    let before = look(&hub, "look-1").await;
+    assert_eq!(before.harnesses[0].sessions.as_ref().unwrap().count, 1);
+    assert!(before.harnesses[0].sessions_extra.is_empty() && before.apps.is_empty(), "{before:?}");
+    assert_eq!(last_read(), read_at, "T3 Code's settings were not read");
+
+    assert!(hub.send(&HubFrame::LookAround(LookAround { id: "look-2".into(), more_sessions: true, ..LookAround::default() })));
+    let after = hub.wait("found for look-2", SOON, |seen| seen.found.get("look-2").cloned()).await;
+    assert_eq!(after.harnesses[0].sessions, before.harnesses[0].sessions, "its own folder is said as it was");
+    let extra = &after.harnesses[0].sessions_extra;
+    assert_eq!(extra.len(), 1, "{after:?}");
+    assert_eq!((extra[0].folder.as_str(), extra[0].via.as_deref(), extra[0].count), ("~/.claude-work/projects", Some("~/.claude-work"), 1));
+    assert_eq!(after.apps, ["T3 Code"]);
+    drop(node);
+}

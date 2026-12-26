@@ -5,8 +5,7 @@
 import { lazy } from "solid-js";
 import type { DeliverableAdapter, DeliverableCapabilities } from "./adapterContract";
 import { officeAdapter } from "./office/officeAdapter";
-import { bareMime, deliverableExt, extensionOf } from "./office/officeFormats";
-import type { ExtSubject } from "./office/officeFormats";
+import { bareMime, extensionOf } from "./office/officeFormats";
 
 export { extensionOf };
 
@@ -74,11 +73,5 @@ export function resolveDeliverableAdapter(mime: string, nameOrExt = ""): Deliver
   }
   return fallbackAdapter;
 }
-
-/** Whether nothing here draws a file, so it opens on the fallback card: read off its name and type, before it opens. */
-export const hasNoPreview = (d: ExtSubject): boolean => {
-  const ext = deliverableExt(d);
-  return resolveDeliverableAdapter(d.media_type, ext ? `.${ext}` : "").id === fallbackAdapter.id;
-};
 
 registerDeliverableAdapters(officeAdapter);

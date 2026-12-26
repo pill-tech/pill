@@ -162,6 +162,7 @@ fn plan() -> RemotePlan {
         integration: "run-cloud".into(),
         server_name: None,
         url: "https://mcp.run.cloud/mcp".into(),
+        headers: Default::default(),
         token_key: pill_hub::remote_mcp::token_key("run-cloud", None),
         tier: CapabilityTier::Standard,
         auth: pill_hub::integrations::RemoteMcpAuth { signs_in: false, enforcement: pill_plugin::integration::ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None },

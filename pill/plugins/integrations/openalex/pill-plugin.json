@@ -81,6 +81,8 @@
       "read_only_enforcement": "tool_annotations"
     }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "OpenAlex (hosted): search works, authors, institutions and topics; resolve references; follow citations.",
     "recommend_when": "Use for literature research: search papers by topic, author or venue, resolve messy reference lists to real works, follow who cites what, and count or group works. Not for full-text PDFs, or for the member's own reference library (Zotero).",

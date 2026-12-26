@@ -690,7 +690,7 @@ pub const SETTINGS_PROPOSE_OPAQUE_ARGS: &str = "As that command's own tool takes
 /// tools' own, in place of their whole schemas. Display only: each is read
 /// as before ([`argument_schemas`]).
 pub const PROJECT_PROPOSE_OPAQUE: &[(&str, &str)] = &[
-    ("icon", "As project_set_icon takes it."),
+    ("icon", "{kind: glyph, glyph: folder}, or {kind: picture, at} from `picture_upload`."),
     ("hive", "{model: {model, harness?, effort?}, why?, at_once?}"),
     ("workhorse", "As `hive`; left out, 3 at once."),
     ("metadata", "All you learned, for its setup discussion (object or text), as project_create takes it: no secrets, none from a sealed side."),
@@ -1211,6 +1211,7 @@ const CURATED: &[(&str, &str)] = &[
     ("thing_unlink", "Unlink a task from a thing"),
     ("thing_report", "Report on a thing"),
     ("secret_intake_link", "Make a one-use secret form link"),
+    ("secret_store", "Keep a credential in the vault"),
     ("secret_totp_code", "Read a vaulted TOTP code"),
     ("secret_card_fill", "Fill a vaulted card's field"),
     ("secret_login_fill", "Fill a vaulted login's field"),
@@ -2663,6 +2664,10 @@ pub const WORKER_TOOLS: &[&str] = &[
     // thread that only reads (`READS_ONLY_HELD`).
     crate::integrations::git_forge::SNAPSHOT_TOOL,
     crate::integrations::git_forge::REFRESH_TOOL,
+    // NI-W5: an email or invite the member approved in Inbox, sent once by
+    // the hub exactly as approved (held from a thread that only reads,
+    // `READS_ONLY_HELD`).
+    crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL,
     // Deliverables, co-edited (`deliverables.rs`): inspected and compared
     // (reads), patched and proposed, and a revision committed from its
     // bytes, from a cloud sandbox too (never offered to a thread that only
@@ -2815,6 +2820,10 @@ pub const WORKER_TOOLS: &[&str] = &[
     "secret_intake_link",
     "secret_totp_code",
     "secret_card_fill",
+    // A credential an agent made, kept there (AVW-1), only on a hub that
+    // offers it ([`Catalog::without_agent_vault_writes`]); never a reader's
+    // (`READS_ONLY_HELD`).
+    crate::vault_store::TOOL,
     // A login's field (VS-1), origin-pinned to its own https sites.
     "secret_login_fill",
     // Another project's Hive, told what bears on it: a discussion opened
@@ -2986,6 +2995,8 @@ pub const OWNER_ONLY_TOOLS: &[&str] = &[
 /// too ([`READS_ONLY_REFUSED`]), by name or through `tool_run`, and its
 /// prompt names none of them (`prompt::Exposed::held_to_reads_only`).
 pub const READS_ONLY_HELD: &[&str] = &[
+    // A credential kept in the owner's vault (AVW-1).
+    crate::vault_store::TOOL,
     "deliverable_register",
     crate::deliverables::COMMIT,
     "deliverable_pin",
@@ -3005,6 +3016,8 @@ pub const READS_ONLY_HELD: &[&str] = &[
     // commits a deliverable's revision.
     crate::integrations::git_forge::SNAPSHOT_TOOL,
     crate::integrations::git_forge::REFRESH_TOOL,
+    // Nor does it send an approved email or invite.
+    crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL,
     // Nor does it add a deliverable's revision, settle a proposal, leave
     // or discard a note, or archive one.
     "deliverable_commit_revision",
@@ -3176,6 +3189,8 @@ pub const APPDROP_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"t
 /// Why a thread that only reads is refused `integration_pr_snapshot` or
 /// `integration_pr_refresh`: each commits a pull request card's revision.
 pub const PR_CARD_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it keeps no pull request card and fetches none again (each commits a revision); read a card that is there (`deliverable_inspect`), or flag what it needs to your own Hive (ask_raise or board_post)"}"#;
+/// Why a thread that only reads is refused `integration_outward_send`.
+pub const OUTWARD_SEND_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it sends no email or invite, approved or not; flag what should go out to your own Hive (ask_raise or board_post)"}"#;
 
 /// Whether an `ask_raise`'s arguments name any deliverable to pin. None, a
 /// null and an empty list name none; anything else does, so what cannot be
@@ -3231,6 +3246,9 @@ pub const CARDS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"thi
 /// something (NI-W7).
 pub const RENDER_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may estimate renders and read them (`media_render_estimate`, `media_render_status`), never start, update or cancel one"}"#;
 
+/// Why a thread that only reads is refused `secret_store` (AVW-1).
+pub const VAULT_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it keeps no secret in the vault; hand that to a role that writes, or flag it to your own Hive (ask_raise or board_post)"}"#;
+
 /// The tools of the composer's prompt snippets (C12), a thread's only on a
 /// hub that offers them (`pill_proto::composer::SYNCED_SNIPPETS_FEATURE`):
 /// on any other they are in no list ([`Catalog::without_synced_snippets`]),
@@ -3269,6 +3287,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         APPDROP_READS_ONLY_REFUSED
     } else if crate::integrations::git_forge::TOOLS.contains(&tool) {
         PR_CARD_READS_ONLY_REFUSED
+    } else if tool == crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL {
+        OUTWARD_SEND_READS_ONLY_REFUSED
     } else if matches!(tool, "resource_take" | "resource_give_back" | "board_channel_pref") {
         READS_ONLY_CHANGE_REFUSED
     } else if tool == "node_remote_commands_configure" {
@@ -3283,6 +3303,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         FILES_WRITE_READS_ONLY_REFUSED
     } else if crate::integrations::media_render::WRITE_TOOLS.contains(&tool) {
         RENDER_READS_ONLY_REFUSED
+    } else if tool == crate::vault_store::TOOL {
+        VAULT_READS_ONLY_REFUSED
     } else if tool == "thread_rewind" {
         REWIND_READS_ONLY_REFUSED
     } else if SNIPPET_TOOLS.contains(&tool) {
@@ -4292,7 +4314,8 @@ const LEXICON: &[(&str, &[&str])] = &[
     ("prioritize", &["rank"]),
     ("first", &["rank"]),
     ("top", &["rank"]),
-    ("order", &["rank"]),
+    ("order", &["rank", "reorder"]),
+    ("sort", &["rank", "reorder"]),
     ("reorder", &["rank"]),
     ("pause", &["park", "hold", "pause"]),
     ("suspend", &["park", "hold", "pause"]),
@@ -4311,6 +4334,7 @@ const LEXICON: &[(&str, &[&str])] = &[
     ("finished", &["closed", "complete", "close"]),
     ("completed", &["closed", "complete", "close"]),
     ("done", &["closed", "complete", "close"]),
+    ("finish", &["complete", "close"]),
     ("recipe", &["playbook"]),
     ("workflow", &["playbook"]),
     ("template", &["playbook"]),
@@ -4451,6 +4475,23 @@ const LEXICON: &[(&str, &[&str])] = &[
     ("versions", &["fleet_status", "harness_versions", "page_add_version"]),
     ("fleet", &["fleet_status"]),
     ("managed", &["agent_node_list", "agent_node"]),
+    ("suggest", &["propose"]),
+    ("save", &["commit", "save", "write"]),
+    ("publish", &["publish", "upsert"]),
+    ("undo", &["restore", "revert", "undo"]),
+    ("rollback", &["restore", "revert"]),
+    ("checkpoint", &["restore"]),
+    ("unpark", &["resume"]),
+    ("continue", &["handoff", "resume"]),
+    ("migrate", &["handoff", "move"]),
+    ("fresh", &["rotate"]),
+    ("holder", &["leases"]),
+    ("holds", &["leases"]),
+    ("unpair", &["revoke"]),
+    ("disconnect", &["revoke", "unlink", "remove"]),
+    ("operation", &["op"]),
+    ("activity", &["stats"]),
+    ("throughput", &["stats"]),
 ];
 
 /// The name parts a query's word at `at` means in other words
@@ -5550,8 +5591,8 @@ fn waits_long(tool: &str, args: &Value) -> bool {
     let wait = args.get("wait").and_then(Value::as_u64).is_some_and(|wait| wait > 0);
     let blocking = args.get("blocking").and_then(Value::as_bool);
     match tool {
-        "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL => true,
         crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
+        "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL | crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
         crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
@@ -5793,6 +5834,9 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // A pull request read whole from its forge (several calls, and a
         // profile's token asked of its machine first) may take a minute.
         crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
+        // An approved email or invite sent on the machine that keeps its
+        // integration, as `integration_exec` runs there.
+        crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
         // A file of up to 64 MiB carried into the thread's folder a chunk
         // at a time (`crate::file_save`) may take minutes.
         crate::file_save::ATTACHMENT_SAVE | crate::file_save::FILES_SAVE_FROM_NODE | crate::file_save::WIKI_ASSET_SAVE | crate::deliverables::SAVE => true,
@@ -6069,6 +6113,66 @@ pub(crate) fn command_note(tool: &str, applied: &pill_proto::Applied) -> Option<
     answer_note(tool, &applied.output).map(|note| (note.to_owned(), false))
 }
 
+/// The provider a thread's `sandbox_provider.update` gives the heavy jobs
+/// to with no word of how big one may be: what [`larger_jobs_note`] is
+/// said of. None for any other call.
+fn heavy_jobs_given(command: &str, arguments: &Value) -> Option<pill_proto::SandboxProviderId> {
+    if command != "sandbox_provider.update" {
+        return None;
+    }
+    match crate::tool_args::command(command, arguments.clone()) {
+        Ok(Command::SandboxProviderUpdate(a)) if a.use_for_heavy_jobs == Some(true) && !a.sets_linux_sizing() => Some(a.provider),
+        _ => None,
+    }
+}
+
+/// The most sizes [`larger_jobs_note`] names.
+const LARGER_SIZES_SAID: usize = 8;
+
+/// What a thread that gives a provider the heavy jobs is told of how big
+/// one may be there: its max job size as it is, and that the thread may
+/// propose a larger one (the owner's to approve). None where the member set
+/// a Linux ceiling already, or the provider offers nothing past its own.
+fn larger_jobs_note(provider: &pill_proto::SandboxProvider) -> Option<String> {
+    let sizing = &provider.sizing;
+    if sizing.max_size.is_some() || sizing.max_vcpu.is_some() || sizing.max_ram_gb.is_some() {
+        return None;
+    }
+    let res = provider.effective_resources();
+    let (vcpu, ram) = (provider.effective_max_vcpu(), provider.effective_max_ram_gb());
+    let mut larger: Vec<_> = res.sizes.iter().filter(|s| vcpu.is_some_and(|now| s.vcpu > now) || ram.is_some_and(|now| s.ram_gb > now)).collect();
+    larger.sort_by_key(|s| (s.vcpu, s.ram_gb));
+    let mut ways = Vec::new();
+    if let Some(largest) = larger.last() {
+        // The largest ones, where it names more than are said.
+        let names: Vec<String> = larger[larger.len().saturating_sub(LARGER_SIZES_SAID)..].iter().map(|s| format!("`{}`", s.name)).collect();
+        ways.push(format!("`max_size` ({}; the largest is {}c/{}G)", names.join(", "), largest.vcpu, largest.ram_gb));
+    }
+    // A number with no ceiling now is refused until one is set.
+    for (most, now, field, unit) in [(res.max_vcpu, vcpu, "max_vcpu", ""), (res.max_ram_gb, ram, "max_ram_gb", " GiB")] {
+        if let Some(most) = most.filter(|most| now.is_none_or(|now| *most > now)) {
+            ways.push(format!("`{field}` (up to {most}{unit})"));
+        }
+    }
+    if ways.is_empty() {
+        return None;
+    }
+    let name = provider.name.split_whitespace().collect::<Vec<_>>().join(" ").replace('`', "'");
+    Some(format!(
+        "One heavy job on `{name}` may be at most {} now. If jobs need more, propose {} with `sandbox_provider_update`: the owner approves it in Inbox.",
+        provider.max_job_words(),
+        ways.join(" or ")
+    ))
+}
+
+/// Adds `note` to an answer, after the one it has, if any.
+fn add_note(answer: &mut Value, note: &str) {
+    answer["note"] = match answer["note"].as_str() {
+        Some(said) => json!(format!("{said} {note}")),
+        None => json!(note),
+    };
+}
+
 /// `job_start(wait_ms)`'s answer, extended by how its wait ended (`said`,
 /// `Ops::wait_job`'s). A retry given back ([`retry_note`], `deduped`) keeps
 /// saying so: a still-running `note` follows the retry's, never replaces
@@ -6314,6 +6418,16 @@ impl Catalog {
             }
             unsaid(&mut tool.input);
         }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The tools of a hub that does not offer agents' vault writes (AVW-1):
+    /// `secret_store` is neither listed, found with `tool_find`, nor run.
+    pub fn without_agent_vault_writes(mut self) -> Catalog {
+        self.list.retain(|tool| tool.name != crate::vault_store::TOOL);
+        self.commands.remove(crate::vault_store::TOOL);
+        self.schemas.remove(crate::vault_store::TOOL);
         self.digest = digest_of(&self.list);
         self
     }
@@ -7993,6 +8107,7 @@ impl Tools {
         let watch = (frame.tool == "thread_ask_peer" && arguments["blocking"] == json!(true)).then(|| self.peer_waits.watch(&frame.thread, &frame.call));
         // HM-7: a checked write's arguments, kept for its advisories.
         let checked = crate::collision::CHECKED.contains(&frame.tool.as_str()).then(|| arguments.clone());
+        let heavy_jobs_to = heavy_jobs_given(command, &arguments);
         // Boxed: a command's send (an answer the hub finishes, many asks at
         // once) is a deep future, kept off the worker thread's stack.
         let sent = Box::pin(self.way.send(actor, Some(id), command, arguments, Vec::new())).await;
@@ -8112,6 +8227,14 @@ impl Tools {
                     if let Some(asked) = checked.filter(|_| !(deduped && frame.tool == "ask_raise")) {
                         crate::collision::attach(&self.way.record, &self.way.remembered, &frame.thread, &frame.tool, asked, &mut answer).await;
                     }
+                    // Heavy jobs given to a provider, done or asked, with
+                    // no word of how big one may be: told what it is held
+                    // to, never raised for it.
+                    if let (Some(provider), pill_proto::Output::Done | pill_proto::Output::Raised { .. }) = (&heavy_jobs_to, output) {
+                        if let Some(note) = self.larger_jobs_note_for(&frame.thread, provider).await {
+                            add_note(&mut answer, &note);
+                        }
+                    }
                     if id_ignored {
                         answer["id_ignored"] = json!(true);
                     }
@@ -8188,6 +8311,11 @@ impl Tools {
     /// does: the same call sent again is done once.
     pub(crate) async fn run_for_socket(&self, thread: &ThreadId, read: bool, name: &str, arguments: Value, call: String) -> (String, Option<String>) {
         let tool = tool_name(name);
+        // A credential on a command line is in the thread's transcript, and
+        // told to every program beside it (AVW-1).
+        if tool == crate::vault_store::TOOL && self.commands.contains_key(&tool) {
+            return (String::new(), Some(crate::vault_store::NEVER_FROM_A_SHELL.to_owned()));
+        }
         let named = if read { self.reads.get(&tool) } else { self.commands.get(&tool) };
         if named.copied() != Some(name) {
             return (String::new(), Some(format!("`{tool}` is not one of this thread's tools")));
@@ -8208,6 +8336,19 @@ impl Tools {
     async fn thread_row(&self, thread: &ThreadId) -> Option<pill_proto::Thread> {
         let id = thread.clone();
         self.way.record.read_fast(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.ok().flatten()
+    }
+
+    /// [`larger_jobs_note`] of `provider` as `thread` may read it: nothing
+    /// of one its work does not reach, as of one not there.
+    async fn larger_jobs_note_for(&self, thread: &ThreadId, provider: &pill_proto::SandboxProviderId) -> Option<String> {
+        let (thread, provider) = (thread.clone(), provider.clone());
+        let read = self.way.record.read_fast(move |store| {
+            let Some(row) = store.find::<pill_proto::Thread>(thread.as_str())? else { return Ok(None) };
+            let Some(workspace) = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)? else { return Ok(None) };
+            let reaching = crate::reach::reaching(store, &row)?;
+            Ok(workspace.sandbox_providers.into_iter().find(|p| p.id == provider && pill_proto::targets::provider_covers(Some(&reaching), p)))
+        });
+        read.await.ok().flatten().as_ref().and_then(larger_jobs_note)
     }
 
     /// Holds a blocking `thread_ask_peer` call until its question is
@@ -9833,6 +9974,60 @@ mod tests {
         assert_eq!(command_note("item_close", &applied(Output::Done, Vec::new())), None);
     }
 
+    /// Heavy jobs given to a provider with no word of how big one may be:
+    /// the thread is told what one is held to now, and what it may propose.
+    /// Nothing where the member set a ceiling, or there is nothing larger.
+    #[test]
+    fn a_provider_given_heavy_jobs_says_what_larger_ones_it_offers() {
+        let provider = |plugin: &str, more: Value| -> pill_proto::SandboxProvider {
+            let mut row = json!({ "id": "sbx_01JD0000000000000000000000", "name": "The `big`\n box", "kind": "integrated", "plugin": plugin, "added_at": 1 });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(row).unwrap()
+        };
+        // Named sizes alone (boat.dev): no number it would refuse is offered.
+        let note = larger_jobs_note(&provider("boat.dev", json!({}))).expect("boat.dev has larger sizes");
+        assert_eq!(note, "One heavy job on `The 'big' box` may be at most default · 4c/8G now. If jobs need more, propose `max_size` (`large`, `xlarge`; the largest is 16c/32G) with `sandbox_provider_update`: the owner approves it in Inbox.");
+        // Numbers too (modal.com).
+        let note = larger_jobs_note(&provider("modal.com", json!({}))).expect("modal.com has larger sizes");
+        assert!(note.contains("`max_size` (`large`, `xlarge`, `max`; the largest is 16c/32G) or `max_vcpu` (up to 16) or `max_ram_gb` (up to 32 GiB)"), "{note}");
+        // Numbers alone, with no default said: they are set first.
+        let note = larger_jobs_note(&provider("/opt/lab", json!({ "kind": "custom", "resources": { "max_vcpu": 32 } }))).expect("a ceiling to set");
+        assert!(note.contains("at most default now") && note.contains("propose `max_vcpu` (up to 32) with") && !note.contains("max_size") && !note.contains("max_ram_gb"), "{note}");
+        // Any Linux ceiling the member set stands: GPUs and macOS are none.
+        for set in [json!({ "max_size": "small" }), json!({ "max_vcpu": 2 }), json!({ "max_ram_gb": 4 })] {
+            assert_eq!(larger_jobs_note(&provider("modal.com", json!({ "sizing": set }))), None, "{set}");
+        }
+        assert!(larger_jobs_note(&provider("modal.com", json!({ "sizing": { "allow_gpu": true } }))).is_some());
+        // Nothing larger, nothing said of sizes, or Macs alone: no note.
+        for resources in [json!({ "sizes": [{ "name": "default", "vcpu": 2, "ram_gb": 4 }], "max_vcpu": 2 }), json!({}), json!({ "macos": { "vcpu": 12, "ram_gb": 16 } })] {
+            assert_eq!(larger_jobs_note(&provider("/opt/lab", json!({ "kind": "custom", "resources": resources }))), None, "{resources}");
+        }
+        // A plugin with many sizes: the largest few are named.
+        let many: Vec<Value> = (1..=40).map(|n| json!({ "name": format!("s{n}"), "vcpu": n, "ram_gb": n })).collect();
+        let note = larger_jobs_note(&provider("/opt/lab", json!({ "kind": "custom", "resources": { "sizes": many } }))).unwrap();
+        assert!(note.contains("`s33`") && note.contains("`s40`; the largest is 40c/40G") && !note.contains("`s32`"), "{note}");
+
+        let id = "sbx_01JD0000000000000000000000";
+        let given = |args: Value| heavy_jobs_given("sandbox_provider.update", &args).is_some();
+        assert!(given(json!({ "provider": id, "use_for_heavy_jobs": true, "max_jobs": 4 })));
+        for other in [
+            json!({ "provider": id, "use_for_heavy_jobs": false }),
+            json!({ "provider": id, "name": "Builds" }),
+            json!({ "provider": id, "use_for_heavy_jobs": true, "max_size": "" }),
+            json!({ "provider": id, "use_for_heavy_jobs": true, "max_vcpu": 0 }),
+            json!({ "use_for_heavy_jobs": true }),
+        ] {
+            assert!(!given(other.clone()), "{other}");
+        }
+        assert_eq!(heavy_jobs_given("sandbox_provider.add", &json!({ "provider": id, "use_for_heavy_jobs": true })), None);
+
+        // After a note already there, never in its place.
+        let mut answer = json!({ "output": {} });
+        add_note(&mut answer, "One.");
+        add_note(&mut answer, "Two.");
+        assert_eq!(answer["note"], "One. Two.");
+    }
+
     /// `job_start(wait_ms)` of a job given back as a retry keeps its retry
     /// `note` when its wait runs out (`still_running`'s own `note` follows
     /// it); a job started now, or one whose wait says no note, is told
@@ -11408,7 +11603,7 @@ mod tests {
         let label = |name: &str| all.iter().find(|tool| tool.name == name).and_then(|tool| tool.label.clone()).unwrap_or_else(|| panic!("{name}"));
         // Curated where the original words read as a manual or use a
         // retired term; else the original words.
-        for (name, said) in [("board_read", "Read the agent board"), ("thread_send", "Send a message to a thread"), ("thread_create", "Create a thread, in a project or outside any"), ("item_file", "File a task"), ("thread_register", "Register what this thread is doing"), ("recall_ask", "Ask Memory a question")] {
+        for (name, said) in [("board_read", "Read the agent board"), ("thread_send", "Send a message to a thread"), ("thread_create", "Create a thread, in a project or outside any"), ("item_file", "File a task"), ("thread_register", "Register what this thread is doing"), ("recall_ask", "Ask Memory a question"), ("sandbox_provider_update", "Change a sandbox provider in place")] {
             assert_eq!(label(name), said, "{name}");
         }
         let longest = all.iter().filter_map(|tool| tool.label.as_ref().map(|label| (label.chars().count(), tool.name.as_str()))).max().unwrap();
@@ -13066,6 +13261,92 @@ mod tests {
         let claim = listed_now.iter().find(|tool| tool.name == "item_claim").unwrap();
         assert_eq!(found["matches"], json!([{ "name": "item_claim", "description": blurb(claim), "core": true }]), "{found}");
         assert_eq!(found["note"], "`core: true`: in your list already, call it directly.", "{found}");
+    }
+
+    /// PB-4 Wave 3: plain words lead with the tool they mean, not one beside
+    /// it in its family, and a tool easily taken for another names the other
+    /// in its own words, so a reader of one is sent on to the right one.
+    #[test]
+    fn plain_words_lead_with_the_tool_meant_and_siblings_name_each_other() {
+        let every = all_registered();
+        for (query, wanted) in [
+            ("set the order of goals", "outcome_reorder"),
+            ("suggest a goal", "outcome_propose"),
+            ("unpark item", "item_resume"),
+            ("fresh session for a thread", "thread_rotate"),
+            ("continue thread on another machine", "thread_handoff"),
+            ("finish a board task", "board_task_complete"),
+            ("who holds board tasks", "board_leases"),
+            ("board activity numbers", "board_stats"),
+            ("publish a view", "sidebar_page_upsert"),
+            ("cancel a background operation", "op_cancel"),
+        ] {
+            let asked = Query::new(query);
+            let mut scored: Vec<(usize, &str)> = every.iter().map(|tool| (score_in(tool, &asked), tool.name.as_str())).collect();
+            scored.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.cmp(y)));
+            assert_eq!(scored[0].1, wanted, "{query}: {:?}", &scored[..4]);
+        }
+        for (tool, other) in [
+            ("board_read", "board_search"),
+            ("board_read", "board_stats"),
+            ("board_leases", "board_tasks"),
+            ("outcome_rank", "outcome_reorder"),
+            ("outcome_reorder", "outcome_rank"),
+            ("outcome_create", "outcome_propose"),
+            ("item_wait", "wait_add"),
+            ("item_resume", "wait_remove"),
+            ("item_batch", "item_file"),
+            ("thread_remove", "thread_archive"),
+            ("thread_archive", "thread_unarchive"),
+            ("thread_restore", "thread_unarchive"),
+            ("thread_compact", "thread_rotate"),
+            ("thread_handoff", "thread_create"),
+            ("thread_find", "threads_search"),
+            ("threads_search", "thread_find"),
+            ("consult_cancel", "op_cancel"),
+            ("recall_search", "recall_ask"),
+            ("deliverable_commit_revision", "deliverable_commit"),
+            ("deliverable_answer_review", "ask_answer"),
+            ("project_since_seen", "board_read"),
+            ("wiki_review_schedule_set", "wiki_review_start"),
+            ("assistant_routine_upsert", "routine_propose"),
+        ] {
+            let found = every.iter().find(|one| one.name == tool).unwrap_or_else(|| panic!("`{tool}` is no tool"));
+            assert!(every.iter().any(|one| one.name == other), "`{other}` is no tool");
+            assert!(found.description.contains(&format!("`{other}`")), "`{tool}` names `{other}`: {}", found.description);
+        }
+        // A setting only the owner turns applies at once on his direct word
+        // and is asked of him otherwise (`setting::by_thread`): said as it
+        // is, whole, never that it always asks. Approvals made to ask less
+        // are asked whatever his word (`setting::asks_less`). Idle
+        // compaction's (#51574) is held the same and does not say it: its
+        // own words leave no room for it under the 400 characters shown.
+        // Folder access is always asked of him, whatever his word
+        // (`pill_proto::hard_floor_always_asked`), so it never says it.
+        let unsaid = ["workspace_set_assistant_picture", "workspace_set_idle_compact", "workspace_set_folder_access"];
+        let settings: Vec<_> = every.iter().filter(|tool| tool.name.starts_with("workspace_set_") && !unsaid.contains(&tool.name.as_str())).collect();
+        assert_eq!(settings.len(), 15);
+        for tool in settings {
+            let ends = match tool.name.as_str() {
+                "workspace_set_asks_first" => "Call directly; asks the owner unless he said so, and always to ask less than now.",
+                _ => "Call directly; asks the owner unless he said so.",
+            };
+            assert!(tool.description.ends_with(ends), "`{}`: {}", tool.name, tool.description);
+        }
+        // Cutting a machine off interrupts work and applies at once too: the
+        // owner is asked first.
+        for name in ["node_turn_off", "node_revoke"] {
+            let found = every.iter().find(|one| one.name == name).unwrap();
+            assert!(found.description.ends_with("Ask the owner first (`ask_raise`) unless just confirmed."), "`{name}`: {}", found.description);
+        }
+        // Several steps in one call, never steered away from.
+        let moves = every.iter().find(|one| one.name == "board_task_move").unwrap();
+        assert!(moves.description.contains("Does all of these in one call; the single-step `board_task_*` tools do the same."), "{}", moves.description);
+        // Asked for only where it can be granted: one connected already.
+        let access = every.iter().find(|one| one.name == "integration_request_access").unwrap();
+        assert!(access.description.contains("Never one not connected yet: suggest connecting it."), "{}", access.description);
+        let drop = every.iter().find(|one| one.name == "item_drop").unwrap();
+        assert!(drop.description.contains("Ask the owner first (`ask_raise`)"), "{}", drop.description);
     }
 
     /// Hill-Climb Wave 5A gate: any tool the hub serves (from all four of

@@ -45,6 +45,7 @@ fn request(dir: &Path, bare: bool) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: String::new(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

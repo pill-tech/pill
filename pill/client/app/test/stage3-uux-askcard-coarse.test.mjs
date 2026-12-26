@@ -444,14 +444,13 @@ const VIEW_ORIGIN = (keep = false, view = "Open bugs", task = "Triage the stale 
  * away after, unless `keep`), and the bar is read at the top of the scroll, half way and at its end: docked on the
  * pane's foot each time (sticky on a desktop's and an iPad's frame), and at the end 56px or more under the last of the
  * ask's words (24px of the ask's gap and 36px of the bar's margin). `flush` is the pane's bottom less the bar's, `over`
- * how far the pane scrolls past its height, `edges` the bar's left and right less the head row's (Back and the
- * stepper), `center` the bar's middle less the pane's.
+ * how far the pane scrolls past its height, `edges` the bar's left and right less the pane's (its client box),
+ * `center` the bar's middle less the pane's.
  */
 const FOOT = (tall = 0, keep = false) => `(async () => {
   const main = document.querySelector('.main.akv[data-ask]');
   const a = main?.querySelector(':scope > .akv-a');
   const akb = a?.querySelector(':scope > .akb');
-  const nav = main?.querySelector(':scope > .akv-nav');
   if (!main || !akb) return null;
   const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -472,11 +471,11 @@ const FOOT = (tall = 0, keep = false) => `(async () => {
     };
     const s = getComputedStyle(akb), ms = getComputedStyle(main);
     const end = main.scrollHeight - main.clientHeight;
-    const n = nav?.getBoundingClientRect(), b = akb.getBoundingClientRect(), m0 = main.getBoundingClientRect();
+    const b = akb.getBoundingClientRect(), m0 = main.getBoundingClientRect();
     const out = {
       main: ms.display, position: s.position, over: main.scrollHeight - main.clientHeight,
       radius: [s.borderBottomLeftRadius, s.borderBottomRightRadius],
-      edges: n ? [r1(b.left - n.left), r1(b.right - n.right)] : null,
+      edges: [r1(b.left - (m0.left + main.clientLeft)), r1(b.right - (m0.left + main.clientLeft + main.clientWidth))],
       // The bar's middle against the pane's (its client box: no scrollbar on a short ask).
       center: r1(b.left + b.width / 2 - (m0.left + main.clientLeft + main.clientWidth / 2)),
       at: [await read(0)],
@@ -528,7 +527,7 @@ const EDGE = (pane, bar, box, tall = 0, keep = false, at = 'foot') => `(async ()
     const end = main.scrollHeight - main.clientHeight;
     const m = main.getBoundingClientRect(), b = foot.getBoundingClientRect();
     const mid = m.left + main.clientLeft + main.clientWidth / 2;
-    const a = main.querySelector(':scope > .akv-a')?.getBoundingClientRect();
+    const a = main.querySelector(':scope > .akv-a > .akv-h')?.getBoundingClientRect();
     const h = main.querySelector('.akv-pt:last-child > .akq-h')?.getBoundingClientRect();
     const qb = main.querySelector('.akv-pt:last-child > .akq-b')?.getBoundingClientRect();
     const col = main.querySelector(':scope > .akv-a');
@@ -819,7 +818,7 @@ for (const cell of CELLS) {
 
       // The answer bar on the pane's foot whatever the ask's length (owner's visual sign-off, 20 Dec 2026): a short
       // ask's bar meets the pane's foot with nothing to scroll; on a desktop's and an iPad's frame it stays docked
-      // (sticky, square at its foot, as wide as the head row), and a tall ask keeps it on the foot from the top of the
+      // (sticky, square at its foot, end to end across the pane), and a tall ask keeps it on the foot from the top of the
       // scroll to its end, 56px or more under the ask's words there (the phone's ends the ask, on the foot at the end).
       // The tall ask's end is pictured, then put back.
       const foot = async (w, cell, mode) => {
@@ -833,7 +832,7 @@ for (const cell of CELLS) {
         if (w > 600) {
           assert.equal(f.position, "sticky", `${what}: the bar docked ${J(f)}`);
           assert.deepEqual(f.radius.map(parseFloat), [0, 0], `${what}: the bar square at its foot ${J(f)}`);
-          assert.ok(f.edges && Math.abs(f.edges[0]) <= 1 && Math.abs(f.edges[1]) <= 1, `${what}: the bar as wide as the head row ${J(f)}`);
+          assert.ok(Math.abs(f.edges[0]) <= 1 && Math.abs(f.edges[1]) <= 1, `${what}: the bar end to end across the pane ${J(f)}`);
           assert.ok(Math.abs(f.center) <= 2, `${what}: the bar centred in the pane ${J(f)}`);
         }
         const t = await app.run(FOOT(1600, true));

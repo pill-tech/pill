@@ -2613,7 +2613,7 @@ fn a_project_thread_is_told_its_roles_the_rules_page_the_playbooks_and_the_node_
         assert_eq!(told.rules.last(), Some(&said), "{:?}", told.rules);
         assert_eq!(told.rules.iter().filter(|rule| rule.starts_with("Show, don't describe")).count(), 1);
     }
-    for words in ["`chart`", "`table`", "`html-view`", "`reply_formats`", "`page_create`", "voice notes", "Markdown link to its path", "relative to your working folder", "`pill-attached`", "not on a channel", "Answer every one"] {
+    for words in ["`chart`", "`table`", "`html-view`", "`reply_formats`", "`page_create`", "voice notes", "Markdown link to its path", "from your folder", "`pill-attached`", "not on a channel", "Answer every one"] {
         assert!(REPLY_FORMATS_RULE.contains(words), "{words}");
     }
     // Said once to every thread: kept short.

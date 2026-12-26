@@ -1178,6 +1178,11 @@ test("the overfit lint is clean on today's prompt and tool docs, and catches a p
   assert.ok(DEFAULT_TARGETS.some((p) => p.endsWith("command.rs")) && DEFAULT_TARGETS.some((p) => p.endsWith("reads.rs")) && DEFAULT_TARGETS.some((p) => p.endsWith("sidebar_pages.rs")));
   for (const tail of ["proto/src/wiki.rs", "record/src/reduce/wiki.rs", "hub/src/wiki.rs"]) assert.ok(DEFAULT_TARGETS.some((p) => p.endsWith(tail)), `${tail} is a target`);
   assert.ok(texts.some((t) => t.id.startsWith("W01-")), "WikiBench's seeded texts are scanned too");
+  // Titles and requests are benchmark text too: a pair's title once reached the Hive's prompt.
+  const pair = registry.get("B.PAIR.P04.FIRE");
+  for (const text of [pair.title, pair.script.request]) assert.ok(texts.some((t) => t.id === pair.id && t.text === text), `${text} is scanned`);
+  assert.deepEqual(lintOverfit({ texts, targets: [{ path: "prompt.rs", text: "Propose only a distinct new goal with its own finish line as an outcome." }] }).map((h) => h.id), ["B.PAIR.P04.FIRE"]);
+  assert.ok(lintOverfit({ texts, targets: [{ path: "tools.rs", text: pair.script.request }] }).some((h) => h.id === pair.id));
   assert.equal(unescapeRust('a\\nfor \\"b\\"\\tc'), 'a for "b" c', "escaped breaks never glue words");
   const escaped = gram.split(" ").join("\\n");
   assert.equal(lintOverfit({ texts, targets: [{ path: "docs.rs", text: `"${escaped}"` }] }).length, 1, "found across Rust escapes");

@@ -40,11 +40,12 @@ use pill_gateway::hub::Secret;
 use pill_gateway::trial::{Trial, Trier};
 use pill_proto::ask::ASSISTANT_THROUGH;
 use pill_proto::command::AccountAdd;
-use pill_proto::{Account, AccountKind, Actor, Applied, Caller, Command, Envelope, IdGen, Rejected, Revision, RowKind, RowRef, SignIn, SignInState, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{Account, AccountKind, Actor, Applied, Caller, Command, Envelope, IdGen, Rejected, Revision, RowKind, RowRef, Shown, SignIn, SignInState, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::clock::Clock;
+use crate::keys::authored::Before;
 use crate::keys::Keys;
 use crate::outbox::Outbox;
 use crate::record::Record;
@@ -366,12 +367,17 @@ type ToFinish = Option<(Envelope, Box<AfterYes>)>;
 fn overtaken(held: Option<&Handed>, current: Vec<pill_proto::Current>) -> Rejected {
     let ours = held.and_then(|(account, _, _, under_way)| {
         let now = current.iter().find(|now| now.row.kind == RowKind::SignIn && now.row.id == *account && now.rev != under_way.rev)?;
-        Some(moved_on(&under_way.started, match &now.now {
-            Some(pill_proto::AnyRow::SignIn(row)) => Some(row),
-            _ => None,
-        }))
+        Some(moved_on(&under_way.started, sign_in_now(now)))
     });
     ours.unwrap_or(Rejected::Expect { current })
+}
+
+/// The sign-in's row the record handed back as it is `now`, if it is one.
+fn sign_in_now(now: &pill_proto::Current) -> Option<&SignIn> {
+    match &now.now {
+        Some(pill_proto::AnyRow::SignIn(row)) => Some(row),
+        _ => None,
+    }
 }
 
 /// Why the finish of the sign-in started at `started` changed nothing, by its
@@ -693,20 +699,30 @@ impl WayIn {
 
     /// A command by its name and its arguments, as `actor`. With no id it
     /// is given one, and is then done once and never recognised again.
-    pub async fn send(&self, actor: Actor, id: Option<String>, name: &str, args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
+    pub fn send<'a>(&'a self, actor: Actor, id: Option<String>, name: &'a str, args: Value, expect: Vec<Expect>) -> impl std::future::Future<Output = Result<Applied, Rejected>> + 'a {
+        self.send_shown(Shown::Unsaid, actor, id, name, args, expect)
+    }
+
+    /// [`WayIn::send`], from a sender who showed the hub `shown`.
+    pub(crate) async fn send_shown(&self, shown: Shown, actor: Actor, id: Option<String>, name: &str, args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
         // The board's commands pass the hub's board first: shaped, their
         // claims filled in, waited on (`crate::board`).
         // On the heap: the board's future holds `send_now`'s and its own
         // claim's, and `send` is awaited for every command (`future_sizes`).
         if name.starts_with("board.") {
-            let board = built_on_heap(|| crate::board::send(self, actor, id, name, args, expect));
+            let board = built_on_heap(|| crate::board::send(self, shown, actor, id, name, args, expect));
             return board.await;
         }
-        self.send_now(actor, id, name, args, expect).await
+        self.send_now_shown(shown, actor, id, name, args, expect).await
     }
 
     /// A command as it is, with nothing of the board's added.
-    pub(crate) async fn send_now(&self, actor: Actor, id: Option<String>, name: &str, mut args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
+    pub(crate) fn send_now<'a>(&'a self, actor: Actor, id: Option<String>, name: &'a str, args: Value, expect: Vec<Expect>) -> impl std::future::Future<Output = Result<Applied, Rejected>> + 'a {
+        self.send_now_shown(Shown::Unsaid, actor, id, name, args, expect)
+    }
+
+    /// [`WayIn::send_now`], from a sender who showed the hub `shown`.
+    pub(crate) async fn send_now_shown(&self, shown: Shown, actor: Actor, id: Option<String>, name: &str, mut args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
         // An account added with its key: the key is not the record's.
         let key = match name {
             "account.add" => match args.as_object_mut().and_then(|map| map.remove("key")) {
@@ -782,6 +798,7 @@ impl WayIn {
         }
         let mut envelope = Envelope::new(id, actor, command);
         envelope.expect = expect;
+        envelope.shown = shown;
         match key {
             // On the heap: trying a key is large and rare (`account.add`
             // with its key alone), `apply` is large, and `send_now` is
@@ -800,7 +817,7 @@ impl WayIn {
     async fn dictation(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
         let dictation = self.places.dictation.clone();
         // The name a key was kept under, and what was kept there before.
-        let mut kept_key: Option<(String, Option<String>)> = None;
+        let mut kept_key: Option<(String, Before)> = None;
         let member = matches!(envelope.actor, Actor::Member { .. });
         if let Command::DictationSetTranscription(set) = &mut envelope.command {
             let key = set.key.take().map(|k| k.0.trim().to_owned()).filter(|k| !k.is_empty());
@@ -826,9 +843,9 @@ impl WayIn {
                 if prior.as_deref().is_some_and(crate::signed_in::Held::is_held) {
                     return Err(Rejected::invalid(format!("`{name}` holds a sign-in: name the key otherwise")));
                 }
-                self.keys.put_secret(&name, key, self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the key could not be kept: {error}") })?;
+                let before = self.keys.put_secret_over(&name, key, self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the key could not be kept: {error}") })?;
                 set.key_ref = Some(name.clone());
-                kept_key = Some((name, prior));
+                kept_key = Some((name, before));
             } else if let (Some(name), true) = (&named, member) {
                 // A thread is not told what is kept: a key named here is
                 // asked of the member alone, even on his direct word
@@ -844,8 +861,8 @@ impl WayIn {
             let mode = set.mode.unwrap_or(row.transcription.mode);
             let local = set.local_model.clone().unwrap_or_else(|| row.transcription.local_model.clone());
             if mode == pill_proto::DictationMode::Local && !local.trim().is_empty() && pill_proto::dictation::in_catalog(local.trim()) && dictation.installed(local.trim()).is_none() {
-                if let Some((name, prior)) = kept_key.take() {
-                    self.put_back(&name, prior);
+                if let Some((name, before)) = kept_key.take() {
+                    self.put_back(&name, &before);
                 }
                 return Err(Rejected::invalid(format!("{} is not downloaded on the hub yet: download it first", local.trim())));
             }
@@ -858,8 +875,8 @@ impl WayIn {
         // so: `Dictation::follow` acts on its events, whether the command
         // was applied now or once the member approved it.
         if applied.is_err() {
-            if let Some((name, prior)) = kept_key {
-                self.put_back(&name, prior);
+            if let Some((name, before)) = kept_key {
+                self.put_back(&name, &before);
             }
         }
         applied
@@ -901,19 +918,29 @@ impl WayIn {
         let Some((name, _, _)) = self.secret_answer_part(&envelope, pasted.is_some(), saved.as_deref()).await? else {
             return self.apply_now(envelope).await;
         };
-        // One secret's name at a time, from reading what it holds through
-        // putting it back: two answers told at once (two devices, or two
-        // asks for the same name) never put back over each other.
-        let key = format!("secret:{name}");
+        // From reading what it holds through putting it back: two answers
+        // told at once (two devices, or two asks for the same name) never put
+        // back over each other.
+        self.one_secret(&name, Box::pin(self.keep_secret_held(envelope, pasted, saved, replace, &name))).await
+    }
+
+    /// `work` on the secret under `name`, one at a time: everything that
+    /// keeps, changes or lets go of one the owner or an agent named, and of
+    /// its vault policy, is done under this, so no one of them is ever
+    /// between another's steps (AVW-1). Never taken twice over: `work` calls
+    /// nothing that takes it again. `work` comes on the heap
+    /// (`engineering/hub-debug-stack-headroom`).
+    pub(crate) async fn one_secret<T>(&self, name: &str, work: OnHeap<'_, T>) -> T {
+        let key = format!("secret:{}", name.trim());
         let one = self.lock(&self.finishing).entry(key.clone()).or_default().clone();
         let held = one.lock().await;
-        let kept = self.keep_secret_held(envelope, pasted, saved, replace, &name).await;
+        let done = work.await;
         drop(held);
         let mut finishing = self.lock(&self.finishing);
         if finishing.get(&key).is_some_and(|lock| Arc::strong_count(lock) <= 2) {
             finishing.remove(&key);
         }
-        kept
+        done
     }
 
     /// Where a secret answered to `envelope`'s part goes, once checked: the
@@ -1015,9 +1042,7 @@ impl WayIn {
         // it is picked by its name, or written over, with nothing opened.
         let prior = match self.keys.try_secret_raw(&name) {
             Ok(found) => found.map(|(value, _)| Prior::Value(value)),
-            Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => Some(Prior::Locked(
-                self.keys.sealed_row(&name).ok().flatten().ok_or_else(|| Rejected::conflict("the secret kept changed while it was being answered: answer it again"))?,
-            )),
+            Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => Some(Prior::Locked),
             Err(_) => return Err(Rejected::invalid(format!("the secret kept under `{name}` could not be read, so it is never written over or handed to an ask: keep this one under a new name"))),
         };
         if matches!(&prior, Some(Prior::Value(value)) if crate::signed_in::Held::is_held(value)) {
@@ -1078,8 +1103,7 @@ impl WayIn {
                 }
             }
         }
-        let mut kept: Vec<(String, Option<Prior>)> = Vec::new();
-        let mut prior_typed = None;
+        let mut undo = None;
         if let Some(value) = pasted {
             let value = zeroize::Zeroizing::new(value);
             let now = self.clock.now();
@@ -1090,7 +1114,7 @@ impl WayIn {
             // checked for its part's kind and kept with what is noted of it
             // (a plain one's kind and label cleared).
             let put = if staged {
-                self.keys.put_hub_secret(&name, &value, now)
+                self.keys.put_hub_secret_over(&name, &value, now)
             } else {
                 // A new one is kept only for an owner the ask's reach can
                 // tell; behind a sealed wall that cannot be told it is
@@ -1102,39 +1126,21 @@ impl WayIn {
                 };
                 let (kind, label, fields) = typed_part.unwrap_or_default();
                 let parsed = crate::vault::parse(kind, &value, label.as_deref(), &fields).map_err(Rejected::invalid)?;
-                prior_typed = self.keys.secret_typed(&name);
+                self.stale_policy_dropped(&name).await?;
                 let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
-                self.keys.put_typed_secret_as(&name, &parsed.value, now, owner, &parsed.typed, false, infra.as_ref()).map(Option::unwrap_or_default)
+                self.keys.put_typed_secret_over(&name, &parsed.value, now, owner, &parsed.typed, false, infra.as_ref()).and_then(|before| before.ok_or_else(|| "it was not written".to_owned()))
             };
-            put.map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?;
-            kept.push((name.clone(), prior));
+            undo = Some(put.map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?);
         }
         let Command::AskAnswer(answer) = &mut envelope.command else { unreachable!("only ask.answer carries a secret") };
         // Pinned to the filed project checked above, under this lock: what
         // the answer lends is read back from it (`kept_secret_answers`), not
         // from the ask's project as a later move re-files it.
-        answer.value = pill_proto::AnswerValue::kept_how_for(name, how, reach.filed_project);
+        answer.value = pill_proto::AnswerValue::kept_how_for(name.clone(), how, reach.filed_project);
         let applied = self.apply_now(envelope).await;
         if applied.is_err() {
-            for (name, prior) in kept.into_iter().rev() {
-                match prior {
-                    // Never a staged key: the hub's own secrets are never
-                    // locked (`put_hub_secret` keeps it unlocked, and
-                    // `hub_reserved_name` keeps the Vault's lock off it).
-                    Some(Prior::Locked(row)) => {
-                        if let Err(err) = self.keys.put_sealed_row_back(&name, &row) {
-                            eprintln!("pill-hub: the locked secret `{name}` could not be put back as it was: {err}");
-                        }
-                    }
-                    Some(Prior::Value(value)) if staged => self.put_back_staged(&name, Some(value)),
-                    None if staged => self.put_back_staged(&name, None),
-                    Some(Prior::Value(value)) => self.put_back(&name, Some(value)),
-                    None => self.put_back(&name, None),
-                }
-                // A typed one's notes; a staged key has none.
-                if let Some(typed) = &prior_typed {
-                    self.keys.restore_typed(&name, typed);
-                }
+            if let Some(before) = undo {
+                self.put_back(&name, &before);
             }
         }
         applied
@@ -1152,34 +1158,14 @@ impl WayIn {
         hub_keeps(&self.keys, name)
     }
 
-    /// A staged provider key as it was before a paste was put over it: the
-    /// hub's own still, or none.
-    fn put_back_staged(&self, name: &str, prior: Option<String>) {
-        match prior {
-            Some(value) => {
-                let _ = self.keys.put_hub_secret(name, &value, self.clock.now());
-            }
-            None => {
-                let _ = self.keys.drop_secret(name);
-            }
-        }
-    }
-
-    /// A secret as it was before a key was put over it: its old value, or
-    /// none. Never marked as the hub's own ([`Keys::hub_owns`]): what it
-    /// puts back may be a secret the member kept (an ask's answer refused, a
-    /// dictation key), which the hub would then drop once no row named it.
-    /// One the hub did name keeps its mark, which a put over it never takes
-    /// off. pill-router's goes back with its address
-    /// ([`WayIn::put_pill_router_key_back`]).
-    fn put_back(&self, name: &str, prior: Option<String>) {
-        match prior {
-            Some(value) => {
-                let _ = self.keys.put_secret(name, &value, self.clock.now());
-            }
-            None => {
-                let _ = self.keys.drop_secret(name);
-            }
+    /// A secret as it was before a change now refused was written over it,
+    /// or none; one written since stands ([`Keys::undo_write`]). Whether it
+    /// is the hub's own, and the address pill-router's was given for, are as
+    /// they were too: a secret the member kept is never left marked as the
+    /// hub's, which would let it go once no row named it.
+    fn put_back(&self, name: &str, before: &Before) {
+        if let Err(err) = self.keys.undo_write(name, before) {
+            eprintln!("pill-hub: the secret `{name}` could not be put back as it was: {err}");
         }
     }
 
@@ -1463,6 +1449,12 @@ impl WayIn {
             let integration = add.integration_id.trim().to_lowercase();
             let provider = add.provider.as_deref().map(str::trim).filter(|p| !p.is_empty());
             add.start_unchecked |= crate::integrations::starts_unchecked(&self.custom_plugins.for_owner(), &integration, provider);
+        }
+        // Who says how an approved email or invite went: the thread that sent
+        // it, where this hub sends none itself; whoever sent this, the hub's
+        // word alone.
+        if let Command::OutwardRecord(record) = &mut envelope.command {
+            record.thread_settles_draft = !self.offers_feature(crate::integrations::outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
         }
         // A profile moved to another machine or way in, or a connection's
         // machine moved under the profiles that follow it: each whose way in
@@ -1768,7 +1760,7 @@ impl WayIn {
     /// place. Refused, every secret kept for it is let go again, and one it
     /// was put over is kept as it was.
     async fn keep_pasted(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
-        let mut kept: Vec<(String, Option<String>)> = Vec::new();
+        let mut kept: Vec<(String, Before)> = Vec::new();
         let provider = match &envelope.command {
             Command::ApiProviderAdd(add) => Some(add.name.trim().to_owned()),
             Command::ApiProviderUpdate(update) => Some(update.name.trim().to_owned()),
@@ -1798,8 +1790,8 @@ impl WayIn {
             Err(refused) => Err(refused),
         };
         if applied.is_err() {
-            for (name, prior) in kept.into_iter().rev() {
-                self.put_back(&name, prior);
+            for (name, before) in kept.into_iter().rev() {
+                self.put_back(&name, &before);
             }
             if let Some(provider) = provider {
                 self.lock(&self.verified).remove(&provider);
@@ -2153,7 +2145,7 @@ impl WayIn {
         // One that does not open too: it is let go as any other is.
         let held = self.keys.secret_kept(PILL_ROUTER_KEY_SECRET);
         // What was kept before the key put in its place, once one is.
-        let mut kept: Option<Option<PriorKey>> = None;
+        let mut kept: Option<Before> = None;
         let mut let_go = false;
         match &mut envelope.command {
             Command::PillRouterConnect(connect) => {
@@ -2210,8 +2202,8 @@ impl WayIn {
         // Refused, or answered from an earlier try or with nothing changed:
         // the key kept before is the one the record's address goes with.
         if !matches!(&applied, Ok(done) if !done.replayed && matches!(done.output, pill_proto::Output::Done)) {
-            if let Some(prior) = kept {
-                self.put_pill_router_key_back(prior);
+            if let Some(before) = kept {
+                self.put_back(PILL_ROUTER_KEY_SECRET, &before);
             }
         } else if let_go {
             let_go_of_pill_router_key(&self.keys);
@@ -2220,26 +2212,10 @@ impl WayIn {
     }
 
     /// Keeps pill-router's key, given for `url`, with that address: what was
-    /// kept before, so a refusal can put it back.
-    fn keep_pill_router_key(&self, key: &str, url: &str) -> Result<Option<PriorKey>, Rejected> {
-        let address = self.keys.pill_router_key_address();
-        let prior = self.prior_of(PILL_ROUTER_KEY_SECRET)?.map(|key| PriorKey { key: zeroize::Zeroizing::new(key), address });
-        self.keys.put_pill_router_key(key, url, self.clock.now()).map_err(secret_not_kept)?;
-        Ok(prior)
-    }
-
-    /// pill-router's key as it was before one was put over it, with the
-    /// address it was given for; or none.
-    fn put_pill_router_key_back(&self, prior: Option<PriorKey>) {
-        let now = self.clock.now();
-        let put = match prior {
-            Some(PriorKey { key, address: Some(url) }) => self.keys.put_pill_router_key(&key, &url, now).map(|_| ()),
-            Some(PriorKey { key, address: None }) => self.keys.put_hub_secret(PILL_ROUTER_KEY_SECRET, &key, now).map(|_| ()),
-            None => self.keys.drop_secret(PILL_ROUTER_KEY_SECRET).map(|_| ()),
-        };
-        if let Err(err) = put {
-            eprintln!("pill-hub: pill-router's key was not put back as it was, and the one kept is sent only to the address it was given for: {err}");
-        }
+    /// kept before, with its own address, so a refusal can put it back.
+    fn keep_pill_router_key(&self, key: &str, url: &str) -> Result<Before, Rejected> {
+        self.may_be_put_over(PILL_ROUTER_KEY_SECRET)?;
+        self.keys.put_pill_router_key_over(key, url, self.clock.now()).map_err(secret_not_kept)
     }
 
     /// pill-router was disconnected: its key is let go, unless the record
@@ -2266,16 +2242,19 @@ impl WayIn {
 
     /// Keeps one pasted secret under `name`, noting what was kept there
     /// before so a refusal can put it back.
-    fn keep_one(&self, name: &str, value: &str, kept: &mut Vec<(String, Option<String>)>) -> Result<(), Rejected> {
-        let prior = self.prior_of(name)?;
-        self.keys.put_hub_secret(name, value, self.clock.now()).map_err(secret_not_kept)?;
-        kept.push((name.to_owned(), prior));
+    fn keep_one(&self, name: &str, value: &str, kept: &mut Vec<(String, Before)>) -> Result<(), Rejected> {
+        self.may_be_put_over(name)?;
+        let before = self.keys.put_hub_secret_over(name, value, self.clock.now()).map_err(secret_not_kept)?;
+        match kept.iter_mut().find(|(kept, _)| kept == name) {
+            Some((_, first)) => first.and_then(before),
+            None => kept.push((name.to_owned(), before)),
+        }
         Ok(())
     }
 
-    /// What is kept under `name` now, where a pasted secret may be put over
-    /// it; why not, where it may not.
-    fn prior_of(&self, name: &str) -> Result<Option<String>, Rejected> {
+    /// Refused where a pasted secret may not be put over what is kept under
+    /// `name` now.
+    fn may_be_put_over(&self, name: &str) -> Result<(), Rejected> {
         if crate::oauth::reserved(name) || dictation_reserved(name) || crate::remote_mcp::reserved(name) {
             return Err(Rejected::invalid("that secret cannot be kept under the name it would get"));
         }
@@ -2289,7 +2268,7 @@ impl WayIn {
         if prior.as_deref().is_some_and(crate::signed_in::Held::is_held) {
             return Err(Rejected::invalid(format!("`{name}` holds a sign-in: it is not put over")));
         }
-        Ok(prior)
+        Ok(())
     }
 
     /// `base`, or `base-2`, `base-3`... : the first name no secret is kept
@@ -2309,7 +2288,7 @@ impl WayIn {
     /// `again`: the command is one the record took already (only asked of
     /// an MCP server's): its secrets are named as they were the first time
     /// and nothing is kept.
-    async fn take_pasted(&self, again: bool, command: &mut Command, kept: &mut Vec<(String, Option<String>)>) -> Result<(), Rejected> {
+    async fn take_pasted(&self, again: bool, command: &mut Command, kept: &mut Vec<(String, Before)>) -> Result<(), Rejected> {
         match command {
             Command::ChannelAdd(add) => {
                 let taken: std::collections::BTreeSet<String> = self
@@ -3126,8 +3105,8 @@ impl WayIn {
                 return Err(Rejected::invalid(format!("`{name}` is kept by the hub for itself: name another secret for the provider's key")));
             }
         }
-        // A provider's max job size and GPUs are the member's, from
-        // Settings: never a thread's to raise, asked or not.
+        // A provider's GPUs and macOS are the member's, from Settings:
+        // never a thread's to turn on, asked or not.
         sizing_by_member_only(&envelope.actor, &envelope.command)?;
         // A member's integration command is held to the levels its
         // manifest offers; anyone else's is the record's to refuse, with
@@ -3148,6 +3127,7 @@ impl WayIn {
         if matches!(envelope.command, Command::RoutineCreate(_) | Command::RoutinePropose(_) | Command::RoutineUpdate(_) | Command::SettingsPropose(_)) {
             built_on_heap(|| crate::integrations::check_routine_command(self, &envelope.command)).await?;
         }
+        default_short_desc(&mut envelope.command);
         // A member's thread at Home that names nothing to run on, with
         // nothing set up (no harness added, no account, no default model):
         // refused in words, so no thread is made that can never run.
@@ -3964,6 +3944,12 @@ impl WayIn {
         let name = account.name.clone();
         let sign_in = self.record.read(move |store| store.find::<SignIn>(&name)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         let sign_in = sign_in.ok_or_else(|| Rejected::conflict("no sign-in was started for this account"))?;
+        // One that has ended takes nothing, so its provider is asked nothing.
+        // One handed in, or done, is the record's to answer: this may be the
+        // same command told again.
+        if !matches!(sign_in.state, SignInState::Checking | SignInState::Done) {
+            self.still_waits(&sign_in)?;
+        }
         let under_way = UnderWay { _trading: None, rev: sign_in.rev, started: sign_in.started };
         // A Cloud Code subscription's pasted token is made ready as a
         // hub-run one is: renewed if it must be, its person and its
@@ -4317,7 +4303,10 @@ impl WayIn {
                     }
                     let _ = self.keys.drop_secret(&crate::oauth::kept_under(&account));
                     let result = pill_proto::command::SignInResult { account: account.clone(), credential: None, plan: None, failed: Some(why) };
-                    if let Err(err) = self.record.hub(format!("sign-in-device:{}:{}", account, flow.state), Command::HubSignInResult(result)).await {
+                    // Nor is one whose own code is still asked for: this flow is
+                    // kept until that one's is.
+                    let failed = of_flow(format!("sign-in-device:{}:{}", account, flow.state), Command::HubSignInResult(result), &account, &flow);
+                    if let Err(err) = self.record.apply(failed).await {
                         eprintln!("pill-hub: how the sign-in of `{account}` ended was not recorded: {err}");
                     }
                     return;
@@ -4627,7 +4616,7 @@ impl WayIn {
         // One at a time: the person's other account is looked for again
         // and this one kept with nothing in between, so of two sign-ins of
         // one person finished at once the second sees the first.
-        let holding = self.holding.lock().await;
+        let _holding = self.holding.lock().await;
         let other = match held.account_key.as_deref() {
             Some(key) => self.signed_in_as(account, key).await,
             None => None,
@@ -4650,27 +4639,52 @@ impl WayIn {
         if !with_us(now.as_ref()) {
             return not_kept(now.as_ref());
         }
+        // The version it is kept as, and what was kept there before it.
+        let mut ours = None;
         // Looked at again: the record may have changed since it was taken.
         let (credential, failed) = match (foreign, other, may) {
             (Some(foreign), _, _) => (Self::held_under(&row), Some(foreign)),
             (None, Some(other), _) => (Self::held_under(&row), Some(format!("this account's person is already signed in as `{other}`"))),
-            (None, None, Ok(credential)) => match self.keys.put_secret(&credential, &held.to_secret(), self.clock.now()) {
-                Ok(_) => (credential, None),
-                Err(error) => (credential, Some(format!("the hub could not keep it: {error}"))),
-            },
+            (None, None, Ok(credential)) => {
+                let before = self.keys.secret(&credential).map(|(value, _)| value);
+                match self.keys.put_secret(&credential, &held.to_secret(), self.clock.now()) {
+                    Ok(version) => {
+                        ours = Some((version, before));
+                        (credential, None)
+                    }
+                    Err(error) => (credential, Some(format!("the hub could not keep it: {error}"))),
+                }
+            }
             (None, None, Err(why)) => (Self::held_under(&row), Some(why)),
         };
         // A hub-run sign-in is over: its flow goes, and so do its catchers.
         let _ = self.keys.drop_secret(&crate::oauth::kept_under(account));
         crate::oauth_capture::end(self, &crate::oauth_capture::Target::Account(account.to_owned()));
-        drop(holding);
         let result = pill_proto::command::SignInResult {
             account: account.to_owned(),
             credential: failed.is_none().then(|| credential.clone()),
             plan: if failed.is_none() { plan } else { None },
             failed,
         };
-        self.record.hub(format!("sign-in-held:{id}"), Command::HubSignInResult(result)).await.map(|_| ())
+        // Never how one started again since ended.
+        let result = Envelope::new(format!("sign-in-held:{id}"), Actor::Hub, Command::HubSignInResult(result)).expecting(RowRef::new(RowKind::SignIn, account.to_owned()), taken.revision);
+        match self.record.apply(result).await {
+            Err(Rejected::Expect { current }) => {
+                // Started again as it was kept: it goes, and what was there
+                // before it is back.
+                if let Some((_, before)) = ours.filter(|(version, _)| self.keys.secret(&credential).is_some_and(|(_, now)| now == *version)) {
+                    let undone = match before {
+                        Some(before) => self.keys.put_secret(&credential, &before, self.clock.now()).map(|_| ()),
+                        None => self.keys.drop_secret(&credential).map(|_| ()),
+                    };
+                    if let Err(err) = undone {
+                        eprintln!("pill-hub: what was kept of a sign-in of `{account}` started again since could not be let go: {err}");
+                    }
+                }
+                not_kept(current.iter().find_map(sign_in_now))
+            }
+            said => said.map(|_| ()),
+        }
     }
 
     /// A picture sent with `picture.upload` is kept by the hub, and the
@@ -9507,12 +9521,11 @@ fn pasted_secret(value: String) -> Result<Option<String>, Rejected> {
     Ok(Some(value.trim().to_owned()))
 }
 
-/// What was kept under a name before an answer wrote over it, to be put
-/// back if the record refuses the answer: its value, or, locked by the
-/// Vault password, its row as it is sealed.
+/// What was kept under a name before an answer wrote over it: its value,
+/// or, locked by the Vault password, only that it is there.
 enum Prior {
     Value(String),
-    Locked(crate::keys::vault_lock::SealedRow),
+    Locked,
 }
 
 /// Whether an answer still carries a secret on its way to the key store
@@ -9588,13 +9601,6 @@ pub(crate) const API_SECRET_PREFIX: &str = "api:";
 
 /// The name the hub keeps pill-router's key under, in its own store.
 pub const PILL_ROUTER_KEY_SECRET: &str = pill_proto::api::PILL_ROUTER_SECRET_NAME;
-
-/// pill-router's key as it was kept before one was put over it.
-struct PriorKey {
-    key: zeroize::Zeroizing<String>,
-    /// The address it was given for, where that was noted.
-    address: Option<String>,
-}
 
 /// Lets pill-router's key go from the hub's store.
 fn let_go_of_pill_router_key(keys: &Keys) {
@@ -10585,14 +10591,16 @@ pub(crate) fn vault_in_use(keys: &Keys) -> bool {
     keys.keeps_any_not_hubs(|name| hub_reserved_name(name) || staged_setup_secret(name))
 }
 
-/// A sandbox provider's max job size, GPU ceiling and macOS are set by a
-/// member alone: anyone else's `sandbox_provider.update` naming one is refused,
-/// before any ask is raised for it.
+/// A sandbox provider's GPUs and macOS are set by a member alone: anyone
+/// else's `sandbox_provider.update` naming one is refused, before any ask is
+/// raised for it. Its Linux ceilings (`max_size`, `max_vcpu`, `max_ram_gb`)
+/// pass: a thread's are always asked of the member
+/// (`pill_proto::hard_floor_always_asked`).
 fn sizing_by_member_only(actor: &Actor, command: &Command) -> Result<(), Rejected> {
     let Command::SandboxProviderUpdate(a) = command else { return Ok(()) };
-    let sizing = a.max_size.is_some() || a.max_vcpu.is_some() || a.max_ram_gb.is_some() || a.allow_gpu.is_some() || a.max_gpu.is_some() || a.allow_macos.is_some();
+    let sizing = a.allow_gpu.is_some() || a.max_gpu.is_some() || a.allow_macos.is_some();
     if sizing && !matches!(actor, Actor::Member { .. } | Actor::Hub) {
-        return Err(Rejected::invalid("a provider's max job size, GPUs and macOS are set by a member, in Settings → Places"));
+        return Err(Rejected::invalid("a provider's GPUs and macOS are set by a member, in Settings → Places"));
     }
     Ok(())
 }
@@ -11519,6 +11527,25 @@ fn fork_copy_unnamed(applied: &Result<Applied, Rejected>, dest: &ThreadId) -> bo
     }
 }
 
+/// A `thread.create` that names `focus_paths` with no `short_desc` (left
+/// out, `null` or blank) is given one from its title, cut to
+/// [`MAX_REG_DESC_CHARS`](pill_proto::registry::MAX_REG_DESC_CHARS)
+/// characters: a thread registers with both. Filled in here, before the
+/// record takes the command, and never by the record itself, so what its
+/// history says is read back as it always was. The record still checks it;
+/// with no title to take one from, the command is left as sent and refused
+/// as it always was. The same words always make the same command, so one
+/// told again is answered as it was.
+fn default_short_desc(command: &mut Command) {
+    let Command::ThreadCreate(create) = command else { return };
+    let blank = create.short_desc.as_deref().is_none_or(|desc| desc.trim().is_empty());
+    let title = create.title.trim();
+    if create.focus_paths.is_empty() || !blank || title.is_empty() {
+        return;
+    }
+    create.short_desc = Some(title.chars().take(pill_proto::registry::MAX_REG_DESC_CHARS).collect());
+}
+
 #[cfg(test)]
 mod pill_router_key_tests {
     use super::*;
@@ -11951,11 +11978,12 @@ mod tests {
         }
     }
 
-    /// A provider's max job size and GPUs are the member's alone: a thread's
-    /// update naming one is refused before any ask; its other changes, and
-    /// the member's, pass.
+    /// A provider's GPUs and macOS are the member's alone: a thread's update
+    /// naming one is refused before any ask, beside a Linux ceiling too. Its
+    /// Linux ceilings pass the door (the record asks the member), as do its
+    /// other changes, and the member's.
     #[test]
-    fn a_threads_update_never_sets_a_providers_max_job_size_or_gpus() {
+    fn a_threads_update_never_sets_a_providers_gpus_or_macos() {
         let provider = pill_proto::SandboxProviderId::parse("sbx_01JD0000000000000000000003").unwrap();
         let update = |max_gpu: Option<&str>, heavy: Option<bool>| {
             pill_proto::Command::SandboxProviderUpdate(pill_proto::command::SandboxProviderUpdate {
@@ -11990,6 +12018,31 @@ mod tests {
             assert!(super::sizing_by_member_only(&thread, &mac).unwrap_err().to_string().contains("macOS"), "{allow}");
             assert!(super::sizing_by_member_only(&member, &mac).is_ok());
             assert!(super::sizing_by_member_only(&pill_proto::Actor::Hub, &mac).is_ok());
+        }
+        let of = |args: serde_json::Value| -> pill_proto::Command {
+            let mut args = args;
+            args["provider"] = serde_json::json!(provider);
+            serde_json::from_value(serde_json::json!({ "name": "sandbox_provider.update", "args": args })).unwrap()
+        };
+        for refused in [
+            serde_json::json!({ "allow_gpu": true }),
+            serde_json::json!({ "allow_gpu": false }),
+            serde_json::json!({ "max_gpu": "" }),
+            serde_json::json!({ "allow_macos": true, "max_size": "xlarge" }),
+            serde_json::json!({ "allow_gpu": true, "max_vcpu": 16, "max_ram_gb": 32 }),
+        ] {
+            let why = super::sizing_by_member_only(&thread, &of(refused.clone())).expect_err("a thread's GPUs or macOS").to_string();
+            assert!(why.contains("GPUs") && why.contains("macOS") && !why.contains("max job size"), "{refused}: {why}");
+            assert!(super::sizing_by_member_only(&member, &of(refused)).is_ok());
+        }
+        for asked in [
+            serde_json::json!({ "max_size": "xlarge" }),
+            serde_json::json!({ "max_size": "" }),
+            serde_json::json!({ "max_vcpu": 16 }),
+            serde_json::json!({ "max_ram_gb": 0 }),
+            serde_json::json!({ "max_size": "large", "use_for_heavy_jobs": true }),
+        ] {
+            assert!(super::sizing_by_member_only(&thread, &of(asked.clone())).is_ok(), "{asked}");
         }
     }
 
@@ -12613,6 +12666,106 @@ mod senders {
             assert_eq!(why(Err(moved_on(&with_us.started, now))), says);
         }
         assert_eq!(why(Err(moved_on(&began, Some(&lapsed)))), SUPERSEDED, "another's lapse is not this one's");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sign-in started again as a finish is being written, after its row was
+    /// last looked at: the finish is told so, whether it worked or not, the
+    /// one started since still waits, and what was kept before is as it was.
+    /// A token pasted again under the same id is answered as it was first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_finish_overtaken_as_it_is_written_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("pill-way-in-overtaken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let member = Actor::Member { member: owner };
+        let command = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}")) };
+        let account = "Claude Max";
+        let add = json!({ "name": account, "kind": "sign_in", "provider": "claude", "format": "", "address": "", "credential": "", "models": { "claude-x": "" } });
+        hub.way.apply(Envelope::new("over-add".to_owned(), member.clone(), command("account.add", add))).await.expect("a sign-in account");
+        let row = || {
+            let record = hub.record.clone();
+            async move { record.read(move |store| store.find::<SignIn>(account)).await.unwrap().unwrap() }
+        };
+        let start = |id: String| {
+            clock.advance(1_000);
+            hub.record.apply(Envelope::new(id, member.clone(), command("account.sign_in", json!({ "account": account, "shape": "device_code" }))))
+        };
+        let finish = |pasted: &str| Command::AccountFinishSignIn(pill_proto::command::AccountFinishSignIn { account: account.to_owned(), pasted: Some(pasted.to_owned()), ..Default::default() });
+        let held = |token: &str, provider: &str| {
+            let mut held = crate::signed_in::Held::token(format!("{token}-token-0123456789"));
+            held.provider = Some(provider.to_owned());
+            held
+        };
+        let (credential, flow) = ("account:Claude Max", crate::oauth::kept_under(account));
+        let kept = || hub.keys.secret(credential).map(|(value, _)| value);
+
+        let old = held("the-old", "anthropic").to_secret();
+        for (n, (provider, before)) in [("anthropic", None), ("codex", None), ("anthropic", Some(old.clone()))].into_iter().enumerate() {
+            if let Some(before) = &before {
+                hub.keys.put_secret(credential, before, 1_900_000_000_000).unwrap();
+            }
+            start(format!("over-start-{n}")).await.expect("started");
+            let taken = hub.record.apply(Envelope::new(format!("over-finish-{n}"), member.clone(), finish(HANDED_IN))).await.expect("handed in");
+            let began = row().await.started;
+            hub.keys.put_secret(&flow, "{}", 1_900_000_000_000).unwrap();
+            // The record's writer is held: started again waits in its queue,
+            // and the finish, which still reads its own row, behind it.
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let (is_held, holding) = tokio::sync::oneshot::channel();
+            let record = hub.record.clone();
+            tokio::spawn(async move {
+                let hold = move |_: &pill_record::SqliteStore| {
+                    let _ = is_held.send(());
+                    let _ = wait.recv();
+                    Ok(())
+                };
+                record.maintain(hold).await
+            });
+            holding.await.expect("the writer is held");
+            let mut again = Box::pin(start(format!("over-again-{n}")));
+            tokio::select! {
+                biased;
+                done = &mut again => panic!("the writer is held: {done:?}"),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            let id = format!("over-{n}");
+            let mut finishing = Box::pin(hub.way.hold_sign_in(&id, account, held("the-new", provider), None, &began, &taken));
+            let by = std::time::Instant::now() + Duration::from_secs(20);
+            while hub.keys.secret(&flow).is_some() {
+                assert!(std::time::Instant::now() < by, "it is kept in time");
+                tokio::select! {
+                    biased;
+                    done = &mut finishing => panic!("the writer is held: {done:?}"),
+                    () = tokio::time::sleep(Duration::from_millis(5)) => {}
+                }
+            }
+            assert_eq!(kept().is_some_and(|kept| kept.contains("the-new-token")), provider == "anthropic", "the premise");
+            drop(go);
+            let said = finishing.await;
+            let again = again.await.expect("started again");
+            assert!(matches!(&said, Err(Rejected::Conflict { reason }) if reason == SUPERSEDED), "{n}: {said:?}");
+            let now = row().await;
+            assert_eq!((now.state, now.rev), (SignInState::Waiting, again.revision), "{n}: the one started since goes on: {now:?}");
+            assert_eq!(kept(), before, "{n}");
+        }
+
+        // Handed in, and its keeping lost: told again it is kept, and told
+        // again once more it is done, and kept no second time.
+        let paste = || hub.way.apply(Envelope::new("over-told".to_owned(), member.clone(), finish("the-told-token-0123456789")));
+        hub.record.apply(Envelope::new("over-told".to_owned(), member.clone(), finish(HANDED_IN))).await.expect("handed in");
+        assert_eq!(row().await.state, SignInState::Checking, "the premise");
+        assert!(paste().await.expect("its first answer").replayed);
+        assert_eq!(row().await.state, SignInState::Done);
+        let (value, version) = hub.keys.secret(credential).expect("kept");
+        assert!(value.contains("the-told-token"));
+        assert!(paste().await.expect("its first answer").replayed);
+        assert_eq!(hub.keys.secret(credential), Some((value, version)));
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -13772,6 +13925,120 @@ mod ask_media {
         let echo = said.split(" is a path").next().unwrap();
         assert!(echo.chars().count() == ECHOED_MOST + 1 && echo.ends_with('\u{2026}') && echo.starts_with("/workspace/aaa"), "{echo:?}");
         assert_eq!(echoed("short\tone"), "short one");
+    }
+}
+
+#[cfg(test)]
+mod short_descs {
+    use super::*;
+    use pill_proto::command::ThreadCreate;
+    use pill_proto::registry::MAX_REG_DESC_CHARS;
+
+    fn create(args: serde_json::Value) -> Command {
+        Command::ThreadCreate(serde_json::from_value::<ThreadCreate>(args).unwrap())
+    }
+
+    /// What [`default_short_desc`] leaves a `thread.create` of `args` with.
+    fn filled(args: serde_json::Value) -> Option<String> {
+        let mut command = create(args);
+        default_short_desc(&mut command);
+        let Command::ThreadCreate(create) = command else { unreachable!() };
+        create.short_desc
+    }
+
+    /// Only `focus_paths` with no words of its own is given its title's:
+    /// trimmed, and cut by characters, never bytes.
+    #[test]
+    fn focus_paths_without_a_short_desc_take_the_titles_words() {
+        let paths = json!(["docs/a.md"]);
+        assert_eq!(filled(json!({ "title": "  Fix the pick ", "focus_paths": paths })).as_deref(), Some("Fix the pick"));
+        for blank in [json!(null), json!(""), json!(" \n\t")] {
+            assert_eq!(filled(json!({ "title": "Fix the pick", "short_desc": blank, "focus_paths": paths })).as_deref(), Some("Fix the pick"), "{blank}");
+        }
+        assert_eq!(filled(json!({ "title": "é".repeat(MAX_REG_DESC_CHARS + 20), "focus_paths": paths })), Some("é".repeat(MAX_REG_DESC_CHARS)));
+        // Its own words, no paths, or no title to take them from: as sent.
+        assert_eq!(filled(json!({ "title": "Fix the pick", "short_desc": "Its own.", "focus_paths": paths })).as_deref(), Some("Its own."));
+        assert_eq!(filled(json!({ "title": "Fix the pick" })), None);
+        assert_eq!(filled(json!({ "title": "Fix the pick", "focus_paths": [] })), None);
+        assert_eq!(filled(json!({ "title": "Fix the pick", "short_desc": " ", "focus_paths": [] })).as_deref(), Some(" "));
+        assert_eq!(filled(json!({ "title": " ", "focus_paths": paths })), None);
+    }
+
+    /// Through the hub: the thread is made and registered with its title's
+    /// words, one told again is answered as it was, and what the record
+    /// refuses is refused still; sent to the record itself, `focus_paths`
+    /// with no `short_desc` is refused as it always was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_made_with_focus_paths_alone_is_registered_under_its_title() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-short-desc-{}-{}", std::process::id(), crate::now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let member = Actor::Member { member: crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap() };
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let made = |applied: Applied| match applied.output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = Command::ProjectCreate(serde_json::from_value(json!({ "name": "Launch" })).unwrap());
+        let project = made(hub.way.apply_now(Envelope::new("project", member.clone(), project)).await.unwrap());
+        let registration = |id: String| {
+            let record = hub.record.clone();
+            async move { record.read(move |store| store.registration(&id.parse::<ThreadId>().unwrap())).await.unwrap() }
+        };
+        let paths = json!(["docs/a.md"]);
+        let long = "Fix the pick ".repeat(20);
+        let cases = [("left-out", json!({ "title": " Fix the pick " }), "Fix the pick".to_owned()), ("null", json!({ "title": "Fix the pick", "short_desc": null }), "Fix the pick".to_owned()), ("blank", json!({ "title": "Fix the pick", "short_desc": "  " }), "Fix the pick".to_owned()), ("long", json!({ "title": long }), long.chars().take(MAX_REG_DESC_CHARS).collect::<String>().trim().to_owned())];
+        for (id, mut args, desc) in cases {
+            args["project"] = json!(project);
+            args["focus_paths"] = paths.clone();
+            let first = made(hub.way.apply_now(Envelope::new(id, member.clone(), create(args.clone()))).await.unwrap_or_else(|why| panic!("{id}: {why:?}")));
+            let registered = registration(first.clone()).await.unwrap_or_else(|| panic!("{id}: registered"));
+            assert_eq!((registered.current_desc, registered.focus_paths), (desc, vec!["docs/a.md".to_owned()]), "{id}");
+            let again = hub.way.apply_now(Envelope::new(id, member.clone(), create(args))).await.unwrap();
+            assert!(again.replayed, "{id}");
+            assert_eq!(made(again), first, "{id}");
+        }
+        // No paths: nothing is registered for it.
+        let bare = made(hub.way.apply_now(Envelope::new("bare", member.clone(), create(json!({ "project": project, "title": "Fix the pick", "focus_paths": [] })))).await.unwrap());
+        assert!(registration(bare).await.is_none());
+        // Still checked: no title, a path too broad.
+        for (id, args) in [("untitled", json!({ "project": project, "title": " ", "focus_paths": paths })), ("broad", json!({ "project": project, "title": "Fix", "focus_paths": ["."] }))] {
+            let refused = hub.way.apply_now(Envelope::new(id, member.clone(), create(args))).await.unwrap_err();
+            assert!(matches!(refused, Rejected::Invalid { .. }), "{id}: {refused:?}");
+        }
+        let refused = hub.record.apply(Envelope::new("direct", member.clone(), create(json!({ "project": project, "title": "Fix the pick", "focus_paths": paths })))).await.unwrap_err();
+        assert!(refused.to_string().contains("`focus_paths` go with `short_desc`"), "{refused}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent's own `thread.create`, as it starts a worker: registered
+    /// under its title's words just as a member's is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_an_agent_makes_with_focus_paths_alone_is_registered_under_its_title() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-short-desc-agent-{}-{}", std::process::id(), crate::now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let member = Actor::Member { member: crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap() };
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        let made = |applied: Applied| match applied.output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = Command::ProjectCreate(serde_json::from_value(json!({ "name": "Launch" })).unwrap());
+        let project = made(hub.way.apply_now(Envelope::new("project", member.clone(), project)).await.unwrap());
+        let parent = made(hub.way.apply_now(Envelope::new("parent", member, create(json!({ "project": project, "title": "Lead" })))).await.unwrap());
+        let agent = Actor::Thread { thread: parent.parse().unwrap() };
+        let worker = create(json!({ "project": project, "title": " Fix the pick ", "focus_paths": ["docs/a.md"] }));
+        let worker: ThreadId = made(hub.way.apply_now(Envelope::new("worker", agent, worker)).await.unwrap()).parse().unwrap();
+        let registered = hub.record.read(move |store| store.registration(&worker)).await.unwrap().expect("registered");
+        assert_eq!((registered.current_desc.as_str(), registered.focus_paths), ("Fix the pick", vec!["docs/a.md".to_owned()]));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

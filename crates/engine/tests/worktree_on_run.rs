@@ -110,6 +110,7 @@ fn run_payload(message_id: &str, repo_path: &str, space_id: Option<&str>) -> Ses
         request: RunRequest {
             mcp: None,
             prompt: "isolated please".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

@@ -25,6 +25,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::files::{FillUnanswered, NotSent};
 use crate::keys::vault_lock::{is_vault_locked_err, vault_locked_err, VaultSecretKey};
 use crate::keys::{ApprovedUse, Keys, SecretOwner, Typed};
+use crate::vault_store::VaultWorks;
 use crate::vault_unlock::{Ended, FillLeaseGuard, LeaseId, Material, Place, Use};
 use crate::way_in::WayIn;
 
@@ -59,6 +60,7 @@ pub(crate) fn is_vault_command(command: &Command) -> bool {
         Command::SecretSave(_) | Command::SecretDelete(_) | Command::SecretSetPolicy(_) | Command::SecretIntakeLink(_) | Command::SecretTotpCode(_) | Command::SecretCardFill(_) | Command::SecretLoginFill(_)
     ) || crate::vault_sync::is_vault_sync_command(command)
         || crate::vault_unlock::is_vault_password_command(command)
+        || crate::vault_store::is_store_command(command)
 }
 
 // ---------------------------------------------------------------- parsing
@@ -292,7 +294,8 @@ pub(crate) fn login_checked(given: &PasswordIn, lenient: bool) -> Result<(Zeroiz
             Some(normal) if !urls.contains(&normal) => urls.push(normal),
             Some(_) => {}
             None if lenient => {}
-            None => return Err(format!("`{}` is no http(s) address", url.chars().take(80).collect::<String>())),
+            // Never said back: a value given by mistake may be the password.
+            None => return Err("a login's `url` is an http(s) address: one given is not".into()),
         }
     }
     if urls.len() > LOGIN_URLS_MOST {
@@ -630,15 +633,15 @@ pub(crate) fn card_field(sealed: &str, field: CardField) -> Result<Zeroizing<Str
     }))
 }
 
-/// `workspace` or `project:<id>`, as a secret's owner is said.
-fn owner_of(said: Option<&str>) -> Result<SecretOwner, String> {
+/// `workspace`, `home` or `project:<id>`, as a secret's owner is said.
+pub(crate) fn owner_of(said: Option<&str>) -> Result<SecretOwner, String> {
     match said.map(str::trim).filter(|s| !s.is_empty()) {
         None | Some("workspace") => Ok(SecretOwner::Workspace),
+        Some("home") => Ok(SecretOwner::Home),
         Some(text) => text
             .strip_prefix("project:")
-            .and_then(|id| ProjectId::parse(id).ok())
-            .map(SecretOwner::Project)
-            .ok_or_else(|| "`owner` is `workspace` or `project:<id>`".to_owned()),
+            .and_then(SecretOwner::of_project)
+            .ok_or_else(|| "`owner` is `workspace`, `home` or `project:<id>`".to_owned()),
     }
 }
 
@@ -708,10 +711,24 @@ pub fn import_request(caller: &Value, name: &str, kind: &str, label: Option<&str
 
 // --------------------------------------------------------------- the hub
 
-/// A thread's row and whether it is the owner's assistant.
-struct VaultCaller {
-    thread: Option<Thread>,
-    assistant: bool,
+/// A thread's row, and whether it is the owner's assistant or another of
+/// Home's.
+pub(crate) struct VaultCaller {
+    pub(crate) thread: Option<Thread>,
+    pub(crate) assistant: bool,
+    /// Whose work its is: a policy's grants, and what a project's agents
+    /// made for it alone, are read by this, never by the thread's own row
+    /// (a helper outside projects works for its nearest parent in one).
+    pub(crate) works: VaultWorks,
+}
+
+impl VaultCaller {
+    /// What `policy` grants it: a thread in no project that is not Home's
+    /// has nothing.
+    fn grant<'a>(&self, policy: &'a v::VaultPolicy) -> Option<&'a v::GrantRule> {
+        self.thread.as_ref()?;
+        self.works.grant(policy, self.assistant)
+    }
 }
 
 /// How long after an approved spend's first fill its other fields may be
@@ -1330,6 +1347,17 @@ impl WayIn {
         if crate::vault_unlock::is_vault_password_command(&envelope.command) {
             return self.vault_password_on_heap(envelope).await;
         }
+        // An agent's own writes, and what the owner does about them (AVW-1):
+        // dark until offered.
+        if crate::vault_store::is_store_command(&envelope.command) && !self.offers_feature(crate::vault_store::FEATURE) {
+            return Err(Rejected::invalid(crate::vault_store::NOT_OFFERED));
+        }
+        // An agent's value is taken out before anything is copied.
+        if let Command::SecretStore(store) = &mut envelope.command {
+            let value = Zeroizing::new(std::mem::take(&mut store.value).into_inner());
+            let store = std::mem::take(store);
+            return self.secret_store_on_heap(envelope.actor.clone(), store, value).await;
+        }
         // What Settings changes, the owner's alone, and, while a Vault
         // password is on, only from a screen it is unlocked on: its token
         // is taken out here, before anything is copied.
@@ -1337,6 +1365,8 @@ impl WayIn {
             Command::SecretSave(save) => Some(save.settings_token.take()),
             Command::SecretDelete(delete) => Some(delete.settings_token.take()),
             Command::SecretSetPolicy(policy) => Some(policy.settings_token.take()),
+            Command::SecretRestoreVersion(restore) => Some(restore.settings_token.take()),
+            Command::SecretSetOwner(set) => Some(set.settings_token.take()),
             _ => None,
         };
         let mut key = None;
@@ -1355,15 +1385,35 @@ impl WayIn {
                 let value = value.ok_or_else(|| Rejected::invalid("give the secret's `value`"))?;
                 return self.vault_synced_save_on_heap(save, value, key).await;
             }
-            return self.secret_save(save, value, key.as_deref()).await;
+            let name = save.name.clone();
+            return self.one_secret(&name, Box::pin(self.secret_save(save, value, key.as_deref()))).await;
         }
-        if let Command::SecretSetPolicy(policy) = &envelope.command {
-            self.policy_names_a_card(policy)?;
-            return self.apply_now(envelope).await;
-        }
+        // Each of the rest that changes one secret, or who may use it, is
+        // checked and made with nothing else changing it in between.
         let command = envelope.command.clone();
         match command {
-            Command::SecretDelete(delete) => self.secret_delete(envelope, delete).await,
+            Command::SecretSetPolicy(policy) => {
+                self.one_secret(
+                    &policy.secret,
+                    Box::pin(async {
+                        self.policy_names_a_card(&policy)?;
+                        self.apply_now(envelope).await
+                    }),
+                )
+                .await
+            }
+            Command::SecretDelete(delete) => {
+                let name = delete.name.clone();
+                self.one_secret(&name, Box::pin(self.secret_delete(envelope, delete))).await
+            }
+            Command::SecretRestoreVersion(restore) => {
+                let name = restore.name.clone();
+                self.one_secret(&name, Box::pin(self.secret_restore_version(restore, key.as_deref()))).await
+            }
+            Command::SecretSetOwner(set) => {
+                let name = set.name.clone();
+                self.one_secret(&name, Box::pin(self.secret_set_owner(set))).await
+            }
             Command::SecretIntakeLink(link) => self.secret_intake_link(&envelope.actor, link).await,
             Command::SecretTotpCode(code) => self.secret_totp_code(&envelope.actor, code).await,
             Command::SecretCardFill(fill) => self.secret_card_fill(&envelope.actor, fill).await,
@@ -1414,7 +1464,12 @@ impl WayIn {
         Box::pin(async move { self.secret_login_fill(&actor, fill).await })
     }
 
-    fn vault_done(&self, output: Output) -> Applied {
+    /// AVW-1's store, on the heap for the same reason.
+    fn secret_store_on_heap(&self, actor: Actor, store: v::SecretStore, value: Zeroizing<String>) -> crate::deliverables::OnHeap<'_, Result<Applied, Rejected>> {
+        Box::pin(async move { self.secret_store(&actor, store, value).await })
+    }
+
+    pub(crate) fn vault_done(&self, output: Output) -> Applied {
         Applied { revision: self.record.revision(), events: Vec::new(), output, replayed: false }
     }
 
@@ -1441,9 +1496,10 @@ impl WayIn {
             Some(typed) if typed.kind == SecretKind::Card => Err(Rejected::invalid("`allow_domains` narrows a login's fills: a card has none")),
             // A login's (VS-1): who may fill it without asking, and where.
             Some(typed) if typed.kind == SecretKind::Password => Ok(()),
-            // A synced TOTP key's (VS-1R2): who is given its code without
-            // asking, narrowed from its source's default as a login is.
-            Some(typed) if typed.kind == SecretKind::Totp && self.keys.provenance(policy.secret.trim()).is_some_and(|prov| !prov.source_id.is_empty()) => {
+            // A TOTP key's (VS-1R2, AVW-1): who is given its code without
+            // asking, as a login's fill is. With a policy, the owner's own
+            // is asked for as it says too.
+            Some(typed) if typed.kind == SecretKind::Totp => {
                 if policy.allow_domains.is_empty() {
                     Ok(())
                 } else {
@@ -1487,13 +1543,7 @@ impl WayIn {
         let value = value.ok_or_else(|| Rejected::invalid("give the secret's `value`"))?;
         let name = name_checked(&self.keys, &save.name)?;
         let owner = owner_of(save.owner.as_deref()).map_err(Rejected::invalid)?;
-        if let SecretOwner::Project(project) = &owner {
-            let id = project.clone();
-            let found = self.record.read_fast(move |store| store.find::<pill_proto::Project>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-            if found.is_none() {
-                return Err(Rejected::invalid(format!("no project {project}")));
-            }
-        }
+        self.project_is_there(&owner).await?;
         let mut parsed = parse(save.kind, &value, save.label.as_deref(), &[]).map_err(Rejected::invalid)?;
         drop(value);
         let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
@@ -1522,6 +1572,7 @@ impl WayIn {
             }
         }
         drop(prior);
+        self.stale_policy_dropped(&name).await?;
         let version = self
             .keys
             .put_typed_secret_as(&name, &parsed.value, self.clock.now(), Some(&owner), &parsed.typed, !save.replace, infra.as_ref())
@@ -1548,7 +1599,8 @@ impl WayIn {
             return done.map(|output| self.vault_done(output));
         }
         let gone = self.keys.drop_secret(&name).map_err(|error| Rejected::Failed { error })?;
-        // Its policy goes with it.
+        // Its policy goes with it. One that would not go is let go before
+        // another is kept under the name (`stale_policy_dropped`).
         let clear = Envelope::new(format!("{}:policy", envelope.id), envelope.actor.clone(), Command::SecretSetPolicy(v::VaultPolicy { secret: name.clone(), clear: true, ..Default::default() }));
         if let Err(err) = self.apply_now(clear).await {
             eprintln!("pill-hub: `{name}` was let go, but its vault policy was not: {err:?}");
@@ -1559,11 +1611,11 @@ impl WayIn {
     /// Who uses the vault: the owner (never another member, such as a
     /// reviewer link's screen), or a thread that is no contact's
     /// conversation, with whether it is the owner's assistant.
-    async fn vault_caller(&self, actor: &Actor) -> Result<VaultCaller, Rejected> {
+    pub(crate) async fn vault_caller(&self, actor: &Actor) -> Result<VaultCaller, Rejected> {
         match actor {
             Actor::Member { .. } => {
                 self.vault_owner_only(actor).await?;
-                Ok(VaultCaller { thread: None, assistant: false })
+                Ok(VaultCaller { thread: None, assistant: false, works: VaultWorks::default() })
             }
             Actor::Thread { thread } => {
                 let id = thread.clone();
@@ -1577,7 +1629,15 @@ impl WayIn {
                     return Err(Rejected::not_allowed("a contact's conversation never reaches the vault"));
                 }
                 let assistant = ws.and_then(|ws| ws.assistant_thread).is_some_and(|own| own == row.id);
-                Ok(VaultCaller { thread: Some(row), assistant })
+                let works = match &row.project {
+                    Some(own) => VaultWorks::of_project(own),
+                    // Its chain walked, on the shared readers.
+                    None => {
+                        let of = row.clone();
+                        self.record.read(move |store| VaultWorks::of(store, &of)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?
+                    }
+                };
+                Ok(VaultCaller { thread: Some(row), assistant, works })
             }
             _ => Err(Rejected::not_allowed("the vault is reached by the owner or a thread")),
         }
@@ -1593,11 +1653,15 @@ impl WayIn {
         }
     }
 
-    /// The thread that asks for an unlock, and whether it is the owner's
-    /// assistant: never a contact's conversation.
-    pub(crate) async fn vault_asker(&self, actor: &Actor) -> Result<(Option<ThreadId>, bool), Rejected> {
-        let caller = self.vault_caller(actor).await?;
-        Ok((caller.thread.map(|thread| thread.id), caller.assistant))
+    /// Whether the owner keeps `name` from the lists of projects, `caller`'s
+    /// among them: said to it as one not kept. Never one its own project's
+    /// agents made for it alone (AVW-1).
+    pub(crate) fn kept_from(&self, caller: &VaultCaller, name: &str, policy: Option<&v::VaultPolicy>) -> bool {
+        if caller.thread.is_none() || caller.assistant || policy.is_none_or(|p| p.allow_projects_list) {
+            return false;
+        }
+        // Not known to be its own, kept from it.
+        !self.projects_own_agents(name, caller.works.project()).unwrap_or(false)
     }
 
     /// The unlock a use of `name` is on while a Vault password is on: none
@@ -1650,7 +1714,7 @@ impl WayIn {
         let (uses, unowned) = crate::reads::secret_uses_of_thread(&self.record, &self.keys, thread).await.map_err(|error| Rejected::Failed { error })?;
         Ok(match uses.get(name) {
             Some(reached) => *reached,
-            None => unowned && !matches!(self.keys.secret_owner(name), Some(SecretOwner::Project(_))),
+            None => unowned && !matches!(self.keys.secret_owner(name), Some(SecretOwner::Project(_) | SecretOwner::Home)),
         })
     }
 
@@ -1683,8 +1747,8 @@ impl WayIn {
             // A secret kept from projects' lists is to a project's thread as
             // one not kept, whatever its kind (VS-1R): the kind is told only
             // to whoever may know it is there.
-            let hidden = ws.is_some_and(|ws| ws.vault_policies.iter().any(|p| p.secret == name && !p.allow_projects_list));
-            if hidden && caller.thread.is_some() && !caller.assistant {
+            let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|policy| policy.secret == name));
+            if self.kept_from(&caller, &name, policy) {
                 return Err(not_kept());
             }
             return Err(Rejected::invalid(format!("`{name}` is no TOTP key, nor a login with one")));
@@ -1694,8 +1758,13 @@ impl WayIn {
         // kept by hand is as VC-1 has it.
         // With a Vault password on, every code is, by hand or synced: only
         // the owner's own unlock gives one, once.
+        // One an agent made, or any with a policy, is granted as a login is
+        // too (AVW-1): another project never reads its code unasked.
         let synced = self.keys.provenance(&name).is_some_and(|prov| !prov.source_id.is_empty());
-        let (code, valid_for_secs) = if synced || login_totp || self.keys.vault_lock_on() {
+        // Who made it not known: as one an agent did, which asks for more.
+        let agents = self.keys.agent_made(&name).unwrap_or(true);
+        let granted = synced || login_totp || self.keys.vault_lock_on() || agents || self.vault_policy(&name).await?.is_some();
+        let (code, valid_for_secs) = if granted {
             self.login_totp_code(&caller, &name, &typed, asked.ask.as_ref()).await?
         } else {
             let sealed = Zeroizing::new(self.keys.try_secret_raw(&name).ok().flatten().ok_or_else(not_kept)?.0);
@@ -1734,7 +1803,7 @@ impl WayIn {
         // when one is named, so the owner's yes to a larger purchase still
         // counts.
         let mut capped: Option<Rejected> = None;
-        if let Some(grant) = policy.as_ref().and_then(|p| p.grant_for(thread.project.as_ref(), caller.assistant)).filter(|grant| grant.is_blanket()) {
+        if let Some(grant) = policy.as_ref().and_then(|p| caller.grant(p)).filter(|grant| grant.is_blanket()) {
             match grant.max_amount_minor {
                 None => return Ok(None),
                 Some(most) => {
@@ -2004,7 +2073,7 @@ impl WayIn {
         let Some(thread) = &caller.thread else { return Ok(UsedOn::Grant) };
         match policy {
             Some(policy) => {
-                if policy.grant_for(thread.project.as_ref(), caller.assistant).is_some_and(v::GrantRule::is_blanket) {
+                if caller.grant(policy).is_some_and(v::GrantRule::is_blanket) {
                     return Ok(UsedOn::Grant);
                 }
             }
@@ -2077,7 +2146,7 @@ impl WayIn {
         let not_kept = || Rejected::invalid(format!("no TOTP key is kept under `{name}` that this thread reaches"));
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == name)).cloned();
-        let hidden = caller.thread.is_some() && !caller.assistant && policy.as_ref().is_some_and(|p| !p.allow_projects_list);
+        let hidden = self.kept_from(caller, name, policy.as_ref());
         let prov = self.keys.provenance(name).filter(|prov| !prov.source_id.is_empty());
         if prov.as_ref().is_some_and(gone_upstream) {
             return Err(not_kept());
@@ -2135,7 +2204,7 @@ impl WayIn {
             if !self.vault_reaches(&thread.id, &login).await? {
                 return Err(not_kept());
             }
-            hidden = !caller.assistant && policy.as_ref().is_some_and(|p| !p.allow_projects_list);
+            hidden = self.kept_from(&caller, &login, policy.as_ref());
         }
         if self.hub_keeps(&login) {
             return Err(not_kept());
@@ -3392,6 +3461,7 @@ mod tests {
         let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
         let mut config = crate::Config::at(&dir);
         config.master_key = Some(crate::keys::Kek::from_hex(&"04".repeat(32)).unwrap());
+        config.features_override = Some(crate::vault_sync::DASHLANE_FEATURE.to_owned());
         let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = crate::Hub::start(config, clock).await.unwrap();
         let way = hub.way.clone();
@@ -3407,8 +3477,8 @@ mod tests {
         way.keys.put_synced_secret("dl/codes", &json!({ "kind": "jit" }).to_string(), 1, &Typed { kind: SecretKind::Totp, ..Default::default() }, &prov).unwrap();
 
         let row = hub.record.read(move |store| store.find::<Thread>(&thread.id)).await.unwrap().unwrap();
-        let outside = VaultCaller { thread: Some(row.clone()), assistant: false };
-        let unread = VaultCaller { thread: Some(Thread { id: pill_proto::IdGen::new().id(3), ..row }), assistant: false };
+        let outside = VaultCaller { thread: Some(row.clone()), assistant: false, works: VaultWorks::default() };
+        let unread = VaultCaller { thread: Some(Thread { id: pill_proto::IdGen::new().id(3), ..row }), assistant: false, works: VaultWorks::default() };
         let refused = way.item_sealed(&unread, "dl/codes", Some(&prov), None, None).await.map(drop).expect_err("unread: refused");
         assert!(matches!(&refused, Rejected::Failed { error } if error.contains("does not exist")), "{refused:?}");
         let away = way.item_sealed(&outside, "dl/codes", Some(&prov), None, None).await.map(drop).expect_err("no machine is on");

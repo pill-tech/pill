@@ -309,6 +309,7 @@ fn request(prompt: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -616,6 +617,7 @@ async fn steer_queues_mid_turn_and_delivers_at_idle() {
     steer
         .send(SteerMessage {
             prompt: "also do this".into(),
+            prompt_prefix: None,
             message_id: None,
             attachments: Vec::new(),
             config: None,
@@ -872,6 +874,7 @@ async fn images_sent_mid_turn_ride_the_queued_prompt() {
         steer
             .send(SteerMessage {
                 prompt: text.into(),
+                prompt_prefix: None,
                 message_id: None,
                 attachments: vec![image, swept.clone()],
                 config: None,

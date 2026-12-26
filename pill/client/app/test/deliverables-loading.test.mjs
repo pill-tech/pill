@@ -301,7 +301,7 @@ describe("every host's reader trouble is given the reason", () => {
     const page = source("deliverables/DeliverablePage.tsx");
     assert.match(page, /fallback=\{\(why, retry, file\) => <ReaderTrouble why=\{why\} reason=\{deliverableReason\(why\)\} file=\{file\} onRetry=\{retry\} back=\{\{ label: backLabel\(\), run: back \}\} \/>\}/);
     const view = source("deliverables/DeliverableView.tsx");
-    assert.match(view, /props\.fallback \? \(\s*props\.fallback\(why\(\), retry, troubleFile\(why\(\)\)\)\s*\) : props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), shelled\(\)\)\} onRetry=\{retry\} \/>\s*\) : \(\s*<div class="dlv-state dlv-trouble" role="alert">\s*<p>\{loadErrorMessage\(record\(\)\?\.name, why\(\)\)\}<\/p>/);
+    assert.match(view, /props\.fallback \? \(\s*props\.fallback\(why\(\), retry, troubleFile\(why\(\), steppedTo\)\)\s*\) : props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), shelled\)\} onRetry=\{retry\} \/>\s*\) : \(\s*<div class="dlv-state dlv-trouble" role="alert">\s*<p>\{loadErrorMessage\(record\(\)\?\.name, why\(\)\)\}<\/p>/);
     assert.doesNotMatch(view, /did not load`\}/, "no second title under the bar that names the file");
   });
 });

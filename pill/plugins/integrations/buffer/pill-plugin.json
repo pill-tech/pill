@@ -67,6 +67,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read your channels, queue, drafts and sent posts", "Read ideas, notes, snippets and media", "Read post analytics and comments"],
+      "standard": ["Read channels, posts, ideas and analytics", "Draft, schedule, publish and delete posts", "Add and change ideas, notes, snippets and media", "Reply to comments on your posts"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

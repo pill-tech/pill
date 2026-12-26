@@ -1,34 +1,44 @@
 // An outward draft (`PartSpec::OutwardDraft`, NI-P3): an email, a calendar invite or a message an integration sends
-// once the member approves it. Open and the member's, it is edited in place: To and Cc as removable recipients with a
-// field to add more, Subject, the message itself, and its attachments (a Deliverable's or a file's), each removable.
-// Save edits sends one `ask.edit` (`kind: "outward_draft"`, only what changed, attachments taken off by their place in
-// the hub's own list); Send saves what is still unsaved first (an address still typed in To or Cc included), then
-// answers yes, and the hub keeps what it holds as an outward action for the integration to send. A calendar invite's
-// schedule (`event_meta`) is a key-value ledger above the message. Settled, it reads Approved (or Not sent), Edited
-// where the member changed it, and Logged once its outward action is kept. One component for an ask's page in Inbox and
-// for its card, as `SpendApprovalPart.tsx` is. No sentence for a state, no status dot, no mid-dot, no raw id.
+// once the member approves it (NI-W5: Email, Google Workspace, Fastmail, Apple Calendar, Calendar & Contacts). It is
+// drawn as what it is, read as whoever gets it will read it, and any of it is pressed to change it.
+//
+// An email: its envelope (From, To, Cc), its subject as its title, its words across the whole card, its files under
+// them. An invite: the day it starts on a leaf beside its title, then when and where, who is asked, and its notes. Both
+// stand on one edge: only the envelope's labels take a column of their own, and nothing is pulled out of line to fit.
+// Recipients read as words, not as controls. Pressing their row (or its +) opens it in place: one person a line, each
+// with its own Remove, and a field under them; leaving the row puts the words back. The subject and the body are fields
+// that look like the text they hold and grow with it, so an email is read to its end before it is sent.
+//
+// One press sends: Send email (Send invite) saves what is still unsaved first as one `ask.edit` (`kind:
+// "outward_draft"`, only what changed, attachments taken off by their place in the hub's own list), then answers yes,
+// and the hub sends exactly what it then holds. Reset edits puts the draft back as the hub holds it. Settled, the same
+// card says where its actions were how its outward action went (the synced `outward_action` row): Sending, then Sent
+// with Logged, or Not sent or Not confirmed; Approved while the yes waits, Not sent for a no or a lapsed yes; and Edited
+// where the member changed it. Nothing the member approves is ever cut short. One component for an ask's page in Inbox and for
+// its card, as `SpendApprovalPart.tsx` is. No sentence for a state, no status dot, no mid-dot, no raw id.
 //
 // An edit is measured from where it began (its `base`: the revision then, and the attachments then): it is sent with
 // that revision, and a list of attachments that moved under it refuses its removals (`Draft changed`) rather than taking
 // off whatever now sits in a place. Saved, the edit stays drawn (fields held) until the part itself reads it, so nothing
 // typed in the meantime is built on the draft from before. Settled, the part draws what the hub holds, never an edit.
 
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { send } from "../sync";
+import { send, useRow } from "../sync";
 import { Btn, Chip } from "../kit";
 import { Ic, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { hapticNotify } from "../platform/haptics";
 import { expectRev } from "./expect";
-import { refusedAsRewritten } from "./held";
+import { heldOf, refusedAsRewritten } from "./held";
 import { REWRITTEN, isRewrittenRefusal } from "./refusal";
-import { addRecipients, answeredRev, attachmentsKey, channelWord, draftDone, draftHeading, editDirty, editFault, editOf, readOutwardDraft, saveStep, sendLabel, sizeWords, withTyped } from "./outwardDraft";
-import type { DraftEdit } from "./outwardDraft";
+import { addRecipients, answeredRev, attachmentsKey, channelIcon, channelWord, draftDone, draftHeading, editDirty, editFault, editOf, endsRecipient, fieldLabels, integrationLabel, isAddress, personOf, readOutwardDraft, saveStep, sendFailed, sendLabel, sizeWords, startDay, wholeRows, withTyped } from "./outwardDraft";
+import type { DraftEdit, OutwardAttachment } from "./outwardDraft";
 import { mimeWord } from "./preflightApproval";
-import type { Fact } from "./preflightApproval";
-import { Facts, answerOnce, openPinned } from "./PreflightApprovalPart";
+import { answerOnce, openPinned } from "./PreflightApprovalPart";
+import { OutwardDraftPartLegacy } from "./OutwardDraftPartLegacy";
+import { outwardDraftsOffered } from "./outwardDraftOffered";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import "../design/ni-p3-asks.css";
 
@@ -60,82 +70,251 @@ export interface OutwardDraftPartProps {
   canSaveEdits?: boolean;
 }
 
-/** Said when edits begun can no longer be saved: the ask was answered under them. Nothing goes until they are dropped. */
-const EDITS_LATE = "Your edits can't be saved now. Discard them to send the original.";
+/** Said when edits begun can no longer be saved: the ask was answered under them. Nothing goes until they are reset. */
+const EDITS_LATE = "Your edits can't be saved now. Reset them to send the original.";
+
+/** A fact longer than this takes the whole row instead of half of it. */
+const HALF_ROW = 34;
+
+/**
+ * A field as tall as its words, where the engine does not size it itself (`field-sizing`, new to WebKit): what is
+ * approved is never cut, nor scrolled inside a box of its own. Measured again when its words change from anywhere (typed,
+ * Reset edits, another device's edit: `words`) and when its width does (a pane resized, a tablet turned).
+ */
+function fitted(words: () => string): (el: HTMLTextAreaElement) => void {
+  if (globalThis.CSS?.supports?.("field-sizing", "content")) return () => {};
+  let el: HTMLTextAreaElement | undefined;
+  const fit = () => {
+    if (!el?.isConnected) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  };
+  let width = 0;
+  const seen =
+    typeof ResizeObserver === "undefined"
+      ? undefined
+      : new ResizeObserver(() => {
+          if (!el || el.clientWidth === width) return;
+          width = el.clientWidth;
+          fit();
+        });
+  onCleanup(() => seen?.disconnect());
+  createEffect(words, () => void requestAnimationFrame(fit));
+  return (at) => {
+    seen?.disconnect();
+    el = at;
+    seen?.observe(at);
+    requestAnimationFrame(fit);
+  };
+}
+
+/** An address: too long for its line, it parts at its @ before anywhere else. */
+function AddressWords(props: { address: string }): JSX.Element {
+  const at = () => Math.max(0, props.address.lastIndexOf("@"));
+  return (
+    <>
+      {props.address.slice(0, at())}
+      <wbr />
+      {props.address.slice(at())}
+    </>
+  );
+}
+
+/**
+ * Someone it goes to: their name, then the address in the second colour; the address alone where there is no name.
+ * `end` is what parts them from the next, kept on the address's own last line.
+ */
+function PersonWords(props: { entry: string; end?: string }): JSX.Element {
+  const who = () => personOf(props.entry);
+  return (
+    <Show
+      when={who().name}
+      fallback={
+        <>
+          <AddressWords address={who().address} />
+          {props.end}
+        </>
+      }
+    >
+      <span class="od-name">{who().name}</span>{" "}
+      <span class="od-addr">
+        <AddressWords address={who().address} />
+        {props.end}
+      </span>
+    </Show>
+  );
+}
 
 /** A change to one list of recipients, applied to the list as written so far (`change`). */
 type ListChange = (was: string[]) => string[];
 
 /**
- * One list of recipients, edited: each a chip with its own Remove, and a field that adds what is typed into it (at a
- * comma, Enter or leaving it; Send and Save take in what is still typed). `typed` is held by the part, so it can.
+ * One line of the envelope that names people. Read, it is words. Pressed (anywhere on it, or its +), it opens in place:
+ * each person a line with their own Remove, the first of them where it was read, and a field under them that adds what
+ * is typed into it (at a comma, at Enter, or as the row is left; Send takes in what is still typed). `typed` is held by
+ * the part, so it can.
  */
-function Recipients(props: { id: string; label: string; list: string[]; edit: boolean; held: boolean; typed: string; onTyped: (v: string) => void; onChange: (next: ListChange) => void }): JSX.Element {
+function People(props: { id: string; label: string; list: string[]; edit: boolean; held: boolean; anyone: boolean; typed: string; onTyped: (v: string) => void; onChange: (next: ListChange) => void }): JSX.Element {
+  const [open, setOpen] = createSignal(false, { ownedWrite: true });
+  const editing = () => props.edit && open();
+  let row: HTMLDivElement | undefined;
+  let field: HTMLInputElement | undefined;
   const commit = () => {
     const t = props.typed;
     if (!t.trim()) return;
     props.onChange((was) => addRecipients(was, t));
     props.onTyped("");
   };
+  const start = () => {
+    if (!props.edit || props.held) return;
+    // Open already (a press beside its words): the caret goes back to the field, and the row stays.
+    if (!open()) {
+      setOpen(true);
+      flush();
+    }
+    field?.focus({ preventScroll: true });
+  };
+  /** A press on the row's words. Words picked out of it to copy are not one; its + opens it whatever is selected. */
+  const pressed = () => {
+    if (globalThis.getSelection?.()?.isCollapsed ?? true) start();
+  };
+  const finish = (back = false) => {
+    commit();
+    setOpen(false);
+    if (!back) return;
+    flush();
+    row?.querySelector<HTMLButtonElement>(".od-plus")?.focus({ preventScroll: true });
+  };
+  // Left: its words again. While a press is still down it waits for its end, as the row closing moves what is under it:
+  // a press that began on Send lands on Send.
+  let pressing = false;
+  const down = () => (pressing = true);
+  const up = () => (pressing = false);
+  const LEFT = ["pointerup", "pointercancel"] as const;
+  if (typeof document !== "undefined") {
+    document.addEventListener("pointerdown", down, true);
+    for (const e of LEFT) document.addEventListener(e, up, true);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", down, true);
+      for (const e of LEFT) document.removeEventListener(e, up, true);
+    });
+  }
+  const close = () => {
+    // Asked for before the press began, and run late: it waits as well.
+    if (pressing) return onceUp();
+    if (row?.isConnected && open() && !row.contains(document.activeElement)) finish();
+  };
+  const onceUp = () => {
+    const ended = () => {
+      for (const e of LEFT) document.removeEventListener(e, ended, true);
+      setTimeout(close, 0);
+    };
+    for (const e of LEFT) document.addEventListener(e, ended, true);
+  };
+  const left = () => (pressing ? onceUp() : void setTimeout(close, 0));
+  const off = (r: string) => {
+    props.onChange((was) => was.filter((x) => x !== r));
+    field?.focus({ preventScroll: true });
+  };
   return (
-    <div class="nip-f">
-      <label class="nip-f-k" for={props.edit ? `${props.id}-in` : undefined} id={`${props.id}-k`}>
+    <div class="od-f od-row" ref={(el) => (row = el)} data-edit={props.edit ? "" : undefined} data-open={editing() ? "" : undefined} onClick={pressed} onFocusOut={left}>
+      <span class="od-k" id={`${props.id}-k`}>
         {props.label}
-      </label>
-      <div class="nip-f-v">
-        <ul class="nip-to" aria-labelledby={`${props.id}-k`}>
+      </span>
+      <Show
+        when={editing()}
+        fallback={
+          <>
+            <div class="od-v" role="group" aria-labelledby={`${props.id}-k`}>
+              <For each={props.list}>
+                {(r, i) => (
+                  <>
+                    <span class="od-who" data-bad={props.edit && !props.anyone && !isAddress(r) ? "" : undefined}>
+                      <PersonWords entry={r} end={i() < props.list.length - 1 ? "," : ""} />
+                    </span>{" "}
+                  </>
+                )}
+              </For>
+            </div>
+            <Show when={props.edit}>
+              <button type="button" class="od-round od-plus" aria-label={`Edit ${props.label}`} title={`Edit ${props.label}`} disabled={props.held} onClick={start}>
+                <Ic i="i-plus" class="u-ic" />
+              </button>
+            </Show>
+          </>
+        }
+      >
+        <ul class="od-list" aria-labelledby={`${props.id}-k`}>
           <For each={props.list}>
             {(r) => (
-              <li class="u-chip nip-to-r">
-                <span class="nip-to-n">{r}</span>
-                <Show when={props.edit}>
-                  <button type="button" class="nip-x" aria-label={`Remove ${r}`} disabled={props.held} onClick={() => props.onChange((was) => was.filter((x) => x !== r))}>
-                    <Ic i="i-x" class="u-ic" />
-                  </button>
-                </Show>
+              <li class="od-one">
+                <span class="od-who">
+                  <PersonWords entry={r} />
+                </span>
+                {/* The press leaves the caret in the field, so the row stays open under it. */}
+                <button type="button" class="od-round od-x" aria-label={`Remove ${r}`} disabled={props.held} onMouseDown={(e) => e.preventDefault()} onClick={() => off(r)}>
+                  <Ic i="i-x" class="u-ic" />
+                </button>
               </li>
             )}
           </For>
-          <Show when={props.edit}>
-            <li class="nip-to-add">
-              <input
-                id={`${props.id}-in`}
-                class="u-input nip-in"
-                type="email"
-                inputmode="email"
-                autocomplete="off"
-                autocorrect="off"
-                spellcheck="false"
-                aria-label={`Add to ${props.label}`}
-                placeholder={props.list.length ? "Add" : "Add recipient"}
-                disabled={props.held}
-                value={props.typed}
-                onInput={(e) => {
-                  const v = e.currentTarget.value;
-                  // A comma or a semicolon typed, or a list pasted: what is before it is a recipient.
-                  if (/[,;\n]/.test(v)) {
-                    props.onChange((was) => addRecipients(was, v));
-                    props.onTyped("");
-                    e.currentTarget.value = "";
-                  } else props.onTyped(v);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commit();
-                  } else if (e.key === "Backspace" && !props.typed && props.list.length) props.onChange((was) => was.slice(0, -1));
-                }}
-                onBlur={commit}
-              />
-            </li>
-          </Show>
+          <li class="od-one">
+            <input
+              ref={(el) => (field = el)}
+              class="od-in od-add"
+              type="text"
+              inputmode="email"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              enterkeyhint="done"
+              aria-label={`Add to ${props.label}`}
+              placeholder="Add an address"
+              disabled={props.held}
+              value={props.typed}
+              onInput={(e) => {
+                const v = e.currentTarget.value;
+                // A comma or a semicolon typed, or a list pasted: what is before it is a recipient (never inside a
+                // name still open: `"Doe, Alex" <alex@…>`).
+                if (endsRecipient(v)) {
+                  props.onChange((was) => addRecipients(was, v));
+                  props.onTyped("");
+                  e.currentTarget.value = "";
+                } else props.onTyped(v);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  // Typed: added, and the field ready for the next. Nothing typed: done.
+                  if (props.typed.trim()) commit();
+                  else finish(true);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  props.onTyped("");
+                  setOpen(false);
+                  flush();
+                  row?.querySelector<HTMLButtonElement>(".od-plus")?.focus({ preventScroll: true });
+                } else if (e.key === "Backspace" && !e.repeat && !props.typed && props.list.length) props.onChange((was) => was.slice(0, -1)); // a press each: held down, it never empties the line
+              }}
+            />
+          </li>
         </ul>
-      </div>
+      </Show>
     </div>
   );
 }
 
+/** An outward draft: the card below on a hub that sends it, and the one from before on any other. */
 export function OutwardDraftPart(props: OutwardDraftPartProps): JSX.Element {
+  return (
+    <Show when={outwardDraftsOffered()} fallback={<OutwardDraftPartLegacy {...props} />}>
+      <OutwardDraftCard {...props} />
+    </Show>
+  );
+}
+
+function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
   const id = `odp-${++drawn}`;
   const askId = () => str(props.ask.id);
   const pid = () => str(props.part.id);
@@ -153,6 +332,8 @@ export function OutwardDraftPart(props: OutwardDraftPartProps): JSX.Element {
   const [saved, setSaved] = createSignal<{ edit: DraftEdit; rev?: number; at: number } | null>(null, { ownedWrite: true });
   const [typedTo, setTypedTo] = createSignal("", { ownedWrite: true });
   const [typedCc, setTypedCc] = createSignal("", { ownedWrite: true });
+  const [busy, setBusy] = createSignal<"" | "save" | "send" | "no">("");
+  const [why, setWhy] = createSignal("");
   /** What the fields read: the edit while it is open; the hub's own draft once settled, or when read alone. */
   const now = (): DraftEdit => (editing() ? (edit() ?? editOf(x())) : editOf(x()));
   /** A saved edit the part does not read yet: drawn, held, never edited over. */
@@ -163,6 +344,8 @@ export function OutwardDraftPart(props: OutwardDraftPartProps): JSX.Element {
   };
   const change = (patch: Partial<DraftEdit> | ((was: DraftEdit) => Partial<DraftEdit>)) => {
     if (holding()) return;
+    // Why the last press did not go is about the draft as it was then.
+    setWhy("");
     if (!base()) setBase({ rev: expectRev(askId(), pid()).expect_rev, attachments: attachmentsKey(x()) });
     // Merged onto the edit as written so far, never as last read: two changes in one tick both stand (a Solid 2 write
     // is seen by its readers only once flushed).
@@ -177,6 +360,11 @@ export function OutwardDraftPart(props: OutwardDraftPartProps): JSX.Element {
     setSaved(null);
     setTypedTo("");
     setTypedCc("");
+  };
+  /** Reset edits: the draft as the hub holds it, and nothing said of the edit that is gone. */
+  const reset = () => {
+    forget();
+    setWhy("");
   };
 
   // The saved edit goes once the part reads it (or its row has passed the revision it was saved at; or, at the latest,
@@ -199,9 +387,11 @@ export function OutwardDraftPart(props: OutwardDraftPartProps): JSX.Element {
     },
   );
 
-  const [busy, setBusy] = createSignal<"" | "save" | "send" | "no">("");
-  const [why, setWhy] = createSignal("");
-  const fault = () => (editing() ? editFault(withTyped(now(), { to: typedTo(), cc: typedCc() })) : "");
+  /**
+   * What keeps the draft from going, said as it stands. An address still being typed is not one yet: it is never called
+   * wrong letter by letter (pressing Send takes it in and says so), and a whole one already counts.
+   */
+  const fault = () => (editing() && editFault(withTyped(now(), { to: typedTo(), cc: typedCc() }), x().channel) ? editFault(now(), x().channel) : "");
 
   /** The edit with what is still typed taken in, taken in for good. */
   const takeTyped = (): DraftEdit => {
@@ -244,22 +434,11 @@ export function OutwardDraftPart(props: OutwardDraftPartProps): JSX.Element {
     }
   };
 
-  const onSave = async () => {
-    if (busy()) return;
-    const e = takeTyped();
-    const f = editFault(e);
-    if (f) return void setWhy(f);
-    setBusy("save");
-    setWhy("");
-    setWhy((await save(e)).why);
-    setBusy("");
-  };
-
   const onSend = async (ev: Event) => {
     if (busy()) return;
     if (stranded()) return;
     const e = takeTyped();
-    const f = editFault(e);
+    const f = editFault(e, x().channel);
     if (f) return void setWhy(f);
     if (props.beforeSend && !props.beforeSend(ev)) return;
     setBusy("send");
@@ -291,10 +470,27 @@ export function OutwardDraftPart(props: OutwardDraftPartProps): JSX.Element {
     setBusy("");
   };
 
-  const done = () => draftDone(props.part);
-  const fromFacts = createMemo((): Fact[] => (x().fromLabel || x().profile ? [{ label: "From", value: x().fromLabel || x().profile, tone: "normal" }] : []));
+  // How it went, once settled: its outward action's own row, kept current.
+  const action = useRow("outward_action", () => (answer() ? x().outwardActionId : null));
+  const done = () => draftDone(props.part, action());
+  const failed = () => sendFailed(props.part, action());
+  const labels = () => fieldLabels(x().channel);
+  const invite = () => x().channel === "calendar_invite";
+  /** Who it is sent as, and the integration that sends it, by its friendly name (never its id); the channel's where none is named. */
+  const sender = () => x().fromLabel || x().profile;
+  const via = () => integrationLabel(x().integration) || channelWord(x().channel);
+  const starts = createMemo(() => startDay(x().eventMeta));
+  const fitSubject = fitted(() => now().subject);
+  const fitBody = fitted(() => now().body);
   const removed = (i: number) => now().removed.includes(i);
-  const shownCount = () => x().attachments.filter((a) => !removed(a.index)).length;
+  const shown = createMemo(() => x().attachments.filter((a) => !removed(a.index)));
+  /** The files that take a whole row, by index: read over those still attached, so one taken off leaves no hole. */
+  const whole = createMemo(() => {
+    const rows = wholeRows(shown().map((a) => a.name));
+    return new Set(shown().flatMap((a, i) => (rows[i] ? [a.index] : [])));
+  });
+  /** Something still typed into To or Cc: an edit Reset puts back too. */
+  const typing = () => !!typedTo().trim() || !!typedCc().trim();
 
   const H = (p: { children: JSX.Element }) =>
     props.heading === "h3" ? (
@@ -306,6 +502,66 @@ export function OutwardDraftPart(props: OutwardDraftPartProps): JSX.Element {
         {p.children}
       </h4>
     );
+
+  /** Its title: an email's subject, an invite's event. One line to the hub, as many here as it needs to be read whole. */
+  const Title = () => (
+    <div class="od-f">
+      <Show when={editing()} fallback={<p class="od-title">{now().subject}</p>}>
+        <textarea
+          ref={fitSubject}
+          class="od-in od-title"
+          aria-label={labels().subject}
+          placeholder={labels().subject}
+          rows={1}
+          maxlength={300}
+          disabled={holding()}
+          value={now().subject}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.preventDefault();
+          }}
+          onInput={(e) => {
+            // A line break typed or pasted is a space.
+            const v = e.currentTarget.value.replace(/[\r\n]+/g, " ");
+            if (v !== e.currentTarget.value) e.currentTarget.value = v;
+            change({ subject: v });
+          }}
+        />
+      </Show>
+    </div>
+  );
+
+  /** Who it is from and who it goes to: the one place labels take a column, as on any envelope. */
+  const Envelope = () => (
+    <div class="od-env">
+      <div class="od-f od-row">
+        <span class="od-k">From</span>
+        {/* The integration at the far edge, on the first line of who it is from. In a narrow column the name keeps that
+            line with it and the address takes the next one, on an email and an invite alike. */}
+        <p class="od-v od-from">
+          <span class="od-who">
+            <PersonWords entry={sender() || via()} />
+          </span>
+          <Show when={sender()}>
+            <Chip icon={channelIcon(x().channel)}>{via()}</Chip>
+          </Show>
+        </p>
+      </div>
+      <People id={`${id}-to`} label={labels().to} list={now().to} edit={editing()} held={holding()} anyone={x().channel === "message"} typed={typedTo()} onTyped={setTypedTo} onChange={(to) => change((was) => ({ to: to(was.to) }))} />
+      <Show when={editing() || now().cc.length}>
+        <People id={`${id}-cc`} label={labels().cc} list={now().cc} edit={editing()} held={holding()} anyone={x().channel === "message"} typed={typedCc()} onTyped={setTypedCc} onChange={(cc) => change((was) => ({ cc: cc(was.cc) }))} />
+      </Show>
+    </div>
+  );
+
+  /** A file: its name whole, its size (or its kind) under it. */
+  const fileWords = (a: OutwardAttachment): JSX.Element => (
+    <span class="od-file-w">
+      <span class="od-file-n">{a.name}</span>
+      <Show when={a.size !== null} fallback={<Show when={mimeWord(a.mediaType)}>{(m) => <span class="od-file-m">{m()}</span>}</Show>}>
+        <span class="od-file-m num">{sizeWords(a.size)}</span>
+      </Show>
+    </span>
+  );
 
   return (
     <section
@@ -321,132 +577,136 @@ export function OutwardDraftPart(props: OutwardDraftPartProps): JSX.Element {
       <Show when={props.heading}>
         <H>{draftHeading(x().channel)}</H>
       </Show>
-      <div class="nip-who">
-        <Ic i={x().channel === "calendar_invite" ? "i-cal" : x().channel === "message" ? "i-bubble" : "i-mail"} class="ic s" />
-        <Chip>{channelWord(x().channel)}</Chip>
-        {/* Open: unsaved edits, or edited (saved). Settled, Edited is said once, with the outcome below. */}
-        <Show when={editing() && dirty()}>
-          <Chip class="nip-emphasis">Unsaved edits</Chip>
-        </Show>
-        <Show when={!answer() && !dirty() && (x().editedByMember || !!saved())}>
-          <Chip icon="i-edit">Edited</Chip>
-        </Show>
-      </div>
-      <Facts facts={fromFacts()} />
-      <div class="nip-form">
-        <Recipients id={`${id}-to`} label="To" list={now().to} edit={editing()} held={holding()} typed={typedTo()} onTyped={setTypedTo} onChange={(to) => change((was) => ({ to: to(was.to) }))} />
-        <Show when={editing() || now().cc.length}>
-          <Recipients id={`${id}-cc`} label="Cc" list={now().cc} edit={editing()} held={holding()} typed={typedCc()} onTyped={setTypedCc} onChange={(cc) => change((was) => ({ cc: cc(was.cc) }))} />
-        </Show>
-        <div class="nip-f">
-          <label class="nip-f-k" for={editing() ? `${id}-sub` : undefined}>
-            Subject
-          </label>
-          <div class="nip-f-v">
-            <Show when={editing()} fallback={<strong class="nip-sub">{now().subject}</strong>}>
-              <input id={`${id}-sub`} class="u-input nip-in nip-in-w" type="text" maxlength={300} disabled={holding()} value={now().subject} onInput={(e) => change({ subject: e.currentTarget.value })} />
-            </Show>
+      <div class="od-card u-on-panel">
+        <Show
+          when={invite()}
+          fallback={
+            <>
+              <Envelope />
+              <Title />
+            </>
+          }
+        >
+          {/* An invitation: what and when first, then who. */}
+          <div class="od-event">
+            <span class="od-leaf" aria-hidden="true">
+              <Show when={starts()} fallback={<Ic i="i-cal" class="u-ic" />}>
+                {(day) => (
+                  <>
+                    <span class="od-leaf-m">{day().month}</span>
+                    <span class="od-leaf-d num">{day().day}</span>
+                  </>
+                )}
+              </Show>
+            </span>
+            <Title />
           </div>
+          <Show when={x().eventMeta.length}>
+            <dl class="od-when" aria-label="Schedule">
+              <For each={x().eventMeta}>
+                {(f) => (
+                  <div data-wide={f.value.length > HALF_ROW ? "" : undefined}>
+                    <dt>{f.label}</dt>
+                    <dd class={{ num: true, "nip-emphasis": f.tone === "emphasis", "nip-fault": f.tone === "fault" }}>{f.value}</dd>
+                  </div>
+                )}
+              </For>
+            </dl>
+          </Show>
+          <Envelope />
+        </Show>
+        <div class="od-f">
+          <Show when={editing()} fallback={<p class="od-body">{now().body}</p>}>
+            <textarea ref={fitBody} class="od-in od-body" aria-label={labels().body} placeholder={labels().body} rows={3} disabled={holding()} value={now().body} onInput={(e) => change({ body: e.currentTarget.value })} />
+          </Show>
         </div>
-      </div>
-      <Show when={x().eventMeta.length}>
-        <Facts facts={x().eventMeta} label="Schedule" />
-      </Show>
-      <div class="nip-body">
-        <Show when={editing()} fallback={<p class="nip-body-t">{now().body}</p>}>
-          <textarea id={`${id}-body`} class="u-input nip-ta" aria-label="Message" rows={8} disabled={holding()} value={now().body} onInput={(e) => change({ body: e.currentTarget.value })} />
-        </Show>
-      </div>
-      <Show when={shownCount()}>
-        <ul class="nip-files" aria-label="Attachments">
-          {/* Over the part's own list (one object each, kept while the part is the same), so taking one off keeps the
-              others, and the focus, where they are. */}
-          <For each={x().attachments}>
-            {(a) => (
-              <Show when={!removed(a.index)}>
-                <li class="nip-att">
-                  <Show
-                    when={a.deliverable}
-                    fallback={
-                      <span class="nip-file nip-file-s">
-                        <Ic i="i-clip" class="ic s" />
-                        <span class="nip-file-n">{a.name}</span>
-                        <Show when={a.size !== null}>
-                          <span class="nip-file-m num">{sizeWords(a.size)}</span>
-                        </Show>
-                      </span>
-                    }
-                  >
-                    <button type="button" class="nip-file" aria-label={`Open ${a.name}`} onClick={() => openPinned({ deliverable: a.deliverable, title: a.name, revision: "", mediaType: a.mediaType }, props.ask)}>
-                      <Ic i="i-doc" class="ic s" />
-                      <span class="nip-file-n">{a.name}</span>
-                      <Show when={a.size !== null} fallback={<Show when={mimeWord(a.mediaType)}>{(m) => <span class="nip-file-m">{m()}</span>}</Show>}>
-                        <span class="nip-file-m num">{sizeWords(a.size)}</span>
-                      </Show>
-                    </button>
-                  </Show>
-                  <Show when={editing()}>
-                    <button type="button" class="nip-x" aria-label={`Remove ${a.name}`} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
-                      <Ic i="i-x" class="u-ic" />
-                    </button>
-                  </Show>
-                </li>
-              </Show>
-            )}
-          </For>
-        </ul>
-      </Show>
-      <Show
-        when={!answer()}
-        fallback={
-          <p class="nip-done">
-            <Ic i={done().no ? "i-minus" : "i-check"} class="ic s" />
-            <Chip class={done().no ? undefined : "nip-ok"}>{done().word}</Chip>
-            <Show when={x().editedByMember}>
-              <Chip icon="i-edit">Edited</Chip>
-            </Show>
-            {/* Its outward action is kept: named, never shown by its id (which reads on hover alone). */}
-            <Show when={x().outwardActionId}>
-              <span class="u-chip nip-ok" title={x().outwardActionId}>
-                <Ic i="i-check" class="u-ic" />
-                Logged
-              </span>
-            </Show>
-          </p>
-        }
-      >
-        <Show when={editing() && fault() && (dirty() || !!typedTo().trim() || !!typedCc().trim())}>
-          <p class="nip-why">{fault()}</p>
-        </Show>
-        <Show when={props.live || props.trail}>
-          <div class="nip-acts">
-            <Show when={props.live}>
-              <Btn kind="pri" icon="i-send" aria-busy={busy() === "send" ? "true" : undefined} disabled={busy() !== "" || !!fault() || stranded()} onClick={(e) => void onSend(e)}>
-                {sendLabel(x().channel)}
-              </Btn>
-              <Show when={dirty() || !!typedTo().trim() || !!typedCc().trim()}>
-                <Show when={canEdit() && props.canSaveEdits !== false}>
-                  <Btn aria-busy={busy() === "save" ? "true" : undefined} disabled={busy() !== "" || !!fault()} onClick={() => void onSave()}>
-                    Save edits
-                  </Btn>
+        <Show when={shown().length}>
+          <ul class="od-files" aria-label="Attached">
+            {/* Over the part's own list (one object each, kept while the part is the same), so taking one off keeps the
+                others, and the focus, where they are. */}
+            <For each={x().attachments}>
+              {(a) => (
+                <Show when={!removed(a.index)}>
+                  <li class="od-file" data-wide={whole().has(a.index) ? "" : undefined}>
+                    <Show
+                      when={a.deliverable}
+                      fallback={
+                        <span class="od-file-o">
+                          <Ic i="i-clip" class="u-ic" />
+                          {fileWords(a)}
+                        </span>
+                      }
+                    >
+                      <button type="button" class="od-file-o" aria-label={`Open ${a.name}`} onClick={() => openPinned({ deliverable: a.deliverable, title: a.name, revision: "", mediaType: a.mediaType }, props.ask)}>
+                        <Ic i="i-doc" class="u-ic" />
+                        {fileWords(a)}
+                      </button>
+                    </Show>
+                    <Show when={editing()}>
+                      <button type="button" class="od-round od-x" aria-label={`Remove ${a.name}`} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
+                        <Ic i="i-x" class="u-ic" />
+                      </button>
+                    </Show>
+                  </li>
                 </Show>
-                <Btn kind="quiet" disabled={busy() !== ""} onClick={forget}>
-                  Discard
-                </Btn>
+              )}
+            </For>
+          </ul>
+        </Show>
+        <Show
+          when={!answer()}
+          fallback={
+            <p class="nip-done od-foot">
+              <Chip icon={done().tone === "ok" ? "i-check" : done().tone === "wait" ? "i-clock" : failed() ? "i-fault" : "i-minus"} class={done().tone === "ok" ? "nip-state nip-ok" : failed() ? "nip-state nip-failed" : "nip-state"}>
+                {done().word}
+              </Chip>
+              <Show when={x().editedByMember}>
+                <Chip icon="i-edit">Edited</Chip>
               </Show>
-              <Btn aria-busy={busy() === "no" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void onNo(e)}>
-                Not now
-              </Btn>
-            </Show>
-            {props.trail}
-          </div>
+              {/* Its outward action is kept as sent: named, never shown by its id. */}
+              <Show when={done().logged}>
+                <Chip icon="i-check" class="nip-ok">
+                  Logged
+                </Chip>
+              </Show>
+            </p>
+          }
+        >
+          <Show when={stranded() || (editing() && fault()) || why()}>
+            <p class="nip-why" role={stranded() || why() ? "alert" : undefined}>
+              {stranded() ? EDITS_LATE : why() || fault()}
+            </p>
+          </Show>
+          <Show when={props.live || props.trail || x().editedByMember}>
+            <div class="nip-acts od-foot">
+              {/* What answers it, and what undoes an edit of it, are one group; the card's ways out are the other. */}
+              <span class="od-answers">
+                <Show when={props.live}>
+                  {/* One press: what is still unsaved goes as one ask.edit, then the yes (`onSend`). While the ask is being
+                      answered in words instead, the filled button is that field's own Send, never this one beside it. */}
+                  <Btn kind={heldOf(askId(), pid()).open ? "" : "pri"} icon="i-send" aria-busy={busy() === "send" ? "true" : undefined} disabled={busy() !== "" || !!fault() || stranded()} onClick={(e) => void onSend(e)}>
+                    {sendLabel(x().channel)}
+                  </Btn>
+                  <Btn aria-busy={busy() === "no" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void onNo(e)}>
+                    Not now
+                  </Btn>
+                  {/* After the two answers, so the first edit never moves one of them under a press. */}
+                  <Show when={dirty() || typing()}>
+                    <button type="button" class="lk od-reset" disabled={busy() !== ""} onClick={reset}>
+                      Reset edits
+                    </button>
+                  </Show>
+                </Show>
+                {/* Open: edited (saved) before. Settled, Edited is said once, with the outcome in this place. */}
+                <Show when={!answer() && !dirty() && (x().editedByMember || !!saved())}>
+                  <Chip icon="i-edit">Edited</Chip>
+                </Show>
+              </span>
+              {props.trail}
+            </div>
+          </Show>
         </Show>
-        <Show when={stranded() ? EDITS_LATE : why()}>
-          <p class="nip-why" role="alert">
-            {stranded() ? EDITS_LATE : why()}
-          </p>
-        </Show>
-      </Show>
+      </div>
     </section>
   );
 }

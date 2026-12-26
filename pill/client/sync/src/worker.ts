@@ -2,7 +2,7 @@
 // Its first message says which hub and which device; everything after is
 // the page's (`protocol.ts`).
 
-import { IdbDisk, NoDisk } from "./disk.js";
+import { IdbDisk, LOAD_FIRST_MIN_MS, LOAD_FIRST_MOST_MS, NoDisk } from "./disk.js";
 import type { Disk } from "./disk.js";
 import { Engine } from "./engine.js";
 import type { ToPage, ToWorker } from "./protocol.js";
@@ -14,6 +14,8 @@ interface Init {
   token: string;
   name: string;
   offline?: boolean;
+  /** When the page began to wait for the engine (`Pill.start`), as `performance.timeOrigin + performance.now()` there. */
+  startedAt?: number;
   saveEvery?: number;
   project?: string | null;
   appVersion?: string;
@@ -70,12 +72,29 @@ scope.addEventListener("message", (event: MessageEvent) => {
 });
 
 /**
+ * How much of the page's wait for the engine (`START_TIMEOUT_MS`) is spent, in ms. Counted from when the page says it
+ * began (`Init.startedAt`), on the clock both share: this worker's own `performance.now()` leaves out, in Chromium, the
+ * time its main script took to fetch (WebKit and Firefox count it). A page that does not say: this worker's age alone.
+ * Never below 0, should the clocks disagree.
+ */
+function spentOf(startedAt: number | undefined): number {
+  const age = typeof performance !== "undefined" ? performance.now() : 0;
+  if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return age;
+  const now = typeof performance !== "undefined" ? performance.timeOrigin + age : Date.now();
+  return Math.max(0, now - startedAt);
+}
+
+/**
  * The device's database for this hub; where the browser gives none at all (`indexedDB` missing), a disk that keeps
  * nothing, so the app still starts from the hub alone rather than fail to start.
+ *
+ * The page's wait for the engine began before this worker had loaded: what that took (`spentOf`) comes off what the
+ * launch's read may take, so the time left after the read to start in is the same on a slow device. However much it
+ * took, the read is given `LOAD_FIRST_MIN_MS`: a healthy copy is read in less, and is all there is to draw offline.
  */
-function diskFor(name: string): Disk {
+function diskFor(name: string, startedAt: number | undefined): Disk {
   try {
-    return new IdbDisk(name);
+    return new IdbDisk(name, indexedDB, { loadFirstMostMs: Math.max(LOAD_FIRST_MIN_MS, LOAD_FIRST_MOST_MS - spentOf(startedAt)) });
   } catch {
     return new NoDisk();
   }
@@ -85,7 +104,7 @@ function init(message: Init) {
   engine = new Engine({
     url: message.url,
     token: message.token,
-    disk: diskFor(message.name),
+    disk: diskFor(message.name, message.startedAt),
     post: (m) => scope.postMessage(m),
     ...(message.offline ? { offline: true } : {}),
     ...(message.saveEvery !== undefined ? { saveEvery: message.saveEvery } : {}),

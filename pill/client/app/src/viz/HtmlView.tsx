@@ -18,7 +18,7 @@
 // with it) is closed as its bridge sees the wipe, and a document it
 // navigated to cannot answer at all.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { send } from "../sync";
 import { themeType } from "../md/pierre";
@@ -40,6 +40,7 @@ import { announce } from "../shell/Announcer";
 import { KEEP_LIVE, inertAround } from "../asks/PinFrame";
 import { toast } from "../kit/Toast";
 import { openAsk } from "../asks/openAsk";
+import { middleOf, panTo, zoomFit } from "./zoomFit";
 import { keepRefusedPageNote, refusedPageRev, takeRefusedPageNote } from "./refusedPageNotes";
 
 /**
@@ -163,6 +164,11 @@ export interface HtmlViewHost {
   hideInlineBar?: boolean;
   /** The page fills its room's height (a surface of its own), as full screen does, rather than its page's height. */
   fill?: boolean;
+  /**
+   * How much larger or smaller than it fits its room the page is drawn (1: as it fits; none: the same), in a view that
+   * fills its room (`fill`). Its frame is never drawn afresh for it. Full screen is always as it fits.
+   */
+  zoom?: number;
   /** How the view is drawn now. */
   onStatus?: (s: HtmlViewStatus) => void;
   /** What the host's bar presses; `null` once the view is gone, with the one it handed out (`ended`). */
@@ -300,6 +306,10 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     setRoomNarrow((was) => (w <= NARROW_STAGE_MAX ? true : w >= WIDE_STAGE_MIN ? false : (was ?? false)));
   });
   let stageWatch: ResizeObserver | undefined;
+  let stageEl: HTMLDivElement | undefined;
+  /** The room's width the page was last placed for (`putMiddle`), and the pan that left: its own scroll is never read back. */
+  let steadyW = 0;
+  let placedAt: number | null = null;
   const watchStage = (el: HTMLDivElement) => {
     stageWatch?.disconnect();
     // Measured at once (and again once it is in the page), not a frame later when the watch first reports: the view
@@ -310,9 +320,13 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     };
     measure();
     queueMicrotask(measure);
+    stageEl = el;
+    steadyW = 0;
+    placedAt = null;
     stageWatch = new ResizeObserver(([e]) => {
       if (!e) return;
       setStageW(Math.round(e.contentRect.width));
+      putMiddle(el);
     });
     stageWatch.observe(el);
   };
@@ -341,14 +355,45 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
   // is drawn smaller, so drawn it is the stage's height exactly. The stage itself never scrolls, so it keeps no bar's
   // room beside the page, and the page's own ground runs to both of its edges.
   const filled = (inFull: boolean) => inFull || !!props.fill;
+  /** Drawn larger or smaller than it fits, in place: null as it fits. */
+  const zoomBy = () => (props.fill && props.tools ? (props.zoom ?? 1) : 1);
+  const zoomed = createMemo(() => zoomFit(fitTo(), stageW(), zoomBy(), staged()));
+  const zoomIn = (inFull: boolean) => (inFull ? null : zoomed());
+  // Zoomed in place, the room may change under the page (Expand, Back, Notes opened): what stood in the middle of the
+  // view stays there. Its share of the page is kept as the page is panned or zoomed, only while the room is the width it
+  // was last seen at: a pan the browser cuts short as the room changes is never taken for the person's.
+  let middle: number | null = null;
+  const keepMiddle = () => {
+    const el = stageEl;
+    if (!el?.clientWidth || el.clientWidth !== steadyW || untrack(full)) return;
+    placedAt = null;
+    middle = untrack(zoomed) ? middleOf(el.scrollLeft, el.clientWidth, el.scrollWidth) : null;
+  };
+  const panned = () => {
+    if (stageEl && stageEl.scrollLeft !== placedAt) keepMiddle();
+  };
+  const putMiddle = (el: HTMLDivElement) => {
+    if (el.clientWidth === steadyW || untrack(full)) return;
+    steadyW = el.clientWidth;
+    if (!steadyW) return;
+    if (middle === null) return keepMiddle();
+    // Drawn for this room first, or the pan would be held to the last one's.
+    flush();
+    if (!untrack(zoomed)) return;
+    el.scrollLeft = panTo(middle, el.clientWidth, el.scrollWidth);
+    placedAt = el.scrollLeft;
+  };
+  createEffect(zoomBy, keepMiddle);
   const frameStyle = (inFull: boolean) => {
+    const z = zoomIn(inFull);
+    if (z) return { width: `${z.width}px`, height: `${100 / z.scale}%`, transform: `scale(${z.scale})` };
     const f = fitTo();
     if (f.scale < 1) return { width: `${DESKTOP_W}px`, height: filled(inFull) ? `${100 / f.scale}%` : `${height()}px`, transform: `scale(${f.scale})` };
     return { height: filled(inFull) ? undefined : `${height()}px`, width: f.width ? `${f.width}px` : undefined };
   };
   // What holds a page drawn smaller: the stage's height where the view fills it (CSS), else the page's own height
   // drawn smaller.
-  const holdStyle = (inFull: boolean) => (scaled() && !filled(inFull) ? { height: `${Math.ceil(height() * fitTo().scale)}px` } : undefined);
+  const holdStyle = (inFull: boolean) => (zoomIn(inFull) ? { width: zoomIn(inFull)!.hold } : scaled() && !filled(inFull) ? { height: `${Math.ceil(height() * fitTo().scale)}px` } : undefined);
   // Full screen is a modal: what is under it is inert (no tab stop, no press reaches it), and the keyboard goes to
   // Done; leaving frees it all again, then gives the keyboard back to Full screen. The page under it is not locked by
   // hand: the app's body never scrolls (app.css, `overflow: clip`).
@@ -650,8 +695,9 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     }
     // Heard only while the frame is the room's own width (Desktop unscaled, or Mobile in a room a phone's width or
     // less), and that room is narrower than a desktop's: a phone's width in a wider room, a desktop's drawn smaller,
-    // or a room a desktop's wide (full screen, where `spills` is never read) says nothing of the room inline.
-    if (m.t === "width" && props.tools && !scaled() && !fitTo().width && stageW() < DESKTOP_W) setSpills(m.spills);
+    // or a room a desktop's wide (full screen, where `spills` is never read) says nothing of the room inline. Nor does a
+    // page zoomed out, laid out wider than the room; zoomed in, it is laid out as it was, and is never told again.
+    if (m.t === "width" && props.tools && (zoomed()?.scale ?? 1) >= 1 && !scaled() && !fitTo().width && stageW() < DESKTOP_W) setSpills(m.spills);
     // Only an answer to the person's own Pick: a page cannot make one up.
     if (m.t === "picked") {
       if (!picking()) return;
@@ -755,7 +801,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
           </p>
         }
       >
-        <div class="vpw" data-staged={staged() ? "" : undefined} ref={(el: HTMLDivElement) => inFull === untrack(full) && watchStage(el)}>
+        <div class="vpw" data-staged={staged() ? "" : undefined} data-zoomed={zoomIn(inFull) ? "" : undefined} onScroll={panned} ref={(el: HTMLDivElement) => inFull === untrack(full) && watchStage(el)}>
           {/* While an element is being picked among a bar's tools: what to do, said over the page's top, where the eye
               already is; the other thing a note may be on (the whole deliverable), where the host takes one; and the
               way out. A view with no tools keeps its page clear: its Comment reads Cancel. */}
@@ -784,7 +830,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
               </div>
             </div>
           </Show>
-          <div class={{ vps: true, sc: scaled() }} style={holdStyle(inFull)}>
+          <div class={{ vps: true, sc: scaled() || !!zoomIn(inFull) }} style={holdStyle(inFull)}>
             <Show when={made().key ? made() : undefined} keyed>
               {(m) => (
                 <iframe

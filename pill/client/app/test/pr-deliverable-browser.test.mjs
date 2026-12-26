@@ -1,20 +1,22 @@
 // NI-W2 in a real headless Chrome: the lab (test/fixtures/pr-deliverable-lab: the real Deliverable Surface and pull
 // request adapter, the real pre-flight approval part and its pull request actions, under the app's stylesheets, the hub
 // stood in) pressed as the member presses it. Pinned here:
-// - a thread's card is live and quiet: the forge's mark, `acme/atlas #4182`, its state (the one badge), its title, then
-//   one grid of names and values, its Checks, Reviews and Changes each their counts until opened, and only Refresh and
-//   Open on GitHub at its first line's end (no action bar); its link opens with no opener or referrer and is never dragged;
-// - the Side Panel adds the actions on one row, what is recommended first (Merge once it is ready, else Approve; an ask
-//   offers what it recommends and never the other): Request changes opens one borderless composer in
+// - a thread's card is live: its state, `acme/atlas #4182` and its title, the capsule of its two branches, the map of its
+//   files, the ring of its checks and its reviewers, each opened to its list by its tile, and only Refresh and Open on
+//   GitHub at its first line's end (no action bar); its link opens with no opener or referrer and is never dragged;
+// - the map says each file's name on one line, whole or cut before its extension, at every width, right to left too;
+// - the Side Panel adds the actions on one row, what is recommended first (Merge once nothing stands in its way and every
+//   check passed, else Approve; an ask offers what it recommends and never the other): Request changes opens one borderless composer in
 //   the bar's place with its own Cancel and Request changes (never sent empty); Merge says its method, asks for a second
 //   press (Cancel, Escape and any change to the card take the first back), then sends the method picked and the head it
 //   was read at, and a refusal is said as the hub said it;
 // - GitLab offers Squash and Merge commit (never Rebase), a draft's Merge not pressable; a merged Forgejo one no actions;
-// - Compare sets rev 1 against rev 2 as a six-row ledger; Expanded on a desktop is one centred 720px column;
+// - Compare draws each field that moved, rev 1 beside rev 2; Expanded on a desktop is one centred 720px column;
 // - an ask's page in Inbox shows the live card and the actions, sent with the ask and its part, Decline its own No;
 // - a snapshot that breaks its shape draws no card;
 // - every frame passes the pictures' measures (pr-deliverable-shots.mjs `AUDIT`): no sideways scroll at 390, nothing
-//   within 8px of the sides, every control 44px under a finger, full pills, no line, ring or shadow, no mid-dot.
+//   within 8px of the sides, every control 44px under a finger, full pills, no line, ring or shadow, no mid-dot; in
+//   Windows' High Contrast every part keeps an edge in the system's colours.
 //
 //   CHROME=/path/to/chrome node --test test/pr-deliverable-browser.test.mjs
 
@@ -22,6 +24,7 @@ import { test, before, after, describe } from "node:test";
 import assert from "node:assert/strict";
 import { browser } from "./appdrop-release-shots.mjs";
 import { freePort } from "./browser.mjs";
+import { forcedColors } from "./ring.mjs";
 import { AUDIT } from "./pr-deliverable-shots.mjs";
 import { LAB_PATH, labServer } from "./fixtures/pr-deliverable-lab/lab.mjs";
 import { GITHUB_R2, GITHUB_READY } from "./fixtures/pr-deliverable-lab/snapshots.mjs";
@@ -49,16 +52,18 @@ const press = (label, scope = ".fpr, .fpp-acts") =>
 /** Presses the one control `sel` finds: false when it is not there or not pressable. */
 const hit = (sel) => `(() => { const b = document.querySelector(${J(sel)}); if (!b || b.disabled) return false; b.click(); return true; })()`;
 const there = (sel) => `!!document.querySelector(${J(sel)})`;
-/** The line of the grid named `key` (`checks`), pressed to open it; what it says. */
-const fold = (key) => `.fpr-sec[data-key="${key}"] > .fpr-fold`;
-const value = (key) => text(`.fpr-sec[data-key="${key}"] .fpr-v`);
-const opened = `[...document.querySelectorAll('.fpr-fold[aria-expanded="true"]')].map((b) => b.closest(".fpr-sec").dataset.key)`;
+/** The chevron of the tile named `key` (`checks`), pressed to open its list; the counts beside its drawing, as a reader hears them. */
+const fold = (key) => `.fpr-tile[data-key="${key}"] .fpr-more`;
+const counts = (key) => texts(`.fpr-tile[data-key="${key}"] .fpr-tally > .u-sr`);
+const opened = `[...document.querySelectorAll('.fpr-more[aria-expanded="true"]')].map((b) => b.closest(".fpr-tile").dataset.key)`;
+/** What each place on the map says: its name as it is drawn (none where it has no room), and its lines. */
+const PLACES = `[...document.querySelectorAll(".fpr-place")].map((p) => ({ says: p.getAttribute("aria-label"), name: p.querySelector(".fpr-place-n")?.textContent ?? "", whole: p.dataset.name === "whole", lines: p.querySelector(".fpr-place-d")?.textContent ?? "" }))`;
 const type = (sel, words) =>
   `(() => { const t = document.querySelector(${J(sel)}); if (!t) return false; const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set; set.call(t, ${J(words)}); t.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`;
 /** The card's quiet controls, by the names a reader hears. */
 const UTILITY = `[...document.querySelectorAll(".fpr-util > *")].map((x) => x.getAttribute("aria-label"))`;
-/** The icons at the end of the card's first line, its shell's own (Beside, Open) among them: one line, the forge's mark's own (an ask's may wrap under it), one edge apart. */
-const ICONS = `(() => { const x = [...document.querySelectorAll(".fpr-util > *, .dlc-act")].map((e) => e.getBoundingClientRect()).sort((a, b) => a.left - b.left), top = document.querySelector(".fpr-id-top").getBoundingClientRect(), mark = document.querySelector(".fpr-id-top > .fpr-mark").getBoundingClientRect(); return { n: x.length, step: [...new Set(x.slice(1).map((r, i) => Math.round(r.left - x[i].left)))], off: Math.max(...x.map((r) => Math.abs(r.top + r.height / 2 - mark.top - mark.height / 2))) <= 1, clear: top.right <= x[0].left }; })()`;
+/** The icons at the end of the card's first line, its shell's own (Beside, Open) among them: one line, its state's own (its repository may wrap under it), one edge apart. */
+const ICONS = `(() => { const x = [...document.querySelectorAll(".fpr-util > *, .dlc-act")].map((e) => e.getBoundingClientRect()).sort((a, b) => a.left - b.left), state = document.querySelector(".fpr-state").getBoundingClientRect(); return { n: x.length, step: [...new Set(x.slice(1).map((r, i) => Math.round(r.left - x[i].left)))], off: Math.max(...x.map((r) => Math.abs(r.top + r.height / 2 - state.top - state.height / 2))) <= 1, clear: state.right <= x[0].left }; })()`;
 const sent = (name) => `(globalThis.__prLab.sent || []).filter((s) => s.name === ${J(name)}).map((s) => s.args)`;
 
 /** Waits until `expr` (an expression in the page) is truthy, at most `ms`: its last value. */
@@ -108,7 +113,7 @@ after(async () => {
 });
 
 describe("at a desk", () => {
-  test("a thread's card: live and quiet, one grid with its lines folded, only Refresh and Open on GitHub", async () => {
+  test("a thread's card: the capsule, the map, the ring and the reviewers, each opened by its tile; only Refresh and Open on GitHub", async () => {
     const drew = await open(desk, { surface: "thread", state: "github" });
     assert.ok(drew.card, "the card is drawn");
     assert.equal(await desk.run(text(".fpr-repo")), "acme/atlas");
@@ -116,38 +121,39 @@ describe("at a desk", () => {
     assert.equal(await desk.run(text(".fpr-state")), "Open");
     assert.equal(await desk.run(text(".fpr-title")), GITHUB_R2.title);
     assert.equal(await desk.run(`document.querySelector(".fpr-mark")?.dataset.forge`), "github");
-    // One grid: each name once, each value in words.
-    assert.deepEqual(await desk.run(texts(".fpr-grid .fpr-k")), ["Branch", "Author", "Merge", "Checks", "Reviews", "Changes"]);
-    assert.deepEqual(await desk.run(texts(".fpr-flow .fpr-br")), ["feat/settlement-stream", "main"]);
+    // The capsule: its two branches, held apart by what stands in the way.
+    assert.deepEqual(await desk.run(texts(".fpr-cap .fpr-br")), ["feat/settlement-stream", "main"]);
     assert.equal(await desk.run(text(".fpr-author")), "dana-okafor");
     assert.equal(await desk.run(text(".fpr-sha")), "c41d07e");
-    assert.equal(await desk.run(text(".fpr-merge")), "Blocked");
-    assert.equal(await desk.run(value("checks")), "1 failed, 1 running, 4 passed");
-    assert.equal(await desk.run(value("reviews")), "2 approved, 1 commented");
-    assert.deepEqual(await desk.run(texts('.fpr-sec[data-key="changes"] .fpr-v > *')), ["+344", "\u221252", "10 files, 5 commits"]);
-    assert.deepEqual(await desk.run(texts(".fpr-grid [data-fault]")), ["Blocked", "1 failed"], "the fault's colour on two words, nowhere else");
-    // Every line folded until it is pressed; pressed again, folded again.
+    assert.equal(await desk.run(text(".fpr-word")), "Blocked");
+    assert.deepEqual(await desk.run(`(() => { const c = document.querySelector(".fpr-cap"); return { tone: c.dataset.tone, says: c.getAttribute("aria-label"), gate: !!c.querySelector(".fpr-seam > .fpr-disc") }; })()`), { tone: "blocked", says: "feat/settlement-stream into main, by dana-okafor, at c41d07e, Blocked", gate: true });
+    // The board: figures and counts, an arc a check, a face a reviewer.
+    assert.deepEqual(await desk.run(texts(".fpr-tile .fpr-diff > *")), ["+344", "\u221252"]);
+    assert.deepEqual(await desk.run(counts("changes")), ["10 files", "5 commits"]);
+    assert.equal(await desk.run(text(".fpr-ring-n")), "4/6");
+    assert.deepEqual(await desk.run(`[...document.querySelectorAll(".fpr-arc")].map((a) => a.dataset.state)`), ["passed", "passed", "passed", "passed", "failed", "running"]);
+    assert.deepEqual(await desk.run(counts("checks")), ["1 failed", "1 running"]);
+    assert.deepEqual(await desk.run(`[...document.querySelectorAll(".fpr-jury .fpr-face")].map((f) => f.dataset.verdict)`), ["approved", "approved", "commented"]);
+    assert.equal(await desk.run(text(".fpr-jury .fpr-score")), "2/3approved");
+    // Every tile closed until it is pressed; one opens in the other's place; pressed again, closed again.
     assert.deepEqual(await desk.run(opened), []);
-    assert.equal(await desk.run(there(".fpr-list")), false);
+    assert.equal(await desk.run(there(".fpr-chips, .fpr-files")), false);
     assert.equal(await desk.run(hit(fold("changes"))), true);
     await sleep(80);
-    assert.equal(await desk.run(`document.querySelectorAll(".fpr-files .fpr-file").length`), 10);
-    assert.deepEqual(await desk.run(`[...document.querySelectorAll(".fpr-files .fpr-fs")].slice(0, 3).map((x) => x.textContent.trim())`), ["A", "M", "M"]);
-    // Each side of a file's lines alone where it has one; a dash where no line changed; the name never cut.
-    const figures = await desk.run(`Object.fromEntries([...document.querySelectorAll(".fpr-file")].map((li) => [li.querySelector(".fpr-fp").textContent, [...li.querySelectorAll(".fpr-fd > *")].map((x) => x.textContent)]))`);
+    assert.equal(await desk.run(`document.querySelectorAll(".fpr-files > .fpr-file").length`), 10);
+    assert.deepEqual(await desk.run(`[...document.querySelectorAll(".fpr-file")].slice(0, 3).map((x) => [x.querySelector(".fpr-fs").textContent.trim(), x.querySelector(".fpr-fp").textContent])`), [["A", "crates/ledger/src/settlement/stream.rs"], ["M", "crates/ledger/src/reconciler.rs"], ["M", "crates/ledger/src/settlement/mod.rs"]], "the heaviest first");
+    // Each side of a file's lines alone where it has one; the name never cut.
+    const figures = await desk.run(`Object.fromEntries([...document.querySelectorAll(".fpr-file")].map((li) => [li.querySelector(".fpr-fp").textContent, [...li.querySelectorAll(".fpr-n")].map((x) => x.textContent)]))`);
     assert.deepEqual(figures["crates/ledger/src/settlement/stream.rs"], ["+164", ""]);
     assert.deepEqual(figures["crates/ledger/src/legacy_batch_writer.rs"], ["", "\u22128"]);
     assert.deepEqual(figures["crates/ledger/src/reconciler.rs"], ["+79", "\u221224"]);
-    assert.deepEqual(figures["Cargo.lock"], ["\u2014"]);
+    assert.deepEqual(figures["Cargo.lock"], ["", ""]);
     assert.equal(await desk.run(`[...document.querySelectorAll(".fpr-fp .fpr-keep")].every((n) => n.scrollWidth <= n.clientWidth + 1)`), true, "every file's name whole");
-    assert.equal(await desk.run(`new Set([...document.querySelectorAll(".fpr-fd > .fpr-add")].map((x) => Math.round(x.getBoundingClientRect().right))).size`), 1, "the added column lines up");
     assert.deepEqual(await desk.run(LAB_AUDIT), []);
-    await desk.run(hit(fold("changes")));
     await desk.run(hit(fold("checks")));
-    await desk.run(hit(fold("reviews")));
     await sleep(80);
-    assert.deepEqual(await desk.run(opened), ["checks", "reviews"]);
-    assert.deepEqual(await desk.run(`[...document.querySelectorAll(".fpr-ck")].map((li) => [li.querySelector(".fpr-li-n").textContent, li.querySelector(".fpr-li-v").textContent])`), [
+    assert.deepEqual(await desk.run(opened), ["checks"], "in the files' place");
+    assert.deepEqual(await desk.run(`[...document.querySelectorAll(".fpr-ck")].map((li) => [li.querySelector(".fpr-chip-n").textContent, li.querySelector(".u-sr").textContent])`), [
       ["ci / unit (node 24)", "Failed"],
       ["e2e / chromium", "Running"],
       ["ci / build", "Passed"],
@@ -155,17 +161,160 @@ describe("at a desk", () => {
       ["lint", "Passed"],
       ["codecov/patch", "Passed"],
     ], "a failure first");
-    assert.deepEqual(await desk.run(`[...document.querySelectorAll(".fpr-rv")].map((li) => [li.querySelector(".fpr-li-n").textContent, li.querySelector(".fpr-li-v").textContent])`), [["priya-n", "Approved"], ["marcus-lindqvist", "Approved"], ["tomas-k", "Commented"]]);
-    assert.equal(await desk.run(`new Set([...document.querySelectorAll(".fpr-li-v")].map((x) => Math.round(x.getBoundingClientRect().right))).size`), 1, "what each says, on one edge");
+    assert.equal(await desk.run(`document.querySelector(".fpr-ck .fpr-chip").title`), "Failed: 2 failed: settlement_stream::resumes_after_gap");
+    assert.deepEqual(await desk.run(LAB_AUDIT), []);
+    // Pressed anywhere, a tile opens as its chevron does.
+    await desk.run(`(document.querySelector('.fpr-tile[data-key="reviews"] .fpr-jury').click(), true)`);
+    await sleep(80);
+    assert.deepEqual(await desk.run(opened), ["reviews"]);
+    assert.deepEqual(await desk.run(`[...document.querySelectorAll(".fpr-rv")].map((li) => [li.querySelector(".fpr-chip-n").textContent, li.querySelector(".fpr-chip-v").textContent])`), [["priya-n", "Approved"], ["marcus-lindqvist", "Approved"], ["tomas-k", "Commented"]]);
+    assert.deepEqual(await desk.run(LAB_AUDIT), []);
+    await desk.run(hit(fold("reviews")));
+    await sleep(80);
+    assert.deepEqual(await desk.run(opened), []);
     // Refresh and Open on GitHub, and nothing that acts on the pull request.
     assert.deepEqual(await desk.run(UTILITY), ["Refresh", "Open on GitHub"]);
-    assert.equal(await desk.run(`document.querySelector(".fpr").lastElementChild.className`), "fpr-grid", "nothing under its lines");
+    assert.equal(await desk.run(`document.querySelector(".fpr").lastElementChild.className`), "fpr-board", "nothing under its tiles");
     assert.deepEqual(await desk.run(ICONS), { n: 3, step: [32], off: true, clear: true }, "Refresh, Open on GitHub and Beside, one line");
     assert.equal(await desk.run(`!!document.querySelector(".fpr-bar")`), false);
     const out = await desk.run(`(() => { const a = document.querySelector(".fpr-out"); return a && { href: a.getAttribute("href"), target: a.target, rel: a.rel, drag: a.getAttribute("draggable") }; })()`);
     assert.deepEqual(out, { href: GITHUB_R2.url, target: "_blank", rel: "noopener noreferrer", drag: "false" });
     assert.equal(await desk.run(`!!document.querySelector(".dlc-crop.dlc-live [inert], .dlc-crop.dlc-live[aria-hidden]")`), false, "pressed where it is");
     assert.deepEqual(await desk.run(LAB_AUDIT), []);
+  });
+
+  test("the map: each file on one line, whole, its path on its place; right to left it starts on the right, its words as they are", async () => {
+    for (const [at, first] of [
+      [{ surface: "thread", state: "github" }, "stream.rs"],
+      [{ surface: "panel", state: "github" }, "stream.rs"],
+      [{ surface: "fullpage", state: "github" }, "stream.rs"],
+      [{ surface: "panel", state: "gitlab" }, "plan_diff.tf"],
+      [{ surface: "panel", state: "forgejo" }, "thumbs.go"],
+    ]) for (const dir of ["ltr", "rtl"]) {
+      await open(desk, { ...at, dir });
+      const places = await desk.run(PLACES);
+      const named = places.filter((p) => !/ more files?$/.test(p.says));
+      assert.equal(named[0].name, first, J({ at, dir }));
+      assert.ok(named.length >= 2 && named.every((p) => p.whole && p.name === p.says.split(", ")[0].split("/").pop()), J({ at, dir, places }));
+      const side = await desk.run(`(() => { const m = document.querySelector(".fpr-map").getBoundingClientRect(), p = document.querySelector(".fpr-place").getBoundingClientRect(); return { left: Math.round(p.left - m.left), right: Math.round(m.right - p.right) }; })()`);
+      assert.equal(side[dir === "rtl" ? "right" : "left"], 0, J({ at, dir, side }));
+      assert.deepEqual(await desk.run(LAB_AUDIT), [], J({ at, dir }));
+    }
+    await open(desk, { surface: "thread", state: "github" });
+    assert.equal((await desk.run(PLACES))[0].says, "crates/ledger/src/settlement/stream.rs, +164");
+  });
+
+  test("one check alone is a whole ring; two or more an arc each", async () => {
+    const arcs = `[...document.querySelectorAll(".fpr-gauge .fpr-arc")].map((a) => ({ state: a.dataset.state, drawn: a.getTotalLength() }))`;
+    await open(desk, { surface: "thread", state: "balanced" });
+    const [one, ...rest] = await desk.run(arcs);
+    assert.deepEqual([one.state, rest.length], ["passed", 0]);
+    assert.ok(Math.abs(one.drawn - 2 * Math.PI * 33) < 2, `the whole circle: ${one.drawn}`);
+    assert.equal(await desk.run(text(".fpr-ring-n")), "1/1");
+    await open(desk, { surface: "thread", state: "github" });
+    assert.ok((await desk.run(arcs)).every((a) => a.drawn > 5));
+  });
+
+  test("a closed Checks tile says every count to a reader, once, what passed too", async () => {
+    const heard = `(() => { const t = document.querySelector('.fpr-tile[data-key="checks"] .fpr-gauge').cloneNode(true); t.querySelectorAll("[aria-hidden=true]").forEach((x) => x.remove()); return t.textContent.trim(); })()`;
+    for (const [state, says] of [["github", "1 failed, 1 running, 4 passed"], ["gitlab", "1 running, 1 queued, 3 passed, 1 skipped"], ["balanced", "1 passed"]]) {
+      await open(desk, { surface: "thread", state });
+      assert.equal(await desk.run(heard), says, state);
+    }
+  });
+
+  test("a rewrite's map: no edge through a name, at a desk and beside a thread, right to left too", async () => {
+    for (const surface of ["thread", "panel", "fullpage"]) for (const dir of ["ltr", "rtl"]) for (const mode of ["ink", "paper"]) {
+      await open(desk, { surface, state: "balanced", dir, mode });
+      assert.ok((await desk.run(PLACES)).length >= 3);
+      assert.deepEqual(await desk.run(LAB_AUDIT), [], J({ surface, dir, mode }));
+    }
+    // Low places are split side to side, from the side the line starts on.
+    const ways = `[...new Set([...document.querySelectorAll(".fpr-place[data-beside]")].map((p) => /^linear-gradient\\((\\d+deg)/.exec(getComputedStyle(p).backgroundImage)?.[1]))]`;
+    for (const [dir, way] of [["ltr", "90deg"], ["rtl", "270deg"]]) {
+      await open(desk, { surface: "thread", state: "github", dir });
+      assert.deepEqual(await desk.run(ways), [way], dir);
+    }
+    // The audit sees an edge through a name when there is one.
+    await open(desk, { surface: "thread", state: "github" });
+    await desk.run(`(() => { const p = document.querySelector(".fpr-place"); p.style.setProperty("--add", ((15 / p.offsetHeight) * 100) + "%"); return true; })()`);
+    assert.ok((await desk.run(LAB_AUDIT)).some((f) => /an edge through/.test(f)));
+  });
+
+  test("Compare's earlier side: its shapes faded, its words read as well as any; the audit sees one that fades them", async () => {
+    for (const mode of ["ink", "paper"]) {
+      await open(desk, { surface: "compare", state: "github", mode });
+      const faded = await desk.run(`[...document.querySelectorAll(".fpr-side[data-side=before] *")].filter((x) => Number(getComputedStyle(x).opacity) < 1).map((x) => (x.className?.baseVal ?? x.className) || x.tagName)`);
+      assert.deepEqual([...new Set(faded)].sort(), ["fpr-mini", "fpr-ribbon", "svg"], mode);
+      assert.deepEqual(await desk.run(LAB_AUDIT), [], mode);
+      await desk.run(`(document.querySelectorAll(".fpr-side[data-side=before] > .fpr-side-g").forEach((x) => (x.style.opacity = "0.72")), true)`);
+      assert.ok((await desk.run(LAB_AUDIT)).some((f) => /^contrast/.test(f)), mode);
+    }
+  });
+
+  test("Compare: a file more with no line more is drawn, not only said", async () => {
+    await open(desk, { surface: "compare", state: "picture" });
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-k")), ["Changes"]);
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-side-g .fpr-diff")), ["+236\u2212251", "+236\u2212251"]);
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-side-g .fpr-tally > .num")), ["6", "7"]);
+    assert.deepEqual(await desk.run(LAB_AUDIT), []);
+  });
+
+  test("the file list's bars end before the figures, all on one measure", async () => {
+    for (const state of ["balanced", "github-ready"]) {
+      await open(desk, { surface: "fullpage", state });
+      const rows = await desk.run(`[...document.querySelectorAll(".fpr-file")].map((r) => { const b = r.querySelector(".fpr-file-b")?.getBoundingClientRect(), n = r.querySelector(".fpr-n").getBoundingClientRect(); return { bar: b ? Math.round(b.right) : 0, figures: Math.round(n.left), share: parseFloat(r.style.getPropertyValue("--w")), wide: b?.width ?? 0 }; })`);
+      assert.equal(new Set(rows.map((r) => r.figures)).size, 1, "one column of figures");
+      assert.ok(rows.every((r) => r.bar <= r.figures), J(rows));
+      const measure = rows.filter((r) => r.share > 5).map((r) => r.wide / r.share);
+      assert.ok(Math.max(...measure) / Math.min(...measure) < 1.01, J(rows));
+    }
+  });
+
+  test("right to left: the capsule turns, branches, commits and figures do not; a chevron and Compare's arrows point the other way", async () => {
+    await open(desk, { surface: "thread", state: "github", dir: "rtl" });
+    const cap = await desk.run(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(); const c = getComputedStyle(document.querySelector(".fpr-from")); return { order: r(".fpr-from").left > r(".fpr-to").right, round: c.borderTopRightRadius, flat: c.borderTopLeftRadius }; })()`);
+    assert.deepEqual(cap, { order: true, round: "28px", flat: "8px" });
+    const ways = await desk.run(`Object.fromEntries([".fpr-br", ".fpr-sha", ".fpr-ref", ".fpr-repo", ".fpr-tile .fpr-diff", ".fpr-place-n", ".fpr-place-d", ".fpr-ring-n"].map((s) => [s, [...new Set([...document.querySelectorAll(s)].map((e) => getComputedStyle(e).direction))].join()]))`);
+    for (const [sel, way] of Object.entries(ways)) assert.equal(way, "ltr", sel);
+    // The sign stands before its figure, the added before the removed, on the page and not only in its text.
+    const signs = await desk.run(`(() => { const [a, d] = [...document.querySelectorAll(".fpr-tile .fpr-diff > *")]; const at = (e, i) => { const r = document.createRange(); r.setStart(e.firstChild, i); r.setEnd(e.firstChild, i + 1); return r.getBoundingClientRect().left; }; return [at(a, 0) < at(a, 1), at(d, 0) < at(d, 1), a.getBoundingClientRect().left < d.getBoundingClientRect().left]; })()`);
+    assert.deepEqual(signs, [true, true, true]);
+    assert.equal(await desk.run(`getComputedStyle(document.querySelector(".fpr-more > .u-ic")).transform`), "matrix(-1, 0, 0, -1, 0, 0)");
+    for (const key of ["changes", "checks", "reviews"]) {
+      await desk.run(hit(fold(key)));
+      await sleep(80);
+      assert.deepEqual(await desk.run(LAB_AUDIT), [], key);
+    }
+    await open(desk, { surface: "compare", state: "github", dir: "rtl" });
+    assert.deepEqual(await desk.run(`[...new Set([...document.querySelectorAll(".fpr-then > .u-ic, .fpr-revs > .u-ic")].map((x) => getComputedStyle(x).transform))]`), ["matrix(-1, 0, 0, 1, 0, 0)"]);
+    assert.deepEqual(await desk.run(LAB_AUDIT), []);
+  });
+
+  test("Windows' High Contrast: every part keeps an edge, the solid button is the system's selection, the focus is seen", async () => {
+    try {
+      for (const mode of ["ink", "paper"]) for (const at of [{ surface: "panel", state: "github" }, { surface: "fullpage", state: "github-ready" }, { surface: "compare", state: "github" }, { surface: "inbox", state: "github", compose: "1" }]) {
+        await open(desk, { ...at, mode });
+        await desk.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: mode === "ink" ? "dark" : "light" }] });
+        assert.equal(await until(desk, `matchMedia("(forced-colors: active)").matches`), true);
+        await sleep(300);
+        const flat = await desk.run(`[...document.querySelectorAll(".fpr-half, .fpr-tile, .fpr-place, .fpr-chip, .fpr-emblem, .fpr-badge, .fpr-commit, .fpr-mini > i")].filter((e) => e.getClientRects().length && !/inset/.test(getComputedStyle(e).boxShadow)).map((e) => e.className)`);
+        assert.deepEqual(flat, [], `${J(at)} ${mode}: a part with no edge`);
+        // Each colour one of the system's: the arcs and discs are seen on the page's own.
+        const faint = await desk.run(`(() => { const probe = (v) => { const s = document.createElement("i"); s.style.cssText = "forced-color-adjust:none;color:" + v; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c; }; const page = probe("Canvas"), ok = ["CanvasText", "Highlight", "LinkText", "GrayText"].map(probe); return [...document.querySelectorAll(".fpr-arc")].map((a) => getComputedStyle(a).stroke).concat([...document.querySelectorAll(".fpr-disc-g")].map((a) => getComputedStyle(a).fill)).filter((c) => c === page || !ok.includes(c)); })()`);
+        assert.deepEqual(faint, [], `${J(at)} ${mode}`);
+        assert.deepEqual(await desk.run(LAB_AUDIT), [], `${J(at)} ${mode}`);
+      }
+      await open(desk, { surface: "panel", state: "github-ready" });
+      await forcedColors({ send: desk.send, until: (x, ms) => until(desk, x, ms) }, true);
+      const system = `((v) => { const s = document.createElement("i"); s.style.cssText = "forced-color-adjust:none;background:" + v; document.body.append(s); const c = getComputedStyle(s).backgroundColor; s.remove(); return c; })`;
+      const ground = (sel) => `getComputedStyle(document.querySelector(${J(sel)})).backgroundColor`;
+      assert.equal(await desk.run(`${ground(".fpr-split.pri")} === ${system}("Highlight")`), true);
+      await desk.run(`(document.querySelector(".fpr-refresh").focus({ focusVisible: true }), true)`);
+      assert.equal(await desk.run(`${ground(".fpr-refresh")} === ${system}("Highlight")`), true, "the focus");
+    } finally {
+      await desk.send("Emulation.setEmulatedMedia", { features: [] });
+    }
   });
 
   test("Refresh asks the hub for the pull request again, by its deliverable", async () => {
@@ -274,8 +423,8 @@ describe("at a desk", () => {
     await open(desk, { surface: "panel", state: "github-ready" });
     assert.deepEqual(await desk.run(texts(".fpr-bar button")), ["Squash & merge", "", "Approve", "Request changes"]);
     assert.deepEqual(await desk.run(lead), { pri: true, solid: 1, words: "Squash & merge" });
-    assert.deepEqual(await desk.run(texts(".fpr-grid .fpr-k")), ["Branch", "Author", "Checks", "Reviews", "Changes"], "nothing in its way: no line says so");
-    assert.equal(await desk.run(there(".fpr [data-fault]")), false);
+    assert.deepEqual(await desk.run(`(() => { const c = document.querySelector(".fpr-cap"); return [c.dataset.tone, c.querySelector(".fpr-word").textContent]; })()`), ["ready", "Ready"], "the capsule sealed");
+    assert.equal(await desk.run(text('.fpr-tile[data-key="checks"] .fpr-tallies')), "Passed");
     assert.equal(await desk.run(`new Set([...document.querySelectorAll(".fpr-bar button")].map((b) => Math.round(b.getBoundingClientRect().top))).size`), 1, "on one line in the Side Panel");
     assert.deepEqual(await desk.run(LAB_AUDIT), []);
     // Pressed first in the bar: Cancel takes its very place, Confirm stands beside it.
@@ -293,6 +442,35 @@ describe("at a desk", () => {
     assert.deepEqual(await desk.run(lead), { pri: true, solid: 1, words: "Approve" }, "blocked");
     await open(desk, { surface: "panel", state: "gitlab" });
     assert.deepEqual(await desk.run(texts(".fpr-bar button")), ["Approve", "Request changes"], "a draft");
+  });
+
+  test("while its checks run Approve leads the pull request's own card, Merge once they pass; an ask to merge leads with Merge all along", async () => {
+    const solid = texts(".fpr-bar .pri");
+    for (const surface of ["panel", "fullpage", "mobile"]) {
+      await open(desk, { surface, state: "github-r1" });
+      assert.equal(await desk.run(text(".fpr-word")), "Checks running", surface);
+      assert.deepEqual(await desk.run(texts(".fpr-bar button")), ["Approve", "Request changes", "Squash & merge", ""], surface);
+      assert.deepEqual(await desk.run(solid), ["Approve"], surface);
+      assert.equal(await desk.run(`document.querySelector(".fpr-merge-b").disabled`), false, "Merge is still there to press");
+      assert.deepEqual(await desk.run(LAB_AUDIT), [], surface);
+    }
+    // The checks pass: the capsule seals, and Merge takes the lead in the same card.
+    await open(desk, { surface: "panel", state: "github-r1", moves: "passed" });
+    assert.deepEqual(await desk.run(solid), ["Approve"]);
+    await desk.run(hit(".fpr-refresh"));
+    assert.equal(await until(desk, `${text(".fpr-word")} === "Ready"`), true);
+    assert.deepEqual(await desk.run(texts(".fpr-bar button")), ["Squash & merge", "", "Approve", "Request changes"]);
+    assert.deepEqual(await desk.run(solid), ["Squash & merge"]);
+    assert.equal(await desk.run(`document.querySelector(".fpr-cap").dataset.tone`), "ready");
+    // An ask to merge: one press, whatever its checks say. A review ask: Approve, no Merge.
+    await open(desk, { surface: "inbox", state: "github-r1" });
+    assert.deepEqual(await desk.run(texts(".fpp-acts .fpr-bar button")), ["Squash & merge", "", "Request changes", "Decline"]);
+    await desk.run(hit(".fpp-acts .fpr-merge-b"));
+    assert.equal((await sentSoon(desk, "integration.pr_action"))[0]?.action, "merge");
+    assert.equal(await desk.run(there(".fpr-confirm")), false);
+    await open(desk, { surface: "inbox", state: "github-r1", intent: "approve" });
+    assert.deepEqual(await desk.run(texts(".fpp-acts .fpr-bar button")), ["Approve", "Request changes", "Decline"]);
+    assert.deepEqual(await desk.run(solid), ["Approve"]);
   });
 
   test("Approve names the head it was read at", async () => {
@@ -327,7 +505,7 @@ describe("at a desk", () => {
     await desk.run(key("Home"));
     await sleep(50);
     assert.deepEqual(await desk.run(at), { focus: "squash", checked: "squash" });
-    // Right to left: Right goes back, Left goes on; the arrow between head and base turns.
+    // Right to left: Right goes back, Left goes on.
     await desk.run(`document.documentElement.dir = "rtl"`);
     await sleep(50);
     await desk.run(key("ArrowLeft"));
@@ -336,7 +514,6 @@ describe("at a desk", () => {
     await desk.run(key("ArrowRight"));
     await sleep(50);
     assert.deepEqual(await desk.run(at), { focus: "squash", checked: "squash" });
-    assert.equal(await desk.run(`getComputedStyle(document.querySelector(".fpr-arrow")).transform`), "matrix(-1, 0, 0, 1, 0, 0)");
     await desk.run(`document.documentElement.removeAttribute("dir")`);
     await desk.run(key("End"));
     await sleep(50);
@@ -360,7 +537,8 @@ describe("at a desk", () => {
     assert.equal(await desk.run(text(".fpr-ref")), "!57");
     assert.equal(await desk.run(text(".fpr-state")), "Draft");
     assert.equal(await desk.run(text(".fpr-repo")), "platform/infra/deploy-tools");
-    assert.equal(await desk.run(there(".fpr-merge")), false, "mergeability the forge has not said: no line");
+    assert.deepEqual(await desk.run(`(() => { const c = document.querySelector(".fpr-cap"); return [c.dataset.tone, !!c.querySelector(".fpr-word, .fpr-seam > *")]; })()`), ["draft", false], "a draft's halves apart, nothing at a gate");
+    assert.equal(await desk.run(text(".fpr-jury")), "None");
     assert.equal(await desk.run(there(".fpr-split")), false);
     assert.equal(await desk.run(`document.querySelector(".fpr-approve").disabled`), false, "a draft is still reviewed");
     assert.deepEqual(await desk.run(UTILITY), ["Refresh", "Open on GitLab"]);
@@ -371,24 +549,30 @@ describe("at a desk", () => {
     await open(desk, { surface: "panel", state: "forgejo" });
     assert.equal(await desk.run(text(".fpr-state")), "Merged");
     assert.equal(await desk.run(`!!document.querySelector(".fpr-bar")`), false);
-    assert.equal(await desk.run(text(".fpr-flow")), "fix/thumb-evict\u2192mainFork");
-    assert.deepEqual(await desk.run(texts(".fpr-grid .fpr-k")), ["Branch", "Author", "Checks", "Reviews", "Changes"], "its branches and its fork, no mergeability");
+    assert.equal(await desk.run(`document.querySelector(".fpr-cap").getAttribute("aria-label")`), "fix/thumb-evict into main, from a fork, by ines, at a7b8c9d", "its branches and its fork, no mergeability");
+    assert.equal(await desk.run(there(".fpr-cap[data-tone=merged] .fpr-by > .u-ic")), true, "the fork drawn too");
     assert.deepEqual(await desk.run(UTILITY), ["Refresh", "Open on Forgejo"]);
     assert.deepEqual(await desk.run(LAB_AUDIT), []);
   });
 
-  test("Compare: rev 1 against rev 2, the five lines that moved, on the card's own edges", async () => {
+  test("Compare: rev 1 beside rev 2, a tile for each of the five fields that moved, both sides in words to a reader", async () => {
     const drew = await open(desk, { surface: "compare", state: "github" });
     assert.ok(drew.delta);
-    assert.deepEqual(await desk.run(texts(".fpr-dr:not(.fpr-dh) .fpr-dk")), ["Commit", "Changes", "Checks", "Reviews", "Merge"], "its state did not move");
-    assert.deepEqual(await desk.run(texts('.fpr-dr[data-key="head"] .fpr-dt')), ["8f3c2a1", "c41d07e"]);
-    assert.deepEqual(await desk.run(texts('.fpr-dr[data-key="checks"] > [role=cell]')), ["1 running, 3 queued, 2 passed", "1 failed, 1 running, 4 passed"]);
-    assert.deepEqual(await desk.run(texts('.fpr-dr[data-key="diff"] > [role=cell]')), ["+312 \u221247 9 files", "+344 \u221252 10 files"]);
-    assert.deepEqual(await desk.run(opened), [], "the cards under it folded");
-    // Only the words that moved are marked.
-    assert.deepEqual(await desk.run(texts('.fpr-dr[data-key="checks"] [data-moved]')), ["1 failed", "4 passed"], "1 running stood on both sides");
-    assert.deepEqual(await desk.run(texts('.fpr-dr[data-key="reviews"] [data-moved]')), ["2 approved"]);
-    assert.deepEqual(await desk.run(texts(".fpr-dt[data-fault]")), ["1 failed", "Blocked"]);
+    assert.equal(await desk.run(text(".fpr-revs")), "Rev 1Rev 2");
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-k")), ["Merge", "Checks", "Changes", "Reviews", "Commit"], "its state did not move");
+    const said = await desk.run(`Object.fromEntries([...document.querySelectorAll(".fpr-move")].map((m) => [m.dataset.key, [...m.querySelectorAll(".fpr-side > .u-sr")].map((x) => x.textContent)]))`);
+    assert.deepEqual(said, {
+      mergeable: ["Checks running", "Blocked"],
+      checks: ["1 running, 3 queued, 2 passed", "1 failed, 1 running, 4 passed"],
+      diff: ["+312, \u221247, 9 files", "+344, \u221252, 10 files"],
+      reviews: ["1 commented", "2 approved, 1 commented"],
+      head: ["8f3c2a1", "c41d07e"],
+    });
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-gate")), ["Checks running", "Blocked"]);
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-ring-n")), ["2/6", "4/6"]);
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-commit")), ["8f3c2a1", "c41d07e"]);
+    assert.deepEqual(await desk.run(texts(".fpr-grew > *")), ["+32", "\u22125"]);
+    assert.deepEqual(await desk.run(opened), [], "the card under it closed");
     assert.equal(await desk.run(`!!document.querySelector(".fpr-bar")`), false, "no action in Compare");
     assert.deepEqual(await desk.run(LAB_AUDIT), []);
   });
@@ -399,7 +583,7 @@ describe("at a desk", () => {
     assert.ok(box.w <= 720 && box.w > 600, J(box));
     assert.ok(Math.abs(box.l - box.r) <= 2, `centred: ${J(box)}`);
     assert.equal(await desk.run(`!!document.querySelector(".fpr-bar")`), true);
-    assert.deepEqual(await desk.run(opened), ["checks", "changes"], "its checks and its files open where there is room");
+    assert.deepEqual((await desk.run(opened)).sort(), ["changes", "checks"], "its checks and its files open where there is room");
     assert.deepEqual(await desk.run(LAB_AUDIT), []);
   });
 
@@ -410,8 +594,7 @@ describe("at a desk", () => {
     assert.equal(await desk.run(`!!document.querySelector(".nip-acts .u-btn.pri")`), false, "never the part's own Approve");
     assert.deepEqual(await desk.run(texts(".fpp-acts .fpr-bar button")), ["Squash & merge", "", "Request changes", "Decline"], "what the ask recommends, and no Approve beside it");
     assert.deepEqual(await desk.run(texts(".fpp-acts .pri")), ["Squash & merge"]);
-    // Its own facts read on the card's edges.
-    assert.equal(await desk.run(`new Set([...document.querySelectorAll(".nip-kv dd, .fpr-v")].map((x) => Math.round(x.getBoundingClientRect().left))).size`), 1, "every value on one edge, the ask's and the card's");
+    assert.equal(await desk.run(`new Set([...document.querySelectorAll(".nip-kv dd")].map((x) => Math.round(x.getBoundingClientRect().left))).size`), 1, "the ask's own facts on one edge");
     // What the card says is not said again over it; what it does not say is.
     assert.equal(await desk.run(there(".nip-who")), false);
     assert.deepEqual(await desk.run(texts(".nip-kv dt")), ["Release", "Undo"]);
@@ -628,10 +811,12 @@ describe("under a finger", () => {
         assert.ok(drew.card, J(drew));
         assert.equal(await finger.run(`matchMedia("(pointer: coarse)").matches`), true);
         assert.deepEqual(await finger.run(LAB_AUDIT), [], `${mode}`);
-        // Opened, its lines hold a thumb too, and still stand on their edges.
-        await finger.run(`(document.querySelectorAll('.fpr-fold[aria-expanded="false"]').forEach((b) => b.click()), true)`);
-        await sleep(80);
-        assert.deepEqual(await finger.run(LAB_AUDIT), [], `${mode}: opened`);
+        // Opened, its lists hold a thumb too.
+        for (const key of ["changes", "checks", "reviews"]) {
+          await finger.run(`(document.querySelector('.fpr-tile[data-key="${key}"] .fpr-more[aria-expanded="false"]')?.click(), true)`);
+          await sleep(80);
+          assert.deepEqual(await finger.run(LAB_AUDIT), [], `${mode}: ${key} opened`);
+        }
         if (["thread", "inbox", "card"].includes(at.surface)) assert.deepEqual(await finger.run(ICONS), { n: 3, step: [44], off: true, clear: true }, `${mode}: one line on ${frame}`);
         const boxes = await finger.run(`(() => { const r = [...document.querySelectorAll(".fpr :is(button, a), .dlc-act")].filter((x) => x.getClientRects().length).map((x) => x.getBoundingClientRect()); return r.some((p, i) => r.some((q, j) => j > i && p.left < q.right - 0.5 && q.left < p.right - 0.5 && p.top < q.bottom - 0.5 && q.top < p.bottom - 0.5)); })()`);
         assert.equal(boxes, false, `${mode}: no two boxes meet`);
@@ -750,62 +935,86 @@ describe("under a finger", () => {
     assert.deepEqual(await finger.run(`(${cut})(".fpr-fp .fpr-keep")`), []);
   });
 
-  test("the repository on a phone: whole where it fits, its own name alone on the narrowest card, never a stub of its owner; an ask's always whole", async () => {
+  test("the map on a phone and beside a thread: names on one line, never broken in a word or an extension, at any width", async () => {
+    for (const width of [320, 344, 360, 390, 430]) {
+      await finger.frame({ ...FRAMES.phone, width });
+      for (const surface of ["thread", "mobile", "inbox", "card"])
+        for (const state of ["github", "github-ready", "balanced", "gitlab", "forgejo"]) {
+          const at = `${surface} ${state} ${width}`;
+          await open(finger, { surface, state });
+          const places = (await finger.run(PLACES)).filter((p) => !/ more files?$/.test(p.says));
+          assert.ok(places.length >= 2, `${at}: ${J(places)}`);
+          for (const p of places) assert.ok(p.whole && p.name === p.says.split(", ")[0].split("/").pop(), `${at}: ${J(p)}`);
+          assert.deepEqual(await finger.run(LAB_AUDIT), [], at);
+        }
+    }
     await finger.frame(FRAMES.phone);
-    const said = `(() => { const r = document.querySelector(".fpr-repo"), box = r.getBoundingClientRect(); return [...r.children].filter((x) => { const y = x.getBoundingClientRect(); return y.top >= box.top - 1 && y.bottom <= box.bottom + 1; }).map((x) => x.textContent + (x.scrollWidth > x.clientWidth + 1 ? " (cut)" : "")).join(""); })()`;
+    // The audit sees a name broken over two lines, and one cut in its extension, when there is one.
+    await open(finger, { surface: "mobile", state: "github" });
+    await finger.run(`(document.querySelector(".fpr-place-n").style.cssText = "display:block;white-space:normal;width:24px;overflow-wrap:anywhere", true)`);
+    assert.ok((await finger.run(LAB_AUDIT)).some((f) => /on two lines/.test(f)));
+    await finger.run(`(document.querySelector(".fpr-place-n").style.cssText = "width:50px;overflow:hidden", document.querySelector(".fpr-ext").style.cssText = "flex:0 1 auto;min-width:0;overflow:hidden;width:8px", true)`);
+    assert.ok((await finger.run(LAB_AUDIT)).some((f) => /an extension cut|a name cut/.test(f)));
+  });
+
+  test("a pull request at the edges of what a snapshot holds: nothing runs past its tile, at any width", async () => {
+    for (const width of [320, 344, 360, 390, 834])
+      for (const surface of ["thread", "mobile", "inbox"])
+        for (const dir of ["ltr", "rtl"]) {
+          const at = `${surface} ${width} ${dir}`;
+          await finger.frame({ ...(width === 834 ? FRAMES.tablet : FRAMES.phone), width });
+          await open(finger, { surface, state: "crowded", dir });
+          const past = `[...document.querySelectorAll(".fpr-tile, .fpr-half")].flatMap((t) => { const b = t.getBoundingClientRect(); return [...t.querySelectorAll("*")].filter((c) => { const r = c.getBoundingClientRect(); return r.width && !c.closest(".u-sr") && (r.right > b.right + 1 || r.left < b.left - 1); }).map((c) => t.className + " > " + (c.className?.baseVal ?? c.className)); })`;
+          assert.deepEqual(await finger.run(past), [], at);
+          assert.equal(await finger.run(`document.querySelectorAll(".fpr-jury .fpr-face").length`), 4, "three faces and how many more");
+          assert.equal(await finger.run(text(".fpr-face-more")), "+4");
+          for (const key of ["changes", "checks", "reviews"]) {
+            await finger.run(hit(fold(key)));
+            await sleep(80);
+            assert.deepEqual(await finger.run(LAB_AUDIT), [], `${at}: ${key}`);
+          }
+        }
+    await finger.frame(FRAMES.phone);
+  });
+
+  test("a phone's merge ask says which commit it merges; one beside a long name drops out whole, never cut", async () => {
+    await finger.frame(FRAMES.phone);
+    const sha = `(() => { const l = document.querySelector(".fpr-by"), s = l.querySelector(".fpr-sha").getBoundingClientRect(), a = l.querySelector(".fpr-author"), b = l.getBoundingClientRect(); return { seen: s.top < b.bottom - 1, whole: s.right <= b.right + 0.5 && s.left >= b.left - 0.5, author: a.scrollWidth <= a.clientWidth + 1, short: Math.max(0, Math.round(a.offsetWidth + 6 + s.width - b.width)) }; })()`;
+    for (const surface of ["inbox", "card", "thread", "mobile"]) {
+      await open(finger, { surface, state: "github" });
+      assert.deepEqual(await finger.run(sha), { seen: true, whole: true, author: true, short: 0 }, surface);
+    }
+    await open(finger, { surface: "inbox", state: "crowded" });
+    assert.equal((await finger.run(sha)).seen, false);
+    // The gate's disc stands clear of its sides.
+    await open(finger, { surface: "inbox", state: "github" });
+    assert.ok(await finger.run(`(() => { const g = document.querySelector(".fpr-seam").getBoundingClientRect(), d = document.querySelector(".fpr-seam > .fpr-disc").getBoundingClientRect(); return Math.min(d.left - g.left, g.right - d.right); })()`) >= 4.5);
+  });
+
+  test("the repository is whole at any width: it wraps after a slash, never cut nor under the card's icons; right to left too", async () => {
     const whole = `(() => {
-      const line = document.querySelector(".fpp-live .fpr-id-top"), box = line.getBoundingClientRect(), card = document.querySelector(".fpp-live").getBoundingClientRect();
-      const owner = line.querySelector(".fpr-owner"), o = owner.getBoundingClientRect();
-      const inside = (r, by) => r.left >= by.left - 1 && r.right <= by.right + 1 && r.top >= by.top - 1 && r.bottom <= by.bottom + 1;
+      const id = document.querySelector(".fpr-id"), box = id.getBoundingClientRect(), words = document.createRange();
+      words.selectNodeContents(id.querySelector(".fpr-repo"));
+      const drawn = [...words.getClientRects(), id.querySelector(".fpr-ref").getBoundingClientRect(), id.querySelector(".fpr-state").getBoundingClientRect()];
+      const inside = (r) => r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
       return {
-        owner: getComputedStyle(owner).display !== "none" && o.width > 0 && !owner.closest("[aria-hidden=true]"),
-        cut: ![...line.children, ...line.querySelectorAll(".fpr-repo > *")].every((x) => inside(x.getBoundingClientRect(), box) && (x.scrollWidth <= x.clientWidth + 1 || !x.clientWidth)) || line.scrollWidth > line.clientWidth + 1 || !inside(box, card),
-        ref: line.querySelector(".fpr-ref").getClientRects().length > 0,
-        icons: [...document.querySelectorAll(".fpp-live .fpr-util > *")].every((x) => { const r = x.getBoundingClientRect(); return inside(r, card) && (r.left >= box.right - 1 || r.right <= box.left + 1); }),
+        cut: !drawn.every(inside),
+        // Each part of it stands on one line of its own.
+        broken: [...id.querySelectorAll(".fpr-repo > span")].some((n) => { const r = document.createRange(); r.selectNodeContents(n); return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size > 1; }),
+        icons: [...document.querySelectorAll(".fpr-util svg, .dlc-act svg")].every((x) => { const r = x.getBoundingClientRect(); return drawn.every((w) => r.left >= w.right || r.right <= w.left || r.top >= w.bottom || r.bottom <= w.top); }),
       };
     })()`;
-    for (const [surface, state, words] of [
-      ["thread", "github", "acme/atlas"],
-      ["mobile", "github", "acme/atlas"],
-      ["inbox", "github", "acme/atlas"],
-      ["card", "github", "acme/atlas"],
-      ["card", "github-ready", "northwind/courier"],
-      ["inbox", "github-ready", "northwind/courier"],
-      ["card", "gitlab-open", "platform/infra/deploy-tools"],
-      ["inbox", "gitlab-open", "platform/infra/deploy-tools"],
-      ["mobile", "gitlab", "platform/infra/deploy-tools"],
-      ["thread", "gitlab", "deploy-tools"],
-    ]) {
-      await open(finger, { surface, state });
-      assert.equal(await finger.run(said), words, `${surface} ${state}`);
-      assert.deepEqual(await finger.run(LAB_AUDIT), [], `${surface} ${state}: no hole where the owner was`);
-      if (surface !== "inbox" && surface !== "card") continue;
-      // In an ask, whose repository it is is part of the question: drawn, wrapped where it must, cut nowhere.
-      assert.deepEqual(await finger.run(whole), { owner: true, cut: false, ref: true, icons: true }, `${surface} ${state}`);
-    }
-    // Narrower still, and right to left: the same.
-    for (const width of [320, 360]) {
-      await finger.frame({ ...FRAMES.phone, width });
-      for (const surface of ["inbox", "card"]) {
-        await open(finger, { surface, state: "gitlab-open" });
-        await finger.run(`(document.documentElement.dir = "rtl", true)`);
-        await sleep(100);
-        assert.equal(await finger.run(said), "platform/infra/deploy-tools", `${surface} ${width}`);
-        assert.deepEqual(await finger.run(whole), { owner: true, cut: false, ref: true, icons: true }, `${surface} ${width}`);
-      }
-    }
+    for (const width of [320, 360, 390])
+      for (const [surface, state, words] of [["thread", "github", "acme/atlas"], ["mobile", "gitlab", "platform/infra/deploy-tools"], ["thread", "gitlab", "platform/infra/deploy-tools"], ["card", "gitlab-open", "platform/infra/deploy-tools"], ["inbox", "gitlab-open", "platform/infra/deploy-tools"], ["inbox", "github-ready", "northwind/courier"]])
+        for (const dir of ["ltr", "rtl"]) {
+          const at = `${surface} ${state} ${width} ${dir}`;
+          await finger.frame({ ...FRAMES.phone, width });
+          await open(finger, { surface, state, dir });
+          assert.equal(await finger.run(text(".fpr-repo")), words, at);
+          assert.deepEqual(await finger.run(whole), { cut: false, broken: false, icons: true }, at);
+          assert.deepEqual(await finger.run(LAB_AUDIT), [], at);
+        }
     await finger.frame(FRAMES.phone);
-    await open(finger, { surface: "thread", state: "gitlab" });
-    // The audit sees such a hole when there is one: its room kept, its words gone.
-    await finger.run(`(document.querySelector(".fpr-repo").style.width = "110px", true)`);
-    assert.deepEqual(await finger.run(LAB_AUDIT), ["a hole in the first line"]);
-    await finger.run(`(document.querySelector(".fpr-repo").style.width = "", true)`);
-    // Turned on its side there is room for it again; back upright there is not.
-    await finger.frame({ ...FRAMES.phone, width: 844, height: 390 });
-    assert.equal(await until(finger, `${said} === "platform/infra/deploy-tools"`), true);
-    await finger.frame(FRAMES.phone);
-    assert.equal(await until(finger, `${said} === "deploy-tools"`), true);
-    assert.equal(await finger.run(`document.querySelector(".fpr-repo").title`), "platform/infra/deploy-tools", "whole to whoever asks");
   });
 
   test("too narrow for one line, the solid button takes one of its own and the rest share the next, every edge on the bar's", async () => {

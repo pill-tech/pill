@@ -102,8 +102,8 @@ export interface RawWay {
   requires_integrations?: string[];
   /** For `qr_code`: where on the phone the code is scanned ("In WhatsApp, open Linked Devices…"), said under the QR. */
   scan_hint?: string;
-  /** OAuth scopes: one list, or one for each level. */
-  scopes?: string[] | Partial<Record<Level, string[]>>;
+  /** What each level lets agents do, in words (`auth.permissions`). The scopes a sign-in asks for are never drawn. */
+  permissions?: Partial<Record<Level, string[]>>;
   vault?: { unlock_ttl_secs?: number; session_env?: string };
   extension_pair?: RawExtensionPair;
   account_from?: string;
@@ -152,6 +152,10 @@ export interface RawTrigger {
   kind?: "stream" | "poll" | string;
   poll_interval_secs?: number;
   description?: string;
+  /** Only for a live subscription, never a routine: Settings, which lists what a routine can wait on, leaves it out. */
+  subscription_only?: boolean;
+  /** What it may be narrowed by, by name (the roster keeps the required ones alone). */
+  params?: Record<string, { required?: boolean }>;
 }
 
 export interface RawManifest {
@@ -221,6 +225,8 @@ export interface Trigger {
   how: "stream" | "poll";
   /** Seconds between checks, for `poll`. */
   every?: number;
+  /** It runs only for one repository, chat or the like, which a routine must name. */
+  asks?: boolean;
 }
 
 /** One step of an entry's setup, as its manifest wrote it: `copy`, a value to copy there; `url`, its page, checked where it is drawn. */

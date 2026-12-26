@@ -568,6 +568,7 @@ async fn a_steer_command_for_a_turn_boundary_agent_waits_in_the_queue_for_the_tu
             CHAT,
             SessionCommandPayload::Steer {
                 prompt: "and also this".into(),
+                prompt_prefix: None,
                 message_id: Some("m-steer".into()),
                 only_if_running: false,
                 keep_if_orphaned: false,
@@ -668,6 +669,7 @@ async fn interrupt_bypasses_a_saturated_prompt_command_drain() {
                 CHAT,
                 SessionCommandPayload::Steer {
                     prompt: format!("blocked {i}"),
+                    prompt_prefix: None,
                     message_id: Some(format!("blocked-{i}")),
                     only_if_running: false,
                     keep_if_orphaned: false,
@@ -725,6 +727,7 @@ async fn batched_remote_steers_preserve_every_message_in_order_exactly_once() {
                 id: format!("remote-command-{i}"),
                 payload: SessionCommandPayload::Steer {
                     prompt: prompt.clone(),
+                    prompt_prefix: None,
                     message_id: Some(format!("remote-message-{i}")),
                     only_if_running: false,
                     keep_if_orphaned: false,

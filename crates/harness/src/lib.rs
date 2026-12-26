@@ -47,6 +47,9 @@ pub enum HarnessError {
 /// A steer prompt pushed into a live run; delivered at the harness's steering boundary.
 pub struct SteerMessage {
     pub prompt: String,
+    /// [`RunRequest::prompt_prefix`] for a steer: only ever set for a
+    /// driver that takes it apart ([`Harness::takes_prompt_prefix`]).
+    pub prompt_prefix: Option<String>,
     pub message_id: Option<String>,
     /// Staged image paths sent with this prompt. Drivers that inline images
     /// deliver them with the text; the rest rely on the path refs the prompt
@@ -67,6 +70,7 @@ impl SteerMessage {
     pub fn text(prompt: impl Into<String>) -> Self {
         Self {
             prompt: prompt.into(),
+            prompt_prefix: None,
             message_id: None,
             attachments: Vec::new(),
             config: None,
@@ -662,6 +666,14 @@ pub trait Harness: Send + Sync {
     /// on any other driver Supervised, so it asks before every command and
     /// file change rather than rely on a sandbox the driver would drop.
     fn holds_read_only(&self) -> bool {
+        false
+    }
+    /// Whether this driver sends [`RunRequest::prompt_prefix`] and a steer's
+    /// ([`SteerMessage::prompt_prefix`]) apart from the message's words. Any
+    /// other is never given one: the engine hands it the one text the two
+    /// make ([`RunRequest::combined_prompt`]) as its prompt, the same bytes
+    /// as before prefixes were, so no driver can drop one unread.
+    fn takes_prompt_prefix(&self) -> bool {
         false
     }
     /// Whether this driver honors [`RunRequest::plan`].

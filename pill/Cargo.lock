@@ -2140,6 +2140,9 @@ dependencies = [
 [[package]]
 name = "pill-git-confine"
 version = "1.0.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "pill-git-handoff"
@@ -2611,6 +2614,7 @@ dependencies = [
  "pill-proto",
  "pill-record",
  "pill-workspace-hack",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

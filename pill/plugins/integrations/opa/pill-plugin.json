@@ -79,6 +79,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Open Policy Agent: evaluate Rego policies over JSON, run policy tests, format, lint-check and build bundles.",
     "recommend_when": "Use to check configs or requests against written policy rules: evaluate Rego over JSON (Kubernetes manifests, Terraform plans, API calls), run policy tests, format and build bundles. Not for vulnerability scanning (Trivy).",

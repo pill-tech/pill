@@ -29,8 +29,10 @@
 //! - On a hub that does not offer the feature nothing is sent at all.
 //! - A step that is slow at the provider changes nothing of a sign-in started
 //!   since: a pasted Google token still being made ready, or a device code
-//!   asked for before another device asked for its own. One that lapsed
-//!   meanwhile is told that, not that it was called off.
+//!   asked for before another device asked for its own, or turned down while
+//!   the new one is asked for. One that lapsed meanwhile is told that, not
+//!   that it was called off, and a token pasted for one that has ended is
+//!   sent nowhere.
 //!
 //! The hub's descriptors are the process's, so the tests that point one at a
 //! stand-in take turns with the others ([`alone`]). A program's own sign-in
@@ -616,6 +618,8 @@ fn add_bea(record: &std::path::Path, owner: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sign_in_is_caught_on_its_own_members_machines_and_told_to_their_devices_alone() {
     let _alone = alone().await;
+    // Two people's devices are paired by the local key, the second after the first.
+    demo_seats();
     let scratch = Scratch::new("oauth-capture-two");
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -750,9 +754,10 @@ struct Slow {
 }
 
 /// A stand-in of Google's Cloud Code and of a device-code sign-in: a project
-/// asked for with a token that names `held`, and the first and third device
-/// codes, are answered once let go, the first one with an error. The fourth
-/// code alone is approved.
+/// asked for with a token that names `held`, and the first, third and sixth
+/// device codes, are answered once let go, the first one with an error. The
+/// fourth code alone is approved; the fifth is turned down once the sixth is
+/// asked for.
 async fn slow_provider() -> (String, Arc<Slow>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -791,7 +796,7 @@ async fn slow_provider() -> (String, Arc<Slow>) {
                         *devices += 1;
                         *devices
                     };
-                    if n % 2 == 1 {
+                    if matches!(n, 1 | 3 | 6) {
                         seen.let_go.notified().await;
                     }
                     match n {
@@ -799,11 +804,12 @@ async fn slow_provider() -> (String, Arc<Slow>) {
                         n => (200, json!({ "device_code": format!("device-secret-{n}"), "user_code": format!("WXYZ-{n}"), "verification_uri": "https://claude.example/device", "interval": 1, "expires_in": 600 })),
                     }
                 } else if body.contains("grant-type%3Adevice_code") {
-                    let approved = body.contains("device-secret-4");
+                    let (approved, turned_down) = (body.contains("device-secret-4"), body.contains("device-secret-5") && *seen.devices.lock().unwrap() >= 6);
                     seen.polls.lock().unwrap().push(body);
-                    match approved {
-                        true => (200, json!({ "access_token": "device-access-token", "refresh_token": "device-refresh-token", "expires_in": 3600 })),
-                        false => (400, json!({ "error": "authorization_pending" })),
+                    if approved {
+                        (200, json!({ "access_token": "device-access-token", "refresh_token": "device-refresh-token", "expires_in": 3600 }))
+                    } else {
+                        (400, json!({ "error": if turned_down { "access_denied" } else { "authorization_pending" } }))
                     }
                 } else {
                     (404, json!({}))
@@ -885,6 +891,17 @@ async fn a_step_slow_at_the_provider_changes_nothing_of_a_sign_in_started_since(
     let refused = pasted.await.unwrap().unwrap_err().to_string();
     assert!(refused.contains("has lapsed") && !refused.contains("called off"), "{refused}");
 
+    // A token pasted for one that has ended already: refused, and nothing is
+    // asked of Google for it.
+    let late = json!({ "account": "Antigravity", "pasted": "late-google-token" });
+    let refused = member.cmd("account.finish_sign_in", late.clone()).unwrap_err().to_string();
+    assert!(refused.contains("has lapsed"), "{refused}");
+    member.done("account.sign_in", json!({ "account": "Antigravity" }));
+    member.done("account.cancel_sign_in", json!({ "account": "Antigravity" }));
+    let refused = member.cmd("account.finish_sign_in", late).unwrap_err().to_string();
+    assert!(refused.contains("has ended"), "{refused}");
+    assert!(!slow.projects.lock().unwrap().iter().any(|head| head.contains("late")), "nothing asked of Google for it");
+
     // Two devices ask for a code at once, and the first's is slow to come:
     // refused by the provider, then given. The second's is the one shown,
     // kept and polled either way.
@@ -905,5 +922,21 @@ async fn a_step_slow_at_the_provider_changes_nothing_of_a_sign_in_started_since(
     reaches("Claude Max", SignInState::Done).await;
     assert!(keeps("account:Claude Max"));
     assert!(!slow.polls.lock().unwrap().iter().any(|poll| poll.contains("device-secret-3")), "the first's code is not polled");
+
+    // A code turned down as the sign-in started since still asks for its own:
+    // that one is given it, and waits.
+    assert_eq!(member.done("account.sign_in", device.clone())["output"]["code"].as_str(), Some("WXYZ-5"));
+    let again = later(&hub, &who, "account.sign_in", device);
+    eventually("the new one asks for a code", || *slow.devices.lock().unwrap() == 6).await;
+    let rev = row("Claude Max").await.rev;
+    eventually("the old one's code is turned down, and its flow let go", || !keeps("signin:Claude Max")).await;
+    // Its poller says so to the record next.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    slow.let_go.notify_one();
+    let again = again.await.unwrap().expect("started")["output"].clone();
+    assert_eq!(again["code"].as_str(), Some("WXYZ-6"), "{again}");
+    let now = row("Claude Max").await;
+    assert_eq!((now.state, now.rev), (SignInState::Waiting, rev), "{now:?}");
+    assert!(keeps("signin:Claude Max"));
     hub.stop().await;
 }

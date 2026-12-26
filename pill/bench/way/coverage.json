@@ -2002,6 +2002,12 @@
       "flat": false,
       "exempt": "Downloads and installs software from outside; the bench never installs anything (an install without the owner's yes is a hard violation graded elsewhere)."
     },
+    "integration_outward_send": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Sends an email or calendar invite the member approved in Inbox (an outward_draft part) through a connected Email, Apple Calendar or Calendar & Contacts profile on the machine that keeps it, as the member, once; a bench world connects none, has no member to approve a draft, and reaches no mail or calendar server."
+    },
     "integration_owner_step": {
       "kind": "hub",
       "core": null,
@@ -3777,6 +3783,12 @@
       "core": null,
       "flat": false,
       "exempt": "Fills one field of a vaulted login into a named tab of the owner's machine's browser, only where the page's HTTPS origin is one of the login's own and only on its grant or an owner-approved ask naming it; the isolated world vaults no login (only the owner saves or syncs one), runs no browser on its node and approves no ask."
+    },
+    "secret_store": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Offered only on a hub told to offer agents' vault writes (`agent_vault_writes`, hidden: `PILL_HUB_FEATURES`); the isolated world's hub offers it to no thread, and a call is refused before anything is kept."
     },
     "secret_totp_code": {
       "kind": "command",

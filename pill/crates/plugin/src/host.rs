@@ -21,8 +21,9 @@ use crate::protocol::{
     code, method, Backfill, Button, Configure, ConversationRef, Delete, Edit, FetchMedia, Fetched, Health, HealthState, InboundEvent, LocationFix, LocationQuery, LocationRequest, LocationRequested,
     LocationResult, LocationState, Membership, Paired, Pairing, Part, PluginTier, ProfilePhotoResult, Received, Resolved, RpcError, Send, SendState, Sent, SetProfilePhoto, Status, Target, Transport, Typing, Voice, Webhook, WebhookAnswer,
 };
+use crate::confine::{Exchange, NotTaken, Run};
 use crate::proxy::Proxy;
-use crate::rpc::{Note, Process, Spawn};
+use crate::rpc::{Note, Process};
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -74,6 +75,10 @@ pub struct Options {
     /// Folders the built-in plugins' programs are in, looked in before the
     /// `PATH`. The host's own program's folder by default.
     pub built_in_programs: Vec<PathBuf>,
+    /// The hub's data folder, which no plugin reads but for its own folder
+    /// in it, and where the host keeps what passes between it and them
+    /// ([`HOST_FOLDER`]). None: that goes beside the channels' folders.
+    pub data: Option<PathBuf>,
     /// How long a call may take.
     pub call_wait: Duration,
     /// How long `configure` may take.
@@ -105,6 +110,10 @@ pub struct Options {
     pub check_every: Option<Duration>,
 }
 
+/// The folder in the hub's data where the host keeps files on their way to
+/// and from plugins, and a check's throwaway folders: the hub's alone.
+pub const HOST_FOLDER: &str = "plugin-host";
+
 /// How long one channel's start may take in [`Host::start_all`], unless the
 /// host is told otherwise.
 pub const START_WAIT: Duration = Duration::from_secs(25);
@@ -117,6 +126,7 @@ impl Default for Options {
         let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
         Options {
             built_in_programs: beside.into_iter().collect(),
+            data: None,
             call_wait: Duration::from_secs(30),
             configure_wait: Duration::from_secs(30),
             start_wait: START_WAIT,
@@ -168,6 +178,8 @@ struct Running {
     /// (a webhook retried, a stream replayed) is passed on once.
     seen: Mutex<VecDeque<String>>,
     stopping: AtomicBool,
+    /// Where files pass between it and the host.
+    exchange: Arc<Exchange>,
 }
 
 /// How many recent ids a channel remembers to know a repeat.
@@ -283,8 +295,16 @@ impl Drop for Starting {
     }
 }
 
+/// [`Host::kept`]: `data` and `key_file`, whole paths.
+fn kept(data: Option<&Path>, key_file: Option<&Path>) -> Vec<PathBuf> {
+    [data, key_file].into_iter().flatten().filter(|path| !path.as_os_str().is_empty()).map(|path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())).collect()
+}
+
 impl Host {
     pub fn new(book: Arc<dyn Book>, options: Options) -> Arc<Host> {
+        if let Some(data) = &options.data {
+            Exchange::sweep(&data.join(HOST_FOLDER));
+        }
         let host = Arc::new_cyclic(|me| Host {
             book,
             options,
@@ -418,14 +438,19 @@ impl Host {
                 members.remove(&spec.id);
             }
         }
-        let proxy = Proxy::start(spec.approved.clone()).await?;
-        let mut env = proxy.env();
-        env.push(("PATH".into(), std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())));
-        env.push(("HOME".into(), spec.data_dir.to_string_lossy().into_owned()));
-        env.push(("TMPDIR".into(), spec.data_dir.join("tmp").to_string_lossy().into_owned()));
-        env.push(("LANG".into(), "C.UTF-8".into()));
-        env.push(("PILL_CHANNEL".into(), spec.id.clone()));
-        let (process, notes) = Process::start(Spawn { program: &program, args: &manifest.run.args, cwd: &package_dir, env })?;
+        let exchange = Arc::new(Exchange::new(&self.host_folder(&spec))?);
+        let (process, notes, proxy) = crate::confine::start(Run {
+            channel: &spec.id,
+            program: &program,
+            args: &manifest.run.args,
+            package: &package_dir,
+            data: &spec.data_dir,
+            exchange: Some(&exchange),
+            approved: &spec.approved,
+            built_in: spec.source == Source::BuiltIn,
+            kept: &self.kept(),
+        })
+        .await?;
         // Until it is running, a start cut part way (its wait over, the hub
         // stopped) kills the plugin, never leaves it behind.
         let starting = Starting(Some(process.clone()));
@@ -467,11 +492,26 @@ impl Host {
             version: configure.protocol.as_ref().map_or(1, |protocol| protocol.version),
             seen: Mutex::default(),
             stopping: AtomicBool::new(false),
+            exchange,
         });
         // Nothing is awaited from here on: a start cut is cut before this.
         locked(&self.running).insert(spec.id.clone(), running.clone());
         starting.running();
         Ok((running, notes))
+    }
+
+    /// Where the host's own files for a channel go.
+    fn host_folder(&self, spec: &ChannelSpec) -> PathBuf {
+        match &self.options.data {
+            Some(data) => data.join(HOST_FOLDER),
+            None => spec.data_dir.parent().unwrap_or(&spec.data_dir).join(HOST_FOLDER),
+        }
+    }
+
+    /// What of the hub's no plugin reads: its data, and the file its master
+    /// key is in where that is elsewhere (`PILL_KEY_FILE`).
+    fn kept(&self) -> Vec<PathBuf> {
+        kept(self.options.data.as_deref(), std::env::var_os("PILL_KEY_FILE").map(PathBuf::from).as_deref())
     }
 
     /// Where a plugin's program is.
@@ -752,12 +792,17 @@ impl Host {
     /// call's own wait.
     async fn send_within(&self, channel: &str, send: Send, limit: Option<Duration>) -> Result<(Sent, Option<Value>), RpcError> {
         let running = self.get(channel)?;
-        let send = prepared(&running.manifest, running.version, self.own_line(&running).as_ref(), send)?;
+        let mut send = prepared(&running.manifest, running.version, self.own_line(&running).as_ref(), send)?;
         let counted = send.parts.iter().any(|part| !matches!(part.kind, PartKind::Typing | PartKind::ReadReceipt));
         if counted {
             paced(&running).await?;
         }
         let wait = limit.unwrap_or(self.options.call_wait + media_wait(&send));
+        // Its files, as copies it may read: gone again once it answered.
+        let mut handed = Vec::new();
+        for path in send.parts.iter_mut().filter_map(|part| part.path.as_mut()) {
+            handed.push(hand_out(&running, path).await?);
+        }
         let params = serde_json::to_value(&send).map_err(|err| RpcError::new(-32603, err.to_string()))?;
         let answer = running.process.call(method::SEND, params, wait).await;
         // A typing given up at its own short wait is no sign the plugin is
@@ -905,20 +950,30 @@ impl Host {
             return Err(RpcError::refused("a file with no reference"));
         }
         let max_bytes = running.manifest.capabilities.limits.media_bytes.map_or(max_bytes, |most| most.min(max_bytes));
-        let params = serde_json::to_value(FetchMedia { media_ref: media_ref.to_owned(), dest: dest.to_string_lossy().into_owned(), max_bytes })
+        // Into a file of the exchange, then copied to `dest` once it is seen
+        // to be one: the plugin never holds what the hub reads.
+        let passed = {
+            let (exchange, dest) = (running.exchange.clone(), dest.to_path_buf());
+            tokio::task::spawn_blocking(move || exchange.take_in(&dest)).await.map_err(|err| RpcError::new(-32603, err.to_string()))?.map_err(|err| RpcError::new(-32603, err))?
+        };
+        let params = serde_json::to_value(FetchMedia { media_ref: media_ref.to_owned(), dest: passed.path.to_string_lossy().into_owned(), max_bytes })
             .map_err(|err| RpcError::new(-32603, err.to_string()))?;
         let wait = self.options.call_wait + bytes_wait(max_bytes);
         let answer = running.process.call(method::FETCH_MEDIA, params, wait).await?;
         let mut fetched: Fetched = serde_json::from_value(answer).map_err(|err| RpcError::new(-32603, format!("its answer is not one: {err}")))?;
-        let on_disk = std::fs::symlink_metadata(dest).map_err(|err| RpcError::new(code::PROVIDER, format!("it fetched nothing into {}: {err}", dest.display())))?;
-        if !on_disk.file_type().is_file() {
-            return Err(RpcError::refused(format!("{} is not a plain file", dest.display())));
-        }
-        if on_disk.len() > max_bytes {
-            let _ = std::fs::remove_file(dest);
-            return Err(RpcError::refused(format!("the file is larger than {max_bytes} bytes")));
-        }
-        fetched.size = on_disk.len();
+        let to = dest.to_path_buf();
+        let taken = tokio::task::spawn_blocking(move || crate::confine::taken(&passed.path, &to, max_bytes)).await.map_err(|err| RpcError::new(-32603, err.to_string()))?;
+        fetched.size = match taken {
+            Ok(size) => size,
+            Err(why) => {
+                let _ = std::fs::remove_file(dest);
+                return Err(match why {
+                    NotTaken::Refused(why) => RpcError::refused(why),
+                    NotTaken::TooLarge => RpcError::refused(format!("the file is larger than {max_bytes} bytes")),
+                    NotTaken::Failed(why) => RpcError::new(code::PROVIDER, format!("it fetched nothing: {why}")),
+                });
+            }
+        };
         Ok(fetched)
     }
 
@@ -1103,6 +1158,11 @@ impl Host {
         if running.version < 2 || !running.manifest.capabilities.profile_photo {
             return Err(RpcError::refused(format!("{} sets no profile photo", running.manifest.name)));
         }
+        let mut photo = photo;
+        let _handed = match photo.path.as_mut().filter(|path| !path.trim().is_empty()) {
+            Some(path) => Some(hand_out(&running, path).await?),
+            None => None,
+        };
         let params = serde_json::to_value(&photo).map_err(|err| RpcError::new(-32603, err.to_string()))?;
         let answer = match running.process.call(method::SET_PROFILE_PHOTO, params, PROFILE_PHOTO_WAIT).await {
             Err(err) if err.code == code::NOT_SUPPORTED => return Ok(ProfilePhotoResult::skipped(format!("{} does not set profile photos", running.manifest.name))),
@@ -1260,29 +1320,10 @@ const PROBE_STOP: Duration = Duration::from_secs(2);
 /// ends: answered, refused, timed out, or dropped half way.
 struct Scratch(PathBuf);
 
-static SCRATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 impl Scratch {
-    fn new() -> Result<Scratch, String> {
-        let base = std::env::temp_dir();
-        for _ in 0..16 {
-            let n = SCRATCHES.fetch_add(1, Ordering::Relaxed);
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
-            let dir = base.join(format!("pill-probe-{}-{nanos}-{n}", std::process::id()));
-            match std::fs::create_dir(&dir) {
-                Ok(()) => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-                    }
-                    return Ok(Scratch(dir));
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(format!("no throwaway folder for the check: {err}")),
-            }
-        }
-        Err("no throwaway folder for the check".into())
+    /// One in the host's own folder, the hub's alone from its first moment.
+    fn new(base: &Path) -> Result<Scratch, String> {
+        crate::confine::private_folder(base, "probe").map(Scratch).map_err(|err| format!("no throwaway folder for the check: {err}"))
     }
 }
 
@@ -1327,16 +1368,21 @@ impl Host {
             return Err(ProbeError::NotCheckable);
         }
         let program = self.program(&manifest, &package.dir, &spec.source).map_err(ProbeError::Spawn)?;
-        let scratch = Scratch::new().map_err(ProbeError::Spawn)?;
+        let scratch = Scratch::new(&self.host_folder(&spec)).map_err(ProbeError::Spawn)?;
         std::fs::create_dir_all(scratch.0.join("tmp")).map_err(|err| ProbeError::Spawn(format!("the check's folder: {err}")))?;
-        let proxy = Proxy::start(spec.approved.clone()).await.map_err(ProbeError::Spawn)?;
-        let mut env = proxy.env();
-        env.push(("PATH".into(), std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())));
-        env.push(("HOME".into(), scratch.0.to_string_lossy().into_owned()));
-        env.push(("TMPDIR".into(), scratch.0.join("tmp").to_string_lossy().into_owned()));
-        env.push(("LANG".into(), "C.UTF-8".into()));
-        env.push(("PILL_CHANNEL".into(), spec.id.clone()));
-        let (process, _notes) = Process::start(Spawn { program: &program, args: &manifest.run.args, cwd: &package.dir, env }).map_err(ProbeError::Spawn)?;
+        let (process, _notes, proxy) = crate::confine::start(Run {
+            channel: &spec.id,
+            program: &program,
+            args: &manifest.run.args,
+            package: &package.dir,
+            data: &scratch.0,
+            exchange: None,
+            approved: &spec.approved,
+            built_in: spec.source == Source::BuiltIn,
+            kept: &self.kept(),
+        })
+        .await
+        .map_err(ProbeError::Spawn)?;
         let probed = Probed(process);
         let configure = Configure {
             channel: spec.id.clone(),
@@ -2039,6 +2085,14 @@ async fn paced(running: &Running) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// `path`, a file of the hub's, made a copy `running` may read.
+async fn hand_out(running: &Running, path: &mut String) -> Result<crate::confine::Passed, RpcError> {
+    let (exchange, from) = (running.exchange.clone(), PathBuf::from(path.as_str()));
+    let passed = tokio::task::spawn_blocking(move || exchange.hand_out(&from)).await.map_err(|err| RpcError::new(-32603, err.to_string()))?.map_err(RpcError::refused)?;
+    *path = passed.path.to_string_lossy().into_owned();
+    Ok(passed)
+}
+
 /// What a channel's start reads of the disk, before anything runs.
 struct Prepared {
     package_dir: PathBuf,
@@ -2209,6 +2263,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_master_key_kept_elsewhere_is_kept_from_plugins_too() {
+        let (data, key) = (std::env::temp_dir().join("hub"), std::env::temp_dir().join("keys/master.key"));
+        assert_eq!(kept(Some(&data), Some(&key)), [data.clone(), key.clone()]);
+        assert_eq!(kept(None, Some(&key)), [key]);
+        assert_eq!(kept(Some(&data), Some(Path::new(""))), [data]);
+        // One named from the hub's own folder is held where it is.
+        assert_eq!(kept(None, Some(Path::new("master.key"))), [std::env::current_dir().unwrap().join("master.key")]);
+    }
+
+    #[test]
     fn the_host_of_an_address_is_read_whatever_its_form() {
         for (url, host) in [
             ("https://api.example.com", "api.example.com"),
@@ -2368,7 +2432,7 @@ done
         std::fs::create_dir_all(&data).unwrap();
         let args = vec!["-c".to_owned(), PENDING_THEN_FREE.to_owned()];
         let env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned()), ("LANG".to_owned(), "C.UTF-8".to_owned())];
-        let (process, mut notes) = Process::start(Spawn { program: Path::new("/bin/sh"), args: &args, cwd: &data, env }).unwrap();
+        let (process, mut notes) = Process::start(crate::rpc::Spawn { program: Path::new("/bin/sh"), args: &args, cwd: &data, env }).unwrap();
         let running = Arc::new(Running {
             spec: ChannelSpec {
                 id: "imessage".into(),
@@ -2392,6 +2456,7 @@ done
             version: 2,
             seen: Mutex::default(),
             stopping: AtomicBool::new(false),
+            exchange: Arc::new(Exchange::new(&data.join(HOST_FOLDER)).unwrap()),
         });
         let heard = Arc::new(Heard::default());
         let host = Host::new(heard.clone(), Options { check_every: None, restart: false, ..Options::default() });

@@ -97,6 +97,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "EUR-Lex (read-only): fetch EU acts, treaties and EU court records by CELEX number, or search them by title.",
     "recommend_when": "Use for EU-level law: regulations, directives, treaties and EU court records by CELEX number or title (GDPR is 32016R0679). Not a member state's own statutes (European National Law), UK law (UK Legislation) or US courts (CourtListener).",

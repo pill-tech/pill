@@ -6,7 +6,7 @@
     "Reminders.app",
     "macOS Reminders"
   ],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -187,6 +187,220 @@
       "--json"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "reminders.changed",
+      "name": "Reminder changed",
+      "description": "An open reminder is added, or its title, notes, due date, priority or list changes. One completed or deleted goes off the list (change is removed) and has only previous: filter those on previous.title or previous.listName. It watches at most 1,000 open reminders.",
+      "command_args": [
+        "show",
+        "open",
+        "--list",
+        "{param:list}",
+        "--json"
+      ],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id",
+      "diff_fields": [
+        "title",
+        "notes",
+        "dueDate",
+        "priority",
+        "listName"
+      ],
+      "params": {
+        "list": {
+          "type": "string",
+          "description": "Only this list, by its name. Left out: every list.",
+          "pattern": "\\S(?:.*\\S)?",
+          "max_len": 200,
+          "flag": "--list"
+        }
+      },
+      "filter_fields": [
+        "change",
+        "changed_fields",
+        "current.title",
+        "current.dueDate",
+        "current.priority",
+        "current.listName",
+        "snapshot.title",
+        "snapshot.listName",
+        "snapshot.priority",
+        "previous.title",
+        "previous.listName"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "previous",
+          "current",
+          "changed_fields",
+          "snapshot"
+        ],
+        "properties": {
+          "change": {
+            "enum": [
+              "added",
+              "changed",
+              "removed"
+            ],
+            "description": "What happened to it."
+          },
+          "previous": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields before; null for one that was not listed."
+          },
+          "current": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields now; null for one no longer listed."
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "snapshot": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "isCompleted": {
+                "type": "boolean"
+              },
+              "creationDate": {
+                "type": "string"
+              },
+              "lastModifiedDate": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string",
+                "description": "none, low, medium or high."
+              },
+              "dueDate": {
+                "type": "string",
+                "description": "RFC 3339 in UTC; left out where it has none."
+              },
+              "dueDateIsAllDay": {
+                "type": "boolean"
+              },
+              "listID": {
+                "type": "string"
+              },
+              "listName": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "reminders.overdue",
+      "name": "Reminder overdue",
+      "description": "A reminder left undone becomes overdue: at midnight after the day it was due. One given a new due date is passed on again if that passes too. It reads at most 256 overdue reminders, in no set order: past that, some are missed.",
+      "command_args": [
+        "show",
+        "overdue",
+        "--list",
+        "{param:list}",
+        "--json"
+      ],
+      "poll_interval_secs": 60,
+      "cursor_field": "dueDate",
+      "dedupe_key": "id+dueDate",
+      "params": {
+        "list": {
+          "type": "string",
+          "description": "Only this list, by its name. Left out: every list.",
+          "pattern": "\\S(?:.*\\S)?",
+          "max_len": 200,
+          "flag": "--list"
+        }
+      },
+      "filter_fields": [
+        "title",
+        "listName",
+        "priority"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "dueDate",
+          "listName"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "isCompleted": {
+            "type": "boolean"
+          },
+          "creationDate": {
+            "type": "string"
+          },
+          "lastModifiedDate": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string",
+            "description": "none, low, medium or high."
+          },
+          "dueDate": {
+            "type": "string",
+            "description": "RFC 3339 in UTC; left out where it has none."
+          },
+          "dueDateIsAllDay": {
+            "type": "boolean"
+          },
+          "listID": {
+            "type": "string"
+          },
+          "listName": {
+            "type": "string"
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Apple Reminders (remindctl, macOS EventKit): list, search, add, edit, complete and delete reminders and lists.",
     "recommend_when": "Use on a Mac to read or change the member's Apple Reminders: what is due today or overdue, searching, adding reminders with due dates, alarms or repeats, editing, completing and deleting them, and managing lists. Not for Todoist or other task apps.",

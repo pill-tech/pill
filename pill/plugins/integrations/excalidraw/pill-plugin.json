@@ -50,6 +50,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Excalidraw: render .excalidraw files, turn Mermaid or JSON graphs into editable diagrams, lint layouts.",
     "recommend_when": "Use to make or edit diagrams: architecture sketches, flowcharts and whiteboards; turns Mermaid or JSON graphs into editable hand-drawn diagrams, renders .excalidraw files to SVG or PNG and lints layouts. Not for 3D or CAD (Blender, FreeCAD).",

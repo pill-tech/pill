@@ -59,6 +59,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "QPDF: split, merge, rotate, decrypt, linearize and check PDFs; dump their structure as JSON.",
     "recommend_when": "Use to restructure PDFs, leaving their text as it is: split or merge files, pick, reorder or rotate pages, remove a known password or encrypt, linearize or compress for the web and repair damaged PDFs. Not for OCR (Searchable PDFs) or comparing versions (PDF Comparison).",

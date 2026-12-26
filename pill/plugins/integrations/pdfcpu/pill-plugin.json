@@ -89,6 +89,8 @@
     "flow": "none",
     "test_args": ["version"]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "pdfcpu, offline: validate PDFs; list page boxes, fonts, images and metadata; set boxes, crop, stamp.",
     "recommend_when": "Use to preflight a PDF for print: validate it, list trim, bleed and media boxes, embedded fonts and images, page sizes and metadata, and set boxes or crop when asked. Not for OCR (Searchable PDFs), redlines (PDF Comparison) or plain split and merge (QPDF).",

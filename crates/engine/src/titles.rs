@@ -202,6 +202,7 @@ impl TitleGenerator {
             let mut request = RunRequest {
                 mcp: None,
                 prompt: title_prompt.clone(),
+                prompt_prefix: None,
                 harness: Some(harness_id),
                 model: model.clone(),
                 reasoning: Some(ReasoningLevel::Minimal),
@@ -388,6 +389,7 @@ mod tests {
         let request = RunRequest {
             mcp: None,
             prompt: "Title only".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -438,6 +440,7 @@ mod tests {
         let request = RunRequest {
             mcp: None,
             prompt: "Title only".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

@@ -381,6 +381,8 @@ describe("deliverable note attachments and waveform dictation, in Chrome", { ski
       await page.emulate(d);
       await mount({ placement: d.placement, thread: T, notesOpen: true });
       await page.until(`!!__q(${J(`${ADD} .dlv-att-clip`)})`);
+      // Notes at rest first: as a sheet it rises for a third of a second, and boxes read one call apart would each be at another height.
+      await page.until(`!document.getAnimations().some((a) => a.playState === "running" && a.effect?.getComputedTiming().endTime !== Infinity && a.effect?.target?.closest?.(".dlv-notes"))`, 5000);
       await page.run(`(async () => __t.drop(${J(ADD)}, { files: [await __t.pngFile("totals-q4-final.png"), __t.textFile("ledger-q4-reconciliation.pdf")], ref: null }))()`);
       await page.run(`(async () => __t.drop(${J(ADD)}, { ref: { kind: "outcome", id: "out_1", title: "Close Q4 books" } }))()`);
       await page.until(`__qa(${J(`${ADD} .dlv-att-f[data-state=done], ${ADD} .dlv-att-ref`)}).length === 3`, 5000);

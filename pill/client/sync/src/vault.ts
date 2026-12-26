@@ -923,12 +923,18 @@ export const SYNC_ERROR_WORDS: Readonly<Record<string, string>> = {
   already_running: "Already syncing",
   rate_limited: "Rate limited",
   network: "Network error",
+  server_unreachable: "Server not reachable",
   server_url_https_required: "Server URL must use HTTPS",
   kdbx_inconsistent: "Database could not be saved safely",
   // A change its manager would not take, whenever it is sent: said as what does not go back. (Apple's is no longer sent: a row kept from before may hold it.)
   op_edit_unsafe_passkeys: "Edit could remove a passkey",
   apw_password_only_writeback: "Only passwords sync back",
   pass_cli_cannot_write_notes: "Notes can't sync back",
+  pass_cli_cannot_update_secret_fields: "Passwords and notes can't sync back",
+  pass_cli_cannot_remove_urls: "Removing websites can't sync back",
+  // A login its manager was asked for and could not tell: its vault is not the token's any more, or two vaults hold it.
+  share_not_found: "Vault access changed",
+  ambiguous_item_id: "Duplicate login ID",
 };
 export function syncErrorWords(code: string | undefined): string {
   if (!code) return "";

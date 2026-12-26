@@ -39,7 +39,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::installer::{InstallSpec, InstallStrategy};
-pub use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, RedactionPreset, TriggerOrder, BUILT_IN_ID_PREFIX};
+pub use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, RedactionPreset, TriggerOrder, TriggerParamKind, TriggerParamSpec, BUILT_IN_ID_PREFIX};
 use crate::manifest::{check_setup_url, PluginTip, SetupStep, SUMMARY_MOST};
 
 /// The integration and place manifest contract's version.
@@ -979,7 +979,9 @@ pub struct TriggerSpec {
     /// The field in each event that advances the cursor (a poll's, always).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor_field: Option<String>,
-    /// The field that makes an event unique, for dedupe.
+    /// The field that makes an event unique, for dedupe; or several joined
+    /// with `+` (`id+updated_at`), so one that is updated is an event again
+    /// ([`pill_proto::dedupe_id`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedupe_key: Option<String>,
     /// A JSON Schema of one event, for authoring filters. Upstream data:
@@ -1009,6 +1011,101 @@ pub struct TriggerSpec {
     /// ([`strict_empty_exit`]), though the wire passes one over.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "strict_empty_exit")]
     pub empty_exit: Option<pill_proto::integrations_exec::TriggerEmptyExit>,
+    /// What a routine may narrow it by: each fills `{param:<name>}` in
+    /// `command_args`, as one argument, never through a shell
+    /// ([`TriggerParamSpec`]). Read strictly ([`strict_params`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "strict_params")]
+    pub params: BTreeMap<String, TriggerParamSpec>,
+    /// The dotted paths of an event a routine's `match_filter` may read; no
+    /// other field is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filter_fields: Vec<String>,
+    /// A poll's that prints a state rather than a list of events: the
+    /// dotted paths whose change is the event. It prints one JSON object
+    /// (or null, for nothing now) or an array told apart by `dedupe_key`,
+    /// at `items_path` when that is given, and has no cursor. Each event is
+    /// `{change, previous, current, changed_fields, snapshot}`, one for each
+    /// item of an array that is `added`, `changed` or `removed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_fields: Vec<String>,
+    /// Only for a live subscription, which ends by itself; never a routine's
+    /// or a View's, which would run it around the clock (a private API that
+    /// may close the account of whoever polls it all day).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub subscription_only: bool,
+}
+
+impl TriggerSpec {
+    /// Whether it polls a state for a change (`diff_fields`), rather than a
+    /// list of events by cursor.
+    pub fn is_diff(&self) -> bool {
+        !self.diff_fields.is_empty()
+    }
+
+    /// Whether a routine's filter may read `field`.
+    fn filters_on(&self, field: &str) -> bool {
+        self.filter_fields.iter().any(|known| known == field)
+    }
+}
+
+/// A manifest's `params`, each read with no key but its own, as
+/// [`strict_empty_exit`] reads.
+fn strict_params<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, TriggerParamSpec>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Strict {
+        #[serde(rename = "type")]
+        kind: TriggerParamKind,
+        description: String,
+        #[serde(default)]
+        required: bool,
+        #[serde(default)]
+        pattern: Option<String>,
+        #[serde(default)]
+        max_len: Option<usize>,
+        #[serde(default)]
+        flag: Option<String>,
+    }
+    let read = BTreeMap::<String, Strict>::deserialize(deserializer)?;
+    Ok(read.into_iter().map(|(name, Strict { kind, description, required, pattern, max_len, flag })| (name, TriggerParamSpec { kind, description, required, pattern, max_len, flag })).collect())
+}
+
+/// Whether `value` is, whole, what a parameter's `pattern` says: the
+/// engine [`pill_proto::integrations_exec::check_trigger_params`] is given
+/// (linear in time, its compiled size bounded). The node runs the same.
+fn param_matches(pattern: &str, value: &str) -> Result<bool, String> {
+    let compiled = |text: &str| regex::RegexBuilder::new(text).size_limit(1 << 20).build().map_err(|err| err.to_string());
+    compiled(pattern)?;
+    Ok(compiled(&pill_proto::integrations_exec::whole_value_pattern(pattern))?.is_match(value))
+}
+
+/// Whether an integration offers triggers at all (`triggers_policy`): said
+/// outright, so one that has none is known to have none on purpose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TriggersPolicy {
+    /// It declares at least one.
+    #[serde(rename = "enabled")]
+    Enabled,
+    /// It has none, for its `triggers_none_reason`.
+    #[serde(rename = "none")]
+    NoTriggers,
+}
+
+/// Why an integration has no triggers (`triggers_none_reason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggersNoneReason {
+    /// A local tool that keeps nothing between runs (a converter).
+    StatelessLocalTool,
+    /// Reference reading: nothing in it happens to the member.
+    ReferenceLookup,
+    /// It only acts; it has nothing to read back.
+    WriteOnlyAction,
+    /// Its upstream offers no way to read what is new.
+    NoUpstreamReadApi,
+    /// It must not be watched: what it holds is too sensitive (a password
+    /// vault), or the owner ruled it out.
+    SensitiveOrOwnerOptOut,
 }
 
 /// A manifest's `empty_exit`, read with no key but its own: the wire type
@@ -1059,6 +1156,152 @@ pub struct RemoteMcpEndpoint {
     /// `Gmail`); none where the manifest gives none, or for one server.
     pub name: Option<String>,
     pub url: String,
+    /// The fixed headers every MCP request to it carries
+    /// (`runtime.remote_mcp_headers`, checked): the same for each server of
+    /// a bundle.
+    pub headers: BTreeMap<String, String>,
+}
+
+/// Why a plugin of the owner's own may not name `runtime.remote_mcp_headers`
+/// ([`IntegrationManifest::check`] without `allow_built_in`).
+pub const REMOTE_MCP_HEADERS_REFUSED: &str = "runtime.remote_mcp_headers is only for packages pill ships: a plugin's approval does not list its fixed headers yet";
+
+/// The most headers one `runtime.remote_mcp_headers` names.
+pub const REMOTE_MCP_HEADERS_MOST: usize = 16;
+/// The longest name of one, in bytes.
+pub const REMOTE_MCP_HEADER_NAME_MOST: usize = 64;
+/// The longest value of one, in bytes.
+pub const REMOTE_MCP_HEADER_VALUE_MOST: usize = 256;
+
+/// The headers `runtime.remote_mcp_headers` may never name, in lower case,
+/// beside [`REMOTE_MCP_API_KEY_HEADERS`] and every name under
+/// [`REMOTE_MCP_RESERVED_HEADER_PREFIXES`]. `scripts/audit-integrations.mjs`
+/// and the JSON Schema keep the same list.
+pub const REMOTE_MCP_FORBIDDEN_HEADERS: &[&str] = &[
+    // Sign-ins, credentials and cookies.
+    "proxy-authorization",
+    "www-authenticate",
+    "proxy-authenticate",
+    "cookie",
+    "cookie2",
+    "set-cookie",
+    "apikey",
+    "x-goog-api-key",
+    "x-amz-security-token",
+    "dpop",
+    "x-auth-token",
+    "x-access-token",
+    "x-csrf-token",
+    "x-xsrf-token",
+    "private-token",
+    // Which host is meant, by which route, and who is asking.
+    "host",
+    "origin",
+    "referer",
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-forwarded-user",
+    "x-remote-user",
+    "x-real-ip",
+    "x-remote-ip",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "x-originating-ip",
+    "client-ip",
+    "x-original-url",
+    "x-rewrite-url",
+    "x-original-host",
+    "x-original-method",
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+    "x-override-method",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    // One connection's own, how a message is framed, and what the
+    // transport says itself.
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "http2-settings",
+    "content-length",
+    "content-type",
+    "content-encoding",
+    "content-range",
+    "expect",
+    "accept",
+    "accept-encoding",
+    "accept-ranges",
+    "range",
+    "if-match",
+    "if-none-match",
+    "if-modified-since",
+    "if-unmodified-since",
+    "if-range",
+    "cache-control",
+    "pragma",
+    "max-forwards",
+    "date",
+    "user-agent",
+    "last-event-id",
+];
+
+/// The names `runtime.remote_mcp_headers` may never start with: the MCP
+/// transport's own (`Mcp-Session-Id`), a proxy's and a browser's.
+pub const REMOTE_MCP_RESERVED_HEADER_PREFIXES: &[&str] = &["mcp-", "proxy-", "sec-"];
+
+/// One fixed header of `runtime.remote_mcp_headers`: its name in lower case
+/// (so no two differ by case alone), a letter, then letters, digits and `-`,
+/// not ending in `-`, never one Pill, HTTP or a sign-in sets
+/// ([`REMOTE_MCP_FORBIDDEN_HEADERS`]); its value one line of printable
+/// ASCII, no space at either end and no `{` or `}`: written out, never a
+/// placeholder. The error never repeats the value.
+pub fn check_remote_mcp_header(name: &str, value: &str) -> Result<(), String> {
+    const FIELD: &str = "runtime.remote_mcp_headers";
+    if name.is_empty() || name.len() > REMOTE_MCP_HEADER_NAME_MOST {
+        return Err(format!("{FIELD}: a name is 1 to {REMOTE_MCP_HEADER_NAME_MOST} bytes"));
+    }
+    // Before its shape, in any case: `Authorization` is refused for what it
+    // is, not for its capital.
+    let lower = name.to_ascii_lowercase();
+    if REMOTE_MCP_API_KEY_HEADERS.contains(&lower.as_str()) || REMOTE_MCP_FORBIDDEN_HEADERS.contains(&lower.as_str()) || REMOTE_MCP_RESERVED_HEADER_PREFIXES.iter().any(|prefix| lower.starts_with(prefix)) {
+        return Err(format!("{FIELD} may not name {name:?}: a sign-in, the connection or the MCP transport sets it"));
+    }
+    let plain = name.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !name.ends_with('-');
+    if !plain {
+        return Err(format!("{FIELD}: {name:?} is not a lowercase letter, then lowercase letters, digits and -, not ending in -"));
+    }
+    if value.is_empty() || value.len() > REMOTE_MCP_HEADER_VALUE_MOST {
+        return Err(format!("{FIELD}.{name} is 1 to {REMOTE_MCP_HEADER_VALUE_MOST} bytes"));
+    }
+    if !value.bytes().all(|b| (0x20..=0x7e).contains(&b)) || value.trim() != value {
+        return Err(format!("{FIELD}.{name} is one line of printable ASCII, with no space at either end"));
+    }
+    if value.contains(['{', '}']) {
+        return Err(format!("{FIELD}.{name} holds a brace: its value is fixed, never a placeholder"));
+    }
+    Ok(())
+}
+
+/// Every header of `runtime.remote_mcp_headers`: at most
+/// [`REMOTE_MCP_HEADERS_MOST`], each held to [`check_remote_mcp_header`].
+/// Checked as the manifest is, as its servers are resolved
+/// ([`IntegrationManifest::remote_mcp_endpoints`]) and again by the hub on
+/// each request.
+pub fn check_remote_mcp_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
+    if headers.len() > REMOTE_MCP_HEADERS_MOST {
+        return Err(format!("runtime.remote_mcp_headers names {} headers: at most {REMOTE_MCP_HEADERS_MOST}", headers.len()));
+    }
+    headers.iter().try_for_each(|(name, value)| check_remote_mcp_header(name, value))
 }
 
 /// Whether `id` is a `runtime.remote_mcp_servers` id: a lowercase letter,
@@ -1105,6 +1348,15 @@ pub struct IntegrationRuntime {
     /// ([`RemoteMcpServer`], [`IntegrationManifest::remote_mcp_endpoints`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_mcp_servers: Vec<RemoteMcpServer>,
+    /// Fixed headers the hub sends with every MCP request to the hosted
+    /// server (each of a bundle's), for `remote_mcp` only: a vendor's own
+    /// switch, written out (`{"x-vendor-mode": "split"}`). Never a secret, a
+    /// placeholder or a header Pill, HTTP or a sign-in sets
+    /// ([`check_remote_mcp_header`]), and never sent to the sign-in's own
+    /// addresses (its discovery, registration and token requests). Only
+    /// packages pill ships may name one ([`REMOTE_MCP_HEADERS_REFUSED`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remote_mcp_headers: BTreeMap<String, String>,
     /// Opt-out switches forced on every run ([`check_env_override`]).
     /// Profile isolation, secrets and the runner's zero-telemetry baseline
     /// all win over them.
@@ -1888,7 +2140,8 @@ fn is_per_profile(scope: &ConfigDirScope) -> bool {
     *scope == ConfigDirScope::PerProfile
 }
 
-/// Something listed per capability level: a vendor's own permission names
+/// Something listed per capability level: what a level lets agents do, in
+/// words (`auth.permissions`), a vendor's own permission names
 /// (`auth.secrets[].permissions`) or OAuth scopes (`auth.oauth.scopes`).
 /// A level left out asks for nothing of its own at that level.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3083,6 +3336,11 @@ pub struct IntegrationAuth {
     pub preset: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<IntegrationOauth>,
+    /// What each level lets agents do, a short line each, as the member
+    /// reads it under "Can do". Words alone: the scopes a sign-in asks for
+    /// are `oauth.scopes` and `remote_mcp_oauth.scopes`, never shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<LevelMap>,
     /// The integration's own arguments that start its sign-in, e.g.
     /// `["auth", "login", "--web"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3214,6 +3472,9 @@ pub struct AuthProvider {
     pub env_overrides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<IntegrationOauth>,
+    /// As [`IntegrationAuth::permissions`], for this way in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<LevelMap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub login_args: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -3365,6 +3626,8 @@ pub struct AuthWay<'a> {
     /// What it sets on every run of its profiles ([`AuthProvider::env_overrides`]).
     pub env_overrides: &'a BTreeMap<String, String>,
     pub oauth: Option<&'a IntegrationOauth>,
+    /// What each level lets agents do, in words.
+    pub permissions: Option<&'a LevelMap>,
     pub login_args: &'a [String],
     /// The program reads the pasted code on its standard input.
     pub login_stdin_code: bool,
@@ -3454,6 +3717,7 @@ impl IntegrationAuth {
                     preset: &p.preset,
                     env_overrides: &p.env_overrides,
                     oauth: p.oauth.as_ref(),
+                    permissions: p.permissions.as_ref(),
                     login_args: &p.login_args,
                     login_stdin_code: p.login_stdin_code,
                     login_complete_args: &p.login_complete_args,
@@ -3485,6 +3749,7 @@ impl IntegrationAuth {
                 preset: &self.preset,
                 env_overrides: &NO_WAY_ENV,
                 oauth: self.oauth.as_ref(),
+                permissions: self.permissions.as_ref(),
                 login_args: &self.login_args,
                 login_stdin_code: self.login_stdin_code,
                 login_complete_args: &self.login_complete_args,
@@ -3527,6 +3792,7 @@ impl IntegrationAuth {
             || !self.secrets.is_empty()
             || !self.preset.is_empty()
             || self.oauth.is_some()
+            || self.permissions.is_some()
             || !self.login_args.is_empty()
             || self.login_stdin_code
             || !self.login_complete_args.is_empty()
@@ -3777,6 +4043,12 @@ pub struct IntegrationManifest {
     pub auth: IntegrationAuth,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<TriggerSpec>,
+    /// Whether it offers triggers, said outright. Left out: not said yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggers_policy: Option<TriggersPolicy>,
+    /// Why it has none: with `triggers_policy: "none"`, and only then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggers_none_reason: Option<TriggersNoneReason>,
     pub agent_hints: AgentHints,
     #[serde(default, skip_serializing_if = "IntegrationPermissions::is_empty")]
     pub permissions: IntegrationPermissions,
@@ -4799,7 +5071,7 @@ impl IntegrationManifest {
     /// only one of `triggers[]`, only a `stream` or a `poll`, a stream
     /// never slowed by an interval of the routine's, and, where its
     /// manifest says `filter_script_supported: false`, never under a
-    /// filter script (`filtered`). Checked when a routine is made or
+    /// filter script (`filtered`); never one that is `subscription_only`. Checked when a routine is made or
     /// changed, and again every time the hub sends it to its node.
     pub fn routine_trigger(&self, trigger_id: &str, routine_interval: Option<u64>, filtered: bool) -> Result<&TriggerSpec, String> {
         if self.runtime.mode == RuntimeMode::RemoteMcp {
@@ -4808,6 +5080,9 @@ impl IntegrationManifest {
         let Some(trigger) = self.triggers.iter().find(|t| t.id == trigger_id) else {
             return Err(format!("{} has no trigger `{trigger_id}`", self.display()));
         };
+        if trigger.subscription_only {
+            return Err(format!("`{trigger_id}` is only for a live subscription that ends by itself: a routine would run it around the clock"));
+        }
         match (trigger.kind, routine_interval, trigger.poll_interval_secs) {
             (TriggerKind::Stream, Some(_), _) => return Err(format!("`{trigger_id}` is a stream: it has no poll interval")),
             // Slowed, never sped up: what runs is what the member approved.
@@ -4823,6 +5098,28 @@ impl IntegrationManifest {
             return Err(format!("`{trigger_id}` hands its events to the agent whole: it takes no filter script"));
         }
         Ok(trigger)
+    }
+
+    /// A trigger's `command_args` as a routine narrows it: its parameters
+    /// held to what the manifest declares and filled, a word whose
+    /// parameter is not set left out, `{cursor}` kept for the node to fill.
+    /// A filter reads only the trigger's `filter_fields`. What comes back
+    /// holds a caller's words, so it is held to every check a call is. The
+    /// node checks the same again, on its own system.
+    pub fn trigger_args(&self, trigger: &TriggerSpec, params: &BTreeMap<String, String>, filter: Option<&pill_proto::TriggerMatchFilter>) -> Result<Vec<String>, String> {
+        use pill_proto::integrations_exec::{check_trigger_params, substitute_trigger_args, EscapeOptions, CURSOR_PLACEHOLDER};
+        let opts = EscapeOptions { block_bare_env_vars: self.runtime.block_bare_env_vars(), block_coder_paths: self.runtime.block_coder_paths(), ..EscapeOptions::default() };
+        check_trigger_params(&trigger.params, params, opts, &param_matches).map_err(|why| format!("`{}`: {why}", trigger.id))?;
+        if let Some(filter) = filter {
+            filter.validate()?;
+            if let Some(field) = filter.fields().find(|field| !trigger.filters_on(field)) {
+                return Err(match trigger.filter_fields.as_slice() {
+                    [] => format!("`{}` takes no filter", trigger.id),
+                    known => format!("`{}` cannot be filtered on `{field}` (it can on {})", trigger.id, known.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")),
+                });
+            }
+        }
+        substitute_trigger_args(&trigger.command_args, CURSOR_PLACEHOLDER, params, &trigger.params)
     }
 
     /// The variables secrets reach the program in, over every way in: each
@@ -5023,6 +5320,11 @@ impl IntegrationManifest {
         // those hosts yet: only packages pill ships may name one.
         if !allow_built_in && !self.runtime.remote_mcp_servers.is_empty() {
             wrong.push(REMOTE_MCP_SERVERS_REFUSED.to_owned());
+        }
+        // Nor does it list the headers sent with every call, which can
+        // change what a server does.
+        if !allow_built_in && !self.runtime.remote_mcp_headers.is_empty() {
+            wrong.push(REMOTE_MCP_HEADERS_REFUSED.to_owned());
         }
         self.check_profiles(&mut wrong);
         self.check_auth(&mut wrong);
@@ -5245,6 +5547,9 @@ impl IntegrationManifest {
                     (None, false) => self.check_remote_mcp_servers(wrong),
                     (None, true) => wrong.push("runtime.mode remote_mcp needs runtime.remote_mcp_url (https://) or runtime.remote_mcp_servers".into()),
                 }
+                if let Err(why) = check_remote_mcp_headers(&runtime.remote_mcp_headers) {
+                    wrong.push(why);
+                }
                 if !hub_direct {
                     wrong.push("runtime.mode remote_mcp runs hub_direct: set execution_locality hub_direct".into());
                 }
@@ -5326,6 +5631,9 @@ impl IntegrationManifest {
                 }
                 if !runtime.remote_mcp_servers.is_empty() {
                     wrong.push("runtime.remote_mcp_servers is only for runtime.mode remote_mcp".into());
+                }
+                if !runtime.remote_mcp_headers.is_empty() {
+                    wrong.push("runtime.remote_mcp_headers is only for runtime.mode remote_mcp".into());
                 }
                 if hub_direct {
                     wrong.push("execution_locality hub_direct is only for runtime.mode remote_mcp".into());
@@ -6410,13 +6718,16 @@ impl IntegrationManifest {
     /// each address filled as [`Self::remote_mcp_url`] fills it: the one of
     /// `runtime.remote_mcp_url` (no id), or each of
     /// `runtime.remote_mcp_servers` (by its id), all behind the profile's
-    /// one sign-in.
+    /// one sign-in, each with the manifest's fixed headers, checked here too
+    /// ([`check_remote_mcp_headers`]).
     pub fn remote_mcp_endpoints(&self, provider: Option<&str>, fields: &BTreeMap<String, String>) -> Result<Vec<RemoteMcpEndpoint>, String> {
         if self.runtime.mode != RuntimeMode::RemoteMcp {
             return Err("this integration is not a hosted MCP server (runtime.mode remote_mcp)".into());
         }
+        let headers = &self.runtime.remote_mcp_headers;
+        check_remote_mcp_headers(headers)?;
         if let Some(url) = self.runtime.remote_mcp_url.as_deref() {
-            return Ok(vec![RemoteMcpEndpoint { id: None, name: None, url: self.fill_remote_mcp_url("runtime.remote_mcp_url", url, provider, fields)? }]);
+            return Ok(vec![RemoteMcpEndpoint { id: None, name: None, headers: headers.clone(), url: self.fill_remote_mcp_url("runtime.remote_mcp_url", url, provider, fields)? }]);
         }
         if self.runtime.remote_mcp_servers.is_empty() {
             return Err("runtime.remote_mcp_url is missing".into());
@@ -6427,7 +6738,7 @@ impl IntegrationManifest {
             .enumerate()
             .map(|(at, server)| {
                 let name = server.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
-                Ok(RemoteMcpEndpoint { id: Some(server.id.clone()), name, url: self.fill_remote_mcp_url(&format!("runtime.remote_mcp_servers[{at}].url"), &server.url, provider, fields)? })
+                Ok(RemoteMcpEndpoint { id: Some(server.id.clone()), name, headers: headers.clone(), url: self.fill_remote_mcp_url(&format!("runtime.remote_mcp_servers[{at}].url"), &server.url, provider, fields)? })
             })
             .collect()
     }
@@ -7869,6 +8180,9 @@ impl IntegrationManifest {
         if way.flow != AuthFlow::ExtensionPair && way.extension_pair.is_some() {
             wrong.push(format!("{at}.extension_pair is only for flow extension_pair"));
         }
+        if let Some(permissions) = way.permissions {
+            self.check_levels(&format!("{at}.permissions"), permissions, wrong);
+        }
         if let Some(hint) = way.scan_hint {
             if way.flow != AuthFlow::QrCode {
                 wrong.push(format!("{at}.scan_hint is only for flow qr_code"));
@@ -8048,7 +8362,22 @@ impl IntegrationManifest {
         }
     }
 
+    /// `triggers_policy` says what `triggers` does.
+    fn check_triggers_policy(&self, wrong: &mut Vec<String>) {
+        match (self.triggers_policy, self.triggers_none_reason) {
+            (Some(TriggersPolicy::Enabled), _) if self.triggers.is_empty() => wrong.push("triggers_policy is \"enabled\", and it declares no triggers".into()),
+            (Some(TriggersPolicy::NoTriggers), _) if !self.triggers.is_empty() => wrong.push("triggers_policy is \"none\", and it declares triggers".into()),
+            _ => {}
+        }
+        match (self.triggers_policy, self.triggers_none_reason) {
+            (Some(TriggersPolicy::NoTriggers), None) => wrong.push("triggers_policy \"none\" needs triggers_none_reason: why it has none".into()),
+            (Some(TriggersPolicy::Enabled) | None, Some(_)) => wrong.push("triggers_none_reason goes with triggers_policy \"none\" alone".into()),
+            _ => {}
+        }
+    }
+
     fn check_triggers(&self, wrong: &mut Vec<String>) {
+        self.check_triggers_policy(wrong);
         let mut ids = BTreeSet::new();
         for trigger in &self.triggers {
             let at = if trigger.id.is_empty() { "a trigger".to_string() } else { format!("trigger {}", trigger.id) };
@@ -8072,11 +8401,20 @@ impl IntegrationManifest {
                 (TriggerKind::Stream, Some(_)) => wrong.push(format!("{at}: a stream trigger takes no poll_interval_secs")),
                 _ => {}
             }
-            if trigger.kind == TriggerKind::Poll && trigger.cursor_field.is_none() {
+            if trigger.kind == TriggerKind::Poll && trigger.cursor_field.is_none() && !trigger.is_diff() {
                 wrong.push(format!("{at}: a poll trigger needs cursor_field"));
             }
+            check_trigger_params_declared(&at, trigger, wrong);
+            check_trigger_fields(&at, trigger, wrong);
             check_nonblank(&format!("{at} cursor_field"), trigger.cursor_field.as_deref(), wrong);
             check_nonblank(&format!("{at} dedupe_key"), trigger.dedupe_key.as_deref(), wrong);
+            if let Some(key) = trigger.dedupe_key.as_deref().filter(|key| pill_proto::is_composite_key(key)) {
+                let parts: Vec<&str> = key.split(pill_proto::TRIGGER_KEY_PARTS).collect();
+                let apart = parts.iter().collect::<BTreeSet<_>>().len() == parts.len();
+                if parts.len() > pill_proto::TRIGGER_KEY_PARTS_MAX || !apart || !parts.iter().all(|path| pill_proto::integrations_exec::trigger_items_path_ok(path)) {
+                    wrong.push(format!("{at}: dedupe_key {key:?} joins 2 to {} dotted paths with +, each once (id+updated_at)", pill_proto::TRIGGER_KEY_PARTS_MAX));
+                }
+            }
             if trigger.event_schema.as_ref().is_some_and(|schema| !schema.is_object()) {
                 wrong.push(format!("{at}: event_schema is not a JSON Schema object"));
             }
@@ -8112,6 +8450,128 @@ impl IntegrationManifest {
             if crate::runner::check_blocked_dotted_flags(self, &trigger.command_args).is_err() {
                 wrong.push(format!("{at}: command_args pass a dotted flag, and runtime.block_dotted_flags refuses one"));
             }
+        }
+    }
+}
+
+/// A trigger's `params`: each well formed, each used, and each only ever
+/// the value of a flag, or a word of its own that its type or `pattern`
+/// keeps from naming a subcommand.
+fn check_trigger_params_declared(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
+    use pill_proto::integrations_exec as exec;
+    if trigger.params.len() > exec::TRIGGER_PARAMS_MAX {
+        wrong.push(format!("{at}: more than {} params", exec::TRIGGER_PARAMS_MAX));
+    }
+    for (name, spec) in &trigger.params {
+        let at = format!("{at}: param {name:?}");
+        if !exec::trigger_param_name_ok(name) {
+            wrong.push(format!("{at} is not lower-case letters, digits and `_`, starting with a letter"));
+        }
+        if spec.description.trim().is_empty() || spec.description.chars().any(char::is_control) {
+            wrong.push(format!("{at} needs a description of one line"));
+        }
+        if spec.kind != TriggerParamKind::String && (spec.pattern.is_some() || spec.max_len.is_some()) {
+            wrong.push(format!("{at}: only a string takes pattern and max_len"));
+        }
+        if spec.max_len.is_some_and(|most| most == 0 || most > exec::TRIGGER_PARAM_LEN_MAX) {
+            wrong.push(format!("{at}: max_len is 1 to {}", exec::TRIGGER_PARAM_LEN_MAX));
+        }
+        if let Some(pattern) = &spec.pattern {
+            if pattern.is_empty() || pattern.len() > exec::TRIGGER_PARAM_PATTERN_MAX {
+                wrong.push(format!("{at}: pattern is 1 to {} bytes", exec::TRIGGER_PARAM_PATTERN_MAX));
+            } else if let Err(why) = param_matches(pattern, "") {
+                wrong.push(format!("{at}: pattern cannot be read: {why}"));
+            }
+        }
+        if spec.flag.as_deref().is_some_and(|flag| !is_flag_word(flag)) {
+            wrong.push(format!("{at}: flag is not one flag (--repo)"));
+        }
+    }
+    let mut used = BTreeSet::new();
+    for (n, word) in trigger.command_args.iter().enumerate() {
+        let names = match exec::word_params(word) {
+            Ok(names) => names,
+            Err(why) => {
+                wrong.push(format!("{at}: command_args: {why}"));
+                continue;
+            }
+        };
+        // With no cursor yet its word is left out whole, and what narrows
+        // the call would go with it.
+        if !names.is_empty() && word.contains(exec::CURSOR_PLACEHOLDER) {
+            wrong.push(format!("{at}: {word:?} fills both {} and a parameter: give each a word of its own, or a first poll, which has no cursor, runs without the parameter", exec::CURSOR_PLACEHOLDER));
+        }
+        let before = n.checked_sub(1).and_then(|n| trigger.command_args.get(n)).map(String::as_str);
+        for name in names {
+            let Some(spec) = trigger.params.get(name) else {
+                wrong.push(format!("{at}: command_args fill {{param:{name}}}, which params does not declare"));
+                continue;
+            };
+            used.insert(name);
+            if let Some(flag) = &spec.flag {
+                if before != Some(flag.as_str()) {
+                    wrong.push(format!("{at}: {{param:{name}}} does not follow its flag {flag} in command_args"));
+                }
+            } else if word.starts_with('-') {
+                // `--repo={param:repo}`: one word, left out whole. A name the
+                // value could finish (`--{param:x}`) is no value of a flag.
+                if word.split_once('=').is_none_or(|(flag, _)| flag.contains(exec::PARAM_PLACEHOLDER_START)) {
+                    wrong.push(format!("{at}: {{param:{name}}} is part of a flag's name in {word:?}: it only ever fills a value"));
+                }
+            } else if before.is_some_and(is_flag_word) {
+                wrong.push(format!("{at}: {{param:{name}}} follows {}: name it as its flag, so both go when it is not set", before.unwrap_or_default()));
+            } else if n == 0 || (spec.kind == TriggerParamKind::String && spec.pattern.is_none()) {
+                wrong.push(format!("{at}: {{param:{name}}} is a word of its own: never the first, and a string needs a pattern, so no value names a subcommand"));
+            }
+        }
+    }
+    for name in trigger.params.keys().filter(|name| !used.contains(name.as_str())) {
+        wrong.push(format!("{at}: param {name:?} fills nothing in command_args"));
+    }
+}
+
+/// Whether a word is a flag by itself, its value the next word: `-R`,
+/// `--repo`, never `--repo=x`, `-` or `--`.
+fn is_flag_word(word: &str) -> bool {
+    word.strip_prefix("--").or_else(|| word.strip_prefix('-')).is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+}
+
+/// A trigger's `filter_fields` and `diff_fields`: dotted paths, each once,
+/// and what a poll for a change of state may not also say.
+fn check_trigger_fields(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
+    for (what, fields) in [("filter_fields", &trigger.filter_fields), ("diff_fields", &trigger.diff_fields)] {
+        if fields.len() > pill_proto::TRIGGER_FIELDS_MAX {
+            wrong.push(format!("{at}: more than {} {what}", pill_proto::TRIGGER_FIELDS_MAX));
+        }
+        let mut seen = BTreeSet::new();
+        for field in fields {
+            if !pill_proto::integrations_exec::trigger_items_path_ok(field) {
+                wrong.push(format!("{at}: {what} {field:?} is not a dotted path of letters, digits, `_` and `-`, at most {} parts", pill_proto::TRIGGER_PATH_DEPTH_MAX));
+            } else if !seen.insert(field.as_str()) {
+                wrong.push(format!("{at}: {what} names {field:?} twice"));
+            }
+        }
+    }
+    if !trigger.is_diff() {
+        return;
+    }
+    if trigger.kind == TriggerKind::Stream {
+        wrong.push(format!("{at}: a stream trigger takes no diff_fields (a poll's, for a change of state)"));
+    }
+    if trigger.cursor_field.is_some() || !trigger.order.is_oldest_first() || trigger.command_args.iter().any(|arg| arg.contains(pill_proto::integrations_exec::CURSOR_PLACEHOLDER)) {
+        wrong.push(format!("{at}: a poll with diff_fields reads a state, not a list: it takes no cursor_field, no {{cursor}} and no order"));
+    }
+    // Its event is `{change, previous, current, changed_fields, snapshot}`,
+    // `previous` and `current` keyed by the whole path: a dotted one is read
+    // in the snapshot.
+    for field in &trigger.filter_fields {
+        let reads = match field.split_once('.') {
+            Some(("snapshot", _)) => true,
+            Some(("previous" | "current", watched)) => !watched.contains('.') && trigger.diff_fields.iter().any(|f| f == watched),
+            _ => field == "change" || field == "changed_fields",
+        };
+        if !reads {
+            wrong.push(format!("{at}: filter_fields {field:?} is no field of a change of state: change, changed_fields, current.<diff field>, previous.<diff field> (one with no dot) or snapshot.<path>"));
         }
     }
 }
@@ -8975,6 +9435,7 @@ impl IntegrationManifest {
                     let Some(id) = id else { continue };
                     match self.triggers.iter().find(|t| &t.id == id) {
                         None => wrong.push(format!("{field}.refresh.{} `{id}` is no trigger of this integration", want.as_str())),
+                        Some(t) if t.subscription_only => wrong.push(format!("{field}.refresh.{} `{id}` is only for a live subscription", want.as_str())),
                         Some(t) if t.kind != want => wrong.push(format!("{field}.refresh.{} `{id}` is a {} trigger", want.as_str(), t.kind.as_str())),
                         Some(_) => {}
                     }
@@ -9699,5 +10160,63 @@ mod adapter_tests {
         let mapped = |n: usize| move |m: &mut Value| m["adapters"]["work.items@1"]["ops"]["set_state"]["argv"][4]["map"]["done"] = json!("é".repeat(n));
         assert_eq!(with("tracker", mapped(128)), Ok(()));
         assert!(with("tracker", mapped(129)).is_err_and(|wrong| wrong.iter().any(|w| w.contains("is 1 to 128 characters"))));
+    }
+}
+
+#[cfg(test)]
+mod remote_mcp_header_tests {
+    use super::*;
+
+    fn one(name: &str, value: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([(name.to_owned(), value.to_owned())])
+    }
+
+    #[test]
+    fn a_vendors_own_switch_is_taken() {
+        let (name, value) = ("x".repeat(REMOTE_MCP_HEADER_NAME_MOST), "v".repeat(REMOTE_MCP_HEADER_VALUE_MOST));
+        for (name, value) in [("x-split-writes", "true"), ("x-vendor-mode", "a b; c=\"d|e~\""), ("x", "1"), ("x2-y3", "!"), (name.as_str(), value.as_str())] {
+            assert_eq!(check_remote_mcp_header(name, value), Ok(()), "{name}: {value}");
+        }
+        assert_eq!(check_remote_mcp_headers(&BTreeMap::new()), Ok(()));
+        let many = |n: usize| (0..n).map(|i| (format!("x-vendor-{i}"), "on".to_owned())).collect::<BTreeMap<_, _>>();
+        assert_eq!(check_remote_mcp_headers(&many(REMOTE_MCP_HEADERS_MOST)), Ok(()));
+        assert!(check_remote_mcp_headers(&many(REMOTE_MCP_HEADERS_MOST + 1)).unwrap_err().contains("at most 16"));
+    }
+
+    #[test]
+    fn a_name_is_a_plain_lowercase_one() {
+        let long = "x".repeat(REMOTE_MCP_HEADER_NAME_MOST + 1);
+        for name in ["", "X-Vendor-Mode", "x-Vendor", "1x", "-x", "x-", "x vendor", " x", "x ", "x:y", "x_y", "x.y", "x\r\ny", "x\n", "x\0", "x\t", "x\u{7f}", "\u{e9}", "x{y}", long.as_str()] {
+            assert!(check_remote_mcp_headers(&one(name, "on")).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_one_written_out_printable_line_and_never_said_back() {
+        let long = "v".repeat(REMOTE_MCP_HEADER_VALUE_MOST + 1);
+        for value in ["", " ", " hunter2", "hunter2 ", "hunter2\r\nx-evil: 1", "hunter2\n", "hunter2\r", "\thunter2", "hunter\t2", "hunter2\0", "hunter2\u{1b}", "hunter2\u{7f}", "hunter2\u{85}", "hunter2\u{a0}", "hunter2\u{e9}", "{hunter2}", "hunter2{", "}hunter2", long.as_str()] {
+            let why = check_remote_mcp_headers(&one("x-vendor-mode", value)).expect_err(value);
+            assert!(why.contains("runtime.remote_mcp_headers.x-vendor-mode") && !why.contains("hunter2") && !why.contains("vvv"), "{why}");
+        }
+    }
+
+    /// Refused in any case, each for what it is, and by a reserved prefix.
+    #[test]
+    fn a_header_a_sign_in_the_connection_or_the_transport_sets_is_refused() {
+        let reserved = ["mcp-session-id", "mcp-protocol-version", "mcp-x", "proxy-x", "sec-fetch-mode", "sec-websocket-key"];
+        for name in REMOTE_MCP_API_KEY_HEADERS.iter().chain(REMOTE_MCP_FORBIDDEN_HEADERS).copied().chain(reserved) {
+            for name in [name.to_owned(), name.to_ascii_uppercase()] {
+                let why = check_remote_mcp_header(&name, "on").expect_err(&name);
+                assert!(why.contains("may not name"), "{name}: {why}");
+            }
+        }
+        // Each is written as it is compared: lower case, once.
+        let listed: std::collections::BTreeSet<&str> = REMOTE_MCP_FORBIDDEN_HEADERS.iter().copied().collect();
+        assert_eq!(listed.len(), REMOTE_MCP_FORBIDDEN_HEADERS.len());
+        assert!(listed.iter().all(|name| *name == name.to_ascii_lowercase()));
+        // A name that only holds a refused word is another header.
+        for name in ["x-host", "x-mcp-mode", "x-sec-mode", "hosted", "x-accept"] {
+            assert_eq!(check_remote_mcp_header(name, "on"), Ok(()), "{name}");
+        }
     }
 }

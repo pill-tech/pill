@@ -868,7 +868,9 @@ pub struct CleanConfig {
 impl CleanConfig {
     /// Gives `env` (a Muse home's variables, [`cli_env`]) a clean config
     /// root, and takes any `META_API_KEY` out of it. None, `env` left
-    /// alone, where it names no `XDG_CONFIG_HOME` to stand in for.
+    /// alone, where it names no `XDG_CONFIG_HOME` to stand in for. Never
+    /// under [`crate::grants::with_write_lock`], which it takes itself (as
+    /// its end does).
     pub fn for_muse(env: &mut BTreeMap<String, String>) -> Result<Option<CleanConfig>, String> {
         env.remove("META_API_KEY");
         env.remove("MUSE_WEB_SEARCH_MODE");
@@ -883,13 +885,24 @@ impl CleanConfig {
         let fail = |why: std::io::Error| format!("Muse Code's clean settings could not be made at {}: {why}", clean.display());
         make_private_dir(&clean).and_then(|()| make_private_dir(&clean.join("muse"))).map_err(fail)?;
         write_private(&clean.join("muse/settings.json"), MUSE_CLEAN_SETTINGS.as_bytes()).map_err(fail)?;
-        for name in MUSE_CARRIED {
-            let had = read_if_there(&real.join("muse").join(name)).map_err(fail)?;
-            if let Some(body) = &had {
-                write_private(&clean.join("muse").join(name), body).map_err(fail)?;
+        // Read and written as one of the grants' writes: a login taken back
+        // is either gone before it is read, or its copy here is there for the
+        // take-back (or the sandbox's sleep) to find. In this process alone:
+        // `pill-node sign-in muse` runs beside the node with a lock of its
+        // own, so a copy it makes as the node takes the login back may be
+        // left till it ends. `made` is dropped, which takes the lock too,
+        // only once it is let go.
+        crate::grants::with_write_lock(|| -> std::io::Result<()> {
+            for name in MUSE_CARRIED {
+                let had = read_if_there(&real.join("muse").join(name))?;
+                if let Some(body) = &had {
+                    write_private(&clean.join("muse").join(name), body)?;
+                }
+                made.carried.push((name, had));
             }
-            made.carried.push((name, had));
-        }
+            Ok(())
+        })
+        .map_err(fail)?;
         env.insert("XDG_CONFIG_HOME".into(), clean.to_string_lossy().into_owned());
         Ok(Some(made))
     }
@@ -1097,7 +1110,7 @@ pub async fn cli(cli: Cli, data: &std::path::Path) -> anyhow::Result<()> {
     match kept? {
         CarryOutcome::SkippedConcurrent(files) if cli.action != CliAction::Status && files.contains(&"auth.json") => {
             let what = if cli.action == CliAction::Logout { "signed out" } else { "signed in" };
-            anyhow::bail!("Muse Code's login in its home changed while it was {what} (a grant from the hub, or another Muse), so this was not kept: run `pill-node sign-in muse --status` to see how it stands (home: {at})");
+            anyhow::bail!("Muse Code was {what}, but this was not kept: its login in its home changed meanwhile, or is the hub's to give (a grant held, or one taken back). Run `pill-node sign-in muse --status` to see how it stands (home: {at})");
         }
         _ => {}
     }
@@ -1881,6 +1894,40 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&auth).unwrap(), key("mk-own"), "no sign-out");
         let left: Vec<_> = std::fs::read_dir(home.join("xdg")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(left, ["config"], "nothing left beside the home's own");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The login is read and copied into a clean root as one of the grants'
+    /// writes: one taken back while the root is made is never copied into it
+    /// after.
+    #[test]
+    fn a_login_is_carried_in_only_between_the_grants_writes() {
+        let (dir, _) = api_mode_home("carry-in");
+        let auth = dir.join("xdg/config/muse/auth.json");
+        std::fs::write(&auth, r#"{"label":"hub"}"#).unwrap();
+        // Nothing is asserted under the lock: a clean root dropped as that
+        // unwinds would wait on it for ever.
+        let (made, early) = crate::grants::with_write_lock(|| {
+            let mut env = env_of(&dir);
+            let made = std::thread::spawn(move || CleanConfig::for_muse(&mut env).unwrap().unwrap());
+            let clean = || std::fs::read_dir(dir.join("xdg")).ok()?.flatten().map(|entry| entry.path()).find(|at| at.join("muse/settings.json").is_file() && !at.ends_with("config"));
+            let until = Instant::now() + Duration::from_secs(20);
+            let mut root = clean();
+            while root.is_none() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+                root = clean();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let early = root.map(|root| root.join("muse/auth.json").exists());
+            // Taken back, its sweep passing this root by.
+            let _ = std::fs::remove_file(&auth);
+            (made, early)
+        });
+        let clean = made.join().unwrap();
+        assert_eq!(early, Some(false), "a clean root was made, its login not copied while a grant is written");
+        assert!(!clean.path().join("muse/auth.json").exists(), "nothing of it is left to copy");
+        assert_eq!(clean.finish(), Ok(CarryOutcome::Applied));
+        assert!(!auth.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

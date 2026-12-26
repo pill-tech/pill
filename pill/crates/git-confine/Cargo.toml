@@ -10,5 +10,6 @@ publish.workspace = true
 # The hostile repository the tests of this crate and of its callers share.
 testing = []
 
-# No dependencies: the engine, the node and the hub all link it.
-[dependencies]
+# Nothing more than this: the engine, the node and the hub all link it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"           # a repository made is put in its folder held open (src/at.rs)

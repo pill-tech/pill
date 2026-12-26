@@ -40,10 +40,11 @@ html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
   min-height: var(--u-tap, 44px);
   margin: 0;
   /* The tab is the dock's full 56px to a finger; a hover fill is drawn 44px tall inside it (the content box), so it sits
-     6px clear of the capsule's top and foot, risen 1px or not. */
+     6px clear of the capsule's top and foot, risen 1px or not. Its corners are said as the fill's own, 22px round, with
+     that 6px added up and down: a capsule's radius on the whole tab would be cut to an egg's by the padding. */
   padding: 6px 0;
   border: 0;
-  border-radius: var(--u-r-pill, 999px);
+  border-radius: 22px / 28px;
   background: none;
   background-clip: content-box;
   color: inherit;
@@ -63,7 +64,10 @@ html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
   height: 22px;
   transition: transform var(--u-fast, 120ms) var(--u-ease-out, ease-out);
 }
+/* The place open wears a pill, one tone step up from the dock and drawn as a hover's is: 44px tall, 6px clear of the
+   dock's edge all round, so its ends sit in the dock's own. It glides from tab to tab (kit/navMotion.ts). */
 .u-dock-b[aria-current="page"] {
+  background-color: var(--u-step);
   color: var(--u-text);
   font-weight: 600;
 }
@@ -125,6 +129,10 @@ html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
   :root:not([data-dragging]) .bd .u-dock-b:not(.u-dock-new):hover:not(:disabled, [aria-disabled="true"], [aria-current], [aria-pressed="true"], [aria-expanded="true"], .drg, [data-dragging]) > .u-dock-dot {
     border-color: var(--u-step);
   }
+}
+/* And so it is on the pill of the place open. */
+.u-dock-b[aria-current="page"] > .u-dock-dot {
+  border-color: var(--u-step);
 }
 /* A count while Health is not well: one mark in the fault's colour, never a dot and a badge over the same icon. */
 .u-dock-n.bad {

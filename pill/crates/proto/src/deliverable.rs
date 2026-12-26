@@ -41,8 +41,13 @@ pub const DELIVERABLE_PATH_MOST: usize = 4096;
 pub const DELIVERABLE_EXTERNAL_MOST: usize = 2048;
 /// The longest external version (a fingerprint), in characters.
 pub const DELIVERABLE_VERSION_MOST: usize = 256;
-/// The most deliverables one project (or the work outside projects) keeps.
-pub const DELIVERABLES_MOST: i64 = 10_000;
+/// The most deliverables one project (or the work outside projects) keeps,
+/// archived ones aside.
+pub const DELIVERABLES_MOST: i64 = 100_000;
+/// How many of them it keeps before each new registration, and each one
+/// unarchived, warns that the most is near.
+pub const DELIVERABLES_WARN_AT: i64 = 80_000;
+const _: () = assert!(0 < DELIVERABLES_WARN_AT && DELIVERABLES_WARN_AT < DELIVERABLES_MOST);
 /// The most revisions one deliverable keeps.
 pub const REVISIONS_MOST: u64 = 10_000;
 /// The most parents one revision names.
@@ -1680,6 +1685,10 @@ pub enum DeliverableOut {
         head_revision: Option<DeliverableRevisionId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<OutcomeId>,
+        /// Said when this new one leaves its project (or the work outside
+        /// projects) near the most it keeps ([`DELIVERABLES_WARN_AT`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A revision made or resolved, with the head after it.
     Revision {
@@ -1701,6 +1710,11 @@ pub enum DeliverableOut {
     Archived {
         deliverable: DeliverableId,
         archived: bool,
+        /// Said when unarchiving this one leaves its project (or the work
+        /// outside projects) near the most it keeps
+        /// ([`DELIVERABLES_WARN_AT`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A working asset made a final deliverable (or one already).
     Promoted {
@@ -1951,11 +1965,32 @@ mod tests {
     }
 
     #[test]
+    fn a_project_keeps_a_hundred_thousand_and_warns_at_eighty() {
+        assert_eq!((DELIVERABLES_MOST, DELIVERABLES_WARN_AT), (100_000, 80_000));
+    }
+
+    #[test]
     fn outputs_and_pins_read_back() {
-        let out = DeliverableOut::Archived { deliverable: DeliverableId::parse("del_01ARZ3NDEKTSV4RRFFQ69G5FA1").unwrap(), archived: true };
-        let json = serde_json::to_value(&out).unwrap();
-        assert_eq!(json["op"], "archived");
-        assert_eq!(serde_json::from_value::<DeliverableOut>(json).unwrap(), out);
+        // An archiving as an older record kept it, with no warning, reads
+        // back and is written the same; one with a warning keeps it.
+        let archived = |warning: Option<&str>| DeliverableOut::Archived {
+            deliverable: DeliverableId::parse("del_01ARZ3NDEKTSV4RRFFQ69G5FA1").unwrap(),
+            archived: warning.is_none(),
+            warning: warning.map(str::to_owned),
+        };
+        let older = serde_json::json!({ "op": "archived", "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FA1", "archived": true });
+        assert_eq!(serde_json::from_value::<DeliverableOut>(older.clone()).unwrap(), archived(None));
+        assert_eq!(serde_json::to_value(archived(None)).unwrap(), older);
+        let near = archived(Some("project is at 80000/100000 active deliverables"));
+        let json = serde_json::to_value(&near).unwrap();
+        assert_eq!(json, serde_json::json!({ "op": "archived", "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FA1", "archived": false, "warning": "project is at 80000/100000 active deliverables" }));
+        assert_eq!(serde_json::from_value::<DeliverableOut>(json).unwrap(), near);
+        // A registration as an older record kept it, with no warning, reads
+        // back and is written the same.
+        let older = serde_json::json!({ "op": "registered", "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FA1", "created": true });
+        let read: DeliverableOut = serde_json::from_value(older.clone()).unwrap();
+        assert!(matches!(&read, DeliverableOut::Registered { warning: None, .. }), "{read:?}");
+        assert_eq!(serde_json::to_value(&read).unwrap(), older);
         let block: DeliverableRefBlock = serde_json::from_value(serde_json::json!({ "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FA1" })).unwrap();
         assert!(block.revision.is_none() && block.check().is_ok());
         let archive: DeliverableArchive = serde_json::from_value(serde_json::json!({ "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FA1" })).unwrap();

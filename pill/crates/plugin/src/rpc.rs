@@ -2,15 +2,13 @@
 //! notifications from it, and its standard error kept as its log.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use pill_platform::process::{LaunchSpec, StdioSpec};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::protocol::RpcError;
@@ -33,21 +31,23 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// How a plugin is started.
+/// How a program is started that nothing holds: a test's. The host starts a
+/// plugin held to its walls ([`crate::confine`]).
 pub struct Spawn<'a> {
-    pub program: &'a Path,
+    pub program: &'a std::path::Path,
     pub args: &'a [String],
-    /// Its working folder: the package's.
-    pub cwd: &'a Path,
+    /// Its working folder.
+    pub cwd: &'a std::path::Path,
     /// Its whole environment: nothing of the host's is passed but these.
     pub env: Vec<(String, String)>,
 }
 
 pub struct Process {
-    child: Mutex<Option<Child>>,
+    /// It and all it started, ended as one.
+    tree: Mutex<Option<Tree>>,
     /// Its exit status once it was waited for.
     status: Mutex<Option<i32>>,
-    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    stdin: tokio::sync::Mutex<Option<tree::Stdin>>,
     waiting: Waiting,
     next: AtomicU64,
     log: Arc<Mutex<VecDeque<String>>>,
@@ -56,28 +56,24 @@ pub struct Process {
 }
 
 impl Process {
-    /// Starts it. Its notifications arrive on the receiver, in order.
+    /// Starts it, in a process tree of its own. Its notifications arrive on
+    /// the receiver, in order.
     pub fn start(spawn: Spawn<'_>) -> Result<(Arc<Process>, mpsc::UnboundedReceiver<Note>), String> {
-        let mut command = Command::new(spawn.program);
-        command
-            .args(spawn.args)
-            .current_dir(spawn.cwd)
-            .env_clear()
-            .envs(spawn.env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = command.spawn().map_err(|err| format!("{} could not start: {err}", spawn.program.display()))?;
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or("no output")?;
-        let stderr = child.stderr.take().ok_or("no error output")?;
+        Process::launch(LaunchSpec::new(spawn.program).args(spawn.args).current_dir(spawn.cwd).env_clear().envs(spawn.env))
+    }
+
+    /// [`Process::start`] for what `spec` says, its walls among it; its
+    /// streams are piped.
+    pub(crate) fn launch(spec: LaunchSpec) -> Result<(Arc<Process>, mpsc::UnboundedReceiver<Note>), String> {
+        let spec = spec.stdin(StdioSpec::Piped).stdout(StdioSpec::Piped).stderr(StdioSpec::Piped);
+        let program = std::path::PathBuf::from(&spec.program);
+        let (tree, stdin, stdout, stderr) = Tree::spawn(spec).map_err(|err| format!("{} could not start: {err}", program.display()))?;
         let (notes, notified) = mpsc::unbounded_channel();
         let (gone, _) = tokio::sync::watch::channel(false);
         let process = Arc::new(Process {
-            child: Mutex::new(Some(child)),
+            tree: Mutex::new(Some(tree)),
             status: Mutex::new(None),
-            stdin: tokio::sync::Mutex::new(stdin),
+            stdin: tokio::sync::Mutex::new(Some(stdin)),
             waiting: Arc::default(),
             next: AtomicU64::new(1),
             log: Arc::default(),
@@ -175,31 +171,23 @@ impl Process {
         }
     }
 
-    /// Asks it to stop, then ends it if it has not within `within`.
-    /// Whether it ended by itself.
+    /// Asks it to stop, then ends it if it has not within `within`, and
+    /// whatever it started with it either way. Whether it ended by itself.
     pub async fn stop(&self, within: Duration) -> bool {
         let _ = tokio::time::timeout(within, self.call(crate::protocol::method::STOP, json!({}), within)).await;
         *self.stdin.lock().await = None;
-        let child = locked(&self.child).take();
-        let Some(mut child) = child else { return true };
-        match tokio::time::timeout(within, child.wait()).await {
-            Ok(Ok(status)) => {
-                *locked(&self.status) = Some(status.code().unwrap_or(-1));
-                true
-            }
-            _ => {
-                let _ = child.start_kill();
-                if let Ok(Ok(status)) = tokio::time::timeout(within, child.wait()).await {
-                    *locked(&self.status) = Some(status.code().unwrap_or(-1));
-                }
-                false
-            }
-        }
+        let tree = locked(&self.tree).take();
+        let Some(mut tree) = tree else { return true };
+        let by_itself = tokio::time::timeout(within, tree.ended()).await.is_ok();
+        *locked(&self.status) = Some(tree.end(within).await);
+        by_itself
     }
 
+    /// Ends it and all it started, at once.
     pub fn kill(&self) {
-        if let Some(child) = locked(&self.child).as_mut() {
-            let _ = child.start_kill();
+        // Dropped, the tree is killed whole, and its leader reaped later.
+        if let Some(mut tree) = locked(&self.tree).take() {
+            *locked(&self.status) = Some(tree.status().unwrap_or(-1));
         }
     }
 
@@ -208,12 +196,98 @@ impl Process {
         if let Some(status) = *locked(&self.status) {
             return Some(status);
         }
-        locked(&self.child).as_mut().and_then(|child| child.try_wait().ok().flatten()).map(|status| status.code().unwrap_or(-1))
+        locked(&self.tree).as_mut().and_then(Tree::status)
     }
 
     /// The last lines of its log.
     pub fn log(&self) -> Vec<String> {
         locked(&self.log).iter().cloned().collect()
+    }
+}
+
+use tree::Tree;
+
+#[cfg(unix)]
+mod tree {
+    use std::time::Duration;
+
+    use pill_platform::process::{AsyncProcessTree, ExitStatus, LaunchSpec, ProcessSupervisor, ProcessTree, UnixSupervisor, UnixTree};
+
+    pub type Stdin = <UnixTree as AsyncProcessTree>::AsyncStdin;
+    type Stdout = <UnixTree as AsyncProcessTree>::AsyncStdout;
+    type Stderr = <UnixTree as AsyncProcessTree>::AsyncStderr;
+
+    /// A process group: killed whole when dropped.
+    pub struct Tree(UnixTree);
+
+    fn code(status: ExitStatus) -> i32 {
+        status.code().unwrap_or(-1)
+    }
+
+    impl Tree {
+        pub fn spawn(spec: LaunchSpec) -> std::io::Result<(Tree, Stdin, Stdout, Stderr)> {
+            let mut tree = UnixSupervisor.spawn(spec)?;
+            let none = || std::io::Error::other("it has no such stream");
+            let (stdin, stdout, stderr) = (tree.take_async_stdin()?.ok_or_else(none)?, tree.take_async_stdout()?.ok_or_else(none)?, tree.take_async_stderr()?.ok_or_else(none)?);
+            Ok((Tree(tree), stdin, stdout, stderr))
+        }
+
+        /// Waits until the process itself has ended.
+        pub async fn ended(&mut self) {
+            let _ = self.0.exited().await;
+        }
+
+        /// Ends what is left of it, waiting up to `within` for the process:
+        /// its exit status, -1 for a signal's.
+        pub async fn end(&mut self, within: Duration) -> i32 {
+            self.0.terminate_within(Duration::ZERO, within).await.map_or(-1, code)
+        }
+
+        pub fn status(&mut self) -> Option<i32> {
+            self.0.try_exit_status().ok().flatten().map(code)
+        }
+    }
+}
+
+#[cfg(windows)]
+mod tree {
+    use std::time::Duration;
+
+    use pill_platform::process::{windows, LaunchSpec};
+    use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+
+    pub type Stdin = ChildStdin;
+
+    /// A Job that ends all in it as it closes.
+    pub struct Tree {
+        child: Child,
+        job: windows::Job,
+    }
+
+    impl Tree {
+        pub fn spawn(spec: LaunchSpec) -> std::io::Result<(Tree, Stdin, ChildStdout, ChildStderr)> {
+            let mut command = Command::from(spec.to_std());
+            command.kill_on_drop(true);
+            let (mut child, job) = windows::spawn_in_job(&mut command, 0)?;
+            let none = || std::io::Error::other("it has no such stream");
+            let (stdin, stdout, stderr) = (child.stdin.take().ok_or_else(none)?, child.stdout.take().ok_or_else(none)?, child.stderr.take().ok_or_else(none)?);
+            Ok((Tree { child, job }, stdin, stdout, stderr))
+        }
+
+        pub async fn ended(&mut self) {
+            let _ = self.child.wait().await;
+        }
+
+        pub async fn end(&mut self, within: Duration) -> i32 {
+            let before = self.status();
+            let _ = self.job.terminate(1);
+            let ended = tokio::time::timeout(within, self.child.wait()).await;
+            before.or_else(|| ended.ok()?.ok()?.code()).unwrap_or(-1)
+        }
+
+        pub fn status(&mut self) -> Option<i32> {
+            self.child.try_wait().ok().flatten().map(|status| status.code().unwrap_or(-1))
+        }
     }
 }
 

@@ -105,8 +105,47 @@ export function readOutwardDraft(spec: unknown, part?: unknown): OutwardDraft {
 export const isOutwardDraftSpec = (spec: unknown): boolean => s(o(spec).kind) === OUTWARD_DRAFT;
 export const isOutwardDraftPart = (part: unknown): boolean => isOutwardDraftSpec(o(part).spec);
 
-/** The channel, as its chip names it. */
+/** The channel, named where no integration is. */
 export const channelWord = (c: OutwardChannel): string => (c === "calendar_invite" ? "Calendar invite" : c === "message" ? "Message" : "Email");
+
+/** Its icon, drawn on the integration that sends it. */
+export const channelIcon = (c: OutwardChannel): string => (c === "calendar_invite" ? "i-cal" : c === "message" ? "i-bubble" : "i-mail");
+
+/** The integrations an outward draft names, as the member knows them; any other in words from its id. */
+const INTEGRATION_LABELS: Record<string, string> = {
+  emails: "Email",
+  "google-workspace": "Google Workspace",
+  fastmail: "Fastmail",
+  "apple-calendar": "Apple Calendar",
+  vdirsyncer: "Calendar & Contacts",
+  gmail: "Gmail",
+};
+
+/** The integration that sends a draft, by its friendly name (`google-workspace` reads `Google Workspace`); "" for none. */
+export function integrationLabel(id: string): string {
+  const k = id.trim().toLowerCase();
+  if (!k) return "";
+  if (INTEGRATION_LABELS[k]) return INTEGRATION_LABELS[k];
+  return k
+    .split(/[-_.\s]+/)
+    .filter(Boolean)
+    .map((w) => w[0]!.toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+/** What each field of a draft is called on its channel: an email's To, Cc, Subject and Body; an invite's Attendees, Optional, Event and Notes. */
+export interface FieldLabels {
+  to: string;
+  cc: string;
+  subject: string;
+  body: string;
+}
+export const fieldLabels = (c: OutwardChannel): FieldLabels =>
+  c === "calendar_invite"
+    ? { to: "Attendees", cc: "Optional", subject: "Event", body: "Notes" }
+    : c === "message"
+      ? { to: "To", cc: "Cc", subject: "Subject", body: "Message" }
+      : { to: "To", cc: "Cc", subject: "Subject", body: "Body" };
 
 /** Its send button. */
 export const sendLabel = (c: OutwardChannel): string => (c === "calendar_invite" ? "Send invite" : c === "message" ? "Send message" : "Send email");
@@ -129,12 +168,135 @@ export interface DraftEdit {
 /** An edit that changes nothing yet: the draft as the hub holds it. */
 export const editOf = (d: Pick<OutwardDraft, "to" | "cc" | "subject" | "body">): DraftEdit => ({ to: [...d.to], cc: [...d.cc], subject: d.subject, body: d.body, removed: [] });
 
-/** Addresses typed into a field: split at commas, semicolons, spaces and line breaks, trimmed, each once. */
+/** The address of `Name <addr>`, or a bare one, as the hub reads it (`outward_email_cal::address_of`). */
+export function addressOf(entry: string): string {
+  const e = entry.trim();
+  const open = e.lastIndexOf("<");
+  const close = e.lastIndexOf(">");
+  return open >= 0 && close > open ? e.slice(open + 1, close).trim() : e;
+}
+
+/** Whether the hub would send to it (`outward_email_cal::is_address`): checked here, as an answered draft is never edited. */
+export function isAddress(entry: string): boolean {
+  const a = addressOf(entry);
+  const at = a.indexOf("@");
+  const domain = a.slice(at + 1);
+  return at > 0 && domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".") && !/[\s<>,;"]/.test(a) && !/[\u0000-\u001f\u007f-\u009f]/.test(entry);
+}
+
+/** One person as the card reads them: their name, where the entry gives one, then the address it goes to. */
+export interface Person {
+  name: string;
+  address: string;
+}
+
+/**
+ * `Name <addr>` as a name and its address, its quotes taken off; a bare address has no name. An entry whose name holds
+ * an address of its own (`"dana@…" <someone@else>`) is never taken apart: it reads as it was written, brackets and all,
+ * so a name is never read as where it goes. Nor is one with words after the address, which would go unread.
+ */
+export function personOf(entry: string): Person {
+  const m = /^\s*(.*?)\s*<([^<>]*)>\s*$/.exec(entry);
+  if (!m || !m[2]!.trim()) return { name: "", address: entry.trim() };
+  const name = m[1]!.replace(/^"(.*)"$/, "$1").replace(/\\(["\\])/g, "$1").trim();
+  if (/[@<>]/.test(name)) return { name: "", address: entry.trim() };
+  return { name, address: m[2]!.trim() };
+}
+
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/** A month by its name or its first letters (three or more); -1 for any other word. */
+const monthAt = (word: string): number => (word.length < 3 ? -1 : MONTHS.findIndex((m) => m.startsWith(word.toLowerCase())));
+
+/**
+ * A time that says its offset (`2027-01-08T23:30:00Z`, `2027-01-08T20:00:00-05:00`): a moment, not a clock's reading.
+ * With a space for its `T` it says its seconds too: `2027-01-08 10:00-10:30` is from one time to another.
+ */
+const MOMENT = /^(\d{4}-\d{2}-\d{2})(?:T|\s(?=\d{2}:\d{2}:))(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i;
+/** An offset after a time written any other way (`8 Jan 2027, 23:30 UTC`): no shape the hub reads, so no day is read off it. */
+const OFFSET = /:\d{2}(?:\s*[ap]m)?(?:\s*\(?(?:z|utc|gmt)\b|\s*\+\d|\s+-\d)/i;
+
+/**
+ * The month (from 0) and day a moment falls on where the invite is: on the clock of its Time zone fact, read as the hub
+ * reads it (`outward_email_cal::when_of`: its first word, a name like `Europe/Tallinn`). None where there is no such zone.
+ */
+function dayInZone([, date, time, offset]: RegExpExecArray, zone: string | undefined): [number, number] | null {
+  const name = zone?.split(/\s+/)[0];
+  if (!name || !/^[a-z]/i.test(name)) return null;
+  const [y, m, d, h, min] = `${date}-${time!.replace(":", "-")}`.split("-").map(Number) as [number, number, number, number, number];
+  const clock = Date.UTC(y, m - 1, d, h, min);
+  // A date there is none of (31 Feb) would roll over into another: it is no day at all.
+  if (new Date(clock).toISOString().slice(0, 16) !== `${date}T${time}`) return null;
+  const [oh, om] = /z/i.test(offset!) ? [0, 0] : (offset!.slice(1).split(":").map(Number) as [number, number]);
+  const ahead = (oh * 60 + om) * 60_000 * (offset!.startsWith("-") ? -1 : 1);
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: name, month: "numeric", day: "numeric" }).formatToParts(clock - ahead);
+    const at = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+    return [at("month") - 1, at("day")];
+  } catch {
+    return null; // no zone of that name
+  }
+}
+
+/**
+ * The day an invite starts, for the leaf beside its title: read off its Start fact in the shapes the hub sends an invite
+ * from (`outward_email_cal::clock_of`: `Fri 8 Jan 2027, 10:00`, `Jan 8, 2027 10:00`, `2027-01-08 10:00`). One that says
+ * its offset is that moment on the clock of the invite's own Time zone, as it goes out: 23:30Z on the 8th is the 9th in
+ * Tallinn. None for any other: `08/01/2027` is two different days, so no leaf is drawn rather than one that may be wrong.
+ */
+export function startDay(facts: readonly Pick<Fact, "label" | "value">[]): { month: string; day: string } | null {
+  const fact = (labels: RegExp) => facts.find((f) => labels.test(f.label.trim()))?.value.trim();
+  const said = fact(/^(starts?|start time|when)$/i);
+  if (!said) return null;
+  const moment = MOMENT.exec(said);
+  if (!moment && OFFSET.test(said)) return null;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s]|$)/.exec(said);
+  const dayFirst = /^(?:[a-z]+,?\s+)?(\d{1,2})\s+([a-z]+)\.?,?\s+\d{4}\b/i.exec(said);
+  const monthFirst = /^(?:[a-z]+,?\s+)?([a-z]+)\.?\s+(\d{1,2}),?\s+\d{4}\b/i.exec(said);
+  const [month, day] = moment ? (dayInZone(moment, fact(/^(time ?zone|zone)$/i)) ?? [-1, 0]) : iso ? [Number(iso[2]) - 1, Number(iso[3])] : dayFirst ? [monthAt(dayFirst[2]!), Number(dayFirst[1])] : monthFirst ? [monthAt(monthFirst[1]!), Number(monthFirst[2])] : [-1, 0];
+  const name = MONTHS[month];
+  if (!name || day < 1 || day > DAYS[month]!) return null;
+  return { month: name[0]!.toUpperCase() + name.slice(1, 3), day: String(day) };
+}
+
+/**
+ * Text cut at the commas, semicolons and line breaks between recipients, never inside a quoted name or `<…>`; `open`
+ * says it ends inside one, so what is typed there is not finished.
+ */
+function cutRecipients(text: string): { parts: string[]; cuts: number; open: boolean } {
+  const parts: string[] = [""];
+  let quoted = false;
+  let angled = false;
+  for (const c of text) {
+    if (c === "\n" || c === "\r") quoted = angled = false;
+    else if (c === '"' && !angled) quoted = !quoted;
+    else if (c === "<" && !quoted) angled = true;
+    else if (c === ">") angled = false;
+    if (/[,;\n\r]/.test(c) && !quoted && !angled) parts.push("");
+    else parts[parts.length - 1] += c;
+  }
+  return { parts, cuts: parts.length - 1, open: quoted || angled };
+}
+
+/** Whether what is typed so far ends a recipient: a comma, a semicolon or a line break outside a name. */
+export const endsRecipient = (text: string): boolean => {
+  const { cuts, open } = cutRecipients(text);
+  return cuts > 0 && !open;
+};
+
+/**
+ * Recipients typed or pasted into a field, each once: `Name <addr>` kept whole, its name's comma too where it is
+ * quoted; bare addresses parted by spaces alone each their own.
+ */
 export function splitRecipients(text: string): string[] {
   const out: string[] = [];
-  for (const r of text.split(/[,;\s]+/)) {
-    const t = clean(r, MOST_RECIPIENT);
-    if (t && !out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
+  for (const part of cutRecipients(text).parts) {
+    const words = part.trim().split(/\s+/);
+    for (const r of words.length > 1 && words.every(isAddress) && !/[<>"]/.test(part) ? words : [part]) {
+      const t = clean(r, MOST_RECIPIENT);
+      if (t && !out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
+    }
   }
   return out;
 }
@@ -168,11 +330,16 @@ export function draftPatch(d: Pick<OutwardDraft, "to" | "cc" | "subject" | "body
   return Object.keys(patch).length > 1 ? patch : null;
 }
 
-/** Why an edit cannot go yet, in a few words; "" when it can (the record's own bounds). */
-export function editFault(e: DraftEdit): string {
+/**
+ * Why an edit cannot go yet, in a few words; "" when it can: the record's own bounds, and, for an email or an invite,
+ * recipients the hub can send to (a message may go to a name).
+ */
+export function editFault(e: DraftEdit, channel: OutwardChannel = "email"): string {
   if (!e.to.length) return "Add a recipient";
   if (e.to.length > MOST_RECIPIENTS || e.cc.length > MOST_RECIPIENTS) return `At most ${MOST_RECIPIENTS} recipients`;
   if ([...e.to, ...e.cc].some((r) => chars(r) > MOST_RECIPIENT)) return "Recipient too long";
+  const bad = channel === "message" ? undefined : [...e.to, ...e.cc].find((r) => !isAddress(r));
+  if (bad !== undefined) return `Not an address: ${bad}`;
   const subject = e.subject.trim();
   if (!subject) return "Add a subject";
   if (chars(subject) > MOST_SUBJECT) return `Subject over ${MOST_SUBJECT} characters`;
@@ -180,6 +347,24 @@ export function editFault(e: DraftEdit): string {
   if (!e.body.trim()) return "Add a message";
   if (chars(e.body.trim()) > MOST_BODY) return "Message too long";
   return "";
+}
+
+/** A file's name longer than this takes a whole row: half of one would break it. */
+const HALF_ROW_NAME = 26;
+
+/**
+ * Which of the files take a whole row of the tiles, the rest going two to a row: a long name does, and so does a short
+ * one with no short one after it to share its row. In their own order, every row reaches both edges, whatever is attached
+ * or taken off.
+ */
+export function wholeRows(names: readonly string[]): boolean[] {
+  const whole = names.map((n) => chars(n) > HALF_ROW_NAME);
+  for (let i = 0; i < whole.length; i++) {
+    if (whole[i]) continue;
+    if (whole[i + 1] === false) i++;
+    else whole[i] = true;
+  }
+  return whole;
 }
 
 /** A file's size, short: `840 B`, `12 KB`, `3.4 MB`. */
@@ -190,16 +375,38 @@ export function sizeWords(bytes: number | null): string {
   return `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`;
 }
 
-/**
- * What a settled one's answer says, as a chip: approved (the integration sends it; `Logged` beside it once its outward
- * action is kept), not sent, or answered in words.
- */
-export function draftDone(part: unknown): { word: string; no: boolean } {
-  const v = s(o(o(o(part).answer).value).kind);
-  if (v === "yes" || v === "always") return { word: "Approved", no: false };
-  if (v === "text") return { word: "Answered in words", no: true };
-  return { word: "Not sent", no: true };
+/** How a settled draft stands: its chip's word, its tone, and whether its outward action is kept as sent (`Logged`). */
+export interface DraftDone {
+  word: string;
+  /** `ok` it went; `wait` nothing known yet; `no` it did not go, or is not known to have. */
+  tone: "ok" | "wait" | "no";
+  logged: boolean;
 }
+
+/**
+ * What a settled one's answer says, truthfully. The yes used (`answer.used`) only says the hub set out to send it; how
+ * that went is its outward action's (`action`, the synced `outward_action` row): `Sent` once `resolved`, `Not sent` or
+ * `Not confirmed` once `cancelled` (its summary says which: `outward_email_cal::settle`), `Sending` while `open`. With
+ * the yes unused, or its action not read yet, `Approved`: true either way. `Not sent` for a no or a yes that lapsed.
+ */
+export function draftDone(part: unknown, action?: unknown): DraftDone {
+  const a = o(o(part).answer);
+  const v = s(o(a.value).kind);
+  if (v === "text") return { word: "Answered in words", tone: "no", logged: false };
+  if ((v !== "yes" && v !== "always") || a.lapsed) return { word: "Not sent", tone: "no", logged: false };
+  const used = a.used !== undefined && a.used !== null;
+  const status = s(o(action).status);
+  if (used && status === "resolved") return { word: "Sent", tone: "ok", logged: true };
+  if (used && status === "cancelled") return { word: s(o(action).summary).startsWith("Not confirmed") ? "Not confirmed" : "Not sent", tone: "no", logged: false };
+  if (used && status === "open") return { word: "Sending", tone: "wait", logged: false };
+  return { word: "Approved", tone: "wait", logged: false };
+}
+
+/** Whether a draft the member approved did not go, or is not known to have: theirs to look at, unlike one they declined. */
+export const sendFailed = (part: unknown, action?: unknown): boolean => {
+  const a = o(o(part).answer);
+  return draftDone(part, action).tone === "no" && a.used !== undefined && a.used !== null && !a.lapsed;
+};
 
 /** The revision an answer was taken at (`Answer.rev`, at its top level); none for a refusal or one without. */
 export function answeredRev(a: unknown): number | undefined {

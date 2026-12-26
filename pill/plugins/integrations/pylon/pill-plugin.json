@@ -70,6 +70,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Search and read issues and their messages", "Look up accounts and contacts", "Read help articles"],
+      "standard": ["Read issues, accounts, contacts and help articles", "Create and change issues and accounts", "Reply to customers and add internal notes", "Merge, redact and delete records"]
+    },
     "fields": [
       {
         "name": "region",

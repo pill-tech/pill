@@ -5,6 +5,9 @@
 //! pill-hub run
 //! pill-hub pair <name>                    pairs a node; prints its id and key once
 //! pill-hub device <name>                  pairs a device; prints its id and token once
+//! pill-hub reset-devices [--yes]          signs out every paired device, with the
+//!                                         hub stopped: the way back in when all
+//!                                         of them are lost
 //! pill-hub cmd <command> ['<args>']       any command in the record's list
 //! pill-hub read <read> ['<args>']         any read beside them: board.read...
 //! pill-hub threads index ['<args>']       the work registry: threads.index
@@ -484,6 +487,36 @@ fn device(args: &Args) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `pill-hub reset-devices`: every paired device signed out, with the hub
+/// stopped ([`pill_hub::reset_devices`]), for an owner who lost them all.
+/// Asks first, as `plugin test --live` does: `--yes` answers for a script.
+fn reset_devices(args: &Args) -> Result<ExitCode, String> {
+    let config = config(args)?;
+    if !args.on("yes") {
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            return Err("this signs out every device paired with this hub, and there is no terminal to ask at: pass --yes".into());
+        }
+        eprint!("This signs out every device paired with the hub in {}. Go on? [y/N] ", config.data.display());
+        let _ = std::io::stderr().flush();
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(|err| err.to_string())?;
+        if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Err("not confirmed: nothing was changed".into());
+        }
+    }
+    let revoked = pill_hub::reset_devices::reset_devices(&config, &SystemClock)?;
+    let names: Vec<&str> = revoked.iter().map(|device| device.name.as_str()).collect();
+    println!(
+        "{}",
+        json!({
+            "ok": true,
+            "signed_out": names,
+            "next": "start the hub again. The desktop app signs itself in when it is opened. For another screen: `pill-hub cmd device.pair_link '{}'`, open the link there, then `pill-hub read device.pairing_requests` and `pill-hub cmd device.approve_pairing '{\"request\":\"<its id>\"}'`",
+        })
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 /// A review hub's reviewer pairing link (`PILL_HUB_REVIEW_MODE`), for its
 /// owner on its machine: `<address>/#k=<hub key>&t=<token>`, the address the
 /// workspace's connection names (`workspace.set_connection {custom}`) unless
@@ -907,7 +940,8 @@ const USAGE: &str = "\
 pill-hub init --workspace <name> --owner <name>
 pill-hub run
 pill-hub pair <name>
-pill-hub device <name>
+pill-hub device <name>               (the first device; the rest are paired in Pill)
+pill-hub reset-devices [--yes]       (the hub stopped) signs out every paired device, when all are lost
 pill-hub cmd <command> ['<args as JSON>'] [--id <id>] [--as-member <id> | --as-thread <token> | --as-outside <name>]
 pill-hub read <read> ['<args as JSON>'] [--as-member <id> | --as-thread <token> | --as-outside <name>]
 pill-hub board <verb> ...                       the agent board (`pill-hub board help`)
@@ -1313,6 +1347,7 @@ fn main() -> ExitCode {
         Some("run") => run(&args),
         Some("pair") => pair(&args),
         Some("device") => device(&args),
+        Some("reset-devices") => reset_devices(&args),
         Some("cmd") => cmd(&args),
         Some("board") => board(),
         Some("get") => get(&args),

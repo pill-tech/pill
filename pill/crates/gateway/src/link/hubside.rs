@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::io;
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -357,23 +357,92 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// A socket at `path` that only its owner may open. It is made under
-/// another name, closed to everyone else, and only then given its name, so
-/// it is never there for others to open.
+/// A socket at `path` that only its owner may open. It is made in a folder
+/// of its own that only its owner may enter, closed to everyone else, and
+/// only then given its name, so it is never there for others to open. The
+/// folder it is in is made its owner's alone too ([`close_folder`]).
 #[cfg(unix)]
 fn listen(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the socket has no name"))?;
-    let mut fresh = name.to_os_string();
-    fresh.push(format!(".{}.new", std::process::id()));
-    let fresh = path.with_file_name(fresh);
-    let _ = std::fs::remove_file(&fresh);
-    let listener = std::os::unix::net::UnixListener::bind(&fresh)?;
-    std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o600))?;
-    std::fs::rename(&fresh, path)?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
+    if path.file_name().is_none() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the socket has no name"));
+    }
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    close_folder(folder)?;
+    // (Short: a socket's whole path has about 100 bytes.)
+    let room = private_room(folder, || unguessed() as u32)?;
+    let fresh = room.join("s");
+    let made = (|| {
+        let listener = std::os::unix::net::UnixListener::bind(&fresh)?;
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::rename(&fresh, path)?;
+        listener.set_nonblocking(true)?;
+        Ok(listener)
+    })();
+    if made.is_err() {
+        let _ = std::fs::remove_file(&fresh);
+    }
+    let _ = std::fs::remove_dir(&room);
+    made
+}
+
+/// A folder made anew in `folder` that only its owner may enter, of a short
+/// name `name` gives: another where one is taken, a few times.
+#[cfg(unix)]
+fn private_room(folder: &Path, mut name: impl FnMut() -> u32) -> io::Result<PathBuf> {
+    let mut taken = io::Error::from(io::ErrorKind::AlreadyExists);
+    for _ in 0..8 {
+        let room = folder.join(format!(".l{:08x}", name()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&room) {
+            Ok(()) => return Ok(room),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => taken = err,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(taken)
+}
+
+/// A number no one else can tell beforehand.
+#[cfg(unix)]
+fn unguessed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
+}
+
+/// Makes the socket's folder this user's alone (`0700`), where it is this
+/// user's to close: never one the system shares with everything (the home
+/// folder, the temporary one, any whose files are each their owner's alone to
+/// remove: `/var/tmp`, `/dev/shm`), which a hub's data may be kept in, nor one
+/// of another user's. There the socket's own mode, and who the system says is
+/// calling ([`is_own_user`]), keep others out.
+#[cfg(unix)]
+fn close_folder(folder: &Path) -> io::Result<()> {
+    let folder = folder.canonicalize()?;
+    let held = std::fs::File::open(&folder)?;
+    let is = held.metadata()?;
+    let real = |path: std::path::PathBuf| path.canonicalize().unwrap_or(path);
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(|home| real(home.into()));
+    let sticky = is.mode() & 0o1000 != 0;
+    let shared = sticky || folder.parent().is_none() || home.as_ref() == Some(&folder) || real(std::env::temp_dir()) == folder;
+    // SAFETY: takes nothing and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if shared || is.uid() != me || is.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    // By what was looked at, never by its name again.
+    held.set_permissions(std::fs::Permissions::from_mode(0o700))
+}
+
+/// Whether whoever is at the other end of `stream` is this process's own
+/// user, as the system says it: one that cannot be told is not.
+#[cfg(unix)]
+fn is_own_user(stream: &tokio::net::UnixStream) -> bool {
+    // SAFETY: takes nothing and cannot fail.
+    is_user(stream, unsafe { libc::geteuid() })
+}
+
+#[cfg(unix)]
+fn is_user(stream: &tokio::net::UnixStream, uid: libc::uid_t) -> bool {
+    stream.peer_cred().is_ok_and(|peer| peer.uid() == uid)
 }
 
 fn wall_now() -> i64 {
@@ -407,6 +476,11 @@ fn accept(
                 _ = served.stopped.notified() => break,
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
+                        // Another user's process is no gateway of this
+                        // hub's, and takes no one's place.
+                        if !is_own_user(&stream) {
+                            continue;
+                        }
                         // One gateway at a time: a new connection takes the
                         // place of the one before.
                         if let Some(old) = current.take() {
@@ -1200,5 +1274,48 @@ mod windows_tests {
         assert!(said);
         assert!(made(instance(&name, true), &name, &mut said).is_some());
         assert!(!said, "made again: the next failure is said");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Who calls is told by the system: this user's own process, and no other
+    /// user's.
+    #[tokio::test]
+    async fn another_users_process_is_told_apart() {
+        let (stream, _other) = tokio::net::UnixStream::pair().unwrap();
+        assert!(is_own_user(&stream));
+        // SAFETY: takes nothing and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        assert!(is_user(&stream, me) && !is_user(&stream, me + 1));
+    }
+
+    /// A socket's folder is closed to others, but one the system shares with
+    /// everything is left as it is.
+    #[test]
+    fn a_folder_the_system_shares_is_not_closed() {
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o7777;
+        let shared = std::env::temp_dir();
+        let before = mode(&shared);
+        close_folder(&shared).unwrap();
+        close_folder(Path::new("/")).unwrap();
+        assert_eq!(mode(&shared), before);
+        let own = shared.join(format!("pill-link-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        close_folder(&own).unwrap();
+        assert_eq!(mode(&own), 0o700);
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        close_folder(&own).unwrap();
+        assert_eq!(mode(&own), 0o1777, "one like `/var/tmp`");
+        // A name that is taken is not the end of it.
+        let mut names = [7, 7, 8].into_iter();
+        let first = private_room(&own, || names.next().unwrap()).unwrap();
+        let second = private_room(&own, || names.next().unwrap()).unwrap();
+        assert!(first != second && mode(&first) == 0o700 && mode(&second) == 0o700);
+        assert_eq!(private_room(&own, || 7).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let _ = std::fs::remove_dir_all(&own);
     }
 }

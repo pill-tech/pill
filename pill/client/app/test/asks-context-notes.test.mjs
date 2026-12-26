@@ -318,7 +318,7 @@ for (const [width, height] of [
         // caret in it (never pressed again once open: that folds it back). At 700px and over the icon is never drawn and
         // the field takes the focus as it is. The ask's own width decides, not the window's: at 1440 the Inbox keeps its
         // list beside the ask (`shell/inboxSplit.ts`), which may leave the ask under 700px there too.
-        const fold = await app.run(`(() => { const ask = ${akv}.querySelector('.akv-a').getBoundingClientRect().width; const b = ${akv}.querySelector('.akb .akb-acts>.akb-cm'); if (!b?.getClientRects().length || b.getAttribute('aria-expanded') === 'true') return { ask, clicked: false }; b.click(); return { ask, clicked: true }; })()`);
+        const fold = await app.run(`(() => { const ask = ${akv}.querySelector('.akv-b').getBoundingClientRect().width; const b = ${akv}.querySelector('.akb .akb-acts>.akb-cm'); if (!b?.getClientRects().length || b.getAttribute('aria-expanded') === 'true') return { ask, clicked: false }; b.click(); return { ask, clicked: true }; })()`);
         step(`${tag} the ask is ${Math.round(fold.ask)}px: ${fold.clicked ? "folded to its icon" : "the field as it is"}`);
         assert.equal(fold.clicked, fold.ask < 700, `${tag}: the comment is folded to its icon under 700px of ask, and only there: ${J(fold)}`);
         await app.run(`${akv}.querySelector('.akb .akf textarea').focus()`);

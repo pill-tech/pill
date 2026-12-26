@@ -153,7 +153,9 @@ export function keptOffDevice(name: string, args: unknown): boolean {
  * number and CVV among them; the hub never records it, and keeps no guard against a replay), a live sign-in's prompt
  * answered (a code, or an account's own password) or the code its page showed handed over, and a password manager source added or changed (`vault.source_add`,
  * `vault.source_update`, VS-3: its `credential`, a token, a master password or a key file's passphrase, typed into the
- * wizard and sent once; kept off the device given or not).
+ * wizard and sent once; kept off the device given or not). An agent's secret kept (`secret.store`, AVW-1: a thread's own
+ * command, never a screen's) and what the owner does about one (`secret.restore_version`, `secret.set_owner`, each with
+ * Settings' unlock while a Vault password is on) are held to the same.
  *
  * The Vault password's (VP-2): the password or the recovery key itself (`vault.password_*`, `vault.settings_unlock`,
  * `vault.unlock_for_ask`), and every command that may carry Settings' unlock (`settings_token`), a password in all but
@@ -167,6 +169,9 @@ export const ALWAYS_SECRET: readonly string[] = [
   "secret.save",
   "secret.delete",
   "secret.set_policy",
+  "secret.store",
+  "secret.restore_version",
+  "secret.set_owner",
   "vault.source_add",
   "vault.source_update",
   "vault.source_delete",
@@ -389,7 +394,8 @@ const STORES = ["base", "rows", "meta", "runs", "outbox"];
 /**
  * How long opening the device's database may take. A browser can leave an open pending for good (another tab's old
  * connection that never steps aside, a database process wedged after the app was put away on iOS): past this, the open
- * fails, so the start goes on without the copy rather than wait on it ("Connecting…" for good).
+ * fails, so the start goes on without the copy rather than wait on it ("Connecting…" for good). Time that ran out while
+ * the page was frozen (`FREEZE_OVERSHOOT_MS`) is given again, once for each open.
  */
 export const OPEN_TIMEOUT_MS = 5_000;
 /**
@@ -402,6 +408,8 @@ export const LOAD_FIRST_TIMEOUT_MS = 8_000;
  * `Pill.start` ends a worker whose engine is not ready within `START_TIMEOUT_MS`, which this stays under.
  */
 export const LOAD_FIRST_MOST_MS = 10_000;
+/** The least the worker gives the launch's read, however little of the start its own load left: enough for a healthy copy. */
+export const LOAD_FIRST_MIN_MS = 500;
 /**
  * How long the second read (`loadRest`) may go without getting anywhere: as long as the first. Past it the engine takes
  * the copy whole from the hub, rather than say "Syncing" for good.
@@ -414,11 +422,22 @@ export const LOAD_RUNS_TIMEOUT_MS = 8_000;
  * without. A slow device's copy is read to its end, not taken from the hub again at every launch.
  */
 export const LOAD_MOST_STALLS = 8;
+/**
+ * An open's or a read's timer that runs this much later than it was set for was held up with the whole page (a tab
+ * frozen in the background), not by the database: what the database answered meanwhile is still to be heard. Longer than
+ * a busy worker holds a timer up.
+ */
+export const FREEZE_OVERSHOOT_MS = 1_000;
 
 /** Waits bounded by this disk (`IdbDisk`): left out, the defaults above. Tests make them short. */
 export interface IdbDiskOptions {
   openTimeoutMs?: number;
   loadFirstTimeoutMs?: number;
+  /**
+   * The most the launch's read may take in all, when less is left of the start than `LOAD_FIRST_MOST_MS`: it holds even
+   * under `loadFirstTimeoutMs`, and at 0 the read fails at once.
+   */
+  loadFirstMostMs?: number;
   loadRestTimeoutMs?: number;
   loadRunsTimeoutMs?: number;
   /** About how many characters of JSON one record of a base holds (`CHUNK_CHARS`). */
@@ -682,6 +701,7 @@ export class IdbDisk implements Disk {
   private closed = false;
   private readonly openTimeoutMs: number;
   private readonly loadFirstTimeoutMs: number;
+  private readonly loadFirstMostMs: number | undefined;
   private readonly loadRestTimeoutMs: number;
   private readonly loadRunsTimeoutMs: number;
   private readonly chunkChars: number;
@@ -694,6 +714,7 @@ export class IdbDisk implements Disk {
     this.factory = factory;
     this.openTimeoutMs = opts.openTimeoutMs ?? OPEN_TIMEOUT_MS;
     this.loadFirstTimeoutMs = opts.loadFirstTimeoutMs ?? LOAD_FIRST_TIMEOUT_MS;
+    this.loadFirstMostMs = Number.isFinite(opts.loadFirstMostMs) ? opts.loadFirstMostMs : undefined;
     this.loadRestTimeoutMs = opts.loadRestTimeoutMs ?? LOAD_REST_TIMEOUT_MS;
     this.loadRunsTimeoutMs = opts.loadRunsTimeoutMs ?? LOAD_RUNS_TIMEOUT_MS;
     this.chunkChars = opts.chunkChars ?? CHUNK_CHARS;
@@ -717,7 +738,22 @@ export class IdbDisk implements Disk {
       };
       const open = this.factory.open(`pill-sync:${this.name}`, VERSION);
       if (this.openTimeoutMs > 0 && Number.isFinite(this.openTimeoutMs)) {
-        timer = setTimeout(() => fail(new DiskTimeout(`opening the device's database took longer than ${this.openTimeoutMs} ms`)), this.openTimeoutMs);
+        let thawed = false;
+        let setFor = 0;
+        const lookIn = () => {
+          setFor = performance.now() + this.openTimeoutMs;
+          timer = setTimeout(look, this.openTimeoutMs);
+        };
+        const look = () => {
+          // Frozen with the page: the open may have been answered meanwhile, and is heard only after this. Its time is
+          // given again, once. A read waiting on it keeps its own bound (`bounded`): the launch's never passes its most.
+          if (!thawed && performance.now() - setFor >= FREEZE_OVERSHOOT_MS) {
+            thawed = true;
+            return lookIn();
+          }
+          fail(new DiskTimeout(`opening the device's database took longer than ${this.openTimeoutMs} ms`));
+        };
+        lookIn();
       }
       open.onupgradeneeded = (event: IDBVersionChangeEvent) => {
         // Made afresh after this disk had it open: deleted or evicted under the page.
@@ -810,34 +846,48 @@ export class IdbDisk implements Disk {
    */
   loadFirst(): Promise<First | null> {
     const ms = this.loadFirstTimeoutMs;
-    const most = Math.max(ms, Math.min(ms * LOAD_MOST_STALLS, LOAD_FIRST_MOST_MS));
-    return this.bounded((watch) => this.readFirst(watch), ms, "reading the device's copy", most);
+    const given = this.loadFirstMostMs;
+    const most = given === undefined ? Math.max(ms, Math.min(ms * LOAD_MOST_STALLS, LOAD_FIRST_MOST_MS)) : Math.max(0, Math.min(ms * LOAD_MOST_STALLS, given));
+    // Never past its most, a frozen page or not: the page's own wait for the start goes on.
+    return this.bounded((watch) => this.readFirst(watch), ms, "reading the device's copy", { most, extend: false });
   }
 
   /**
    * `read`, failed once `ms` pass without its getting anywhere (`Watch.progress`), or `most` in all. It is given up
    * then: its transaction is ended, it is not tried again, and its connection is let go so the next use opens afresh.
-   * No bound when `ms` is not a positive number.
+   * Once in a read, time run out while the page was frozen (`FREEZE_OVERSHOOT_MS`) is given again: `ms` more to get
+   * somewhere, past `most` too with `extend`. No bound when `ms` is not a positive number.
    */
-  private async bounded<T>(read: (watch: Watch) => Promise<T>, ms: number, what: string, most = ms * LOAD_MOST_STALLS): Promise<T> {
+  private async bounded<T>(read: (watch: Watch) => Promise<T>, ms: number, what: string, { most = ms * LOAD_MOST_STALLS, extend = true } = {}): Promise<T> {
+    const isBounded = ms > 0 && Number.isFinite(ms);
+    // Nothing is begun, and the connection is kept: no read hangs on it, and the next use needs it.
+    if (isBounded && most <= 0) throw new DiskTimeout(`no time was left for ${what}`);
     const watch = new Watch();
     const reading = read(watch);
-    if (!(ms > 0) || !Number.isFinite(ms)) return reading;
-    const end = watch.last + most;
+    if (!isBounded) return reading;
+    let end = watch.last + most;
+    let thawed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
       // One timer at a time, set again for what is left when the read got somewhere since: none is made per record.
+      let setFor = 0;
+      const lookIn = (wait: number) => {
+        setFor = performance.now() + wait;
+        timer = setTimeout(look, wait);
+      };
+      const due = () => Math.min(watch.last + ms, end);
       const look = () => {
         const at = performance.now();
-        const due = Math.min(watch.last + ms, end);
-        if (at < due) {
-          timer = setTimeout(look, Math.ceil(due - at));
-          return;
+        if (at >= due() && !thawed && at - setFor >= FREEZE_OVERSHOOT_MS) {
+          thawed = true;
+          watch.last = at;
+          if (extend) end = Math.max(end, at + ms);
         }
-        reject(new DiskTimeout(at >= end ? `${what} took longer than ${most} ms` : `${what} got nowhere for ${ms} ms`));
+        if (at < due()) return lookIn(Math.ceil(due() - at));
+        reject(new DiskTimeout(at >= watch.last + ms ? `${what} got nowhere for ${ms} ms` : `${what} took longer than ${most} ms`));
         watch.giveUp();
       };
-      timer = setTimeout(look, ms);
+      lookIn(Math.min(ms, most));
     });
     try {
       // The race hears both: a read that fails after it was given up is no rejection nobody hears.

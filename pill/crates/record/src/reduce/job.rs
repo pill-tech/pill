@@ -140,8 +140,8 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     }
     // A machine and a folder are for a command on a machine, never one in
     // a sandbox (which names its own folder to send).
-    if a.sandbox.is_some() && (a.node.is_some() || a.folder.is_some()) {
-        return invalid("`node` and `folder` are for a command on a machine: leave them out with `sandbox`");
+    if let Some(why) = beside_sandbox(a) {
+        return invalid(why);
     }
     if let Some(folder) = &a.folder {
         if let Err(why) = super::remote::folder_ok(folder) {
@@ -346,6 +346,25 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
         }
     }
     Ok((thread, remote))
+}
+
+/// Why a job naming `sandbox` is refused for a `node` or a top-level
+/// `folder` beside it, saying what to do with each: a folder to send goes
+/// inside `sandbox`, or is dropped when one is named there already. Never
+/// moved there for the caller. `None` when neither is there, or no
+/// `sandbox` is.
+fn beside_sandbox(a: &JobStart) -> Option<String> {
+    let sandbox = a.sandbox.as_ref()?;
+    let folder = a.folder.as_ref().map(|_| match &sandbox.folder {
+        None => "with `sandbox`, `folder` goes inside it: `sandbox: {folder: \"...\"}`",
+        Some(_) => "`sandbox` already names its own `folder`: drop the top-level `folder`",
+    });
+    let node = a.node.as_ref().map(|_| "`node` is for a command on a machine: leave it out with `sandbox`");
+    match (folder, node) {
+        (None, None) => None,
+        (Some(why), None) | (None, Some(why)) => Some(why.to_owned()),
+        (Some(folder), Some(node)) => Some(format!("{folder}; {node}")),
+    }
 }
 
 /// Why a job that uploads `folder` from a cloud sandbox is refused, naming
@@ -916,7 +935,7 @@ pub(crate) fn pull_lands_unasked_in(ctx: &Ctx, target: &Thread, sandbox: &JobSan
     let trusted = super::folder_access::trusted_folder(ctx, target, 0)?;
     Ok(match sandbox.pull_to() {
         Some(to) => {
-            pill_proto::own_thread_workspace_path(to, target.id.as_str())
+            pill_proto::own_thread_workspace_path_under(to, target.id.as_str(), super::item::threads_dir_of(ctx, target)?.as_deref())
                 || trusted.is_some_and(|folder| pill_proto::path_within(to, &[folder]))
                 || workspace.is_some_and(|w| pill_proto::path_within(to, &[w]))
         }
@@ -1289,23 +1308,32 @@ pub(crate) fn asks_nothing_first(ctx: &Ctx, thread: &Thread) -> R<bool> {
 /// that holds a login named in several parts (`~/.codex`, `~/.config`),
 /// is still asked ([`pill_proto::folder_sent_only_when_asked`]). That, and
 /// anything a contact's conversation sends, goes unasked only when it is
-/// one of its own folders ([`own_paths`]).
+/// one of its own folders ([`own_paths`]). Nor does anything unasked in the
+/// folder its machine keeps its threads' folders in
+/// ([`super::item::threads_dir_of`]) but its own and what its line gave it
+/// there: another thread's is never its to send.
 pub(crate) fn folder_sent_unasked(ctx: &Ctx, caller: &Thread, folder: &str) -> R<bool> {
-    if pill_proto::own_thread_workspace_path(folder, caller.id.as_str()) {
+    let threads_dir = super::item::threads_dir_of(ctx, caller)?;
+    if pill_proto::own_thread_workspace_path_under(folder, caller.id.as_str(), threads_dir.as_deref()) {
         return Ok(true);
+    }
+    let own = own_paths(ctx, caller)?;
+    if pill_proto::anothers_thread_folder(folder, caller.id.as_str(), threads_dir.as_deref(), &own) {
+        return Ok(false);
     }
     let any_task_names = pill_proto::thread_workspace_of(folder).is_none() && pill_proto::task_paths_ok_for(&[folder.to_owned()], Some(caller.id.as_str())).is_ok();
     if !caller.contact_conversation() && any_task_names && !pill_proto::folder_sent_only_when_asked(folder) {
         return Ok(true);
     }
-    Ok(pill_proto::path_within(folder, &own_paths(ctx, caller)?))
+    Ok(pill_proto::path_within(folder, &own))
 }
 
 /// Whether `caller` sends `folder` to a sandbox without asking for a job of
 /// `target`: one `caller` sends unasked ([`folder_sent_unasked`]), or, for
 /// a job of another thread, one inside that thread's own folder in Pill's
 /// state or its own paths ([`own_paths`]), as `check` lets it; never
-/// another's.
+/// another's. The folder is read on the target's machine, so where that one
+/// keeps its threads' folders counts, wherever the caller runs.
 ///
 /// On a machine where either is held to the folders it was allowed
 /// (`FolderAccessMode::FineGrained`), only one of those, or either's own
@@ -1314,13 +1342,15 @@ pub(crate) fn folder_sent_for_target(ctx: &Ctx, caller: &Thread, target: &Thread
     if !super::folder_access::leaves_unasked(ctx, caller, target, folder)? {
         return Ok(false);
     }
-    if folder_sent_unasked(ctx, caller, folder)? {
-        return Ok(true);
-    }
     if target.id == caller.id {
+        return folder_sent_unasked(ctx, caller, folder);
+    }
+    let there = super::item::threads_dir_of(ctx, target)?;
+    let theirs = own_paths(ctx, target)?;
+    if pill_proto::anothers_thread_folder(folder, target.id.as_str(), there.as_deref(), &theirs) && pill_proto::anothers_thread_folder(folder, caller.id.as_str(), there.as_deref(), &own_paths(ctx, caller)?) {
         return Ok(false);
     }
-    Ok(pill_proto::own_thread_workspace_path(folder, target.id.as_str()) || pill_proto::path_within(folder, &own_paths(ctx, target)?))
+    Ok(folder_sent_unasked(ctx, caller, folder)? || pill_proto::own_thread_workspace_path_under(folder, target.id.as_str(), there.as_deref()) || pill_proto::path_within(folder, &theirs))
 }
 
 /// Whether what a sandbox job of `target`'s sends goes unasked: the folder
@@ -1509,6 +1539,11 @@ pub(crate) fn start(ctx: &mut Ctx, a: &JobStart) -> R<Output> {
 /// the job and said on its `job.asked`, never read again from the turn the
 /// thread it is started as is on now.
 pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, approved: Option<AskId>, from_routine: Option<RoutineId>) -> R<Output> {
+    // Weighed first: the walls below would tell the hub's local key to turn a
+    // machine's remote commands on, which is a paired device's to do too.
+    if let Some(thread) = ctx.get::<Thread>(a.thread.as_str())? {
+        super::direct::job_held(ctx, a, &thread)?;
+    }
     let (thread, remote) = check_as(ctx, a, approved.as_ref())?;
     let command = a.command.trim();
     // A sandbox a job kept, named with no provider, is pinned to the one it
@@ -1597,7 +1632,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         },
         (None, None, Actor::Member { member }, _) => match directing {
             Some((_, auth)) => Some(auth),
-            None => super::direct::of_message(&thread, &Actor::Member { member: member.clone() }),
+            None => super::direct::of_message(&thread, &Actor::Member { member: member.clone() }, ctx.local_key),
         },
         _ => None,
     };
@@ -1617,6 +1652,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         log: None,
         produced: Vec::new(),
         by: Some(ctx.actor.clone()),
+        local_key: super::direct::by_local_key(ctx)?,
         at: ctx.now,
         started: None,
         ended: None,
@@ -2284,6 +2320,28 @@ mod tests {
                     let folder = format!("{lead}/local-node/data/threads/{thread}");
                     assert!(!folder_sent_unasked(ctx, &row, &folder).unwrap(), "contact {folder}");
                 }
+                // On a machine that said where it keeps its threads'
+                // folders, the one there is its own too, and that alone.
+                let threads = "/srv/pill-node/data/threads";
+                let own = format!("{threads}/{thread}/out");
+                assert!(!folder_sent_unasked(ctx, &row, &own).unwrap(), "on no machine: {own}");
+                let mut node = crate::reduce::pairing::pair_node(ctx, IdGen::new().id(1), "Studio", &format!("sha256:{}", "1a".repeat(32)), "Linux", false, None)?;
+                let row = Thread { node: Some(node.id.clone()), ..row };
+                ctx.put(&mut row.clone()).unwrap();
+                for (said, is_own) in [(None, false), (Some("/srv"), false), (Some("/srv/elsewhere/threads"), false), (Some(threads), true)] {
+                    node.threads_dir = said.map(str::to_owned);
+                    ctx.put(&mut node).unwrap();
+                    assert_eq!(folder_sent_unasked(ctx, &row, &own).unwrap(), is_own, "{said:?}");
+                    assert_eq!(paths_the_caller_holds(ctx, std::slice::from_ref(&own)).is_ok(), is_own, "{said:?}");
+                }
+                for other in [threads.to_owned(), format!("{threads}/thr_01JD0000000000000000000002"), format!("{threads}/{thread}/.ssh"), format!("{threads}/{thread}/../thr_01JD0000000000000000000002")] {
+                    assert!(!folder_sent_unasked(ctx, &row, &other).unwrap(), "{other}");
+                    assert!(paths_the_caller_holds(ctx, std::slice::from_ref(&other)).is_err(), "{other}");
+                }
+                // One no longer paired says nothing.
+                node.revoked = true;
+                ctx.put(&mut node).unwrap();
+                assert!(!folder_sent_unasked(ctx, &row, &own).unwrap());
                 Ok(())
             })
             .unwrap();
@@ -2314,6 +2372,33 @@ mod tests {
                     ctx.put(&mut row).unwrap();
                     assert_eq!(folder_sent_unasked(ctx, &row, "/srv/shared/.config").unwrap(), own, "{node:?}");
                     assert_eq!(paths_the_caller_holds(ctx, &paths(&["/srv/shared/.config"])).is_ok(), own, "{node:?}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// An owner's thread, on a machine that said where it keeps its threads'
+    /// folders: another's there is neither sent unasked nor passed on, though
+    /// a wider folder it was given holds it; one it was given there is both.
+    #[test]
+    fn an_owners_thread_leaves_other_threads_folders_on_its_machine_alone() {
+        let threads = "/srv/pill-node/data/threads";
+        let other = format!("{threads}/thr_01JD0000000000000000000002");
+        let given = format!("{other}/shared");
+        let (mut store, thread) = store_with_thread("/srv/pill-node", &["/srv/pill-node/data", &given]);
+        store
+            .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                let mut node = crate::reduce::pairing::pair_node(ctx, IdGen::new().id(1), "Studio", &format!("sha256:{}", "1a".repeat(32)), "Linux", false, None)?;
+                node.threads_dir = Some(threads.into());
+                ctx.put(&mut node).unwrap();
+                let mut row: Thread = ctx.need(thread.as_str()).unwrap();
+                row.node = Some(node.id.clone());
+                ctx.put(&mut row).unwrap();
+                assert!(!row.contact_conversation());
+                for (folder, may) in [(threads.to_owned(), false), (other.clone(), false), (format!("{other}/repo"), false), (given.clone(), true), (format!("{given}/a"), true), (format!("{threads}/{thread}/out"), true), ("/srv/pill-node/data/logs".into(), true)] {
+                    assert_eq!(folder_sent_unasked(ctx, &row, &folder).unwrap(), may, "{folder}");
+                    assert_eq!(paths_the_caller_holds(ctx, std::slice::from_ref(&folder)).is_ok(), may, "{folder}");
                 }
                 Ok(())
             })
@@ -2522,6 +2607,67 @@ mod tests {
         apply(&mut store, member, Command::ReachSet(ReachSet { target: ReachTarget::SandboxProvider { provider }, reach: Some(Reach::nowhere()), force: true, inherit: false }));
         assert_eq!(first(&mut store, again()), "Runs in the sandbox sb-9, already running");
         assert_eq!(first(&mut store, JobSandbox::default()), "Runs in a new sandbox");
+    }
+
+    /// `node` and a top-level `folder` beside `sandbox` are refused, each
+    /// combination saying what to do with what was sent, and nothing is
+    /// moved for the caller; a folder inside `sandbox`, and either of the
+    /// two with no `sandbox`, are taken.
+    #[test]
+    fn a_job_naming_a_machines_fields_beside_its_sandbox_is_told_where_each_goes() {
+        use pill_proto::command::{JobStart, NodePair, SandboxProviderAdd};
+        const INSIDE: &str = "with `sandbox`, `folder` goes inside it: `sandbox: {folder: \"...\"}`";
+        const DROP: &str = "`sandbox` already names its own `folder`: drop the top-level `folder`";
+        const NODE: &str = "`node` is for a command on a machine: leave it out with `sandbox`";
+        let (mut store, thread, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let member = Actor::Member { member: owner };
+        let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None };
+        store.apply(&Envelope::new(String::from("p1"), member.clone(), Command::SandboxProviderAdd(add)), 1_000).unwrap();
+        let pair = NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) };
+        let Output::Created { row } = store.apply(&Envelope::new(String::from("n1"), member.clone(), Command::NodePair(pair)), 1_000).unwrap().output else { panic!("no machine was paired") };
+        let studio = NodeId::parse(&row.id).unwrap();
+        let job = |sandbox: Option<JobSandbox>, node: bool, folder: Option<&str>| JobStart {
+            secrets: Default::default(),
+            id: None,
+            thread: thread.clone(),
+            command: "cargo test".into(),
+            place: None,
+            sandbox,
+            notify_on_end: None,
+            node: node.then(|| studio.clone()),
+            folder: folder.map(str::to_owned),
+        };
+        let bare = || Some(JobSandbox::default());
+        let sending = || Some(JobSandbox { folder: Some("/srv/work/app".into()), ..JobSandbox::default() });
+        store
+            .in_test_ctx(member, |ctx| {
+                // The thread runs on Studio, so `node` alone is its own machine.
+                let mut row: Thread = ctx.need(thread.as_str()).unwrap();
+                row.node = Some(studio.clone());
+                ctx.put(&mut row).unwrap();
+                let top = Some("/srv/work/app");
+                for (sandbox, node, folder, said) in [
+                    (bare(), false, top, INSIDE.to_owned()),
+                    (sending(), false, top, DROP.to_owned()),
+                    (bare(), true, None, NODE.to_owned()),
+                    (sending(), true, None, NODE.to_owned()),
+                    (bare(), true, top, format!("{INSIDE}; {NODE}")),
+                    (sending(), true, top, format!("{DROP}; {NODE}")),
+                ] {
+                    let asked = job(sandbox, node, folder);
+                    match super::check_as(ctx, &asked, None) {
+                        Err(Stop::No(Rejected::Invalid { reason })) => assert_eq!(reason, said),
+                        other => panic!("{asked:?}: not refused as invalid: {:?}", other.map(|_| ()).map_err(Stop::into_rejected)),
+                    }
+                }
+                for taken in [job(bare(), false, None), job(sending(), false, None), job(None, true, None), job(None, false, top), job(None, true, top)] {
+                    if let Err(why) = super::check_as(ctx, &taken, None) {
+                        panic!("{taken:?}: refused: {:?}", why.into_rejected());
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     /// A sandbox its own job kept, destroyed since: known so to the thread

@@ -2,7 +2,9 @@
 // page), so the unit tests read it as it is.
 
 import { pageKindOf } from "../asks/pageKind";
-import { isCadImage } from "./adapters/routing";
+import { isCadImage, kindFor } from "./adapters/routing";
+import { deliverableExt, officeKindOf } from "./office/officeFormats";
+import type { ExtSubject } from "./office/officeFormats";
 import type { DeliverableRecord } from "./types";
 
 /** One thing delivered. */
@@ -54,6 +56,37 @@ export function kindOf(name: string, type = ""): Kind {
   if (/csv|json|spreadsheet/.test(type)) return "data";
   if (/^text\/|pdf|word|presentation/.test(type)) return "document";
   return "file";
+}
+
+/** Endings whose own icon says more than their filter's: a sound, a film, a model and a deck. */
+const GLYPH: Record<string, string> = {
+  mp3: "i-speak", wav: "i-speak", m4a: "i-speak", aac: "i-speak", flac: "i-speak", ogg: "i-speak", oga: "i-speak", opus: "i-speak", weba: "i-speak",
+  mp4: "i-play", mov: "i-play", webm: "i-play", m4v: "i-play", mkv: "i-play", ogv: "i-play",
+  glb: "i-mesh", gltf: "i-mesh", stl: "i-mesh", obj: "i-mesh", ply: "i-mesh", step: "i-mesh", stp: "i-mesh", iges: "i-mesh", igs: "i-mesh",
+  pptx: "i-rect", ppt: "i-rect", key: "i-rect",
+};
+
+/**
+ * The icon a file leads with: its own kind's, else its filter's (`iconFor`). `source` as the record has it: a file its
+ * maker titled in words (`Q4 deck`) still ends as the file itself does.
+ */
+export function glyphFor(name: string, type = "", source?: ExtSubject["source"]): string {
+  const ext = deliverableExt({ name, media_type: type, source });
+  const own = GLYPH[ext];
+  if (own) return own;
+  if (type.startsWith("audio/")) return "i-speak";
+  if (type.startsWith("video/")) return "i-play";
+  if (type.startsWith("model/")) return "i-mesh";
+  return iconFor(kindOf(ext ? `file.${ext}` : name, type));
+}
+
+/**
+ * Whether anything here draws this kind of file, by its name and type alone, before it opens: what the
+ * registry answers (`resolveDeliverableAdapter`, held alike by a test) with no adapter loaded to ask it.
+ */
+export function previewable(name: string, type = "", source?: ExtSubject["source"]): boolean {
+  const ext = deliverableExt({ name, media_type: type, source });
+  return officeKindOf(type, ext) !== null || kindFor(type, ext) !== null;
 }
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");

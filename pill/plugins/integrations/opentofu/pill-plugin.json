@@ -57,6 +57,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "OpenTofu: init, validate, plan and apply infrastructure as code (Terraform-compatible).",
     "recommend_when": "Use for infrastructure as code: init, validate, plan and apply Terraform-compatible HCL to create or change cloud resources reviewably, and read state and outputs; plan first, as apply changes real infrastructure. Not for one-off AWS or Azure commands (AWS, Azure).",

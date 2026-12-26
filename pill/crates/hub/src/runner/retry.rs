@@ -565,10 +565,13 @@ pub(super) const REFUSED_STRUCTURED: &[&str] = &[
 ];
 
 /// pill-router's own refusals of a turn's files (MM-2): a modality its
-/// route cannot take (`400 unsupported_input_modality`) or files too large
-/// for one request (`413 input_too_large`). Sending the same files on the
-/// same route gets the same answer, wherever the harness put the words.
-pub(super) const MEDIA_REFUSED: &[&str] = &["unsupported_input_modality", "input_too_large"];
+/// route cannot take (`400 unsupported_input_modality`), one only a target
+/// switched off or paused by a $0 spend cap can (`400
+/// input_modality_disabled`: someone has to switch it on, so no wait gets
+/// past it, and the session is sound), or files too large for one request
+/// (`413 input_too_large`). Sending the same files on the same route gets
+/// the same answer, wherever the harness put the words.
+pub(super) const MEDIA_REFUSED: &[&str] = &["unsupported_input_modality", "input_modality_disabled", "input_too_large"];
 
 /// Words for a passing limit or overload, where no status says so.
 pub(super) const PASSING: &[&str] = &[
@@ -2936,6 +2939,8 @@ impl Runner {
         // keeps it so only when it was too (fail closed).
         let mut attached = unread.as_ref().map_or(Some(false), |message| message.attached);
         let folded = self.again.remove(&thread);
+        // Whether any of it was sent with the hub's local key alone.
+        let mut local_key = unread.as_ref().is_some_and(|message| message.local_key);
         let mut behind = Vec::new();
         // Whether someone else's words go into the hub's: its summary says
         // so. One run again whose carry-on held them already still does.
@@ -2963,6 +2968,7 @@ impl Runner {
                     text = format!("{text}\n\n{}", folded.text);
                     attached = pill_proto::joined_attached(attached, folded.attached);
                 }
+                local_key |= folded.local_key;
                 merge_tags(&mut mentions, &folded.mentions);
                 via = via.or(folded.via);
                 attachments.extend(folded.attachments);
@@ -2981,6 +2987,7 @@ impl Runner {
                 senders.join(&steer.by);
                 text = format!("{text}\n\n{}", steer.text);
                 attached = pill_proto::joined_attached(attached, steer.channel.attached);
+                local_key |= steer.channel.local_key;
                 merge_tags(&mut mentions, &steer.mentions);
                 // A member's files sent from the app go with his words.
                 attachments.extend(steer.channel.attachments);
@@ -2990,8 +2997,8 @@ impl Runner {
         let id = format!("{AGAIN}retry-{turn}-{seq}-{attempts}");
         self.mark_steered(&thread, &id, steered, senders);
         let mut message = match &unread {
-            Some(said) => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, attached },
-            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, attached },
+            Some(said) => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: said.via_id.clone(), via_from: said.via_from.clone(), via_group: said.via_group.clone(), via_event: said.via_event, attachments, mentions, via_reply_to: said.via_reply_to.clone(), via_reply_to_text: said.via_reply_to_text.clone(), via_parts: said.via_parts.clone(), from_routine: None, via_from_name: said.via_from_name.clone(), job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached },
+            None => QueuedMessage { id, text, by, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached },
         };
         // Words added to a joined message: its parts no longer tell them.
         if !message.via_parts.is_empty() && unread.as_ref().is_some_and(|said| said.text != message.text) {

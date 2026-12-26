@@ -625,7 +625,18 @@ pub struct ModelOptionChoice {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunRequest {
+    /// The message's own words. What the host puts before them rides in
+    /// [`Self::prompt_prefix`]: read both ([`Self::combined_prompt`])
+    /// wherever the whole text is meant.
     pub prompt: String,
+    /// What the host says before the message (its instructions, who sent
+    /// it), kept apart so a driver whose API takes several text blocks can
+    /// send the message's words as a block of their own. Part of what the
+    /// model is told: whoever does not take it apart sends
+    /// [`Self::combined_prompt`]. Additive + serde-defaulted: absent, the
+    /// prompt is the whole text, as it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_prefix: Option<String>,
     /// The harness picked at send time. Rides the command plane so
     /// claim-on-first-command (chat row still in flight on the registry
     /// channel) dispatches — and records — the picked harness instead of the
@@ -703,6 +714,36 @@ pub struct RunRequest {
     pub bare_system_prompt: Option<String>,
 }
 
+/// What stands between a [`RunRequest::prompt_prefix`] and its prompt in the
+/// text they make together.
+pub const PROMPT_PREFIX_JOIN: &str = "\n\n";
+
+/// `prompt` with `prefix` before it, a blank line between: the one text a
+/// prompt and its prefix stand for. No prefix, or an empty one: `prompt`.
+pub fn combine_prompt<'a>(prefix: Option<&str>, prompt: &'a str) -> std::borrow::Cow<'a, str> {
+    match prefix.filter(|prefix| !prefix.is_empty()) {
+        Some(prefix) => format!("{prefix}{PROMPT_PREFIX_JOIN}{prompt}").into(),
+        None => prompt.into(),
+    }
+}
+
+/// [`combine_prompt`] undone: `whole` as what stands before `words` and
+/// `words`, where it ends with them after a prefix. `None` where it does
+/// not, so a split never changes a byte of the text.
+pub fn split_prompt<'a>(whole: &'a str, words: &str) -> Option<(&'a str, &'a str)> {
+    let at = whole.strip_suffix(words)?.len();
+    let prefix = whole[..at].strip_suffix(PROMPT_PREFIX_JOIN)?;
+    (!prefix.is_empty()).then_some((prefix, &whole[at..]))
+}
+
+impl RunRequest {
+    /// The whole text this run is asked: [`Self::prompt_prefix`], then
+    /// [`Self::prompt`] ([`combine_prompt`]).
+    pub fn combined_prompt(&self) -> std::borrow::Cow<'_, str> {
+        combine_prompt(self.prompt_prefix.as_deref(), &self.prompt)
+    }
+}
+
 /// Hand-written so a `{:?}` can never print a credential: `env` shows its
 /// keys only. Destructured without `..`, so a new field fails to compile
 /// until it is listed here.
@@ -710,6 +751,7 @@ impl std::fmt::Debug for RunRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let RunRequest {
             prompt,
+            prompt_prefix,
             harness,
             model,
             reasoning,
@@ -729,6 +771,7 @@ impl std::fmt::Debug for RunRequest {
         } = self;
         f.debug_struct("RunRequest")
             .field("prompt", prompt)
+            .field("prompt_prefix", prompt_prefix)
             .field("harness", harness)
             .field("model", model)
             .field("reasoning", reasoning)
@@ -2036,6 +2079,13 @@ pub fn is_file_decode_error(error: &str) -> bool {
 /// helper leaves an `input_audio` in a tool call's output), and then every
 /// later turn of that session, plain text too, meets the same refusal; a
 /// fresh session, handed the conversation as text alone, gets past it.
+///
+/// Never its `input_modality_disabled` (`model … has no target switched on
+/// that can take pdf input: one that can is disabled or paused by a $0
+/// spend cap`): the session goes on once that target is back on, so nothing
+/// here retires it. Its code and its message both hold the permanent word
+/// `disabled` ([`INVALID_ARGUMENT_PERMANENT`]), whatever envelope a harness
+/// wraps them in.
 pub const UNSUPPORTED_INPUT_MODALITY_CODE: &str = "unsupported_input_modality";
 
 /// pill-router's own words, lowercase, for the media it refuses with
@@ -4077,6 +4127,31 @@ mod tests {
             spawn(serde_json::json!({ "model": 5 })).subagent_model(),
             None
         );
+    }
+
+    /// A prompt's prefix is additive: absent on the wire unless set, read as
+    /// none from an older sender, and the two make one text, split back only
+    /// where nothing of it changes.
+    #[test]
+    fn a_prompt_prefix_is_additive_and_joins_byte_for_byte() {
+        let old = r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#;
+        let mut request: RunRequest = serde_json::from_str(old).unwrap();
+        assert_eq!(request.prompt_prefix, None);
+        assert_eq!(request.combined_prompt(), "p");
+        assert!(serde_json::to_value(&request).unwrap().get("promptPrefix").is_none());
+        request.prompt_prefix = Some(String::new());
+        assert_eq!(request.combined_prompt(), "p", "an empty one is none");
+        request.prompt_prefix = Some("rules".into());
+        assert_eq!(request.combined_prompt(), "rules\n\np");
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!((&wire["prompt"], &wire["promptPrefix"]), (&serde_json::json!("p"), &serde_json::json!("rules")));
+        assert_eq!(serde_json::from_value::<RunRequest>(wire).unwrap(), request);
+
+        assert_eq!(split_prompt("rules\n\np", "p"), Some(("rules", "p")));
+        assert_eq!(split_prompt("a\n\nhi\n\nhi", "hi"), Some(("a\n\nhi", "hi")), "the last one");
+        for (whole, words) in [("p", "p"), ("\n\np", "p"), ("rules p", "p"), ("rules\n\np!", "p"), ("", "")] {
+            assert_eq!(split_prompt(whole, words), None, "{whole:?}");
+        }
     }
 
     #[test]
@@ -6131,6 +6206,48 @@ mod turn_silence_tests {
                 for harness in [HarnessId::Codex, HarnessId::ClaudeCode, HarnessId::Antigravity, HarnessId::Opencode] {
                     assert!(!is_poisoned_session_error_for(harness, &error), "{harness:?}: {error}");
                     assert!(!is_first_strike_poisoned_error(harness, &error), "{harness:?}: {error}");
+                }
+            }
+        }
+    }
+
+    /// pill-router's `400 input_modality_disabled` (the one target that can
+    /// take the media is disabled, or paused by a $0 spend cap) retires no
+    /// harness's session, on the first strike or the second, with its code,
+    /// its message or both, in any harness's envelope: the session goes on
+    /// once the target is back on.
+    #[test]
+    fn media_only_a_switched_off_target_can_take_poisons_nothing() {
+        for kind in ["pdf", "audio", "video", "image", "file", "media"] {
+            let message = format!(
+                "model gpt-6.3-astra has no target switched on that can take {kind} input: one that can is disabled or paused by a $0 spend cap"
+            );
+            let body = format!(
+                r#"{{"error":{{"message":"{message}","type":"invalid_request_error","code":"input_modality_disabled"}}}}"#
+            );
+            let code = r#"{"error":{"code":"input_modality_disabled"}}"#;
+            for said in [message.as_str(), body.as_str(), code] {
+                for error in [
+                    said.to_owned(),
+                    said.to_uppercase(),
+                    format!("API Error: 400 {said}"),
+                    format!("The request was rejected as invalid. API Error: 400 {said}"),
+                    format!("unexpected status 400 Bad Request: {said}, url: http://127.0.0.1:4100/v1/responses"),
+                    // Antigravity's, whose own words retire its session alone.
+                    agent_execution_error("Antigravity", &format!("Agent execution error: {said}")),
+                    agent_execution_error("Antigravity", &format!("Agent execution error: 400 INVALID_ARGUMENT: {said}")),
+                    format!("Request contains an invalid argument. {said}"),
+                    format!("Requested entity was not found. {said}"),
+                    format!("{MEDIA_DECODE} {said}"),
+                ] {
+                    assert!(!is_unsupported_input_modality_error(&error), "{error}");
+                    assert!(!is_poisoned_session_error(&error), "{error}");
+                    assert!(!is_transient_mcp_init_error(&error), "{error}");
+                    assert!(!is_stale_quota_replay_error(&error), "{error}");
+                    for harness in HarnessId::ALL {
+                        assert!(!is_poisoned_session_error_for(harness, &error), "{harness:?}: {error}");
+                        assert!(!is_first_strike_poisoned_error(harness, &error), "{harness:?}: {error}");
+                    }
                 }
             }
         }

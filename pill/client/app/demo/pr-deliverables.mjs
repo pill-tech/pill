@@ -1,8 +1,8 @@
 // Pull request deliverables (NI-W2) in one thread of a demo hub, for looking at the Native PR Deliverable Card in the
 // real app and taking its pictures: "Release train PRs" holds a GitHub pull request open at two revisions (rev 2: a new
 // head, more checks finished, one failing, a new approval; so Compare has both sides), a GitLab draft merge request in
-// a nested group with its pipeline's jobs, a Forgejo pull request merged, and a second GitHub one ready to merge. The
-// thread raises two asks in Inbox, pull request pre-flight approvals (`preflight_approval`, `category: "pull_request"`)
+// a nested group with its pipeline's jobs, a Forgejo pull request merged, a second GitHub one ready to merge, and a third that takes
+// out about as much as it adds. The thread raises two asks in Inbox, pull request pre-flight approvals (`preflight_approval`, `category: "pull_request"`)
 // that say what they recommend (`outward_kind`): merging the first GitHub pull request, and reviewing the ready one (of
 // another repository: two asks that share their words are each told of the other). It posts a notice that delivers the
 // merged Forgejo one.
@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cmd, hubRead, rows, uploadKept } from "../test/deliverables-seed.mjs";
-import { FORGEJO_MERGED, GITHUB_R1, GITHUB_R2, GITHUB_READY, GITLAB_DRAFT, nameOf } from "../test/fixtures/pr-deliverable-lab/snapshots.mjs";
+import { FORGEJO_MERGED, GITHUB_BALANCED, GITHUB_R1, GITHUB_R2, GITHUB_READY, GITLAB_DRAFT, nameOf } from "../test/fixtures/pr-deliverable-lab/snapshots.mjs";
 
 const J = JSON.stringify;
 const sha = (b) => createHash("sha256").update(b).digest("hex");
@@ -111,19 +111,20 @@ function seedOne(hub, { project, thread, snaps, log }) {
 
 /**
  * Seeds the pull requests into the demo hub whose data folder is `hub`. Gives back the ids: `project`, `thread`, `ask`,
- * `review` (the review ask), `notice`, and by forge (and `ready`) `{ deliverable, name, revs, head, source }`.
+ * `review` (the review ask), `notice`, and by forge (and `ready`, `balanced`) `{ deliverable, name, revs, head, source }`.
  */
 export function seedPrDeliverables(hub, { log = () => {} } = {}) {
   const project = rows(hub, "project")[0]?.id ?? null;
   cmd(hub, "thread.create", { ...(project ? { project } : { project: null }), title: THREAD_TITLE, harness: "claude-code" });
   const thread = rows(hub, "thread").filter((t) => t.title === THREAD_TITLE).at(-1)?.id;
   if (!thread) throw new Error("the thread was not made");
-  const out = { project, thread, ask: null, review: null, notice: null, github: null, gitlab: null, forgejo: null, ready: null };
+  const out = { project, thread, ask: null, review: null, notice: null, github: null, gitlab: null, forgejo: null, ready: null, balanced: null };
   out.github = seedOne(hub, { project, thread, snaps: [GITHUB_R1, GITHUB_R2], log });
   out.gitlab = seedOne(hub, { project, thread, snaps: [GITLAB_DRAFT], log });
   out.forgejo = seedOne(hub, { project, thread, snaps: [FORGEJO_MERGED], log });
   out.ready = seedOne(hub, { project, thread, snaps: [GITHUB_READY], log });
-  for (const k of ["github", "gitlab", "forgejo", "ready"]) log(`${out[k].name}: ${out[k].deliverable} (${out[k].revs.length} revision${out[k].revs.length === 1 ? "" : "s"}, ${out[k].source})`);
+  out.balanced = seedOne(hub, { project, thread, snaps: [GITHUB_BALANCED], log });
+  for (const k of ["github", "gitlab", "forgejo", "ready", "balanced"]) log(`${out[k].name}: ${out[k].deliverable} (${out[k].revs.length} revision${out[k].revs.length === 1 ? "" : "s"}, ${out[k].source})`);
 
   // The thread asks to merge the GitHub pull request: a pull request pre-flight approval that pins it.
   const title = `Merge ${GITHUB_R2.repo} #${GITHUB_R2.number}`;

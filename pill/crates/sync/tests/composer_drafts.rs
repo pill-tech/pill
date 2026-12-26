@@ -3,7 +3,8 @@
 //! given any, nor told that one went. So on every way a row reaches a
 //! screen: live, a catch-up from nothing (whole or in parts, with a working
 //! set or without, whoever dialled first), and one from a revision, answered
-//! from the copy or from the record.
+//! from the copy or from the record. Nor by what a command of another
+//! member's is answered.
 
 mod common;
 mod synth;
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use common::*;
 use synth::*;
-use pill_proto::client::{Have, Hello, WORKING_SET_FEATURE};
+use pill_proto::client::{ClientFrame, CommandFrame, FeedFrame, Have, Hello, WORKING_SET_FEATURE};
 use pill_proto::*;
 use pill_sync::Config;
 use serde_json::json;
@@ -196,4 +197,105 @@ async fn batches_held_behind_a_catch_up_are_each_members_own() {
         assert_eq!(last, if token == "ben" { vec!["ben-19".to_owned()] } else { Vec::new() }, "{token}");
     }
     hub.stop();
+}
+
+/// Sends `command` expecting `row` at `rev`, and gives its answer, with
+/// every frame that came up to it as it was sent.
+async fn answered(client: &mut Client, id: &str, command: &Command, expect: Option<(&RowRef, Revision)>) -> (FeedFrame, String) {
+    let json = serde_json::to_value(command).unwrap();
+    let expect = expect.map(|(row, rev)| Expect { row: row.clone(), rev }).into_iter().collect();
+    client.send(ClientFrame::Cmd(CommandFrame { id: id.into(), name: json["name"].as_str().unwrap().into(), args: json["args"].clone(), expect, raw: None })).await;
+    let (before, mut said) = (client.answers.len(), String::new());
+    while client.answers.len() == before {
+        let frame = client.next(Duration::from_secs(30)).await.unwrap_or_else(|| panic!("{id}: no answer"));
+        said.push_str(&serde_json::to_string(&frame).unwrap());
+    }
+    (client.answers[before].clone(), said)
+}
+
+/// A member's command that expects another's draft is refused, and tells
+/// nothing of it, not even whether there is one; and one that lets
+/// another's draft go is done without a word of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_answer_to_a_command_tells_of_another_members_draft() {
+    let dir = std::env::temp_dir().join(format!("pill-sync-drafts-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let record = Record::new(pill_record::SqliteStore::open(&path).unwrap());
+    let ann = record.owner().member().unwrap().clone();
+    let ben = MemberId::from_ulid(ulid(4_000_002));
+    // No command makes a second member.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) \
+             SELECT ?1, rev, created_rev, 0, json_set(body, '$.id', ?1, '$.role', 'member', '$.name', 'Ben'), revoked FROM r_member WHERE id = ?2",
+            rusqlite::params![ben.as_str(), ann.as_str()],
+        )
+        .unwrap();
+    let thread = record.thread(None, "Print run");
+    let keep = |who: &MemberId, words: &str| {
+        let command: Command = serde_json::from_value(json!({ "name": "composer_draft.put", "args": { "target": thread, "words": words, "client_updated_at": 1 } })).unwrap();
+        record.ok(Actor::Member { member: who.clone() }, command);
+    };
+    keep(&ann, "quokka-ann");
+    keep(&ben, "quokka-ben");
+    let (anns, bens) = (key(&ann, thread.as_str()), key(&ben, thread.as_str()));
+    let rev = |row: &RowRef| record.find::<ComposerDraftRow>(&row.id).unwrap().rev;
+    let (anns_rev, bens_rev) = (rev(&anns), rev(&bens));
+
+    let hub = Hub::over(record.clone(), Store::default(), Tokens::default(), quick(), None).await;
+    hub.tokens.pair("ben", &ben);
+    hub.level().await;
+    let mut client = Client::dial(hub.addr, hello("ben", Have::default(), (false, false))).await;
+    client.catch_up().await;
+    let rename = |title: &str| Command::ThreadRename(serde_json::from_value(json!({ "thread": thread, "title": title })).unwrap());
+
+    // Ann's, at the revision it is at, at another, and one never kept.
+    let at = record.rev();
+    let never = key(&ann, "new:home");
+    let mut told = Vec::new();
+    for (n, (row, guess)) in [(&anns, Revision::ZERO), (&anns, anns_rev), (&never, Revision::ZERO), (&never, anns_rev)].into_iter().enumerate() {
+        let (answer, said) = answered(&mut client, &format!("peek-{n}"), &rename("Peek"), Some((row, guess))).await;
+        assert!(!said.contains("quokka-ann") && !said.contains(ann.as_str()), "{said}");
+        let FeedFrame::Refused(refused) = answer else { panic!("{answer:?}") };
+        assert!(matches!(refused.rejected, Rejected::NotAllowed { .. }), "{refused:?}");
+        told.push((refused.reason, refused.rejected));
+    }
+    assert!(told.iter().all(|one| *one == told[0]), "told apart: {told:?}");
+    assert_eq!(record.rev(), at, "nothing was done");
+
+    // His own: given back where it moved, and held to where it has not.
+    let (answer, _) = answered(&mut client, "own-1", &rename("Behind"), Some((&bens, Revision::ZERO))).await;
+    assert!(matches!(&answer, FeedFrame::Refused(refused) if matches!(&refused.rejected, Rejected::Expect { current } if current.len() == 1 && current[0].row == bens && current[0].rev == bens_rev && current[0].now.is_some())), "{answer:?}");
+    let (answer, _) = answered(&mut client, "own-2", &rename("In step"), Some((&bens, bens_rev))).await;
+    assert!(matches!(answer, FeedFrame::Done(_)), "{answer:?}");
+
+    // The thread removed takes both drafts with it: Ben, who removed it, is
+    // told of his own alone.
+    let remove: Command = serde_json::from_value(json!({ "name": "thread.remove", "args": { "thread": thread } })).unwrap();
+    let (answer, mut said) = answered(&mut client, "remove", &remove, None).await;
+    let FeedFrame::Done(done) = &answer else { panic!("{answer:?}") };
+    assert!(!serde_json::to_string(&answer).unwrap().contains("composer_draft"), "{answer:?}");
+    assert!(record.find::<ComposerDraftRow>(&anns.id).is_none(), "the premise: hers went too");
+    let done = done.rev;
+    while client.rev < done {
+        said.push_str(&serde_json::to_string(&client.next(Duration::from_secs(30)).await.expect("the change")).unwrap());
+    }
+    assert!(!said.contains(&anns.id) && !said.contains("quokka-ann"), "{said}");
+    assert_eq!(told_last(&client), [went(&ben, thread.as_str())]);
+    assert!(client.broken.is_empty(), "{:?}", client.broken);
+    hub.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a screen was told of each draft last.
+fn told_last(client: &Client) -> Vec<(String, Option<String>)> {
+    let mut last = std::collections::BTreeMap::new();
+    for change in &client.changes {
+        if change.row_ref().kind == RowKind::ComposerDraft {
+            last.insert(change.row_ref().id, if let Change::Put { row: AnyRow::ComposerDraft(draft) } = change { Some(draft.words.clone()) } else { None });
+        }
+    }
+    last.into_iter().collect()
 }

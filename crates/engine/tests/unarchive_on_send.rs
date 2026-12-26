@@ -102,6 +102,7 @@ fn run_payload(message_id: &str) -> SessionCommandPayload {
         request: RunRequest {
             mcp: None,
             prompt: "back from the archive".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

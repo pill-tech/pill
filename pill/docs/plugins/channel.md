@@ -241,7 +241,10 @@ my-channel/
 - **settings**: what is not secret, with `kind` `text`, `url` or an address
   kind, and an optional `default`.
 - **permissions**: `network` (the hosts it may reach: `api.example.com`, or
-  `*.example.com` for names under it), `files` (outside its own folder), and
+  `*.example.com` for names under it; on ports 443 and 80, or the one it
+  names, `matrix.example.com:8448`; a service on the hub's own machine only
+  as `127.0.0.1` or `localhost`, on any port or the one named), `files`
+  (whole paths, or `~/...`, it may read outside its own folder), and
   the legacy `public_webhook` (it needs the hub's public webhook address;
   deprecated, left out by new plugins). The member
   approves these at install, as an ask; an update that asks for more is asked
@@ -432,7 +435,10 @@ hub), else to the channel's own line; with neither, its sends are refused
 `fetch_media` is how a file a plugin announced is fetched: **the plugin
 downloads it, through its own proxy, into `dest`**, a file the host made,
 and stops past `max_bytes`. The host checks what is in `dest` (a plain
-file, never more than `max_bytes`) before it stores it by content. The hub
+file, never a link or another name of a file elsewhere, never more than
+`max_bytes`) before it stores it by content. Likewise a part's `path`, and
+`set_profile_photo`'s, is a copy the host made for the plugin to read: gone
+once the call is answered. The hub
 never fetches an address a plugin gives, so a plugin cannot point the hub
 at anything, and `permissions.network` stays what bounds where files come
 from. A held sender's file is never fetched at all until the owner reveals
@@ -672,7 +678,8 @@ ship samples in `tests/webhook.json`:
    references. The hub runs it, never another machine.
 3. The host starts the program with an empty environment except `PATH`,
    `HOME` (its own folder), `TMPDIR`, `LANG`, `PILL_CHANNEL` and the proxy,
-   calls `configure`, then `health`.
+   held by the operating system to its own files and that proxy (see
+   [Security](#security)), calls `configure`, then `health`.
 4. It runs: sends, resolves, polls or streams (or, for a legacy plugin,
    takes webhooks); `received` is held by the debounce,
    then becomes a message for the record (`hub.channel_received`), which
@@ -683,7 +690,8 @@ ship samples in `tests/webhook.json`:
 5. If it dies, it is said to be failing (with its exit and last log line)
    and started again, a few times, waiting longer each time. One that cannot
    be started or refuses `configure` is said to be down until it starts.
-6. `stop`: it answers and exits; after 5 seconds it is ended.
+6. `stop`: it answers and exits; after 5 seconds it is ended. Whatever it
+   started ends with it, either way.
 
 Its first `health` answer is passed on to the record as well as each change
 after it.
@@ -730,10 +738,16 @@ fallback wait.
   `invalid_settings` and the setting in `invalid` when a `url` setting names
   an address the channel may not reach (whatever the plugin made of the 403);
   else `degraded` while the plugin says it works, and `failing` with
-  `plugin_failed` when it is in trouble as the host is refused. On this
-  version the
-  proxy is the enforcement for HTTP clients; a program that opens sockets
-  itself, ignoring the proxy, is not yet stopped by the operating system.
+  `plugin_failed` when it is in trouble as the host is refused.
+  The proxy looks the host up itself and reaches it only at a public
+  address, on the ports its entry allows; a tunnel (`CONNECT`) carries TLS
+  whose `server_name` is that very host, so plain `http://` goes as an
+  absolute-URI request, one to a connection, never through `CONNECT`
+  (Node's `fetch` tunnels it: use `https://`). A service on the hub's own
+  machine, approved as `127.0.0.1` or `localhost`, is held to none of these.
+  A program that opens sockets itself is stopped by the operating system on
+  Linux and macOS: no other address, no UDP, nothing to listen on. Windows
+  does not hold it yet.
   Install asks name every host, and review applies to custom plugins.
 - **Secrets** reach a plugin only in `configure`, in memory. The record holds
   only their names. A legacy webhook secret stays in the host to verify
@@ -748,7 +762,13 @@ fallback wait.
   sniffed from their bytes, the declared type kept beside it. A held
   sender's files are fetched only when the owner reveals one, into
   quarantine.
-- **Files**: it runs in its package's folder with its own folder as `HOME`.
+- **Files**: it runs in its package's folder with its own folder as `HOME`,
+  the one place it writes (`TMPDIR` is in it; `/tmp` is not its). It reads
+  that, its package, the system's folders and the `PATH`'s, and
+  `permissions.files` (whole paths, or `~/...`; one with `..` in it is
+  refused); not the hub's data by any name, a link's among them, nor the rest
+  of the person's home. On Linux it cannot start a session or a process group
+  of its own (`setsid`, `setpgid`): it and all it starts end together.
 
 ## How the agent writes on each channel
 

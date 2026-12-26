@@ -1,0 +1,7 @@
+# A change to a workflow, or to a script the workflows run to set up a job,
+# runs with CI's and the releases' own access: its owner reviews it, and any
+# change to the two tests that hold the workflows to their rules.
+/.github/ @Abdullah1738
+/pill/scripts/ci/ @Abdullah1738
+/pill/scripts/tests/ci-security.sh @Abdullah1738
+/pill/scripts/tests/release-workflows.sh @Abdullah1738

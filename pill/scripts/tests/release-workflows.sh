@@ -205,6 +205,9 @@ for name in rebuilt:
     assert "          path: rebuild/source\n" in jobs[name].text and "working-directory: rebuild/source" in jobs[name].text, name
 for name in ("rebuild", "rebuild-macos"):
     assert 'export CARGO_HOME="$RUNNER_TEMP/cargo-rebuild" RUSTUP_HOME="$RUNNER_TEMP/rustup-rebuild"' in jobs[name].text, name
+    # Its rustup too, the pinned one, not the runner's.
+    assert "\n          bash rebuild/source/pill/scripts/ci/setup-rust.sh --own-rustup" in jobs[name].text, name
+assert "rustup.rs" not in text, "rustup's unpinned installer"
 for name in built:
     assert "rebuild/source" not in jobs[name].text and "cargo-rebuild" not in jobs[name].text, name
 # What build-release.sh is given is the same on both sides.
@@ -216,8 +219,9 @@ for a, b in (("build", "rebuild"), ("build-macos", "rebuild-macos"), ("package-m
     assert given(a) == given(b), (a, b)
     # Clean and reproducible: no cache, no knob that makes it otherwise.
     for name in (a, b):
+        said = jobs[name].text.replace("          package-manager-cache: false\n", "")  # setup-node's own, turned off
         for word in ("actions/cache", "sccache", "SCCACHE", "RUSTC_WRAPPER", "PILL_RELEASE_MODE", "PILL_MACOS_ARCHES", "LIBKRUN_CACHE", "libkrun-cache", "cache:", "PILL_ALLOW_MISSING_PROVIDER_SECRETS"):
-            assert word not in jobs[name].text, f"{name}: {word}"
+            assert word not in said, f"{name}: {word}"
 # Every leg that compiles builds pill-vm-net, and not every runner has Go.
 for name, at in (("build", ""), ("build-macos", ""), ("rebuild", "rebuild/source/"), ("rebuild-macos", "rebuild/source/")):
     assert f"\n          bash {at}pill/scripts/ci/setup-go.sh\n" in jobs[name].text, f"{name} installs no Go"

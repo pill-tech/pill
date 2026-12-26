@@ -456,6 +456,222 @@ fn his_no_or_an_answer_taken_back_carries_no_word_and_his_yes_does() {
     assert!(row(&w, &talk).directed_by.is_some(), "his yes steered in carries his word");
 }
 
+/// An ask of `talk`'s with one choice, `part`, of these options: the ask.
+fn choice_ask(w: &mut World, talk: &ThreadId, part: &str, title: &str, options: &[&str]) -> AskId {
+    let options: Vec<_> = options.iter().map(|id| serde_json::json!({ "id": id, "label": format!("Answer {id}"), "consequence": "As it says." })).collect();
+    let parts = serde_json::json!([{ "id": part, "kind": "choice", "question": "Which one?", "options": options }]);
+    raised(&w.ok(World::agent(talk), command("ask.raise", serde_json::json!({ "title": title, "context": "An agent asks the member to pick one of these before it goes on.", "parts": parts }))))
+}
+
+/// The member's pick on it.
+fn picks(w: &mut World, ask: &AskId, part: &str, option: &str) {
+    w.ok(w.member(), command("ask.answer", serde_json::json!({ "ask": ask, "part": part, "value": { "kind": "chosen", "options": [option] } })));
+}
+
+/// A card's share as the hub's gate asks it (`cards::approval_ask`).
+const SHARE: [&str; 4] = ["allow_once", "always", "in_app_only", "decline"];
+
+/// With no word of his, `talk`'s turn has blanket sharing, and any other
+/// setting, asked of him.
+fn nothing_unasked(w: &mut World, project: &ProjectId, talk: &ThreadId, how: &str) {
+    for setting in [command("card.set_public_links", serde_json::json!({ "project": project, "allow": true })), timezone("Asia/Dubai")] {
+        let set = w.ok(World::agent(talk), setting);
+        assert!(asked(&set), "{how}: applied unasked: {:?}", set.output);
+    }
+    assert!(!w.store.find::<Project>(project.as_str()).unwrap().unwrap().settings.allow_public_pill_links, "{how}: blanket sharing came on");
+    assert_eq!(row(w, talk).directed_by, None, "{how}");
+}
+
+/// The member's answer to a card's share says what becomes of that card and
+/// nothing more: whichever he picks, a *Decline* above all, the asker's next
+/// turn has none of his word, so blanket sharing, and any other setting, is
+/// asked of him as before. So it is where his answer is steered into the
+/// turn that asked. Another question's answer carries his word as ever.
+#[test]
+fn an_answer_to_a_cards_share_hands_the_asker_no_word() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    let talk = w.discussion(&p, "Press kit");
+    let worker = w.thread(Some(&p), "Quotes");
+    let begins = |w: &mut World| {
+        w.ok(World::agent(&worker), send(&talk, "Share the numbers"));
+        woken(w, &talk);
+        assert_eq!(row(w, &talk).directed_by, None, "the premise: no word of his");
+    };
+    for option in SHARE {
+        // The turn that asked is over: his answer wakes the next.
+        begins(&mut w);
+        let ask = choice_ask(&mut w, &talk, "share", &format!("Share it, {option}?"), &SHARE);
+        ended(&mut w, &talk);
+        picks(&mut w, &ask, "share", option);
+        assert!(row(&w, &talk).queued.iter().all(|m| m.directed_by.is_none()), "{option}: {:?}", row(&w, &talk).queued);
+        woken(&mut w, &talk);
+        nothing_unasked(&mut w, &p, &talk, option);
+        ended(&mut w, &talk);
+        // It still runs: his answer is steered into it.
+        begins(&mut w);
+        let ask = choice_ask(&mut w, &talk, "share", &format!("Share it now, {option}?"), &SHARE);
+        picks(&mut w, &ask, "share", option);
+        nothing_unasked(&mut w, &p, &talk, &format!("{option}, steered in"));
+        ended(&mut w, &talk);
+    }
+    // A Home thread's share offers no *Always*: the same.
+    begins(&mut w);
+    let ask = choice_ask(&mut w, &talk, "share", "Share it from Home?", &["allow_once", "in_app_only", "decline"]);
+    ended(&mut w, &talk);
+    picks(&mut w, &ask, "share", "allow_once");
+    woken(&mut w, &talk);
+    nothing_unasked(&mut w, &p, &talk, "with no Always");
+    ended(&mut w, &talk);
+
+    // A choice that is no card's share: his answer carries his word.
+    begins(&mut w);
+    let ask = choice_ask(&mut w, &talk, "city", "Which city?", &["dubai", "lisbon"]);
+    ended(&mut w, &talk);
+    picks(&mut w, &ask, "city", "dubai");
+    woken(&mut w, &talk);
+    assert!(row(&w, &talk).directed_by.is_some(), "another question's answer is his word");
+}
+
+/// His own instruction to a turn stands through his answer to a share it
+/// asks, and through that answer taken back: neither gave it, so neither
+/// takes it.
+#[test]
+fn an_answer_to_a_cards_share_leaves_his_own_instruction_as_it_was() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    // Its asks are his to answer, as a card's share always is.
+    let lead = w.discussion(&p, "Lead");
+    his_turn(&mut w, &lead, "Set the time zone to Dubai, and share the numbers");
+    let his = row(&w, &lead).directed_by;
+    assert!(his.is_some(), "the premise: his word");
+    let ask = choice_ask(&mut w, &lead, "share", "Share the numbers?", &SHARE);
+    picks(&mut w, &ask, "share", "decline");
+    assert_eq!(row(&w, &lead).directed_by, his, "answered");
+    w.ok(w.member(), Command::AskTakeBack(AskTakeBack { ask, part: "share".into() }));
+    assert_eq!(row(&w, &lead).directed_by, his, "taken back");
+    let set = w.ok(World::agent(&lead), timezone("Asia/Dubai"));
+    assert!(!asked(&set), "what he told it to do: {:?}", set.output);
+}
+
+/// A card's share stays as the gate raised it: neither the thread that
+/// asked nor the member changes its words, its choices or its parts. Nor is
+/// another ask made into one.
+#[test]
+fn a_cards_share_is_never_rewritten_nor_is_another_ask_made_into_one() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    let talk = w.discussion(&p, "Press kit");
+    let choice = |id: &str, options: &[&str]| {
+        let options: Vec<_> = options.iter().map(|id| serde_json::json!({ "id": id, "label": format!("Answer {id}"), "consequence": "As it says." })).collect();
+        serde_json::json!({ "id": id, "kind": "choice", "question": "Shall it go?", "options": options })
+    };
+    let comment = serde_json::json!({ "id": "comment", "kind": "text", "question": "Anything to add?", "required": false });
+    let kept = |w: &World, ask: &AskId| w.store.find::<Ask>(ask.as_str()).unwrap().unwrap();
+    let update = |ask: &AskId, change: serde_json::Value| {
+        let mut args = serde_json::json!({ "ask": ask, "reason": "Said plainer." });
+        args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        command("ask.update", args)
+    };
+    let share = choice_ask(&mut w, &talk, "share", "Share the numbers?", &SHARE);
+    let was = kept(&w, &share);
+    let brief = serde_json::json!({ "context": "An agent asks the member about something else entirely before it goes on." });
+    for (how, change) in [
+        ("a fifth choice", serde_json::json!({ "replace_parts": [choice("share", &["allow_once", "always", "in_app_only", "decline", "later"])] })),
+        ("a choice taken out", serde_json::json!({ "replace_parts": [choice("share", &["allow_once", "decline"])] })),
+        ("the same choices, said otherwise", serde_json::json!({ "replace_parts": [choice("share", &SHARE)] })),
+        ("another part", serde_json::json!({ "add_parts": [comment] })),
+        ("the share swapped for another part", serde_json::json!({ "remove_parts": ["share"], "add_parts": [comment] })),
+        ("its title", serde_json::json!({ "title": "Nothing to see" })),
+        ("its context", serde_json::json!({ "brief": brief })),
+    ] {
+        for actor in [World::agent(&talk), w.member()] {
+            let no = w.refused(actor, update(&share, change.clone()));
+            assert!(no.to_string().contains("stays as it was raised"), "{how}: {no}");
+        }
+        assert_eq!(kept(&w, &share), was, "{how}");
+    }
+    // Another ask is still its asker's to change, but never into a share.
+    let city = choice_ask(&mut w, &talk, "city", "Which city?", &["dubai", "lisbon"]);
+    for id in ["share", " share "] {
+        let no = w.refused(World::agent(&talk), update(&city, serde_json::json!({ "add_parts": [choice(id, &["allow_once", "decline"])] })));
+        assert!(no.to_string().contains("raised in an ask of its own"), "{no}");
+    }
+    w.ok(World::agent(&talk), update(&city, serde_json::json!({ "replace_parts": [choice("city", &["dubai", "lisbon", "porto"])], "add_parts": [comment] })));
+    assert_eq!(kept(&w, &city).parts.len(), 2);
+}
+
+/// Whatever an ask to share a card holds, no answer on it is his word: not
+/// with a choice more or fewer than the gate offers, not in words, and not
+/// another part answered after his *Decline*. On any other ask it is.
+#[test]
+fn no_answer_on_an_ask_to_share_a_card_is_his_word_whatever_it_holds() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    let talk = w.discussion(&p, "Press kit");
+    let worker = w.thread(Some(&p), "Quotes");
+    let begins = |w: &mut World| {
+        w.ok(World::agent(&worker), send(&talk, "Share the numbers"));
+        woken(w, &talk);
+        assert_eq!(row(w, &talk).directed_by, None, "the premise: no word of his");
+    };
+    for (how, options) in [("a fifth choice", &["allow_once", "always", "in_app_only", "decline", "later"][..]), ("no Keep in-app", &["allow_once", "always", "decline"][..])] {
+        begins(&mut w);
+        let ask = choice_ask(&mut w, &talk, "share", &format!("Share it, with {how}?"), options);
+        ended(&mut w, &talk);
+        picks(&mut w, &ask, "share", "decline");
+        woken(&mut w, &talk);
+        nothing_unasked(&mut w, &p, &talk, how);
+        ended(&mut w, &talk);
+    }
+    let words = |ask: &AskId, part: &str| command("ask.answer", serde_json::json!({ "ask": ask, "part": part, "value": { "kind": "text", "text": "Not this one, ask me next week" } }));
+    begins(&mut w);
+    let ask = choice_ask(&mut w, &talk, "share", "Share it, in words?", &SHARE);
+    ended(&mut w, &talk);
+    w.ok(w.member(), words(&ask, "share"));
+    woken(&mut w, &talk);
+    nothing_unasked(&mut w, &p, &talk, "in words");
+    ended(&mut w, &talk);
+
+    // A part beside the choice, answered once the ask is settled.
+    let two = |w: &mut World, part: &str, title: &str, options: &[&str]| {
+        let options: Vec<_> = options.iter().map(|id| serde_json::json!({ "id": id, "label": format!("Answer {id}"), "consequence": "As it says." })).collect();
+        let parts = serde_json::json!([{ "id": part, "kind": "choice", "question": "Which one?", "options": options }, { "id": "comment", "kind": "text", "question": "Anything to add?", "required": false }]);
+        raised(&w.ok(World::agent(&talk), command("ask.raise", serde_json::json!({ "title": title, "context": "An agent asks the member to pick one of these before it goes on.", "parts": parts }))))
+    };
+    for (part, options, pick, his) in [("share", &SHARE[..], "decline", false), ("city", &["dubai", "lisbon"][..], "dubai", true)] {
+        begins(&mut w);
+        let ask = two(&mut w, part, &format!("Which {part}?"), options);
+        ended(&mut w, &talk);
+        picks(&mut w, &ask, part, pick);
+        woken(&mut w, &talk);
+        ended(&mut w, &talk);
+        begins(&mut w);
+        ended(&mut w, &talk);
+        w.ok(w.member(), words(&ask, "comment"));
+        woken(&mut w, &talk);
+        assert_eq!(row(&w, &talk).directed_by.is_some(), his, "{part}: the part beside it");
+        if !his {
+            nothing_unasked(&mut w, &p, &talk, "the part beside it");
+        }
+        ended(&mut w, &talk);
+    }
+
+    // Answered together, then the part beside the share taken back: it gave
+    // his turn nothing, so his own instruction stands.
+    let lead = w.discussion(&p, "Lead");
+    his_turn(&mut w, &lead, "Set the time zone to Dubai, and share the numbers");
+    let own = row(&w, &lead).directed_by;
+    assert!(own.is_some(), "the premise: his word");
+    let options: Vec<_> = SHARE.iter().map(|id| serde_json::json!({ "id": id, "label": format!("Answer {id}"), "consequence": "As it says." })).collect();
+    let parts = serde_json::json!([{ "id": "share", "kind": "choice", "question": "Which one?", "options": options }, { "id": "comment", "kind": "text", "question": "Anything to add?", "required": false }]);
+    let ask = raised(&w.ok(World::agent(&lead), command("ask.raise", serde_json::json!({ "title": "Share the numbers?", "context": "An agent asks the member to pick one of these before it goes on.", "parts": parts }))));
+    picks(&mut w, &ask, "share", "decline");
+    w.ok(w.member(), words(&ask, "comment"));
+    w.ok(w.member(), Command::AskTakeBack(AskTakeBack { ask, part: "comment".into() }));
+    assert_eq!(row(&w, &lead).directed_by, own, "taken back");
+}
+
 /// PoC-D (Review 1): a local job a thread starts on the member's word
 /// wakes it when it ends, carrying his word back to that thread alone.
 #[test]
@@ -1972,4 +2188,213 @@ fn a_provider_waited_on_stays_and_its_settled_waits_go_with_it() {
     w.ok(w.member(), remove());
     assert!(w.store.find::<Provider>("deciders").unwrap().is_none());
     assert_eq!(waits(&w), 0, "no wait is left on a provider that is gone");
+}
+
+// ------------- A sandbox provider's name across a wall (`itm_01MAQAS1892G4PYAET9PV8DSTD`)
+
+/// An id no sandbox provider has.
+const NO_PROVIDER: &str = "sbx_01JD0000000000000000000099";
+
+fn only(project: &ProjectId) -> Option<Reach> {
+    Some(Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, ..Reach::nowhere() })
+}
+
+/// An integrated provider called `name` that runs threads, serving every
+/// work until [`reaches_only`] says otherwise.
+fn lab(w: &mut World, plugin: &str, name: &str) -> SandboxProviderId {
+    w.ok(w.member(), command("sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": plugin, "name": name })));
+    let added = sandbox_providers(w).into_iter().find(|p| p.name == name).expect("the premise: a provider");
+    assert!(added.supports_threads() && added.reach.is_none(), "the premise: it runs threads, for every work");
+    added.id
+}
+
+fn reaches_only(w: &mut World, provider: &SandboxProviderId, reach: Option<Reach>) {
+    w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::SandboxProvider { provider: provider.clone() }, reach, force: true }));
+}
+
+/// A project in a sealed compartment of its own, and a thread in it.
+fn sealed_project(w: &mut World, name: &str) -> (ProjectId, ThreadId) {
+    let project = w.project(name);
+    let sealed: CompartmentId = made(&w.ok(w.member(), command("compartment.create", serde_json::json!({ "name": name, "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", serde_json::json!({ "project": project, "compartment": sealed })));
+    let thread = w.thread(Some(&project), "Client work");
+    (project, thread)
+}
+
+/// All a thread reads back of the ask its `command` raises: its title, then
+/// what each part says it is now, would be, and the blocks it is reviewed by.
+fn ask_read(w: &mut World, thread: &ThreadId, command: Command) -> String {
+    let name = command.name();
+    let applied = w.ok(World::agent(thread), command);
+    assert!(asked(&applied), "{name}: {:?}", applied.output);
+    let ask = w.ask(&raised(&applied));
+    let mut read = vec![ask.title.clone(), serde_json::to_string(&ask.blocks).unwrap()];
+    for part in &ask.parts {
+        let PartSpec::Change { before, after, .. } = &part.spec else { panic!("{name}: {:?}", part.spec) };
+        read.extend([format!("before: {before}"), format!("after: {after}"), serde_json::to_string(&part.blocks).unwrap()]);
+    }
+    read.join("\n")
+}
+
+/// Each setting that says a sandbox provider it is given, naming `it`.
+fn naming(project: &ProjectId, shared: &SandboxProviderId, it: &str) -> Vec<(&'static str, Command)> {
+    let (one, chain, chain_last) = (format!("sandbox:{it}"), format!("sandbox:{it},{shared}"), format!("sandbox:{shared},{it}"));
+    let mut all = vec![
+        ("reordered", command("sandbox_provider.reorder", serde_json::json!({ "providers": [it] }))),
+        ("another's new name", provider_update(shared, serde_json::json!({ "name": it }))),
+    ];
+    for target in [one, chain, chain_last] {
+        all.push(("where new runs start", command("workspace.set_target", serde_json::json!({ "target": target }))));
+        all.push(("where a project runs", command("project.set_target", serde_json::json!({ "project": project, "target": target }))));
+        all.push(("where its discussions run", command("project.set_discussion_target", serde_json::json!({ "project": project, "target": target }))));
+    }
+    all
+}
+
+/// The ask a thread raises reads the same, byte for byte, for a sandbox
+/// provider that does not cover its work as for one that is not there:
+/// another open project's, a sealed compartment's, and, from inside a
+/// sealed compartment, every open project's and another compartment's. One
+/// that covers it, or that has no reach of its own, is named.
+#[test]
+fn a_sandbox_provider_past_the_threads_reach_is_asked_about_as_one_not_there() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let office = w.project("The office move");
+    let open = w.thread(Some(&launch), "Print quotes");
+    let (client_a, sealed) = sealed_project(&mut w, "Client A");
+    let (client_b, _) = sealed_project(&mut w, "Client B");
+    let shared = lab(&mut w, "boat.dev", "Shared lab");
+    let walled = lab(&mut w, "e2b.dev", "Walled lab");
+    for (what, thread, project, reach, told) in [
+        ("open, another open project's", &open, &launch, only(&office), false),
+        ("open, a sealed compartment's", &open, &launch, only(&client_a), false),
+        ("sealed, every open project's", &sealed, &client_a, Some(Reach::everywhere()), false),
+        ("sealed, an open project's", &sealed, &client_a, only(&office), false),
+        ("sealed, another compartment's", &sealed, &client_a, only(&client_b), false),
+        ("open, its own project's", &open, &launch, only(&launch), true),
+        ("open, every open project's", &open, &launch, Some(Reach::everywhere()), true),
+        ("sealed, its own project's", &sealed, &client_a, only(&client_a), true),
+    ] {
+        reaches_only(&mut w, &walled, reach);
+        for ((setting, naming_it), (_, naming_none)) in naming(project, &shared, walled.as_str()).into_iter().zip(naming(project, &shared, NO_PROVIDER)) {
+            let (it, none) = (ask_read(&mut w, thread, naming_it), ask_read(&mut w, thread, naming_none));
+            assert!(!none.contains("Walled lab"), "{what}, {setting}: {none}");
+            if told {
+                assert!(it.contains("Walled lab"), "{what}, {setting}: one that covers it goes unnamed: {it}");
+            } else {
+                assert_eq!(it, none, "{what}, {setting}: told apart from one not there");
+            }
+        }
+    }
+    // One with no reach of its own serves every work, sealed included.
+    for (thread, project) in [(&open, &launch), (&sealed, &client_a)] {
+        for (setting, naming_it) in naming(project, &walled, shared.as_str()) {
+            let it = ask_read(&mut w, thread, naming_it);
+            assert!(it.contains("Shared lab"), "{setting}: {it}");
+        }
+    }
+}
+
+/// What a setting is now is kept the same way: where new runs start, and
+/// (from an open thread, which sees another open project) that project's
+/// runs and discussions and its role's threads, set to a provider past the
+/// thread's reach, read as set to one since removed. (A provider is never
+/// narrowed away from a project or a role set to it, so a thread's own
+/// project is never set to one past its reach.)
+#[test]
+fn a_target_set_to_a_sandbox_provider_past_the_threads_reach_reads_as_one_removed() {
+    // The asks of a thread (sealed or open) clearing each target it may ask
+    // about, all naming one provider that reaches the other project and,
+    // where `covers`, the thread's own; removed first where `removed`.
+    let reads = |inside: bool, covers: bool, chain: bool, removed: bool| -> Vec<String> {
+        let mut w = World::new();
+        let office = w.project("The office move");
+        let (project, thread) = if inside {
+            sealed_project(&mut w, "Client A")
+        } else {
+            let project = w.project("Spring launch");
+            let thread = w.thread(Some(&project), "Print quotes");
+            (project, thread)
+        };
+        let shared = lab(&mut w, "boat.dev", "Shared lab");
+        let walled = lab(&mut w, "e2b.dev", "Walled lab");
+        let projects = if covers { vec![office.clone(), project] } else { vec![office.clone()] };
+        reaches_only(&mut w, &walled, Some(Reach { projects: ProjectReach::Only { projects }, ..Reach::nowhere() }));
+        let target = if chain { format!("sandbox:{walled},{shared}") } else { format!("sandbox:{walled}") };
+        let role: RoleId = made(&w.ok(w.member(), command("role.create", serde_json::json!({ "scope": { "kind": "project", "project": office }, "name": "Movers", "target": target }))));
+        let set = |target: Option<&str>| {
+            [
+                command("workspace.set_target", serde_json::json!({ "target": target })),
+                command("project.set_target", serde_json::json!({ "project": office, "target": target })),
+                command("project.set_discussion_target", serde_json::json!({ "project": office, "target": target })),
+            ]
+        };
+        for setting in set(Some(&target)) {
+            w.ok(w.member(), setting);
+        }
+        if removed {
+            w.ok(w.member(), command("sandbox_provider.remove", serde_json::json!({ "provider": walled })));
+            assert_eq!(w.store.find::<Role>(role.as_str()).unwrap().unwrap().target, Some(target.parse().unwrap()), "the premise: the target is kept");
+        }
+        let clear_role = command("role.update", serde_json::json!({ "role": role, "clear": ["target"] }));
+        // A sealed thread sees no open project: the workspace's alone.
+        let asks = if inside { 1 } else { 4 };
+        set(None).into_iter().chain([clear_role]).take(asks).map(|clearing| ask_read(&mut w, &thread, clearing)).collect()
+    };
+    for inside in [false, true] {
+        let gone = reads(inside, false, false, true);
+        assert!(gone.iter().all(|read| read.contains("A a provider's sandbox")), "sealed {inside}: {gone:?}");
+        assert_eq!(reads(inside, false, false, false), gone, "sealed {inside}: told apart from one removed");
+        for read in reads(inside, true, false, false) {
+            assert!(read.contains("A Walled lab sandbox"), "sealed {inside}: one that covers it goes unnamed: {read}");
+        }
+        // A list drops a provider removed (`targets::sandbox_provider_gone`),
+        // so none is left naming one: said in the words one not there has.
+        for read in reads(inside, false, true, false) {
+            assert!(!read.contains("Walled lab") && read.contains("A sandbox: a provider, else Shared lab"), "sealed {inside}: {read}");
+        }
+        for read in reads(inside, true, true, false) {
+            assert!(read.contains("A sandbox: Walled lab, else Shared lab"), "sealed {inside}: {read}");
+        }
+    }
+}
+
+/// A role in another open project, made or changed to run in that project's
+/// own provider: the member is asked, and the thread asking, past that
+/// provider's reach, reads it as one not found. (An id that is not there is
+/// refused before anything is asked, so no ask names one: `plain`'s own
+/// tests hold the two to the same words.)
+#[test]
+fn a_role_of_another_project_never_names_its_sandbox_provider_to_a_thread_outside_it() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let office = w.project("The office move");
+    let shared = lab(&mut w, "boat.dev", "Shared lab");
+    let walled = lab(&mut w, "e2b.dev", "Walled lab");
+    let scope = serde_json::json!({ "kind": "project", "project": office });
+    let role: RoleId = made(&w.ok(w.member(), command("role.create", serde_json::json!({ "scope": scope, "name": "Movers" }))));
+    let outside = w.thread(Some(&launch), "Print quotes");
+    for (reach, told) in [(only(&office), false), (Some(Reach::everywhere()), true), (None, true)] {
+        match reach {
+            Some(reach) => reaches_only(&mut w, &walled, Some(reach)),
+            None => {
+                w.ok(w.member(), Command::ReachSet(ReachSet { inherit: true, target: ReachTarget::SandboxProvider { provider: walled.clone() }, reach: None, force: true }));
+            }
+        }
+        for (target, words) in [
+            (format!("sandbox:{walled}"), "one not found sandbox"),
+            (format!("sandbox:{walled},{shared}"), "one not found, then Shared lab"),
+        ] {
+            for asking in [
+                command("role.create", serde_json::json!({ "scope": scope, "name": "Packers", "target": target })),
+                command("role.update", serde_json::json!({ "role": role, "target": target })),
+            ] {
+                let name = asking.name();
+                let read = ask_read(&mut w, &outside, asking);
+                assert_eq!(read.contains("Walled lab"), told, "{name} to {target}: {read}");
+                assert_eq!(read.contains(words), !told, "{name} to {target}: {read}");
+            }
+        }
+    }
 }

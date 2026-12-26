@@ -12,11 +12,13 @@
 //! are answered as any other. What is gated is what the app shows, and so
 //! what it asks for. An agent's tools that would make what no screen shows
 //! may ask the same list (`WayIn::offers_feature` in the hub), as
-//! `media_renders`' and `pill_link_cards`' do; a pull request card's are not
-//! offered at all (`pill_hub::Config::withheld_tools`); and a feature the hub
-//! acts on by itself asks it in its own code: `web_deploy_release` keeps no
-//! deploy and refuses its commands where it is not offered
-//! (`integrations::web_deploy`).
+//! `media_renders`', `pill_link_cards`' and `outward_email_cal_drafts`' do; a
+//! pull request card's are not offered at all
+//! (`pill_hub::Config::withheld_tools`); and a feature the hub acts on by
+//! itself asks it in its own code: `web_deploy_release` keeps no deploy and
+//! refuses its commands where it is not offered
+//! (`integrations::web_deploy`), and `vault_sync_dashlane` finds, adds and
+//! syncs no Dashlane source (`vault_sync`).
 //!
 //! The app's copy of the ids is `client/app/src/features.ts`; its tests hold
 //! the two alike.
@@ -144,12 +146,18 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
     hidden("terminal", "Terminal: a screen of its own, and its launchers"),
     hidden("vault_sync_ui", "Password manager sync in Settings, Vault"),
+    // The hub waits for it too: where it is unsaid, Dashlane is neither found,
+    // added nor synced (`pill-hub`'s `vault_sync::DASHLANE_FEATURE`).
+    hidden("vault_sync_dashlane", "Dashlane password manager sync (gated until live E2E passes)"),
     // Its agents' tools wait for it too: a hub that does not say it names no
     // lease in `job_start` or `integration_exec`, and takes none.
     redpill("vault_lease", "Bitwarden & OpenBao single-item secret lease & per-lease inbox unlock (NI-W4)"),
     // Said too, whatever is said here, by a hub with one set: a locked vault
     // always has the screens that open it.
     redpill("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item"),
+    // The hub holds its tool, commands and read to this too: unsaid, no
+    // thread is offered `secret_store`, and one sent is refused.
+    hidden("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
@@ -166,6 +174,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Its agents' tools wait for it too: a hub that does not say it refuses
     // `media_render_*` and a `working_asset` commit (`WayIn::offers_feature`).
     stable("media_renders", "Metered media and 3D renders, followed as they run (NI-W7)"),
+    // What the hub does waits for it too (`WayIn::offers_feature`): a hub that
+    // does not say it holds no mail or invite for Inbox, and refuses
+    // `integration_outward_send`. An agent sends there as before NI-W5, and
+    // the app draws the draft's card from then.
+    redpill("outward_email_cal_drafts", "Email & calendar editable outward draft Inbox card and send gate (NI-W5)"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread
@@ -184,6 +197,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
     hidden("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
+    // The hub acts on it by itself: only where it is said does it ask its
+    // machines for the folders besides a harness's own
+    // (`wire::LookAround::more_sessions`).
+    hidden("onboarding_memory_import", "Past sessions imported to Memory from the setup guide, those in a harness's other folders and other apps' too"),
     // Whole, but with no e-signature integration to connect: DocuSign's was
     // taken out. Read through `deliverables.signature_status`
     // ([`crate::reads::SIGNATURE_STATUS_READ`]).
@@ -193,6 +210,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("onboarding_permissions", "The setup guide's Permissions step, on the Mac Pill runs on"),
     // The app alone: a new thread's first message, written and not sent.
     redpill("settings_search_ask_agent", "A search of Settings handed to an agent, in a new thread not sent until Start"),
+    // The app's alone: nothing is asked of the hub for either.
+    redpill("deliverable_image_compare_slider", "Two revisions of a picture compared under one divider"),
+    redpill("deliverable_thread_stepper", "A thread's files stepped through, one after another, while one is Expanded"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -398,6 +418,46 @@ mod tests {
         for channel in [Stable, Redpill] {
             let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:oauth_loopback_capture");
             assert!(!says(None) && !says(Some("redpill")) && says(Some("oauth_loopback_capture")), "{channel:?}");
+        }
+    }
+
+    /// The two are lived with on Redpill first: a public build says neither
+    /// unless told to, and each is told apart from the other.
+    #[test]
+    fn a_deliverables_slider_and_stepper_are_offered_by_a_redpill_build_and_no_public_one() {
+        const BOTH: [&str; 2] = ["deliverable_image_compare_slider", "deliverable_thread_stepper"];
+        let offers = |version: &str, told: Option<&str>, id: &str| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+        for (id, other) in [(BOTH[0], BOTH[1]), (BOTH[1], BOTH[0])] {
+            assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill), "{id}");
+            assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&format!("-{id}")), id), "{id}");
+            assert!(!offers("1.0.0", None, id) && offers("1.0.0", Some(id), id) && !offers("1.0.0", Some(other), id), "{id}");
+        }
+    }
+
+    /// Hidden until it has been run against a live Dashlane account: no
+    /// build says it unless told to by name, password manager sync on or not.
+    #[test]
+    fn dashlane_sync_is_hidden_on_every_track() {
+        let at = |id: &str| PRODUCT_FEATURES.iter().position(|feature| feature.id == id).expect("in the table");
+        assert_eq!(PRODUCT_FEATURES[at("vault_sync_dashlane")].stage, FeatureStage::Hidden);
+        assert_eq!(at("vault_sync_dashlane"), at("vault_sync_ui") + 1);
+        for channel in [Stable, Redpill] {
+            let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:vault_sync_dashlane");
+            assert!(!says(None) && !says(Some("redpill")) && !says(Some("vault_sync_ui")), "{channel:?}");
+            assert!(says(Some("vault_sync_ui,vault_sync_dashlane")), "{channel:?}");
+        }
+    }
+
+    /// Until it has been lived with on Redpill, a public build never offers
+    /// the outward draft's card nor holds a send for it, unless told to.
+    #[test]
+    fn outward_drafts_are_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:outward_email_cal_drafts");
+        for redpill in ["0.1.1-redpill.1", "0.1.1-redpill.50", "1.0.1-redpill.2"] {
+            assert!(offers(redpill, None) && !offers(redpill, Some("-outward_email_cal_drafts")), "{redpill}");
+        }
+        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("outward_email_cal_drafts")), "{public}");
         }
     }
 

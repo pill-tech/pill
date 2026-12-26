@@ -1345,13 +1345,17 @@ pub(crate) fn node_reported(ctx: &mut Ctx, a: &NodeReported) -> R<Output> {
         Some(host) => row.vm.fitted_to(host, row.vm.max_vms != pill_proto::vm::VM_MAX_VMS, row.vm.cpus != pill_proto::vm::VM_CPUS),
         None => row.vm,
     };
+    // Where its threads' own folders are, as it says now: one it no longer
+    // says, or one not taken, is none.
+    let threads_dir = a.threads_dir.as_deref().and_then(pill_proto::threads_dir_ok);
     // A machine that joined by a token is given its place once it has said
     // it is no provider's sandbox, unless it is the hub's own machine.
     let local = workspace(ctx)?.local_node;
     let place_now = !row.placed && !row.revoked && sandbox.is_none() && row.agent_managed.is_none() && local.as_ref() != Some(&row.id);
-    if (os.is_empty() || row.os == os) && sandbox == row.sandbox && capacity == row.capacity && vm == row.vm && !place_now {
+    if (os.is_empty() || row.os == os) && sandbox == row.sandbox && capacity == row.capacity && vm == row.vm && threads_dir == row.threads_dir && !place_now {
         return skipped("it is that already");
     }
+    row.threads_dir = threads_dir;
     let fitted = vm != row.vm;
     row.vm = vm;
     if !os.is_empty() {
@@ -1587,13 +1591,13 @@ fn provider_job_limits(all: &mut SandboxJobLimits, provider: &SandboxProviderId,
     Ok(changed)
 }
 
-/// A provider's max job size, GPUs and macOS changed as `a` asks, each
-/// checked against what it has: a size or GPU it names, numbers within its
-/// own ceilings, GPUs and macOS only where it has them. An empty name or 0 is its
-/// default again. The names of those that changed.
-fn provider_sizing(p: &mut SandboxProvider, a: &SandboxProviderUpdate) -> R<Vec<&'static str>> {
+/// `p`'s sizing with the Linux ceilings `a` asks for (its max size, vCPUs
+/// and RAM), each checked against what `p` has; nothing else of it changed.
+/// What the reducer applies, a thread's proposal is checked by, and an ask
+/// says the outcome of (`plain::job_ceiling_after`).
+pub(crate) fn linux_sizing(p: &SandboxProvider, a: &SandboxProviderUpdate) -> R<SandboxJobSizing> {
     let res = p.effective_resources();
-    let name = p.name.clone();
+    let name = &p.name;
     let mut to = p.sizing.clone();
     if let Some(size) = a.max_size.as_deref().map(str::trim) {
         to.max_size = match size {
@@ -1614,6 +1618,34 @@ fn provider_sizing(p: &mut SandboxProvider, a: &SandboxProviderUpdate) -> R<Vec<
             None => {}
         }
     }
+    Ok(to)
+}
+
+/// The Linux ceilings a thread proposes for a provider, checked as the
+/// member's yes would check them, before he is asked
+/// (`setting::proposal_checked`). Only for a provider the thread's work
+/// reaches (`mine`): one it does not, or one not there, is asked about
+/// alike with nothing said of it, so no refusal tells it the provider
+/// exists, its name or its sizes.
+pub(crate) fn linux_sizing_checked(ctx: &Ctx, mine: &Reaching, a: &SandboxProviderUpdate) -> R<()> {
+    if !a.sets_linux_sizing() {
+        return Ok(());
+    }
+    let found = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| p.id == a.provider));
+    match found {
+        Some(p) if pill_proto::targets::provider_covers(Some(mine), &p) => linux_sizing(&p, a).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// A provider's max job size, GPUs and macOS changed as `a` asks, each
+/// checked against what it has: a size or GPU it names, numbers within its
+/// own ceilings, GPUs and macOS only where it has them. An empty name or 0 is its
+/// default again. The names of those that changed.
+fn provider_sizing(p: &mut SandboxProvider, a: &SandboxProviderUpdate) -> R<Vec<&'static str>> {
+    let res = p.effective_resources();
+    let name = p.name.clone();
+    let mut to = linux_sizing(p, a)?;
     if let Some(allow) = a.allow_gpu {
         if allow && res.gpus.is_empty() {
             return invalid(format!("{name} has no GPUs (`allow_gpu`)"));

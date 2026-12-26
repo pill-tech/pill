@@ -316,8 +316,10 @@ pub const KEPT_ELSEWHERE: &str = "The key was kept for another server address: p
 async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
     let name = target.entry.name();
     let Some((kept, version)) = store(way).load(&sign_in_key(target)) else { return Tested::NotKept(not_kept_words(name)) };
-    let url = match target.entry.remote_mcp_url(target.row.provider.as_deref(), &target.entry.kept_fields(Some(&target.row))) {
-        Ok(url) => url,
+    // The one server a key is sent to, with the manifest's fixed headers.
+    let (url, headers) = match target.entry.remote_mcp_endpoints(target.row.provider.as_deref(), &target.entry.kept_fields(Some(&target.row))).map(|endpoints| endpoints.into_iter().next()) {
+        Ok(Some(endpoint)) => (endpoint.url, endpoint.headers),
+        Ok(None) => return Tested::Unreachable("runtime.remote_mcp_url is missing".into()),
         Err(why) => return Tested::Unreachable(why),
     };
     if !kept.signed_in_for(&url) {
@@ -331,7 +333,7 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
     // never changes anything.
     let policy = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, target.key.read_only_tools.as_deref());
     let auth = McpAuth::api_key(target.key.header, &kept.access_token);
-    let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, Some(auth), target.key.test_tool.as_ref().map(|tool| (tool, &policy)));
+    let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, Some(auth), &headers, target.key.test_tool.as_ref().map(|tool| (tool, &policy)));
     let hidden = [kept.access_token.clone()];
     match tokio::time::timeout(TEST_WITHIN, probe).await {
         Ok(Ok(tools)) => Tested::Passed(tools.len()),
@@ -455,7 +457,7 @@ mod tests {
         allowed.sort();
         assert_eq!(allowed, ["get_session", "get_session_messages", "list_browser_profiles", "list_sessions"]);
         assert_eq!(key.test_tool.as_ref().map(|tool| tool.name.as_str()), Some("list_browser_profiles"));
-        let sent = crate::remote_mcp::mcp_post_request(&entry.remote_mcp_url(None, &Default::default()).unwrap(), auth.credential(Some("bu_0123456789abcdef")), None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).unwrap();
+        let sent = crate::remote_mcp::mcp_post_request(&entry.remote_mcp_url(None, &Default::default()).unwrap(), auth.credential(Some("bu_0123456789abcdef")), &Default::default(), None, None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).unwrap();
         assert_eq!(sent.header("authorization"), Some("Bearer bu_0123456789abcdef"));
         assert_eq!(sent.url, "https://api.browser-use.com/v3/mcp");
         // An OAuth server's sign-in stays a bearer token.

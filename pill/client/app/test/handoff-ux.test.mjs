@@ -283,3 +283,32 @@ test("the seam folds to one line, where it went and how, and opens on one more",
   // The folded line never says what only the opened one does.
   for (const t of [condensed, seam({}), seam({ mode: "pruned", carriedTokens: 380_000, targetWindow: 400_000 })]) assert.ok(!/Full history kept|\dK|\dM|→|From /.test(H.seamLine(t)), H.seamLine(t));
 });
+
+test("whether a send has something to run on goes by where it goes: the running turn, a pick, the queue's end, else the thread's own", () => {
+  // The Assistant's thread, its row a copy of a model that cannot run, no default set.
+  const gone = { harness: "claude-code", model: "gone", effort: "high", speed: null };
+  const works = { harness: "codex", model: "works", effort: null, speed: null };
+  const by = { role: null, assistant: false, anything: false, start: true, runsAlone: () => false };
+  const runs = (how, o = {}) => H.sendRuns(how, { running: false, staged: null, thread: gone, tail: gone, by, ...o });
+  const queued = H.tailTarget(gone, [{ id: "q1", text: "on the other", execution_target: { harness: "codex", model: "works" } }]);
+  // A turn runs.
+  assert.equal(runs("send", { running: true }), true, "given to the turn that runs");
+  assert.equal(runs("queue", { running: true }), false, "Queue is a turn of its own, on the model that is gone");
+  const effort = { ...gone, effort: "low" };
+  assert.equal(runs("send", { running: true, staged: effort }), false, "another effort is a turn of its own, on the same model");
+  assert.equal(runs("queue", { running: true, staged: effort }), false);
+  assert.equal(runs("send", { running: true, staged: { ...gone, speed: "fast" } }), false, "as another speed is");
+  assert.equal(runs("send", { running: true, staged: works }), true, "a model picked for the next message");
+  assert.equal(runs("queue", { running: true, staged: works }), true);
+  // It is over.
+  assert.equal(runs("send"), false, "nothing else to run on");
+  assert.equal(runs("send", { staged: works, tail: queued }), true, "one for a model that works still queued, and still picked");
+  assert.equal(runs("send", { tail: queued }), true, "the same after a reload: it goes on where the queue leaves the thread");
+  assert.equal(runs("send", { staged: gone, tail: queued }), false, "picked back to the one that is gone");
+  assert.equal(runs("send", { staged: { ...gone, harness: "pi" } }), true, "the same model picked in another harness");
+  // Any other thread is judged as it was.
+  assert.equal(runs("queue", { running: true, by: { ...by, assistant: null } }), true, "a model of its own");
+  const bare = { harness: "claude-code", model: null, effort: null };
+  assert.equal(runs("queue", { running: true, thread: bare, tail: bare, by: { ...by, assistant: null } }), false, "a harness alone that needs a model");
+  assert.equal(runs("send", { running: true, thread: bare, tail: bare, by: { ...by, assistant: null } }), true);
+});

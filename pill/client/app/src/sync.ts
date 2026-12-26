@@ -178,7 +178,7 @@ function keptNow(): Kept {
   }
   if (!raw) return { at: "gone" };
   try {
-    // On a sealed phone the kept config has no token of its own: the vault's is put back, in memory only.
+    // On a sealed phone and the desktop the kept config has no token of its own: it is put back, in memory only.
     const c = migrate(unsealed(JSON.parse(raw) as unknown));
     if (!c) return { at: "gone" };
     return c.token === ownToken ? { at: "ours", c } : { at: "other" };

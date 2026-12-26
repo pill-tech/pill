@@ -246,6 +246,7 @@ async fn turn(core: &EngineCore, cwd: &std::path::Path, live: bool, second: bool
             RunRequest {
                 mcp: None,
                 prompt: prompt.into(),
+                prompt_prefix: None,
                 harness: None,
                 model: live
                     .then(|| std::env::var("SESSION_SYNC_MODEL").unwrap_or("gpt-6-astra".into())),

@@ -5,6 +5,8 @@
 
 import { For, Show } from "solid-js";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
+import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
+import type { CompareLayout } from "./adapterContract";
 import type { CompareChange, ProposalBannerModel } from "./notes/notesModel";
 import { stepperWords } from "./notes/notesModel";
 import { IconTool } from "./ChromeTools";
@@ -17,7 +19,8 @@ export function compareHead(revision: DeliverableRevisionRecord | null, who?: st
   return { name: latest ? `Rev ${revision.seq}, latest` : `Rev ${revision.seq}`, line: who ?? "" };
 }
 
-export function CompareSideHead(props: { revision: DeliverableRevisionRecord | null; who?: string; latest?: boolean; side: "before" | "after" }) {
+/** `what`: what the revision changed, in its maker's words (the after side: a before side is what it is changed from). */
+export function CompareSideHead(props: { revision: DeliverableRevisionRecord | null; who?: string; latest?: boolean; side: "before" | "after"; what?: string }) {
   const h = () => compareHead(props.revision, props.who, props.latest);
   return (
     <p class="dlv-cmp-head" data-side={props.side}>
@@ -25,7 +28,20 @@ export function CompareSideHead(props: { revision: DeliverableRevisionRecord | n
       <Show when={h().line}>
         <span>{h().line}</span>
       </Show>
+      <Show when={props.what}>
+        <span class="dlv-cmp-what">{props.what}</span>
+      </Show>
     </p>
+  );
+}
+
+/** Two pictures: beside each other, or in one frame under a divider. */
+export function CompareLayoutPick(props: { value: CompareLayout; onPick: (v: CompareLayout) => void }) {
+  return (
+    <SegmentedControl class="seg dlv-seg dlv-cmpview" aria-label="Compare layout" value={props.value} onValueChange={(v: string | null) => v && props.onPick(v as CompareLayout)}>
+      <SegmentedControlItem value="side">Side by side</SegmentedControlItem>
+      <SegmentedControlItem value="slider">Slider</SegmentedControlItem>
+    </SegmentedControl>
   );
 }
 

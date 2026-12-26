@@ -128,6 +128,9 @@
         "name": "Google",
         "note": "With your own Google Cloud app",
         "flow": "oauth_pkce",
+        "permissions": {
+          "standard": ["Read, add, change and delete calendar events", "Read, add, change and delete contacts"]
+        },
         "fields": [
           {
             "name": "client_id",
@@ -272,6 +275,8 @@
       "oauth2.googleapis.com"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "no_upstream_read_api",
   "agent_hints": {
     "summary_line": "vdirsyncer: two-way sync of CalDAV calendars and CardDAV contacts to local .ics/.vcf folders.",
     "recommend_when": "Use to read or change the member's calendars and contacts (iCloud, Google, Fastmail, Nextcloud): syncs both ways into local .ics and .vcf files to check schedules, add events or update contacts. Not for email.",
@@ -285,7 +290,8 @@
       "An item changed on both sides stops with a conflict. To keep the server's version, ask the member, delete the local file, then sync.",
       "Never answer \"was completely emptied\" with --force-delete: it can delete everything on both sides. Ask the member first.",
       "Google signs in at a browser on the machine this runs on, once for calendars and once for contacts. An app left in Testing is signed out after 7 days: delete the two token files showconfig names, then the member signs in again.",
-      "Pill rewrites the config before every run. -c, --config, -v and --verbosity are blocked."
+      "Pill rewrites the config before every run. -c, --config, -v and --verbosity are blocked.",
+      "It sends no invitation, so an outward_draft never goes through it: use Google Workspace or Apple Calendar. Pill does not check what it syncs: an .ics with attendees may make the calendar server email them, so never add attendees to one."
     ]
   },
   "subcategory": "mail_calendar"

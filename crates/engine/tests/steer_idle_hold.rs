@@ -87,6 +87,7 @@ async fn the_idle_reaper_never_takes_a_runtime_still_delivering_a_steer() {
         env: Default::default(),
         bare_system_prompt: None,
         prompt: "first".into(),
+        prompt_prefix: None,
         harness: Some(HarnessId::Antigravity),
         model: None,
         reasoning: None,

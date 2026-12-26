@@ -119,7 +119,7 @@ describe("every surface reads every file and the links (source)", () => {
   test("the first file opens at once; each after it once its slot comes near the screen, keeping a file's room", () => {
     assert.match(view, /<For each=\{pins\(\)!\.map\(\(p\) => p\.deliverable\)\}>\s*\{\(id, index\) => \(/);
     assert.match(view, /eager=\{index\(\) === 0\}/);
-    assert.match(view, /const near = useNearViewport\(slot\);\s*const drawn = \(\) => props\.eager \|\| props\.placement !== "panel" \|\| near\(\);/);
+    assert.match(view, /const near = useNearViewport\(slot\);\s*const drawn = createMemo<boolean>\(\(was\) => was \|\| props\.eager \|\| props\.placement !== "panel" \|\| near\(\)\);/, "and once drawn it stays (#59658)");
     assert.match(view, /<div class="akn-file" data-deliverable=\{props\.pin\.deliverable\} ref=\{\(el\) => setSlot\(el\)\}>/);
     assert.match(view, /<Show\s+when=\{drawn\(\)\}\s+fallback=\{\s*<div class="akn-file-wait">\s*<CropWait \/>/);
     assert.match(read("asks/ask-view.css"), /\.akn-file-wait\{[^}]*min-height:280px/);

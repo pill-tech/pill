@@ -800,6 +800,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "sensitive_or_owner_opt_out",
   "agent_hints": {
     "summary_line": "Burp Suite (MCP): the member's own running Burp: proxy history, Repeater, Intruder, HTTP requests, encoders.",
     "recommend_when": "Use for authorized web app testing in the member's own Burp Suite: read proxy or scanner history, replay or tweak requests, send to Repeater or Intruder. Burp must be open on their machine. Not for unattended scanning of targets they do not own.",

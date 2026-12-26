@@ -21,13 +21,17 @@ here="$(cd "$(dirname "$0")" && pwd)"
 pill="$(cd "$here/../.." && pwd)"
 cd "$pill"
 
+# The Rust an earlier step put in ~/.cargo, which is on no shell's PATH by
+# itself. Alone in unit and install, which fetch none: without cargo,
+# install.test.mjs skips the cases that run the real pill.
+cargo_env() {
+  if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env"; fi
+}
 rust() {
+  cargo_env
   if ! command -v cargo >/dev/null 2>&1; then
-    [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
-  fi
-  if ! command -v cargo >/dev/null 2>&1; then
-    echo "offbox-verify: installing a stable Rust toolchain" >&2
-    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >&2
+    echo "offbox-verify: installing the pinned Rust toolchain" >&2
+    RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$pill/../rust-toolchain.toml")" bash "$pill/scripts/ci/setup-rust.sh" --own-rustup >&2
     . "$HOME/.cargo/env"
   fi
 }
@@ -74,6 +78,7 @@ case "$step" in
     # Cargo's jobs held to the box's memory for release builds, unless the caller chose them. A count
     # boat-rust-env.sh chose earlier (PILL_CARGO_BUILD_JOBS_AUTO), maybe for `check`, is worked out again.
     if [ "$(uname -s)" = Linux ] && { [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$CARGO_BUILD_JOBS" = "${PILL_CARGO_BUILD_JOBS_AUTO:-}" ]; }; then
+      # shellcheck disable=SC2034 # boat-rust-env.sh, sourced next, reads it
       PILL_CARGO_BUILD_MODE=release
       . "$pill/scripts/boat-rust-env.sh"
     fi
@@ -94,6 +99,7 @@ case "$step" in
     ls -la target/release/pill-hub target/release/pill-sendblue target/release/examples/stand_in_node client/app/dist/index.html client/sync/dist/bench/scale.js
     ;;
   unit)
+    cargo_env
     chrome
     pwsh_setup
     PILL_E2E_SMOKE="${PILL_E2E_SMOKE:-0}" PILL_E2E_KEYCHAIN=0 node --test --test-concurrency=1 --test-timeout=1800000 --test-reporter=spec e2e/test/*.test.mjs
@@ -118,6 +124,7 @@ case "$step" in
     PILL_E2E_KEYCHAIN=0 node e2e/bin/pill-e2e.mjs --self-test --isolation strict --out "$out"
     ;;
   install)
+    cargo_env
     pwsh_setup
     [ -x target/release/pill-release ] || { rust; cargo build --release -p pill-release; }
     command -v pwsh >/dev/null 2>&1 && echo "offbox-verify install: pwsh $(pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')"

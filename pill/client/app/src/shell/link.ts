@@ -280,9 +280,10 @@ export const HUB_KEY = "pill.hub";
 let kept: string | null = null;
 
 /**
- * On the phone, the device token the vault holds for the kept `pill.hub` (`sealHub`, `openHub`): every write of
- * `pill.hub` leaves it out (`holdHub`), and every read puts it back, in memory only (`unsealed`). Null on the web and
- * the desktop, before the vault holds it, and once the hub is forgotten.
+ * The device token of the kept `pill.hub` where something else keeps it: on the phone the vault (`sealHub`, `openHub`),
+ * on the desktop the system's key store (`deskToken`). Every write of `pill.hub` leaves it out (`holdHub`), and every
+ * read puts it back, in memory only (`unsealed`). Null on the web, before the vault holds it, and once the hub is
+ * forgotten.
  */
 let sealedToken: string | null = null;
 
@@ -292,7 +293,7 @@ export function keepHub(raw: string | null): void {
   if (raw === null) sealedToken = null;
 }
 
-/** The token the vault holds for the kept hub on this phone, or null (the web, the desktop, or not sealed yet). */
+/** The token kept elsewhere for the kept hub (the phone's vault, the desktop's key store), or null (the web, or not sealed yet). */
 export function sealedHubToken(): string | null {
   return sealedToken;
 }
@@ -307,7 +308,37 @@ export function unsealed<T>(v: T): T {
   return typeof t === "string" && t ? v : ({ ...(v as object), token: sealedToken } as unknown as T);
 }
 
-/** What `pill.hub` is written as: without the device token once the vault holds that very token, else as given. */
+/** What the desktop app's window has of its shell (`pill/desktop/src/script.rs`): hands over this computer's token, once. */
+type DeskWindow = { __pillTakeDeviceToken?: () => unknown };
+
+/**
+ * In the desktop app's window, this computer's device token as its shell handed it over: null when it has none now (a
+ * locked key store), undefined anywhere else. The shell keeps it in the system's key store, and hands over the one
+ * there is with each page, so it is never in `localStorage`, a file any program of the same user can read.
+ */
+function deskToken(w: DeskWindow = globalThis as DeskWindow): string | null | undefined {
+  if (typeof w.__pillTakeDeviceToken !== "function") return undefined;
+  const token = w.__pillTakeDeviceToken();
+  return typeof token === "string" && token ? token : null;
+}
+
+/** Whether this is the desktop app's window, by a shell that hands the token over. */
+const onDesk = (): boolean => typeof (globalThis as DeskWindow).__pillTakeDeviceToken === "function";
+
+/**
+ * The kept `pill.hub` with the token the desktop's shell handed over (`token`), whatever device it was kept for: one
+ * the owner has since reset is replaced. The token is for the hub that serves this page, so a config that names
+ * another (a pairing link once opened here) is started afresh. Null with no token: the sign-in page.
+ */
+function openDesk(raw: string | null, token: string | null, origin: string): string | null {
+  sealedToken = token;
+  if (!token) return null;
+  const url = `${origin.replace(/^http/, "ws")}/`;
+  const { token: _earlier, device: _its, ...cfg } = (configOf(raw) ?? {}) as Record<string, unknown>;
+  return JSON.stringify({ ...(cfg.url === url && !cfg.mode ? cfg : { url }), token });
+}
+
+/** What `pill.hub` is written as: without the device token while something else keeps that very token, else as given. */
 function storedForm(got: object): object {
   if (!sealedToken || (got as { token?: unknown }).token !== sealedToken) return got;
   const { token: _vaulted, ...rest } = got as Record<string, unknown>;
@@ -324,9 +355,12 @@ export function heldHub(store?: Pick<Storage, "getItem">): string | null {
 /**
  * Keeps `got` as this device's hub (a sign-in, the hub the page was served by, a config upgraded or edited),
  * remembered as this screen's: the one writer of `pill.hub`. On a phone whose vault holds the token, written without
- * it (`storedForm`), so no write puts it back in `localStorage`.
+ * it (`storedForm`), so no write puts it back in `localStorage`. Nor on the desktop, whichever token it is: one from a
+ * pairing link opened there is good until the page is loaded again.
  */
 export function holdHub(got: object, store?: Pick<Storage, "setItem">): void {
+  const token = (got as { token?: unknown }).token;
+  if (onDesk() && typeof token === "string" && token) sealedToken = token;
   const raw = JSON.stringify(storedForm(got));
   (store ?? globalThis.localStorage).setItem(HUB_KEY, raw);
   keepHub(raw);
@@ -467,13 +501,16 @@ export async function sealHub(device: DeviceKeys | null | undefined, store?: Hub
 
 /**
  * The kept `pill.hub` as `config()` reads it at start, with its device token: on the phone, from the vault (a config
- * kept before the vault, its token still in it, moved there first: `sealHub`); anywhere else, `heldHub` as it is. A
+ * kept before the vault, its token still in it, moved there first: `sealHub`); in the desktop app, from its shell
+ * (`openDesk`); anywhere else, `heldHub` as it is. A
  * phone whose vault gives no token (a backup restored onto another phone, or a vault failing for a moment) reads as
  * not paired: null, its copy kept until a pairing gives it up (`wipeUnopened`).
  */
 export async function openHub(device: DeviceKeys | null | undefined, store?: HubStore): Promise<string | null> {
   unopenedCopy = null;
+  const desk = deskToken();
   const raw = heldHub(store);
+  if (desk !== undefined) return openDesk(raw, desk, globalThis.location.origin);
   if (!raw || !device?.connectOnly) return raw;
   const now = await sealHub(device, store);
   if (!now || plainToken(now)) return now;

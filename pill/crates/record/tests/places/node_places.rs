@@ -32,7 +32,7 @@ fn place_row(w: &World, id: &PlaceId) -> Option<Place> {
 }
 
 fn cpus(w: &mut World, node: &NodeId, total_cpus: u32) {
-    w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Ubuntu 24.04".into(), sandbox: None, capacity: Some(pill_proto::vm::HostCapacity { total_ram_mb: 32_768, total_cpus }) })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Ubuntu 24.04".into(), sandbox: None, capacity: Some(pill_proto::vm::HostCapacity { total_ram_mb: 32_768, total_cpus }), threads_dir: None })).unwrap();
 }
 
 fn offer(w: &mut World, project: &ProjectId, tasks: &[&PlaceId], jobs: &[&PlaceId]) {
@@ -143,7 +143,7 @@ fn join(w: &mut World, token: u8, key: u8, name: &str) -> NodeId {
 }
 
 fn report(w: &mut World, node: &NodeId, sandbox: Option<SandboxProviderId>) {
-    let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Ubuntu 24.04".into(), sandbox, capacity: None }));
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Ubuntu 24.04".into(), sandbox, capacity: None, threads_dir: None }));
 }
 
 /// A fresh hub pairs its own machine's node, names it the hub's, then
@@ -272,7 +272,7 @@ fn a_joined_machine_is_placed_once_it_is_no_sandbox() {
     // Removed by the member, it stays removed when the machine says so again.
     w.ok(w.member(), Command::PlaceRemove(OnPlace { place: own[0].id.clone() }));
     report(&mut w, &desk, None);
-    w.hub(Command::HubNodeReported(NodeReported { node: desk.clone(), os: "Ubuntu 26.04".into(), sandbox: None, capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: desk.clone(), os: "Ubuntu 26.04".into(), sandbox: None, capacity: None, threads_dir: None })).unwrap();
     assert!(places_of(&w, &desk).is_empty());
 
     // The hub's own machine joins with no second place.

@@ -56,6 +56,7 @@ async fn consult(bin: &Path, model: &str, code_mode: bool) {
     let request = RunRequest {
         mcp: None,
         prompt: "Read marker.txt".into(),
+        prompt_prefix: None,
         harness: None,
         model: Some(model.into()),
         reasoning: None,

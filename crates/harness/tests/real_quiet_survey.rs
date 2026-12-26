@@ -59,6 +59,7 @@ async fn probe_once(harness: Box<dyn Harness>) -> ProbeOutcome {
                  run `echo probe-two` as a second separate command. After that, reply \
                  with exactly the word PROBE-DONE."
             .into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

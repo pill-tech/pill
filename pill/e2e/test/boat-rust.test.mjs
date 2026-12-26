@@ -763,6 +763,35 @@ for (const [name, shell] of SHELLS) {
     assert.equal(socket(READ), ways[0], "the same each time");
   });
 
+  test(`boat-rust-env.sh (${name}): sccache's socket is never put in a folder that is a link`, { skip }, () => {
+    // As another user could leave in /tmp. `id` says a uid of this test's own, so the real one's folder is not touched.
+    const uid = `9${process.pid}${name.length}`;
+    const at = `/tmp/pill-sccache-${uid}`;
+    const elsewhere = mkdtempSync(join(dir, "elsewhere-"));
+    chmodSync(elsewhere, 0o755);
+    const before = `id() { echo ${uid}; }`;
+    try {
+      for (const env of [READ, BUCKET, { PILL_SCCACHE: "1" }]) {
+        const what = JSON.stringify(env);
+        rmSync(at, { recursive: true, force: true });
+        const own = sc({ sccache: "exit 0", env, before }, `${what}, a folder of its own`);
+        assert.equal(own.wrapper, "sccache", what);
+        assert.ok(own.shell.SCCACHE_SERVER_UDS.startsWith(`${at}/`), what);
+        rmSync(at, { recursive: true });
+        symlinkSync(elsewhere, at);
+        const got = sc({ sccache: "exit 0", env, before }, `${what}, a link`);
+        assert.equal(got.wrapper, "unset", what);
+        assert.equal(got.shell.SCCACHE_SERVER_UDS, undefined, what);
+        assert.equal(got.scLog, "", `${what}: no server started`);
+        assert.match(got.r.stderr, /^boat-rust-env: sccache's server would not start .*; building without it\n$/, what);
+        assert.deepEqual(readdirSync(elsewhere), [], what);
+        assert.equal(statSync(elsewhere).mode & 0o777, 0o755, `${what}: the folder it names is left as it was`);
+      }
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
+  });
+
   test(`boat-rust-env.sh (${name}): with Pill's R2 keys, a server that will not start leaves the build to rustc`, { skip }, () => {
     const flags = `--remap-path-prefix=${realpathSync(REPO)}=/pill-src --remap-path-prefix=`;
     for (const env of [READ, { ...READ, PILL_SCCACHE: "1" }, { ...READ, RUSTC_WRAPPER: "sccache" }]) {
@@ -1194,13 +1223,28 @@ test("sccache-warm.yml: from main alone, its write keys never on a machine that 
   assert.match(steps("compile").at(-1), /id: packed\n/, "said once all of it is done");
   assert.doesNotMatch(jobs.compile, /always\(\)|cancelled\(\)|failure\(\)/, "and not when some of it failed");
   // A sandbox's keys: each build sources what a sandbox does, told to key as one, and no more.
-  assert.match(jobs.compile, /^ {6}PILL_SCCACHE: "1"\n {6}PILL_SCCACHE_REMAP: "1"$/m);
+  assert.match(jobs.compile, /^ {6}PILL_SCCACHE: "1"\n {6}PILL_SCCACHE_REMAP: "1"\n {6}PILL_GIT_SHA: ""$/m, "no commit in pill-hub, as with no .git");
+  assert.equal(text.match(/PILL_GIT_SHA/g).length, 1, "for the whole of compile, and nowhere else");
   const builds = steps("compile").filter((s) => /^\s+cargo /m.test(s));
   assert.equal(builds.length, 2);
+  // pill-hub by itself too: --workspace gives its dependencies, and ours, other keys, and first for tests, where cargo would not build ours twice. Never its unit tests, too big for the runner.
+  assert.deepEqual(jobs.compile.match(/^ +cargo .*$/gm).map((l) => l.trim()), [
+    "cargo check --locked --workspace --all-targets --keep-going",
+    "cargo check --locked -p pill-hub",
+    "cargo test --locked -p pill-hub --test test_inventory --no-run",
+    "cargo test --locked --workspace --exclude pill-hub --lib --no-run",
+  ]);
   for (const s of builds) assert.match(s, /^ {10}\. scripts\/boat-rust-env\.sh\n {10}\[ "\$\{RUSTC_WRAPPER:-\}" = sccache \] \|\| .*exit 1; \}\n {10}cargo /m);
   // sccache hashes CARGO_* but these; RUSTFLAGS would replace the flags that take the paths out.
   assert.deepEqual(text.match(/\bCARGO_(?!TARGET_DIR\b|BUILD_)\w+/g), null, "no CARGO_* a sandbox would not have");
   assert.doesNotMatch(text, /RUSTFLAGS/);
+});
+
+test("pill-hub's generated code names no path of the checkout, which sccache would key it by", () => {
+  const build = readFileSync(join(PILL_ROOT, "crates/hub/build.rs"), "utf8").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  assert.match(build, /join\("embedded_integrations\.rs"\)/);
+  assert.match(build, /join\("stock_views\.rs"\)/);
+  assert.doesNotMatch(build, /\benv!\(|include_(?:str|bytes)!/);
 });
 
 // --- offbox-verify.sh build ---

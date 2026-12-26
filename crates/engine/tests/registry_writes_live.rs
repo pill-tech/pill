@@ -109,6 +109,7 @@ fn run_request() -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: PROMPT.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

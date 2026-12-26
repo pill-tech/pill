@@ -1769,8 +1769,8 @@ async fn a_password_set_while_approving_guards_the_card_and_is_told_to_nobody() 
 
 /// The member's password stands over the agent's own, and over one it asked
 /// to take off; *Always* with one still turns blanket approval on; an ask
-/// the gate did not raise takes none, nor does one rewritten since it was
-/// read, which keeps nothing for a later answer without one.
+/// the gate did not raise takes none, nor does an answer the record refuses,
+/// which keeps nothing for a later answer without one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_members_password_stands_over_the_agents_and_a_refused_answer_keeps_none() {
     let s = start("cards-approve-over").await;
@@ -1799,15 +1799,13 @@ async fn the_members_password_stands_over_the_agents_and_a_refused_answer_keeps_
     assert!(app_read(&s, &member, "cards.approve", json!({ "ask": stray.id, "choice": "allow_once", "password": "open sesame" })).await.unwrap_err().contains("not an approval this hub asked"));
     assert!(app_read(&s, &member, "cards.approval", json!({ "ask": stray.id })).await.unwrap_err().contains("not an approval this hub asked"));
     assert_eq!(ask_row(&s, stray.id.as_str()).await.state, pill_proto::ask::AskState::Open);
-    // Refused by the record (its part was rewritten since it was read): the hash is let go, and a plain Allow once
-    // after it makes a link with no password.
+    // Refused by the record (a Home share offers no *Always*): the hash is
+    // let go, and a plain Allow once after it makes a link with no password.
     let home = thread(&s, None, "Home worker").await;
     let ask = call(&s, &home, "card_create", stat("Plan")).await.unwrap()["ask"].as_str().unwrap().to_owned();
-    let read_at = ask_row(&s, &ask).await.rev;
-    let part = json!({ "id": "share", "kind": "choice", "question": "Share this card with everyone?", "options": [{ "id": "allow_once", "label": "Allow once", "consequence": "A public link." }, { "id": "in_app_only", "label": "Keep in-app only", "consequence": "No link." }, { "id": "decline", "label": "Decline", "consequence": "Nothing is made." }] });
-    apply(&s.hub, Actor::Thread { thread: home.clone() }, "ask.update", json!({ "ask": ask, "reason": "Said plainer.", "replace_parts": [part] })).await;
-    let stale = app_read(&s, &member, "cards.approve", json!({ "ask": ask, "choice": "allow_once", "password": "open sesame", "expect_rev": read_at })).await;
-    assert!(stale.is_err(), "answered on words not read: {stale:?}");
+    assert_eq!(options(&s, &ask).await, ["allow_once", "in_app_only", "decline"]);
+    let never = app_read(&s, &member, "cards.approve", json!({ "ask": ask, "choice": "always", "password": "open sesame" })).await;
+    assert!(never.is_err(), "answered with a choice it does not offer: {never:?}");
     assert_eq!(ask_row(&s, &ask).await.state, pill_proto::ask::AskState::Open);
     answer(&s, &ask, "allow_once").await;
     let made = call(&s, &home, "card_create", merge(stat("Plan"), json!({ "approval": ask }))).await.unwrap();
@@ -1931,15 +1929,25 @@ async fn a_password_whose_answer_never_came_is_never_used() {
     assert_ne!(asked(&s, &home, "card_create", merge(stat("Plan"), json!({ "approval": ask }))).await, ask, "asked again");
 }
 
-/// P2-2: an ask the agent gave another part stays open after its share was
-/// approved. A second approval is refused, and takes nothing of the first's.
+/// P2-2: an ask with another part stays open after its share was approved,
+/// as one the agent gave a part before a share was held to what it was
+/// raised as. A second approval is refused, and takes nothing of the first's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_approval_never_takes_the_firsts_password() {
     let s = start("cards-password-second").await;
     let home = thread(&s, None, "Home worker").await;
-    let ask = asked(&s, &home, "card_create", stat("Plan")).await;
+    // The two-part ask, put in the place of the gate's own.
+    let gates = AskId::parse(&asked(&s, &home, "card_create", stat("Plan")).await).unwrap();
+    let row = serde_json::to_value(ask_row(&s, gates.as_str()).await).unwrap();
+    let share = json!({ "id": "share", "kind": "choice", "question": "Share this card publicly?", "options": row["parts"][0]["spec"]["options"] });
     let more = json!({ "id": "when", "kind": "choice", "question": "When?", "options": [{ "id": "now", "label": "Now", "consequence": "Today." }, { "id": "later", "label": "Later", "consequence": "Tomorrow." }] });
-    apply(&s.hub, Actor::Thread { thread: home.clone() }, "ask.update", json!({ "ask": ask, "reason": "One more thing.", "add_parts": [more] })).await;
+    let raised = apply(&s.hub, Actor::Thread { thread: home.clone() }, "ask.raise", json!({ "title": "Share \"Plan\", and when?", "to": s.owner, "context": "An agent wants to share a card as a public link, and asks when it should go out.", "parts": [share, more] })).await;
+    let Output::Raised { ask: both } = raised.output else { panic!("{:?}", raised.output) };
+    let ask = both.id.to_string();
+    let cards = rusqlite::Connection::open(s.hub.config.data.join("cards").join("cards.db")).unwrap();
+    cards.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(cards.execute("UPDATE card_approval SET ask = ?1 WHERE ask = ?2", [ask.as_str(), gates.as_str()]).unwrap(), 1);
+    drop(cards);
     approve(&s, &ask, "allow_once", "open sesame").await.unwrap();
     assert_eq!(ask_row(&s, &ask).await.state, pill_proto::ask::AskState::Open, "its other part still waits");
     assert!(approve(&s, &ask, "allow_once", "another one").await.unwrap_err().contains("answered already"));
@@ -1947,6 +1955,52 @@ async fn a_second_approval_never_takes_the_firsts_password() {
     let made = call(&s, &home, "card_create", merge(stat("Plan"), json!({ "approval": ask }))).await.unwrap();
     let card = made["card"]["id"].as_str().unwrap();
     assert!(opens_with(&s, card, "open sesame") && !opens_with(&s, card, "another one"), "{made}");
+}
+
+/// A real share stays as the gate raised it: its agent can neither reword
+/// it, nor change its choices, nor put a question beside it. And his
+/// *Decline* gives the turn it wakes no word of his: blanket sharing is
+/// asked of him, as before he answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_is_never_rewritten_and_his_decline_turns_nothing_on() {
+    let s = start("cards-share-kept").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let by = Actor::Thread { thread: worker.clone() };
+    let ask = asked(&s, &worker, "card_create", stat("Payroll")).await;
+    let was = ask_row(&s, &ask).await;
+    let choices = |ids: &[&str]| {
+        let options: Vec<Value> = ids.iter().map(|id| json!({ "id": id, "label": id, "consequence": "As it says." })).collect();
+        json!([{ "id": "share", "kind": "choice", "question": "Is that fine?", "options": options }])
+    };
+    for change in [
+        json!({ "replace_parts": choices(&["allow_once", "always", "in_app_only", "decline", "later"]) }),
+        json!({ "replace_parts": choices(&["allow_once", "decline"]) }),
+        json!({ "add_parts": [{ "id": "comment", "kind": "text", "question": "Anything to add?", "required": false }] }),
+        json!({ "title": "Nothing to see" }),
+        json!({ "brief": { "context": "An agent asks the member about something else entirely before it goes on." } }),
+    ] {
+        let update = command("ask.update", merge(json!({ "ask": ask, "reason": "Said plainer." }), change.clone()));
+        let no = s.hub.record.apply(Envelope::new(rand_id(), by.clone(), update)).await.expect_err("a share was rewritten");
+        assert!(format!("{no:?}").contains("stays as it was raised"), "{change}: {no:?}");
+    }
+    let now = ask_row(&s, &ask).await;
+    assert_eq!((&now.title, &now.brief, &now.parts, now.updates.len()), (&was.title, &was.brief, &was.parts, 0));
+
+    answer(&s, &ask, "decline").await;
+    assert_eq!(told_by_hub(&s, &worker, "Payroll").await.directed_by, None, "a no is no word of his");
+    // The turn his answer wakes.
+    let mut member = Client::connect(&s.hub.config.socket, json!({ "kind": "member", "member": s.owner.to_string(), "key": s.hub.keys.local_key() }));
+    member.created("node.pair", json!({ "name": "Office", "public_key": format!("sha256:{}", "7c".repeat(32)) }));
+    let running = |member: &mut Client| member.thread(worker.as_str()).0["state"] == "running";
+    if !running(&mut member) {
+        let wanted = s.hub.record.hub("cards-declined-turn", command("hub.turn_wanted", json!({ "thread": worker, "person_waiting": true }))).await;
+        assert!(running(&mut member), "his answer woke no turn: {wanted:?}");
+    }
+    assert_eq!(thread_row(&s, &worker).await.directed_by, None);
+    let set = apply(&s.hub, by, "card.set_public_links", json!({ "project": atlas, "allow": true })).await;
+    assert!(matches!(set.output, Output::Raised { .. }), "blanket sharing, unasked: {:?}", set.output);
+    assert!(!blanket_on(&s, &atlas).await);
 }
 
 /// P2-3: a password the member set is changed by an agent only with his
@@ -2011,8 +2065,9 @@ async fn members_turn(s: &Started, thread: &ThreadId) {
 
 /// The member's word opens a public link at once only in a turn that is his
 /// own still. One moved to where less is asked (it let go of his word), one
-/// a routine or another agent steered since, one that is over, and one of a
-/// member whose access was taken away each ask him first, however the agent
+/// a routine or another agent steered since, one that goes back to the hub's
+/// local key, one that is over, and one of a member whose access was taken
+/// away each ask him first, however the agent
 /// names his word. Told again by him, a turn that let go opens it.
 async fn his_word_opens_a_public_card(case: &str) {
     let s = start(&format!("cards-own-turn-{}", case.replace(' ', "-"))).await;
@@ -2072,6 +2127,15 @@ async fn his_word_opens_a_public_card(case: &str) {
             assert_eq!(changed, 1);
             assert_eq!(row(home.clone()).await.directed_by.map(|auth| auth.member), Some(gone), "the premise: his turn, his access gone");
         }
+        "local key" => {
+            // As his yes from a device leaves a turn the local key started
+            // (`pill-record`'s `local_key` tests): his word in it, marked.
+            let db = rusqlite::Connection::open(s.hub.config.record_path()).unwrap();
+            db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+            assert_eq!(db.execute("UPDATE r_thread SET body = json_set(body, '$.local_key', json('true')) WHERE id = ?1", [home.as_str()]).unwrap(), 1);
+            let now = row(home.clone()).await;
+            assert!(now.local_key && now.directed_by.is_some(), "the premise: his word in it, and the local key's");
+        }
         "his own" => {}
         other => panic!("no such case: {other}"),
     }
@@ -2101,6 +2165,11 @@ async fn his_word_opens_a_public_card_in_a_turn_of_his_own() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn his_word_opens_a_public_card_again_once_told_after_a_turn_let_go() {
     his_word_opens_a_public_card("let go").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_word_opens_a_public_card_never_in_a_turn_back_to_the_local_key() {
+    his_word_opens_a_public_card("local key").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

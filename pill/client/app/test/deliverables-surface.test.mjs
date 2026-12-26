@@ -30,7 +30,7 @@ const [types, contract, registry, surface, notes, guard, engine, anchors, sheet,
   "deliverables/hostContext",
 ]);
 
-const [guards] = await loadMany(["deliverables/viewGuards"]);
+const [guards, library] = await loadMany(["deliverables/viewGuards", "deliverables/library"]);
 
 // ------------------------------------------------------------------------------------------------------- fixtures
 
@@ -1115,19 +1115,30 @@ describe("the Office adapter takes modern OOXML files only", () => {
     }
   });
 
-  test("a file nothing draws is known before it opens, so its card in a thread is a strip from its first paint (#59319)", () => {
+  test("a file nothing draws is known before it opens, so its card in a thread is its head alone from its first paint (#59319)", () => {
     const undo = registry.registerDeliverableAdapters(...media, office);
     try {
-      const bare = (name, media_type) => registry.hasNoPreview({ name, media_type });
+      // The card asks by name and type alone (`library.ts` `previewable`); the registry is what draws it: the two never differ.
+      const bare = (name, media_type, source) => {
+        const ext = formats.deliverableExt({ name, media_type, source });
+        const drawn = registry.resolveDeliverableAdapter(media_type, ext ? `.${ext}` : "") !== registry.fallbackAdapter;
+        assert.equal(library.previewable(name, media_type, source), drawn, `${name} (${media_type})`);
+        return !drawn;
+      };
       for (const [name, mime] of [["Bracket.step", "model/step"], ["Bracket", "model/step"], ["Pin.stp", "text/plain"], ["Floor plan.dxf", "image/vnd.dxf"], ["Launch.zip", "application/zip"], ["Press note.rtf", "application/rtf"]]) assert.equal(bare(name, mime), true, name);
       for (const [name, mime] of [["Capsule.glb", "model/gltf-binary"], ["Bracket", "application/sla"], ["Q3 plan.xlsx", XLSX], ["Q3 plan", XLSX], ["Notes.md", "text/markdown"], ["Shot", "image/png"], ["main.rs", "text/plain"]]) assert.equal(bare(name, mime), false, name);
+      // Titled in words, its type unsaid: its own file's ending tells, as it does where it opens.
+      const at = (path) => ({ kind: "node", node: "nod_a", path });
+      assert.equal(bare("Launch plan", "application/octet-stream", at("/w/plan.pdf")), false);
+      assert.equal(bare("Launch bundle", "application/octet-stream", at("/w/launch.pillpack")), true);
     } finally {
       undo();
     }
     const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
-    // A live Google file is drawn by its own adapter, whatever its type: never a strip.
-    assert.match(read("thread/DeliverableCard.tsx"), /data-bare=\{props\.deliverable\.source\.kind !== "provider" && hasNoPreview\(props\.deliverable\) \? "true" : undefined\}/);
-    assert.match(read("thread/thread-lineage.css"), /\.dlc\[data-bare\] \.dlc-crop\{height:72px\}/);
+    // Its one row, as a provider's file never pulled has; a live Google file is drawn by its own adapter, whatever its type.
+    assert.match(read("thread/DeliverableCard.tsx"), /const drawn = \(\) => previewable\(props\.deliverable\.name, props\.deliverable\.media_type, props\.deliverable\.source\);/);
+    assert.match(read("thread/DeliverableCard.tsx"), /data-compact=\{hasCrop\(\) \? undefined : "true"\}/);
+    assert.doesNotMatch(read("thread/thread-lineage.css"), /data-bare/);
   });
 
   test("every modern OOXML file goes to Office, by its name or, with none, its type; exactly as `ooxmlKindOf` reads it", async () => {
@@ -1339,7 +1350,7 @@ export function render(props: any) {
     assert.match(css, /\.dlv-bar\{display:flex;align-items:center;gap:12px;box-sizing:border-box;[^}]*min-height:calc\(44px \+ 1px\);padding:6px var\(--u-gutter\)/);
     assert.match(css, /\.dlv-bar-slot\[data-slot=left\]\{gap:8px;flex:1 1 0\}/);
     // Empty is what it shows: an adapter's portaled toolbar with no tool in it draws nothing either (#18388 M1).
-    assert.match(css, /\.dlv-bar-slot\[data-slot=center\]:not\(:has\(\.dlv-tools>\*,\.dlv-find,\.dlv-stepper\)\)\{display:none\}/);
+    assert.match(css, /\.dlv-bar-slot\[data-slot=center\]:not\(:has\(\.dlv-tools>\*,\.dlv-find,\.dlv-stepper,\.dlv-cmpview\)\)\{display:none\}/);
     assert.doesNotMatch(css, /\.dlv-bar-slot\[data-slot=center\]:empty/);
     // The end of the row keeps the gutter alone; Back's arrow stands on it, a finger's 44px Back too (#18388 M4).
     assert.match(css, /\.dlv-bar-slot\[data-slot=right\]>\.dlv-btn:last-child\{margin-inline-end:0\}/);
@@ -1373,7 +1384,7 @@ export function render(props: any) {
   test("a file opening or that did not load: a host's way out in the bar, Try again at its own size (waves/active #18129)", () => {
     const view = readFileSync(resolve(APP, "src/deliverables/DeliverableView.tsx"), "utf8");
     assert.match(view, /import \{ ReaderTrouble, type TroubleFile \} from "\.\.\/files\/ReaderTrouble";/);
-    assert.match(view, /: props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), shelled\(\)\)\} onRetry=\{retry\} \/>/);
+    assert.match(view, /: props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), shelled\)\} onRetry=\{retry\} \/>/);
     assert.match(view, /<div class="dlv-state dlv-trouble" role="alert">\s*<p>\{loadErrorMessage\(record\(\)\?\.name, why\(\)\)\}<\/p>\s*<\/div>/, "a card's crop is inert: its words, no Retry it could never press");
     // The machine by name: a file on one (Files), or a deliverable whose source is one (#18388 M2).
     assert.match(view, /return machineName\(nodeTarget\(\)\?\.node \?\? \(src\?\.kind === "node" \? src\.node : null\)\) \|\| null;/);

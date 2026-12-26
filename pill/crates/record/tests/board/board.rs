@@ -2004,6 +2004,55 @@ fn the_label_cap_says_the_count_and_how_to_free_room() {
     assert_eq!(post(&w, &p, seq).labels, now, "nothing changed");
 }
 
+/// The refusal's words before the keys it lists.
+fn label_cap_words(seq: u64) -> String {
+    format!("#{seq} would have {} labels (has {BOARD_LABELS_MOST}); a message carries at most {BOARD_LABELS_MOST}: `unset` keys in the same call to free room", BOARD_LABELS_MOST + 1)
+}
+
+/// A label change past the cap names the keys that are there to unset, in
+/// order: never a value, nor a key of the hub's; and only to a caller that
+/// may label.
+#[test]
+fn the_label_cap_names_the_messages_own_keys_and_never_their_values() {
+    let mut w = World::new();
+    let p = w.project("Spring launch");
+    let worker = w.thread(Some(&p), "Workhorse");
+    let seq = seed(&mut w, &p, "dev/hub", "Lease reaper", |_| {});
+    let mirrored: Vec<String> = post(&w, &p, seq).labels.into_keys().collect();
+    assert!(mirrored.contains(&"task".to_owned()), "the premise: {mirrored:?}");
+    let own: Vec<String> = (0..BOARD_LABELS_MOST).map(|n| format!("k{n:02}")).collect();
+    let fill: BTreeMap<String, String> = own.iter().rev().map(|key| (key.clone(), format!("secret-{key}"))).collect();
+    let over = |key: &str, unset: Vec<String>| Command::BoardLabel(BoardLabelArgs { seq, set: [(key.to_owned(), "new-value".to_owned())].into(), unset, ..BoardLabelArgs::default() });
+    w.ok(World::agent(&worker), Command::BoardLabel(BoardLabelArgs { seq, set: fill, ..BoardLabelArgs::default() }));
+    let refused = w.refused(World::agent(&worker), over("extra", vec![]));
+    assert_eq!(reason(&refused), BoardReason::Invalid);
+    assert_eq!(refused.to_string(), format!("{}. It has: {}", label_cap_words(seq), own.join(", ")));
+    // One of them, unset, makes the room.
+    w.ok(World::agent(&worker), over("extra", vec!["k07".into()]));
+
+    // A caller that may not label is told that alone.
+    w.ok(w.member(), Command::BoardGrantSet(BoardGrantSet { project: p.clone(), principal: GrantPrincipal::Threads, pattern: "dev/hub".into(), perms: vec![BoardPerm::Read], remove: false }));
+    let refused = w.refused(World::agent(&worker), over("more", vec![]));
+    assert_eq!(reason(&refused), BoardReason::NotAllowed);
+    assert!(!refused.to_string().contains("k00"), "{refused}");
+}
+
+/// Keys too long to list are held to about 1 KB, saying how many more
+/// there are.
+#[test]
+fn the_label_caps_list_of_long_keys_is_cut_and_says_how_many_more() {
+    let mut w = World::new();
+    let p = w.project("Spring launch");
+    let a = w.thread(Some(&p), "A");
+    let seq = seq_of(&w.ok(World::agent(&a), post_in("dev/hub", "Full")));
+    let keys: Vec<String> = (0..BOARD_LABELS_MOST).map(|n| format!("k{n:02}{}", "x".repeat(61))).collect();
+    assert!(keys.iter().all(|key| key.len() == 64) && post(&w, &p, seq).labels.is_empty(), "the premise");
+    w.ok(World::agent(&a), Command::BoardLabel(BoardLabelArgs { seq, set: keys.iter().map(|key| (key.clone(), "v".to_owned())).collect(), ..BoardLabelArgs::default() }));
+    let refused = w.refused(World::agent(&a), Command::BoardLabel(BoardLabelArgs { seq, set: [("extra".to_owned(), "v".to_owned())].into(), ..BoardLabelArgs::default() })).to_string();
+    // 15 keys of 64 bytes and the commas between them: 988 B.
+    assert_eq!(refused, format!("{}. It has: {}, +{} more", label_cap_words(seq), keys[..15].join(", "), BOARD_LABELS_MOST - 15));
+}
+
 #[test]
 fn a_wake_label_wakes_that_handle_once_and_is_taken_off() {
     let mut w = World::new();

@@ -268,6 +268,7 @@ impl TurnWire {
             steer_tx
                 .send(crate::SteerMessage {
                     prompt: "second".into(),
+                    prompt_prefix: None,
                     message_id: None,
                     attachments: Vec::new(),
                     config: None,
@@ -492,6 +493,7 @@ async fn completed_turn_keeps_mailbox_alive_for_the_next_queued_request() {
         .unwrap()
         .send(crate::SteerMessage {
             prompt: "after completion".into(),
+            prompt_prefix: None,
             message_id: Some("second".into()),
             attachments: Vec::new(),
             config: None,
@@ -2239,6 +2241,7 @@ fn plan_config(plan: bool) -> crate::SteerMessage {
     .unwrap();
     crate::SteerMessage {
         prompt: format!("plan {plan}"),
+        prompt_prefix: None,
         message_id: None,
         attachments: Vec::new(),
         config: Some(Box::new(config)),
@@ -4463,6 +4466,7 @@ async fn await_text(wire: &mut TurnWire) {
 fn steer_marked(text: &str, non_preemptive: bool) -> crate::SteerMessage {
     crate::SteerMessage {
         prompt: text.into(),
+        prompt_prefix: None,
         message_id: None,
         attachments: Vec::new(),
         config: None,

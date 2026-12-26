@@ -164,7 +164,7 @@
 .bd .akv-err>p{flex:1 1 200px;margin:0;font:var(--u-t-ui);color:var(--u-text)}
 
 /* ---- The keys, beside "3 of 10" (N3): a hint, not a control; one line, 8px clear of the stepper; gone under 560px of
-   pane and on the phone ---- */
+   column (a 592px pane, its rows 16px in from each side) and on the phone ---- */
 .bd .main.akv{container:akv-pane/inline-size}
 /* The shell names the same element's container for the other screens (sidebar-ux.css, `pane mn main`, 0,4,0), more
    specifically than the line above: the ask keeps its own name beside theirs, as Files does (files-explorer.css), or
@@ -178,11 +178,11 @@
 .bd .akv-kh{display:flex;align-items:center;gap:16px;margin:0;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .bd .akv-kh>span{display:inline-flex;align-items:center;gap:6px}
 .bd .akv-kh kbd{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 4px;border:1px solid var(--u-line);border-radius:4px;background:none;color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
-@container akv-pane (max-width:560px){.bd .akv-kh{display:none}}
+@container akv-pane (max-width:592px){.bd .akv-kh{display:none}}
 
 /* ---- The answer bar: the open ask's foot, never cut (N3). The field grows to 240px at most, and never past what the
    pane can show under the ask's head ---- */
-.bd .akv .akb{padding:12px 16px 16px;border-radius:var(--u-r-panel) var(--u-r-panel) 0 0}
+.bd .akv .akb{padding:10px 16px 12px;border-radius:var(--u-r-panel) var(--u-r-panel) 0 0}
 .bd .akv .akb .akf>textarea{max-height:min(240px,max(64px,calc(var(--app-h,100dvh) - 240px)))}
 /* A comment is one box: its words, Attach and the mic inside it, on a tone of their own and no line round them, as every
    composer is. On a question's card its tone is the control's (`--u-control-g` there, asks-focus.css). */
@@ -254,6 +254,9 @@ html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,
   .akp-file[data-placement="panel"] .dlv[data-notes=open] :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head)::after{background-size:var(--_well-r) 100%,0 0}
   .akp-file[data-placement="panel"] .dlv[data-notes=open]:is([dir=rtl],[dir=rtl] *) :is(.dla>.dla-tools,.dlv-sheet-chrome,.dlv-formula,.dlv-docs-head)::after{background-size:0 0,var(--_well-r) 100%}
 }
+/* The file's place while it is over the window (PinFrame.tsx): as tall as the file in the column, here and for a sheet
+   below, so the page behind keeps its length and its scroll. */
+.akp-hold{height:clamp(360px,58vh,560px)}
 /* A large page's card and a file that did not open stand in the middle of the pin: its height stays the file's own, so
    Approve under it never moves as the file opens. */
 .akp-file[data-placement="panel"] .dla-html>.dla-page-gate{margin:auto}
@@ -265,7 +268,8 @@ html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,
    Notice Focus. 180px off the dynamic height leaves the app's top inset, the Dock and Notice Focus's sticky foot their
    room; the floor still leaves a short phone's grid rows (sheet.css keeps the tools to one row in a pin). It stands
    before the overlay rule below, of the same specificity, so Expanded and Compare (fixed, --app-h) win. */
-@media (max-width:600px),(pointer:coarse){.akp-file:has(.dlv-office-sheet){height:clamp(440px,calc(100dvh - 180px),620px)}}
+@media (max-width:600px),(pointer:coarse){.akp-file:has(.dlv-office-sheet){height:clamp(440px,calc(100dvh - 180px),620px)}
+  .akp-file:has(.dlv-office-sheet)+.akp-hold{height:clamp(440px,calc(100dvh - 180px),620px)}}
 .akp-file:is([data-placement="compare"],[data-placement="fullpage"]){position:fixed;inset:var(--vv-top,0px) 0 auto 0;z-index:30;height:var(--app-h,min(100%,100dvh));border:0;border-radius:0;background:var(--u-ground);
   box-sizing:border-box;padding:var(--u-safe-t,0px) var(--u-safe-r,0px) 0 var(--u-safe-l,0px)}
 /* Over the window the box is fixed, out of the app's safe-area padding: it keeps the file's bar clear of the status bar
@@ -333,12 +337,12 @@ html[data-u-at="phone"] .akp-req>.akp-req-f>textarea{font-size:16px}
 /* The head's More (Open in Files, Pin to sidebar): one icon button at its row's end, at every width. */
 .akn-ways{display:inline-flex;flex:none;align-items:center}
 .akn-words{font:var(--u-t-read)}
-/* The notice's foot is the ask's answer bar (`.akb`, asks-focus.css): the same tray on the pane's foot, its buttons in the
-   middle. Over the file while the page scrolls (its scrollbars too); at the page's end it ends the pane. */
+/* The notice's foot is the ask's answer bar (`.akb`, asks-focus.css, which docks both): the same tray end to end on the
+   pane's foot, its buttons in the middle of the column. Over the file while the page scrolls (its scrollbars too); at the
+   page's end it ends the pane. */
 .akn-foot{position:sticky;bottom:0;z-index:3;box-sizing:border-box;min-width:0;padding:12px 24px 16px;border-radius:var(--u-r-panel) var(--u-r-panel) 0 0;background:var(--u-control);--step:var(--u-panel);--u-step:var(--u-panel)}
 :is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .akn-foot{--u-step:var(--u-control)}
-.bd .app.r27:not(.phn,.phn *)>.main.akv .akn-foot{bottom:calc(-24px - var(--u-safe-b,0px));margin-bottom:calc(-24px - var(--u-safe-b,0px));padding-bottom:calc(16px + var(--u-safe-b,0px))}
-.bd .phn .akv .akn-foot{bottom:-16px;margin-inline:calc(-1 * var(--phx,16px));margin-bottom:-16px;padding:12px 16px calc(12px + var(--u-safe-b,0px))}
+.bd .phn .akv .akn-foot{bottom:-16px;margin-inline:calc(-1 * var(--phx,16px));margin-bottom:-16px;padding:10px 16px max(12px,var(--u-safe-b,0px))}
 .akn-focus .akpin{margin-block:0}
 /* Notice Focus's files (`NoticeFile`, NoticeView.tsx): each its cue over the file, as an ask's pin is. A notice of
    several (`.akn-files`) keeps them a step further apart, so each file's bar reads as the start of its own. */
@@ -405,12 +409,24 @@ html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-propos
    tallest that stays, and the ask follows until it leaves. Toasts that go,
    alone, move nothing: they keep the top right corner (the phone's top, an Undo's under its bar) for their few seconds
    and the ask holds still under them, so this reads `data-u-toast-persistent` alone, never the phone's action mark. ---- */
-/* The pane decides, never the window: the column is centred by its rows (752px at most, 16px in from each side, as
-   `.main.nar` centres it by the pane's padding), so `akv-pane` measures the pane less its 16px sides,
-   not the column. The 356px toast stands 16px in from the window's right edge, which the pane's right edge never passes:
-   the column clears its side by 12px or more once (pane - 752) / 2 >= 384, a 1520px pane, an `akv-pane` of 1488px. */
-.bd .app.r27:not(.phn)>.main.akv[data-ask]{padding-inline:16px}
-.bd .app.r27:not(.phn)>.main.akv[data-ask]>:is(.akv-nav,.sy-off,.akv-a,.akv-ld,.akv-nf){box-sizing:border-box;width:100%;max-width:752px;justify-self:center}
+/* The pane decides, never the window: an ask's and a notice's has no sides of its own, so what is docked on its foot runs
+   its whole width and `akv-pane` measures all of it. Its other rows, and the page's own parts, hold the column: 752px at
+   most, centred, 16px in from each side (by margin, so a row with a ground of its own, the offline strip, ends where the
+   words do). The 356px toast stands 16px in from the window's right edge, which the pane's right edge never passes: the
+   column clears its side by 12px or more once (pane - 752) / 2 >= 384, a 1520px pane. An ask on its way out is a picture in
+   a copy of its pane that no longer says which ask it was (`data-u-leave`, kit/handoff.ts): it keeps the column it left. */
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave]){padding-inline:0}
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])>.akv-a{box-sizing:border-box;width:100%}
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])>:is(.akv-nav,.sy-off,.akv-ld,.akv-nf),.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])>.akv-a>:not(:is(.akb,.akn-foot)){box-sizing:border-box;width:calc(100% - 32px);max-width:752px;margin-inline:auto}
+/* The pane's width and how far in the column starts, as lengths, for the one bar that reaches the pane's sides from
+   inside the column (a secret's, below). The ask is as wide as the room its pane has, so it is what is measured, on its
+   own body: `100cqi` of the pane itself takes in a scrollbar that is always shown, and the bar would run under it and
+   scroll the pane sideways. Anything deeper would measure the ask's body. */
+@property --akv-w{syntax:"<length>";inherits:true;initial-value:0px}
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-u-leave])>.akv-a{container-type:inline-size}
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-u-leave])>.akv-a>.akv-b{--akv-w:100cqi;--akv-in:max(16px,calc((var(--akv-w) - 752px)/2))}
+/* A window of the ask's own (Wave N3) has the sync's words as a row by themselves, at the pane's end. */
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])>.sy-st{margin-inline-end:16px}
 /* The ask's foot on the pane's foot whatever the ask's length, on a desktop and an iPad as on the phone
    (asks-focus.css; owner's visual sign-off, 20 Dec 2026): a short ask's foot stopped under its words, mid-pane. Three
    feet, as there: the page's answer bar (`.akb`, a script approval's too), Notice Focus's foot (`.akn-foot`), and a
@@ -418,14 +434,13 @@ html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-propos
    is a column and the open ask fills what its other rows leave. For the page's bar and the notice's foot a spacer
    before them takes the room left; its negative margin gives back the gap it adds, so the bar keeps its 24px + 36px
    clear of the words and the notice's foot its 24px. For a secret's bar each box down its last-child path grows (the
-   ask's body, its parts, the secret's own box: columns; the part stays the two-column grid a wide ask reads in, its
-   body's row taking the room) and the bar's top margin takes what is left. The page's bar and the notice's foot stay
-   docked over a tall ask (sticky: asks-focus.css), the bar's own margin ending the ask on the pane's edge, the notice's
-   foot on the pane's padding. A secret's bar docks within its own part only (sticky: secret.css; its box holds the
-   field and the bar, no more): over a tall ask (a long context, earlier parts) it comes into view at the ask's end and
-   ends the ask on the pane's edge, as every bar does on the phone. The column stays 752px at most, centred
-   (`[data-ask]`; a notice's own page centres by its padding). An ask with none of them keeps a pane as tall as its
-   words; a secret's bar with anything after it keeps its place under its field.
+   ask's body, its parts, the secret's own box: columns; the part stays a grid, its label over its body, whose row takes
+   the room) and the bar's top margin takes what is left. The page's bar and the notice's foot stay
+   docked over a tall ask (sticky: asks-focus.css), their own margin ending the page on the pane's edge. A secret's bar
+   docks within its own part only (sticky: secret.css; its box holds the field and the bar, no more): over a tall ask (a
+   long context, earlier parts) it comes into view at the ask's end and ends the ask on the pane's edge, as every bar
+   does on the phone. The column stays 752px at most, centred by its margins (above). An ask with none of them keeps a
+   pane as tall as its words; a secret's bar with anything after it keeps its place under its field.
    What does not grow is held to its height (`flex:none`) by plain child rules, never by a `:has()` left of them: such a
    rule's rightmost compound (`>*`, `>:not(.x)`) is no class, so every node a streaming reply appends re-runs its
    `:has()` (css-has-perf.test.mjs). They need no condition: `flex` does nothing until the `:has()` rules above make
@@ -448,6 +463,11 @@ html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-propos
 .bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>:not(.um-secret-stick),
 .bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child>*{flex:none;min-width:0}
 .bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child>.um-secret-bar{margin-top:auto}
+/* A secret's bar that ends the ask runs the pane end to end, as the page's own bar does (asks-focus.css): from a secret
+   to the next ask the bar keeps its place, its buttons in the middle of the same column. It is drawn inside its question,
+   so it steps back over the column's own start, and is as wide as the pane. With anything after it, it keeps to its own
+   column (secret.css). */
+.bd .app.r27:not(.phn,.phn *)>.main.akv>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child>.um-secret-bar{box-sizing:border-box;width:var(--akv-w);margin-inline-start:calc(-1*var(--akv-in));padding-top:10px;padding-inline:var(--akv-in) max(16px,calc(var(--akv-w) - var(--akv-in) - 752px));border-radius:0}
 /* What stands over the ask under the pane's top: the pane's 12px, the row of Back and the stepper (a finger's 44px), and
    the 16px under it; on the phone the head row (6px over its 44px Back) and the 16px under it. */
 .bd .main.akv[data-ask]{--akv-lead:calc(12px + 32px + 16px)}
@@ -460,7 +480,7 @@ html[data-u-at="phone"] .bd .main.akv[data-ask]{--akv-lead:calc(50px + 16px)}
 /* The stack stands at `max(14px, safe-t)` plus the bar and 14px from the window's top (8px under the phone's bar), and
    the pane starts under the frame's own `safe-t`: the rule gives back what the frame already holds, and the ask keeps its
    12px under the deck on a desktop, an iPad and a phone alike. */
-@container akv-pane (max-width:1487.98px){
+@container akv-pane (max-width:1519.98px){
   html[data-u-toast-persistent="1"] .bd .main.akv[data-ask]>:is(.akv-a,.akv-ld,.akv-nf){padding-top:calc(max(0px, 14px - var(--u-safe-t)) + var(--u-bar) + 14px + var(--u-toast-persistent-h, 52px) + 12px - var(--akv-lead))}
 }
 html[data-u-at="phone"][data-u-toast-persistent="1"] .bd .main.akv[data-ask]>:is(.akv-a,.akv-ld,.akv-nf){padding-top:calc(max(0px, 12px - var(--u-safe-t)) + var(--u-bar) + 8px + var(--u-toast-persistent-h, 52px) + 12px - var(--akv-lead))}

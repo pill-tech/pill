@@ -16515,6 +16515,7 @@ mod tests {
     fn a_gateway_turns_model_is_the_runs_else_its_tiers() {
         let mut request = RunRequest {
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: Some("z-ai/glm-4.6".into()),
             reasoning: None,
@@ -17866,6 +17867,7 @@ for line in sys.stdin:
     let cwd = "/work/threads/thr one";
     let request = |resume: Option<&str>| RunRequest {
         prompt: "hi".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -17987,6 +17989,7 @@ for line in sys.stdin:
 "#;
     let request = |resume: &str| RunRequest {
         prompt: "hi".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -18130,6 +18133,7 @@ for line in sys.stdin:
     };
     let request = |resume: Option<&str>| RunRequest {
         prompt: "hi".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -18230,6 +18234,7 @@ for line in sys.stdin:
 "#;
     let request = RunRequest {
         prompt: "hi".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -18389,6 +18394,7 @@ for line in sys.stdin:
     // What pill-node sends a writable thread (`workspace-write`), granted.
     let request = |resume: Option<&str>| RunRequest {
         prompt: "hi".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -18907,6 +18913,7 @@ mod mcp_injection_tests {
         };
         let mut request = RunRequest {
             prompt: "Name this chat".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -19071,6 +19078,7 @@ mod mcp_injection_tests {
         let harness = AcpHarness::antigravity();
         let request = |pairs: &[(&str, &str)]| RunRequest {
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -19128,6 +19136,7 @@ mod mcp_injection_tests {
         };
         let mut request = RunRequest {
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -20303,6 +20312,7 @@ for line in sys.stdin:
     fn request(cwd: &Path, prompt: &str) -> RunRequest {
         RunRequest {
             prompt: prompt.into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -20491,6 +20501,7 @@ for line in sys.stdin:
     fn request(cwd: &Path, prompt: &str, resume: Option<&str>) -> RunRequest {
         RunRequest {
             prompt: prompt.into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -20972,6 +20983,7 @@ for line in sys.stdin:
     fn request(cwd: &Path, resume: Option<&str>) -> RunRequest {
         RunRequest {
             prompt: "hi".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -23190,6 +23202,7 @@ for line in sys.stdin:
     fn request(cwd: &Path, prompt: &str) -> RunRequest {
         RunRequest {
             prompt: prompt.into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -23855,6 +23868,7 @@ for line in sys.stdin:
             let png = png.display().to_string();
             let request = RunRequest {
                 prompt: prompt.into(),
+                prompt_prefix: None,
                 harness: None,
                 model: Some(UNKNOWN.into()),
                 reasoning: None,
@@ -23929,6 +23943,7 @@ for line in sys.stdin:
             self.steer
                 .send(crate::SteerMessage {
                     prompt: prompt.into(),
+                    prompt_prefix: None,
                     message_id: None,
                     attachments: if image { vec![self.png.clone()] } else { vec![] },
                     config,
@@ -24181,6 +24196,7 @@ for line in sys.stdin:
     fn request(cwd: &Path, prompt: &str) -> RunRequest {
         RunRequest {
             prompt: prompt.into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

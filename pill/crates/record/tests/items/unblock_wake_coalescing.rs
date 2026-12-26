@@ -79,6 +79,8 @@ fn hold_until(w: &mut World, hive: &ThreadId, item: &ItemId, release: &ItemId) {
                 reason: "Waits for the venue".into(),
                 recheck_condition: "The venue item closes".into(),
                 release_item: Some(release.clone()),
+                remaining_check_ins: (),
+                updated_at: (),
             }]),
             ..Default::default()
         }),

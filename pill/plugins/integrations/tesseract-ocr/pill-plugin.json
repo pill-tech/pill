@@ -64,6 +64,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Tesseract: read text from images, with per-word confidence (TSV, hOCR, ALTO) for receipts and statements.",
     "recommend_when": "Use to read text out of an image (a receipt photo, a statement screenshot, a scanned page as PNG, JPEG or TIFF) when you need the words with their positions and confidence scores. Not for making a PDF searchable (OCRmyPDF).",

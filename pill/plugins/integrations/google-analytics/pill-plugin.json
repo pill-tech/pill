@@ -345,6 +345,9 @@
   },
   "auth": {
     "flow": "oauth_pkce",
+    "permissions": {
+      "read_only": ["See accounts, properties, key events and Google Ads links", "Run traffic, real-time, funnel and conversion reports"]
+    },
     "fields": [
       {
         "name": "client_id",

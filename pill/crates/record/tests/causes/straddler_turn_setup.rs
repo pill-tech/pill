@@ -1,8 +1,9 @@
 //! A straddler (a thread with a parent whose reach crosses a sealed wall)
 //! sees no project's work, its own included: what a turn starts with of
 //! its own project is held back at the record too. Its wiki index
-//! (`SqliteStore::wiki_turn_index`, which takes the thread) and its memory
-//! note (`SqliteStore::memory_note`) read as none, whichever side of the
+//! (`SqliteStore::wiki_turn_index`, which takes the thread), its `rules`
+//! page (`SqliteStore::wiki_rules_inline`) and its memory note
+//! (`SqliteStore::memory_note`) read as none, whichever side of the
 //! wall its own project is on. Every thread that does not straddle (an
 //! open root, a sealed root, and a helper wholly on one side) is told them
 //! as before.
@@ -85,8 +86,8 @@ fn row(w: &World, thread: &ThreadId) -> Thread {
     w.store.find::<Thread>(thread.as_str()).unwrap().unwrap()
 }
 
-/// A straddler is told no wiki index and no memory note of its own
-/// project; every thread that does not straddle is told both, as before.
+/// A straddler is told no wiki index, no rules page and no memory note of
+/// its own project; every thread that does not straddle is told them all.
 #[test]
 fn a_straddler_is_told_no_wiki_index_nor_memory_note_of_its_own_project() {
     let mut w = World::new();
@@ -95,6 +96,7 @@ fn a_straddler_is_told_no_wiki_index_nor_memory_note_of_its_own_project() {
         let row = row(&w, thread);
         assert!(w.store.straddles(&row).unwrap(), "{who}: the premise, it straddles");
         assert_eq!(w.store.wiki_turn_index(&row, w.now).unwrap(), None, "{who}: no wiki index");
+        assert_eq!(w.store.wiki_rules_inline(&row).unwrap(), None, "{who}: no rules page");
         assert_eq!(w.store.memory_note(thread).unwrap(), None, "{who}: no memory note");
     }
     for (who, thread) in &cast.controls {
@@ -102,6 +104,8 @@ fn a_straddler_is_told_no_wiki_index_nor_memory_note_of_its_own_project() {
         assert!(!w.store.straddles(&row).unwrap(), "{who}: the premise, it does not straddle");
         let index = w.store.wiki_turn_index(&row, w.now).unwrap().unwrap_or_else(|| panic!("{who}: its own project's wiki index"));
         assert!(index.contains("- architecture ["), "{who}: {index}");
+        let rules = w.store.wiki_rules_inline(&row).unwrap().unwrap_or_else(|| panic!("{who}: its own project's rules page"));
+        assert!(rules.body.contains(WIKI_RULES_ASK_BEFORE), "{who}: {rules:?}");
         let note = w.store.memory_note(thread).unwrap().unwrap_or_else(|| panic!("{who}: its own project's memory note"));
         assert!(note.contains("filtered out of other projects' memory by default"), "{who}: {note}");
     }
@@ -113,4 +117,5 @@ fn a_thread_outside_projects_is_told_no_wiki_index() {
     let mut w = World::new();
     let loose = w.thread(None, "Loose");
     assert_eq!(w.store.wiki_turn_index(&row(&w, &loose), w.now).unwrap(), None);
+    assert_eq!(w.store.wiki_rules_inline(&row(&w, &loose)).unwrap(), None);
 }

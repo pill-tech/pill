@@ -35,7 +35,7 @@ use pill_proto::integrations_exec::{
 };
 use pill_proto::wire::{
     HubFrame, NodeFrame, RoutineScriptResultFrame, RoutineScriptRun, RoutineScriptStage, RoutineWatchEventFrame, RoutineWatchSpec, RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS,
-    INTEGRATION_TRIGGERS_FEATURE,
+    INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE,
 };
 use pill_proto::{RoutineWatchReport, TriggerRunKind};
 use serde_json::{json, Value};
@@ -83,6 +83,24 @@ fn plugins() -> &'static PathBuf {
                     "items_path": "data",
                     "order": "newest_first",
                     "event_schema": { "type": "object", "properties": { "id": { "type": "string" } } }
+                }, {
+                    "kind": "poll",
+                    "id": "payout.changed",
+                    "name": "Payout changed",
+                    "command_args": ["payouts", "get", "{param:payout}", "--json"],
+                    "poll_interval_secs": 15,
+                    "items_path": "result",
+                    "diff_fields": ["status"],
+                    "filter_fields": ["current.status"],
+                    "params": { "payout": { "type": "string", "description": "The payout.", "required": true, "pattern": "po_[0-9]+" } }
+                }, {
+                    "kind": "poll",
+                    "id": "balance.changed",
+                    "name": "Balance changed",
+                    "command_args": ["balance", "--json"],
+                    "poll_interval_secs": 15,
+                    "diff_fields": ["available"],
+                    "subscription_only": true
                 }]);
             }
             let to = root.join("integrations").join(id);
@@ -776,4 +794,125 @@ async fn a_gate_calls_refusal_or_failure_counts_and_turns_it_off_at_three() {
         assert!(failed.get("infra").is_none_or(|infra| infra == false), "the routine's own: {failed}");
         assert_eq!(held(&mut s.member, &id), (n as u64, if n < 3 { "on" } else { "off" }.to_owned()), "run {n}");
     }
+}
+
+// ------------------------------------------------- Trigger Engine v2
+
+fn narrowed(params: Value, clauses: Value) -> Value {
+    let mut when = trigger("prs.opened");
+    when["params"] = params;
+    when["match_filter"] = json!({ "clauses": clauses });
+    when
+}
+
+const OCTO: &str = r#"[{"field":"author.login","op":"eq","value":"octo"}]"#;
+
+/// A trigger's parameters and filter go to its node, with what each
+/// parameter is held to, for the node to check and fill; one with neither
+/// goes as it always has, and one of another scope is another watcher.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_narrowed_trigger_goes_to_its_node_with_what_holds_it_and_a_plain_one_as_before() {
+    let mut s = start("trigger-v2-scope").await;
+    let (studio_id, studio_key) = pair(&mut s, 1, "studio");
+    let mut studio = host_node_saying(&s, &studio_id, &studio_key, &[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE]).await;
+    github_on(&mut s, &studio_id).await;
+    let turn = json!({ "kind": "turn", "text": "Review it.", "model": "test-model-x", "harness": "a-harness" });
+    let plain = s.member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "All", "when": trigger("prs.opened"), "does": turn }));
+    let clauses: Value = serde_json::from_str(OCTO).unwrap();
+    let one = s.member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "One", "when": narrowed(json!({ "repo": "octo/app" }), clauses), "does": turn }));
+    let sync = sync_where(&mut studio, "both triggers on the studio", |sync| names(sync, &plain) && names(sync, &one)).await;
+
+    let run = spec_in(&sync, &plain).integration.unwrap();
+    assert!(!run.needs_trigger_v2_feature());
+    assert!(!run.run.argv.iter().any(|a| a == "--repo" || a.contains("{param:")), "the words it sets are left out: {:?}", run.run.argv);
+    let said = serde_json::to_value(&run).unwrap();
+    for field in ["params", "param_specs", "diff_fields", "match_filter"] {
+        assert!(said.get(field).is_none(), "{field}: an older node reads the frame it always did: {said}");
+    }
+
+    let spec = spec_in(&sync, &one);
+    let run = spec.integration.clone().unwrap();
+    assert!(run.needs_trigger_v2_feature());
+    assert!(run.run.argv.windows(2).any(|w| w[0] == "--repo" && w[1] == "{param:repo}"), "filled on the node: {:?}", run.run.argv);
+    assert_eq!(run.params.get("repo").map(String::as_str), Some("octo/app"));
+    let held = run.param_specs.get("repo").expect("what the node holds it to");
+    assert!(held.pattern.is_some() && held.flag.as_deref() == Some("--repo") && held.description.is_empty(), "{held:?}");
+    assert_eq!(run.match_filter.as_ref().map(|f| f.clauses[0].field.as_str()), Some("author.login"));
+
+    // Kept so that a hub from before it would not run it wide.
+    assert_eq!(routine(&mut s.member, &one)["when"]["trigger_id"], "prs.opened#narrowed");
+    assert_eq!(routine(&mut s.member, &plain)["when"]["trigger_id"], "prs.opened");
+
+    // Another repository: another watcher, so no late event of the first is
+    // taken for its own.
+    s.member.done("routine.update", json!({ "routine": one, "when": narrowed(json!({ "repo": "octo/other" }), serde_json::from_str(OCTO).unwrap()) }));
+    let sync = sync_where(&mut studio, "the other repository", |sync| sync.watches.iter().any(|w| w.integration.as_ref().is_some_and(|r| r.params.get("repo").is_some_and(|v| v == "octo/other")))).await;
+    assert_ne!(spec_in(&sync, &one).fingerprint, spec.fingerprint);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scope_the_manifest_does_not_allow_is_refused_when_the_routine_is_saved() {
+    let mut s = start("trigger-v2-refused").await;
+    let (studio_id, _) = pair(&mut s, 1, "studio");
+    github_on(&mut s, &studio_id).await;
+    let octo: Value = serde_json::from_str(OCTO).unwrap();
+    for (when, said) in [
+        (narrowed(json!({ "host": "x" }), octo.clone()), "takes no parameter `host`"),
+        (narrowed(json!({ "repo": "octo" }), octo.clone()), "does not match"),
+        (narrowed(json!({ "repo": "octo/app,evil/app" }), octo.clone()), "does not match"),
+        (narrowed(json!({ "repo": "--hostname=evil.example" }), octo.clone()), "read as a flag"),
+        (narrowed(json!({ "repo": "octo/app\n--web" }), octo), "control character"),
+        (narrowed(json!({}), json!([{ "field": "url", "op": "eq", "value": "x" }])), "cannot be filtered on `url`"),
+        (narrowed(json!({}), json!([])), "1 to 16 clauses"),
+        // What an older hub leaves of a narrowed one.
+        (trigger("prs.opened#narrowed"), "dropped the parameters and filter that narrowed its trigger `prs.opened`"),
+        (json!({ "kind": "integration_trigger", "integration_id": "ledger", "profile_id": "shop", "trigger_id": "balance.changed" }), "only for a live subscription"),
+        (json!({ "kind": "integration_trigger", "integration_id": "ledger", "profile_id": "shop", "trigger_id": "payout.changed" }), "needs the parameter `payout`"),
+        (json!({ "kind": "integration_trigger", "integration_id": "ledger", "profile_id": "shop", "trigger_id": "payout.changed", "params": { "payout": "delete" } }), "does not match"),
+    ] {
+        let refused = s.member.cmd("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Refused", "when": when, "does": { "kind": "turn", "text": "Look." } })).expect_err("refused");
+        assert!(refused.to_string().contains(said), "{said}: {refused}");
+    }
+}
+
+/// A machine from before `integration_trigger_v2` would pass every event
+/// on, or run `{param:repo}` as it is: it is never sent such a trigger, and
+/// still runs one that uses none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_narrowed_trigger_waits_for_a_machine_from_before_it_and_a_plain_one_still_runs_there() {
+    let mut s = start("trigger-v2-older").await;
+    let (studio_id, studio_key) = pair(&mut s, 1, "studio");
+    let mut studio = host_node(&s, &studio_id, &studio_key).await;
+    github_on(&mut s, &studio_id).await;
+    s.member.done("integration.connect", json!({ "integration_id": "ledger", "default_node": studio_id }));
+    let signed = s.member.created("integration.profile_add", json!({ "integration_id": "ledger", "name": "Shop", "slug": "shop", "account_label": "acct_shop", "capability_tier": "read_only" }));
+    common::signed_in(&s.hub, &signed).await;
+    s.member.done("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "ledger", "all_profiles": true, "max_capability_tier": "read_only" }));
+    let turn = json!({ "kind": "turn", "text": "Look.", "model": "test-model-x", "harness": "a-harness" });
+    let mut waiting = Vec::new();
+    for (name, when) in [
+        ("A parameter", { let mut w = trigger("prs.opened"); w["params"] = json!({ "repo": "octo/app" }); w }),
+        ("A filter", { let mut w = trigger("prs.opened"); w["match_filter"] = json!({ "clauses": serde_json::from_str::<Value>(OCTO).unwrap() }); w }),
+        ("A state", json!({ "kind": "integration_trigger", "integration_id": "ledger", "profile_id": "shop", "trigger_id": "payout.changed", "params": { "payout": "po_7" } })),
+    ] {
+        waiting.push(s.member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": name, "when": when, "does": turn })));
+    }
+    for id in &waiting {
+        let why = eventually(&s.hub, "it waits, saying why", || {
+            let row = routine(&mut s.member, id);
+            (row["watch"]["status"]["state"] == "waiting").then(|| row["watch"]["status"]["reason"].as_str().unwrap_or_default().to_owned())
+        })
+        .await;
+        assert!(why.contains("parameters, filters and state changes") && why.ends_with("update it"), "{why}");
+    }
+    let plain = s.member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "All", "when": trigger("prs.opened"), "does": turn }));
+    let sync = sync_where(&mut studio, "the plain trigger", |sync| names(sync, &plain)).await;
+    assert!(waiting.iter().all(|id| !names(&sync, id)), "never sent there");
+
+    // Updated: all four run there.
+    drop(studio);
+    let mut studio = host_node_saying(&s, &studio_id, &studio_key, &[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE]).await;
+    let sync = sync_where(&mut studio, "every trigger", |sync| names(sync, &plain) && waiting.iter().all(|id| names(sync, id))).await;
+    let run = spec_in(&sync, &waiting[2]).integration.unwrap();
+    assert_eq!((run.diff_fields, run.items_path.as_deref(), run.cursor_field), (vec!["status".to_owned()], Some("result"), None));
 }

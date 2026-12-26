@@ -1310,7 +1310,7 @@ fn a_digest_past_its_cap_leaves_the_rules_line_out_whole() {
         let (item, _) = w.file(w.member(), held_for(&outcome, &format!("A long backlog item about the spring launch press kit, number {n}"), &workhorse, &[]));
         if n < 10 {
             let reason = format!("hold {n}: waits on the printer's paper stock, the photographer's final selects and the legal review of every quoted claim in the kit");
-            holds.push(CheckInHoldInput { item, reason, recheck_condition: "once the printer, the photographer and legal have each confirmed in writing on the launch board".into(), release_item: None });
+            holds.push(CheckInHoldInput { item, reason, recheck_condition: "once the printer, the photographer and legal have each confirmed in writing on the launch board".into(), release_item: None, remaining_check_ins: (), updated_at: () });
         }
     }
     w.ok(w.member(), Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger { project: Some(project.clone()), upsert_holds: Some(holds), ..Default::default() }));

@@ -98,6 +98,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "UK Legislation (read-only): UK Acts and statutory instruments by type/year/number, whole or by section.",
     "recommend_when": "Use for UK primary and secondary legislation: Acts and statutory instruments by type/year/number (ukpga/2010/15), whole or by section, with territorial extent. Not EU law (EUR-Lex), case law, or US courts (CourtListener).",

@@ -19,7 +19,8 @@
 //                    `mis=<source id>` that source kept where its manager does not run (`move=1` its Move sheet open).
 //                    `held=1` the hub holds a mass removal of Work 1Password's (`remove=1` its confirm open). `kept=1` two logins kept after their
 //                    source was disconnected, and one of KeePassXC's on this machine's own address. `gate=off` a hub with password
-//                    manager sync off, `gate=wait` one that has not said yet. `wait=1` the workspace's row not in yet.
+//                    manager sync off, `gate=wait` one that has not said yet; `dashlane=1` one that syncs Dashlane too, as `provider=dashlane`
+//                    is. `wait=1` the workspace's row not in yet. `__vaultIndex()` is what a search of Settings finds of the vault.
 //                    `__vaultGo(path)` leaves the page drawn for another of the vault's, as an address moved does.
 //                    `delay=` ms before each answer, `echo=` ms from an answer to its row, `line=offline` the line down.
 //   ?surface=project a project's settings, Cards
@@ -34,7 +35,7 @@ import { SecretForm } from "../../../src/secret-form/SecretForm";
 import type { SecretFormState } from "../../../src/secret-form/SecretForm";
 import { SecretPart } from "../../../src/asks/SecretPart";
 import { SpendCardBadge, refreshVault } from "../../../src/settings/vaultParts";
-import { ProjectCards, VaultArea, vaultTitle } from "../../../src/settings/VaultSection";
+import { ProjectCards, VaultArea, vaultArea, vaultTitle } from "../../../src/settings/VaultSection";
 import { showSourceItems } from "../../../src/settings/vaultPlace";
 import { Page } from "../../../src/kit/Page";
 import { Ic } from "../../../src/ui";
@@ -78,6 +79,7 @@ const held = q.get("held") === "1";
 const mis = q.get("mis") ?? "";
 const keptToo = q.get("kept") === "1";
 const gate = q.get("gate") ?? "on";
+const dashlane = q.get("dashlane") === "1" || provider === "dashlane";
 const ownPolicy = q.get("own") === "1";
 const mode = q.get("mode") === "paper" ? "paper" : "ink";
 const phone = innerWidth <= 600;
@@ -290,7 +292,7 @@ const CUSTOM = [
   line: q.get("line") ?? "open",
   delay: Number(q.get("delay") ?? 0),
   echo: Number(q.get("echo") ?? 0),
-  features: gate === "off" ? ["terminal_pty"] : gate === "wait" ? null : ["feat:vault_sync_ui"],
+  features: gate === "off" ? ["terminal_pty"] : gate === "wait" ? null : ["feat:vault_sync_ui", ...(dashlane ? ["feat:vault_sync_dashlane"] : [])],
 };
 
 const holder = document.createElement("div");
@@ -466,6 +468,7 @@ function SpendSurface() {
 function VaultSurface() {
   const [parts, setParts] = createSignal<string[]>(src ? ["sources", src] : path ? [path] : []);
   (globalThis as { __vaultGo?: (to: string[]) => void }).__vaultGo = (to) => void setParts(to);
+  (globalThis as { __vaultIndex?: () => unknown }).__vaultIndex = () => vaultArea.index?.() ?? [];
   return (
     <div class={{ main: true, "us-main": true, mm: phone }} style={{ "grid-area": "auto", height: "auto", overflow: "visible" }}>
       <Page title={vaultTitle(parts())} layout="wide" class="us-page" titleId="us-t" back={parts().length ? () => {} : undefined} backLabel="Vault" deskBack={parts().length > 0}>

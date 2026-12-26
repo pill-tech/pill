@@ -330,6 +330,151 @@ async fn a_packs_frames_are_taken_at_once_while_the_jobs_lane_waits() {
     hub.stop().await;
 }
 
+/// A sandbox provider's plugin whose sandboxes run threads: each a folder,
+/// reached at the port kept in `port` beside it.
+#[cfg(unix)]
+const CLOUD: &str = r#"#!/bin/sh
+here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
+c="$1"; shift
+case "$c" in
+describe) echo '{"api":1,"name":"Mock Cloud","create":["project","ttl","inbound"],"fields":{"live_sandboxes":true,"stop_action":true},"capabilities":{"endpoint":true,"resume":true}}' ;;
+create) n="sb-$$"; mkdir "$root/$n"; echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
+status) shift; echo "{\"id\":\"$1\",\"state\":\"running\"}" ;;
+endpoint) shift; echo "{\"url\":\"http://127.0.0.1:$(cat "$here/port")/?_token=tok-$1\",\"port\":41932,\"public\":false}" ;;
+exec) cat > /dev/null ;;
+list) echo '{"sandboxes":[],"next":null}' ;;
+stop) shift; echo "{\"id\":\"$1\",\"state\":\"stopped\"}" ;;
+destroy) shift; rm -rf "$root/$1"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}" ;;
+*) echo '{"error":{"code":"unsupported"}}'; exit 3 ;;
+esac
+"#;
+
+#[cfg(unix)]
+type Link = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+/// The hub's connection to a sandbox's server, taken from `listener`, its
+/// hello said and welcomed.
+#[cfg(unix)]
+async fn linked(listener: &tokio::net::TcpListener) -> Link {
+    use futures_util::SinkExt;
+    use pill_proto::wire::{THREAD_BASES_FEATURE, WIRE_VERSION};
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut link = tokio_tungstenite::accept_async(stream).await.unwrap();
+    let node: NodeId = IdGen::new().id(1);
+    let hello = json!({
+        "frame": "hello", "wire": WIRE_VERSION, "node": node, "key": "a-sandbox-servers-own-key", "engine": "stand-in",
+        "version": pill_hub::config::VERSION, "features": ["gateway_tunnel", THREAD_BASES_FEATURE],
+    });
+    link.send(tokio_tungstenite::tungstenite::Message::Text(hello.to_string())).await.unwrap();
+    link_until(&mut link, "the welcome", |frame| matches!(frame, HubFrame::Welcome(_)).then_some(())).await;
+    link
+}
+
+#[cfg(unix)]
+async fn link_send(link: &mut Link, frame: &NodeFrame) {
+    use futures_util::SinkExt;
+    link.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::to_string(frame).unwrap())).await.unwrap();
+}
+
+/// Reads the hub's frames off a sandbox's link until `wanted` picks one.
+#[cfg(unix)]
+async fn link_until<T>(link: &mut Link, what: &str, mut wanted: impl FnMut(&HubFrame) -> Option<T>) -> T {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let found = tokio::time::timeout(SOON, async {
+        loop {
+            match link.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    if let Some(found) = serde_json::from_str::<HubFrame>(&text).ok().as_ref().and_then(&mut wanted) {
+                        return found;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => panic!("the link ended, waiting for {what}"),
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    found.unwrap_or_else(|_| panic!("no {what} in time"))
+}
+
+/// As [`a_packs_frames_are_taken_at_once_while_the_jobs_lane_waits`], of a
+/// thread in a cloud sandbox, over the link the hub dialled: with its usage
+/// and a job's start held in the link's lanes by the record, the start and
+/// end of its folder's pack still get through at once. Before, the link's
+/// one reader waited on the record, and the pack was given up ("The folder
+/// could not be sent: Its machine did not start it").
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_packs_frames_are_taken_at_once_over_a_sandboxs_link_while_its_lanes_wait() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("link-lanes-pack");
+    let (data, here) = (scratch.dir.join("hub"), scratch.dir.join("plugin"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&here).unwrap();
+    let plugin = here.join("pill-sandbox-mock");
+    std::fs::write(&plugin, CLOUD).unwrap();
+    std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(here.join("port"), listener.local_addr().unwrap().port().to_string()).unwrap();
+
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let mut config = Config::at(&data);
+    // Never dialled here: a sandbox's link is made only with a gateway.
+    config.models_address = Some("http://127.0.0.1:1".into());
+    config.sandbox_loopback_endpoints = true;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.harness("a-harness");
+    member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "Mock Cloud", "use_for_heavy_jobs": true }));
+    let providers = hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers;
+    let thread = member.created("thread.create", json!({ "title": "Builder", "harness": "a-harness" }));
+    member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", providers[0].id) }));
+    let me = thread_id(&thread);
+    let (made, mut link) = tokio::join!(hub.sandbox_links.ensure_ready(&me, &providers, Default::default()), linked(&listener));
+    made.expect("the thread's sandbox is reached");
+
+    let job = JobId::parse(&member.created("job.start", json!({ "thread": thread, "command": "cargo build" }))).unwrap();
+    link_until(&mut link, "the job, sent", |frame| matches!(frame, HubFrame::RunJob(run) if run.job == job).then_some(())).await;
+    let sandboxed = JobId::parse(&member.created("job.start", json!({ "thread": thread, "command": "true", "sandbox": { "folder": "/work/builds" } }))).unwrap();
+    let pack = link_until(&mut link, "the folder's pack, sent", |frame| match frame {
+        HubFrame::RunJob(run) if run.job != job && run.job != sandboxed => Some(run.job.clone()),
+        _ => None,
+    })
+    .await;
+
+    let held = Held::every_reader(&hub).await;
+    let (first, _) = usage_frames(&me);
+    link_send(&mut link, &NodeFrame::Usage(first.clone())).await;
+    link_send(&mut link, &NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Started })).await;
+    link_send(&mut link, &NodeFrame::JobOut(JobOut { job: pack.clone(), out: JobOutKind::Started })).await;
+    link_send(&mut link, &NodeFrame::JobOut(JobOut { job: pack.clone(), out: JobOutKind::Ended { exit_code: Some(1), stopped: false } })).await;
+    let known = [job.clone(), sandboxed, pack];
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        link_until(&mut link, "the pack's clean-up, sent", |frame| {
+            assert!(!matches!(frame, HubFrame::UsageAck(_)), "no usage is taken while the record is held");
+            matches!(frame, HubFrame::RunJob(run) if !known.contains(&run.job)).then_some(())
+        }),
+    )
+    .await
+    .expect("a pack's start and end are taken at once, while the link's lanes wait on the record");
+
+    // The record reads again: what waited in the lanes is taken.
+    held.release().await;
+    link_until(&mut link, "the usage, acknowledged", |frame| matches!(frame, HubFrame::UsageAck(ack) if ack.upto == first.upto).then_some(())).await;
+    link_send(&mut link, &NodeFrame::JobOut(JobOut { job: job.clone(), out: JobOutKind::Ended { exit_code: Some(0), stopped: false } })).await;
+    let read = wait("the job's end", SOON, || {
+        let read = output(&mut member, &job);
+        (read["state"] == "done").then_some(read)
+    });
+    assert_eq!(read["exit_code"], 0, "{read}");
+
+    drop((link, member));
+    hub.stop().await;
+}
+
 /// A node's usage waits in the connection's stores lane while the record
 /// is held: a piece of a transcript behind it is taken at once, and once
 /// the record reads again the usage is taken and acknowledged in the

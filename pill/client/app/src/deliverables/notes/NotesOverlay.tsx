@@ -19,7 +19,7 @@ import { For, Show, createEffect, createMemo, createSignal, flush, merge, onClea
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Ic, ago, now } from "../../ui";
 import { NOTE_BADGE_WORDS, describeSelector, noteBodyError, noteSelectorFor, type Actor, type DeliverableNoteRecord, type DeliverableSelector } from "../types";
-import { anchorWords, carriedOf, carriesAny, lostLine, noteRow, noteThreadStatus, queuedReplyWords, threadActions, type NoteCarried, type NoteShown, type NotesFilter, type QueuedReplies, type UnreturnedEditsSummary } from "./notesModel";
+import { anchorWords, carriedOf, carriesAny, lostLine, noteRow, noteThreadStatus, queuedReplyWords, regionWord, threadActions, type NoteCarried, type NoteShown, type NotesFilter, type QueuedReplies, type UnreturnedEditsSummary } from "./notesModel";
 import { composing } from "../../shell/inlineRename";
 import { insertAt } from "../../dictation/insert";
 import { DictatedMark, DictatedNote } from "../../dictation/DictatedBadge";
@@ -573,22 +573,30 @@ export function NotesOverlay(props: NotesOverlayProps) {
   };
   const head = (n: DeliverableNoteRecord) => {
     const row = () => noteRow(n, props.numbers, props.viewingRevision);
+    /** A place that is a word (`Area`, `Whole file`) stands beside who and when; a quote or a name has its own line. */
+    const wordy = () => (n.selector.kind === "geometry" ? !!row().placeParts.name : n.selector.kind !== "whole");
     return (
-      <button type="button" class="dlv-note-head" aria-pressed={props.selectedNoteId === n.id ? "true" : "false"} onClick={() => props.onSelect(n.id)}>
+      <button type="button" class={["dlv-note-head", { "is-sent": n.batch_state === "sent", "has-line": wordy() }]} aria-pressed={props.selectedNoteId === n.id ? "true" : "false"} onClick={() => props.onSelect(n.id)}>
         <span class={["dlv-num", { "is-draft": n.batch_state === "draft" }]}>{props.labels?.get(n.id) ?? row().number}</span>
+        {/* Who and when lead a sent note; what it is on stands under them, a line of its own. */}
+        <Show when={n.batch_state === "sent" && props.authorName}>
+          <span class="dlv-note-who">{props.authorName!(n.author)}</span>
+        </Show>
+        <Show when={n.batch_state === "sent" && (n.sent_at ?? n.created_at)}>{(at) => <span class="dlv-tok-at">{ago(at(), now())}</span>}</Show>
         <span class={["dlv-place", { "is-lost": row().lost, "has-token": !!row().placeParts.token }]} title={row().place}>
           <Show when={row().placeParts.token} fallback={row().place}>
             <Show when={row().placeParts.name}>
               <span class="dlv-place-n">{row().placeParts.name}</span>
             </Show>
-            <span class="dlv-place-t">{row().placeParts.name ? ` · ${row().placeParts.token}` : row().placeParts.token}</span>
+            <span class="dlv-place-t">{row().placeParts.name ? `, ${regionWord(row().placeParts.token).toLowerCase()}` : regionWord(row().placeParts.token)}</span>
           </Show>
         </span>
-        {/* A sent note's Resolved is its status token (`Resolved · You`), never a second badge beside it. */}
+        {/* A sent note's Resolved is its status token (`Resolved by you`), never a second badge beside it. */}
         <Show when={row().badge !== "draft" && row().badge !== "none" && !(row().badge === "resolved" && n.batch_state === "sent")}>
           <span class={["dlv-badge", { "is-loud": row().lost }]}>{NOTE_BADGE_WORDS[row().badge as keyof typeof NOTE_BADGE_WORDS]}</span>
         </Show>
-        <Show when={n.batch_state === "sent" && props.revisionSeq?.(n.revision)}>
+        {/* Its revision only where it is not the one in view: said on every note, it said nothing. */}
+        <Show when={n.batch_state === "sent" && n.revision !== props.viewingRevision && props.revisionSeq?.(n.revision)}>
           {(seq) => <span class="dlv-tok dlv-note-rev">{`Rev ${seq()}`}</span>}
         </Show>
         <Show when={n.batch_state === "sent" && noteThreadStatus(n, props.authorName).words}>
@@ -596,7 +604,7 @@ export function NotesOverlay(props: NotesOverlayProps) {
             <span class={["dlv-tok", "dlv-note-status", `is-${noteThreadStatus(n, props.authorName).kind}`]}>
               {w()}
               <Show when={noteThreadStatus(n, props.authorName).kind === "resolved" && noteThreadStatus(n, props.authorName).at}>
-                {(at) => <span class="dlv-tok-at"> · {ago(at(), now())}</span>}
+                {(at) => <span class="dlv-tok-at"> {ago(at(), now())}</span>}
               </Show>
             </span>
           )}
@@ -846,9 +854,6 @@ export function NotesOverlay(props: NotesOverlayProps) {
                       </Show>
                       <Show when={row().lost}>
                         <p class="dlv-note-by">{lostLine(props.viewingSeq)}</p>
-                      </Show>
-                      <Show when={props.authorName}>
-                        <p class="dlv-note-by">{props.authorName!(n.author)}</p>
                       </Show>
                       <Show when={n.body}>
                         <p class="dlv-note-body">{n.body}</p>

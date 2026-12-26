@@ -106,6 +106,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Betterleaks: find leaked API keys, tokens and passwords in folders, git history, piped text and container images.",
     "recommend_when": "Use to find leaked API keys, tokens or passwords in a folder, a repo's git history, piped text or a container image, or to redact them from logs; Standard can also verify whether a found credential is live. For CVEs and misconfigurations use Trivy.",

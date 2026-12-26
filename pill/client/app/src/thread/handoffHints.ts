@@ -7,6 +7,8 @@ import { harnessId } from "../settings/harnessAuth";
 import { harnessLabel } from "./modelHarnesses";
 import { effortWord, harnessApplies, pickedSpeed, rowName, speedBolts, speedWord } from "../kit/modelPick";
 import type { HandoffEndOf, HandoffTurn } from "./blocks";
+import { canRunOn } from "./startOn";
+import type { RunsBy } from "./startOn";
 
 /** A harness, a model and an effort, each possibly unknown, and the speed (left out or none: Standard). */
 export interface Target {
@@ -116,6 +118,22 @@ export function stampOf(staged: Target | null, running: Target, tail: Target): E
 /** Whether a message to `staged` may go into the turn running on `running` now (steered): only the same target. */
 export function steersInto(staged: Target | null, running: Target): boolean {
   return !staged || sameTarget(staged, running);
+}
+
+/** What is pressed: Send (given to the running turn where it can be), or Queue (always a turn of its own). */
+export type SendHow = "send" | "queue";
+
+/**
+ * Whether a message sent now has something to run on (`canRunOn`), by where it goes. Given to the turn that `running`
+ * says runs: it does. Else its own turn runs on what is `staged` for it, or with nothing staged where the queue before it
+ * leaves the thread (`tail`). Another model or harness than the thread's is one picked for it, and stands by itself; the
+ * same one is judged as the thread's own, by its role and the Assistant's model it may follow (`by`).
+ */
+export function sendRuns(how: SendHow, o: { running: boolean; staged: Target | null; thread: Target; tail: Target; by: Omit<RunsBy, "own"> }): boolean {
+  if (how === "send" && o.running && steersInto(o.staged, o.thread)) return true;
+  const to = o.staged ?? o.tail;
+  if (sameWord(to.model, o.thread.model) && sameHarness(to.harness, o.thread.harness)) return canRunOn({ ...o.by, own: o.thread });
+  return canRunOn({ ...o.by, own: to, assistant: null });
 }
 
 /** `128K`, `1M`, `240K`: a token count as the seam says it. */

@@ -11,6 +11,7 @@ mod integration_sessions;
 mod integrations_proxy;
 mod integrations_suggest;
 mod legal_global_suggest;
+mod ni_w5_outward_drafts;
 mod ni_w6_preflight_finance;
 mod splunk_remote_mcp;
 mod web_deploy;

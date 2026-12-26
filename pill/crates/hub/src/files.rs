@@ -3936,6 +3936,16 @@ impl Files {
         self.integration_checked(node, op, wait).await.map_err(IntegrationCallError::into_message)
     }
 
+    /// Whether `node` is there and may be sent `op` now: what
+    /// [`Files::integration`] refuses at once, asked before something good
+    /// once is spent on the run (an approved draft's yes).
+    pub(crate) fn integration_ready(&self, node: &NodeId, op: &pill_proto::integrations_exec::IntegrationOp) -> Result<(), String> {
+        if !self.outbox.connected(node) {
+            return Err(away(&self.name_of(node)));
+        }
+        self.integration_gates(node, op)
+    }
+
     /// As [`Files::integration`], telling apart why it did not run: its
     /// machine away, gone or silent ([`IntegrationCallError::Transport`],
     /// nothing the call itself did), or anything else (a machine from

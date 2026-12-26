@@ -213,6 +213,79 @@ fn a_yes_to_an_outward_draft_records_its_action_atomically() {
     assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
 }
 
+fn outward_record(change: Value) -> Command {
+    Command::OutwardRecord(serde_json::from_value(change).unwrap())
+}
+
+/// Whether an approved draft went is the hub's to say, and the member's:
+/// no thread settles its action nor rewords it, while its references and
+/// item stay a thread's to change. A pre-flight's action, a channel
+/// message's (Pill never sends one), and one a thread recorded itself, are
+/// that thread's to settle.
+#[test]
+fn a_drafts_action_is_never_settled_by_a_thread() {
+    let mut w = World::new();
+    let project = w.project("Supply");
+    let role = w.role("supply-drafter", |r| {
+        r.scope = Scope::Project { project: project.clone() };
+        r.drafts_outward = true;
+    });
+    let (thread, beside) = (w.thread_in(&project, &role, "Send"), w.thread_in(&project, &role, "Beside"));
+    let ask = raised(&mut w, &thread, outward(json!([])));
+    w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    let id = outward_actions(&w)[0].id.clone();
+    let of = |w: &World| w.store.find::<OutwardAction>(id.as_str()).unwrap().unwrap();
+    // Its references first: they are a thread's to change, so they never
+    // decide whose it is.
+    w.ok(World::agent(&thread), outward_record(json!({ "id": id, "references": ["ticket: 42"] })));
+    let before = of(&w);
+    for by in [&thread, &beside] {
+        for change in [json!({ "status": "resolved" }), json!({ "status": "cancelled" }), json!({ "summary": "Sent" }), json!({ "status": "resolved", "references": ["id: 1"] })] {
+            let mut change = change;
+            change["id"] = json!(id);
+            let refused = w.refused(World::agent(by), outward_record(change.clone()));
+            assert!(matches!(refused, Rejected::NotAllowed { .. }), "{change}: {refused:?}");
+        }
+    }
+    assert_eq!(of(&w), before, "a refused change writes nothing of it");
+    // What it says already, said again, changes nothing.
+    w.ok(World::agent(&thread), outward_record(json!({ "id": id, "status": "open", "summary": before.summary, "references": ["ticket: 43"] })));
+    assert_eq!((of(&w).references, of(&w).status), (vec!["ticket: 43".to_owned()], OutwardActionStatus::Open));
+    // The hub settles it; a thread never opens it again; the member may.
+    w.hub(outward_record(json!({ "id": id, "status": "cancelled", "summary": "Not sent: quota" }))).unwrap();
+    assert_eq!((of(&w).status, of(&w).summary.as_str()), (OutwardActionStatus::Cancelled, "Not sent: quota"));
+    assert!(matches!(w.refused(World::agent(&thread), outward_record(json!({ "id": id, "status": "open" }))), Rejected::NotAllowed { .. }));
+    w.ok(w.member(), outward_record(json!({ "id": id, "status": "resolved", "summary": "Sent by hand" })));
+    assert_eq!(of(&w).status, OutwardActionStatus::Resolved);
+
+    // The hub's word that it sends none itself: then the thread that did says.
+    w.ok(World::agent(&thread), outward_record(json!({ "id": id, "status": "cancelled", "summary": "Not sent: quota", "thread_settles_draft": true })));
+    assert_eq!((of(&w).status, of(&w).summary.as_str()), (OutwardActionStatus::Cancelled, "Not sent: quota"));
+
+    // An invite's is held as an email's is, whatever kind it is said to be.
+    let mut part = outward(json!([]));
+    part[0]["channel"] = json!("calendar_invite");
+    let invite = raised(&mut w, &thread, part);
+    w.ok(w.member(), answer(&invite, AnswerValue::Yes));
+    let PartSpec::OutwardDraft { outward_action_id: Some(held), .. } = w.ask(&invite).parts[0].spec.clone() else { panic!() };
+    w.ok(World::agent(&thread), outward_record(json!({ "id": held, "kind": "message" })));
+    assert!(matches!(w.refused(World::agent(&thread), outward_record(json!({ "id": held, "status": "resolved" }))), Rejected::NotAllowed { .. }));
+
+    // A channel message's, a pre-flight's, and its own.
+    let mut part = outward(json!([]));
+    part[0]["channel"] = json!("message");
+    let message = raised(&mut w, &thread, part);
+    w.ok(w.member(), answer(&message, AnswerValue::Yes));
+    let gone_ahead = raised(&mut w, &thread, preflight(Some("ledger_entry")));
+    w.ok(w.member(), answer(&gone_ahead, AnswerValue::Yes));
+    w.ok(World::agent(&thread), outward_record(json!({ "kind": "ticket", "counterparty": "Supplier", "summary": "Asked for a quote" })));
+    let others: Vec<_> = outward_actions(&w).into_iter().filter(|a| a.id != id && a.id != held).map(|a| a.id).collect();
+    assert_eq!(others.len(), 3);
+    for other in others {
+        w.ok(World::agent(&thread), outward_record(json!({ "id": other, "status": "resolved", "summary": "Done" })));
+    }
+}
+
 /// A pre-flight records an outward action on its yes only when it names
 /// an `outward_kind`; its facts are bounded and its totals name a currency.
 #[test]

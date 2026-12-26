@@ -328,9 +328,9 @@ test("review-queue.css: tokens only, no :dir() nor mid-dot nor orange, 44px on a
   for (const m of rules.matchAll(/transition:\s*([^;}]+)/g)) assert.match(m[1], /^(none$|(transform|opacity) )/, m[0]);
   for (const m of rules.matchAll(/@keyframes [\w-]+\{([\s\S]*?\})\}/g)) assert.ok(!/(?:^|[{;])\s*(?!opacity|transform)[a-z-]+:/.test(m[1].replace(/from\{|to\{|\}/g, ";")), m[0]);
   assert.match(rules, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\.rq-fill\{transition:none\}[^}]*animation:none\}/);
-  // The keys and the keycaps: a mouse that hovers and a pane over 560px, never a finger, never the phone.
+  // The keys and the keycaps: a mouse that hovers and a column over 560px (a 592px pane), never a finger, never the phone.
   assert.match(rules, /\.bd \.rq-kh\{display:none\}/);
-  const blocks = [...rules.matchAll(/@media \(hover:hover\) and \(pointer:fine\)\{\s*@container akv-pane \(min-width:561px\)\{([\s\S]*?)\}\s*\}/g)].map((m) => m[0]);
+  const blocks = [...rules.matchAll(/@media \(hover:hover\) and \(pointer:fine\)\{\s*@container akv-pane \(min-width:593px\)\{([\s\S]*?)\}\s*\}/g)].map((m) => m[0]);
   const fine = blocks.join("\n");
   assert.ok(fine.includes(".rq-kh{display:flex"), "the keys only there");
   assert.ok(fine.includes("::after{") && fine.includes("counter(rq-opt)"), "the keycaps only there");
@@ -975,7 +975,7 @@ for (const at of [
       await sleep(1700);
       const state = () =>
         app.run(`(() => { const v = ${view(id)}; const row = v?.querySelector('.akb .akb-row'); const cm = row?.querySelector(':scope > .akb-acts > .akb-cm'); const f = v?.querySelector('.akb textarea'); const a = document.activeElement;
-          return { fold: !!row && row.hasAttribute('data-fold'), icon: !!cm && cm.getClientRects().length > 0, field: !!f && f.getClientRects().length > 0, focus: a === f ? 'field' : a === cm ? 'icon' : (a?.tagName ?? null), value: f?.value ?? null, queue: ${IN_QUEUE}, shown: ${SHOWN}, ask: Math.round(v?.querySelector('.akv-a')?.getBoundingClientRect().width ?? 0) }; })()`);
+          return { fold: !!row && row.hasAttribute('data-fold'), icon: !!cm && cm.getClientRects().length > 0, field: !!f && f.getClientRects().length > 0, focus: a === f ? 'field' : a === cm ? 'icon' : (a?.tagName ?? null), value: f?.value ?? null, queue: ${IN_QUEUE}, shown: ${SHOWN}, ask: Math.round(v?.querySelector('.akv-b')?.getBoundingClientRect().width ?? 0) }; })()`);
       const until = (want, what) =>
         app.until(`(() => { const v = ${view(id)}; const row = v?.querySelector('.akb .akb-row'); const cm = row?.querySelector(':scope > .akb-acts > .akb-cm'); const f = v?.querySelector('.akb textarea');
           return !!row && row.hasAttribute('data-fold') === ${want.fold} && !!f && (f.getClientRects().length > 0) === ${want.field} && (document.activeElement === f) === ${want.focused}; })()`, 5000).catch(async (e) => { throw new Error(`${what}: ${e.message} ${J(await state())}`); });

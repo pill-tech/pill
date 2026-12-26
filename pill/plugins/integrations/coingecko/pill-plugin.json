@@ -68,6 +68,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "CoinGecko (hosted, public): crypto prices, history, market caps, exchanges, tokens via search_docs + execute",
     "recommend_when": "Use for cryptocurrency prices and market data: spot and historical prices, market caps, volumes, trending coins, exchanges, on-chain token prices and NFT floors. Research only: it trades nothing. Not for stock quotes (Alpha Vantage) or raw on-chain queries (Dune).",
