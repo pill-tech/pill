@@ -2062,14 +2062,16 @@ impl Runner {
                     // its harness's watch resumes it once an account is
                     // leased again. Every account failing on anything else
                     // (turned away, a refused token) is no limit: it fails
-                    // with what the broker said, and is not watched.
+                    // with what the broker said, and is not watched. Nor is
+                    // one its accounts do not offer the model of: it fails
+                    // saying so.
                     let limit = err.message().contains(crate::grants::EVERY_ACCOUNT_FAILED).then(|| self.grants.turn_limit(thread.as_str())).flatten();
                     let why = match &limit {
                         Some(limit) => {
                             eprintln!("pill-hub: thread {thread} has no Antigravity account left to lease ({err}); every one it could lease is at a usage limit");
                             every_account_limited(&limit.reason)
                         }
-                        None => err.to_string(),
+                        None => self.lease_refused_why(&thread, err.to_string()),
                     };
                     self.fail_turn(&thread, &message, &why).await;
                     if let Some(limit) = limit {
@@ -2077,6 +2079,22 @@ impl Runner {
                     }
                 }
             }
+        }
+    }
+
+    /// Why `thread`'s turn fails on a lease refused for good (`why`, as the
+    /// refusal says it): where every account it could lease failed it, none
+    /// at a limit, and one does not offer its model, that; else as it is.
+    pub(super) fn lease_refused_why(&self, thread: &ThreadId, why: String) -> String {
+        if !why.contains(crate::grants::EVERY_ACCOUNT_FAILED) || self.grants.turn_limit(thread.as_str()).is_some() {
+            return why;
+        }
+        match self.grants.turn_unadvertised(thread.as_str()) {
+            Some(reason) => {
+                eprintln!("pill-hub: thread {thread} has no Antigravity account left to lease that offers its model ({why})");
+                every_account_unadvertised(&reason)
+            }
+            None => why,
         }
     }
 
@@ -4496,6 +4514,7 @@ impl Runner {
                     if handoff.is_some() {
                         self.handoff_refused.insert(thread.clone());
                     }
+                    let why = self.lease_refused_why(thread, why);
                     self.fail_turn(thread, &message.id, &why).await;
                     return None;
                 }

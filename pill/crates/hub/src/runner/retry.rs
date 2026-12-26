@@ -2577,6 +2577,14 @@ pub(super) fn every_account_limited(reason: &str) -> String {
     format!("every Antigravity account it could lease is at a usage limit, so it waits until one is free; the last one said: {}", reason.trim())
 }
 
+/// Why a turn on Antigravity's leased accounts fails once no account is left
+/// to lease and it stopped at no limit, but at an account that does not offer
+/// its model: said for the member, with what the last such account said, as
+/// it said it. No limit ([`limit_stop`]): nothing waits for it to pass.
+pub(super) fn every_account_unadvertised(reason: &str) -> String {
+    format!("every Antigravity account it could lease does not advertise the requested model; the last one said: {}", reason.trim())
+}
+
 impl Runner {
     /// A turn that stopped at a limit is held: the record goes on seeing it
     /// run, so it keeps its room, and it is run again after the wait the

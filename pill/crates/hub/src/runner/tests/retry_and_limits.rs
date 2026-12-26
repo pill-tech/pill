@@ -1736,6 +1736,21 @@ fn every_account_at_a_limit_reads_as_that_limit_after_a_restart() {
     assert!(!limit_stop(&refused), "{refused}");
 }
 
+/// A turn that failed once no Antigravity account was left that offers its
+/// model says so, with what the last one said: no limit, so it is never
+/// watched, nor read as one after a restart, nor run again as it is.
+#[test]
+fn every_account_not_offering_the_model_is_no_limit() {
+    let said = "harness protocol error: agent does not advertise requested model gemini-4-neon-high; available models: gemini-helium, gemini-4-hydrogen";
+    let why = every_account_unadvertised(said);
+    assert!(why.contains("does not advertise the requested model"), "{why}");
+    assert!(why.ends_with(said), "{why}");
+    for error in [said, why.as_str()] {
+        assert!(!limit_stop(error) && !retryable(error) && !transient_resume(error), "{error}");
+        assert_eq!(retry_after(error), None, "{error}");
+    }
+}
+
 /// B68: a role updated, the workspace's default model or the
 /// Assistant's set, a model added or changed, or a harness added may
 /// give a turn refused for naming no harness or model one to start in;
