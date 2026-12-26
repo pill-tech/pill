@@ -102,8 +102,10 @@
        the circle they paint: the Inbox's 32px Dismiss, Snooze, Tick and More; a code block's 32px Wrap and Copy, in a
        markdown code header (a reply, a Wiki doc) and on Play's command block (`.cbhd`); a Settings count's 36px −
        and + (`.us-step`); an integration session ID's Copy (`.um-int-session`); and an outcome head's Back, Copy ID and More (`.mh.omh`) and an open task's Find
-       (`.tkd`), 32px circles in a finger's 44px box on an iPad (tablet-touch.css; More's is its `::after`). They still rise a pixel and take their hover fill. */
-    :root:not([data-dragging]) .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-ib, .scp-b):hover:not(:disabled, [aria-disabled="true"], .drg, [data-dragging], .akno-x, .apr, .akd-more, .akr .ra button, [data-markdown="code-header"] button.u-wrap, [data-markdown="code-header"] button.u-copy, .cbhd .u-ib, .us-step > .u-ib, .um-int-session > .u-ib, .mh.omh > .bk, .mh.omh > .omc, .mh.omh > .omb, .mh.omh > .omb > .ib, .tkd > .ih > .tf-open, .iac-field.vcb-rec > .vcb > .ib.tn.vcb-done) {
+       (`.tkd`), 32px circles in a finger's 44px box on an iPad (tablet-touch.css; More's is its `::after`). They still rise a pixel and take their hover fill.
+       The composer's Send and Stop and its recording's Done (composer-next.css, 36px circles in 44px boxes) stand under no
+       head, so take no shade anyway: named from their own row, never heavier than the list's heaviest, which sets what both rules weigh. */
+    :root:not([data-dragging]) .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-ib, .scp-b):hover:not(:disabled, [aria-disabled="true"], .drg, [data-dragging], .akno-x, .apr, .akd-more, .akr .ra button, [data-markdown="code-header"] button.u-wrap, [data-markdown="code-header"] button.u-copy, .cbhd .u-ib, .us-step > .u-ib, .um-int-session > .u-ib, .mh.omh > .bk, .mh.omh > .omc, .mh.omh > .omb, .mh.omh > .omb > .ib, .tkd > .ih > .tf-open, .iac-field.vcb-rec > .vcb > .ib.tn.vcb-done, .comp-bar > .sendc > .ib.tn, .comp-t > .vcb > .ib.tn.vcb-done) {
       box-shadow: 0 1px 2px var(--_lift-shade);
     }
     /* The dock's New pill rises with its tab under the pointer. */
@@ -118,7 +120,7 @@
     :root:not([data-dragging]) .bd .u-dock-new:active:not(:disabled, [aria-disabled="true"]) > i {
       translate: 0 0;
     }
-    :root:not([data-dragging]) .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-ib, .scp-b):active:not(:disabled, [aria-disabled="true"], .drg, [data-dragging], .akno-x, .apr, .akd-more, .akr .ra button, [data-markdown="code-header"] button.u-wrap, [data-markdown="code-header"] button.u-copy, .cbhd .u-ib, .us-step > .u-ib, .um-int-session > .u-ib, .mh.omh > .bk, .mh.omh > .omc, .mh.omh > .omb, .mh.omh > .omb > .ib, .tkd > .ih > .tf-open, .iac-field.vcb-rec > .vcb > .ib.tn.vcb-done),
+    :root:not([data-dragging]) .bd :is(.rail > button, :is(.thh, .mh, .pgh, .sh) .ib, .u-ib, .scp-b):active:not(:disabled, [aria-disabled="true"], .drg, [data-dragging], .akno-x, .apr, .akd-more, .akr .ra button, [data-markdown="code-header"] button.u-wrap, [data-markdown="code-header"] button.u-copy, .cbhd .u-ib, .us-step > .u-ib, .um-int-session > .u-ib, .mh.omh > .bk, .mh.omh > .omc, .mh.omh > .omb, .mh.omh > .omb > .ib, .tkd > .ih > .tf-open, .iac-field.vcb-rec > .vcb > .ib.tn.vcb-done, .comp-bar > .sendc > .ib.tn, .comp-t > .vcb > .ib.tn.vcb-done),
     :root:not([data-dragging]) .bd .u-dock-new:active:not(:disabled, [aria-disabled="true"]) > i {
       box-shadow: none;
     }
