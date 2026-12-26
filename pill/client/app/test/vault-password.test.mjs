@@ -213,6 +213,31 @@ test("the hub's word that the unlock ended shuts it: on a read, and on a change"
   assert.equal(V.vaultShut(), false);
 });
 
+test("a read about one item (an earlier version's) carries the token, ends with it, and brings nothing once shut", async () => {
+  const list = (fn) => (g.list = fn);
+  await unlock();
+  g.reads.length = 0;
+  list(() => ({ name: "X", versions: [] }));
+  assert.deepEqual(await V.vaultReadOne("secret.history", { name: "X" }), { name: "X", versions: [] });
+  assert.deepEqual(g.reads, [["secret.history", { name: "X", settings_token: "vsu_a" }]]);
+  // Another refusal is its caller's to say; the hub's word that the unlock ended shuts it.
+  list(() => Promise.reject(new Error("only the owner")));
+  await assert.rejects(V.vaultReadOne("secret.history", { name: "X" }), /only the owner/);
+  assert.equal(V.vaultShut(), false);
+  list(() => Promise.reject(new Error("Settings' Vault is locked: unlock it with the Vault password first")));
+  await assert.rejects(V.vaultReadOne("secret.history", { name: "X" }), /is locked/);
+  assert.equal(V.vaultShut(), true);
+  // Locked while it was on its way.
+  await unlock();
+  let release;
+  const wait = new Promise((r) => (release = r));
+  list(async () => (await wait, { name: "X", versions: [{ version: 1 }] }));
+  const going = V.vaultReadOne("secret.history", { name: "X" });
+  V.lockVault();
+  release();
+  await assert.rejects(going, /shut meanwhile/);
+});
+
 test("an answer to a read from before an unlock never ends that unlock: it is read again with it", async () => {
   let release;
   const wait = new Promise((r) => (release = r));

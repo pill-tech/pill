@@ -1,5 +1,6 @@
-// Who may use a vault card or login without asking (VC-3; VS-3R): the Personal Assistant, then the projects, each Ask
-// each time or Always allow (`secret.set_policy`, the owner's alone; the hub refuses anyone else and says so).
+// Who may use a vault card, login or an agent's one-time code without asking (VC-3; VS-3R; AVW-2): the Personal
+// Assistant, Home's other threads, then the projects, each Ask each time or Always allow (`secret.set_policy`, the
+// owner's alone; the hub refuses anyone else and says so).
 //
 // Ask each time is what every project starts on, so only those allowed more are listed, each with its way back; the
 // rest are one press away in a menu. A card's grant may carry a cap; a login may be kept to some websites. A synced
@@ -7,7 +8,7 @@
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { capGrant, cardMetaOf, entryTitle, loginPolicyFor, majorText, policyCleared, policyKept } from "@pill/sync";
+import { capGrant, cardMetaOf, entryTitle, loginPolicyFor, majorText, ownerProject, policyCleared, policyKept } from "@pill/sync";
 // Read as this module loads (`ACCESS`), and a project's page loads it: from its own module, as the secret form's names.
 import { ACCESS_WORDS } from "@pill/sync/vault";
 import type { PolicyGrant, PolicyMode, Row, VaultEntry, VaultPolicy, VaultSource } from "@pill/sync";
@@ -23,7 +24,7 @@ import { LSection } from "./DetailParts";
 import { SwitchIn } from "./Form";
 import type { Wrote } from "./Form";
 import { Paused } from "./VaultLockParts";
-import { CardChip, refreshVault, vaultEntries, vaultSourcesOf } from "./vaultParts";
+import { CardChip, agentMade, agentWritesOn, refreshVault, vaultEntries, vaultSourcesOf } from "./vaultParts";
 import { SetRow, TokenField } from "./vaultForm";
 import { vaultLockOn } from "./vaultLock";
 import { editPolicy, policyAhead, revOf } from "./vaultWrites";
@@ -147,10 +148,11 @@ function Cap(props: { id: string; name: string; grant: PolicyGrant; onChange: (c
   );
 }
 
-/** Who may use one entry (a card or a login) without asking; `source`: the one a synced login follows until it has a policy of its own. */
+/** Who may use one entry (a card, a login, an agent's one-time code) without asking; `source`: the one a synced login follows until it has a policy of its own. */
 export function AccessSection(props: { entry: VaultEntry; source: VaultSource | null }): JSX.Element {
   const m = useModel();
   const isCard = () => props.entry.kind === "card";
+  const isLogin = () => props.entry.kind === "password";
   // A synced login with no policy of its own reads its source's default for the Assistant (VS-1 Review 2).
   const { now, write, why, own, clear } = usePolicy(
     () => props.entry.name,
@@ -163,10 +165,33 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
   // A policy of this login's own over its source's: let go in one press, asked first when more than the Assistant's goes.
   const [unsetting, setUnsetting] = createSignal(false);
   const overrides = () => !isCard() && !!props.source && own();
-  const more = () => now().allow_domains.length > 0 || !now().allow_projects_list || allowed().length > 0;
-  const use = () => (isCard() ? "card use" : "login use");
+  const more = () => now().allow_domains.length > 0 || !now().allow_projects_list || allowed().length > 0 || (agentWritesOn() && home().mode === "blanket");
+  const use = () => (isCard() ? "card use" : isLogin() ? "login use" : "code use");
+  /** Home's own grant: only a hub that knows it is asked to change it. */
+  const home = (): PolicyGrant => now().home ?? ASKS;
+  const setHome = (part: Partial<PolicyGrant>) => void write((p) => ({ ...p, home: { ...(p.home ?? ASKS), ...part } }));
   /** The Assistant's Always allow does nothing now: a Vault password is on. */
   const paused = () => now().assistant.mode === "blanket" && vaultLockOn();
+  /**
+   * The one project a login or code is kept for (a sealed project's): no other work reaches it, whatever its policy says,
+   * so that project's grant is the only one there is to give.
+   */
+  const only = () => (isCard() || !agentWritesOn() ? null : ownerProject(props.entry.owner));
+  const onlyName = () => str(m.projects().find((p) => str(p.id) === only())?.name) || "Removed project";
+  const onlyGrant = () => now().projects[only() ?? ""] ?? ASKS;
+  const onlyPaused = () => onlyGrant().mode === "blanket" && vaultLockOn();
+  /**
+   * One the owner gave that project, kept from its list: the project's threads are not told of it, nor may use it, until
+   * the switch is on (an agent's own is told to its project either way). Once shown it stays while the page is open, so
+   * the press that turns it on can be taken back.
+   */
+  const untold = createMemo<boolean>((was) => was === true || (!!only() && !agentMade(props.entry) && !now().allow_projects_list));
+  const Told = () => (
+    <SetRow name="Available to projects" id="vt-pl-n" line={now().allow_projects_list ? "Ask each time" : undefined}>
+      <SwitchIn id="vt-pl-n" checked={now().allow_projects_list} onChange={(on) => void write((p) => ({ ...p, allow_projects_list: on }))} />
+    </SetRow>
+  );
+  const homePaused = () => agentWritesOn() && home().mode === "blanket" && vaultLockOn();
   return (
     <LSection
       name="Access"
@@ -176,28 +201,45 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
       action={overrides() ? { label: "Reset to source default", add: false, onPress: () => (more() ? setUnsetting(true) : void clear()) } : undefined}
     >
       <ul class="us-rows vt-set">
-        <SetRow name="Personal Assistant" line={paused() ? <Paused /> : undefined} data={{ "data-grant": "assistant", ...(paused() ? { "data-paused": "" } : {}) }}>
-          <Seg label={`Personal Assistant, ${use()}${paused() ? ", paused" : ""}`} class="vt-seg" value={now().assistant.mode} options={ACCESS} onChange={(v) => void write((p) => ({ ...p, assistant: { ...p.assistant, mode: v } }))} />
-        </SetRow>
-        <Show when={isCard() && now().assistant.mode === "blanket"}>
-          <SetRow name="Limit per use" sub>
-            <Cap id="vt-as" name="Personal Assistant" grant={now().assistant} onChange={(cap) => void write((p) => ({ ...p, assistant: { ...p.assistant, ...cap } }))} />
+        <Show when={only()}>
+          <SetRow name={onlyName()} line={onlyPaused() ? <Paused /> : undefined} data={{ "data-project": only()!, ...(onlyPaused() ? { "data-paused": "" } : {}) }}>
+            <Seg label={`${onlyName()}, ${use()}${onlyPaused() ? ", paused" : ""}`} class="vt-seg" value={onlyGrant().mode} options={ACCESS} onChange={(v) => setProject(only()!, (g) => ({ ...g, mode: v }))} />
           </SetRow>
+          <Show when={untold()}>
+            <Told />
+          </Show>
         </Show>
-        <Show when={isCard()}>
-          <SetRow name="Approve from chat channels" id="vt-ch-n">
-            <SwitchIn id="vt-ch-n" checked={now().channels_may_approve} onChange={(on) => void write((p) => ({ ...p, channels_may_approve: on }))} />
+        <Show when={!only()}>
+          <SetRow name="Personal Assistant" line={paused() ? <Paused /> : undefined} data={{ "data-grant": "assistant", ...(paused() ? { "data-paused": "" } : {}) }}>
+            <Seg label={`Personal Assistant, ${use()}${paused() ? ", paused" : ""}`} class="vt-seg" value={now().assistant.mode} options={ACCESS} onChange={(v) => void write((p) => ({ ...p, assistant: { ...p.assistant, mode: v } }))} />
           </SetRow>
-        </Show>
-        <SetRow name="Available to projects" id="vt-pl-n" line={now().allow_projects_list ? "Projects ask each time unless allowed below" : undefined}>
-          <SwitchIn id="vt-pl-n" checked={now().allow_projects_list} onChange={(on) => void write((p) => ({ ...p, allow_projects_list: on }))} />
-        </SetRow>
-        <Show when={now().allow_projects_list}>
+          <Show when={isCard() && now().assistant.mode === "blanket"}>
+            <SetRow name="Limit per use" sub>
+              <Cap id="vt-as" name="Personal Assistant" grant={now().assistant} onChange={(cap) => void write((p) => ({ ...p, assistant: { ...p.assistant, ...cap } }))} />
+            </SetRow>
+          </Show>
+          <Show when={agentWritesOn()}>
+            <SetRow name="Home threads" line={homePaused() ? <Paused brief={paused()} /> : undefined} data={{ "data-grant": "home", ...(homePaused() ? { "data-paused": "" } : {}) }}>
+              <Seg label={`Home threads, ${use()}${homePaused() ? ", paused" : ""}`} class="vt-seg" value={home().mode} options={ACCESS} onChange={(v) => setHome({ mode: v })} />
+            </SetRow>
+            <Show when={isCard() && home().mode === "blanket"}>
+              <SetRow name="Limit per use" sub>
+                <Cap id="vt-hm" name="Home threads" grant={home()} onChange={setHome} />
+              </SetRow>
+            </Show>
+          </Show>
+          <Show when={isCard()}>
+            <SetRow name="Approve from chat channels" id="vt-ch-n">
+              <SwitchIn id="vt-ch-n" checked={now().channels_may_approve} onChange={(on) => void write((p) => ({ ...p, channels_may_approve: on }))} />
+            </SetRow>
+          </Show>
+          <Told />
+          {/* A project allowed stays allowed with the switch off: its row stands, with its way back. */}
           <For each={allowed()} keyed={(p) => str(p.id)}>
             {(p, i) => {
               const id = () => str(p().id);
               return (
-                <SetRow name={str(p().name)} sub line={vaultLockOn() ? <Paused brief={paused() || i() > 0} /> : undefined} data={{ "data-project": id() }}>
+                <SetRow name={str(p().name)} sub line={vaultLockOn() ? <Paused brief={paused() || homePaused() || i() > 0} /> : undefined} data={{ "data-project": id() }}>
                   <Show when={isCard()} fallback={<span class="vt-val">{ACCESS_WORDS.blanket}</span>}>
                     <Cap id={`vt-p-${id()}`} name={str(p().name)} grant={now().projects[id()] ?? ASKS} onChange={(cap) => setProject(id(), (g) => ({ ...g, ...cap }))} />
                   </Show>
@@ -206,7 +248,7 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
               );
             }}
           </For>
-          <Show when={others().length}>
+          <Show when={now().allow_projects_list && others().length}>
             <li class="vt-add-li">
               <Menu
                 label="Always allow a project"
@@ -223,7 +265,7 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
             </li>
           </Show>
         </Show>
-        <Show when={!isCard()}>
+        <Show when={isLogin()}>
           <li>
             <TokenField id="vt-ad" name="Fill only on" domains placeholder="Any of its websites" value={now().allow_domains} onChange={(change) => write((p) => ({ ...p, allow_domains: change(p.allow_domains) }), true)} />
           </li>
@@ -236,7 +278,7 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
       <Confirm
         open={unsetting()}
         title="Reset to source default?"
-        lead="This login's project access and allowed websites go too."
+        lead={agentWritesOn() ? "Also clears Home access, project access and allowed websites." : "This login's project access and allowed websites go too."}
         ok="Reset"
         onOk={() => (setUnsetting(false), void clear())}
         onCancel={() => setUnsetting(false)}

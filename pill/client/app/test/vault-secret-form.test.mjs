@@ -210,7 +210,7 @@ test("no value is kept: no storage, no console, no outbox, no value in a signal"
 });
 
 test("the vault's owner-only commands are sent as the wiki names them", () => {
-  const v = ["VaultAdd", "VaultEntry", "VaultAccess", "VaultList", "VaultSection"].map((f) => code(`settings/${f}.tsx`)).concat(code("settings/vaultWrites.ts")).join("\n");
+  const v = ["VaultAdd", "VaultEntry", "VaultAccess", "VaultAuthor", "VaultList", "VaultSection"].map((f) => code(`settings/${f}.tsx`)).concat(code("settings/vaultWrites.ts")).join("\n");
   for (const c of ['"secret.save"', '"secret.delete"', '"secret.set_policy"']) assert.ok(v.includes(c), c);
   assert.ok(!v.includes('read("secret.'), "a value is never read back");
   // Statuses as chips and rows, never a sentence fragment like "Used by".

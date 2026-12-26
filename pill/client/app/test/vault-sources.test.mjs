@@ -15,7 +15,7 @@ const SRC = resolve(HERE, "../src");
 const src = (p) => readFileSync(resolve(SRC, p), "utf8");
 const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
-const NEW = ["settings/VaultSources.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultConflictSheet.tsx", "settings/VaultList.tsx", "settings/VaultEntry.tsx", "settings/VaultAccess.tsx", "settings/VaultAdd.tsx", "settings/vaultForm.tsx", "settings/vaultMarks.tsx", "settings/vaultPlace.ts", "settings/vaultWrites.ts"];
+const NEW = ["settings/VaultSources.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultConflictSheet.tsx", "settings/VaultList.tsx", "settings/VaultEntry.tsx", "settings/VaultAccess.tsx", "settings/VaultAuthor.tsx", "settings/VaultAdd.tsx", "settings/vaultForm.tsx", "settings/vaultMarks.tsx", "settings/vaultPlace.ts", "settings/vaultWrites.ts"];
 const ALL = [...NEW, "settings/VaultSection.tsx", "settings/vaultParts.tsx"];
 
 test("a source's command never reaches the device's outbox (VS-3 security mandate)", () => {
@@ -89,6 +89,20 @@ test("a source's page is `#/settings/vault/sources/<id>`, and Back from it is th
   assert.match(v, /wide: \(\) => true,/, "every page of it starts on the page's own start edge, under its title");
 });
 
+test("what agents keep is drawn, asked for and changed only on a hub that says so (AVW-2)", () => {
+  assert.match(code("settings/vaultParts.tsx"), /export const agentWritesOn = \(\): boolean => hasFeature\("agent_vault_writes"\);/);
+  const entry = code("settings/VaultEntry.tsx");
+  assert.match(entry, /<Show when=\{agentWritesOn\(\) && e\(\)\.history_count\}>\s*<HistorySection/);
+  assert.match(entry, /return e && agentWritesOn\(\) && !synced\(\) && /, "a key's scope");
+  assert.match(code("settings/VaultAuthor.tsx"), /<Show when=\{agentMade\(props\.entry\)\}>\s*<Fact name="Origin">/);
+  assert.match(code("settings/VaultAccess.tsx"), /<Show when=\{agentWritesOn\(\)\}>\s*<SetRow name="Home threads"/);
+  // The commands and the read go out from one file, on the line that carries the vault's unlock.
+  for (const f of ALL.filter((f) => f !== "settings/VaultAuthor.tsx")) assert.ok(!/readSecretHistory|restoreSecretVersion|setSecretOwner|secret\.(history|restore_version|set_owner)/.test(code(f)), f);
+  const author = code("settings/VaultAuthor.tsx");
+  assert.match(author, /readSecretHistory\(\{ read: \(n, args\) => vaultReadOne\(n, args, \{ passive \}\) \}/);
+  for (const send of ["restoreSecretVersion", "setSecretOwner"]) assert.match(author, new RegExp(`${send}\\(\\{ send: vaultSend \\}`), send);
+});
+
 test("the design system's rules: pill radii, flat tone steps, no border, no rest shadow, no orange, no dot, no mid-dot", () => {
   const css = src("design/vault.css");
   const rules = css.slice(css.indexOf("Settings > Vault (VS-3R)")).replace(/^[\s\S]*?\*\//, "").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -145,10 +159,11 @@ test("all seven managers wear a mark of their own, in the text's one tone; a sit
 test("a list says facts in columns and states in words: no slug, no chip wall, no filter that finds nothing", () => {
   const l = code("settings/VaultList.tsx");
   assert.ok(!/<code/.test(l), "a name an agent asks by is on its entry's page, never on a row");
-  assert.ok(!/u-chip/.test(l), "no chips: a state is a word in its column");
+  assert.ok(!/u-chip/.test(l), "no chips of its own: a state is a word in its column");
+  assert.deepEqual([...l.matchAll(/<\w*Chip\b[^>]*>/g)].map((m) => m[0]), ['<AuthorChip by="agent" of={maker(e())} />', '<AuthorChip by="agent" />'], "but the one that says an agent made it: a phone's row, and the Source column");
   assert.match(l, /const holders = createMemo\(\(\) => sources\(\)\.filter\(\(s\) => all\(\)\.some\(\(e\) => e\.source_id === s\.id\)\)\);/, "a source with nothing in the list is never offered as a filter");
-  assert.match(l, /holders\(\)\.length > 1/, "nor is a filter offered over one");
-  assert.match(l, /const narrowed = createMemo\(\(\): VaultFilter => \(filter\(\) !== "all" && vaultSyncEnabled\(\) && all\(\)\.some\(/, "a filter whose entries are gone lets go");
+  assert.match(l, /const filtered = \(\) => holders\(\)\.length > 1 \|\| \(agents\(\) > 0 && agents\(\) < all\(\)\.length\);/, "nor is a filter offered over one, or where it would leave the list as it is");
+  assert.match(l, /const narrowed = createMemo\(\(\): VaultFilter => \(filter\(\) !== "all" && \(filter\(\) === "agent" \? agentWritesOn\(\) : vaultSyncEnabled\(\)\) && all\(\)\.some\(/, "a filter whose entries are gone, or whose hub does not offer it, lets go");
   const s = code("settings/VaultSources.tsx");
   assert.ok(!/(synced|pulled|updated) \$\{?[^"`]*ago from/i.test(s), "no `Synced 12 minutes ago from…` sentence");
 });
@@ -258,6 +273,7 @@ test("projects: only those always allowed are listed, each with its way back; th
   const v = code("settings/VaultAccess.tsx");
   assert.match(v, /const allowed = createMemo\(\(\) => projects\(\)\.filter\(\(p\) => now\(\)\.projects\[str\(p\.id\)\]\?\.mode === "blanket"\)\);/);
   assert.match(v, /<For each=\{allowed\(\)\}/, "never a row for every project");
+  assert.match(v, /<Show when=\{now\(\)\.allow_projects_list && others\(\)\.length\}>/, "the menu alone goes with the switch: one allowed is still said");
   assert.match(v, /items=\{others\(\)\.map/);
   assert.match(v, /setProject\(id\(\), \(g\) => \(\{ \.\.\.g, mode: "ask_each_time" \}\)\)/, "and asked again, a card keeps its limit for the next time");
 });
@@ -326,7 +342,8 @@ test("password manager sync is drawn only on the hub's word, and every way to on
   assert.match(l, /when=\{vaultSyncEnabled\(\) && loaded\(\) && sourcesIn\(\) && !sources\(\)\.length\}/, "nor is one offered");
   const e = code("settings/VaultEntry.tsx");
   assert.match(e, /when=\{vaultSyncEnabled\(\) && synced\(\)\}/);
-  assert.match(e, /when=\{isCard\(\) \|\| \(vaultSyncEnabled\(\) && isLogin\(\)/, "Access is a card's alone without it");
+  assert.match(e, /if \(isLogin\(\)\) return synced\(\) \? vaultSyncEnabled\(\) && \(!!source\(\) \|\| sourcesIn\(\)\) : vaultSyncEnabled\(\) \|\| agentWritesOn\(\);/, "a login's Access is drawn with it, or, one of the owner's or an agent's, where agents keep logins");
+  assert.match(e, /return isCard\(\) \|\| \(e\.kind === "totp" && agentMade\(e\)\);/, "with neither, Access is a card's alone");
   assert.match(e, /const conflict = \(\) => vaultSyncEnabled\(\) &&/);
   assert.match(code("settings/VaultSection.tsx"), /\.\.\.\(vaultSyncEnabled\(\) \? \[\{ words: "password manager/);
 });

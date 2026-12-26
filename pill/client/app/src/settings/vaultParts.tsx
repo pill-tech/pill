@@ -5,8 +5,8 @@
 
 import { Show, createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { BRAND_NAMES, SYNC_STATE_WORDS, cardMetaOf, expiryText, isVaultProvider, kindOf, sourcesOf } from "@pill/sync";
-import type { CardMeta, SecretKind, SyncState, VaultEntry, VaultSource } from "@pill/sync";
+import { BRAND_NAMES, SYNC_STATE_WORDS, authorshipOf, cardMetaOf, expiryText, isVaultProvider, kindOf, sourcesOf } from "@pill/sync";
+import type { CardMeta, Row, SecretAuthor, SecretKind, SyncState, VaultEntry, VaultSource } from "@pill/sync";
 import { lineDown, link, status, useRow, useRowsLoaded } from "../sync";
 import { hasFeature } from "../features";
 import { Ic } from "../ui";
@@ -39,6 +39,8 @@ export function entryOf(raw: unknown): VaultEntry | null {
     ...(typeof o.synced_at === "number" && o.synced_at > 0 ? { synced_at: o.synced_at } : {}),
     ...(typeof o.external_updated_at === "number" && o.external_updated_at > 0 ? { external_updated_at: o.external_updated_at } : {}),
     ...(o.upstream_deleted === true || o.sync_state === "tombstoned" ? { upstream_deleted: true } : {}),
+    // Who made it, who reaches it, how many earlier versions it has (AVW-1): metadata alone.
+    ...authorshipOf(o),
   };
 }
 
@@ -60,6 +62,13 @@ export function useNow(every = 30_000): () => number {
  * before it (cards, secrets, one-time codes) stays as it was.
  */
 export const vaultSyncEnabled = (): boolean => hasFeature("vault_sync_ui");
+/**
+ * Whether the hub says agents may keep secrets of their own (`feat:agent_vault_writes`): off, nothing here says who made
+ * an entry, and neither its earlier versions nor whose it is are asked for or changed.
+ */
+export const agentWritesOn = (): boolean => hasFeature("agent_vault_writes");
+/** Whether an agent made `e`, on a hub that says so. */
+export const agentMade = (e: Pick<VaultEntry, "origin">): boolean => agentWritesOn() && e.origin === "agent";
 /** The hub has welcomed this app, so what it can do is known: before that, off is not yet an answer. */
 export const vaultSyncKnown = (): boolean => status()?.features !== undefined;
 
@@ -225,6 +234,35 @@ export function CardChip(props: { meta: CardMeta | null; name?: string }): JSX.E
       </Show>
     </span>
   );
+}
+
+/** One fact of an entry: its name on the start edge, its value on one edge down the list. */
+export function Fact(props: { name: string; children: JSX.Element }): JSX.Element {
+  return (
+    <div>
+      <dt>{props.name}</dt>
+      <dd>{props.children}</dd>
+    </div>
+  );
+}
+
+/** Who made or wrote a secret, as a chip: `Agent` or `Owner`. `of`: whose agent, in the chip with it (`Agent Cobalt`). */
+export function AuthorChip(props: { by: SecretAuthor; of?: string }): JSX.Element {
+  return (
+    <span class="u-chip vt-author" data-by={props.by}>
+      {props.by === "agent" ? "Agent" : "Owner"}
+      <Show when={props.of}>
+        {" "}
+        <span class="vt-author-m">{props.of}</span>
+      </Show>
+    </span>
+  );
+}
+/** Whose agents made an entry: its project by name, or Home. */
+export function makerOf(e: Pick<VaultEntry, "created_by_project">, projects: readonly Row[]): string {
+  if (!e.created_by_project) return "Home";
+  const name = projects.find((p) => p.id === e.created_by_project)?.name;
+  return typeof name === "string" && name ? name : "Removed project";
 }
 
 /** What an entry is called, where this screen has the vault open and read; "" where it has not. */

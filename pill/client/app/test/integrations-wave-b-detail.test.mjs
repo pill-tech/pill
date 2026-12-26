@@ -484,7 +484,7 @@ test("#24889: a move off a machine that is gone never says it is removed from it
 test("#25097 m3: the kit's Confirm draws no lead, and is described by none, where the lead is empty", () => {
   const kit = readFileSync(resolve(SRC, "kit/Sheet.tsx"), "utf8");
   const cf = kit.slice(kit.indexOf("export function Confirm("), kit.indexOf("\n}\n", kit.indexOf("export function Confirm(")));
-  assert.match(cf, /aria-describedby=\{props\.lead \? `\$\{tid\}-d` : undefined\}/);
+  assert.match(cf, /aria-describedby=\{props\.lead \? `\$\{tid\}-d` : props\.describedBy\}/);
   assert.match(cf, /<Show when=\{props\.lead\}>\s*<AlertDialogDescription class="u-sheet-d" id=\{`\$\{tid\}-d`\}>\s*\{props\.lead\}/);
   // The empty-lead contract is documented on ConfirmProps.lead itself, not only in the JSX (#38746 m-b).
   const props = kit.slice(kit.indexOf("export interface ConfirmProps"), kit.indexOf("export function Confirm("));
