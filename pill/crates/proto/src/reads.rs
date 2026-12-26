@@ -1778,6 +1778,13 @@ pub struct PageReadArgs {
     /// Left out: the newest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
+    // Hill-Climb Wave 22B: a thread's window on the content, from this line
+    // (1-based), this many lines. No doc comments: the tool's description
+    // says them, and the schema has no room. A member's read ignores both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lines: Option<u32>,
 }
 
 /// One thread, for the reads about a thread.
@@ -2937,7 +2944,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "page.read",
-            description: "Read a page: its row (title, kind, versions, sign-off), the content of a version, the newest when none is named, and its notes. A thread reads the pages of the projects it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's) and of the threads it may see; a page of no project and no thread only outside every sealed compartment.",
+            description: "Read a page: its row, a version's content and its notes. A thread's long page is cut at a line: `from_line` reads on from `next_line`, `max_lines` gives that many whole. A thread reads the pages of projects and threads it may see, never across a sealed compartment.",
             args: schema_of::<PageReadArgs>(),
         },
         ReadSpec {
@@ -3167,6 +3174,8 @@ mod tests {
         assert_eq!(canonical, aliased);
         assert_eq!(aliased.page.as_str(), page);
         assert_eq!(serde_json::to_value(&aliased).unwrap(), serde_json::json!({ "page": page, "version": 2 }));
+        let window: PageReadArgs = serde_json::from_value(serde_json::json!({ "page": page, "from_line": 40, "max_lines": 20 })).expect("a window");
+        assert_eq!((aliased.from_line, aliased.max_lines, window.from_line, window.max_lines), (None, None, Some(40), Some(20)));
         assert!(serde_json::from_value::<PageReadArgs>(serde_json::json!({ "page": page, "id": page })).is_err(), "both keys at once are refused");
 
         for (name, key) in [("job.output", "job"), ("page.read", "page")] {

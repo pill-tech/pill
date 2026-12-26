@@ -17,6 +17,7 @@ use pill_hub::registry::{read as registry_read, ReadWith};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::command::*;
 use pill_proto::*;
+use pill_record::RecordStore;
 use serde_json::{json, Value};
 
 const SENDBLUE: &str = "dev.pill.sendblue";
@@ -312,4 +313,50 @@ async fn memory_finds_no_outward_action_across_a_wall_or_held_from_work() {
     assert_eq!(found(mine_actor.clone(), "the 3 invoices").await, vec!["Example Print".to_owned()]);
     let mut client = as_thread(&hub, &mine, t0);
     assert_eq!(read_ok(&mut client, "outward.list", json!({ "query": "1" }))["total"], 0);
+}
+
+/// Hill-Climb Wave 22B, golden: the member's `outward.list` is byte for
+/// byte what the record gives, however long; a thread's is held under the
+/// cap, its rows whole and `total` as the member's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_outward_list_is_whole_and_a_threads_is_held_under_the_cap() {
+    let t0 = 1_900_000_000_000;
+    let Started { scratch: _scratch, hub, mut member, owner } = start("outward-cap", t0).await;
+    let me = Actor::Member { member: owner };
+    let project = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
+    let worker: ThreadId = made(&apply(&hub, "worker", me.clone(), Command::ThreadCreate(new_thread(Some(&project), "Print run"))).await);
+    let mut client = as_thread(&hub, &worker, t0);
+    let mut record = |n: usize| {
+        command(&mut client, "outward.record", json!({ "kind": "payment", "counterparty": format!("Example Print {n}"), "references": [format!("INV-{n}")], "summary": format!("Paid print deposit {n} {}", "for the spring banners ".repeat(8)) }));
+    };
+    record(0);
+    let with = ReadWith { now: t0 + 1_000, transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+    let as_worker = Actor::Thread { thread: worker.clone() };
+    let read = async |actor: &Actor, args: Value| pill_hub::board::read(&hub.record, &with, actor, "outward.list", args).await.unwrap();
+    let golden = async |actor: &Actor, args: Value| {
+        let (who, asked) = (actor.clone(), serde_json::from_value::<OutwardListArgs>(args).unwrap());
+        let (rev, listed) = hub.record.read(move |store| Ok((store.revision(), store.outward_list(&who, &asked)))).await.unwrap();
+        let mut listed = listed.unwrap();
+        listed["rev"] = json!(rev);
+        listed
+    };
+    // One fits: nothing said of a cut.
+    let mut few = read(&as_worker, json!({})).await;
+    let mut was = golden(&as_worker, json!({})).await;
+    (few["rev"], was["rev"]) = (Value::Null, Value::Null);
+    assert_eq!(few.to_string(), was.to_string());
+    (1..40).for_each(&mut record);
+    for args in [json!({}), json!({ "limit": 40 }), json!({ "query": "example" })] {
+        let mut whole = read(&me, args.clone()).await;
+        let mut was = golden(&me, args.clone()).await;
+        (whole["rev"], was["rev"]) = (Value::Null, Value::Null);
+        assert_eq!(whole.to_string(), was.to_string(), "{args}");
+        let all = whole["actions"].as_array().unwrap();
+        let cut = read(&as_worker, args.clone()).await;
+        assert!(whole.to_string().len() > pill_hub::projection::AGENT_READ_BYTE_CAP && cut.to_string().len() <= pill_hub::projection::AGENT_READ_BYTE_CAP, "{args}: {} B", cut.to_string().len());
+        let kept = cut["actions"].as_array().unwrap();
+        assert!(!kept.is_empty() && kept.len() < all.len() && kept[..] == all[..kept.len()], "{args}: {cut}");
+        assert_eq!((&cut["total"], &cut["truncated"]), (&json!(40), &json!(true)), "{args}");
+        assert!(cut["note"].is_string() && whole.get("truncated").is_none() && whole.get("note").is_none(), "{args}");
+    }
 }

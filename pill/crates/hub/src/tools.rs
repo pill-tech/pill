@@ -5160,6 +5160,23 @@ pub fn argument_hint(why: &str, tool: &ToolSpec, wrong: ArgsWrong, unseen: bool)
     said
 }
 
+/// What `record_rows` is asked for as a `collection` that a tool of its own
+/// reads instead (Hill-Climb Wave 22B).
+const COLLECTIONS_OF_A_TOOL: &[(&str, &str)] = &[("providers", "providers_list"), ("accounts", "accounts_list")];
+
+/// What a `record_rows` call whose arguments could not be read is told when
+/// its `collection` is one of [`COLLECTIONS_OF_A_TOOL`]: the tool that reads
+/// it, in place of every collection there is. Only a tool in `among`, the
+/// caller's own; none for any other call.
+fn collection_of_a_tool(tool: &str, arguments: &Value, wrong: ArgsWrong, among: &[ToolSpec]) -> Option<String> {
+    if tool != "record_rows" || wrong != ArgsWrong::Shape {
+        return None;
+    }
+    let asked = arguments.get("collection")?.as_str()?;
+    let (_, reads) = COLLECTIONS_OF_A_TOOL.iter().find(|(collection, _)| *collection == asked)?;
+    among.iter().any(|spec| spec.name == *reads).then(|| format!("the arguments of `record_rows`: `{asked}` is no `record_rows` collection: read it with `{reads}`"))
+}
+
 /// One hit of a `tool_find` answer at `level`: a tool of the caller's core
 /// list (`core`) is always its blurb and `core: true`; any other below
 /// [`Level::Full`] says how to see more of it (`more`) unless `whole` (an
@@ -7922,6 +7939,7 @@ impl Tools {
             Some(held) => held,
             None => self.held_for_on_heap(&frame.thread, &caller, is).await,
         };
+        let why = collection_of_a_tool(&frame.tool, &frame.arguments, wrong, &held).unwrap_or(why);
         match held.iter().find(|tool| tool.name == frame.tool) {
             Some(tool) => (content, Some(argument_hint(&why, tool, wrong, unseen))),
             None => (content, Some(why)),
@@ -14427,6 +14445,28 @@ mod tests {
                 let said = not_one_of(asked, &without, &caller);
                 assert!(!said.contains("only the project's Hive") && !said.contains("your Hive"), "{caller:?}: {said}");
             }
+        }
+    }
+
+    /// Wave 22B: `record_rows` asked for what a tool of its own reads names
+    /// that tool in place of every collection, only to a caller that holds
+    /// it, and only where the arguments could not be read.
+    #[test]
+    fn a_collection_a_tool_reads_is_answered_with_that_tool() {
+        let hive = held_to(every(), &AssistantCaller::Hive);
+        for (collection, reads) in COLLECTIONS_OF_A_TOOL {
+            let asked = json!({ "collection": collection });
+            assert!(serde_json::from_value::<pill_proto::reads::RowCollection>(json!(collection)).is_err(), "{collection}");
+            let told = collection_of_a_tool("record_rows", &asked, ArgsWrong::Shape, &hive).unwrap();
+            assert!(told.contains(&format!("read it with `{reads}`")) && !told.contains("unknown variant"), "{told}");
+            assert_eq!(ArgsWrong::of_text(&told), ArgsWrong::Shape);
+            let without: Vec<ToolSpec> = hive.iter().filter(|tool| tool.name != *reads).cloned().collect();
+            assert_eq!(collection_of_a_tool("record_rows", &asked, ArgsWrong::Shape, &without), None);
+            assert_eq!(collection_of_a_tool("record_rows", &asked, ArgsWrong::Refused, &hive), None);
+            assert_eq!(collection_of_a_tool("items_closed", &asked, ArgsWrong::Shape, &hive), None);
+        }
+        for asked in [json!({ "collection": "bogus" }), json!({ "collection": 5 }), json!({}), Value::Null] {
+            assert_eq!(collection_of_a_tool("record_rows", &asked, ArgsWrong::Shape, &hive), None, "{asked}");
         }
     }
 

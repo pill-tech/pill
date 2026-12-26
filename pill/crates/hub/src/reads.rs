@@ -1337,7 +1337,95 @@ async fn page_read_answer(
             }
         }
     }
-    Ok(json!({ "rev": rev, "page": row, "version": number, "content": content, "notes": notes, "open_notes": open }))
+    let answer = json!({ "rev": rev, "page": row, "version": number, "content": content, "notes": notes, "open_notes": open });
+    Ok(if for_thread { page_for_a_thread(answer, asked) } else { answer })
+}
+
+/// The least of a page's content a thread's cut read gives, in bytes of
+/// JSON, however much of the cap its row and notes take: a page of many
+/// versions or notes is still read on in steps worth a call.
+const PAGE_CONTENT_LEAST: usize = 1_024;
+
+/// `page.read`'s answer as a thread reads it, the member's left whole
+/// (Hill-Climb Wave 22B): its `content` from `from_line` (1-based), as many
+/// lines as `max_lines` says, however long, else as many as keep the whole
+/// answer under [`crate::projection::AGENT_READ_BYTE_CAP`] bytes (never
+/// less than [`PAGE_CONTENT_LEAST`] of them). Lines keep their ends, so the
+/// parts read one after another are the content byte for byte.
+///
+/// A page that fits, asked with neither, is answered as it was. Any other
+/// says `truncated`, `total_lines` and `total_bytes`; one with more to read,
+/// `next_line` too. A line too long by itself is cut on a character's
+/// boundary (`line_clipped`) and `next_line` is the one after it, so reading
+/// on always ends: `max_lines: 1` from that line gives it whole.
+fn page_for_a_thread(mut answer: Value, asked: &PageReadArgs) -> Value {
+    use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+    let Some(Value::String(content)) = answer.get_mut("content").map(Value::take) else { return answer };
+    // Text's bytes in the answer: escaped, without its quotes.
+    let said = |text: &str| json_bytes(&json!(text)) - 2;
+    let room = |answer: &Value| AGENT_READ_BYTE_CAP.saturating_sub(json_bytes(answer)).max(PAGE_CONTENT_LEAST);
+    answer["content"] = json!("");
+    if asked.from_line.is_none() && asked.max_lines.is_none() {
+        let room = room(&answer);
+        if content.len() <= room && said(&content) <= room {
+            answer["content"] = json!(content);
+            return answer;
+        }
+    }
+    let total = content.split_inclusive('\n').count();
+    let from = asked.from_line.map_or(1, |line| line.max(1) as usize);
+    // Every field a cut answer may say, at its longest, before the room
+    // left for the content is measured.
+    answer["total_lines"] = json!(total);
+    answer["total_bytes"] = json!(content.len());
+    answer["truncated"] = json!(false);
+    answer["next_line"] = json!(total + 1);
+    answer["line_clipped"] = json!(true);
+    let room = room(&answer);
+    let start: usize = content.split_inclusive('\n').take(from - 1).map(str::len).sum();
+    let (mut end, mut taken, mut used, mut clipped) = (start, 0usize, 0usize, false);
+    for line in content[start..].split_inclusive('\n') {
+        match asked.max_lines {
+            Some(most) if taken >= most.max(1) as usize => break,
+            Some(_) => {}
+            None => {
+                // Never escapes a line longer than the room: one cut below,
+                // or left for the next read.
+                let size = if line.len() > room { usize::MAX } else { said(line) };
+                if size > room - used {
+                    if taken == 0 {
+                        for (at, letter) in line.char_indices() {
+                            used += said(letter.encode_utf8(&mut [0; 4]));
+                            if used > room {
+                                end = start + at;
+                                break;
+                            }
+                        }
+                        (taken, clipped) = (1, true);
+                    }
+                    break;
+                }
+                used += size;
+            }
+        }
+        end += line.len();
+        taken += 1;
+    }
+    let next = from + taken;
+    let truncated = clipped || next <= total;
+    answer["content"] = json!(content[start..end]);
+    answer["truncated"] = json!(truncated);
+    if let Some(fields) = answer.as_object_mut() {
+        if truncated {
+            fields.insert("next_line".into(), json!(next));
+        } else {
+            fields.remove("next_line");
+        }
+        if !clipped {
+            fields.remove("line_clipped");
+        }
+    }
+    answer
 }
 
 /// `device.pairing_requests`' answer: the screens waiting at the pairing
@@ -9193,6 +9281,181 @@ mod thread_member_messages_callers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+
+    /// `page.read` asked of a page, with this window on it.
+    fn window(from_line: Option<u32>, max_lines: Option<u32>) -> PageReadArgs {
+        PageReadArgs { page: "pag_01JD0000000000000000000099".parse().unwrap(), version: None, from_line, max_lines }
+    }
+
+    /// `page.read`'s answer for `content`, before it is a thread's or not.
+    fn page_answer(content: &str) -> Value {
+        json!({ "rev": 7, "page": { "id": "pag_01JD0000000000000000000099", "title": "plan.md", "versions": [{ "number": 3 }] }, "version": 3, "content": content, "notes": [], "open_notes": 0 })
+    }
+
+    /// Wave 22B: a page that fits is a thread's as it was, no field added,
+    /// to the last byte that fits; one byte more is cut.
+    #[test]
+    fn a_threads_page_that_fits_is_answered_as_it_was() {
+        for content in ["", "# The plan", "one\ntwo\n", "\n\n"] {
+            assert_eq!(page_for_a_thread(page_answer(content), &window(None, None)).to_string(), page_answer(content).to_string());
+        }
+        let room = AGENT_READ_BYTE_CAP - json_bytes(&page_answer(""));
+        let full = page_answer(&"x".repeat(room));
+        assert_eq!(json_bytes(&full), AGENT_READ_BYTE_CAP);
+        assert_eq!(page_for_a_thread(full.clone(), &window(None, None)), full);
+        let over = page_for_a_thread(page_answer(&"x".repeat(room + 1)), &window(None, None));
+        assert_eq!(over["truncated"], true);
+        assert!(json_bytes(&over) <= AGENT_READ_BYTE_CAP);
+    }
+
+    /// Wave 22B: a long page is cut at a line under the cap, and its parts,
+    /// each read from the last one's `next_line`, are the page byte for byte.
+    #[test]
+    fn a_threads_long_page_is_cut_at_a_line_and_read_on_to_its_end() {
+        for tail in ["", "\n", "\nno line end"] {
+            let content = (1..=600).map(|n| format!("{n}: \"quoted\" \\ caf\u{e9} \u{1F41D}\t{}\r", "w".repeat(n % 90))).collect::<Vec<_>>().join("\n") + tail;
+            let lines = content.split_inclusive('\n').count();
+            let (mut read, mut from, mut calls) = (String::new(), None, 0);
+            loop {
+                let part = page_for_a_thread(page_answer(&content), &window(from, None));
+                assert!(json_bytes(&part) <= AGENT_READ_BYTE_CAP, "{} B", json_bytes(&part));
+                assert_eq!((&part["total_lines"], &part["total_bytes"], &part["version"]), (&json!(lines), &json!(content.len()), &json!(3)));
+                assert!(part.get("line_clipped").is_none(), "{part}");
+                let text = part["content"].as_str().unwrap();
+                read.push_str(text);
+                calls += 1;
+                if part["truncated"] == false {
+                    assert!(part.get("next_line").is_none(), "{part}");
+                    break;
+                }
+                // Near the cap, never a line or two a call.
+                assert!(text.ends_with('\n') && json_bytes(&part) > AGENT_READ_BYTE_CAP - 300, "{} B", json_bytes(&part));
+                let next = part["next_line"].as_u64().unwrap() as u32;
+                assert_eq!(next as usize, read.split_inclusive('\n').count() + 1);
+                from = Some(next);
+            }
+            assert!(calls > 2);
+            assert_eq!(read, content);
+        }
+    }
+
+    /// Wave 22B: `max_lines` is given whole, past the cap or not; a window
+    /// past the end is empty; 0 is read as 1, so no window stands still.
+    #[test]
+    fn a_threads_window_on_a_page_is_the_lines_it_asked_for() {
+        let content = (1..=100).map(|n| format!("{n} {}\n", "w".repeat(200))).collect::<String>();
+        let read = |from, most| page_for_a_thread(page_answer(&content), &window(from, most));
+        let lines = |from: usize, most: usize| content.split_inclusive('\n').skip(from - 1).take(most).collect::<String>();
+        let past = read(Some(11), Some(50));
+        assert!(json_bytes(&past) > 2 * AGENT_READ_BYTE_CAP);
+        assert_eq!((past["content"].as_str().unwrap(), &past["truncated"], &past["next_line"]), (lines(11, 50).as_str(), &json!(true), &json!(61)));
+        let whole = read(None, Some(100));
+        assert_eq!((whole["content"].as_str().unwrap(), &whole["truncated"], whole.get("next_line")), (content.as_str(), &json!(false), None));
+        let last = read(Some(100), Some(u32::MAX));
+        assert_eq!((last["content"].as_str().unwrap(), &last["truncated"]), (lines(100, 1).as_str(), &json!(false)));
+        for (from, most) in [(101, None), (101, Some(5)), (u32::MAX, None)] {
+            let none = read(Some(from), most);
+            assert_eq!((&none["content"], &none["truncated"], &none["total_lines"], none.get("next_line")), (&json!(""), &json!(false), &json!(100), None), "{from}");
+        }
+        assert_eq!(read(Some(0), Some(0)), read(Some(1), Some(1)));
+        assert_eq!(read(Some(1), Some(1))["next_line"], 2);
+    }
+
+    /// Wave 22B: a line past the cap by itself is cut on a character's
+    /// boundary, said so, and read past; `max_lines` gives it whole.
+    #[test]
+    fn a_threads_page_of_one_long_line_is_clipped_and_read_past() {
+        for letter in ["\u{1F41D}", "\u{e9}", "\"", "\u{1}", "x"] {
+            let long = letter.repeat(3 * AGENT_READ_BYTE_CAP);
+            let content = format!("first\n{long}\nlast");
+            let read = |from, most| page_for_a_thread(page_answer(&content), &window(from, most));
+            let first = read(None, None);
+            assert_eq!((&first["content"], &first["next_line"], first.get("line_clipped")), (&json!("first\n"), &json!(2), None));
+            let cut = read(Some(2), None);
+            assert!((AGENT_READ_BYTE_CAP - 40..=AGENT_READ_BYTE_CAP).contains(&json_bytes(&cut)), "{letter:?}: {} B", json_bytes(&cut));
+            assert_eq!((&cut["line_clipped"], &cut["truncated"], &cut["next_line"]), (&json!(true), &json!(true), &json!(3)));
+            assert!(long.starts_with(cut["content"].as_str().unwrap()));
+            assert_eq!(read(Some(3), None)["content"], "last");
+            assert_eq!(read(Some(2), Some(1))["content"], format!("{long}\n"));
+            // The page's last line: cut, then nothing after it.
+            let only = page_for_a_thread(page_answer(&long), &window(None, None));
+            assert_eq!((&only["line_clipped"], &only["truncated"], &only["next_line"]), (&json!(true), &json!(true), &json!(2)));
+            let after = page_for_a_thread(page_answer(&long), &window(Some(2), None));
+            assert_eq!((&after["content"], &after["truncated"]), (&json!(""), &json!(false)));
+        }
+    }
+
+    /// Wave 22B: a page whose row and notes take the cap by themselves is
+    /// still read on, [`PAGE_CONTENT_LEAST`] of its content at a time, and
+    /// one with no more content than that is as it was.
+    #[test]
+    fn a_threads_page_with_many_notes_is_still_read_on() {
+        let noted = |content: &str| {
+            let mut answer = page_answer(content);
+            answer["notes"] = json!(vec![json!({ "body": "n".repeat(200) }); 40]);
+            answer
+        };
+        assert_eq!(page_for_a_thread(noted("short\n"), &window(None, None)), noted("short\n"));
+        let content = "a line of the page\n".repeat(500);
+        let cut = page_for_a_thread(noted(&content), &window(None, None));
+        let given = json_bytes(&cut["content"]) - 2;
+        assert!(given <= PAGE_CONTENT_LEAST && given > PAGE_CONTENT_LEAST - 30, "{given} B");
+        assert_eq!(cut["notes"], noted("")["notes"]);
+        assert_eq!(cut["next_line"], given / 20 + 1);
+    }
+
+    /// Wave 22B, golden: the member's `page.read` is byte for byte what it
+    /// was, however long the page and whatever window is asked; a thread's
+    /// is cut alike by its bounded read and by its whole sight.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_members_page_is_whole_and_a_threads_is_cut_on_both_its_reads() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-page-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let record = hub.record.clone();
+        let me = Actor::Member { member: owner };
+        let make = |id: &'static str, name: &str, args: Value| {
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let (record, actor) = (record.clone(), me.clone());
+            async move {
+                match record.apply(pill_proto::Envelope::new(id, actor, command)).await.expect("applied").output {
+                    pill_proto::Output::Created { row } => row.id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let project = make("project", "project.create", json!({ "name": "Spring launch" })).await;
+        let thread = make("thread", "thread.create", json!({ "project": project, "title": "Builds" })).await;
+        let content = "a line of the plan\n".repeat(2_000);
+        let blob = hub.way.pages.put(&content).expect("kept");
+        let page = make("page", "page.create", json!({ "thread": thread, "title": "plan.md", "kind": "markdown", "blob": blob })).await;
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        for asked in [json!({ "page": page }), json!({ "page": page, "from_line": 5, "max_lines": 2 })] {
+            let whole = read(&record, &with, &me, "page.read", asked).await.unwrap();
+            let id = page.clone();
+            let row = record.read(move |store| store.find::<pill_proto::Page>(&id)).await.unwrap().unwrap();
+            let golden = json!({ "rev": whole["rev"], "page": row, "version": 1, "content": content, "notes": [], "open_notes": 0 });
+            assert_eq!(whole.to_string(), golden.to_string());
+        }
+        let actor = Actor::Thread { thread: thread.parse().unwrap() };
+        for (asked, next) in [(json!({ "page": page }), None), (json!({ "page": page, "from_line": 5, "max_lines": 2 }), Some(7))] {
+            let mut bounded = read(&record, &with, &actor, "page.read", asked.clone()).await.unwrap();
+            let sight = sight(&record, &actor).await.unwrap();
+            let mut seen = Box::pin(read_seen(&record, &with, sight, &actor, "page.read", asked)).await.unwrap();
+            assert_eq!((&bounded["truncated"], &bounded["total_lines"], &bounded["version"]), (&json!(true), &json!(2_000), &json!(1)), "{bounded}");
+            assert!(json_bytes(&bounded) <= AGENT_READ_BYTE_CAP && next.is_none_or(|next| bounded["next_line"] == next), "{bounded}");
+            // The hub's own ticks may move the revision between two reads.
+            (bounded["rev"], seen["rev"]) = (Value::Null, Value::Null);
+            assert_eq!(bounded, seen);
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #27952: a member's row as a thread reads it keeps of his
     /// notification choices only the overrides of projects it sees, none of
