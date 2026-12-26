@@ -242,6 +242,40 @@ test("an address in place of a link: found, it asks for the link; a phone's own 
   assert.deepEqual([seen.fetched, seen.lines], [[], []]);
 });
 
+test("a hub that names another address as its own, or its own in the clear, is given no line, nor the link's token", async () => {
+  const answers = globalThis.fetch;
+  try {
+    for (const [url, right] of [
+      ["wss://evil.example/", false],
+      ["//evil.example/", false],
+      ["wss://studio.example:8443/", false],
+      ["ws://studio.example/", false],
+      ["http://studio.example/", false],
+      ["wss://me:pw@studio.example/", false],
+      ["http://[", false],
+      ["wss://studio.example/feed", true],
+    ]) {
+      globalThis.fetch = async () => new Response(JSON.stringify({ url }), { status: 200, headers: { "content-type": "application/json" } });
+      reset();
+      const held = lineOf();
+      // The one way the sign-in page and the guide's connect screen pair by a link.
+      const { p, got } = machine();
+      p.start(link(), AT);
+      await tick();
+      assert.deepEqual([p.fault(), seen.lines.length], right ? [null, 1] : ["wrong", 0], url);
+      if (right) held[0].approve();
+      await tick();
+      assert.deepEqual(got.map((c) => c.url), right ? [url] : [], url);
+      // And an address asked with no link, whose answer would bring a token of its own.
+      globalThis.fetch = async () => new Response(JSON.stringify({ url, token: "pd_z" }), { status: 200, headers: { "content-type": "application/json" } });
+      const asked = await P.ask(AT);
+      assert.deepEqual(asked, right ? { url, token: "pd_z" } : "wrong", url);
+    }
+  } finally {
+    globalThis.fetch = answers;
+  }
+});
+
 test("the second press of a double one gives nothing up; a key's does", async () => {
   reset();
   lineOf();

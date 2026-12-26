@@ -2,8 +2,8 @@
 // a subscription to the worker, so a changed row repaints what shows it and
 // nothing else. Nothing here waits on the network.
 
-import { Pill, ROOT_DEPTH } from "@pill/sync";
-import type { Expect, ListSpec, Picks, Row, Status, Window } from "@pill/sync";
+import { Pill, ROOT_DEPTH, carryPlain } from "@pill/sync";
+import type { Expect, ListSpec, Picks, PlainWay, Row, Status, Window } from "@pill/sync";
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import { lineageWalk } from "./thread/lineage";
@@ -83,6 +83,13 @@ let pairedByRelay = false;
 let pageSecureNow: () => boolean | undefined = () => undefined;
 export function readPageSecureWith(read: () => boolean): void {
   pageSecureNow = read;
+}
+/** The Android app's bridge to a hub over plain `http` and `ws`, as `main.tsx` was given it; none anywhere else. */
+let plainWay: PlainWay | null = null;
+/** Every request from now on, this page's and the engine's worker's, takes a plain address through the app's bridge. */
+export function askPlainThrough(way: PlainWay): void {
+  plainWay = way;
+  carryPlain(globalThis, way);
 }
 /** The reading `main.tsx` gave, else the browser's: a secure context not loaded over plain http. */
 export const pageSecure = (): boolean => pageSecureNow() ?? (globalThis.isSecureContext === true && globalThis.location?.protocol !== "http:");
@@ -340,6 +347,7 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
     workingSet: true,
     // The worker cannot tell by itself in the Android app (its page is `https://localhost`): told, when `main.tsx` said.
     ...(typeof pageSecureNow() === "boolean" ? { pageSecure: pageSecureNow() as boolean } : {}),
+    ...(plainWay ? { plainWay } : {}),
     ...(relay ? { relay } : {}),
     ...(races ? { routes: routesFor(c) } : {}),
     ...(c.keys.hub ? { hubKey: c.keys.hub } : {}),

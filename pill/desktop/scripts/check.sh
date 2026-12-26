@@ -14,6 +14,12 @@ if [ "$(uname -s)" = Linux ] && ! pkg-config --exists webkit2gtk-4.1 2>/dev/null
   sudo apt-get update -qq
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev build-essential pkg-config >/dev/null
 fi
+# A display for the tests that drive the real WebKitGTK (`src/downloads/linux.rs`); with none they skip.
+display=()
+if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ]; then
+  command -v xvfb-run >/dev/null 2>&1 || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb xauth >/dev/null
+  display=(xvfb-run -a)
+fi
 if ! command -v cargo >/dev/null 2>&1; then
   [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 fi
@@ -24,4 +30,4 @@ fi
 bash "$here/scripts/placeholders.sh"
 rustc --version
 cargo check --locked --all-targets
-cargo test --locked
+"${display[@]}" cargo test --locked

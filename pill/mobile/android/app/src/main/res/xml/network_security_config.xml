@@ -1,15 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Plain http is allowed at the socket level, since Android's config cannot name address ranges. Where it may
-     actually go (this machine, the local network, the tailnet's 100.64.0.0/10 and fd7a:115c:a1e0::/48) is decided by
-     AllowedCleartextHosts, at both places the app opens a connection:
-     - the web view: CleartextGuardClient checks every request and answers anything else with a 403;
-     - native code: PillNativePlugin's streamUrl() refuses any other plain http address, for the first fetch and
-       every redirect.
+<!-- Nothing leaves the phone in the clear through the web view or Android's own HTTP clients, a web socket's handshake
+     included: plain http is allowed to this phone alone, for the app's own loopback listeners (LoopbackHubBridge,
+     LoopbackMediaProxy) and a hub run on it. Android's config cannot name address ranges, so a hub on the local network or
+     the tailnet (100.64.0.0/10 and fd7a:115c:a1e0::/48) is reached through LoopbackHubBridge, whose own sockets go only
+     where AllowedCleartextHosts says.
      TLS trusts the system's CAs only, never a user-installed one. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
 </network-security-config>

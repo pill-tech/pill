@@ -5,6 +5,8 @@
 import { IdbDisk, LOAD_FIRST_MIN_MS, LOAD_FIRST_MOST_MS, NoDisk } from "./disk.js";
 import type { Disk } from "./disk.js";
 import { Engine } from "./engine.js";
+import { carryPlain } from "./plainWay.js";
+import type { Asks, PlainWay } from "./plainWay.js";
 import type { ToPage, ToWorker } from "./protocol.js";
 import type { Route } from "./routes.js";
 
@@ -30,6 +32,8 @@ interface Init {
   workingSet?: boolean;
   /** Whether the page is a secure context, as the page reads it (`EngineOptions.pageSecure`). */
   pageSecure?: boolean;
+  /** The Android app's bridge to a hub over plain `http` and `ws` (`plainWay.ts`): this worker's own requests take it. */
+  plainWay?: PlainWay;
 }
 
 const scope = self as unknown as {
@@ -102,6 +106,8 @@ function diskFor(name: string, startedAt: number | undefined): Disk {
 }
 
 function init(message: Init) {
+  // Before anything is asked: the engine and all it dials with read these globals as they ask.
+  if (message.plainWay) carryPlain(self as unknown as Asks, message.plainWay);
   engine = new Engine({
     url: message.url,
     token: message.token,

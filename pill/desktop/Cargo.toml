@@ -55,7 +55,11 @@ libc = "0.2"
 # already in Cargo.lock through tauri.
 [target.'cfg(windows)'.dependencies]
 pill-platform = { path = "../crates/platform", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# Its stand-in app and windows, for what a page may call and is told (`notify`).
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 
 # The Windows tests' job objects: what a test's child started ends with it.
 [target.'cfg(windows)'.dev-dependencies]
@@ -87,6 +91,9 @@ futures-util = { version = "0.3", default-features = false }
 # A file dragged out of the web view (`files_native`): the same GTK the web view
 # is (already in Cargo.lock); `gdk` and `glib` come through it.
 gtk = "0.19"
+# The web view's own downloads and navigations (`downloads`): the crate and
+# version Tauri hands the view as, already in Cargo.lock through it.
+webkit2gtk = { version = "3", features = ["v2_40"] }
 
 [profile.release]
 codegen-units = 1

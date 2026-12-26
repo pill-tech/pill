@@ -689,6 +689,7 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
     let builder = permissions::attach(builder, port);
     match downloads::attach(builder, port).build() {
         Ok(window) => {
+            downloads::hold(&window, Some(port));
             if let Some(place) = place {
                 place.put(&window);
                 let _ = window.show();
@@ -709,8 +710,11 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
 /// What the window does with a navigation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavAction {
-    /// The hub's own page, or (on Linux) a `blob:` it made, so its `<a download>` saves.
+    /// The hub's own page.
     Allow,
+    /// A `blob:` the hub's page made: saved, never shown. Linux alone is asked here before an `<a download>` saves
+    /// (`downloads::hold`); where nothing can save it from here, it goes nowhere.
+    Download,
     /// A link off the hub's origin: the person's own browser.
     OpenOutside,
     /// Anything else (`file:`, `data:`, `javascript:`, another origin's `blob:`, `blob:null`): nowhere.
@@ -725,24 +729,31 @@ fn is_hub_page(url: &Url, port: u16) -> bool {
 /// Where a navigation in the window may go: the hub's origin (`http://127.0.0.1:<port>`, no user or password) stays;
 /// `http`, `https` and `mailto` elsewhere open outside; nothing else goes anywhere.
 ///
-/// `allow_same_origin_blob` lets the `blob:` addresses the hub's origin made stay too. Only Linux needs it (and gets
-/// it, `cfg!(target_os = "linux")`): WebKitGTK asks `on_navigation` before an `<a download>` of a `blob:` saves, so
-/// refusing it there cancels the download. On macOS 11.3+ wry hands such a link to WKWebView's download
-/// (`shouldPerformDownload`) without asking `on_navigation`; macOS 11.0–11.2 has no such download and would load
-/// the `blob:` in the main window (an HTML or SVG file running as the hub's page), and Windows' WebView2 downloads
-/// apart from navigation: there a `blob:` navigation is refused as before. What a download may save, and where, is
-/// `downloads`' to say (macOS and Windows).
-fn allow_navigation(url: &Url, port: u16, allow_same_origin_blob: bool) -> NavAction {
+/// A `blob:` the hub's origin made is never a page here, on any system: an HTML or SVG file in one would run as the
+/// hub's page. WebKitGTK asks before an `<a download>` of one saves, so there it becomes a download and nothing else
+/// (`downloads::hold`). On macOS 11.3+ wry hands such a link to WKWebView's download (`shouldPerformDownload`) without
+/// asking `on_navigation`; macOS 11.0–11.2 has no such download, and Windows' WebView2 downloads apart from navigation:
+/// one asked about there goes nowhere. What a download may save, and where, is `downloads`' to say.
+fn allow_navigation(url: &Url, port: u16) -> NavAction {
     match url.scheme() {
         _ if is_hub_page(url, port) => NavAction::Allow,
         // `blob:<origin>/<uuid>`: the origin that made it is its path, parsed as an address of its own.
-        "blob" if allow_same_origin_blob => match Url::parse(url.path()) {
-            Ok(inner) if is_hub_page(&inner, port) => NavAction::Allow,
+        "blob" => match Url::parse(url.path()) {
+            Ok(inner) if is_hub_page(&inner, port) => NavAction::Download,
             _ => NavAction::Block,
         },
         "http" | "https" | "mailto" => NavAction::OpenOutside,
         _ => NavAction::Block,
     }
+}
+
+/// `allow_navigation`, with what goes outside opened there: the one place a navigation opens anything.
+fn follow(url: &Url, port: u16) -> NavAction {
+    let action = allow_navigation(url, port);
+    if action == NavAction::OpenOutside {
+        open_outside(url.as_str());
+    }
+    action
 }
 
 /// What the window does with a page's ask for a window of its own (`window.open`, `<a target="_blank">`). Neither
@@ -757,9 +768,9 @@ enum NewWindowAction {
 
 /// Where an ask for a new window goes: what `allow_navigation` sends outside goes there, nothing else anywhere.
 fn allow_new_window(url: &Url, port: u16) -> NewWindowAction {
-    match allow_navigation(url, port, false) {
+    match allow_navigation(url, port) {
         NavAction::OpenOutside => NewWindowAction::OpenOutside,
-        NavAction::Allow | NavAction::Block => NewWindowAction::Block,
+        NavAction::Allow | NavAction::Download | NavAction::Block => NewWindowAction::Block,
     }
 }
 
@@ -777,17 +788,11 @@ fn answer_new_window<R: Runtime>(url: &Url, port: u16, open: impl FnOnce(&str)) 
 ///
 /// A link opens outside once, whichever handler hears of it. `window.open` reaches the new-window handler alone, on
 /// every system. So does a click on `<a target="_blank">`, but on macOS: WKWebView asks `on_navigation` first, and
-/// asks for the window only when that said yes (the hub's own page, refused here).
+/// asks for the window only when that said yes (the hub's own page, refused here). On Linux `downloads::hold` answers
+/// navigations in place of this handler once the window is made, by the same `follow`.
 fn attach_navigation<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>, port: u16) -> WebviewWindowBuilder<'a, R, M> {
     builder
-        .on_navigation(move |url| match allow_navigation(url, port, cfg!(target_os = "linux")) {
-            NavAction::Allow => true,
-            NavAction::OpenOutside => {
-                open_outside(url.as_str());
-                false
-            }
-            NavAction::Block => false,
-        })
+        .on_navigation(move |url| follow(url, port) == NavAction::Allow)
         .on_new_window(move |url, _| answer_new_window(&url, port, open_outside))
 }
 
@@ -810,8 +815,9 @@ fn show_failure(app: &AppHandle) {
     let failure = WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into())).title("Pill").inner_size(480.0, 320.0).resizable(false);
     let failure = refuse_new_windows(failure);
     let failure = permissions::refuse_all(failure);
-    if let Err(err) = downloads::refuse_all(failure).build() {
-        hub::say(&app.state::<Shell>().data, &format!("the window: {err}"));
+    match downloads::refuse_all(failure).build() {
+        Ok(window) => downloads::hold(&window, None),
+        Err(err) => hub::say(&app.state::<Shell>().data, &format!("the window: {err}")),
     }
 }
 
@@ -1138,6 +1144,34 @@ mod boot_tests {
 }
 
 #[cfg(test)]
+mod bundled_page_tests {
+    /// Tauri's own policy covers the pages it bundles alone, the one saying Pill could not start (`ui/`): it needs its
+    /// script, its style and the shell's IPC. No loopback address, on any port (the hub's port is not known as the app is
+    /// built, and any program may listen on another), no frame and nowhere to send a form. The hub's page is served
+    /// under the hub's own policy (`front.rs`).
+    #[test]
+    fn the_bundled_page_reaches_the_shell_and_no_address() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_object().unwrap();
+        for (directive, sources) in csp {
+            for source in sources.as_str().unwrap().split(' ') {
+                let known = matches!(source, "'self'" | "'none'") || (directive == "connect-src" && matches!(source, "ipc:" | "http://ipc.localhost")) || (directive == "style-src" && source == "'unsafe-inline'") || (matches!(directive.as_str(), "img-src" | "font-src") && source == "data:");
+                assert!(known, "{directive} {source}");
+            }
+        }
+        for none in ["object-src", "frame-src", "base-uri", "form-action", "frame-ancestors"] {
+            assert_eq!(csp[none], "'none'", "{none}");
+        }
+        assert_eq!(csp["default-src"], "'self'");
+        // The only page of the app's own a window opens at.
+        let opened = [include_str!("main.rs"), include_str!("windows.rs"), include_str!("tray.rs")].iter().map(|src| src.matches(concat!("WebviewUrl::", "App(")).count()).sum::<usize>();
+        assert_eq!(opened, 1);
+        let page = include_str!("../ui/index.html");
+        assert!(!page.contains("http://") && !page.contains("https://") && page.matches("<script").count() == 1);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{allow_navigation, allow_new_window, answer_new_window, NavAction, NewWindowAction};
     use tauri::webview::NewWindowResponse;
@@ -1146,30 +1180,22 @@ mod tests {
     const PORT: u16 = 47821;
     const OWN_BLOB: &str = "blob:http://127.0.0.1:47821/0f6a1c2e-1111-4a3b-9c2d-123456789abc";
 
-    /// As Linux decides (a `blob:` the hub's page made may stay), and as macOS and Windows do (it may not).
-    fn linux(url: &str) -> NavAction {
-        allow_navigation(&Url::parse(url).expect(url), PORT, true)
-    }
-    fn elsewhere(url: &str) -> NavAction {
-        allow_navigation(&Url::parse(url).expect(url), PORT, false)
-    }
     /// The same on every system.
-    fn both(url: &str) -> NavAction {
-        let (l, e) = (linux(url), elsewhere(url));
-        assert_eq!(l, e, "{url}");
-        l
+    fn go(url: &str) -> NavAction {
+        allow_navigation(&Url::parse(url).expect(url), PORT)
     }
 
     #[test]
     fn the_hubs_own_page_stays() {
-        assert_eq!(both("http://127.0.0.1:47821/"), NavAction::Allow);
-        assert_eq!(both("http://127.0.0.1:47821/p/x?y=1#z"), NavAction::Allow);
+        assert_eq!(go("http://127.0.0.1:47821/"), NavAction::Allow);
+        assert_eq!(go("http://127.0.0.1:47821/p/x?y=1#z"), NavAction::Allow);
     }
 
     #[test]
-    fn a_blob_the_hubs_page_made_stays_on_linux_alone() {
-        assert_eq!(linux(OWN_BLOB), NavAction::Allow, "WebKitGTK asks here before the download");
-        assert_eq!(elsewhere(OWN_BLOB), NavAction::Block, "never loaded in the main window on macOS or Windows");
+    fn a_blob_the_hubs_page_made_is_only_ever_saved() {
+        assert_eq!(go(OWN_BLOB), NavAction::Download);
+        // What cannot save it from a navigation (wry's handler) says no to it: only `Allow` is a yes there.
+        assert!(include_str!("main.rs").contains(concat!(".on_", "navigation(move |url| follow(url, port) == NavAction::Allow)")));
     }
 
     #[test]
@@ -1185,35 +1211,35 @@ mod tests {
             "blob:http://user:pw@127.0.0.1:47821/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
             "blob:file:///tmp/x",
         ] {
-            assert_eq!(both(url), NavAction::Block, "{url}");
+            assert_eq!(go(url), NavAction::Block, "{url}");
         }
     }
 
     #[test]
     fn the_hub_with_a_user_or_password_is_not_the_hubs_page() {
-        assert_eq!(both("http://user@127.0.0.1:47821/"), NavAction::OpenOutside);
-        assert_eq!(both("http://user:pw@127.0.0.1:47821/"), NavAction::OpenOutside);
-        assert_eq!(both("http://:pw@127.0.0.1:47821/"), NavAction::OpenOutside);
+        assert_eq!(go("http://user@127.0.0.1:47821/"), NavAction::OpenOutside);
+        assert_eq!(go("http://user:pw@127.0.0.1:47821/"), NavAction::OpenOutside);
+        assert_eq!(go("http://:pw@127.0.0.1:47821/"), NavAction::OpenOutside);
     }
 
     #[test]
     fn the_hub_on_another_port_or_host_opens_outside() {
-        assert_eq!(both("http://127.0.0.1:47822/"), NavAction::OpenOutside);
-        assert_eq!(both("https://127.0.0.1:47821/"), NavAction::OpenOutside);
-        assert_eq!(both("http://localhost:47821/"), NavAction::OpenOutside);
+        assert_eq!(go("http://127.0.0.1:47822/"), NavAction::OpenOutside);
+        assert_eq!(go("https://127.0.0.1:47821/"), NavAction::OpenOutside);
+        assert_eq!(go("http://localhost:47821/"), NavAction::OpenOutside);
     }
 
     #[test]
     fn links_off_the_hub_open_outside() {
-        assert_eq!(both("https://pill.dev/docs"), NavAction::OpenOutside);
-        assert_eq!(both("http://example.com/"), NavAction::OpenOutside);
-        assert_eq!(both("mailto:someone@example.com"), NavAction::OpenOutside);
+        assert_eq!(go("https://pill.dev/docs"), NavAction::OpenOutside);
+        assert_eq!(go("http://example.com/"), NavAction::OpenOutside);
+        assert_eq!(go("mailto:someone@example.com"), NavAction::OpenOutside);
     }
 
     #[test]
     fn everything_else_goes_nowhere() {
         for url in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,<p>x</p>", "about:blank", "ftp://example.com/x"] {
-            assert_eq!(both(url), NavAction::Block, "{url}");
+            assert_eq!(go(url), NavAction::Block, "{url}");
         }
     }
 
@@ -1252,7 +1278,7 @@ mod tests {
             "http://127.0.0.1:47821/",
             "http://127.0.0.1:47821/?popout=1#/thread/a",
             "http://127.0.0.1:47821/files/x.html",
-            // A `blob:` on Linux too, where `on_navigation` lets the hub's own stay.
+            // A `blob:` too, the hub's own: saved by its link alone.
             OWN_BLOB,
             "blob:https://evil.example/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
             "blob:null/0f6a1c2e-1111-4a3b-9c2d-123456789abc",

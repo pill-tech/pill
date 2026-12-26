@@ -955,6 +955,7 @@ fn popover<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
     let builder = crate::permissions::attach(builder, port);
     match crate::downloads::attach(builder, port).build() {
         Ok(w) => {
+            crate::downloads::hold(&w, Some(port));
             let handle = app.clone();
             w.on_window_event(move |event| {
                 if let WindowEvent::Focused(false) = event {

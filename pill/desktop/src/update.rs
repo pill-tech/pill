@@ -5,10 +5,15 @@
 //! data folder: signature by that channel's own root, channel, expiry,
 //! sequence, no downgrade). A newer desktop build for this
 //! system is downloaded, its size and SHA-256 checked, and staged under
-//! `shell-update/<version>/`. It replaces the app after the next quit:
+//! `shell-update/<version>/`, folders and files this user's alone, with the
+//! signed manifest it came by. Before it is used the manifest's signature is
+//! checked again and the build against it, so what is applied is what was
+//! signed, whatever became of the folder meanwhile. It replaces the app after
+//! the next quit:
 //!
 //! - macOS: a small helper waits for the app to exit, then swaps `Pill.app`
-//!   for the staged one (renames on one volume).
+//!   for the staged one (renames on one volume), once `codesign` says it is
+//!   whole and signed by the same team as the app it replaces.
 //! - Linux AppImage: the same helper swaps the file `$APPIMAGE` names.
 //! - Linux .deb and .rpm: left staged; their package manager updates them.
 //!
@@ -26,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pill_release::manifest::{this_arch, this_os};
-use pill_release::trust::{sha256_file, verify_file, write_atomic};
+use pill_release::trust::{verify_file, write_atomic};
 use pill_release::{Artifact, Check, Manifest, TrustState, Version};
 
 /// Where each channel's manifest is published (`channels/<channel>.json`).
@@ -173,9 +178,31 @@ fn download(url: &str, to: &Path, size: u64) -> Result<(), String> {
         return Err(format!("{url} is not https"));
     }
     let resp = agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
-    let mut file = std::fs::File::create(to).map_err(|e| e.to_string())?;
+    let mut file = create_private(to)?;
     std::io::copy(&mut resp.into_reader().take(size + 1), &mut file).map_err(|e| format!("{url}: {e}"))?;
     file.sync_all().map_err(|e| e.to_string())
+}
+
+/// A new file of this user's alone (`0600`; on Windows its folder's own access list is the user's alone). One left there
+/// by a download cut off is taken away first: never written into, nor through a link.
+fn create_private(path: &Path) -> Result<std::fs::File, String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path).map_err(|e| e.to_string())
+}
+
+/// Keeps `bytes` at `path`, whole or not at all, for this user alone.
+fn keep_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_atomic(path, bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn folder(data: &Path) -> PathBuf {
@@ -212,7 +239,8 @@ pub fn check_in_background(data: PathBuf) {
 pub fn check(data: &Path, channel: &str, url: &str) -> Result<(), String> {
     let pinned = pill_release::keys::pinned_root_for(channel).map_err(|e| e.to_string())?;
     let dir = folder(data);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
+    crate::files_native::ensure_private_dir(&dir)?;
     let now = now_secs();
     // Each channel's own day: a switch of tracks looks at once.
     let last_check = dir.join(last_check_file(channel));
@@ -221,7 +249,7 @@ pub fn check(data: &Path, channel: &str, url: &str) -> Result<(), String> {
         return Ok(());
     }
     // Kept before the fetch: a mirror that fails is not asked again today.
-    write_atomic(&last_check, format!("{now}\n").as_bytes()).map_err(|e| e.to_string())?;
+    keep_private(&last_check, format!("{now}\n").as_bytes())?;
     let state_path = dir.join("trust.json");
     // The channel's own root, reconciled with its own pin.
     let mut state = TrustState::load_channel_with(&state_path, channel, &pinned).map_err(|e| e.to_string())?;
@@ -229,7 +257,7 @@ pub fn check(data: &Path, channel: &str, url: &str) -> Result<(), String> {
     let sig = String::from_utf8(get(&format!("{url}.sig"), MANIFEST_MAX)?).map_err(|_| "the signature is not text")?;
     let (manifest, decision) = decide(&state, channel, &bytes, &sig, now, current(), this_os(), this_arch()).map_err(|e| format!("refused: {e} [{}]", e.code()))?;
     if let Decision::Stage(artifact) = decision {
-        stage(&dir, channel, &manifest.version, &artifact)?;
+        stage(&dir, channel, &manifest.version, &artifact, &Signed { manifest: &bytes, signature: &sig })?;
     }
     state.accept(&manifest, &bytes);
     state.save(&state_path).map_err(|e| e.to_string())
@@ -245,21 +273,38 @@ fn last_check_file(channel: &str) -> String {
     }
 }
 
-fn stage(dir: &Path, channel: &str, version: &str, artifact: &Artifact) -> Result<(), String> {
+/// A manifest as it was fetched, and its signature.
+struct Signed<'a> {
+    manifest: &'a [u8],
+    signature: &'a str,
+}
+
+/// The signed manifest a staged build came by, kept beside it.
+const MANIFEST_FILE: &str = "manifest.json";
+const SIGNATURE_FILE: &str = "manifest.json.sig";
+
+fn stage(dir: &Path, channel: &str, version: &str, artifact: &Artifact, signed: &Signed) -> Result<(), String> {
     let at = dir.join(version);
-    if at.join("ready.json").is_file() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(&at).map_err(|e| e.to_string())?;
+    crate::files_native::ensure_private_dir(&at)?;
     let file = at.join(&artifact.name);
+    let ready = at.join("ready.json");
+    let keep = || {
+        keep_private(&at.join(MANIFEST_FILE), signed.manifest)?;
+        keep_private(&at.join(SIGNATURE_FILE), signed.signature.as_bytes())?;
+        let said = serde_json::json!({ "version": version, "channel": channel, "name": artifact.name, "sha256": artifact.sha256, "size": artifact.size });
+        keep_private(&ready, said.to_string().as_bytes())
+    };
+    // There already, and still what was signed: only what says so is kept anew (a shell before this one kept no manifest).
+    if ready.is_file() && verify_file(&file, artifact).is_ok() {
+        return keep();
+    }
     let part = at.join(format!("{}.part", artifact.name));
     let mut last_err = String::from("no place to download it from");
     for url in std::iter::once(&artifact.url).chain(artifact.mirrors.iter()) {
         match download(url, &part, artifact.size).and_then(|_| verify_file(&part, artifact).map_err(|e| e.to_string())) {
             Ok(()) => {
                 std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
-                let ready = serde_json::json!({ "version": version, "channel": channel, "name": artifact.name, "sha256": artifact.sha256, "size": artifact.size });
-                return write_atomic(&at.join("ready.json"), ready.to_string().as_bytes()).map_err(|e| e.to_string());
+                return keep();
             }
             Err(err) => {
                 let _ = std::fs::remove_file(&part);
@@ -270,31 +315,51 @@ fn stage(dir: &Path, channel: &str, version: &str, artifact: &Artifact) -> Resul
     Err(last_err)
 }
 
-/// A staged build of `channel` newer than this one, checked again before it
-/// is used. A build staged for another channel (before a switch of tracks)
-/// is never swapped in; one staged before channels were named is `stable`'s.
-pub fn staged(data: &Path, channel: &str) -> Option<(String, PathBuf)> {
-    let mut best: Option<(Version, String, PathBuf)> = None;
+/// A staged build, checked and ready to be swapped in.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Staged {
+    pub version: String,
+    pub file: PathBuf,
+    pub sha256: String,
+}
+
+/// A staged build of `channel` newer than this one for this system, checked
+/// again before it is used: the manifest kept beside it is signed by the
+/// channel's root as `state` holds it now, and the build is the one that
+/// manifest names, byte for byte. What `ready.json` says only finds them. A
+/// build staged for another channel (before a switch of tracks) is never
+/// swapped in, nor is one with no manifest (a shell before this one staged it;
+/// the next check keeps one).
+pub fn staged(data: &Path, channel: &str, state: &TrustState, os: &str, arch: &str) -> Option<Staged> {
+    let mut best: Option<(Version, Staged)> = None;
     for entry in std::fs::read_dir(folder(data)).ok()?.flatten() {
-        let Ok(text) = std::fs::read_to_string(entry.path().join("ready.json")) else { continue };
-        let Ok(ready) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
-        let (Some(version), Some(name), Some(sha)) = (ready["version"].as_str(), ready["name"].as_str(), ready["sha256"].as_str()) else { continue };
+        // A folder itself, never a link to one.
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let at = entry.path();
+        let read = |name: &str| std::fs::read(at.join(name)).ok();
+        let Some(ready) = read("ready.json").and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()) else { continue };
         if ready["channel"].as_str().unwrap_or(pill_release::keys::STABLE_CHANNEL) != channel {
             continue;
         }
-        let Ok(v) = Version::parse(version) else { continue };
-        if name.contains('/') || name.contains('\\') || Version::parse(current()).is_ok_and(|c| v <= c) {
+        let (Some(bytes), Some(signature)) = (read(MANIFEST_FILE), read(SIGNATURE_FILE).and_then(|sig| String::from_utf8(sig).ok())) else { continue };
+        let Ok(manifest) = state.verify_pinned(channel, &bytes, &[signature]) else { continue };
+        let Ok(version) = Version::parse(&manifest.version) else { continue };
+        if entry.file_name().to_str() != Some(&manifest.version) || Version::parse(current()).is_ok_and(|now| version <= now) {
             continue;
         }
-        let file = entry.path().join(name);
-        if sha256_file(&file).ok().as_deref() != Some(sha) {
+        let Some(artifact) = pick(&manifest, os, arch) else { continue };
+        if artifact.name.contains(['/', '\\']) {
             continue;
         }
-        if best.as_ref().is_none_or(|(b, _, _)| v > *b) {
-            best = Some((v, version.to_owned(), file));
+        let file = at.join(&artifact.name);
+        if best.as_ref().is_some_and(|(b, _)| version <= *b) || verify_file(&file, artifact).is_err() {
+            continue;
         }
+        best = Some((version, Staged { version: manifest.version.clone(), file, sha256: artifact.sha256.clone() }));
     }
-    best.map(|(_, version, file)| (version, file))
+    best.map(|(_, staged)| staged)
 }
 
 /// What the swap replaces on this system, if the shell can replace itself.
@@ -311,12 +376,22 @@ pub fn swap_target() -> Option<PathBuf> {
     }
 }
 
-/// The helper that swaps after this process exits: `sh -c <script> pill-swap <pid> <tarball> <target> <stage dir>`.
+/// The helper that swaps after this process exits: `sh -c <script> pill-swap <pid> <tarball> <target> <stage dir> <sha-256> <requirement>`.
 /// The old app is kept as `.<name>.pill-old` beside the new one, for
 /// [`settle`] to drop once the new one has come up, or to put back.
+///
+/// The tarball is checked again as it is unpacked (the wait for the exit may
+/// be long), and the new app, in the place it is renamed from, against the
+/// code requirement when there is one ([`requirement_for`]). A build that
+/// fails either is dropped, the app left as it is; the next check stages anew.
+/// The requirement is an argument of its own: it starts with the `=` that says
+/// it is one and not a file, and `-R=` would add another, which `codesign`
+/// cannot read, so no signed app would ever be swapped in.
 pub const SWAP_SCRIPT: &str = r#"set -eu
-pid="$1" tarball="$2" target="$3" stage="$4"
+pid="$1" tarball="$2" target="$3" stage="$4" sum="$5" requirement="$6"
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+got="$({ shasum -a 256 "$tarball" 2>/dev/null || sha256sum "$tarball"; } | cut -d ' ' -f 1)"
+[ -n "$sum" ] && [ "$got" = "$sum" ] || { rm -rf "$stage"; exit 1; }
 rm -rf "$stage/unpacked" && mkdir -p "$stage/unpacked"
 tar -xzf "$tarball" -C "$stage/unpacked"
 new="$stage/unpacked/$(basename "$target")"
@@ -324,11 +399,49 @@ new="$stage/unpacked/$(basename "$target")"
 [ -n "$new" ] && [ -e "$new" ] || exit 1
 dir="$(dirname "$target")"
 old="$dir/.$(basename "$target").pill-old"
-rm -rf "$dir/.pill-swap.$$" "$old" && cp -R "$new" "$dir/.pill-swap.$$"
+swap="$dir/.pill-swap.$$"
+rm -rf "$swap" "$old" && cp -R "$new" "$swap"
+if [ -n "$requirement" ] && ! /usr/bin/codesign --verify --deep --strict -R "$requirement" "$swap" 2>/dev/null; then
+  rm -rf "$swap" "$stage"
+  exit 1
+fi
 mv "$target" "$old"
-mv "$dir/.pill-swap.$$" "$target"
+mv "$swap" "$target"
 rm -rf "$stage"
 "#;
+
+/// The bundle's identifier (`tauri.conf.json`), as its signature names it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const IDENTIFIER: &str = "dev.pill.app";
+
+/// The code requirement a new app must meet to replace one `codesign -dvv`
+/// describes as `said`: this app, signed by the same Apple team. None for one
+/// signed by no team (a build made here, ad hoc or not signed): its signature
+/// names nobody to hold the next one to.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn requirement_from(said: &str) -> Option<String> {
+    let team = said.lines().find_map(|line| line.strip_prefix("TeamIdentifier="))?.trim();
+    let real = team.len() == 10 && team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    real.then(|| format!("=identifier \"{IDENTIFIER}\" and anchor apple generic and certificate leaf[subject.OU] = \"{team}\""))
+}
+
+/// [`requirement_from`] of the app at `target`, empty when it has none. An
+/// error when its signature cannot be read: nothing is swapped in then.
+#[cfg(target_os = "macos")]
+fn requirement_for(target: &Path) -> Result<String, String> {
+    let out = std::process::Command::new("/usr/bin/codesign").arg("-dvv").arg(target).output().map_err(|e| format!("codesign: {e}"))?;
+    // `codesign -d` says it all on stderr.
+    let said = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() && !said.contains("not signed at all") {
+        return Err("this app's own signature could not be read".to_owned());
+    }
+    Ok(requirement_from(&said).unwrap_or_default())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn requirement_for(_target: &Path) -> Result<String, String> {
+    Ok(String::new())
+}
 
 /// Where the old app waits while the new one is on probation.
 pub fn old_of(target: &Path) -> PathBuf {
@@ -397,12 +510,27 @@ pub fn apply_on_quit(data: &Path) {
             return;
         }
     };
-    let Some((version, tarball)) = staged(data, &channel) else { return };
+    let state = pill_release::keys::pinned_root_for(&channel).and_then(|pinned| TrustState::load_channel_with(&folder(data).join("trust.json"), &channel, &pinned));
+    let state = match state {
+        Ok(state) => state,
+        Err(err) => {
+            eprintln!("pill-desktop: no staged build is applied: {err}");
+            return;
+        }
+    };
+    let Some(Staged { version, file: tarball, sha256 }) = staged(data, &channel, &state, this_os(), this_arch()) else { return };
     let Some(target) = swap_target() else {
         eprintln!("pill-desktop: {version} is staged; this install is updated by its package manager");
         return;
     };
     let Some(stage) = tarball.parent() else { return };
+    let requirement = match requirement_for(&target) {
+        Ok(requirement) => requirement,
+        Err(err) => {
+            eprintln!("pill-desktop: {version} is not applied: {err}");
+            return;
+        }
+    };
     let spawned = std::process::Command::new("/bin/sh")
         .arg("-c")
         .arg(SWAP_SCRIPT)
@@ -411,6 +539,8 @@ pub fn apply_on_quit(data: &Path) {
         .arg(&tarball)
         .arg(&target)
         .arg(stage)
+        .arg(sha256)
+        .arg(requirement)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -677,44 +807,229 @@ mod tests {
         let mut gone = std::process::Command::new("true").spawn().unwrap();
         let pid = gone.id();
         gone.wait().unwrap();
-        let ran = std::process::Command::new("/bin/sh").arg("-c").arg(SWAP_SCRIPT).arg("pill-swap").arg(pid.to_string()).arg(&tarball).arg(apps.join("Pill.app")).arg(&stage).status().unwrap();
-        assert!(ran.success());
+        let swap = |sum: &str| std::process::Command::new("/bin/sh").arg("-c").arg(SWAP_SCRIPT).arg("pill-swap").arg(pid.to_string()).arg(&tarball).arg(apps.join("Pill.app")).arg(&stage).arg(sum).arg("").status().unwrap();
+        // Not the build that was checked: the app is left as it is, and the staged one dropped.
+        let (whole, sum) = (std::fs::read(&tarball).unwrap(), pill_release::trust::sha256_file(&tarball).unwrap());
+        for wrong in ["", &"0".repeat(64)] {
+            assert!(!swap(wrong).success());
+            assert_eq!(std::fs::read_to_string(apps.join("Pill.app/v")).unwrap(), "0.1.0");
+            assert!(!stage.exists() && !apps.join(".Pill.app.pill-old").exists());
+            std::fs::create_dir_all(&stage).unwrap();
+            std::fs::write(&tarball, &whole).unwrap();
+        }
+        assert!(swap(&sum).success());
         assert_eq!(std::fs::read_to_string(apps.join("Pill.app/v")).unwrap(), "0.2.0");
         assert_eq!(std::fs::read_to_string(apps.join(".Pill.app.pill-old/v")).unwrap(), "0.1.0");
         assert!(!stage.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// What [`swap_held_to`] left: whether the helper took the build, and the app now in place.
+    #[cfg(unix)]
+    struct Swapped {
+        took: bool,
+        now: PathBuf,
+        dir: PathBuf,
+    }
+
+    /// Runs `script` as [`apply_on_quit`] does, with the app at `from` packed as the staged build and an app of an
+    /// `old` file in place, the new one held to `requirement`.
+    #[cfg(unix)]
+    fn swap_held_to(script: &str, tag: &str, from: &Path, requirement: &str) -> Swapped {
+        let dir = std::env::temp_dir().join(format!("pill-desktop-held-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (now, stage) = (dir.join("Applications/Pill.app"), dir.join("stage"));
+        std::fs::create_dir_all(&now).unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(now.join("old"), "0.1.0").unwrap();
+        let tarball = stage.join("pill-desktop.tar.gz");
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(from.parent().unwrap()).arg(from.file_name().unwrap()).status().unwrap().success());
+        let sum = pill_release::trust::sha256_file(&tarball).unwrap();
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let pid = gone.id();
+        gone.wait().unwrap();
+        let took = std::process::Command::new("/bin/sh").arg("-c").arg(script).arg("pill-swap").arg(pid.to_string()).arg(&tarball).arg(&now).arg(&stage).arg(sum).arg(requirement).status().unwrap().success();
+        // Taken or not, nothing half done is left: no stage, and no copy beside the app.
+        assert!(!stage.exists());
+        assert!(!std::fs::read_dir(now.parent().unwrap()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".pill-swap.")));
+        assert_eq!(now.join("old").exists(), !took);
+        assert_eq!(old_of(&now).exists(), took);
+        Swapped { took, now, dir }
+    }
+
+    /// `codesign` reads `-R <requirement>`, the requirement starting with `=`. `-R=<requirement>` it reads as
+    /// `==…`, an error for every app there is.
+    #[cfg(unix)]
     #[test]
-    fn only_a_newer_build_whose_digest_still_matches_is_used() {
+    fn the_swap_helper_hands_codesign_the_requirement_as_an_argument_of_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(SWAP_SCRIPT.contains(r#"/usr/bin/codesign --verify --deep --strict -R "$requirement" "$swap""#) && !SWAP_SCRIPT.contains("-R="));
+        let dir = std::env::temp_dir().join(format!("pill-desktop-codesign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let new = dir.join("pack/Pill.app");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("new"), "0.2.0").unwrap();
+        let requirement = requirement_from("TeamIdentifier=AB12CD34EF\n").unwrap();
+        assert!(requirement.starts_with("=identifier "));
+        // In codesign's place: writes down each argument it is given, and answers as told.
+        let (stand_in, given) = (dir.join("codesign"), dir.join("given"));
+        for (tag, status) in [("yes", 0), ("no", 3)] {
+            std::fs::write(&stand_in, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit {status}\n", given.display())).unwrap();
+            std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let script = SWAP_SCRIPT.replace("/usr/bin/codesign", &format!("'{}'", stand_in.display()));
+            let swapped = swap_held_to(&script, tag, &new, &requirement);
+            assert_eq!((swapped.took, swapped.now.join("new").exists()), (status == 0, status == 0), "{tag}");
+            let said = std::fs::read_to_string(&given).unwrap();
+            let args: Vec<&str> = said.lines().collect();
+            assert_eq!(args[..5], ["--verify", "--deep", "--strict", "-R", requirement.as_str()], "{tag}");
+            assert!(args.len() == 6 && args[5].contains("/Applications/.pill-swap."), "{args:?}");
+            std::fs::remove_dir_all(&swapped.dir).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The real `codesign`, over an app signed here (ad hoc, so by no team): one that meets the requirement is swapped
+    /// in; another app, or one no such team signed, is not. A system app would not do: a copy of one is no longer valid.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codesign_itself_holds_the_new_app_to_its_requirement() {
+        let dir = std::env::temp_dir().join(format!("pill-desktop-signed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = dir.join("Pill.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/pill-desktop")).unwrap();
+        let plist = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{IDENTIFIER}</string><key>CFBundleExecutable</key><string>pill-desktop</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>");
+        std::fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+        assert!(std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&app).status().unwrap().success());
+        for (tag, requirement, takes) in [
+            ("meets", format!("=identifier \"{IDENTIFIER}\""), true),
+            ("another-app", "=identifier \"com.example.other\"".to_owned(), false),
+            ("no-such-team", requirement_from("TeamIdentifier=AB12CD34EF").unwrap(), false),
+        ] {
+            let swapped = swap_held_to(SWAP_SCRIPT, tag, &app, &requirement);
+            assert_eq!((swapped.took, swapped.now.join("Contents/Info.plist").exists()), (takes, takes), "{tag}");
+            std::fs::remove_dir_all(&swapped.dir).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A build staged as [`stage`] leaves it: `body` under a manifest of `channel` signed by `key`.
+    fn put(data: &Path, version: &str, channel: &str, key: &str, body: &[u8]) -> PathBuf {
+        let at = folder(data).join(version);
+        std::fs::create_dir_all(&at).unwrap();
+        let name = format!("pill-desktop-v{version}-linux-x86_64.tar.gz");
+        std::fs::write(at.join(&name), body).unwrap();
+        let mut build = artifact(&name, "linux", "x86_64", "desktop");
+        build.sha256 = pill_release::trust::sha256_file(&at.join(&name)).unwrap();
+        build.size = body.len() as u64;
+        let mut m = manifest(version, 1, vec![build.clone()]);
+        m.channel = channel.into();
+        let (bytes, sig) = signed(&m, key);
+        // Downloaded already: nothing is fetched.
+        std::fs::write(at.join("ready.json"), "{}").unwrap();
+        stage(&folder(data), channel, version, &build, &Signed { manifest: &bytes, signature: &sig }).unwrap();
+        at.join(name)
+    }
+
+    #[test]
+    fn only_a_newer_build_its_signed_manifest_names_is_used() {
         let data = std::env::temp_dir().join(format!("pill-desktop-staged-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        let put = |version: &str, body: &[u8], sha: Option<&str>| {
-            let at = folder(&data).join(version);
-            std::fs::create_dir_all(&at).unwrap();
-            let name = format!("pill-desktop-v{version}-linux-x86_64.tar.gz");
-            std::fs::write(at.join(&name), body).unwrap();
-            let sha = sha.map(str::to_owned).unwrap_or_else(|| sha256_file(&at.join(&name)).unwrap());
-            std::fs::write(at.join("ready.json"), serde_json::json!({ "version": version, "name": name, "sha256": sha }).to_string()).unwrap();
-        };
-        put("99.0.0", b"good", None);
-        put("99.1.0", b"swapped after staging", Some(&"0".repeat(64)));
-        put("0.0.1", b"old", None);
-        let (version, file) = staged(&data, "stable").unwrap();
-        assert_eq!(version, "99.0.0");
-        assert!(file.ends_with("pill-desktop-v99.0.0-linux-x86_64.tar.gz"));
-        // Staged before channels were named: stable's, never redpill's.
-        assert!(staged(&data, "redpill").is_none());
-        // A Redpill build staged before a switch back to stable is left alone.
-        let at = folder(&data).join("99.5.0-redpill.1");
-        std::fs::create_dir_all(&at).unwrap();
-        let name = "pill-desktop-v99.5.0-redpill.1-linux-x86_64.tar.gz";
-        std::fs::write(at.join(name), b"red").unwrap();
-        let sha = sha256_file(&at.join(name)).unwrap();
-        std::fs::write(at.join("ready.json"), serde_json::json!({ "version": "99.5.0-redpill.1", "channel": "redpill", "name": name, "sha256": sha }).to_string()).unwrap();
-        assert_eq!(staged(&data, "stable").unwrap().0, "99.0.0");
-        assert_eq!(staged(&data, "redpill").unwrap().0, "99.5.0-redpill.1");
+        let mut state = TrustState::with_root(test::root());
+        let mut redpill_root = test::root();
+        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }];
+        state.set_channel_root("redpill", redpill_root).unwrap();
+        let on = |channel: &str| staged(&data, channel, &state, "linux", "x86_64");
+        assert_eq!(on("stable"), None, "nothing staged");
+
+        let good = put(&data, "99.0.0", "stable", "primary", b"good");
+        put(&data, "0.0.1", "stable", "primary", b"old");
+        // Swapped after staging, and the note beside it made to match: the manifest still says otherwise.
+        let swapped = put(&data, "99.1.0", "stable", "primary", b"signed");
+        std::fs::write(&swapped, b"swapped").unwrap();
+        let sum = pill_release::trust::sha256_file(&swapped).unwrap();
+        std::fs::write(swapped.with_file_name("ready.json"), serde_json::json!({ "version": "99.1.0", "channel": "stable", "name": swapped.file_name().unwrap().to_str(), "sha256": sum, "size": 7 }).to_string()).unwrap();
+        // The manifest made to match too, which only its signer could: a stranger's, or edited under the good signature.
+        put(&data, "99.2.0", "stable", "stranger", b"stranger's");
+        let edited = put(&data, "99.3.0", "stable", "primary", b"edited").with_file_name(MANIFEST_FILE);
+        let text = std::fs::read_to_string(&edited).unwrap();
+        std::fs::write(&edited, text.replace("99.3.0", "99.3.1")).unwrap();
+        // No manifest (a shell before this one), or a good release's under another version's name.
+        std::fs::remove_file(put(&data, "99.4.0", "stable", "primary", b"none").with_file_name(MANIFEST_FILE)).unwrap();
+        std::fs::remove_file(put(&data, "99.5.0", "stable", "primary", b"no sig").with_file_name(SIGNATURE_FILE)).unwrap();
+        put(&data, "99.6.0", "stable", "primary", b"moved");
+        std::fs::rename(folder(&data).join("99.6.0"), folder(&data).join("99.7.0")).unwrap();
+
+        let best = on("stable").unwrap();
+        assert_eq!((best.version.as_str(), &best.file), ("99.0.0", &good));
+        assert_eq!(best.sha256, pill_release::trust::sha256_file(&good).unwrap());
+        assert_eq!(staged(&data, "stable", &state, "linux", "aarch64"), None, "another system's");
+        #[cfg(unix)]
+        {
+            // A link in a version's place is not looked through.
+            let elsewhere = data.join("elsewhere");
+            std::fs::rename(folder(&data).join("99.0.0"), &elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, folder(&data).join("99.0.0")).unwrap();
+            assert_eq!(on("stable"), None);
+            std::fs::remove_file(folder(&data).join("99.0.0")).unwrap();
+            std::fs::rename(&elsewhere, folder(&data).join("99.0.0")).unwrap();
+        }
+
+        // A Redpill build staged before a switch back to stable is left alone, and stable's before a switch to it.
+        assert!(on("redpill").is_none());
+        put(&data, "99.8.0-redpill.1", "redpill", "redpill-primary", b"red");
+        assert_eq!(on("stable").unwrap().version, "99.0.0");
+        assert_eq!(on("redpill").unwrap().version, "99.8.0-redpill.1");
+        // Said to be stable's by its note alone: its manifest is not.
+        let note = folder(&data).join("99.8.0-redpill.1/ready.json");
+        let text = std::fs::read_to_string(&note).unwrap();
+        std::fs::write(&note, text.replace("\"channel\":\"redpill\"", "\"channel\":\"stable\"")).unwrap();
+        assert_eq!(on("stable").unwrap().version, "99.0.0");
         assert_eq!((last_check_file("stable").as_str(), last_check_file("redpill").as_str()), ("last-check", "last-check-redpill"));
         std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_staged_is_this_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = std::env::temp_dir().join(format!("pill-desktop-stage-modes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        // The folder an earlier shell made, open to others.
+        std::fs::create_dir_all(folder(&data).join("99.0.0")).unwrap();
+        for dir in [folder(&data), folder(&data).join("99.0.0")] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        crate::files_native::ensure_private_dir(&folder(&data)).unwrap();
+        let build = put(&data, "99.0.0", "stable", "primary", b"good");
+        for dir in [folder(&data), folder(&data).join("99.0.0")] {
+            assert_eq!(mode(&dir), 0o700, "{}", dir.display());
+        }
+        for name in ["ready.json", MANIFEST_FILE, SIGNATURE_FILE] {
+            assert_eq!(mode(&build.with_file_name(name)), 0o600, "{name}");
+        }
+        // The download's own file, over one left there and never through a link.
+        let part = build.with_extension("part");
+        let elsewhere = data.join("elsewhere");
+        std::fs::write(&elsewhere, b"mine").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &part).unwrap();
+        std::io::Write::write_all(&mut create_private(&part).unwrap(), b"new").unwrap();
+        assert_eq!((mode(&part), std::fs::read(&part).unwrap(), std::fs::read(&elsewhere).unwrap()), (0o600, b"new".to_vec(), b"mine".to_vec()));
+        // A link in the folder's place is refused.
+        std::os::unix::fs::symlink(&data, folder(&data).join("99.1.0")).unwrap();
+        assert!(crate::files_native::ensure_private_dir(&folder(&data).join("99.1.0")).is_err());
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn a_new_app_is_held_to_the_team_that_signed_this_one() {
+        let said = "Executable=/Applications/Pill.app/Contents/MacOS/pill-desktop\nIdentifier=dev.pill.app\nAuthority=Developer ID Application: Example (AB12CD34EF)\nTeamIdentifier=AB12CD34EF\n";
+        assert_eq!(requirement_from(said).unwrap(), "=identifier \"dev.pill.app\" and anchor apple generic and certificate leaf[subject.OU] = \"AB12CD34EF\"");
+        for none in ["Signature=adhoc\nTeamIdentifier=not set\n", "/Applications/Pill.app: code object is not signed at all\n", "TeamIdentifier=\n", "TeamIdentifier=AB12CD34E\"\n", ""] {
+            assert_eq!(requirement_from(none), None, "{none:?}");
+        }
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["identifier"], IDENTIFIER);
     }
 }

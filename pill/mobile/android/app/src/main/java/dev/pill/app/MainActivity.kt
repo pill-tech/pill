@@ -47,11 +47,12 @@ class MainActivity : BridgeActivity() {
         if (BuildConfig.DEBUG && preview != null) intent = withoutLink(intent)
         super.onCreate(savedInstanceState)
         if (BuildConfig.DEBUG && preview != null) openDebugSharePreview(preview)
-        // Plain http to this machine, the local network and the tailnet (a hub at http://100.x.y.z:7420), from the
-        // page's https://localhost: mixed content is let through only beside the guard that refuses it anywhere else.
+        // The page is https://localhost and loads nothing in the clear but from this phone itself: a hub at
+        // http://100.x.y.z:7420 (its web sockets too) is reached through LoopbackHubBridge, on 127.0.0.1, which
+        // Chromium does not count as mixed content.
         getBridge()?.let { bridge ->
             bridge.setWebViewClient(CleartextGuardClient(bridge))
-            bridge.webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            bridge.webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         // Until the page says, the theme it last gave (Pill's Dark before it ever has; the phone's own scheme when that
         // was System) dresses the bars and the ground, as iOS does from UserDefaults: a Light theme never opens on Dark

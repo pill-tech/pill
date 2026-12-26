@@ -212,10 +212,17 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// The most bytes one vault value holds (UTF-8), as Android's `MAX_VAULT_VALUE`: keys and tokens, never a file.
+    private static let maxVaultValue = 256 * 1024
+
     @objc func vaultSet(_ call: CAPPluginCall) {
         guard let key = webKey(call) else { return }
         guard let value = call.getString("value") else {
             call.reject("A vault value is a string", "BAD_VALUE")
+            return
+        }
+        guard value.utf8.count <= Self.maxVaultValue else {
+            call.reject("A vault value is at most 256 KiB", "BAD_VALUE")
             return
         }
         do {
@@ -604,7 +611,8 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func shareOut(_ call: CAPPluginCall) {
         let title = call.getString("title").flatMap { $0.isEmpty ? nil : $0 }
         let text = call.getString("text").flatMap { $0.isEmpty ? nil : $0 }
-        let url = call.getString("url").flatMap { URL(string: $0) }.flatMap { $0.scheme == nil ? nil : $0 }
+        // A web address alone: the sheet hands a `file:` URL on as the file it names.
+        let url = ShareLink.url(call.getString("url"))
         var items: [Any] = []
         if let text { items.append(text) }
         if let url { items.append(url) }
@@ -1665,12 +1673,13 @@ final class FileSave {
         }
     }
 
-    /// The hub's file address (`/files/stream/<ticket>`, under whatever path the hub is served from) over http or https,
-    /// with no user, password, query or fragment, and no `..` in its path. Nil for anything else (`isStreamFileUrl`).
+    /// The hub's file address (`/files/stream/<ticket>`, under whatever path the hub is served from) over https, or over
+    /// plain http only to a host `AllowedCleartextHosts` allows (this machine, the local network, the tailnet), with no user, password, query or fragment, and no `..` in its path. Nil for anything else (`isStreamFileUrl`).
     static func streamURL(_ text: String) -> URL? {
         guard text.utf8.count <= 4096, let c = URLComponents(string: text), let scheme = c.scheme?.lowercased(),
               scheme == "https" || scheme == "http", let host = c.host, !host.isEmpty,
-              c.user == nil, c.password == nil, c.query == nil, c.fragment == nil else { return nil }
+              c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
+              scheme == "https" || AllowedCleartextHosts.isAllowed(host) else { return nil }
         let path = c.percentEncodedPath
         guard !path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }),
               let marker = path.range(of: "/files/stream/", options: .backwards) else { return nil }

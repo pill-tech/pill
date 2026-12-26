@@ -6,6 +6,8 @@
 // is the same file in a browser and in the app. Every answer from native code is checked before it is believed, and
 // every method resolves with a plain "no" when the plugin is missing or fails.
 
+// By path, as `deepLink.ts` reads the tailnet: the platform layer compiles alone in its tests.
+import { plainWayOf } from "../../../sync/src/plainWay";
 import { SAFE_ID, isNotificationLink, parseDeepLink } from "./deepLink";
 import { FALLBACK_TITLE, computePushKeyId } from "./pushCrypto";
 import { CLIENT_MSG_ID, MOST_REPLIES, REPLY_HUB_ID, checkReplies, replyChannel } from "./quickReply";
@@ -380,6 +382,9 @@ function listen(plugin: PillNativePlugin | null, event: string, fn: (data: Recor
 /** Said on the page once the widgets are cleared (`widgets.clear`): the widgets' sync stops for the page's life. */
 export const WIDGETS_CLEARED_EVENT = "pill:widgets-cleared";
 
+/** How long the app's way to a plain hub may take to start: the page never waits on it for good. */
+const PLAIN_WAY_MOST = 5_000;
+
 /** The bridge on iOS or Android, through `PillNative`. */
 export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePlugin | null): PlatformBridge {
   /** The widgets were cleared on this page: final until it loads again. */
@@ -442,6 +447,8 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
   return {
     kind,
     connectOnly: true,
+    // An app from before the bridge has no such method, and lets the page ask by itself.
+    ...(kind === "android" && typeof plugin?.hubBridgeInfo === "function" ? { plainWay: async () => plainWayOf(await Promise.race([call("hubBridgeInfo"), new Promise<null>((none) => setTimeout(() => none(null), PLAIN_WAY_MOST))])) } : {}),
     vault: {
       async get(key) {
         if (!webKey(key)) return null;

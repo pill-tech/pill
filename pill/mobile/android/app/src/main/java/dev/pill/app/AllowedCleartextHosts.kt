@@ -1,8 +1,9 @@
 package dev.pill.app
 
 /**
- * Where the app's web view may speak plain `http` (and plain `ws`): this machine, the local network and the tailnet,
- * as the hub reads them (`proto/src/api.rs` `near_host`). Nowhere else.
+ * Where the app may speak plain `http` (and plain `ws`): this machine, the local network and the tailnet, as the hub
+ * reads them (`proto/src/api.rs` `near_host`). Nowhere else. [LoopbackHubBridge] is what speaks it; the web view itself
+ * may only to this machine ([allowsWebView]).
  *
  * - this machine: `localhost`, `127.0.0.0/8`, `::1`
  * - the local network: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, IPv6 unique local `fc00::/7`
@@ -24,12 +25,13 @@ object AllowedCleartextHosts {
 
     /**
      * Whether a request the web view makes may go: anything but plain `http` / `ws` goes (https, the app's own
-     * `https://localhost`, `data:`, `blob:`), and plain only to a host [isAllowed].
+     * `https://localhost`, `data:`, `blob:`), and plain only to this phone, by the two names the network security
+     * config has.
      */
-    fun allowsRequest(scheme: String?, host: String?): Boolean {
+    fun allowsWebView(scheme: String?, host: String?): Boolean {
         val s = scheme?.lowercase() ?: return true
         if (s != "http" && s != "ws") return true
-        return isAllowed(host)
+        return host?.lowercase() in setOf("127.0.0.1", "localhost")
     }
 
     private fun allowedV4(o: IntArray): Boolean {

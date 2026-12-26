@@ -558,8 +558,8 @@ fn alive(pid: i32) -> bool {
 /// for).
 #[cfg(unix)]
 fn ask_to_stop(pid: i32) -> bool {
-    // SAFETY: a signal to the process this app started, or the one holding
-    // this hub folder's watchdog lock.
+    // SAFETY: a signal to the process this app started and has not waited
+    // for, so its id is still its own.
     unsafe { libc::kill(pid, libc::SIGTERM) };
     true
 }
@@ -573,11 +573,76 @@ fn ask_to_stop(pid: i32) -> bool {
 }
 
 /// [`ask_to_stop`] for the watchdog `watchdog.json` names, a process this
-/// app did not start: on Windows only while it still runs
-/// `pill-watchdog.exe`, read on a handle held across the send.
+/// app did not start: only while it still runs `pill-watchdog` (its id may be
+/// another program's by now, or the file may say anything). On Windows that is
+/// read on a handle held across the send, on Unix by [`signal_watchdog`].
 #[cfg(unix)]
 fn ask_to_stop_watchdog(pid: i32) -> bool {
-    ask_to_stop(pid)
+    signal_watchdog(pid, libc::SIGTERM)
+}
+
+/// The watchdog's program: the only one not started here that is ever signalled.
+#[cfg(unix)]
+const WATCHDOG_PROGRAM: &str = "pill-watchdog";
+
+/// Sends `signal` to `pid` only while it runs `pill-watchdog`, and says
+/// whether it was sent. The process itself is held (a pidfd, taken before its
+/// program is read), so an id given to another process meanwhile is never hit.
+/// A kernel with none (before 5.3) reads the program right before the send.
+#[cfg(target_os = "linux")]
+fn signal_watchdog(pid: i32, signal: libc::c_int) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // Never a group (0, negative) nor init.
+    if pid <= 1 {
+        return false;
+    }
+    // SAFETY: pidfd_open takes an id and no flags; what it gives is a new descriptor, owned here alone.
+    let held = unsafe {
+        let fd = libc::syscall(libc::SYS_pidfd_open, pid, 0);
+        (fd >= 0).then(|| OwnedFd::from_raw_fd(fd as i32))
+    };
+    if program_of(pid).as_deref() != Some(WATCHDOG_PROGRAM) {
+        return false;
+    }
+    // SAFETY: a signal to the process held, or to the one id just read to be the watchdog's.
+    unsafe {
+        match held {
+            Some(process) => libc::syscall(libc::SYS_pidfd_send_signal, process.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0) == 0,
+            None => libc::kill(pid, signal) == 0,
+        }
+    }
+}
+
+/// Sends `signal` to `pid` only while it runs `pill-watchdog`, read right
+/// before the send, and says whether it was sent.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn signal_watchdog(pid: i32, signal: libc::c_int) -> bool {
+    // Never a group (0, negative) nor init.
+    // SAFETY: a signal to the one process just read to be the watchdog.
+    pid > 1 && program_of(pid).as_deref() == Some(WATCHDOG_PROGRAM) && unsafe { libc::kill(pid, signal) == 0 }
+}
+
+/// The name of the program file `pid` runs, if it can be read (this user's processes alone).
+#[cfg(target_os = "linux")]
+fn program_of(pid: i32) -> Option<String> {
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let name = exe.file_name()?.to_str()?;
+    // The kernel's own words for a file replaced since it started (an update).
+    Some(name.strip_suffix(" (deleted)").unwrap_or(name).to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn program_of(pid: i32) -> Option<String> {
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is ours and its size is passed; the answer is the bytes written.
+    let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    path.truncate(usize::try_from(len).ok().filter(|len| *len > 0)?);
+    Path::new(std::str::from_utf8(&path).ok()?).file_name()?.to_str().map(str::to_owned)
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn program_of(_pid: i32) -> Option<String> {
+    None
 }
 
 #[cfg(windows)]
@@ -585,13 +650,12 @@ fn ask_to_stop_watchdog(pid: i32) -> bool {
     u32::try_from(pid).is_ok_and(|pid| crate::win_os::ctrl_break_if(pid, crate::win_os::WATCHDOG_PROGRAM))
 }
 
-/// Kills the watchdog past its drain: SIGKILL, or on Windows a
-/// `TerminateProcess` only once its program is read again as
-/// `pill-watchdog.exe` on the handle that kills it.
+/// Kills the watchdog past its drain, once its program is read again as
+/// `pill-watchdog`: SIGKILL ([`signal_watchdog`]), or on Windows a
+/// `TerminateProcess` on the handle it was read on.
 #[cfg(unix)]
 fn kill_watchdog(pid: i32) {
-    // SAFETY: as above, past its drain.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    signal_watchdog(pid, libc::SIGKILL);
 }
 
 #[cfg(windows)]
@@ -656,7 +720,7 @@ pub fn existing(data: &Path) -> Existing {
         return Existing::Adopt(port);
     }
     say(data, &format!("stopping the hub left running (watchdog {pid})"));
-    // Not asked (on Windows: not the watchdog's program, or a console that
+    // Not asked (not the watchdog's program, or on Windows a console that
     // could not be joined): no drain to wait for.
     if ask_to_stop_watchdog(pid) {
         let until = Instant::now() + DRAIN_FOR + Duration::from_secs(10);
@@ -804,11 +868,16 @@ mod tests {
         assert_eq!(existing(&data), Existing::None);
         assert!(!dir.join("watchdog.json").exists());
         assert!(!log.exists(), "nothing was stopped, so nothing is said");
-        // A live holder whose app is gone: stopped. Its trap is set before it
-        // takes the lock: it may be told to stop as soon as the lock is seen.
+        // A live holder whose app is gone: stopped, and only when it runs the
+        // watchdog's program (here a shell under its name). Its trap is set
+        // before it takes the lock: it may be told to stop as soon as the lock
+        // is seen.
         let script = format!("trap 'exit 0' TERM; exec 9>>'{}'; flock -x 9; while :; do sleep 0.05; done", dir.join("watchdog.lock").display());
         if std::process::Command::new("sh").args(["-c", "command -v flock"]).output().is_ok_and(|o| o.status.success()) {
-            let mut holder = std::process::Command::new("sh").args(["-c", &script]).spawn().unwrap();
+            let shell = std::fs::canonicalize("/bin/sh").unwrap();
+            let program = data.join("pill-watchdog");
+            assert!(std::process::Command::new("cp").arg(&shell).arg(&program).status().unwrap().success());
+            let mut holder = std::process::Command::new(&program).args(["-c", &script]).spawn().unwrap();
             let until = Instant::now() + Duration::from_secs(5);
             while !locked(&dir) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
@@ -821,6 +890,30 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("pill-desktop: stopping the hub left running (watchdog {})\n", holder.id()));
         }
         std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// The id `watchdog.json` gives may be any process's by now: one that does
+    /// not run the watchdog's program is never signalled, whatever it holds.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_process_that_is_not_the_watchdog_is_never_signalled() {
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = other.id() as i32;
+        let until = Instant::now() + Duration::from_secs(5);
+        while program_of(pid).is_none_or(|name| name.starts_with("pill_desktop")) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(program_of(pid).as_deref(), Some(WATCHDOG_PROGRAM));
+        assert!(!ask_to_stop_watchdog(pid));
+        kill_watchdog(pid);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(matches!(other.try_wait(), Ok(None)), "still running");
+        other.kill().unwrap();
+        other.wait().unwrap();
+        // Gone, a group, every process, init, this app itself.
+        for pid in [pid, 0, -1, -pid, 1, std::process::id() as i32] {
+            assert!(!signal_watchdog(pid, 0), "{pid}");
+        }
     }
 
     #[test]

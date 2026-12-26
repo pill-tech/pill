@@ -459,6 +459,7 @@ pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRe
     match crate::downloads::attach(builder, port).build() {
         Ok(popout) => {
             app.state::<PopoutState>().lock().built(&label);
+            crate::downloads::hold(&popout, Some(port));
             watch(&popout);
             Ok(Opened { label, reused: false })
         }
@@ -960,7 +961,7 @@ mod tests {
     fn popout_urls_stay_on_the_hubs_origin() {
         let url = popout_url(7420, "#/deliverable/x?rev=2").unwrap();
         assert_eq!(url.as_str(), "http://127.0.0.1:7420/?popout=1#/deliverable/x?rev=2");
-        assert_eq!(crate::allow_navigation(&url, 7420, false), crate::NavAction::Allow);
+        assert_eq!(crate::allow_navigation(&url, 7420), crate::NavAction::Allow);
         assert!(is_allowed_caller("pop-1", &url, 7420));
     }
 

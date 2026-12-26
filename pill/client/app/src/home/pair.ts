@@ -5,6 +5,7 @@
 import { PairError, PairLinkError, isLanHost, isLoopbackHost, isTailnetHost, pageIsSecure, pair, pairRelay, parsePairLink, relayLineUrl, relaySocket, signOutDevice, withScheme } from "@pill/sync";
 import { isConnectOnly } from "../platform";
 import { desktopWorkspace, thisWord } from "../shell/workspace";
+import { hubFeedAt } from "./hubFeed";
 import { pairingLinkIn, relayKey, relayToConfirm } from "./relayLink";
 import type { RelayAsk } from "./relayLink";
 
@@ -135,9 +136,12 @@ export async function ask(address: string, bare = false, signal?: AbortSignal): 
   }
   // The hub itself: its address, and never a token by it. This screen pairs with a link from a signed-in one.
   if (!bare && typeof c.token !== "string") return "notPaired";
-  const url = new URL(c.url, base);
-  url.protocol = url.protocol === "https:" ? "wss:" : url.protocol === "http:" ? "ws:" : url.protocol;
-  return { url: url.href, token: typeof c.token === "string" ? c.token : "" };
+  const url = hubFeedAt(c.url, base);
+  if (!url) {
+    warn(" names another address as the hub's");
+    return "wrong";
+  }
+  return { url, token: typeof c.token === "string" ? c.token : "" };
 }
 
 /** This screen's system and browser, as the member approving it sees them: `iOS 26`, `Android 17`, `macOS`; `Safari`. */

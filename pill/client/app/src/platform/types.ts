@@ -3,6 +3,8 @@
 // (`native.ts`, through `window.__PILL_DESKTOP__` when it offers a part, the web's otherwise). The mobile app is
 // connect-only: it pairs with a hub as a browser does and never runs a node or an agent harness of its own.
 
+import type { PlainWay } from "../../../sync/src/plainWay";
+
 /** Where the screens run. */
 export type PlatformKind = "web" | "ios" | "android" | "desktop";
 
@@ -289,6 +291,12 @@ export interface PlatformBridge {
   readonly kind: PlatformKind;
   /** True on iOS and Android: the app pairs with a hub and never runs a node of its own. */
   readonly connectOnly: boolean;
+
+  /**
+   * The app's own way to a hub over plain `http` and `ws` (Android: its web view asks for neither off the phone). Null
+   * when it could not start; left out where the page asks a hub itself.
+   */
+  plainWay?(): Promise<PlainWay | null>;
 
   /** Small secrets (keys, tokens) kept by the device: the Keychain / Keystore on mobile, local storage on the web. */
   vault: {

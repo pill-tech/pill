@@ -32,29 +32,48 @@ test("atsProblems catches every way of loosening ATS further", () => {
   assert.deepEqual(atsProblems("<plist><dict></dict></plist>"), ["no NSAppTransportSecurity"]);
 });
 
-test("Android: Capacitor's mixed content stays off; the app opens it only beside the cleartext guard", () => {
+test("Android: the web view loads no mixed content, and its guard lets plain http to this phone alone", () => {
   assert.match(read("capacitor.config.ts"), /allowMixedContent:\s*false/);
   const main = read(`${ANDROID}/java/dev/pill/app/MainActivity.kt`);
-  const opened = main.indexOf("MIXED_CONTENT_ALWAYS_ALLOW");
-  const guarded = main.indexOf("setWebViewClient(CleartextGuardClient(bridge))");
-  assert.ok(opened > 0 && guarded > 0 && guarded < opened, "the guard is set before mixed content is opened");
-  assert.doesNotMatch(main, /MIXED_CONTENT_COMPATIBILITY_MODE/);
+  assert.match(main, /settings\.mixedContentMode = WebSettings\.MIXED_CONTENT_NEVER_ALLOW/);
+  assert.doesNotMatch(main, /MIXED_CONTENT_(ALWAYS_ALLOW|COMPATIBILITY_MODE)/);
+  assert.match(main, /setWebViewClient\(CleartextGuardClient\(bridge\)\)/);
   const guard = read(`${ANDROID}/java/dev/pill/app/CleartextGuardClient.kt`);
   assert.match(guard, /class CleartextGuardClient\(bridge: Bridge\) : BridgeWebViewClient\(bridge\)/);
-  assert.match(guard, /if \(!AllowedCleartextHosts\.allowsRequest\(url\.scheme, url\.host\)\) return refused\(\)/);
+  assert.match(guard, /if \(!AllowedCleartextHosts\.allowsWebView\(url\.scheme, url\.host\)\) return refused\(\)/);
   assert.match(guard, /WebResourceResponse\("text\/plain", "utf-8", 403,/);
 });
 
-test("Android: the network security config allows cleartext sockets with the system's CAs only, and the manifest names it", () => {
-  assert.match(read(`${ANDROID}/AndroidManifest.xml`), /android:networkSecurityConfig="@xml\/network_security_config"/);
+test("Android: nothing leaves in the clear but through the hub bridge, which asks the allowlist first", () => {
+  const bridge = read(`${ANDROID}/java/dev/pill/app/LoopbackHubBridge.kt`);
+  assert.match(bridge, /private val allowed: \(String\) -> Boolean = AllowedCleartextHosts::isAllowed/);
+  assert.ok(bridge.indexOf("if (!goes(to.host)") > 0 && bridge.indexOf("if (!goes(to.host)") < bridge.indexOf("hub.connect("), "asked before it connects");
+  assert.match(bridge, /ServerSocket\(0, 50, InetAddress\.getByName\("127\.0\.0\.1"\)\)/);
+  assert.doesNotMatch(bridge, /\bLog\.|println/);
+  const plugin = read(`${ANDROID}/java/dev/pill/app/PillNativePlugin.kt`);
+  assert.match(plugin, /@PluginMethod\s+fun hubBridgeInfo\(call: PluginCall\)/);
+  // Every fetch native code makes goes by it.
+  assert.equal(plugin.match(/\.openConnection\(/g).length, 1);
+  assert.match(plugin, /val asked = LoopbackHubBridge\.shared\.carry\(url\)\s+val conn = asked\.openConnection\(\)/);
+});
+
+test("Android: the network security config allows cleartext to this phone alone, with the system's CAs only, and the manifest names it", () => {
+  const manifest = read(`${ANDROID}/AndroidManifest.xml`);
+  assert.match(manifest, /android:networkSecurityConfig="@xml\/network_security_config"/);
+  assert.doesNotMatch(manifest, /usesCleartextTraffic/);
   const config = read(`${ANDROID}/res/xml/network_security_config.xml`);
-  assert.match(config, /<base-config cleartextTrafficPermitted="true">/);
+  assert.match(config, /<base-config cleartextTrafficPermitted="false">/);
+  const open = [...config.matchAll(/<domain-config cleartextTrafficPermitted="true">([\s\S]*?)<\/domain-config>/g)].map((m) => m[1]);
+  assert.equal(config.match(/cleartextTrafficPermitted="true"/g).length, 1);
+  assert.deepEqual([...open[0].matchAll(/<domain includeSubdomains="(\w+)">([^<]+)<\/domain>/g)].map((m) => [m[1], m[2]]), [["false", "127.0.0.1"], ["false", "localhost"]]);
   assert.match(config, /<certificates src="system" \/>/);
   assert.doesNotMatch(config, /src="user"|<debug-overrides>|overridePins/);
-  // The ranges the guard allows are the hub's (`api.rs` `near_host`) and the client's (`sync/src/tailnet.ts`).
+  // The ranges the bridge goes to are the hub's (`api.rs` `near_host`) and the client's (`sync/src/tailnet.ts`).
   const hosts = read(`${ANDROID}/java/dev/pill/app/AllowedCleartextHosts.kt`);
   assert.match(hosts, /a == 100 && b in 64\.\.127/);
   assert.match(hosts, /a == 172 && b in 16\.\.31/);
+  // iOS's own fetches keep the same table (`PillCore`), tested as this one is.
+  assert.match(read("ios/PillNativePlugin/PillNativePlugin.swift"), /scheme == "https" \|\| AllowedCleartextHosts\.isAllowed\(host\) else/);
   // No leading-zero octet (`010.0.0.1` reads as octal to some resolvers), as `tailnet.ts` `IPV4` refuses it.
   assert.match(hosts, /if \(p\.length > 1 && p\[0\] == '0'\) return null/);
 });

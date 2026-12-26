@@ -134,7 +134,7 @@ import { DesktopCompanionSync } from "./tray/CompanionSync";
 import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
 import type { Brief } from "./route";
-import { changeHub, editHub, hubConfig, readPageSecureWith, start, status, the, warm } from "./sync";
+import { askPlainThrough, changeHub, editHub, hubConfig, readPageSecureWith, start, status, the, warm } from "./sync";
 import { loadWords } from "./md/Words";
 import { openSystem } from "./settings/Settings";
 import { offerChunkReload, setMinAway, showUpdate, watchResume } from "./shell/Update";
@@ -230,6 +230,9 @@ function openedLink(): Link | null {
 async function config(): Promise<Config | Fault | { link: Link }> {
   // Read (and so taken out of the address) first, even on a screen signed in already, which drops it.
   const link = openedLink();
+  // On Android, before any hub is asked: a plain address goes through the app's own bridge (`plainWay.ts`).
+  const way = await getPlatform().plainWay?.();
+  if (way) askPlainThrough(way);
   // A copy a sign-out left to delete (its engine had it open then): deleted now, before any engine opens it.
   await wipePending();
   // On the phone, the device token is read from the vault (Keychain / Keystore), and in the desktop app it is handed

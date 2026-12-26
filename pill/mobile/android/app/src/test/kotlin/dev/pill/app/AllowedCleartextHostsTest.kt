@@ -41,20 +41,17 @@ class AllowedCleartextHostsTest {
     fun leadingZeroOctets() {
         no("010.0.0.1", "0127.0.0.1", "127.0.0.01", "100.077.0.1", "100.64.00.1", "192.168.001.1", "00.0.0.0", "::ffff:100.064.0.1")
         yes("100.64.0.1", "10.0.0.0", "127.0.0.0")
-        assertFalse(AllowedCleartextHosts.allowsRequest("http", "010.0.0.1"))
-        assertFalse(AllowedCleartextHosts.allowsRequest("ws", "100.077.0.1"))
     }
 
+    /** The web view itself speaks plain http to this phone alone: a hub elsewhere is `LoopbackHubBridge`'s to reach. */
     @Test
-    fun requests() {
-        assertTrue(AllowedCleartextHosts.allowsRequest("https", "hub.example.com"))
-        assertTrue(AllowedCleartextHosts.allowsRequest("https", "localhost"))
-        assertTrue(AllowedCleartextHosts.allowsRequest("data", null))
-        assertTrue(AllowedCleartextHosts.allowsRequest("http", "100.64.0.10"))
-        assertTrue(AllowedCleartextHosts.allowsRequest("HTTP", "127.0.0.1"))
-        assertFalse(AllowedCleartextHosts.allowsRequest("http", "hub.example.com"))
-        assertFalse(AllowedCleartextHosts.allowsRequest("ws", "8.8.8.8"))
-        assertFalse(AllowedCleartextHosts.allowsRequest("http", null))
+    fun whatTheWebViewAsksFor() {
+        for ((scheme, host) in listOf("https" to "hub.example.com", "https" to "localhost", "data" to null, "blob" to null, null to null, "HTTP" to "127.0.0.1", "ws" to "127.0.0.1", "http" to "localhost")) {
+            assertTrue("$scheme $host", AllowedCleartextHosts.allowsWebView(scheme, host))
+        }
+        for ((scheme, host) in listOf("http" to "100.64.0.10", "ws" to "192.168.1.20", "http" to "[fd7a:115c:a1e0::1]", "http" to "hub.example.com", "WS" to "8.8.8.8", "http" to "127.0.0.2", "http" to null)) {
+            assertFalse("$scheme $host", AllowedCleartextHosts.allowsWebView(scheme, host))
+        }
     }
 
     /** Native fetches (`PillNativePlugin.streamUrl`, which every redirect goes through too) keep the same rule. */

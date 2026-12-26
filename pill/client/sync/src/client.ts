@@ -21,6 +21,7 @@ import type { ListSpec } from "./lists.js";
 import type { Answer, FilesAsk, ItemsPageQuery, NoticesPageQuery, PageAuthAsk, PageAuthChange, PageResult, ViewContractChange, ThreadsPageQuery, Picks, SidebarPageStoreChange, Status, ToPage, ToWorker, UsageAsk, Value, Want, Window } from "./protocol.js";
 import { foldPicks, isPicksDelta } from "./protocol.js";
 import type { RouteSnapshot } from "./multiline.js";
+import type { PlainWay } from "./plainWay.js";
 import type { Route } from "./routes.js";
 import type { UsageView } from "./usage.js";
 import type { MemberUiPrefsPatch, ThreadsSearchArgs, ThreadsSearchResult } from "./uiPrefs.js";
@@ -86,6 +87,8 @@ export interface StartOptions {
    * tell: in the Android app, whose page is `https://localhost`, it is false.
    */
   pageSecure?: boolean;
+  /** The Android app's bridge to a hub over plain `http` and `ws` (`plainWay.ts`), for the worker's own requests. */
+  plainWay?: PlainWay;
   /**
    * How long to wait for the engine to be ready (`START_TIMEOUT_MS` by default). Past it, or once the worker fails to
    * load, throws, or says its engine could not start, `start` fails (and the worker is ended) rather than wait for good.
@@ -438,6 +441,7 @@ export class Pill {
       ...(opts.e2eKey ? { e2eKey: opts.e2eKey } : {}),
       ...(opts.workingSet ? { workingSet: true } : {}),
       ...(typeof opts.pageSecure === "boolean" ? { pageSecure: opts.pageSecure } : {}),
+      ...(opts.plainWay ? { plainWay: opts.plainWay } : {}),
     });
     pill.watchPage();
     try {

@@ -177,8 +177,8 @@ internal const val MAX_NAME_BYTES = 240
  * The hub's file address (`/files/stream/<ticket>`) over https, or over plain http only to a host
  * [AllowedCleartextHosts] allows (this machine, the local network, the tailnet), with no user, query or fragment and
  * no dot segments: null for anything else. The web side checks the same (`isStreamFileUrl` in `platform/native.ts`).
- * Android lets plain http out at the socket level (`network_security_config.xml`), so this is what holds native
- * fetches to the allowlist; `fetchTo` puts every redirect through it too.
+ * A plain one is fetched through [LoopbackHubBridge], which holds to the same allowlist; `fetchTo` puts every redirect
+ * through this too.
  */
 internal fun streamUrl(text: String?): URL? {
     if (text == null || text.length > 4096) return null
@@ -975,7 +975,8 @@ class PillNativePlugin : Plugin() {
     private fun fetchTo(start: URL, file: File) {
         var url = start
         repeat(6) {
-            val conn = url.openConnection() as HttpURLConnection
+            val asked = LoopbackHubBridge.shared.carry(url)
+            val conn = asked.openConnection() as HttpURLConnection
             try {
                 conn.instanceFollowRedirects = false
                 conn.useCaches = false
@@ -983,7 +984,7 @@ class PillNativePlugin : Plugin() {
                 conn.readTimeout = 60_000
                 val code = conn.responseCode
                 if (code in 300..399) {
-                    val next = conn.getHeaderField("Location")?.let { runCatching { URL(url, it) }.getOrNull() }
+                    val next = conn.getHeaderField("Location")?.let { runCatching { LoopbackHubBridge.shared.original(URL(asked, it)) }.getOrNull() }
                     if (next == null || streamUrl(next.toString()) == null || !sameOrigin(start, next)) throw IOException("Redirected elsewhere")
                     url = next
                     return@repeat
@@ -1162,6 +1163,22 @@ class PillNativePlugin : Plugin() {
                 call.resolve(JSObject().put("port", info.port).put("token", info.token))
             } catch (e: Exception) {
                 call.reject("Could not start the media proxy", e)
+            }
+        }.start()
+    }
+
+    /**
+     * Where the page asks for a hub's plain `http` and `ws` addresses (`LoopbackHubBridge`): `{ port, token }`. Started
+     * on the first call, off the main thread, and the same for the app's lifetime.
+     */
+    @PluginMethod
+    fun hubBridgeInfo(call: PluginCall) {
+        Thread {
+            try {
+                val info = LoopbackHubBridge.shared.start()
+                call.resolve(JSObject().put("port", info.port).put("token", info.token))
+            } catch (e: Exception) {
+                call.reject("Could not start the hub bridge", e)
             }
         }.start()
     }

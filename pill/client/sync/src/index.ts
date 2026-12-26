@@ -35,6 +35,8 @@ export type { Route, RouteKind, RouteState, RouteStatus } from "./routes.js";
 export type { EngineOptions, HubHealth } from "./engine.js";
 export { IdbDisk, NoDisk, keptOffDevice } from "./disk.js";
 export type { Disk } from "./disk.js";
+export { carryPlain, plainWayOf, throughPlainWay } from "./plainWay.js";
+export type { PlainWay } from "./plainWay.js";
 export { startLocal } from "./local.js";
 export type { Local } from "./local.js";
 export { EVERYWHERE, NOWHERE, ROOT_DEPTH, blocker, covers, coversThread, sides, ctxOf, inherits, isEverywhere, names, reachSetOf, reachOf, reachWords, reachingOf, reachingWork, tidy } from "./reach.js";

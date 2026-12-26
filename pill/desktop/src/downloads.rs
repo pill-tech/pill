@@ -1,10 +1,10 @@
 //! Files the hub's page saves (`<a download>`).
 //!
 //! A window that names no download handler has wry's own, which saves whatever
-//! any address answers with, under the name it gives. On macOS and Windows
-//! every window on the hub's page (`main`, the pop-outs, the Menu Bar popover)
-//! takes this one instead (`attach`), and the failure page saves nothing
-//! (`refuse_all`). It saves two kinds of address and refuses every other:
+//! any address answers with, under the name it gives. Every window on the
+//! hub's page (`main`, the pop-outs, the Menu Bar popover) takes this one
+//! instead (`attach`; on Linux `hold`), and the failure page saves nothing
+//! (`refuse_all`, `hold`). It saves two kinds of address and refuses every other:
 //!
 //! - the hub's own stream address (`files_native::is_hub_stream_url`);
 //! - a `blob:` the hub's own page made (never `blob:null`, a sandboxed
@@ -25,11 +25,13 @@
 //! in its own place from the start, so the mark stays on the whole file.
 //! Windows has nothing to mark, and lets go of it at once.
 //!
-//! Linux keeps wry's own. Its windows share one `WebKitWebContext`, where wry
-//! connects each window's handler and never takes it off again, and the first
-//! one connected answers for every window: that of a window since closed (which
-//! Tauri answers with a refusal), or the failure page's, would refuse every
-//! download until Pill is started again.
+//! Linux is given no handler through wry. Its windows share one
+//! `WebKitWebContext`, where wry connects each window's handler and never takes
+//! it off again, and the first one connected answers for every window: that of a
+//! window since closed (which Tauri answers with a refusal), or the failure
+//! page's, would refuse every download until Pill is started again. `hold` puts
+//! one handler of Pill's own there instead, once, which asks which window each
+//! download came from (`linux`). Linux has no such mark to give a file.
 //!
 //! Nothing here logs a path, an address or a name.
 
@@ -43,6 +45,9 @@ use tauri::{Manager, Runtime, Url, WebviewWindowBuilder};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::files_native::{is_hub_stream_url, quarantine, sanitize_filename};
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 /// The most names tried (`name (1)` … ) before a download is refused.
 const MAX_TRIES: u32 = 10_000;
@@ -78,7 +83,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 static WATCHING: AtomicBool = AtomicBool::new(false);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
-/// Holds what a window on the hub's page may save to this module's rules (not on Linux: the module's words).
+/// Holds what a window on the hub's page may save to this module's rules (on Linux `hold` does: the module's words).
 pub fn attach<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>, port: u16) -> WebviewWindowBuilder<'a, R, M> {
     if cfg!(target_os = "linux") {
         return builder;
@@ -109,12 +114,29 @@ pub fn attach<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R
     })
 }
 
-/// Lets a window that shows no page of the hub's save nothing (not on Linux: the module's words).
+/// Lets a window that shows no page of the hub's save nothing (on Linux `hold` does: the module's words).
 pub fn refuse_all<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>) -> WebviewWindowBuilder<'a, R, M> {
     if cfg!(target_os = "linux") {
         return builder;
     }
     builder.on_download(|_, _| false)
+}
+
+/// Holds a window just made to this module's rules where wry cannot (Linux): what it saves, and a `blob:` it navigates
+/// to, which is saved and never shown. `port`: the hub's, for a window on its page; None for one that saves nothing.
+/// Elsewhere `attach` and `refuse_all` have done it.
+pub fn hold<R: Runtime>(window: &tauri::WebviewWindow<R>, port: Option<u16>) {
+    #[cfg(target_os = "linux")]
+    {
+        // With no Downloads folder named, the home folder, as WebKitGTK does.
+        let page = port.and_then(|port| window.path().download_dir().or_else(|_| window.path().home_dir()).ok().map(|dir| (port, dir)));
+        let label = window.label().to_owned();
+        if window.with_webview(move |view| linux::hold(&view.inner(), &label, page)).is_err() {
+            eprintln!("pill-desktop: a window's downloads could not be held");
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (window, port);
 }
 
 /// A window closed (every window, `main.rs`): on macOS what it left on its way is watched for until it is on disk and
@@ -737,21 +759,22 @@ mod tests {
     }
 
     #[test]
-    fn every_window_has_a_handler_and_linux_none() {
+    fn every_window_has_a_handler_and_is_held() {
         let count = |src: &str, what: &str| src.matches(what).count();
         for (name, src, attached, refused) in [("main.rs", include_str!("main.rs"), 1, 1), ("windows.rs", include_str!("windows.rs"), 1, 0), ("tray.rs", include_str!("tray.rs"), 1, 0)] {
             assert_eq!(count(src, "downloads::attach("), attached, "{name}");
             assert_eq!(count(src, "downloads::refuse_all("), refused, "{name}");
             assert_eq!(count(src, "WebviewWindowBuilder::new("), attached + refused, "{name}: a window with no handler");
+            assert_eq!((count(src, "downloads::hold(&"), count(src, ", Some(port));") >= attached, count(src, "downloads::hold(&window, None)")), (attached + refused, true, refused), "{name}: a window not held");
         }
         // The failure page is the one that saves nothing.
         assert!(include_str!("main.rs").contains("downloads::refuse_all(failure)"));
         let this = include_str!("downloads.rs");
         let code = &this[..this.find("#[cfg(test)]").unwrap()];
-        // Every function that puts a handler on a window leaves Linux's as they are, first of all.
+        // Every function that puts a handler on a window through wry leaves Linux's to `hold`, first of all.
         assert_eq!(count(code, "builder.on_download("), 2);
         assert_eq!(count(code, "WebviewWindowBuilder<'a, R, M> {\n    if cfg!(target_os = \"linux\") {\n        return builder;\n    }\n"), 2);
         // What is said holds no address, path or name.
-        assert!(code.matches("eprintln!(").count() == 2 && !code.contains("{url") && !code.contains("{path") && !code.contains("{name"));
+        assert!(code.matches("eprintln!(").count() == 3 && !code.contains("{url") && !code.contains("{path") && !code.contains("{name"));
     }
 }

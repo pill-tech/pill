@@ -965,6 +965,26 @@ mod tests {
         assert!(!state.is_loaded());
     }
 
+    /// Notifications answer one page alone (`notify`): the one before is over before its window goes or the next is
+    /// known, and the next has its port before it is made. Every page changes in `swap`, or is a launch's first.
+    #[test]
+    fn a_page_is_over_for_notifications_before_the_next_is_shown() {
+        let code = |src: &'static str| &src[..src.find("#[cfg(test)]").unwrap()];
+        let body = |src: &'static str, name: &str| {
+            let from = &src[src.find(&format!("fn {name}(")).unwrap()..];
+            &from[..from.find("\n}\n").unwrap()]
+        };
+        let in_order = |text: &str, steps: &[&str]| {
+            let at: Vec<usize> = steps.iter().map(|step| text.find(step).unwrap_or_else(|| panic!("{step}"))).collect();
+            assert!(at.is_sorted(), "{steps:?}: {at:?}");
+        };
+        let (this, main) = (code(include_str!("workspace.rs")), code(include_str!("main.rs")));
+        in_order(body(this, "swap"), &["notify::forget_all(&app)", "tray::page_gone(app)", "windows::close_all(app)", "workspace.show(page)", "main.destroy()", "show_app(app, place)"]);
+        assert_eq!((this.matches("tray::page_gone(").count(), this.matches("workspace.show(").count()), (1, 1), "in `swap` alone");
+        in_order(body(main, "show_app"), &["let port = page.port;", "notify::allow_ipc(app, port)", ".build()", "downloads::hold(&window, Some(port))", "place.put(&window)"]);
+        assert!(!main.contains("page_gone("));
+    }
+
     #[test]
     fn one_change_at_a_time() {
         let busy = Arc::<AtomicBool>::default();

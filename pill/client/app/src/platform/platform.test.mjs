@@ -669,6 +669,28 @@ function mockPlugin(answers = {}) {
   return { plugin, calls, listeners, removed };
 }
 
+test("Android alone gives the page its way to a plain hub, and only a whole answer is believed", async () => {
+  const token = "ab".repeat(32);
+  const way = (kind, answer) => native.createNativeBridge(kind, mockPlugin({ hubBridgeInfo: answer }).plugin).plainWay;
+  assert.deepEqual(await way("android", { port: 40123, token })(), { port: 40123, token });
+  for (const bad of [{}, { port: 0, token }, { port: 65536, token }, { port: 1.5, token }, { port: "40123", token }, { port: 40123, token: "ab" }, { port: 40123, token: token.toUpperCase() }, { port: 40123, token: `${token}/` }, { port: 40123 }, new Error("no")]) {
+    assert.equal(await way("android", bad)(), null, JSON.stringify(bad));
+  }
+  // iOS asks a hub itself (App Transport Security names the ranges), and so did an Android app from before the bridge.
+  assert.equal(way("ios", { port: 40123, token }), undefined);
+  assert.equal(native.createNativeBridge("android", mockPlugin({}).plugin).plainWay, undefined);
+  // Before any hub is asked, and handed to the engine's worker, whose sockets are its own.
+  const main = readFileSync(resolve(HERE, "../main.tsx"), "utf8");
+  const config = main.slice(main.indexOf("async function config()"));
+  const at = (what) => {
+    const i = config.indexOf(what);
+    assert.ok(i > 0, what);
+    return i;
+  };
+  assert.ok(at("openedLink()") < at("plainWay?.()") && at("plainWay?.()") < at("await ask("), "after the link leaves the address, before a hub is asked");
+  assert.match(readFileSync(resolve(HERE, "../sync.ts"), "utf8"), /\.\.\.\(plainWay \? \{ plainWay \} : \{\}\)/);
+});
+
 test("the native bridge calls PillNative and believes only well-formed answers", async () => {
   const v = VECTORS.vectors[0];
   const { plugin, calls } = mockPlugin({

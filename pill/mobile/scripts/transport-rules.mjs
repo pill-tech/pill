@@ -1,8 +1,8 @@
 // Where the app may speak plain http (and plain ws), read from the shells' own config: this machine, the local network
 // and the tailnet, never anywhere else. iOS and the Mac say so in App Transport Security (local networking, and the
-// tailnet's two ranges, which iOS 17 and macOS 14 read as CIDR keys); Android in its network security config, its
-// cleartext guard (`AllowedCleartextHosts`) and the web view's mixed-content setting, which is opened only beside that
-// guard. WireGuard carries the tailnet's traffic encrypted, so plain http there carries nothing in the clear.
+// tailnet's two ranges, which iOS 17 and macOS 14 read as CIDR keys); Android, whose config cannot name a range, allows
+// it to the phone itself alone and goes elsewhere only through its hub bridge (`LoopbackHubBridge`), held to
+// `AllowedCleartextHosts`. WireGuard carries the tailnet's traffic encrypted, so plain http there carries nothing in the clear.
 
 /** The tailnet's ranges: Tailscale's IPv4 CGNAT block and its IPv6 ULA prefix. */
 export const TAILNET_RANGES = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"];

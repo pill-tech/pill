@@ -11,8 +11,9 @@
 //!   `ShowItems` with `xdg-open <folder>` as the fallback (Linux),
 //!   `explorer /select,` (Windows).
 //! - `pill_files_open_default`: a regular file alone (never a folder, an app
-//!   bundle, a pipe, a socket or a device, and never a program), `open`
-//!   (macOS) or `xdg-open` (Linux).
+//!   bundle, a pipe, a socket or a device, never a program, and never a file
+//!   this module staged: the page chose those bytes and their name), `open`
+//!   (macOS), `xdg-open` (Linux) or `ShellExecuteW` (Windows).
 //! - `pill_files_stage_drag`: a file the hub keeps, a deliverable's revision or
 //!   a file on another machine, copied into this user's own staging folder
 //!   (`<temp>/pill-drag-stage-<uid>/<128-bit nonce>/<name>`, `0700` folders,
@@ -121,6 +122,7 @@ pub async fn pill_files_open_default(window: tauri::WebviewWindow, path: String)
     checked_caller(&window)?;
     blocking(move || {
         let file = resolve_local_path(&path, true)?;
+        refuse_staged(&file, &stage_root_path())?;
         refuse_programs(&file)?;
         open_default(&file)
     })
@@ -193,7 +195,7 @@ pub fn resolve_local_path(raw: &str, require_regular_file: bool) -> Result<PathB
     if raw.chars().any(char::is_control) {
         return Err("that path is not allowed".to_owned());
     }
-    if looks_like_url(raw) {
+    if looks_like_url(raw) || (cfg!(windows) && names_a_stream(raw)) {
         return Err("that path is not allowed".to_owned());
     }
     let expanded = if raw == "~" || raw.starts_with("~/") || (cfg!(windows) && raw.starts_with("~\\")) {
@@ -235,9 +237,55 @@ fn looks_like_url(raw: &str) -> bool {
     scheme.len() >= 2 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+/// Whether a Windows path has a `:` past its drive's own (`C:\a.txt:b.exe`, `a.txt::$DATA`): one of the file's NTFS
+/// alternate data streams, whose bytes and ending are not the file's.
+fn names_a_stream(raw: &str) -> bool {
+    let rest = [r"\\?\", r"\\.\", "//?/", "//./"].iter().find_map(|verbatim| raw.strip_prefix(verbatim)).unwrap_or(raw);
+    let past_drive = match rest.as_bytes() {
+        [drive, b':', ..] if drive.is_ascii_alphabetic() => &rest[2..],
+        _ => rest,
+    };
+    past_drive.contains(':')
+}
+
 fn home_dir() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var).filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// Refuses a file under the staging folder (`root`, real or not there): the page itself wrote its bytes and chose its
+/// name, so opening one would hand the system whatever the page made up. It is for a drag alone. `file` is already real
+/// (`resolve_local_path`), but one folder can have several real names: macOS has all of `/private/var` under
+/// `/System/Volumes/Data` too, and a bind mount or a share of this computer's own disk names it again. So each folder
+/// over the file is held against the root by what it is ([`folder_id`]), never by how it is written. A root that is
+/// there and cannot be told, or a folder over the file that cannot, refuses it.
+fn refuse_staged(file: &Path, root: &Path) -> Result<(), String> {
+    let refused = || Err("that path is not allowed".to_owned());
+    let root = match folder_id(root) {
+        Ok(id) => id,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return refused(),
+    };
+    for over in file.ancestors().skip(1) {
+        if !folder_id(over).is_ok_and(|id| id != root) {
+            return refused();
+        }
+    }
+    Ok(())
+}
+
+/// What a folder is, whatever it is called: its device and inode.
+#[cfg(unix)]
+fn folder_id(dir: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(dir)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// What a folder is, whatever it is called: its volume's serial number and its index there.
+#[cfg(windows)]
+fn folder_id(dir: &Path) -> std::io::Result<(u64, u64)> {
+    crate::win_os::folder_id(dir)
 }
 
 /// Endings a system runs rather than opens. "Open in default app" never starts
@@ -313,6 +361,7 @@ pub fn refuse_programs(file: &Path) -> Result<(), String> {
 
 /// Runs a launcher with its arguments as they are (no shell), waiting at most
 /// `LAUNCH_WAIT`; one still running then is reaped by a thread of its own.
+#[cfg_attr(windows, allow(dead_code))]
 fn launch(program: &str, args: &[&std::ffi::OsStr]) -> Result<bool, String> {
     let mut child = std::process::Command::new(program)
         .args(args)
@@ -415,7 +464,7 @@ fn reveal(path: &Path) -> Result<(), String> {
 /// explorer does not follow (it opens its default folder instead), taken
 /// off. Any other path as it is.
 #[cfg(any(windows, test))]
-fn explorer_path(path: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn explorer_path(path: &str) -> std::borrow::Cow<'_, str> {
     if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{rest}").into();
     }
@@ -445,11 +494,20 @@ fn reveal(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether no part of a real Windows path ends in a dot or a space. Such a name exists only behind the verbatim prefix;
+/// without it (`explorer_path`) Windows drops the ending, and `a.exe.` names `a.exe`, a program `refuse_programs` never
+/// saw.
+#[cfg(any(windows, test))]
+fn keeps_its_name(path: &str) -> bool {
+    !path.split(['\\', '/']).any(|part| part.ends_with(['.', ' ']))
+}
+
 fn open_default(file: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let ok = launch("/usr/bin/open", &[std::ffi::OsStr::new("--"), file.as_os_str()])?;
+    // The shell asked itself, with the file alone: no program between, no command line to be read again.
     #[cfg(windows)]
-    let ok = launch("rundll32", &[std::ffi::OsStr::new("url.dll,FileProtocolHandler"), file.as_os_str()])?;
+    let ok = file.to_str().map(explorer_path).filter(|path| keeps_its_name(path)).is_some_and(|path| crate::win_os::shell_open(&path));
     #[cfg(all(unix, not(target_os = "macos")))]
     let ok = launch("xdg-open", &[file.as_os_str()])?;
     if ok {
@@ -563,14 +621,19 @@ pub fn decode_b64(text: &str, most: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// This user's staging folder, made `0700` when it is not there, and refused
-/// when it is a link, another's, or not a folder.
-pub fn stage_root() -> Result<PathBuf, String> {
+/// Where this user's staging folder is, there or not.
+fn stage_root_path() -> PathBuf {
     #[cfg(unix)]
     let who = unsafe { libc::getuid() }.to_string();
     #[cfg(not(unix))]
     let who = "user".to_owned();
-    let root = std::env::temp_dir().join(format!("pill-drag-stage-{who}"));
+    std::env::temp_dir().join(format!("pill-drag-stage-{who}"))
+}
+
+/// This user's staging folder, made `0700` when it is not there, and refused
+/// when it is a link, another's, or not a folder.
+pub fn stage_root() -> Result<PathBuf, String> {
+    let root = stage_root_path();
     ensure_private_dir(&root)?;
     Ok(root)
 }
@@ -587,13 +650,14 @@ fn safe_to_quote(path: &Path) -> bool {
 /// own handle); a link, a junction, a file or another user's folder in its
 /// place is refused.
 #[cfg(windows)]
-fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     use pill_platform::storage::{OsStorage, PrivateStorage};
     OsStorage.ensure_dir_private(dir).map_err(|_| "the staging folder is not a private folder of this user's".to_owned())
 }
 
+/// `0700` and this user's, made when it is not there; anything else in its place is refused.
 #[cfg(not(windows))]
-fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let mut b = std::fs::DirBuilder::new();
@@ -697,9 +761,10 @@ pub fn stage(req: &StageRequest, port: u16, root: &Path) -> Result<Staged, Strin
     Ok(Staged { path: path.to_string_lossy().into_owned(), filename, bytes })
 }
 
-/// Marks a staged file as one that came from elsewhere (macOS `com.apple.quarantine`), as Mail, Messages and browsers
-/// mark what they save: a file a channel brought in, dragged to Finder, is checked by Gatekeeper before it runs. Only a
-/// staged copy or a download (`downloads`), never a file of the person's own. A disk that keeps no such marks is left as it is.
+/// Marks a staged file as one that came from elsewhere (macOS `com.apple.quarantine`, Windows' `Zone.Identifier`), as
+/// Mail, Messages and browsers mark what they save: a file a channel brought in, dragged to Finder or Explorer, is checked
+/// by Gatekeeper or SmartScreen before it runs, and Office opens it in Protected View. Only a staged copy or a download
+/// (`downloads`), never a file of the person's own. A disk that keeps no such marks is left as it is.
 #[cfg(target_os = "macos")]
 pub fn quarantine(path: &Path) {
     use std::os::unix::ffi::OsStrExt;
@@ -711,8 +776,24 @@ pub fn quarantine(path: &Path) {
     let _ = unsafe { libc::setxattr(file.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, libc::XATTR_NOFOLLOW) };
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows: a mark already there (WebView2's own, on a download, which says where it came from) is kept.
+#[cfg(windows)]
+pub fn quarantine(path: &Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(ZONE_STREAM);
+    if let Ok(mut mark) = std::fs::OpenOptions::new().write(true).create_new(true).open(stream) {
+        let _ = mark.write_all(ZONE_INTERNET.as_bytes());
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn quarantine(_path: &Path) {}
+
+/// The alternate data stream Windows keeps a file's zone in, after the file's own name, and what it says: the internet.
+#[cfg_attr(not(windows), allow(dead_code))]
+const ZONE_STREAM: &str = ":Zone.Identifier";
+#[cfg_attr(not(windows), allow(dead_code))]
+const ZONE_INTERNET: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
 
 /// The quarantine mark's value: downloaded (`0081`), when (hex seconds), by Pill.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1064,6 +1145,120 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pill-files-native-{tag}-{}-{}", std::process::id(), nonce().unwrap()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn a_windows_path_never_names_a_files_other_stream() {
+        for ok in [r"C:\Users\me\a.txt", r"c:/Users/me/a.txt", r"\\?\C:\Users\me\a.txt", r"\\server\share\a.txt", r"~\a.txt", r"\\?\UNC\server\share\a.txt"] {
+            assert!(!names_a_stream(ok), "{ok}");
+        }
+        for bad in [
+            r"C:\Users\me\a.txt:evil.exe",
+            r"C:\Users\me\a.txt::$DATA",
+            r"C:\Users\me\a.txt:Zone.Identifier",
+            r"C:\Users\me:x\a.txt",
+            r"\\?\C:\Users\me\a.txt:evil.exe",
+            r"\\server\share\a.txt:evil.exe",
+            r"~\a.txt:evil.exe",
+            "C::x",
+            "CC:x",
+        ] {
+            assert!(names_a_stream(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_name_windows_would_shorten_is_not_opened() {
+        assert!(keeps_its_name(r"C:\Users\me\a.exe.txt") && keeps_its_name(r"\\server\share\.config\a b.txt"));
+        for bad in [r"C:\Users\me\a.exe.", r"C:\Users\me\a.exe ", r"C:\Users\me.\a.txt", r"C:\Users\me \a.txt", r"C:\Users\me\a.txt. ."] {
+            assert!(!keeps_its_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_staged_file_is_never_opened() {
+        let dir = scratch("refuse-staged");
+        let root = dir.join("stage");
+        let mine = dir.join("report.pdf");
+        std::fs::write(&mine, b"%PDF").unwrap();
+        // No staging folder yet: nothing is staged.
+        assert!(refuse_staged(&mine, &root).is_ok());
+        std::fs::create_dir_all(&root).unwrap();
+        let staged = stage(&StageRequest { filename: "report.pdf".to_owned(), stream_url: None, bytes_b64: Some("JVBERg==".to_owned()) }, 7420, &root).unwrap();
+        // By its own path, through `..`, and (Unix) through a link, the folder's or the file's: as the command resolves each.
+        let refused = |path: &Path| refuse_staged(&resolve_local_path(path.to_str().unwrap(), true).unwrap(), &root);
+        assert_eq!(refused(Path::new(&staged.path)).unwrap_err(), "that path is not allowed");
+        let nonce = Path::new(&staged.path).parent().unwrap().file_name().unwrap();
+        assert!(refused(&root.join("..").join("stage").join(nonce).join("report.pdf")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&staged.path, dir.join("link.pdf")).unwrap();
+            assert!(refused(&dir.join("link.pdf")).is_err());
+            // The root named through a link is still the root.
+            std::os::unix::fs::symlink(&root, dir.join("stage-link")).unwrap();
+            assert!(refuse_staged(&resolve_local_path(&staged.path, true).unwrap(), &dir.join("stage-link")).is_err());
+        }
+        // Under another real name of the same folder, which no resolving takes back to the root's own: here a way there
+        // left unresolved, as `/System/Volumes/Data/…` stays on macOS (Windows: `C:\…` beside `\\?\C:\…`).
+        #[cfg(unix)]
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let others = [
+            #[cfg(windows)]
+            PathBuf::from(explorer_path(std::fs::canonicalize(&root).unwrap().to_str().unwrap()).into_owned()),
+            #[cfg(unix)]
+            dir.join("other").join("..").join("stage"),
+            #[cfg(unix)]
+            dir.join("stage-link"),
+            #[cfg(target_os = "macos")]
+            Path::new("/System/Volumes/Data").join(std::fs::canonicalize(&root).unwrap().strip_prefix("/").unwrap()),
+        ];
+        for other in others {
+            let file = other.join(nonce).join("report.pdf");
+            assert!(file.is_file() && !file.starts_with(std::fs::canonicalize(&root).unwrap()), "{}", file.display());
+            assert_eq!(folder_id(&other).unwrap(), folder_id(&root).unwrap(), "{}", other.display());
+            assert_eq!(refuse_staged(&file, &root).unwrap_err(), "that path is not allowed", "{}", file.display());
+        }
+        #[cfg(target_os = "macos")]
+        assert!(refused(&Path::new("/System/Volumes/Data").join(Path::new(&staged.path).strip_prefix("/").unwrap())).is_err());
+        // A folder over the file that cannot be told, or a root that cannot (a file where a folder on the way should be).
+        assert!(refuse_staged(&dir.join("gone").join("a.txt"), &root).is_err());
+        #[cfg(unix)]
+        assert!(refuse_staged(&mine, &mine.join("stage")).is_err());
+        // Beside it, or a folder whose name only starts the same: the person's own.
+        assert!(refused(&mine).is_ok());
+        std::fs::create_dir_all(dir.join("stage-2")).unwrap();
+        std::fs::write(dir.join("stage-2/a.txt"), b"x").unwrap();
+        assert!(refused(&dir.join("stage-2/a.txt")).is_ok());
+        // It may still be dragged, as it is for.
+        assert_eq!(drag_paths(std::slice::from_ref(&staged.path)).unwrap().len(), 1);
+        // The command asks before it opens anything, of the folder `stage_drag` writes to.
+        let src = include_str!("files_native.rs");
+        let command = &src[src.find("pub async fn pill_files_open_default(").unwrap()..];
+        let at = |what: &str| command.find(what).expect(what);
+        assert!(at("refuse_staged(&file, &stage_root_path())?;") < at("refuse_programs(&file)?;") && at("refuse_programs(&file)?;") < at("open_default(&file)"));
+        assert_eq!(stage_root().unwrap(), stage_root_path());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn windows_marks_a_file_as_from_the_internet() {
+        assert_eq!((ZONE_STREAM, ZONE_INTERNET), (":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_staged_file_has_the_mark_of_the_web_and_one_there_is_kept() {
+        let dir = scratch("motw");
+        let staged = stage(&StageRequest { filename: "report.docm".to_owned(), stream_url: None, bytes_b64: Some("eA==".to_owned()) }, 7420, &dir).unwrap();
+        let mark = format!("{}{ZONE_STREAM}", staged.path);
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), ZONE_INTERNET);
+        assert_eq!(std::fs::read(&staged.path).unwrap(), b"x", "the file itself is as it was");
+        std::fs::write(&mark, "[ZoneTransfer]\r\nZoneId=4\r\n").unwrap();
+        quarantine(Path::new(&staged.path));
+        assert!(std::fs::read_to_string(&mark).unwrap().contains("ZoneId=4"));
+        // And the mark's own path, or any other stream's, is no path to open.
+        assert_eq!(resolve_local_path(&mark, true).unwrap_err(), "that path is not allowed");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

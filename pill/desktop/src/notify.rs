@@ -55,6 +55,7 @@ mod os;
 #[path = "notify/macos.rs"]
 mod os;
 
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
@@ -737,10 +738,18 @@ pub fn capability(port: u16) -> String {
     .to_string()
 }
 
-/// Gives the hub's page its IPC, once per port.
+/// Gives the page the `main` window is about to show its IPC, once per port,
+/// and checks every call and every event against this port from now on: the
+/// hub's while it runs here, else the app's own (`workspace::Page`). Tauri has
+/// no way to take a capability back, so one given for a page that is over
+/// (`forget_all`) or on a port since left is made to grant nothing here: no
+/// command answers a page there (`checked_caller`) and no event is told to one
+/// (`tell_page`).
 pub fn allow_ipc<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<(), String> {
     let notifier = app.state::<Notifier>();
     let mut allowed = notifier.allowed.lock().unwrap_or_else(|e| e.into_inner());
+    // First, whatever comes of the grant: the port before is over.
+    notifier.live_port.store(port, Ordering::SeqCst);
     if allowed.contains(&port) {
         return Ok(());
     }
@@ -749,13 +758,30 @@ pub fn allow_ipc<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<(), String
     Ok(())
 }
 
+/// Whether a page is the app's in the `main` window, on the port of the page shown now (0: none is).
+fn is_live_page(label: &str, url: &tauri::Url, live_port: u16) -> bool {
+    live_port != 0 && crate::host_proof::is_allowed_caller(label, url, live_port)
+}
+
+/// Tells the page an event, when the `main` window shows the page that is live now; any other page there hears nothing.
+fn tell_page<R: Runtime, P: Serialize + Clone>(app: &AppHandle<R>, event: &str, payload: P) {
+    let Some(window) = app.get_webview_window(MAIN) else { return };
+    let live_port = app.state::<Notifier>().live_port.load(Ordering::SeqCst);
+    if window.url().is_ok_and(|url| is_live_page(MAIN, &url, live_port)) {
+        let _ = app.emit_to(MAIN, event, payload);
+    }
+}
+
 /// What the shell keeps about notifications and presence. Presence is
 /// changed, and told to the page, on the main thread alone.
 pub struct Notifier {
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     os: os::State,
     presence: Mutex<PresenceState>,
+    /// The ports whose page was given the IPC, and the one of the page shown now (0 while there is none: before the
+    /// first, and from one's end to the next, `forget_all` to `allow_ipc`).
     allowed: Mutex<Vec<u16>>,
+    live_port: AtomicU16,
     /// Replies typed on notifications, until the page hands them over.
     replies: Mutex<ReplyBuffer>,
 }
@@ -764,7 +790,7 @@ impl Notifier {
     // `os::State` holds nothing on platforms without notifications.
     #[allow(clippy::default_constructed_unit_structs)]
     pub fn new() -> Notifier {
-        Notifier { os: os::State::default(), presence: Mutex::new(PresenceState::default()), allowed: Mutex::new(Vec::new()), replies: Mutex::new(ReplyBuffer::default()) }
+        Notifier { os: os::State::default(), presence: Mutex::new(PresenceState::default()), allowed: Mutex::new(Vec::new()), live_port: AtomicU16::new(0), replies: Mutex::new(ReplyBuffer::default()) }
     }
 }
 
@@ -806,7 +832,7 @@ pub fn window_focus_changed<R: Runtime>(app: &AppHandle<R>) {
 fn tell_presence<R: Runtime>(app: &AppHandle<R>) {
     let change = lock(&app.state::<Notifier>().presence).take_change();
     if let Some(focused) = change {
-        let _ = app.emit_to(MAIN, FOCUS_EVENT, FocusChange { focused });
+        tell_page(app, FOCUS_EVENT, FocusChange { focused });
     }
 }
 
@@ -843,7 +869,7 @@ fn tapped<R: Runtime>(app: &AppHandle<R>, tap: Tap) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
-        let _ = handle.emit_to(MAIN, TAP_EVENT, tap);
+        tell_page(&handle, TAP_EVENT, tap);
     });
 }
 
@@ -868,9 +894,7 @@ fn replied<R: Runtime>(app: &AppHandle<R>, reply: Replied, fallback: Option<Tap>
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if handle.get_webview_window(MAIN).is_some() {
-            let _ = handle.emit_to(MAIN, REPLY_EVENT, reply);
-        }
+        tell_page(&handle, REPLY_EVENT, reply);
     });
 }
 
@@ -896,39 +920,46 @@ fn set_badge<R: Runtime>(app: &AppHandle<R>, count: u32) {
 
 /// Everything told of the Pill the window showed until now, taken back: its
 /// badge, its notifications, and the replies typed on them (`workspace`).
-/// Not on the main thread.
+/// That page is answered and told nothing more from here on, so it puts none
+/// of it back while its window goes: the next one may be on the same port,
+/// and has its IPC as it is shown (`allow_ipc`). Not on the main thread.
 pub fn forget_all<R: Runtime>(app: &AppHandle<R>) {
-    set_badge(app, 0);
     if let Some(notifier) = app.try_state::<Notifier>() {
+        // First, as in `allow_ipc`.
+        notifier.live_port.store(0, Ordering::SeqCst);
         lock(&notifier.replies).forget();
     }
+    set_badge(app, 0);
     let app = app.clone();
     tauri::async_runtime::spawn(async move { os::dismiss_all(&app).await });
 }
 
-fn from_main<R: Runtime>(webview: &tauri::Webview<R>) -> Result<(), String> {
-    if webview.label() == MAIN {
+/// Refuses every caller but the `main` window on the page that is live now.
+fn checked_caller<R: Runtime>(app: &AppHandle<R>, webview: &tauri::Webview<R>) -> Result<(), String> {
+    let live_port = app.state::<Notifier>().live_port.load(Ordering::SeqCst);
+    let url = webview.url().map_err(|_| "no page".to_owned())?;
+    if is_live_page(webview.label(), &url, live_port) {
         Ok(())
     } else {
-        Err("not from this window".into())
+        Err("not allowed".into())
     }
 }
 
 #[tauri::command]
 pub async fn pill_notify_permission<R: Runtime>(app: AppHandle<R>, webview: tauri::Webview<R>) -> Result<Permission, String> {
-    from_main(&webview)?;
+    checked_caller(&app, &webview)?;
     Ok(os::probe(&app).await)
 }
 
 #[tauri::command]
 pub async fn pill_notify_request_permission<R: Runtime>(app: AppHandle<R>, webview: tauri::Webview<R>) -> Result<Permission, String> {
-    from_main(&webview)?;
+    checked_caller(&app, &webview)?;
     Ok(os::request_permission(&app).await)
 }
 
 #[tauri::command]
 pub async fn pill_notify_show<R: Runtime>(app: AppHandle<R>, webview: tauri::Webview<R>, payload: DesktopNotifyRequest) -> Result<(), String> {
-    from_main(&webview)?;
+    checked_caller(&app, &webview)?;
     let notice = check(payload)?;
     if let Some(count) = notice.badge {
         set_badge(&app, count);
@@ -946,7 +977,7 @@ pub async fn pill_notify_show<R: Runtime>(app: AppHandle<R>, webview: tauri::Web
 /// let go of.
 #[tauri::command]
 pub async fn pill_notify_quick_replies<R: Runtime>(app: AppHandle<R>, webview: tauri::Webview<R>, hub_id: String) -> Result<Vec<Replied>, String> {
-    from_main(&webview)?;
+    checked_caller(&app, &webview)?;
     let hub_id = check_id("hub_id", &hub_id)?;
     Ok(lock(&app.state::<Notifier>().replies).read(&hub_id, now_ms()))
 }
@@ -954,7 +985,7 @@ pub async fn pill_notify_quick_replies<R: Runtime>(app: AppHandle<R>, webview: t
 /// The hub has these replies, or refused them for good: let go of.
 #[tauri::command]
 pub async fn pill_notify_quick_replies_done<R: Runtime>(app: AppHandle<R>, webview: tauri::Webview<R>, ids: Vec<String>) -> Result<(), String> {
-    from_main(&webview)?;
+    checked_caller(&app, &webview)?;
     let ids: Vec<String> = ids.into_iter().take(REPLIES_MOST).collect();
     lock(&app.state::<Notifier>().replies).done(&ids);
     Ok(())
@@ -962,7 +993,7 @@ pub async fn pill_notify_quick_replies_done<R: Runtime>(app: AppHandle<R>, webvi
 
 #[tauri::command]
 pub async fn pill_notify_dismiss<R: Runtime>(app: AppHandle<R>, webview: tauri::Webview<R>, collapse_id: String) -> Result<(), String> {
-    from_main(&webview)?;
+    checked_caller(&app, &webview)?;
     let key = check_id("collapse_id", &collapse_id)?;
     os::dismiss(&app, &key).await;
     Ok(())
@@ -970,7 +1001,7 @@ pub async fn pill_notify_dismiss<R: Runtime>(app: AppHandle<R>, webview: tauri::
 
 #[tauri::command]
 pub async fn pill_notify_set_badge<R: Runtime>(app: AppHandle<R>, webview: tauri::Webview<R>, count: u32) -> Result<(), String> {
-    from_main(&webview)?;
+    checked_caller(&app, &webview)?;
     set_badge(&app, count);
     Ok(())
 }
@@ -981,7 +1012,7 @@ pub async fn pill_notify_set_badge<R: Runtime>(app: AppHandle<R>, webview: tauri
 /// event cannot come between this read and what it tells.
 #[tauri::command]
 pub async fn pill_window_is_focused<R: Runtime>(app: AppHandle<R>, webview: tauri::Webview<R>) -> Result<bool, String> {
-    from_main(&webview)?;
+    checked_caller(&app, &webview)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let handle = app.clone();
     let queued = app.run_on_main_thread(move || {
@@ -1640,5 +1671,104 @@ mod tests {
             assert!(build.contains(&format!("\"{command}\"")), "build.rs does not name {command}");
             assert!(main.contains(&format!("notify::{command}")), "main.rs does not handle {command}");
         }
+    }
+
+    #[test]
+    fn only_the_main_windows_hub_page_on_the_live_port_is_answered_or_told() {
+        let live = |label: &str, url: &str, port: u16| is_live_page(label, &url.parse().unwrap(), port);
+        assert!(live("main", "http://127.0.0.1:7420/", 7420));
+        assert!(live("main", "http://127.0.0.1:7420/?x=1#/thread/a", 7420));
+        // The hub moved to another port: a page left on the one before has nothing, though Tauri's grant for it stands.
+        assert!(!live("main", "http://127.0.0.1:7420/", 7421));
+        assert!(!live("main", "http://127.0.0.1:7420/", 0), "no hub yet");
+        assert!(!live("main", "http://127.0.0.1/", 0));
+        for label in ["pop-1", "tray", "failure", "Main", ""] {
+            assert!(!live(label, "http://127.0.0.1:7420/", 7420), "{label}");
+        }
+        for url in [
+            "http://127.0.0.1:7420/sandbox/frame.html",
+            "http://127.0.0.1:7420/files/stream/abcd",
+            "http://localhost:7420/",
+            "https://127.0.0.1:7420/",
+            "http://user@127.0.0.1:7420/",
+            "tauri://localhost/index.html",
+            "blob:http://127.0.0.1:7420/0f6a1c2e-1111-4a3b-9c2d-123456789abc",
+            "about:blank",
+        ] {
+            assert!(!live("main", url, 7420), "{url}");
+        }
+    }
+
+    /// A stand-in app and its `main` window, on the page at `port`, through the changes of page `workspace` makes.
+    #[test]
+    fn a_page_that_is_over_is_refused_and_told_nothing_even_on_the_next_ones_port() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+        use tauri::Listener;
+        // The app's own permissions, as it is built with: the grant below is the real one.
+        let acl = serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/acl-manifests.json"))).unwrap();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        *context.runtime_authority_mut() = tauri::ipc::RuntimeAuthority::new(acl, Default::default());
+        let app = tauri::test::mock_builder().build(context).unwrap();
+        let app = app.handle();
+        app.manage(Notifier::new());
+        let page = |port: u16| crate::script::origin(port).parse::<tauri::Url>().unwrap();
+        let main = tauri::WebviewWindowBuilder::new(app, MAIN, tauri::WebviewUrl::External(page(7420))).build().unwrap();
+        let heard = Arc::new(AtomicUsize::new(0));
+        let hears = heard.clone();
+        main.listen(TAP_EVENT, move |_| {
+            hears.fetch_add(1, Ordering::SeqCst);
+        });
+        // Whether the window's page is answered and told, which are never apart.
+        let live = || {
+            let webview: &tauri::Webview<_> = main.as_ref();
+            let answered = checked_caller(app, webview).is_ok();
+            let by_command = tauri::async_runtime::block_on(pill_notify_set_badge(app.clone(), webview.clone(), 3));
+            assert_eq!(by_command.is_ok(), answered);
+            let before = heard.load(Ordering::SeqCst);
+            tell_page(app, TAP_EVENT, Tap { id: "ntf_1".into(), deep_link: None });
+            assert_eq!(heard.load(Ordering::SeqCst) > before, answered);
+            answered
+        };
+        let shown = |port: u16| allow_ipc(app, port).unwrap();
+
+        assert!(!live(), "no page was shown yet");
+        shown(7420);
+        assert!(live(), "the hub's page");
+        // Connecting to another device: the hub's page is over while its window is still there.
+        forget_all(app);
+        assert!(!live(), "over, on the port it was on");
+        // The app's own page, on its own port: one left on the hub's stays refused.
+        shown(7640);
+        assert!(!live(), "left on the port before");
+        main.navigate(page(7640)).unwrap();
+        assert!(live(), "the app's own page");
+        // Disconnecting: the next page is on the same port, and this one is over until it is shown.
+        forget_all(app);
+        assert!(!live(), "over, on the port of the next");
+        shown(7640);
+        assert!(live(), "the next, on the same port");
+        // Back to the Pill on this computer.
+        forget_all(app);
+        shown(7420);
+        assert!(!live(), "the app's own page, once the hub's is shown");
+        main.navigate(page(7420)).unwrap();
+        assert!(live(), "the hub's page again");
+        // A reply typed for the page that is over is not kept for the next.
+        lock(&app.state::<Notifier>().replies).keep_only_hub("hub_a");
+        forget_all(app);
+        assert!(lock(&app.state::<Notifier>().replies).for_other_hub("hub_a"));
+    }
+
+    #[test]
+    fn every_command_checks_its_caller_first_and_every_event_is_told_to_the_live_page() {
+        let src = include_str!("notify.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
+        for command in COMMANDS {
+            let body = &code[code.find(&format!("pub async fn {command}<")).expect(command)..];
+            let body = &body[body.find("{\n").unwrap() + 2..];
+            assert_eq!(body.lines().next().unwrap().trim(), "checked_caller(&app, &webview)?;", "{command}");
+        }
+        assert_eq!(code.matches(".emit_to(").count(), 1, "in `tell_page` alone");
     }
 }

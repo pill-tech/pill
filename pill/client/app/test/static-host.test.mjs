@@ -163,17 +163,13 @@ test("dist/ is what Pages needs: _headers with the security and cache headers, h
   assert.ok(!existsSync(join(DIST, "404.html")), "no 404.html: Pages serves index.html for every other path");
 });
 
-test("the desktop app's bundled pages (tauri.conf.json) keep frame-ancestors 'self', frame-src 'self' blob: and object-src 'none'", () => {
+test("the desktop app's bundled page (tauri.conf.json) names no address, frames nothing and is framed by nothing", () => {
   const conf = JSON.parse(readFileSync(resolve(here, "../../../desktop/tauri.conf.json"), "utf8"));
   const csp = Object.fromEntries(Object.entries(conf.app.security.csp).map(([d, s]) => [d, s.split(/\s+/)]));
-  // Tauri's CSP covers the pages it bundles (ui/); the app it opens from a hub is served under front.rs's headers, which
-  // its own unit test holds to frame-ancestors 'self'. Kept the same so a bundled page's blob: PDF frame (WKWebView
-  // gives it the page's frame-ancestors) is not blank either.
-  assert.deepEqual(csp["frame-ancestors"], ["'self'"]);
-  assert.ok(csp["frame-src"]?.includes("blob:") && csp["frame-src"].includes("'self'"), JSON.stringify(csp["frame-src"]));
-  // A live view in the desktop app: Browser Use's viewer and Run Cloud's viewer hosts, as on the hub's own pages.
-  assert.deepEqual(csp["frame-src"].filter((s) => /^https:/.test(s)), ["https://live.browser-use.com", "https://*.run.cloud"]);
-  assert.deepEqual(csp["object-src"], ["'none'"]);
+  // Tauri's CSP covers the page it bundles alone (ui/, "Pill could not start"); the app it opens from a hub, with its PDF
+  // frames and live views, is served under front.rs's headers, which its own unit test holds.
+  for (const d of ["frame-ancestors", "frame-src", "object-src", "form-action", "base-uri"]) assert.deepEqual(csp[d], ["'none'"], d);
+  assert.deepEqual(Object.values(csp).flat().filter((s) => /127\.0\.0\.1|localhost|^https?:|^wss?:/.test(s)), ["http://ipc.localhost"], "the shell's own IPC alone");
 });
 
 test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would mis-serve", () => {
