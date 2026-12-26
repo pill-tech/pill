@@ -9,7 +9,7 @@
 //!   says. It stops once its place loses the profile, starts its cursor
 //!   afresh on a reset, and its node forgets its state once it is removed.
 //! - What a manifest refuses (a trigger it does not have, a stream slowed
-//!   by an interval, a remote MCP server's, a filter script where it takes
+//!   by an interval, an MCP server's command, a filter script where it takes
 //!   none) is refused before the record reads it.
 //! - A gate's integration call runs on the node that keeps the profile;
 //!   nothing it found skips the run with no script run and no agent woken,
@@ -394,7 +394,7 @@ async fn what_a_manifest_refuses_is_refused_before_the_record_reads_it() {
     let cases = [
         (trigger("prs.deleted"), None, "has no trigger `prs.deleted`"),
         (json!({ "kind": "integration_trigger", "integration_id": "imessage", "profile_id": "default", "trigger_id": "messages.new", "poll_interval_secs": 60 }), None, "is a stream"),
-        (json!({ "kind": "integration_trigger", "integration_id": "notion", "profile_id": "default", "trigger_id": "pages.updated" }), None, "remote MCP server"),
+        (json!({ "kind": "integration_trigger", "integration_id": "notion", "profile_id": "default", "trigger_id": "pages.updated" }), None, "has no trigger `pages.updated`"),
         (trigger("issues.created"), Some(gate.clone()), "takes no filter script"),
         (json!({ "kind": "integration_trigger", "integration_id": "no-such-tool", "profile_id": "x", "trigger_id": "a.b" }), None, "no integration `no-such-tool`"),
     ];

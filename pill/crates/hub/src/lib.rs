@@ -114,6 +114,7 @@ pub mod limit_watch;
 pub mod local;
 pub mod mcp_proxy;
 pub mod mcp_servers;
+mod mcp_triggers;
 pub mod mentions;
 pub mod nodes;
 pub mod notifications;
@@ -1881,7 +1882,7 @@ impl Hub {
         // left behind.
         let routines = if runs_here {
             let every = Duration::from_millis(config.tick_ms.max(1)).min(Duration::from_secs(1));
-            let (routines, running) = routines::Routines::start(record.clone(), nodes.clone(), keys.clone(), clock.clone(), way.custom_plugins.clone(), every, Some((way.view_contracts.clone(), way.lines.clone())), way.offers_feature(integrations::subscriptions::FEATURE).then(|| way.subscriptions.clone()));
+            let (routines, running) = routines::Routines::start(record.clone(), nodes.clone(), keys.clone(), clock.clone(), way.custom_plugins.clone(), every, Some((way.view_contracts.clone(), way.lines.clone())), way.offers_feature(integrations::subscriptions::FEATURE).then(|| way.subscriptions.clone()), way.mcp().filter(|_| way.offers_feature(pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE)).map(|mcp| (config.data.clone(), mcp.clone())));
             for task in running {
                 stop_on_demotion.push(task.abort_handle());
                 tasks.push(task);

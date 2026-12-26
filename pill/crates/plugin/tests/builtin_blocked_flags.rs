@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use pill_plugin::integration::{AuthFlow, BlockedFlag, CapabilityTier, IntegrationManifest, RuntimeMode, TriggerParamKind};
+use pill_plugin::integration::{AuthFlow, BlockedFlag, CapabilityTier, IntegrationManifest, RuntimeMode, TriggerKind, TriggerParamKind};
 use pill_plugin::runner::{check_blocked_arg_prefixes, check_blocked_arg_substrings, check_blocked_dotted_flags, check_blocked_flag_value_suffixes, check_blocked_flags, check_blocked_flags_for_tier, check_blocked_subcommands, substitute_cursor, RunnerError};
 use serde_json::{json, Value};
 
@@ -480,6 +480,11 @@ fn the_manifests_own_calls_pass() {
         collect_args(value.get("auth").unwrap_or(&Value::Null), "auth", &mut calls);
         let mut from_standard: Vec<(String, Vec<String>)> = Vec::new();
         for trigger in &manifest.triggers {
+            // An MCP server's tool is called with JSON: no word of it to block.
+            if trigger.kind == TriggerKind::McpPoll {
+                assert!(trigger.command_args.is_empty(), "{folder}: trigger {} runs no command", trigger.id);
+                continue;
+            }
             let needs_standard = NEEDS_STANDARD.iter().find(|of| **of == (folder.as_str(), trigger.id.as_str()));
             held.extend(needs_standard);
             let calls = if needs_standard.is_some() { &mut from_standard } else { &mut calls };

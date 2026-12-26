@@ -237,6 +237,8 @@ export interface Trigger {
   every?: number;
   /** It runs only for one repository, chat or the like, which a routine must name. */
   asks?: boolean;
+  /** It polls a tool of an MCP server, which only a hub that says `integration_mcp_triggers` runs. */
+  tool?: boolean;
 }
 
 /** One step of an entry's setup, as its manifest wrote it: `copy`, a value to copy there; `url`, its page, checked where it is drawn. */

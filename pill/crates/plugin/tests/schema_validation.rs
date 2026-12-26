@@ -465,6 +465,10 @@ fn stream_trigger() -> Value {
     json!({ "kind": "stream", "id": "deploys.events", "name": "Deploy events", "command_args": ["deploys", "watch", "--json"] })
 }
 
+fn tool_trigger() -> Value {
+    json!({ "kind": "mcp_poll", "id": "items.new", "name": "New item", "tool_name": "list_items", "tool_args": { "limit": 20 }, "poll_interval_secs": 60, "dedupe_key": "id" })
+}
+
 /// Checks manifests against the schema, one change at a time.
 struct Cases<'a> {
     validator: Validator<'a>,
@@ -699,7 +703,7 @@ fn outbound_word(def: &str, word: &str) -> bool {
 fn triggers_are_outbound_only() {
     let schema = schema();
     let trigger = &schema["$defs"]["integration_trigger"];
-    assert_eq!(strings(&trigger["properties"]["kind"]["enum"]), set(&["stream", "poll"]));
+    assert_eq!(strings(&trigger["properties"]["kind"]["enum"]), set(&["stream", "poll", "mcp_poll"]));
     assert_eq!(trigger["properties"]["poll_interval_secs"]["minimum"], 5);
     // Nothing an integration, place or sandbox declares names a webhook or
     // a listener, but the shared permission they must leave false.
@@ -1341,7 +1345,25 @@ fn remote_mcps_run_no_program() {
         "/auth/flow",
         "const",
     );
-    cases.refused("a remote MCP with triggers", remote(), |m| m["triggers"] = json!([stream_trigger()]), "/triggers", "maxItems");
+    cases.refused("a remote MCP that runs a command for its trigger", remote(), |m| m["triggers"] = json!([stream_trigger()]), "/triggers/0/kind", "const");
+    cases.valid("a remote MCP whose trigger polls a tool", remote(), |m| m["triggers"] = json!([tool_trigger()]));
+    let polled = |what: &str, change: &dyn Fn(&mut Value), at: &str, keyword: &str| {
+        cases.refused(
+            what,
+            remote(),
+            |m| {
+                m["triggers"] = json!([tool_trigger()]);
+                change(&mut m["triggers"][0]);
+            },
+            at,
+            keyword,
+        );
+    };
+    polled("a tool's poll that names no tool", &|t| drop(t.as_object_mut().unwrap().remove("tool_name")), "/triggers/0", "required");
+    polled("a tool's poll with a command", &|t| t["command_args"] = json!(["list"]), "/triggers/0/command_args", "false");
+    polled("a tool's poll with a command's empty answer", &|t| t["empty_exit"] = json!({ "code": 1, "stderr_contains": "none" }), "/triggers/0/empty_exit", "false");
+    polled("a tool's poll with nothing to know an event by", &|t| drop(t.as_object_mut().unwrap().remove("dedupe_key")), "/triggers/0", "anyOf");
+    cases.refused("a command's trigger that names a tool", template(), |m| m["triggers"][0]["tool_name"] = json!("list_items"), "/triggers/0/tool_name", "false");
     cases.refused("an official remote MCP run as a CLI", template(), |m| m["tier"] = json!("official_remote_mcp"), "/runtime/mode", "const");
     cases.refused(
         "an open-source CLI run as an MCP server",
@@ -1349,6 +1371,8 @@ fn remote_mcps_run_no_program() {
         |m| {
             m["tier"] = json!("open_source_cli");
             m["runtime"]["mode"] = json!("stdio_mcp");
+            // Its triggers are a command's, which an MCP server has none of.
+            m.as_object_mut().unwrap().remove("triggers");
         },
         "/runtime/mode",
         "const",
@@ -2040,7 +2064,8 @@ fn a_non_path_positional_is_scoped_to_a_subcommand_and_only_for_a_cli() {
         cases.valid(what, template(), |m| m["runtime"]["non_path_positionals"] = rules.clone());
     }
     cases.refused("positionals on a remote MCP", remote(), |m| m["runtime"]["non_path_positionals"] = json!([rule.clone()]), "/runtime/non_path_positionals", "false");
-    cases.refused("positionals on a stdio MCP", template(), |m| { m["runtime"]["mode"] = json!("stdio_mcp"); m["runtime"]["non_path_positionals"] = json!([rule.clone()]); }, "/runtime/non_path_positionals", "false");
+    // Its triggers are a command's, which an MCP server has none of.
+    cases.refused("positionals on a stdio MCP", template(), |m| { m["runtime"]["mode"] = json!("stdio_mcp"); m.as_object_mut().unwrap().remove("triggers"); m["runtime"]["non_path_positionals"] = json!([rule.clone()]); }, "/runtime/non_path_positionals", "false");
     cases.refused("positionals everywhere", template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "allow_leading_slash": true }]), "/runtime/non_path_positionals/0", "required");
     cases.refused("an empty subcommand", template(), |m| m["runtime"]["non_path_positionals"] = json!([{ "subcommand": [] }]), "/runtime/non_path_positionals/0/subcommand", "minItems");
     for token in ["-R", "", "a b"] {
@@ -2790,6 +2815,8 @@ fn the_third_runtime_waves_fields_read_alike_in_the_schema_and_the_validator() {
     // Review 1: a stdio MCP server's tool calls are not scrubbed by it, so it is refused there too.
     cases.refused("an output redaction on a stdio MCP server", template(), |m| {
         m["runtime"]["mode"] = json!("stdio_mcp");
+        // Its triggers are a command's, which an MCP server has none of.
+        m.as_object_mut().unwrap().remove("triggers");
         m["runtime"]["output_redaction"] = json!({ "presets": ["payment_card"] });
     }, "/runtime/output_redaction", "false");
     cases.refused("a JSON check of more than 8 paths", template(), |m| m["auth"]["test_json_match"] = json!({ "a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 1, "h": 1, "i": 1 }), "/auth/test_json_match", "maxProperties");
@@ -2829,6 +2856,7 @@ fn a_secret_config_file_reads_alike_in_the_schema_and_the_validator() {
     }, at, "required");
     cases.refused("a stdio MCP server's file", template(), |m| {
         m["runtime"]["mode"] = json!("stdio_mcp");
+        m.as_object_mut().unwrap().remove("triggers");
         m["runtime"]["blocked_flags"] = json!([{ "flag": "--config" }]);
         m["profiles"]["secret_config_file"] = json!({ "flag": "--config", "entries": { "token": { "secret": "token" } } });
     }, at, "false");
@@ -2856,7 +2884,10 @@ fn isolate_home_reads_alike_in_the_schema_and_the_validator() {
         m["profiles"]["profile_env_var"] = json!("EXAMPLE_PROFILE");
     });
     cases.refused("a word for it", template(), |m| m["profiles"]["isolate_home"] = json!("yes"), at, "type");
-    cases.refused("a stdio MCP server", on(), |m| m["runtime"]["mode"] = json!("stdio_mcp"), at, "const");
+    cases.refused("a stdio MCP server", on(), |m| {
+        m["runtime"]["mode"] = json!("stdio_mcp");
+        m.as_object_mut().unwrap().remove("triggers");
+    }, at, "const");
     cases.refused("a remote MCP server", remote(), |m| m["profiles"] = json!({ "multi_profile": true, "isolation": "xdg_env", "isolate_home": true }), at, "const");
     cases.refused("a Keychain namespace", on(), |m| {
         m["profiles"]["isolation"] = json!("keychain_namespace");

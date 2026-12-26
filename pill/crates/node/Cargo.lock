@@ -3572,6 +3572,7 @@ dependencies = [
  "pill-proto",
  "pill-release",
  "pill-shim",
+ "pill-trigger-engine",
  "pill-vault-sync",
  "pill-vm-guest",
  "pill-vm-wire",
@@ -3656,6 +3657,19 @@ dependencies = [
  "pill-platform",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pill-trigger-engine"
+version = "1.0.1"
+dependencies = [
+ "pill-platform",
+ "pill-proto",
+ "regex",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
 ]
 
 [[package]]

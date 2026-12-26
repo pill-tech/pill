@@ -2,7 +2,10 @@
 //! §5, Wave C): an integration's `stream` (a long-running outbound call that
 //! prints one JSON event per line) or its `poll` (one call every interval,
 //! printing what is new since `{cursor}`), supervised here in place of a
-//! watcher's script, each event said to the hub as a watcher's line is.
+//! watcher's script, each event said to the hub as a watcher's line is. A
+//! `stdio_mcp` integration's `mcp_poll` is a poll too: one read-only tool of
+//! its server, called on this machine ([`McpHost::poll_tool`]). What a poll
+//! comes to is `pill_trigger_engine`'s, the same in the hub.
 //!
 //! - **Nothing listens.** A trigger is outbound only; a webhook is never
 //!   one. The hub sends a trigger only to the node that keeps its profile,
@@ -51,769 +54,31 @@
 //!   limited (`429`, `Retry-After`) waits as it was told and says it waits,
 //!   no failure of its own. Stopped, its whole process group ends.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pill_proto::integrations_exec::{check_trigger_params, substitute_trigger_args, trigger_items_path_ok, whole_value_pattern, EscapeOptions, IntegrationOp, IntegrationResult, IntegrationRunOutput, IntegrationRunSpec, TriggerOrder, EXEC_OUTPUT_MOST};
+use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, IntegrationRunOutput, IntegrationRunSpec, EXEC_OUTPUT_MOST};
 use pill_proto::wire::{IntegrationTriggerRun, RoutineWatchSpec};
-use pill_proto::{
-    dedupe_id, json_path, normalize_trigger_event, parse_poll_items, retry_after_secs, says_rate_limited, Millis, NormalizedTriggerEvent, RoutineWatchReport, TriggerRunKind, DEBOUNCE_MAX_MS, ROUTINE_ERROR_MAX,
-    TRIGGER_ITEMS_PER_POLL_MAX, TRIGGER_FIELDS_MAX, TRIGGER_KEY_MAX, TRIGGER_POLL_TIMEOUT_MS, TRIGGER_RETRY_AFTER_MOST_SECS, TRIGGER_SEEN_MAX, WATCH_BACKOFF_MAX_MS, ROUTINE_PAYLOAD_MAX,
-};
-use rusqlite::{params, Connection, OptionalExtension};
-use sha2::{Digest, Sha256};
+use pill_proto::{says_rate_limited, RoutineWatchReport, TriggerRunKind, DEBOUNCE_MAX_MS, ROUTINE_ERROR_MAX, TRIGGER_ITEMS_PER_POLL_MAX, TRIGGER_POLL_TIMEOUT_MS};
+/// What is kept, read and passed on: the engine the hub runs hosted servers'
+/// triggers with too.
+pub use pill_trigger_engine::*;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::{error_text, terminate_process_group_within, wait_stop, Batch, ChildEnd, Inner, LineReader, Redactor, Says, StopHow, PARKED_NOTICE};
+use super::{error_text, terminate_process_group_within, wait_stop, ChildEnd, Inner, LineReader, Redactor, Says, StopHow};
 use crate::integrations::{wacli, Clipboard, Runner, TriggerStream};
+use crate::mcp_host::McpHost;
 use crate::node::now_ms;
 use crate::tasks::AbortOnDrop;
 
-/// The file a node keeps its triggers' cursors and seen ids in, under its
-/// data folder.
-pub const DB_FILE: &str = "integration_triggers.db";
-/// A trigger's state unused this long (its routine removed while the node
-/// was away, or never run again) is forgotten when the node starts.
-pub const STATE_UNUSED_MS: Millis = 90 * 24 * 60 * 60 * 1_000;
 /// The longest line of a stream read whole; a longer one is passed over
 /// (as JSON cut short it could not be read).
 pub const STREAM_LINE_MAX: usize = 1024 * 1024;
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS triggers (
-    routine TEXT NOT NULL,
-    integration TEXT NOT NULL,
-    profile TEXT NOT NULL,
-    trigger TEXT NOT NULL,
-    epoch TEXT NOT NULL DEFAULT '',
-    cursor TEXT,
-    primed INTEGER NOT NULL DEFAULT 0,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (routine, integration, profile, trigger)
-);
-CREATE TABLE IF NOT EXISTS seen (
-    routine TEXT NOT NULL,
-    integration TEXT NOT NULL,
-    profile TEXT NOT NULL,
-    trigger TEXT NOT NULL,
-    item TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    PRIMARY KEY (routine, integration, profile, trigger, item)
-);
-CREATE INDEX IF NOT EXISTS seen_order ON seen (routine, integration, profile, trigger, seq);
-CREATE TABLE IF NOT EXISTS state_snapshots (
-    routine TEXT NOT NULL,
-    integration TEXT NOT NULL,
-    profile TEXT NOT NULL,
-    trigger TEXT NOT NULL,
-    item TEXT NOT NULL,
-    fields TEXT NOT NULL,
-    PRIMARY KEY (routine, integration, profile, trigger, item)
-);
-";
-/// The tables that hold what a trigger keeps beside its own row.
-const KEPT_TABLES: [&str; 2] = ["seen", "state_snapshots"];
-/// The most things one poll for a change of state tells apart, so the most a
-/// trigger keeps the last state of.
-pub const TRIGGER_SNAPSHOTS_MAX: usize = 1_000;
-
-// ------------------------------------------------------------------ state
-
-/// Whose state it is: one routine's trigger on one profile.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TriggerKey {
-    pub routine: String,
-    pub integration: String,
-    pub profile: String,
-    pub trigger: String,
-}
-
-impl TriggerKey {
-    pub fn of(routine: &str, run: &IntegrationTriggerRun) -> TriggerKey {
-        TriggerKey { routine: routine.to_owned(), integration: run.integration_id.clone(), profile: run.profile_id.clone(), trigger: run.trigger_id.clone() }
-    }
-}
-
-/// A trigger's state as it starts.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TriggerState {
-    /// Where it stopped reading, when it has.
-    pub cursor: Option<String>,
-    /// Whether it has taken note of what was there once: a poll that has
-    /// not yet passes nothing on.
-    pub primed: bool,
-}
-
-/// The node's triggers' cursors and seen ids, durably: one SQLite file,
-/// `0600`, written ahead (WAL).
-pub struct TriggerStore {
-    conn: Mutex<Connection>,
-}
-
-impl std::fmt::Debug for TriggerStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TriggerStore").finish_non_exhaustive()
-    }
-}
-
-fn sql(err: rusqlite::Error) -> String {
-    format!("the trigger's state could not be kept: {err}")
-}
-
-/// A file of the store, owner-only (`0600`; the owner-only access list on
-/// Windows), never through a link.
-fn private_file(path: &Path, create: bool) -> Result<(), String> {
-    use pill_platform::storage::{OsStorage, PrivateStorage};
-    let plain = |meta: &std::fs::Metadata| !meta.file_type().is_symlink() && meta.is_file();
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if !plain(&meta) => return Err("the trigger's state is not a plain file".into()),
-        Ok(_) => {}
-        Err(_) if create => match OsStorage.create_file_private(path) {
-            Ok(_) => {}
-            // Made meanwhile: a plain file is kept as found, as above.
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                if !std::fs::symlink_metadata(path).is_ok_and(|meta| plain(&meta)) {
-                    return Err("the trigger's state is not a plain file".into());
-                }
-            }
-            Err(err) => return Err(format!("the trigger's state could not be made: {err}")),
-        },
-        Err(_) => return Ok(()),
-    }
-    OsStorage.make_file_private(path).map_err(|err| format!("the trigger's state could not be kept private: {err}"))
-}
-
-impl TriggerStore {
-    /// `<data>/integration_triggers.db`.
-    pub fn path(data: &Path) -> PathBuf {
-        data.join(DB_FILE)
-    }
-
-    /// Opens (or makes) the store in a node's data folder: the file and its
-    /// journal `0600`, never through a link.
-    pub fn open(data: &Path) -> Result<TriggerStore, String> {
-        std::fs::create_dir_all(data).map_err(|err| format!("the node's data folder could not be made: {err}"))?;
-        let path = Self::path(data);
-        private_file(&path, true)?;
-        let conn = Connection::open(&path).map_err(sql)?;
-        conn.busy_timeout(Duration::from_secs(5)).map_err(sql)?;
-        let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)).map_err(sql)?;
-        // Durable at each checkpoint, not each line: WAL keeps it whole
-        // across a crash of the node, and a stream's lines never wait on an
-        // fsync each.
-        conn.pragma_update(None, "synchronous", "NORMAL").map_err(sql)?;
-        conn.execute_batch(SCHEMA).map_err(sql)?;
-        for suffix in ["-wal", "-shm"] {
-            let mut journal = path.clone().into_os_string();
-            journal.push(suffix);
-            private_file(Path::new(&journal), false)?;
-        }
-        Ok(TriggerStore { conn: Mutex::new(conn) })
-    }
-
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// A trigger about to run: its state, started afresh when the reset
-    /// mark (`epoch`) differs from the one kept or none is kept. What the
-    /// routine kept for another trigger or profile is forgotten.
-    pub fn start(&self, key: &TriggerKey, epoch: &str, now: Millis) -> Result<TriggerState, String> {
-        let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
-        for table in ["triggers"].into_iter().chain(KEPT_TABLES) {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE routine = ?1 AND NOT (integration = ?2 AND profile = ?3 AND trigger = ?4)"),
-                params![key.routine, key.integration, key.profile, key.trigger],
-            )
-            .map_err(sql)?;
-        }
-        let kept: Option<(String, Option<String>, bool)> = tx
-            .query_row(
-                "SELECT epoch, cursor, primed FROM triggers WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-                params![key.routine, key.integration, key.profile, key.trigger],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)),
-            )
-            .optional()
-            .map_err(sql)?;
-        let state = match kept {
-            Some((kept_epoch, cursor, primed)) if kept_epoch == epoch => {
-                tx.execute(
-                    "UPDATE triggers SET updated_at = ?5 WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-                    params![key.routine, key.integration, key.profile, key.trigger, now],
-                )
-                .map_err(sql)?;
-                TriggerState { cursor, primed }
-            }
-            _ => {
-                for table in KEPT_TABLES {
-                    tx.execute(
-                        &format!("DELETE FROM {table} WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4"),
-                        params![key.routine, key.integration, key.profile, key.trigger],
-                    )
-                    .map_err(sql)?;
-                }
-                tx.execute(
-                    "INSERT OR REPLACE INTO triggers (routine, integration, profile, trigger, epoch, cursor, primed, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, ?6)",
-                    params![key.routine, key.integration, key.profile, key.trigger, epoch, now],
-                )
-                .map_err(sql)?;
-                TriggerState::default()
-            }
-        };
-        tx.commit().map_err(sql)?;
-        Ok(state)
-    }
-
-    /// The mark what is kept for a trigger is under, if anything is.
-    pub fn kept_epoch(&self, key: &TriggerKey) -> Result<Option<String>, String> {
-        self.conn()
-            .query_row(
-                "SELECT epoch FROM triggers WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-                params![key.routine, key.integration, key.profile, key.trigger],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql)
-    }
-
-    /// All that is kept under `from` with the mark `from_epoch` becomes
-    /// `to`'s, in place of whatever `to` had, under the mark `epoch`: whether
-    /// there was any. Under another mark it reads something else, and stays.
-    pub fn move_state(&self, from: &TriggerKey, from_epoch: &str, to: &TriggerKey, epoch: &str, now: Millis) -> Result<bool, String> {
-        if from == to {
-            return Ok(false);
-        }
-        let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
-        let kept: Option<String> = tx
-            .query_row(
-                "SELECT epoch FROM triggers WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-                params![from.routine, from.integration, from.profile, from.trigger],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql)?;
-        if kept.as_deref() != Some(from_epoch) {
-            return Ok(false);
-        }
-        for table in ["triggers"].into_iter().chain(KEPT_TABLES) {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4"),
-                params![to.routine, to.integration, to.profile, to.trigger],
-            )
-            .map_err(sql)?;
-            tx.execute(
-                &format!("UPDATE {table} SET routine = ?5, integration = ?6, profile = ?7, trigger = ?8 WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4"),
-                params![from.routine, from.integration, from.profile, from.trigger, to.routine, to.integration, to.profile, to.trigger],
-            )
-            .map_err(sql)?;
-        }
-        tx.execute(
-            "UPDATE triggers SET epoch = ?5, updated_at = ?6 WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-            params![to.routine, to.integration, to.profile, to.trigger, epoch, now],
-        )
-        .map_err(sql)?;
-        tx.commit().map_err(sql)?;
-        Ok(true)
-    }
-
-    /// Whether an item was passed on (or noted) already.
-    pub fn is_seen(&self, key: &TriggerKey, item: &str) -> Result<bool, String> {
-        self.conn()
-            .query_row(
-                "SELECT 1 FROM seen WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4 AND item = ?5",
-                params![key.routine, key.integration, key.profile, key.trigger, item],
-                |_| Ok(()),
-            )
-            .optional()
-            .map(|found| found.is_some())
-            .map_err(sql)
-    }
-
-    /// What a run read, kept in one transaction before any of it is passed
-    /// on: the cursor it moved to (none: where it was), the items it saw
-    /// (each at most [`TRIGGER_KEY_MAX`] bytes), and whether it has caught
-    /// up (`primed`; once it has, it stays so until a reset). Past
-    /// [`TRIGGER_SEEN_MAX`] items the oldest are forgotten.
-    pub fn record(&self, key: &TriggerKey, cursor: Option<&str>, items: &[String], primed: bool, now: Millis) -> Result<(), String> {
-        let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
-        let changed = tx
-            .execute(
-                "UPDATE triggers SET cursor = COALESCE(?5, cursor), primed = MAX(primed, ?7), updated_at = ?6 WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-                params![key.routine, key.integration, key.profile, key.trigger, cursor, now, i64::from(primed)],
-            )
-            .map_err(sql)?;
-        if changed == 0 {
-            tx.execute(
-                "INSERT INTO triggers (routine, integration, profile, trigger, epoch, cursor, primed, updated_at) VALUES (?1, ?2, ?3, ?4, '', ?5, ?7, ?6)",
-                params![key.routine, key.integration, key.profile, key.trigger, cursor, now, i64::from(primed)],
-            )
-            .map_err(sql)?;
-        }
-        let mut seq: i64 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM seen WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-                params![key.routine, key.integration, key.profile, key.trigger],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        for item in items.iter().filter(|item| !item.is_empty() && item.len() <= TRIGGER_KEY_MAX) {
-            seq += 1;
-            tx.execute(
-                "INSERT OR IGNORE INTO seen (routine, integration, profile, trigger, item, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![key.routine, key.integration, key.profile, key.trigger, item, seq],
-            )
-            .map_err(sql)?;
-        }
-        tx.execute(
-            "DELETE FROM seen WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4 AND seq <= (
-                SELECT seq FROM seen WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4 ORDER BY seq DESC LIMIT 1 OFFSET ?5)",
-            params![key.routine, key.integration, key.profile, key.trigger, TRIGGER_SEEN_MAX as i64],
-        )
-        .map_err(sql)?;
-        tx.commit().map_err(sql)
-    }
-
-    /// How many items are kept as seen for a trigger.
-    pub fn seen_count(&self, key: &TriggerKey) -> Result<usize, String> {
-        self.conn()
-            .query_row(
-                "SELECT COUNT(*) FROM seen WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-                params![key.routine, key.integration, key.profile, key.trigger],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|n| usize::try_from(n).unwrap_or(0))
-            .map_err(sql)
-    }
-
-    /// The watched fields of each thing a poll for a change of state read
-    /// last, by its key.
-    pub fn snapshots(&self, key: &TriggerKey) -> Result<BTreeMap<String, WatchedFields>, String> {
-        let conn = self.conn();
-        let mut read = conn.prepare("SELECT item, fields FROM state_snapshots WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4").map_err(sql)?;
-        let rows = read
-            .query_map(params![key.routine, key.integration, key.profile, key.trigger], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-            .map_err(sql)?;
-        rows.map(|row| {
-            let (item, fields) = row.map_err(sql)?;
-            let fields = serde_json::from_str(&fields).map_err(|err| format!("the state read last could not be read back: {err}"))?;
-            Ok((item, fields))
-        })
-        .collect()
-    }
-
-    /// What a poll for a change of state read, kept in one transaction
-    /// before any of it is passed on: the fields of each thing that is new
-    /// or changed, those no longer there forgotten, and that the first poll
-    /// is behind it.
-    pub fn record_snapshots(&self, key: &TriggerKey, changed: &[(String, &WatchedFields)], gone: &[String], now: Millis) -> Result<(), String> {
-        let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
-        let changed_row = tx.execute(
-            "UPDATE triggers SET primed = 1, updated_at = ?5 WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4",
-            params![key.routine, key.integration, key.profile, key.trigger, now],
-        )
-        .map_err(sql)?;
-        if changed_row == 0 {
-            tx.execute(
-                "INSERT INTO triggers (routine, integration, profile, trigger, epoch, cursor, primed, updated_at) VALUES (?1, ?2, ?3, ?4, '', NULL, 1, ?5)",
-                params![key.routine, key.integration, key.profile, key.trigger, now],
-            )
-            .map_err(sql)?;
-        }
-        for item in gone {
-            tx.execute(
-                "DELETE FROM state_snapshots WHERE routine = ?1 AND integration = ?2 AND profile = ?3 AND trigger = ?4 AND item = ?5",
-                params![key.routine, key.integration, key.profile, key.trigger, item],
-            )
-            .map_err(sql)?;
-        }
-        for (item, fields) in changed {
-            let fields = serde_json::to_string(fields).map_err(|err| format!("the state could not be written: {err}"))?;
-            tx.execute(
-                "INSERT OR REPLACE INTO state_snapshots (routine, integration, profile, trigger, item, fields) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![key.routine, key.integration, key.profile, key.trigger, item, fields],
-            )
-            .map_err(sql)?;
-        }
-        tx.commit().map_err(sql)
-    }
-
-    /// Everything kept for a routine, gone (it was removed): how many of
-    /// its triggers' states there were.
-    pub fn clear_routine(&self, routine: &str) -> Result<u32, String> {
-        let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
-        let removed = tx.execute("DELETE FROM triggers WHERE routine = ?1", params![routine]).map_err(sql)?;
-        for table in KEPT_TABLES {
-            tx.execute(&format!("DELETE FROM {table} WHERE routine = ?1"), params![routine]).map_err(sql)?;
-        }
-        tx.commit().map_err(sql)?;
-        Ok(u32::try_from(removed).unwrap_or(u32::MAX))
-    }
-
-    /// States unused since before `now - STATE_UNUSED_MS`, gone.
-    pub fn prune_unused(&self, now: Millis) -> Result<u32, String> {
-        let mut conn = self.conn();
-        let tx = conn.transaction().map_err(sql)?;
-        let removed = tx.execute("DELETE FROM triggers WHERE updated_at < ?1", params![now - STATE_UNUSED_MS]).map_err(sql)?;
-        for table in KEPT_TABLES {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE NOT EXISTS (SELECT 1 FROM triggers t WHERE t.routine = {table}.routine AND t.integration = {table}.integration AND t.profile = {table}.profile AND t.trigger = {table}.trigger)"),
-                [],
-            )
-            .map_err(sql)?;
-        }
-        tx.commit().map_err(sql)?;
-        Ok(u32::try_from(removed).unwrap_or(u32::MAX))
-    }
-}
-
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// How an event is known when it is seen again: its id (the manifest's
-/// `dedupe_key`; hashed when it would not fit [`TRIGGER_KEY_MAX`], so a
-/// long id is still kept and never passed on twice), else its payload's
-/// hash.
-pub fn seen_key(event: &NormalizedTriggerEvent) -> String {
-    match &event.item_id {
-        Some(id) => id_key(id),
-        None => format!("sha256:{}", sha256_hex(&serde_json::to_string(&event.payload).unwrap_or_default())),
-    }
-}
-
-/// How a thing with an id is known, within [`TRIGGER_KEY_MAX`].
-fn id_key(id: &str) -> String {
-    let key = format!("id:{id}");
-    if key.len() <= TRIGGER_KEY_MAX { key } else { format!("idsha256:{}", sha256_hex(id)) }
-}
-
-/// A cursor a later run may be given: never one read as a flag, nor one
-/// naming a path a call held in its sandbox is refused, under the run's own
-/// switches and this machine's OS (`opts`,
-/// [`pill_proto::integrations_exec::escapes_with`]: a bare `$NAME` where the
-/// manifest blocks one, a drive-relative `C:x` or bare `%NAME%` on
-/// Windows): kept, it would have every later poll refused until a reset.
-fn cursor_ok(cursor: &str, opts: EscapeOptions) -> bool {
-    !cursor.is_empty()
-        && !cursor.starts_with('-')
-        && cursor.len() <= TRIGGER_KEY_MAX
-        && !cursor.chars().any(char::is_control)
-        && !pill_proto::integrations_exec::escapes_with(cursor, opts)
-}
-
-/// What a trigger run's cursors are held to: its manifest's switches, on
-/// this machine's OS.
-fn cursor_options(run: &IntegrationTriggerRun) -> EscapeOptions {
-    EscapeOptions::of_run_on(&run.run, cfg!(windows))
-}
-
-/// Whether a parameter's value is, whole, what its `pattern` says: the
-/// engine the hub's check runs too (linear in time, its size bounded).
-fn param_matches(pattern: &str, value: &str) -> Result<bool, String> {
-    let compiled = |text: &str| regex::RegexBuilder::new(text).size_limit(1 << 20).build().map_err(|err| err.to_string());
-    compiled(pattern)?;
-    Ok(compiled(&whole_value_pattern(pattern))?.is_match(value))
-}
-
-/// What a trigger asks beyond its command, held here to the rules the hub
-/// held it to: its parameters, its filter, and the fields whose change it
-/// watches.
-fn check_run(run: &IntegrationTriggerRun) -> Result<(), String> {
-    check_trigger_params(&run.param_specs, &run.params, cursor_options(run), &param_matches)?;
-    if let Some(filter) = &run.match_filter {
-        filter.validate()?;
-    }
-    if run.shared && run.match_filter.is_some() {
-        return Err("a trigger several listen to passes every event on: its filters are the hub's to read".into());
-    }
-    if run.diff_fields.is_empty() {
-        return Ok(());
-    }
-    if run.kind != TriggerRunKind::Poll || pages_by_cursor(run) {
-        return Err("only a poll with no {cursor} watches for a change of state".into());
-    }
-    if run.diff_fields.len() > TRIGGER_FIELDS_MAX || !run.diff_fields.iter().all(|field| trigger_items_path_ok(field)) {
-        return Err(format!("the fields a poll watches are at most {TRIGGER_FIELDS_MAX} dotted paths of letters, digits, `_` and `-`"));
-    }
-    Ok(())
-}
-
-/// The arguments of one run: the trigger's own, its parameters and where it
-/// stopped reading filled in. Checked again each time, before anything runs.
-fn args_of(run: &IntegrationTriggerRun, cursor: &str) -> Result<Vec<String>, String> {
-    check_trigger_params(&run.param_specs, &run.params, cursor_options(run), &param_matches)?;
-    substitute_trigger_args(&run.run.argv, cursor, &run.params, &run.param_specs)
-}
-
-/// The mark a trigger's state is kept under: the routine's last reset, and,
-/// where it sets parameters, watches a state or knows an event by several
-/// fields, what it reads. Another
-/// repository's cursor, or another flight's state, is never read as this
-/// one's: the state starts afresh. One with none of them keeps the mark it always
-/// had, so nothing kept before is lost.
-fn state_epoch(run: &IntegrationTriggerRun) -> String {
-    if run.params.is_empty() && run.diff_fields.is_empty() && !run.dedupe_key.as_deref().is_some_and(pill_proto::is_composite_key) {
-        return run.cursor_epoch.clone();
-    }
-    let reads = serde_json::json!([run.cursor_epoch, run.params, run.diff_fields, run.items_path, run.dedupe_key]);
-    format!("{}#{}", run.cursor_epoch, sha256_hex(&reads.to_string()))
-}
-
-/// Takes over what the watchers a trigger goes on from kept
-/// ([`IntegrationTriggerRun::adopt`]): the cursor, the seen items and the
-/// state read last of the oldest that still has them, where it read the very
-/// same thing. Whether there was any: none once it was done, and what
-/// `routine` keeps of its own stands.
-pub(super) fn adopt(store: &TriggerStore, routine: &str, run: &IntegrationTriggerRun) -> Result<bool, String> {
-    let to = TriggerKey::of(routine, run);
-    for from in &run.adopt {
-        let was = TriggerKey { routine: from.routine.clone(), profile: from.profile_id.clone(), ..to.clone() };
-        let mark = state_epoch(&IntegrationTriggerRun { cursor_epoch: from.cursor_epoch.clone(), ..run.clone() });
-        if was == to {
-            // It ran under this very id before, and never left it here.
-            if store.kept_epoch(&to)?.as_deref() == Some(mark.as_str()) {
-                return Ok(false);
-            }
-        } else if store.move_state(&was, &mark, &to, &state_epoch(run), now_ms())? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Whether the routine asked for an event like this one.
-fn wanted(run: &IntegrationTriggerRun, event: &NormalizedTriggerEvent) -> bool {
-    run.match_filter.as_ref().is_none_or(|filter| filter.matches(event))
-}
-
-/// The most polls a `{cursor}` trigger runs to catch up before it passes
-/// anything on: past it, it takes what it has seen as caught up.
-pub const TRIGGER_PRIME_POLLS_MAX: u32 = 50;
-/// The most polls one after another that fail before a poller is parked,
-/// however far apart they come.
-pub const POLL_CRASH_CONSECUTIVE: u32 = 5;
-
-/// How a run's items are taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Taking {
-    /// Caught up: what is new is passed on.
-    Live,
-    /// Catching up: what is there is noted, nothing passed on. `settle`:
-    /// this run counts as caught up whatever it finds (a trigger with no
-    /// `{cursor}` sees its whole window at once; or the catch-up's cap).
-    Priming { settle: bool },
-}
-
-/// Whether a trigger's arguments read where it stopped (`{cursor}`): it
-/// then pages through what is there before it is caught up.
-pub fn pages_by_cursor(run: &IntegrationTriggerRun) -> bool {
-    run.run.argv.iter().any(|arg| arg.contains(pill_proto::integrations_exec::CURSOR_PLACEHOLDER))
-}
-
-/// What one run read, kept before it is passed on: the events not seen
-/// before (each one JSON line, [`NormalizedTriggerEvent::line`]), with the
-/// cursor moved to the last that says one. While it catches up
-/// ([`Taking::Priming`]) nothing is passed on, and it is caught up once a
-/// run finds nothing it had not seen (or `settle`). An event the routine's
-/// filter does not match is noted as seen all the same, and not passed on.
-/// Whether it is caught up now comes back with the lines.
-pub fn take_items(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, items: Vec<serde_json::Value>, taking: Taking, now: Millis) -> Result<(Vec<String>, bool), String> {
-    let mut lines = Vec::new();
-    let mut fresh: Vec<String> = Vec::new();
-    let mut cursor: Option<String> = None;
-    let opts = cursor_options(run);
-    for item in items.into_iter().take(TRIGGER_ITEMS_PER_POLL_MAX) {
-        let event = normalize_trigger_event(&run.integration_id, &run.profile_id, &run.trigger_id, run.cursor_field.as_deref(), run.dedupe_key.as_deref(), item, now);
-        if let Some(at) = event.cursor.as_deref().filter(|c| cursor_ok(c, opts)) {
-            cursor = Some(at.to_owned());
-        }
-        let known = seen_key(&event);
-        if fresh.contains(&known) || store.is_seen(key, &known)? {
-            continue;
-        }
-        fresh.push(known);
-        if wanted(run, &event) {
-            lines.push(event.line_keeping(&run.keep_fields));
-        }
-    }
-    let caught_up = match taking {
-        Taking::Live => true,
-        Taking::Priming { settle } => settle || fresh.is_empty(),
-    };
-    store.record(key, cursor.as_deref(), &fresh, caught_up, now)?;
-    Ok((if taking == Taking::Live { lines } else { Vec::new() }, caught_up))
-}
-
-// -------------------------------------------------------- a change of state
-
-/// The watched fields of one thing, by their dotted paths: null for one that
-/// is not there.
-pub type WatchedFields = BTreeMap<String, serde_json::Value>;
-
-/// What a poll for a change of state printed.
-#[derive(Clone, Debug, PartialEq)]
-pub enum StateRead {
-    /// Nothing at all: it says nothing of the state.
-    Nothing,
-    /// The one thing it watches: an object, or null for nothing now (no
-    /// ride in progress; a list that is empty).
-    One(serde_json::Value),
-    /// Several, told apart by the trigger's `dedupe_key`.
-    Many(Vec<serde_json::Value>),
-}
-
-/// The key the one thing a [`StateRead::One`] watches is kept under. Never
-/// one an id gives ([`id_key`]).
-const ONE: &str = "";
-
-/// Reads what a poll for a change of state printed: one JSON value, or the
-/// one at `items_path` in the object it printed. A path that is not there,
-/// or a value that is no object, null or array of objects, is an error: a
-/// failed read is never taken for a state. The quiet ending its manifest
-/// names (`empty_exit`) says it found nothing, as null does.
-pub fn read_state(out: &IntegrationRunOutput, run: &IntegrationTriggerRun) -> Result<StateRead, PollMiss> {
-    let text = match poll_stdout(out, run)? {
-        Some(text) if text.trim().is_empty() => return Ok(StateRead::Nothing),
-        Some(text) => text.trim(),
-        None => return Ok(StateRead::One(serde_json::Value::Null)),
-    };
-    let printed: serde_json::Value = serde_json::from_str(text).map_err(|err| PollMiss::Failed(format!("the poll printed something that is not one JSON value: {err}")))?;
-    let state = match run.items_path.as_deref() {
-        None => printed,
-        Some(path) => at_items_path(printed, path).map_err(PollMiss::Failed)?,
-    };
-    match state {
-        serde_json::Value::Object(_) | serde_json::Value::Null => Ok(StateRead::One(state)),
-        serde_json::Value::Array(items) => match items.iter().position(|item| !item.is_object()) {
-            Some(at) => Err(PollMiss::Failed(format!("item {at} of what the poll printed is not a JSON object"))),
-            None => Ok(StateRead::Many(items)),
-        },
-        _ => Err(PollMiss::Failed("what the poll printed is neither a JSON object, null nor an array of objects".into())),
-    }
-}
-
-/// What changed since the poll before, kept before it is passed on: one
-/// event for each thing, `{change, previous, current, changed_fields,
-/// snapshot}`. The first poll (`primed` false) only takes note. Of the one
-/// thing a state is, a watched field that is not what it was is a change
-/// (`changed`). Of a list, each item is told apart by its `dedupe_key`: one
-/// with a watched field that changed, one not there before (`added`,
-/// `previous` null) and one no longer there (`removed`, `current` null).
-/// Nothing printed says nothing of the state: no item is removed by it, and
-/// a first poll that prints nothing has taken note of nothing, so the next
-/// is still the first.
-/// More changes than one poll passes on ([`TRIGGER_ITEMS_PER_POLL_MAX`])
-/// are found again by the next. A change the routine's filter does not
-/// match is kept all the same, and not passed on.
-pub fn take_state(store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, read: StateRead, primed: bool, now: Millis) -> Result<Vec<String>, String> {
-    let before = store.snapshots(key)?;
-    // Null where a list was: a program that writes an empty one so.
-    let read = match read {
-        StateRead::One(serde_json::Value::Null) if before.keys().any(|known| known != ONE) => StateRead::Many(Vec::new()),
-        read => read,
-    };
-    let mut things: Vec<(String, Option<String>, serde_json::Value)> = Vec::new();
-    let mut present = BTreeSet::new();
-    let listed = matches!(read, StateRead::Many(_));
-    match read {
-        StateRead::Nothing => return Ok(Vec::new()),
-        StateRead::One(state) => {
-            present.insert(ONE.to_owned());
-            things.push((ONE.to_owned(), run.dedupe_key.as_deref().and_then(|path| dedupe_id(&state, path)), state));
-        }
-        StateRead::Many(items) => {
-            if items.len() > TRIGGER_SNAPSHOTS_MAX {
-                return Err(format!("the poll printed {} things to watch, and a trigger watches at most {TRIGGER_SNAPSHOTS_MAX}", items.len()));
-            }
-            let path = run.dedupe_key.as_deref().ok_or("the poll printed an array, and its trigger names no dedupe_key to tell its items apart")?;
-            for (at, item) in items.into_iter().enumerate() {
-                let id = dedupe_id(&item, path).ok_or_else(|| format!("item {at} of what the poll printed has no `{path}` to tell it apart"))?;
-                let known = id_key(&id);
-                // Listed twice: the first is it.
-                if present.insert(known.clone()) {
-                    things.push((known, Some(id), item));
-                }
-            }
-        }
-    }
-    let watched: Vec<WatchedFields> = things.iter().map(|(_, _, state)| run.diff_fields.iter().map(|field| (field.clone(), json_path(state, field).cloned().unwrap_or_default())).collect()).collect();
-    let mut lines = Vec::new();
-    let mut say = |id: Option<String>, change: &str, previous: Option<&WatchedFields>, current: Option<&WatchedFields>, changed_fields: Vec<&String>, snapshot: &serde_json::Value| {
-        let payload = serde_json::json!({ "change": change, "previous": previous, "current": current, "changed_fields": changed_fields, "snapshot": snapshot });
-        let mut event = normalize_trigger_event(&run.integration_id, &run.profile_id, &run.trigger_id, None, None, payload, now);
-        event.item_id = id;
-        if wanted(run, &event) {
-            lines.push(state_line(event, &run.keep_fields));
-        }
-        lines.len() < TRIGGER_ITEMS_PER_POLL_MAX
-    };
-    let mut room = true;
-    let mut gone = Vec::new();
-    for (known, previous) in before.iter().filter(|(known, _)| !present.contains(*known)) {
-        // What it was before it was a list (or one thing) is no item.
-        if primed && listed && known != ONE {
-            if !room {
-                break;
-            }
-            let had = previous.iter().filter(|(_, value)| !value.is_null()).map(|(field, _)| field).collect();
-            // An id kept by its hash is not known again.
-            room = say(known.strip_prefix("id:").map(str::to_owned), "removed", Some(previous), None, had, &serde_json::Value::Null);
-        }
-        gone.push(known.clone());
-    }
-    let mut changed = Vec::new();
-    for ((known, id, state), current) in things.iter().zip(&watched) {
-        let previous = before.get(known);
-        let kept = as_kept(current)?;
-        if previous == Some(&kept) {
-            continue;
-        }
-        let changed_fields: Vec<&String> = kept.iter().filter(|(field, value)| previous.and_then(|p| p.get(*field)).unwrap_or(&serde_json::Value::Null) != *value).filter_map(|(field, _)| current.get_key_value(field)).map(|(field, _)| field).collect();
-        let change = if listed && previous.is_none() { "added" } else { "changed" };
-        if primed && (change == "added" || !changed_fields.is_empty()) {
-            if !room {
-                break;
-            }
-            room = say(id.clone(), change, previous, Some(current), changed_fields, state);
-        }
-        changed.push((known.clone(), current));
-    }
-    if !primed || !changed.is_empty() || !gone.is_empty() {
-        store.record_snapshots(key, &changed, &gone, now)?;
-    }
-    Ok(lines)
-}
-
-/// Watched fields as they read back once kept: written as JSON and read
-/// again. What is kept is compared with this, never with the fields as they
-/// were printed: unless serde_json is built with `float_roundtrip`, some
-/// numbers read back a hair off, and would be a change at every poll.
-fn as_kept(fields: &WatchedFields) -> Result<WatchedFields, String> {
-    serde_json::to_string(fields).and_then(|text| serde_json::from_str(&text)).map_err(|err| format!("the state could not be written: {err}"))
-}
-
-/// A change's line: one too long to pass on whole goes without its
-/// `snapshot` (`snapshot_dropped`), so what changed still reaches the
-/// routine; of one the hub reads the filters of, the snapshot's own `keep`
-/// fields stay.
-fn state_line(mut event: NormalizedTriggerEvent, keep: &[String]) -> String {
-    if serde_json::to_string(&event).is_ok_and(|text| text.len() > ROUTINE_PAYLOAD_MAX) {
-        let of_snapshot: Vec<String> = keep.iter().filter(|field| field.starts_with("snapshot.")).cloned().collect();
-        let mut left = pill_proto::picked_fields(&event.payload, &of_snapshot);
-        event.payload["snapshot"] = left["snapshot"].take();
-        event.payload["snapshot_dropped"] = true.into();
-    }
-    event.line_keeping(keep)
-}
 
 // ------------------------------------------------------------ supervision
 
@@ -824,14 +89,12 @@ fn runner_for(data: &Path) -> Runner {
     Runner { data: data.to_path_buf(), path: crate::connections::path_with_more(std::env::var_os("PATH").unwrap_or_default(), &home), clipboard: Clipboard::Unavailable, mcp: None }
 }
 
-/// Failures one after another, for a crash: within the crash window of the
-/// first, and how many restarts it has waited out.
+/// A stream's failures one after another, for a crash: within the crash
+/// window of the first, and how many restarts it has waited out.
 #[derive(Default)]
 struct Failures {
     at: VecDeque<Instant>,
     attempt: u32,
-    /// Polls failed one after another, however far apart.
-    in_a_row: u32,
 }
 
 impl Failures {
@@ -850,21 +113,6 @@ impl Failures {
         self.attempt += 1;
         self.at.len() as u32 >= inner.config.crash_failures
     }
-
-    /// One more failed poll: whether the poller is now parked, after
-    /// [`POLL_CRASH_CONSECUTIVE`] in a row. Never forgotten for coming
-    /// slowly; only a poll that worked starts the count again.
-    fn poll_failed(&mut self) -> bool {
-        self.attempt += 1;
-        self.in_a_row += 1;
-        self.in_a_row >= POLL_CRASH_CONSECUTIVE
-    }
-
-    fn clear(&mut self) {
-        self.at.clear();
-        self.attempt = 0;
-        self.in_a_row = 0;
-    }
 }
 
 /// Starts a trigger's supervised loop, in place of a watcher's script,
@@ -882,17 +130,13 @@ pub(super) fn spawn(inner: Arc<Inner>, spec: RoutineWatchSpec, says: Says, stop:
         // while the node keeps the store current ([`wacli_tail_once`]).
         TriggerRunKind::Stream if wacli::tails_store(&run) => tokio::spawn(poll_loop(inner, spec, run, key, store, runner, says, stop)),
         TriggerRunKind::Stream => tokio::spawn(stream_loop(inner, spec, run, key, store, runner, says, stop, pid)),
-        TriggerRunKind::Poll => tokio::spawn(poll_loop(inner, spec, run, key, store, runner, says, stop)),
+        TriggerRunKind::Poll | TriggerRunKind::McpPoll => tokio::spawn(poll_loop(inner, spec, run, key, store, runner, says, stop)),
     })
 }
 
 fn debounce_of(inner: &Inner, spec: &RoutineWatchSpec) -> Duration {
     Duration::from_millis(spec.debounce_ms.clamp(inner.config.debounce_min.as_millis() as u64, DEBOUNCE_MAX_MS))
 }
-
-/// How long the events of a trigger several listen to gather before they go
-/// to the hub, which gathers them again for each as it asked.
-const SHARED_GATHER: Duration = Duration::from_millis(100);
 
 /// How a trigger's lines gather: as its routine says, or, shared, briefly and
 /// with none left out.
@@ -1102,14 +346,6 @@ async fn read_stream(
 
 // ------------------------------------------------------------------ polls
 
-/// How a poll did not pass anything on.
-#[derive(Debug, PartialEq, Eq)]
-pub enum PollMiss {
-    /// It was told to wait: what it said, for its `Retry-After`.
-    RateLimited(String),
-    Failed(String),
-}
-
 /// The signal that ended a stream, where the OS ends processes by signal.
 fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
     #[cfg(unix)]
@@ -1123,116 +359,30 @@ fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
     }
 }
 
-/// What a poll's run said, read as its trigger reads its page
-/// ([`poll_items`]): its events oldest first, or why not.
-pub fn read_poll(out: &IntegrationRunOutput, run: &IntegrationTriggerRun) -> Result<Vec<serde_json::Value>, PollMiss> {
-    match poll_stdout(out, run)? {
-        Some(stdout) => poll_items(stdout, run.items_path.as_deref(), run.order).map_err(PollMiss::Failed),
-        None => Ok(Vec::new()),
-    }
-}
-
-/// What a poll that worked printed, whole; none for the quiet ending its
-/// manifest names (`empty_exit`); or why it did not work.
-fn poll_stdout<'a>(out: &'a IntegrationRunOutput, run: &IntegrationTriggerRun) -> Result<Option<&'a str>, PollMiss> {
-    if out.exit_code != Some(0) {
-        // Its quiet ending, as its manifest names it: found nothing, no
-        // failure (jira-cli's `issue list`). A cut stderr is still read: the
-        // words it holds are its program's own.
-        if run.empty_exit.as_ref().is_some_and(|quiet| quiet.matches(out.exit_code, &out.stdout, &out.stderr)) {
-            return Ok(None);
-        }
-        let said = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
-        let said = super::last_bytes(said, ROUTINE_ERROR_MAX / 2).to_owned();
-        if says_rate_limited(&said) {
-            return Err(PollMiss::RateLimited(said));
-        }
-        let code = out.exit_code.map_or_else(|| "a signal".to_owned(), |code| format!("code {code}"));
-        return Err(PollMiss::Failed(format!("the poll exited with {code}: {said}")));
-    }
-    // Cut: only stdout at the cap is told as too long; otherwise a reading
-    // that stopped short (a cut-off character, secret or redaction's edge)
-    // or stderr running over is told as cut.
-    if out.truncated {
-        return Err(PollMiss::Failed(if out.stdout.len() >= EXEC_OUTPUT_MOST {
-            format!("the poll printed more than {EXEC_OUTPUT_MOST} bytes: its items were not read")
-        } else {
-            format!("the poll's output was truncated or incomplete (limit {EXEC_OUTPUT_MOST} bytes): its items were not read")
-        }));
-    }
-    Ok(Some(&out.stdout))
-}
-
-/// A poll's page as its items, oldest first. With no `items_path`, a JSON
-/// array of objects or one object per line ([`parse_poll_items`]); with
-/// one, a single JSON object whose array of objects is at that dotted path
-/// (`data` in `{"object": "list", "data": [...]}`). A page listed newest
-/// first (`order: newest_first`) is turned around, so its events are
-/// passed on oldest first and the cursor ends on the newest. Nothing
-/// printed is no item; a path not there, or not an array of objects, is an
-/// error: the poll failed, and its cursor does not move.
-pub fn poll_items(stdout: &str, items_path: Option<&str>, order: TriggerOrder) -> Result<Vec<serde_json::Value>, String> {
-    let mut items = match items_path {
-        None => parse_poll_items(stdout)?,
-        Some(path) => envelope_items(stdout, path)?,
-    };
-    if order == TriggerOrder::NewestFirst {
-        items.reverse();
-    }
-    Ok(items)
-}
-
-/// What is at `path` (a trigger's `items_path`) of the JSON object a poll
-/// printed.
-fn at_items_path(mut page: serde_json::Value, path: &str) -> Result<serde_json::Value, String> {
-    // The hub held the manifest to it; the node holds it again.
-    if !trigger_items_path_ok(path) {
-        return Err("the trigger's items_path is not a dotted path of letters, digits, `_` and `-`".into());
-    }
-    if !page.is_object() {
-        return Err(format!("the poll printed something other than a JSON object holding its items at `{path}`"));
-    }
-    let pointer: String = path.split('.').map(|part| format!("/{part}")).collect();
-    page.pointer_mut(&pointer).map(serde_json::Value::take).ok_or_else(|| format!("what the poll printed has no `{path}`"))
-}
-
-/// The items at `path` of the one JSON object a poll printed.
-fn envelope_items(stdout: &str, path: &str) -> Result<Vec<serde_json::Value>, String> {
-    let text = stdout.trim();
-    if text.is_empty() {
-        return Ok(Vec::new());
-    }
-    let page: serde_json::Value = serde_json::from_str(text).map_err(|err| format!("the poll printed something that is not one JSON object: {err}"))?;
-    let serde_json::Value::Array(items) = at_items_path(page, path)? else {
-        return Err(format!("`{path}` of what the poll printed is not a JSON array"));
-    };
-    if let Some(at) = items.iter().position(|item| !item.is_object()) {
-        return Err(format!("item {at} at `{path}` of what the poll printed is not a JSON object"));
-    }
-    Ok(items)
-}
-
 /// One poll: run from where it stopped reading, read, and what is new
-/// kept before it is passed on. A trigger not yet caught up passes nothing
-/// on; one that reads by `{cursor}` pages on until a poll finds nothing
-/// new, at most [`TRIGGER_PRIME_POLLS_MAX`] polls (`primed_polls` so far),
-/// each at its own interval. What comes back: the lines to pass on, and
-/// whether it is still catching up.
-async fn poll_once(runner: &Runner, store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, primed_polls: u32) -> Result<(Vec<String>, bool), PollMiss> {
+/// kept before it is passed on ([`begin`] says what a trigger not yet caught
+/// up does). What comes back: the lines to pass on, and whether it is still
+/// catching up.
+async fn poll_once(runner: &Runner, mcp: Option<&McpHost>, store: &TriggerStore, key: &TriggerKey, run: &IntegrationTriggerRun, primed_polls: u32) -> Result<(Vec<String>, bool), PollMiss> {
     if wacli::tails_store(run) {
         return wacli_tail_once(runner, store, key, run).await;
     }
-    let state = store.start(key, &state_epoch(run), now_ms()).map_err(PollMiss::Failed)?;
-    let taking = if state.primed { Taking::Live } else { Taking::Priming { settle: !pages_by_cursor(run) || primed_polls + 1 >= TRIGGER_PRIME_POLLS_MAX } };
+    let began = begin(store, key, run, primed_polls, now_ms())?;
+    if let Some(call) = &run.mcp {
+        let args = tool_args_of(run, began.cursor()).map_err(PollMiss::Failed)?;
+        let host = mcp.ok_or_else(|| PollMiss::Failed("this machine hosts no integration's MCP server".into()))?;
+        let answer = host.poll_tool(&run.run, call, args).await.map_err(|why| if says_rate_limited(&why) { PollMiss::RateLimited(why) } else { PollMiss::Failed(why) })?;
+        return take_tool_result(store, key, run, &began, &answer.result, &|value| answer.scrub(value), now_ms());
+    }
     let mut spec = run.run.clone();
-    spec.argv = args_of(run, state.cursor.as_deref().unwrap_or_default()).map_err(PollMiss::Failed)?;
+    spec.argv = args_of(run, began.cursor()).map_err(PollMiss::Failed)?;
     let out = run_for_trigger(runner, spec).await?;
     if !run.diff_fields.is_empty() {
-        let lines = take_state(store, key, run, read_state(&out, run)?, state.primed, now_ms()).map_err(PollMiss::Failed)?;
+        let lines = take_state(store, key, run, read_state(&out, run)?, began.state.primed, now_ms()).map_err(PollMiss::Failed)?;
         return Ok((lines, false));
     }
     let items = read_poll(&out, run)?;
-    let (lines, caught_up) = take_items(store, key, run, items, taking, now_ms()).map_err(PollMiss::Failed)?;
+    let (lines, caught_up) = take_items(store, key, run, items, began.taking, now_ms()).map_err(PollMiss::Failed)?;
     Ok((lines, !caught_up))
 }
 
@@ -1386,6 +536,42 @@ async fn wacli_tail_once(runner: &Runner, store: &TriggerStore, key: &TriggerKey
     Ok((lines, false))
 }
 
+/// A trigger's polls on this node, and its word to the hub.
+struct NodePoller {
+    inner: Arc<Inner>,
+    routine: pill_proto::RoutineId,
+    run: IntegrationTriggerRun,
+    key: TriggerKey,
+    store: Arc<TriggerStore>,
+    runner: Runner,
+    says: Says,
+    seq: u64,
+}
+
+impl Poller for NodePoller {
+    async fn poll(&mut self, primed_polls: u32) -> Result<(Vec<String>, bool), PollMiss> {
+        poll_once(&self.runner, self.inner.mcp_host().as_deref(), &self.store, &self.key, &self.run, primed_polls).await
+    }
+
+    fn stands(&mut self, state: PollerState) {
+        let node = self.inner.node.clone();
+        let (report, parked) = match state {
+            PollerState::Starting => (RoutineWatchReport::Starting { node }, false),
+            PollerState::Running => (RoutineWatchReport::Running { node, started_at: now_ms() }, false),
+            PollerState::Waiting(reason) => (RoutineWatchReport::Waiting { node: Some(node), reason: error_text(&reason) }, false),
+            PollerState::Failed { error, parked } => {
+                tracing::info!(routine = %self.routine, crashed = parked, "a routine's integration poll failed");
+                (RoutineWatchReport::Failed { node, error: error_text(&error), parked }, parked)
+            }
+        };
+        self.says.state(report, None, parked);
+    }
+
+    fn passes_on(&mut self, lines: Vec<String>, dropped: u32) {
+        send(&self.says, &mut self.seq, (lines, dropped));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn poll_loop(
     inner: Arc<Inner>,
@@ -1397,107 +583,28 @@ async fn poll_loop(
     says: Says,
     mut stop: watch::Receiver<Option<StopHow>>,
 ) {
-    let node = inner.node.clone();
     // The hub says it already held to its least; the node holds it again.
     let interval = Duration::from_secs(run.poll_interval_secs).max(inner.config.poll_least);
     // WhatsApp's store is read more often: a read of it is local.
-    let pace = if wacli::tails_store(&run) { interval.min(wacli::TAIL_EVERY) } else { interval };
-    let mut batch = batch_of(&inner, &spec, &run);
-    let mut seq = 0u64;
-    let mut failures = Failures::default();
-    let mut running = false;
-    let mut next = Instant::now();
-    // Polls run while catching up (at its own interval, never faster).
-    let mut priming = 0u32;
-    says.state(RoutineWatchReport::Starting { node: node.clone() }, None, false);
-    let how = loop {
-        let deadline = batch.deadline;
-        tokio::select! {
-            biased;
-            how = wait_stop(&mut stop) => break how,
-            _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                if let Some(out) = batch.flush(Instant::now()) {
-                    send(&says, &mut seq, out);
-                }
-            }
-            _ = tokio::time::sleep_until(next) => {
-                let polled = tokio::select! {
-                    biased;
-                    how = wait_stop(&mut stop) => break how,
-                    polled = poll_once(&runner, &store, &key, &run, priming) => polled,
-                };
-                match polled {
-                    Ok((fresh, catching_up)) => {
-                        failures.clear();
-                        priming = if catching_up { priming + 1 } else { 0 };
-                        if !running {
-                            running = true;
-                            says.state(RoutineWatchReport::Running { node: node.clone(), started_at: now_ms() }, None, false);
-                        }
-                        for line in fresh {
-                            if let Some(out) = batch.push(line, Instant::now()) {
-                                send(&says, &mut seq, out);
-                            }
-                        }
-                        next = Instant::now() + pace;
-                    }
-                    // Told to wait: no failure of its own, and it says so.
-                    Err(PollMiss::RateLimited(said)) => {
-                        failures.attempt += 1;
-                        let wait = poll_wait(&inner, failures.attempt, interval, &said);
-                        running = false;
-                        let reason = error_text(&format!("rate limited; it polls again in {} s: {said}", wait.as_secs()));
-                        says.state(RoutineWatchReport::Waiting { node: Some(node.clone()), reason }, None, false);
-                        next = Instant::now() + wait;
-                    }
-                    // Parked after a few in a row, however slowly they come:
-                    // a poll that cannot work (a bad token, output it cannot
-                    // read) asks, never retries for ever.
-                    Err(PollMiss::Failed(error)) => {
-                        let crashed = failures.poll_failed();
-                        running = false;
-                        let error = if crashed { format!("{PARKED_NOTICE} ({} polls failed in a row): {error}", failures.in_a_row) } else { error };
-                        tracing::info!(routine = %spec.routine, attempt = failures.attempt, crashed, "a routine's integration poll failed");
-                        says.state(RoutineWatchReport::Failed { node: node.clone(), error: error_text(&error), parked: crashed }, None, crashed);
-                        if crashed {
-                            break wait_stop(&mut stop).await;
-                        }
-                        next = Instant::now() + poll_wait(&inner, failures.attempt, interval, &error);
-                    }
-                }
-            }
-        }
-    };
-    if let Some(out) = batch.flush(Instant::now()) {
-        send(&says, &mut seq, out);
-    }
+    let every = if wacli::tails_store(&run) { interval.min(wacli::TAIL_EVERY) } else { interval };
+    let batch = batch_of(&inner, &spec, &run);
+    let backoff = inner.config.backoff.clone();
+    let mut poller = NodePoller { inner, routine: spec.routine, run, key, store, runner, says: says.clone(), seq: 0 };
+    let how = poll_until(&mut poller, Pace { interval, every, backoff: &*backoff }, batch, Box::pin(wait_stop(&mut stop))).await;
     if how.report {
         says.state(RoutineWatchReport::Stopped { reason: None }, None, false);
     }
-}
-
-/// How long a poll waits after one that did not pass anything on: as long
-/// as a rate limit said (`Retry-After`, within
-/// [`TRIGGER_RETRY_AFTER_MOST_SECS`]), else its interval doubled for each
-/// miss in a row (at most five minutes, or its interval when that is
-/// longer), and never less than a watcher's restart would wait. Never
-/// sooner than its interval.
-fn poll_wait(inner: &Inner, attempt: u32, interval: Duration, said: &str) -> Duration {
-    if let Some(secs) = retry_after_secs(said) {
-        return Duration::from_secs(secs.clamp(1, TRIGGER_RETRY_AFTER_MOST_SECS)).max(interval);
-    }
-    let most = Duration::from_millis(WATCH_BACKOFF_MAX_MS as u64).max(interval);
-    let grown = interval.saturating_mul(1u32 << attempt.saturating_sub(1).min(10)).min(most);
-    (inner.config.backoff)(attempt.max(1)).max(grown)
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::routines::{Emit, RoutineConfig, RoutineSupervisor};
-    use pill_proto::integrations_exec::{SecretMap, REDACTED};
+    use pill_proto::integrations_exec::{EscapeOptions, SecretMap, TriggerOrder, REDACTED};
     use pill_proto::wire::NodeFrame;
-    use pill_proto::{IdGen, NodeId, RoutineId};
+    use pill_proto::{IdGen, NodeId, NormalizedTriggerEvent, RoutineId, ROUTINE_PAYLOAD_MAX, TRIGGER_KEY_MAX, TRIGGER_SEEN_MAX};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
     use std::os::unix::fs::PermissionsExt;
 
     const SOON: Duration = Duration::from_secs(20);
@@ -1542,6 +649,7 @@ mod tests {
             require_jid_resolve: false,
             keep_fields: Vec::new(),
             adopt: Vec::new(),
+            mcp: None,
         }
     }
 
@@ -2095,13 +1203,13 @@ echo "{\"success\":true,\"data\":{\"messages\":[$msgs],\"page\":{\"has_more\":$m
     fn a_poller_is_parked_after_five_failures_in_a_row_however_far_apart() {
         // No clock: failures a minute or more apart (a slow poll, a long
         // backoff) count the same; only a poll that worked starts again.
-        let mut failures = Failures::default();
+        let mut failures = PollFailures::default();
         for _ in 1..POLL_CRASH_CONSECUTIVE {
-            assert!(!failures.poll_failed());
+            assert!(!failures.failed());
         }
         failures.clear();
         for n in 1..=POLL_CRASH_CONSECUTIVE {
-            assert_eq!(failures.poll_failed(), n == POLL_CRASH_CONSECUTIVE, "failure {n}");
+            assert_eq!(failures.failed(), n == POLL_CRASH_CONSECUTIVE, "failure {n}");
         }
     }
 
@@ -2565,27 +1673,27 @@ echo '],"page":{"has_more":false}}}'
         let state = data.join("filtered");
         let run = run_in(&state, serde_json::json!([{ "field": "chat_jid", "op": "eq", "value": "155570@s.whatsapp.net" }]));
         let k = key("rtn_from");
-        assert!(poll_once(&runner, &store, &k, &run, 0).await.unwrap().0.is_empty(), "it began");
+        assert!(poll_once(&runner, None, &store, &k, &run, 0).await.unwrap().0.is_empty(), "it began");
         std::fs::write(state.join("down"), "").unwrap();
         std::fs::write(state.join("on"), &now).unwrap();
-        let Err(PollMiss::Failed(why)) = poll_once(&runner, &store, &k, &run, 0).await else { panic!("the read fails") };
+        let Err(PollMiss::Failed(why)) = poll_once(&runner, None, &store, &k, &run, 0).await else { panic!("the read fails") };
         assert!(why.contains("contacts resolve") && why.contains("store is locked"), "{why}");
         assert_eq!(store.seen_count(&k).unwrap(), 0, "nothing noted: nothing lost");
         std::fs::remove_file(state.join("down")).unwrap();
-        let (lines, _) = poll_once(&runner, &store, &k, &run, 0).await.unwrap();
+        let (lines, _) = poll_once(&runner, None, &store, &k, &run, 0).await.unwrap();
         assert_eq!(payloads(&lines).iter().map(|p| p["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), ["M70"], "the 70th LID was asked for too");
         assert_eq!(resolves(&state), [64, 64, 6], "the one that failed, then every LID, 64 at a time");
-        assert!(poll_once(&runner, &store, &k, &run, 0).await.unwrap().0.is_empty(), "once");
+        assert!(poll_once(&runner, None, &store, &k, &run, 0).await.unwrap().0.is_empty(), "once");
         assert_eq!(resolves(&state).len(), 3, "and none asked for again");
 
         // Nothing reads a JID: a resolve that fails holds nothing back.
         let state = data.join("plain");
         let run = run_in(&state, serde_json::json!([{ "field": "is_from_me", "op": "eq", "value": false }]));
         let k = key("rtn_all");
-        poll_once(&runner, &store, &k, &run, 0).await.unwrap();
+        poll_once(&runner, None, &store, &k, &run, 0).await.unwrap();
         std::fs::write(state.join("down"), "").unwrap();
         std::fs::write(state.join("on"), &now).unwrap();
-        let (lines, _) = poll_once(&runner, &store, &k, &run, 0).await.unwrap();
+        let (lines, _) = poll_once(&runner, None, &store, &k, &run, 0).await.unwrap();
         assert_eq!((lines.len(), payloads(&lines)[0]["chat_jid"].as_str()), (70, Some("1@lid")));
         assert_eq!(resolves(&state), [64], "and no more is asked of what just failed");
         sup.stop_all().await;
@@ -2621,26 +1729,26 @@ echo '],"page":{"has_more":false}}}'
         let state = data.join("told");
         let run = run_in(&state, true);
         let k = key("rtn_shared");
-        assert!(poll_once(&runner, &store, &k, &run, 0).await.unwrap().0.is_empty(), "it began");
+        assert!(poll_once(&runner, None, &store, &k, &run, 0).await.unwrap().0.is_empty(), "it began");
         std::fs::write(state.join("down"), "").unwrap();
         std::fs::write(state.join("on"), &now).unwrap();
         for _ in 0..2 {
-            let Err(PollMiss::Failed(why)) = poll_once(&runner, &store, &k, &run, 0).await else { panic!("the read fails") };
+            let Err(PollMiss::Failed(why)) = poll_once(&runner, None, &store, &k, &run, 0).await else { panic!("the read fails") };
             assert!(why.contains("contacts resolve"), "{why}");
             assert_eq!(store.seen_count(&k).unwrap(), 0, "nothing noted: nothing lost");
         }
         std::fs::remove_file(state.join("down")).unwrap();
-        let (lines, _) = poll_once(&runner, &store, &k, &run, 0).await.unwrap();
+        let (lines, _) = poll_once(&runner, None, &store, &k, &run, 0).await.unwrap();
         assert_eq!((lines.len(), read(&lines)), (70, vec!["M70".to_owned()]), "every message, and the one the hub's filter waits for by its number");
 
         // Not told: the messages go on as they are, as they always did.
         let state = data.join("untold");
         let run = run_in(&state, false);
         let k = key("rtn_untold");
-        poll_once(&runner, &store, &k, &run, 0).await.unwrap();
+        poll_once(&runner, None, &store, &k, &run, 0).await.unwrap();
         std::fs::write(state.join("down"), "").unwrap();
         std::fs::write(state.join("on"), &now).unwrap();
-        let (lines, _) = poll_once(&runner, &store, &k, &run, 0).await.unwrap();
+        let (lines, _) = poll_once(&runner, None, &store, &k, &run, 0).await.unwrap();
         assert_eq!((lines.len(), read(&lines)), (70, Vec::new()));
         sup.stop_all().await;
         let _ = std::fs::remove_dir_all(data);
@@ -2666,15 +1774,15 @@ echo '],"page":{"has_more":false}}}'
 
         // Another repository's state is not this one's.
         let other = IntegrationTriggerRun { params: BTreeMap::from([("repo".to_owned(), "o/x".to_owned())]), ..next.clone() };
-        assert!(!adopt(&store, "rtn_b", &other).unwrap());
-        assert!(adopt(&store, "rtn_b", &next).unwrap());
+        assert!(!adopt(&store, "rtn_b", &other, now_ms()).unwrap());
+        assert!(adopt(&store, "rtn_b", &next, now_ms()).unwrap());
         assert_eq!(store.start(&b, &state_epoch(&next), 2).unwrap(), TriggerState { cursor: Some("c3".into()), primed: true });
         let (lines, _) = take_items(&store, &b, &next, items(2..=4), Taking::Live, 3).unwrap();
         assert_eq!(payloads(&lines).iter().map(|p| p["id"].as_i64().unwrap()).collect::<Vec<_>>(), [4]);
         assert_eq!(store.seen_count(&a).unwrap(), 0, "moved, not copied");
         // Told again (its node started again): there is nothing to take, and
         // what it has stands.
-        assert!(!adopt(&store, "rtn_b", &next).unwrap());
+        assert!(!adopt(&store, "rtn_b", &next, now_ms()).unwrap());
         assert_eq!(store.start(&b, &state_epoch(&next), 4).unwrap().cursor.as_deref(), Some("c4"));
 
         // The last state of a poll for its changes moves too.
@@ -2682,7 +1790,7 @@ echo '],"page":{"has_more":false}}}'
         let k = TriggerKey::of("rtn_ride", &ride);
         polled(&store, &k, &ride, r#"{"result": {"status": "EnRoute"}}"#);
         let after = IntegrationTriggerRun { cursor_epoch: "subscriptions@9".into(), adopt: vec![pill_proto::wire::TriggerStateFrom { routine: "rtn_ride".into(), profile_id: ride.profile_id.clone(), cursor_epoch: ride.cursor_epoch.clone() }], ..ride };
-        assert!(adopt(&store, "rtn_ride2", &after).unwrap());
+        assert!(adopt(&store, "rtn_ride2", &after, now_ms()).unwrap());
         let said = payloads(&polled(&store, &TriggerKey::of("rtn_ride2", &after), &after, r#"{"result": {"status": "Arrived"}}"#));
         assert_eq!((said.len(), &said[0]["previous"]["status"]), (1, &"EnRoute".into()));
         let _ = std::fs::remove_dir_all(data);
@@ -2704,17 +1812,17 @@ echo '],"page":{"has_more":false}}}'
             store.start(&k, "", 1).unwrap();
             take_items(&store, &k, &base, item(1), Taking::Priming { settle: true }, 1).unwrap();
             if ran_second {
-                assert!(adopt(&store, "rtn_b", &second).unwrap());
+                assert!(adopt(&store, "rtn_b", &second, now_ms()).unwrap());
                 take_items(&store, &TriggerKey::of("rtn_b", &second), &second, item(2), Taking::Live, 2).unwrap();
             }
-            assert!(adopt(&store, "rtn_c", &third).unwrap(), "{ran_second}");
+            assert!(adopt(&store, "rtn_c", &third, now_ms()).unwrap(), "{ran_second}");
             let at = if ran_second { "c2" } else { "c1" };
             assert_eq!(store.start(&TriggerKey::of("rtn_c", &third), "c", 3).unwrap(), TriggerState { cursor: Some(at.into()), primed: true }, "{ran_second}");
-            assert!(!adopt(&store, "rtn_c", &third).unwrap(), "once");
+            assert!(!adopt(&store, "rtn_c", &third, now_ms()).unwrap(), "once");
             // Back under the first's own id, whichever ran meanwhile.
             let back = IntegrationTriggerRun { adopt: vec![from("rtn_a", ""), from("rtn_b", "b"), from("rtn_c", "c")], ..base.clone() };
-            assert!(adopt(&store, "rtn_a", &back).unwrap());
-            assert!(!adopt(&store, "rtn_a", &back).unwrap(), "there already: it stands");
+            assert!(adopt(&store, "rtn_a", &back, now_ms()).unwrap());
+            assert!(!adopt(&store, "rtn_a", &back, now_ms()).unwrap(), "there already: it stands");
             assert_eq!(store.start(&k, "", 4).unwrap().cursor.as_deref(), Some(at));
             let _ = std::fs::remove_dir_all(data);
         }
@@ -2799,5 +1907,369 @@ echo '],"page":{"has_more":false}}}'
     #[test]
     fn whatsapps_store_is_read_more_often_than_any_poll() {
         assert!(wacli::TAIL_EVERY <= Duration::from_secs(2) && wacli::TAIL_EVERY < Duration::from_secs(pill_proto::TRIGGER_POLL_LEAST_SECS));
+    }
+
+    // --------------------------------------------- an MCP server's tool
+
+    /// A `stdio_mcp` server that allows one session at a time on a machine,
+    /// as telegram-mcp does: a second waits a while for the first to end,
+    /// then gives up. Its `tools/list` and `tools/call` answer what is in
+    /// `$EX_STATE/tools` and `$EX_STATE/answer`, its secret put for `%KEY%`.
+    /// The first started says no hello while `$EX_STATE/hold` is there.
+    const LOCKED: &str = r#"#!/bin/sh
+S="$EX_STATE"
+echo $$ >> "$S/starts"
+i=0
+while [ -s "$S/lock" ] && kill -0 "$(cat "$S/lock")" 2>/dev/null; do
+  i=$((i+1)); [ $i -gt 50 ] && { echo refused >> "$S/refused"; exit 1; }
+  sleep 0.1
+done
+echo $$ > "$S/lock"
+while IFS= read -r line; do
+  rest=${line#*\"id\":}; id=${rest%%,*}
+  case "$line" in
+    *'"method":"initialize"'*) while [ -e "$S/hold" ] && [ "$(head -n 1 "$S/starts")" = $$ ]; do sleep 0.05; done; printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id" ;;
+    *'"method":"tools/list"'*) echo list >> "$S/listed"; printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":%s}}\n' "$id" "$(cat "$S/tools")" ;;
+    *'"method":"tools/call"'*) printf '%s\n' "$line" >> "$S/asked"; printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$(sed "s/%KEY%/$EX_TOKEN/g" "$S/answer")" ;;
+  esac
+done
+"#;
+
+    struct Served {
+        data: PathBuf,
+        state: PathBuf,
+        sup: RoutineSupervisor,
+        host: Arc<McpHost>,
+        server: pill_proto::McpServerId,
+        run: IntegrationTriggerRun,
+    }
+
+    impl Served {
+        /// `example`'s server hosted here, and a trigger over its chats.
+        async fn new(name: &str) -> Served {
+            let (data, sup) = node_with(name, "ex-mcp", LOCKED).await;
+            let state = data.join("state");
+            std::fs::create_dir_all(&state).unwrap();
+            let mut run = trigger_run("ex-mcp", &[], TriggerRunKind::McpPoll);
+            run.run.profile_env = BTreeMap::from([("EX_STATE".to_owned(), state.to_string_lossy().into_owned())]);
+            run.cursor_field = None;
+            run.items_path = Some("results".into());
+            run.diff_fields = vec!["last".into(), "unread".into()];
+            run.params = BTreeMap::from([("limit".to_owned(), "20".to_owned())]);
+            let number = pill_proto::integrations_exec::TriggerParamSpec { kind: pill_proto::integrations_exec::TriggerParamKind::Integer, description: String::new(), required: false, pattern: None, max_len: None, flag: None };
+            run.param_specs = BTreeMap::from([("limit".to_owned(), number)]);
+            run.mcp = Some(pill_proto::integrations_exec::McpPollRun {
+                tool_name: "list_chats".into(),
+                tool_args: serde_json::json!({ "limit": "{param:limit}" }).as_object().unwrap().clone(),
+                empty_text_match: vec!["No chats found".into()],
+                error_text_match: vec!["An error occurred".into()],
+                ..Default::default()
+            });
+            let host = McpHost::new();
+            host.set_data(data.clone());
+            let server: pill_proto::McpServerId = IdGen::new().id(now_ms());
+            let hosted = pill_proto::McpHostSpec {
+                id: server.clone(),
+                name: "example".into(),
+                transport: pill_proto::McpTransport::Stdio { command: String::new(), args: Vec::new(), cwd: None, env: BTreeMap::new() },
+                secrets: BTreeMap::new(),
+                integration: Some(run.run.clone()),
+            };
+            host.set_catalog(pill_proto::McpHostCatalog { id: "c".into(), servers: vec![hosted] });
+            sup.set_mcp_host(host.clone());
+            let served = Served { data, state, sup, host, server, run };
+            served.put("tools", r#"[{"name":"list_chats","annotations":{"readOnlyHint":true}},{"name":"send_message"}]"#);
+            served.says(1);
+            served
+        }
+
+        /// Written beside and moved into place: never read half written.
+        fn put(&self, file: &str, text: &str) {
+            let beside = self.state.join(format!("{file}.new"));
+            std::fs::write(&beside, text).unwrap();
+            std::fs::rename(beside, self.state.join(file)).unwrap();
+        }
+
+        /// One chat, its last message `last`, answered as JSON in a text.
+        fn says(&self, last: i64) {
+            let page = serde_json::json!({ "results": [{ "id": -100, "last": last, "unread": 0, "note": "key %KEY%" }] }).to_string();
+            self.put("answer", &serde_json::json!({ "content": [{ "type": "text", "text": page }] }).to_string());
+        }
+
+        fn count(&self, file: &str) -> usize {
+            std::fs::read_to_string(self.state.join(file)).map_or(0, |text| text.lines().count())
+        }
+
+        async fn until(&self, what: &str, is: impl Fn(&Served) -> bool) {
+            let by = std::time::Instant::now() + SOON;
+            while !is(self) {
+                assert!(std::time::Instant::now() < by, "waited for {what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        async fn polled_again(&self) {
+            let asked = self.count("asked");
+            self.until("two more polls", |s| s.count("asked") > asked + 1).await;
+        }
+    }
+
+    /// A tool polled on one session of the server's own: noted first, each
+    /// change passed on once and scrubbed, and no failure a change of any.
+    #[tokio::test]
+    async fn a_tool_is_polled_on_one_session_and_only_its_changes_are_passed_on() {
+        let s = Served::new("tool").await;
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        s.sup.sync(vec![spec_of(&routine, s.run.clone())], frames.emit()).await;
+        s.polled_again().await;
+        assert!(frames.lines().is_empty(), "what was there is only noted");
+        assert_eq!((s.count("starts"), s.count("listed")), (1, 1), "one process, its tools looked at once");
+        let asked = std::fs::read_to_string(s.state.join("asked")).unwrap();
+        let first: serde_json::Value = serde_json::from_str(asked.lines().next().unwrap()).unwrap();
+        assert_eq!(first["params"], serde_json::json!({ "name": "list_chats", "arguments": { "limit": 20 } }), "a number stays one");
+
+        s.says(2);
+        let lines = frames.wait("the change", |f| Some(f.lines()).filter(|l| !l.is_empty())).await;
+        let event: NormalizedTriggerEvent = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!((event.item_id.as_deref(), &event.payload["change"], &event.payload["previous"]["last"], &event.payload["current"]["last"]), (Some("-100"), &serde_json::json!("changed"), &serde_json::json!(1), &serde_json::json!(2)));
+        assert!(lines[0].contains(REDACTED) && !lines[0].contains(SECRET), "{}", lines[0]);
+
+        // Every way it says it failed: nothing is removed, nothing is new.
+        for failed in [
+            r#"{"isError":true,"content":[{"type":"text","text":"No chats found"}]}"#,
+            r#"{"content":[{"type":"text","text":"An error occurred (code: GEN-ERR-831, key %KEY%)."}]}"#,
+            r#"{"content":[]}"#,
+        ] {
+            let before = frames.reports().len();
+            s.put("answer", failed);
+            let error = frames.wait("it says it failed", |f| f.reports()[before..].iter().find_map(|r| if let RoutineWatchReport::Failed { error, parked: false, .. } = r { Some(error.clone()) } else { None })).await;
+            assert!(!error.contains(SECRET), "{error}");
+            s.says(2);
+            frames.wait("it runs again", |f| f.reports()[before..].iter().any(|r| matches!(r, RoutineWatchReport::Running { .. })).then_some(())).await;
+        }
+        assert_eq!(frames.lines().len(), 1, "{:?}", frames.lines());
+
+        // Its words for nothing there are an empty list: the chat went.
+        s.put("answer", r#"{"content":[{"type":"text","text":"No chats found matching the criteria."}]}"#);
+        let lines = frames.wait("the chat gone", |f| Some(f.lines()).filter(|l| l.len() > 1)).await;
+        assert_eq!(serde_json::from_str::<NormalizedTriggerEvent>(&lines[1]).unwrap().payload["change"], "removed");
+        assert_eq!(s.count("starts"), 1);
+        s.sup.sync(Vec::new(), frames.emit()).await;
+        let _ = std::fs::remove_dir_all(&s.data);
+    }
+
+    /// A server that allows one session at a time stays the threads': the
+    /// triggers' own ends as a thread's starts, polls go on through the
+    /// thread's, and one of their own starts once that is closed.
+    #[tokio::test]
+    async fn a_poll_never_keeps_a_thread_from_a_server_of_one_session() {
+        let s = Served::new("yields").await;
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        s.sup.sync(vec![spec_of(&routine, s.run.clone())], frames.emit()).await;
+        s.polled_again().await;
+        let own = std::fs::read_to_string(s.state.join("lock")).unwrap();
+
+        let key: crate::mcp_host::Key = (IdGen::new().id(now_ms()), s.server.clone(), "s-1".to_owned());
+        let quiet: crate::mcp_host::Notices = Arc::new(|_| {});
+        let open = serde_json::json!([{ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "a-harness", "version": "1" } } }]);
+        let opened = s.host.call(key.clone(), None, open, quiet.clone()).await.expect("the thread's session opens");
+        assert!(opened.unwrap()[0].get("result").is_some());
+        assert_ne!(std::fs::read_to_string(s.state.join("lock")).unwrap(), own, "another process has it");
+        assert_eq!((s.count("starts"), s.count("refused")), (2, 0));
+        // Both ask, on the one session.
+        s.polled_again().await;
+        let called = s.host.call(key.clone(), None, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "list_chats", "arguments": {} } }), quiet).await.unwrap().unwrap();
+        assert_eq!((&called["id"], called["result"].is_object()), (&serde_json::json!(2), true), "its own answer");
+        assert_eq!((s.count("starts"), s.host.live_sessions()), (2, 1), "none beside the thread's");
+        s.says(5);
+        frames.wait("a change, read through it", |f| Some(f.lines()).filter(|l| !l.is_empty())).await;
+
+        assert_eq!(s.host.close(&key.0, &key.1, None), 1);
+        s.polled_again().await;
+        assert_eq!((s.count("starts"), s.count("refused"), s.host.live_sessions()), (3, 0, 1));
+        assert!(frames.reports().iter().all(|r| !matches!(r, RoutineWatchReport::Failed { parked: true, .. })), "{:?}", frames.reports());
+        s.sup.sync(Vec::new(), frames.emit()).await;
+        // Nobody polls: its own session goes too.
+        s.until("the session idle", |s| s.host.reap_polls(Duration::from_millis(50)) == 1).await;
+        assert_eq!(s.host.live_sessions(), 0);
+        let _ = std::fs::remove_dir_all(&s.data);
+    }
+
+    /// A thread's session with the server, opened as a batch opens one (live
+    /// at once), and its key.
+    async fn opened(s: &Served) -> crate::mcp_host::Key {
+        let key: crate::mcp_host::Key = (IdGen::new().id(now_ms()), s.server.clone(), "s-1".to_owned());
+        let open = serde_json::json!([{ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "a-harness", "version": "1" } } }]);
+        let said = s.host.call(key.clone(), None, open, Arc::new(|_| {})).await.expect("the thread's session opens");
+        assert!(said.unwrap()[0].get("result").is_some());
+        key
+    }
+
+    /// A thread's session that a trigger polls goes idle as its harness
+    /// leaves it, however often it is polled: ended by the sweep, the next
+    /// poll starts one of the triggers' own, which another thread's ends.
+    #[tokio::test]
+    async fn a_polled_session_goes_idle_as_its_harness_leaves_it() {
+        let s = Served::new("borrowed").await;
+        let key = opened(&s).await;
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        s.sup.sync(vec![spec_of(&routine, s.run.clone())], frames.emit()).await;
+        s.polled_again().await;
+        assert_eq!((s.count("starts"), s.host.live_sessions()), (1, 1), "polled in the thread's");
+
+        // Used by its harness, it is kept; left alone, no poll keeps it.
+        let idle = Duration::from_millis(700);
+        tokio::time::sleep(idle).await;
+        let call = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "list_chats", "arguments": {} } });
+        s.host.call(key.clone(), None, call, Arc::new(|_| {})).await.unwrap().unwrap();
+        assert_eq!(s.host.sweep(idle), 0, "its harness just used it");
+        let asked = s.count("asked");
+        tokio::time::sleep(idle + Duration::from_millis(100)).await;
+        assert!(s.count("asked") > asked + 1, "polled all the while");
+        assert_eq!(s.host.sweep(idle), 1, "and idle all the same");
+
+        s.polled_again().await;
+        assert_eq!((s.count("starts"), s.host.live_sessions()), (2, 1), "one of the triggers' own");
+        // Another thread has the server at once.
+        opened(&s).await;
+        assert_eq!((s.count("starts"), s.count("refused"), s.host.live_sessions()), (3, 0, 1));
+        s.polled_again().await;
+        assert!(frames.reports().iter().all(|r| !matches!(r, RoutineWatchReport::Failed { .. })), "none of it is a failure: {:?}", frames.reports());
+        s.sup.sync(Vec::new(), frames.emit()).await;
+        let _ = std::fs::remove_dir_all(&s.data);
+    }
+
+    /// The triggers' own session is ended for a thread's even before it has
+    /// said hello, and that is no failure of the poll's.
+    #[tokio::test]
+    async fn a_poll_still_starting_gives_way_to_a_thread() {
+        let s = Served::new("starting").await;
+        s.put("hold", "");
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        s.sup.sync(vec![spec_of(&routine, s.run.clone())], frames.emit()).await;
+        s.until("the poll's server has the lock", |s| std::fs::metadata(s.state.join("lock")).is_ok_and(|m| m.len() > 0)).await;
+        opened(&s).await;
+        assert_eq!((s.count("starts"), s.count("refused"), s.host.live_sessions()), (2, 0, 1));
+        s.polled_again().await;
+        assert_eq!(s.count("starts"), 2, "polled in the thread's");
+        assert!(frames.reports().iter().all(|r| !matches!(r, RoutineWatchReport::Failed { .. })), "{:?}", frames.reports());
+        s.sup.sync(Vec::new(), frames.emit()).await;
+        let _ = std::fs::remove_dir_all(&s.data);
+    }
+
+    /// What let a tool be called in one session lets it in no other, nor for
+    /// a trigger whose manifest does not name it: the same server, under the
+    /// same print, is looked at again.
+    #[tokio::test]
+    async fn a_tool_is_looked_at_again_in_each_session() {
+        let failed = |frames: &Frames| frames.reports().into_iter().find_map(|r| if let RoutineWatchReport::Failed { error, .. } = r { Some(error) } else { None });
+        let s = Served::new("rechecked").await;
+        s.put("tools", r#"[{"name":"list_chats"}]"#);
+        let mut named = s.run.clone();
+        named.mcp.as_mut().unwrap().named_read_only = true;
+        let (first, second): (RoutineId, RoutineId) = (IdGen::new().id(now_ms()), IdGen::new().id(now_ms()));
+        let frames = Frames::default();
+        s.sup.sync(vec![spec_of(&first, named.clone())], frames.emit()).await;
+        s.polled_again().await;
+        assert_eq!((s.count("starts"), s.count("listed")), (1, 1), "once a session");
+        // Its manifest names no read, and the server says nothing of it.
+        let unnamed = Frames::default();
+        s.sup.sync(vec![spec_of(&first, named.clone()), spec_of(&second, s.run.clone())], unnamed.emit()).await;
+        let error = unnamed.wait("the other is refused", failed).await;
+        assert!(error.contains("only reads"), "{error}");
+        assert_eq!(s.count("starts"), 1, "in the same session");
+        s.sup.sync(vec![spec_of(&first, named)], frames.emit()).await;
+
+        // The server marks it as destroying, and says so to nobody: only the
+        // next session can find out, and never calls it.
+        let listed = s.count("listed");
+        s.put("tools", r#"[{"name":"list_chats","annotations":{"destructiveHint":true}}]"#);
+        s.polled_again().await;
+        assert_eq!(s.count("listed"), listed, "the session it was looked at in goes on");
+        s.until("its session ended", |s| s.host.reap_polls(Duration::ZERO) == 1).await;
+        let asked = s.count("asked");
+        s.until("looked at in another, twice", |s| s.count("listed") > listed + 1).await;
+        assert_eq!((s.count("starts"), s.count("asked")), (2, asked), "never called in it");
+        s.sup.sync(Vec::new(), frames.emit()).await;
+        let _ = std::fs::remove_dir_all(&s.data);
+    }
+
+    /// While its profile is being signed out nothing of its server's runs,
+    /// the triggers' own session neither, and none starts; once it is over
+    /// the next poll starts another. None of it is a failure.
+    #[tokio::test]
+    async fn a_sign_out_ends_the_triggers_session_and_none_starts_under_it() {
+        let s = Served::new("signing-out").await;
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        s.sup.sync(vec![spec_of(&routine, s.run.clone())], frames.emit()).await;
+        s.polled_again().await;
+        let change = s.host.sign_change("example", "work", true).await;
+        assert_eq!((s.host.live_sessions(), s.count("starts")), (0, 1));
+        let asked = s.count("asked");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!((s.count("starts"), s.count("asked")), (1, asked), "it waits");
+        change.finish().await;
+        s.polled_again().await;
+        assert_eq!((s.count("starts"), s.count("refused")), (2, 0));
+        // A sign-in holds nothing up, but no session outlives one.
+        s.host.sign_change("example", "work", false).await.finish().await;
+        s.polled_again().await;
+        assert!(s.count("starts") >= 3);
+        assert!(frames.reports().iter().all(|r| !matches!(r, RoutineWatchReport::Failed { .. })), "{:?}", frames.reports());
+        s.sup.sync(Vec::new(), frames.emit()).await;
+        let _ = std::fs::remove_dir_all(&s.data);
+    }
+
+    /// A new sign-in is never polled with the old one's session.
+    #[tokio::test]
+    async fn a_new_secret_starts_a_new_session() {
+        let s = Served::new("resigned").await;
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        s.sup.sync(vec![spec_of(&routine, s.run.clone())], frames.emit()).await;
+        s.polled_again().await;
+        let runner = Runner { data: s.data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
+        let secrets = SecretMap(BTreeMap::from([("EX_TOKEN".to_owned(), "tok_live_another_one_987654321".to_owned())]));
+        let saved = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets }).await;
+        assert!(matches!(saved, IntegrationResult::SecretsSaved { .. }), "{saved:?}");
+        s.until("another process", |s| s.count("starts") == 2).await;
+        s.says(3);
+        let lines = frames.wait("the change", |f| Some(f.lines()).filter(|l| !l.is_empty())).await;
+        assert!(!lines[0].contains("tok_live"), "{}", lines[0]);
+        s.sup.sync(Vec::new(), frames.emit()).await;
+        let _ = std::fs::remove_dir_all(&s.data);
+    }
+
+    /// A tool its server does not list as only reading is never called, nor
+    /// is any server the hub does not have this machine host.
+    #[tokio::test]
+    async fn a_tool_that_may_write_or_a_server_not_hosted_is_never_called() {
+        let s = Served::new("writes").await;
+        let failed = |frames: &Frames| frames.reports().into_iter().find_map(|r| if let RoutineWatchReport::Failed { error, .. } = r { Some(error) } else { None });
+        for (tool, tools, words) in [("send_message", None, "does not list `send_message` as a tool that only reads"), ("list_chats", Some(r#"[{"name":"list_chats"}]"#), "only reads"), ("list_rooms", None, "lists no tool")] {
+            if let Some(tools) = tools {
+                s.put("tools", tools);
+            }
+            let mut run = s.run.clone();
+            run.mcp.as_mut().unwrap().tool_name = tool.into();
+            let frames = Frames::default();
+            s.sup.sync(vec![spec_of(&IdGen::new().id(now_ms()), run)], frames.emit()).await;
+            let error = frames.wait("it says why", failed).await;
+            assert!(error.contains(words), "{tool}: {error}");
+        }
+        let mut elsewhere = s.run.clone();
+        elsewhere.run.profile = "other".into();
+        let frames = Frames::default();
+        s.sup.sync(vec![spec_of(&IdGen::new().id(now_ms()), elsewhere)], frames.emit()).await;
+        let error = frames.wait("it says why", failed).await;
+        assert!(error.contains(crate::mcp_host::NOT_HOSTED), "{error}");
+        assert_eq!(s.count("asked"), 0);
+        s.sup.sync(Vec::new(), frames.emit()).await;
+        let _ = std::fs::remove_dir_all(&s.data);
     }
 }

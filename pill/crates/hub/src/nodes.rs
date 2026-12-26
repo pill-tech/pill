@@ -5629,12 +5629,14 @@ impl Inner {
             // they stand, and how a gate or script ran. Taken only from the
             // node each was sent to (`crate::routines`).
             NodeFrame::RoutineWatchEvent(frame) => {
-                if let Some(routines) = self.routines.get() {
+                // What the hub runs by itself is never a node's to speak of,
+                // whatever id one was paired under.
+                if let Some(routines) = self.routines.get().filter(|_| !crate::integrations::runs_in_hub(node)) {
                     let _ = routines.send(crate::routines::Msg::WatchEvent(node.clone(), frame));
                 }
             }
             NodeFrame::RoutineWatchState(frame) => {
-                if let Some(routines) = self.routines.get() {
+                if let Some(routines) = self.routines.get().filter(|_| !crate::integrations::runs_in_hub(node)) {
                     let _ = routines.send(crate::routines::Msg::WatchState(node.clone(), frame));
                 }
             }

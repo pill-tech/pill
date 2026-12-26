@@ -31,6 +31,8 @@ pill-git-handoff = { path = "../git-handoff" }
 # Password manager sync (VS-1): the adapters the hub runs itself, item
 # fingerprints, domains and the namespaced names synced items are kept under.
 pill-vault-sync = { path = "../vault-sync" }
+# Integrations' polled triggers: the engine the node runs them with too.
+pill-trigger-engine = { path = "../trigger-engine" }
 # Agents co-editing deliverables (`deliverables.rs`): the OOXML audit,
 # inspectors, precondition-checked patcher and semantic diff.
 pill-office = { path = "../office" }

@@ -1478,6 +1478,16 @@ pub enum TriggerRunKind {
     Stream,
     /// One call every interval, printing what is new since `{cursor}`.
     Poll,
+    /// One call every interval of a tool that only reads, on the
+    /// integration's own MCP server.
+    McpPoll,
+}
+
+impl TriggerRunKind {
+    /// Whether it asks every interval, rather than being told.
+    pub fn polls(self) -> bool {
+        matches!(self, TriggerRunKind::Poll | TriggerRunKind::McpPoll)
+    }
 }
 
 /// One event of an integration's trigger, as every routine is given it:

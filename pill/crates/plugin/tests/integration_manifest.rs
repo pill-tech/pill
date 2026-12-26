@@ -1067,7 +1067,7 @@ fn a_remote_mcp_is_hub_direct_and_runs_nothing_locally() {
         (&["runtime", "execution_locality"], json!("any_node"), "set execution_locality hub_direct"),
         (&["runtime", "remote_mcp_url"], json!("http://mcp.notion.com/mcp"), "https://"),
         (&["auth", "flow"], json!("device_code"), "remote_mcp_oauth, api_key_guided or none"),
-        (&["triggers"], json!([{ "id": "pages.new", "name": "New page", "kind": "stream", "command_args": ["watch"] }]), "has no triggers"),
+        (&["triggers"], json!([{ "id": "pages.new", "name": "New page", "kind": "stream", "command_args": ["watch"] }]), "an MCP server runs no command"),
         (&["install"], json!({ "strategy": "npm", "version": "1.0.0", "package_spec": "notion-mcp" }), "installs nothing"),
     ];
     for (path, value, words) in cases {

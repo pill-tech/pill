@@ -49,6 +49,16 @@
 //!   only its last [`STDERR_TAIL_MOST`] bytes are kept, said (scrubbed and
 //!   cut short) only when its session ends before it answers ([`ENDED`]);
 //!   no error said carries its address, command or secrets ([`redact`]).
+//! - **Polled for triggers** ([`McpHost::poll_tool`]). An integration's
+//!   `mcp_poll` trigger calls one read-only tool of its server every so
+//!   often: on a harness's live session where there is one, else on one
+//!   session of the triggers' own for the server, warm for
+//!   [`POLL_SESSION_IDLE`]. A server may allow one session at a time on a
+//!   machine (telegram-mcp locks its account's), so the triggers' own ends
+//!   as any other session of the server starts, and none is started while
+//!   one does: a poll waits, an agent never does. A harness's session is
+//!   not kept for being polled: it goes idle, and is ended, as its harness
+//!   leaves it.
 //! - **Tried on the hub's word.** [`McpHost::test`] opens a live session of
 //!   its own (nothing kept used), says `initialize` and
 //!   `notifications/initialized`, lists the tools (every page), and ends it.
@@ -66,12 +76,13 @@
 //!   [`redact`]; what it says on stderr is kept as any server's is, scrubbed
 //!   the same way before a word of it is said.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use pill_proto::integrations_exec::{check_polled_tool, IntegrationRunSpec, McpPollRun};
 use pill_proto::{
     McpHostCatalog, McpHostSpec, McpServerId, McpServerStatus, McpTestResult, McpTransport, ThreadId, MCP_ANY_TIME_LISTS, MCP_HOST_SESSION_IDLE_MS, MCP_HUB_PING_ID, MCP_PROXY_CALL_TIMEOUT_MS, MCP_PROXY_INIT_TIMEOUT_MS, MCP_PROXY_REPLY_MOST,
     MCP_SESSION_GONE,
@@ -84,6 +95,15 @@ use crate::integrations::TriggerScrub;
 
 /// A session: its thread, its server, and the id its caller made.
 pub type Key = (ThreadId, McpServerId, String);
+
+/// How long the triggers' own session with a server is kept idle: past the
+/// interval of a trigger that polls often, so it is not started anew each
+/// time, and short of one that polls every few minutes.
+pub const POLL_SESSION_IDLE: Duration = Duration::from_secs(90);
+/// How long a poll waits for another session of its server that is starting.
+const POLL_YIELD_MOST: Duration = Duration::from_secs(60);
+/// The most pages of tools read to check a polled one.
+const POLL_TOOL_PAGES_MOST: usize = 16;
 
 /// Where the messages a server sends of its own for a session go.
 pub type Notices = Arc<dyn Fn(Value) + Send + Sync>;
@@ -355,8 +375,17 @@ struct Session {
     /// and message of its server goes through it before it leaves.
     scrub: OnceLock<Arc<TriggerScrub>>,
     to_server: mpsc::Sender<String>,
-    waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    waiting: Mutex<HashMap<String, Waiter>>,
+    /// When anything was last said in it, a trigger's poll too.
     last: Mutex<Instant>,
+    /// When its harness last had to do with it: a poll that borrows it is
+    /// no use of it ([`McpHost::poll_tool`]), so it goes idle all the same.
+    used: Mutex<Instant>,
+    /// The tools a trigger may poll in it, each with whether the manifest
+    /// names it a read, as its server listed them in this very session
+    /// ([`McpHost::check_polled`]), under the generation its server's lists
+    /// were at: once they moved on ([`DiscoveryState::move_on`]), none.
+    checked: Mutex<(u64, HashSet<(String, bool)>)>,
     closed: AtomicBool,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     /// The last of what its server said on stderr.
@@ -366,6 +395,13 @@ struct Session {
     /// A discovery session: no harness answers its server's own requests,
     /// so they are refused at once, never left to stall it.
     discovery: bool,
+}
+
+/// Who waits on a request's answer.
+struct Waiter {
+    to: oneshot::Sender<Value>,
+    /// A trigger's poll, not the session's harness.
+    poll: bool,
 }
 
 /// A harness's session not yet live: what it said to open it, kept to say
@@ -481,9 +517,72 @@ struct Table {
     retired_probes: Arc<AtomicUsize>,
     /// Live sessions starting: their room taken, not yet kept.
     reserved: usize,
+    /// The triggers' own session with each server ([`McpHost::poll_tool`]).
+    polls: HashMap<McpServerId, Arc<PollSession>>,
+    /// The triggers' own sessions still starting, ended for a harness's as
+    /// one that started is.
+    polls_starting: HashMap<McpServerId, Weak<Session>>,
+    /// How many sessions of each server, but the triggers' own, are starting.
+    starting: HashMap<McpServerId, usize>,
+}
+
+/// The triggers' own session with a server: live, no harness's.
+struct PollSession {
+    session: Arc<Session>,
+    /// The profile's kept secrets as they were when it started
+    /// ([`secrets_stamp`]): a new sign-in is never polled with the old one.
+    secrets: Option<(std::time::SystemTime, u64)>,
+}
+
+/// What a tool answered a trigger's poll.
+pub struct Polled {
+    /// `tools/call`'s `result`, scrubbed as every message of its server is.
+    pub result: Value,
+    scrub: Option<Arc<TriggerScrub>>,
+}
+
+impl Polled {
+    /// `value`, read out of [`Polled::result`]'s text, scrubbed again: a
+    /// secret written with JSON's escapes shows only once they are read.
+    pub fn scrub(&self, value: &mut Value) {
+        if let Some(scrub) = &self.scrub {
+            scrub_texts(value, scrub);
+        }
+    }
+}
+
+/// When a profile's kept secrets last changed, as their file says.
+fn secrets_stamp(data: &Path, run: &IntegrationRunSpec) -> Option<(std::time::SystemTime, u64)> {
+    let file = crate::integrations::Runner::of_data(data).secrets_file(&run.integration_id, &run.profile).ok()?;
+    let meta = std::fs::symlink_metadata(file).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// A session of a server starting, counted while it is ([`Table::starting`]).
+struct StartingHere<'a> {
+    host: &'a McpHost,
+    server: McpServerId,
+}
+
+impl Drop for StartingHere<'_> {
+    fn drop(&mut self) {
+        let mut table = self.host.table();
+        if let Some(n) = table.starting.get_mut(&self.server) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                table.starting.remove(&self.server);
+            }
+        }
+    }
 }
 
 impl Table {
+    /// Whether a session of `server`'s but the triggers' own is live, or
+    /// starting.
+    fn others_of(&self, server: &McpServerId) -> bool {
+        self.starting.contains_key(server) || self.live.iter().any(|(key, session)| key.1 == *server && session.alive())
+    }
+
     /// Live sessions running (harnesses' and discovery's, replaced ones
     /// still asked counted) and starting.
     fn live_count(&self) -> usize {
@@ -493,7 +592,7 @@ impl Table {
     /// Live sessions running: harnesses' and discovery's, replaced ones
     /// still asked counted.
     fn running(&self) -> usize {
-        self.live.len() + self.probes.len() + self.retired_probes.load(Ordering::Acquire)
+        self.live.len() + self.probes.len() + self.polls.len() + self.retired_probes.load(Ordering::Acquire)
     }
 
     /// `key`'s warm discovery session under `print`, held now.
@@ -558,6 +657,8 @@ enum Phase {
     Materialize,
     /// Opened live at once (a batch, a test).
     Direct,
+    /// The triggers' own session.
+    Poll,
 }
 
 impl Phase {
@@ -566,6 +667,7 @@ impl Phase {
             Phase::Probe => "probe",
             Phase::Materialize => "materialize",
             Phase::Direct => "direct",
+            Phase::Poll => "poll",
         }
     }
 }
@@ -799,6 +901,8 @@ impl Session {
             to_server,
             waiting: Mutex::default(),
             last: Mutex::new(Instant::now()),
+            used: Mutex::new(Instant::now()),
+            checked: Mutex::default(),
             closed: AtomicBool::new(false),
             tasks: Mutex::default(),
             stderr: Arc::new(StderrTail::new()),
@@ -817,6 +921,28 @@ impl Session {
 
     fn busy(&self) -> bool {
         !self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+    }
+
+    /// Its harness said something in it, or was answered.
+    fn use_now(&self) {
+        self.touch();
+        *self.used.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+    }
+
+    /// How long its harness has had nothing to do with it, whatever polls
+    /// it meanwhile.
+    fn unused_for(&self) -> Duration {
+        self.used.lock().unwrap_or_else(std::sync::PoisonError::into_inner).elapsed()
+    }
+
+    /// Whether its harness waits on an answer in it.
+    fn in_use(&self) -> bool {
+        self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(|waiter| !waiter.poll)
+    }
+
+    /// Whether a poll waits on an answer in it.
+    fn polled(&self) -> bool {
+        self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(|waiter| waiter.poll)
     }
 
     /// Ends it: its server is stopped (its process group killed with the
@@ -906,6 +1032,8 @@ pub struct McpHost {
     sign_ins: Mutex<SignIns>,
     /// Woken as a profile's sign-out is over ([`SignIns::out`]).
     signed_out: tokio::sync::Notify,
+    /// The number of the last message a poll sent.
+    poll_messages: AtomicU64,
 }
 
 impl McpHost {
@@ -1094,6 +1222,8 @@ impl McpHost {
         let virtuals = before - table.virtuals.len();
         let probes: Vec<ProbeKey> = table.probes.iter().filter(|(_, p)| stale(&p.session.server, &p.session.print)).map(|(k, _)| k.clone()).collect();
         ended.extend(probes.into_iter().filter_map(|id| table.probes.remove(&id)).map(|probe| probe.session.clone()));
+        let polls: Vec<McpServerId> = table.polls.iter().filter(|(_, p)| stale(&p.session.server, &p.session.print)).map(|(id, _)| id.clone()).collect();
+        ended.extend(polls.into_iter().filter_map(|id| table.polls.remove(&id)).map(|poll| poll.session.clone()));
         drop(table);
         {
             // What a changed or removed server said is forgotten, and a
@@ -1214,15 +1344,16 @@ impl McpHost {
         });
     }
 
-    /// Ends every live session idle for `idle` with nothing waiting on it,
-    /// and every one whose server ended; forgets every virtual one idle for
-    /// `idle`, and what servers said past [`DISCOVERY_STALE_MOST`]; ends
-    /// discovery's idle sessions ([`McpHost::reap_probes`]). Says how many
-    /// harness sessions ended.
+    /// Ends every live session its harness left idle for `idle` with nothing
+    /// of its own waiting on it, polled meanwhile or not
+    /// ([`Session::unused_for`]), and every one whose server ended; forgets
+    /// every virtual one idle for `idle`, and what servers said past
+    /// [`DISCOVERY_STALE_MOST`]; ends discovery's idle sessions
+    /// ([`McpHost::reap_probes`]). Says how many harness sessions ended.
     pub fn sweep(&self, idle: Duration) -> usize {
         let (ended, count) = {
             let mut table = self.table();
-            let gone: Vec<Key> = table.live.iter().filter(|(_, s)| !s.alive() || (!s.busy() && s.idle_for() >= idle)).map(|(k, _)| k.clone()).collect();
+            let gone: Vec<Key> = table.live.iter().filter(|(_, s)| !s.alive() || (!s.in_use() && s.unused_for() >= idle)).map(|(k, _)| k.clone()).collect();
             let ended: Vec<Arc<Session>> = gone.into_iter().filter_map(|key| table.live.remove(&key)).collect();
             let before = table.virtuals.len();
             table.virtuals.retain(|_, v| v.idle_for() < idle || v.going_live());
@@ -1243,6 +1374,7 @@ impl McpHost {
             ms => Duration::from_millis(ms),
         };
         self.reap_probes(probe_idle);
+        self.reap_polls(POLL_SESSION_IDLE);
         count
     }
 
@@ -1355,19 +1487,21 @@ impl McpHost {
     /// for.
     async fn forward(&self, session: &Arc<Session>, hosted: &Hosted, message: Value) -> Result<Option<Value>, String> {
         let wait = self.wait_for(&message);
-        self.forward_within(session, hosted, message, wait).await
+        self.forward_within(session, hosted, message, wait, false).await
     }
 
-    /// [`Self::forward`], its answers waited for `wait` at most.
-    async fn forward_within(&self, session: &Arc<Session>, hosted: &Hosted, message: Value, wait: Duration) -> Result<Option<Value>, String> {
-        session.touch();
+    /// [`Self::forward`], its answers waited for `wait` at most. `poll`: a
+    /// trigger's poll, which is no use of the session by its harness.
+    async fn forward_within(&self, session: &Arc<Session>, hosted: &Hosted, message: Value, wait: Duration, poll: bool) -> Result<Option<Value>, String> {
+        let touch = || if poll { session.touch() } else { session.use_now() };
+        touch();
         let ids: Vec<String> = request_ids(&message).iter().map(id_key).collect();
         let mut answers = Vec::new();
         {
             let mut waiting = session.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for id in &ids {
                 let (to, from) = oneshot::channel();
-                waiting.insert(id.clone(), to);
+                waiting.insert(id.clone(), Waiter { to, poll });
                 answers.push(from);
             }
         }
@@ -1383,7 +1517,7 @@ impl McpHost {
             return Ok(None);
         }
         let waited = tokio::time::timeout(wait, futures::future::join_all(answers)).await;
-        session.touch();
+        touch();
         let Ok(got) = waited else { return Err(TOO_SLOW.to_owned()) };
         let mut found = Vec::new();
         for answer in got {
@@ -1482,7 +1616,7 @@ impl McpHost {
             return Ok(Vec::new());
         }
         let mine = |k: &Key| k.0 == key.0 && k.1 == key.1 && k != key;
-        let idle_live = table.live.iter().filter(|(k, s)| mine(k) && !s.busy()).map(|(k, s)| (s.idle_for(), k.clone()));
+        let idle_live = table.live.iter().filter(|(k, s)| mine(k) && !s.in_use()).map(|(k, s)| (s.unused_for(), k.clone()));
         let idle_virtual = table.virtuals.iter().filter(|(k, v)| mine(k) && !table.live.contains_key(*k) && !v.going_live()).map(|(k, v)| (v.idle_for(), k.clone()));
         let Some((_, oldest)) = idle_live.chain(idle_virtual).max_by_key(|(idle, _)| *idle) else { return Err(TOO_MANY.to_owned()) };
         table.virtuals.remove(&oldest);
@@ -1491,7 +1625,8 @@ impl McpHost {
 
     /// Room for one more live session, taken now ([`Slot`]): at most
     /// [`SESSIONS_MOST`], those starting counted. Past it, discovery's
-    /// session idle longest goes first, then the live session idle longest
+    /// session idle longest goes first, then the triggers' own idle longest,
+    /// then the live session idle longest
     /// with nothing waiting on it; with none, a refusal.
     fn reserve(&self) -> Result<Slot<'_>, String> {
         let most = self.live_most();
@@ -1502,8 +1637,10 @@ impl McpHost {
                 let probe = table.probes.iter().filter(|(_, p)| !p.session.busy() && !p.pinned()).max_by_key(|(_, p)| p.session.idle_for()).map(|(id, _)| id.clone());
                 if let Some(probe) = probe {
                     ended = table.probes.remove(&probe).map(|probe| probe.session.clone());
+                } else if let Some(poll) = table.polls.iter().filter(|(_, p)| !p.session.busy()).max_by_key(|(_, p)| p.session.idle_for()).map(|(id, _)| id.clone()) {
+                    ended = table.polls.remove(&poll).map(|poll| poll.session.clone());
                 } else {
-                    let oldest = table.live.iter().filter(|(_, s)| !s.busy()).max_by_key(|(_, s)| s.idle_for()).map(|(k, _)| k.clone());
+                    let oldest = table.live.iter().filter(|(_, s)| !s.in_use()).max_by_key(|(_, s)| s.unused_for()).map(|(k, _)| k.clone());
                     let Some(oldest) = oldest else { return Err(TOO_MANY.to_owned()) };
                     ended = table.live.remove(&oldest);
                 }
@@ -1531,9 +1668,12 @@ impl McpHost {
     /// whatever is said.
     async fn start_live(&self, hosted: &Hosted, phase: Phase, thread: Option<&ThreadId>, init: Value, notices: Notices, at: Instant) -> Result<(Starting<'_>, Value), String> {
         let owner = match phase {
-            Phase::Probe => None,
+            Phase::Probe | Phase::Poll => None,
             Phase::Materialize | Phase::Direct => thread.and_then(owner_thread),
         };
+        // Any but the triggers' own: theirs gives way, now and until this
+        // one has started.
+        let first = (phase != Phase::Poll).then(|| self.first_before_polls(&hosted.spec.id));
         let budget = self.wait_for(&init);
         let left = || budget.saturating_sub(at.elapsed());
         let mine = self.server_spawns(&hosted.spec.id);
@@ -1553,6 +1693,10 @@ impl McpHost {
                 return Err(TOO_SLOW.to_owned());
             }
         };
+        // A trigger's that would only be ended again is never started.
+        if phase == Phase::Poll && self.others_of(&hosted.spec.id) {
+            return Err(ENDED.to_owned());
+        }
         // None of its time left (spent waiting before, a discovery's on
         // another making of its version): never started.
         if left().is_zero() {
@@ -1566,7 +1710,7 @@ impl McpHost {
         let _spawning = Counted(&self.spawning);
         // Prepared within what is left of its handshake time, and never
         // longer than an Integration's server is prepared for.
-        let session = match self.spawn(hosted, owner, notices, phase == Phase::Probe, left().min(PREPARE_WAIT)).await {
+        let session = match self.spawn(hosted, owner, notices, matches!(phase, Phase::Probe | Phase::Poll), left().min(PREPARE_WAIT)).await {
             Ok(session) => session,
             Err(why) => {
                 self.note_init(hosted, phase, at.elapsed(), InitEnd::Failed);
@@ -1574,15 +1718,22 @@ impl McpHost {
             }
         };
         self.spawned.fetch_add(1, Ordering::Relaxed);
-        let starting = Starting { session: Some(session.clone()), slot };
+        if phase == Phase::Poll && !self.poll_starts(&hosted.spec.id, &session) {
+            session.end();
+            return Err(ENDED.to_owned());
+        }
+        let starting = Starting { session: Some(session.clone()), slot, _first: first };
         let init_id = init_request_id(&init);
-        let answered = self.forward_within(&session, hosted, init, left()).await;
+        let answered = self.forward_within(&session, hosted, init, left(), false).await;
         let end = match &answered {
             Ok(Some(answer)) if init_answered(answer, init_id.as_ref()) => InitEnd::Answered,
             Err(why) if why == TOO_SLOW => InitEnd::TimedOut,
             _ => InitEnd::Failed,
         };
-        self.note_init(hosted, phase, at.elapsed(), end);
+        // One ended for a harness's says nothing of how its server starts.
+        if phase != Phase::Poll || session.alive() || !self.others_of(&hosted.spec.id) {
+            self.note_init(hosted, phase, at.elapsed(), end);
+        }
         match answered {
             Ok(Some(answer)) => Ok((starting, answer)),
             Ok(None) => Err(ENDED.to_owned()),
@@ -2226,6 +2377,210 @@ impl McpHost {
         }
     }
 
+    /// `session`, the triggers' own with `server`, begins to start: kept
+    /// where it is ended from ([`Self::first_before_polls`]). False, and not
+    /// kept, where another of the server's is starting or live already.
+    fn poll_starts(&self, server: &McpServerId, session: &Arc<Session>) -> bool {
+        let mut table = self.table();
+        if table.others_of(server) {
+            return false;
+        }
+        table.polls_starting.insert(server.clone(), Arc::downgrade(session));
+        true
+    }
+
+    /// Every session of `server`'s but the triggers' own goes first: theirs
+    /// ends now, started or still starting, and none is started until what
+    /// comes back is let go.
+    fn first_before_polls(&self, server: &McpServerId) -> StartingHere<'_> {
+        let ended = {
+            let mut table = self.table();
+            *table.starting.entry(server.clone()).or_default() += 1;
+            let starting = table.polls_starting.remove(server).and_then(|session| session.upgrade());
+            table.polls.remove(server).map(|poll| poll.session.clone()).into_iter().chain(starting).collect::<Vec<_>>()
+        };
+        for session in ended {
+            session.end();
+        }
+        StartingHere { host: self, server: server.clone() }
+    }
+
+    /// Ends the triggers' own sessions idle for `idle`, or whose server
+    /// ended. Says how many.
+    pub fn reap_polls(&self, idle: Duration) -> usize {
+        let ended: Vec<Arc<PollSession>> = {
+            let mut table = self.table();
+            let gone: Vec<McpServerId> = table.polls.iter().filter(|(_, p)| !p.session.alive() || (!p.session.busy() && p.session.idle_for() >= idle)).map(|(id, _)| id.clone()).collect();
+            gone.into_iter().filter_map(|id| table.polls.remove(&id)).collect()
+        };
+        for poll in &ended {
+            poll.session.end();
+        }
+        ended.len()
+    }
+
+    /// One call of `call`'s tool with `args`, for a trigger of the
+    /// integration whose server runs as `run`: a server the hub has this
+    /// machine host, as it hosts it (its profile, its secrets, its sandbox),
+    /// never another. On a session a harness has live, else the triggers'
+    /// own; the tool held first to what its server lists
+    /// ([`check_polled_tool`]). A harness's session is only borrowed: it goes
+    /// idle, is swept and gives way as if nothing polled it. A session that
+    /// ends under the call because it was a harness's, because another of
+    /// the server started, or because its profile signed in or out, is no
+    /// failure: the call is made once more, on what there is then. Nothing
+    /// is started while the profile is being signed out
+    /// ([`McpHost::over_sign_out`]).
+    pub async fn poll_tool(&self, run: &IntegrationRunSpec, call: &McpPollRun, args: serde_json::Map<String, Value>) -> Result<Polled, String> {
+        let hosted_now = || self.catalog().values().find(|hosted| hosted.spec.integration.as_ref() == Some(run)).cloned().ok_or_else(|| NOT_HOSTED.to_owned());
+        let mut again = true;
+        loop {
+            // As it is hosted now, each time: its profile's sign-in, or the
+            // hub's word, may have changed it meanwhile.
+            self.over_sign_out(&hosted_now()?.spec.id, POLL_YIELD_MOST).await?;
+            let hosted = hosted_now()?;
+            let mut given_way = false;
+            let asked = async {
+                let (session, own) = self.poll_session(&hosted, run).await?;
+                let asked = async {
+                    self.check_polled(&hosted, &session, call).await?;
+                    self.ask_polled(&hosted, &session, "tools/call", json!({ "name": call.tool_name, "arguments": args }), Duration::from_millis(pill_proto::TRIGGER_POLL_TIMEOUT_MS)).await
+                }
+                .await;
+                given_way = asked.is_err() && !session.alive() && (!own || self.others_of(&hosted.spec.id));
+                asked.map(|result| Polled { result, scrub: session.scrub.get().cloned() })
+            }
+            .await;
+            match asked {
+                Err(_) if again && (given_way || self.hosted(&hosted.spec.id).is_none_or(|now| now.print != hosted.print)) => again = false,
+                asked => return asked,
+            }
+        }
+    }
+
+    /// [`Table::others_of`], as it is now.
+    fn others_of(&self, server: &McpServerId) -> bool {
+        self.table().others_of(server)
+    }
+
+    /// The session a poll of `hosted` goes on: a harness's live one, else the
+    /// triggers' own, started where there is none and nobody else's is
+    /// starting. With it, whether it is the triggers' own.
+    async fn poll_session(&self, hosted: &Arc<Hosted>, run: &IntegrationRunSpec) -> Result<(Arc<Session>, bool), String> {
+        let server = &hosted.spec.id;
+        let secrets = self.data().and_then(|data| secrets_stamp(&data, run));
+        let one = self.probing(&(server.clone(), Phase::Poll.name().to_owned()));
+        let _one = one.lock().await;
+        let since = Instant::now();
+        loop {
+            let (found, stale, waits) = {
+                let mut table = self.table();
+                let usable = |session: &Session| session.alive() && session.print == hosted.print;
+                let live = table.live.iter().find(|(key, session)| key.1 == *server && usable(session)).map(|(_, session)| session.clone());
+                let kept = table.polls.get(server).filter(|poll| usable(&poll.session) && poll.secrets == secrets).map(|poll| poll.session.clone());
+                let stale = if kept.is_none() { table.polls.remove(server) } else { None };
+                (live.map(|session| (session, false)).or(kept.map(|session| (session, true))), stale, table.starting.contains_key(server))
+            };
+            if let Some(stale) = stale {
+                stale.session.end();
+            }
+            if let Some(session) = found {
+                return Ok(session);
+            }
+            if !waits && let Some(session) = self.start_poll_session(hosted, secrets).await? {
+                self.start_sweeping();
+                return Ok((session, true));
+            }
+            if since.elapsed() >= POLL_YIELD_MOST {
+                return Err(TOO_SLOW.to_owned());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The triggers' own session with `hosted`, started and kept; none where
+    /// another of its server's began meanwhile, which goes first.
+    async fn start_poll_session(&self, hosted: &Arc<Hosted>, secrets: Option<(std::time::SystemTime, u64)>) -> Result<Option<Arc<Session>>, String> {
+        let server = &hosted.spec.id;
+        let init = json!({ "jsonrpc": "2.0", "id": "pill-poll-open", "method": "initialize", "params": { "protocolVersion": TEST_VERSION, "capabilities": {}, "clientInfo": { "name": "pill-trigger", "version": "1" } } });
+        let quiet: Notices = Arc::new(|_| {});
+        let (mut starting, answer) = match self.start_live(hosted, Phase::Poll, None, init, quiet, Instant::now()).await {
+            // Ended for another of its server's, not failed.
+            Err(_) if self.others_of(server) => return Ok(None),
+            started => started?,
+        };
+        if !succeeded(&answer) {
+            return Err(match answer.get("error") {
+                Some(error) => redact(&format!("`initialize` failed: {}", rpc_error(error)), &hosted.spec),
+                None => ENDED.to_owned(),
+            });
+        }
+        let Some(session) = starting.session.clone() else { return Err(ENDED.to_owned()) };
+        match self.forward(&session, hosted, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await {
+            Err(_) if self.others_of(server) => return Ok(None),
+            said => said?,
+        };
+        // `catalog`, then `table`, as everywhere.
+        let catalog = self.catalog();
+        let mut table = self.table();
+        if !catalog.get(server).is_some_and(|now| now.print == hosted.print) {
+            return Err(NOT_HOSTED.to_owned());
+        }
+        if table.others_of(server) {
+            return Ok(None);
+        }
+        starting.session = None;
+        starting.slot.held = false;
+        table.reserved = table.reserved.saturating_sub(1);
+        table.polls_starting.remove(server);
+        table.polls.insert(server.clone(), Arc::new(PollSession { session: session.clone(), secrets }));
+        Ok(Some(session))
+    }
+
+    /// The tool a trigger polls, held to what its server lists in this very
+    /// session, before its first call in it and again once the server says
+    /// its lists changed.
+    async fn check_polled(&self, hosted: &Hosted, session: &Arc<Session>, call: &McpPollRun) -> Result<(), String> {
+        let known = (call.tool_name.clone(), call.named_read_only);
+        // Read before the list is asked for: one said to have changed since
+        // is not kept as checked.
+        let listed_at = self.list_gen(&hosted.spec.id);
+        {
+            let checked = session.checked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if checked.0 == listed_at && checked.1.contains(&known) {
+                return Ok(());
+            }
+        }
+        let mut tools: Vec<Value> = Vec::new();
+        let mut cursor: Option<Value> = None;
+        for _ in 0..POLL_TOOL_PAGES_MOST {
+            let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
+            let listed = self.ask_polled(hosted, session, "tools/list", params, Duration::from_millis(MCP_PROXY_CALL_TIMEOUT_MS)).await?;
+            tools.extend(listed.get("tools").and_then(Value::as_array).cloned().unwrap_or_default());
+            cursor = listed.get("nextCursor").filter(|c| !c.is_null()).cloned();
+            if cursor.is_none() {
+                break;
+            }
+        }
+        check_polled_tool(call, &tools)?;
+        let mut checked = session.checked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if checked.0 != listed_at {
+            *checked = (listed_at, HashSet::new());
+        }
+        checked.1.insert(known);
+        Ok(())
+    }
+
+    /// One request of a poll's, under an id no harness gives, and its result.
+    async fn ask_polled(&self, hosted: &Hosted, session: &Arc<Session>, method: &str, params: Value, wait: Duration) -> Result<Value, String> {
+        let id = format!("pill-poll-{}", self.poll_messages.fetch_add(1, Ordering::Relaxed));
+        let answer = self.forward_within(session, hosted, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), wait, true).await?.unwrap_or(Value::Null);
+        match answer.get("error") {
+            Some(error) => Err(redact(&format!("`{method}` failed: {}", rpc_error(error)), &hosted.spec)),
+            None => answer.get("result").cloned().ok_or_else(|| ENDED.to_owned()),
+        }
+    }
+
     async fn try_server(&self, key: &Key, hosted: &Arc<Hosted>, quiet: Notices) -> Result<u32, String> {
         let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": TEST_VERSION, "capabilities": {}, "clientInfo": { "name": "pill-hub-test", "version": "1" } } });
         let said = self.open_direct(key, hosted, init, quiet.clone()).await?.unwrap_or(Value::Null);
@@ -2324,6 +2679,9 @@ impl Drop for Slot<'_> {
 struct Starting<'a> {
     session: Option<Arc<Session>>,
     slot: Slot<'a>,
+    /// Held until it is kept: no trigger's own session of its server starts
+    /// before ([`McpHost::first_before_polls`]).
+    _first: Option<StartingHere<'a>>,
 }
 
 impl Starting<'_> {
@@ -2513,9 +2871,9 @@ fn take_line(session: &Session, line: &str, notices: &Notices) {
             host.lists_changed(&session.server, &session.print, &item);
         }
         if answer {
-            let to = session.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id_key(&item["id"]));
-            if let Some(to) = to {
-                let _ = to.send(item);
+            let waiter = session.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id_key(&item["id"]));
+            if let Some(waiter) = waiter {
+                let _ = waiter.to.send(item);
             }
         } else if session.discovery && let Some(id) = pill_proto::mcp_request_id(&item) {
             let refused = json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "no client answers a discovery session's requests" } });
@@ -2541,14 +2899,20 @@ async fn read_lines<R: AsyncBufRead + Unpin>(mut from: R, session: Weak<Session>
         if too_long {
             // Whoever waits is told the answer was too large: the server
             // cannot be read past it.
-            let waiting: Vec<oneshot::Sender<Value>> = held.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain().map(|(_, to)| to).collect();
+            let waiting: Vec<oneshot::Sender<Value>> = held.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain().map(|(_, waiter)| waiter.to).collect();
             for to in waiting {
                 let _ = to.send(json!({ "pill_too_large": true }));
             }
             held.closed.store(true, Ordering::Release);
             return;
         }
-        held.touch();
+        // What its server says while a poll waits is that poll's: a request
+        // of its harness's counts as it is answered ([`McpHost::forward_within`]).
+        if held.polled() {
+            held.touch();
+        } else {
+            held.use_now();
+        }
         if let Ok(text) = std::str::from_utf8(&line) {
             take_line(&held, text, &notices);
         }

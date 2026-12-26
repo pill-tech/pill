@@ -592,3 +592,20 @@ test("api.ts speaks Track 1's locked wire (waves/active #13134): the catalog's e
   assert.match(api, /step: "login" \| "probe"/);
   assert.match(api, /a\.output\.ok === false \? \{ ok: false, reason: str\(a\.output\.error\) \}/);
 });
+
+test("Settings lists what a routine can wait on: none kept for live subscriptions, none that needs a chat or a flight named, and one that polls an MCP tool only where the hub runs those", () => {
+  const shipped = (id) => JSON.parse(readFileSync(join(PLUGINS, id, "pill-plugin.json"), "utf8")).triggers;
+  const listed = (id) => C.listedTriggers(byId(id)).map((t) => [t.id, t.how, t.every, t.tool ?? false]);
+  assert.deepEqual(listed("telegram"), [], "one chat, named");
+  assert.deepEqual(listed("flighty"), [["flights.changed", "poll", 600, true]]);
+  assert.deepEqual(listed("better-stack"), [], "one incident or one monitor, each named");
+  assert.ok(listed("github").length > 0 && listed("github").every(([, , , tool]) => !tool), "a command's poll is no tool's");
+  // The hub's own answer, which gives the parameters whole, reads the same as the roster.
+  for (const id of ["telegram", "flighty", "better-stack"]) {
+    const raw = { ...BUNDLED_MANIFESTS.find((m) => m.folder === id), triggers: shipped(id) };
+    assert.deepEqual(C.toEntry(raw).triggers, byId(id).triggers, id);
+  }
+  const detail = source("settings/integrations/Detail.tsx");
+  assert.match(detail, /const triggersHere = \(e: Entry\): Trigger\[\] => listedTriggers\(e\)\.filter\(\(t\) => !t\.tool \|\| hasFeature\("integration_mcp_triggers"\)\);/);
+  assert.doesNotMatch(detail, /each=\{(e\(\)\.triggers|listedTriggers\(e\(\)\))\}/, "every list goes through it");
+});

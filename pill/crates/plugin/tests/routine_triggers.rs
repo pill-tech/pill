@@ -1,6 +1,6 @@
 //! An integration's trigger as a routine may run it (Integrations Wave C):
-//! one of its own `triggers[]`, a `stream` or a `poll` and never on a remote
-//! MCP server, a stream never slowed by an interval, and a filter script
+//! one of its own `triggers[]`, a `stream`, a `poll` or (an MCP server's) an
+//! `mcp_poll`, a stream never slowed by an interval, and a filter script
 //! only where the manifest takes one. `{cursor}` is filled the one way the
 //! node fills it too.
 //!
@@ -48,10 +48,15 @@ fn a_routine_runs_only_a_manifests_own_stream_or_poll() {
 }
 
 #[test]
-fn a_remote_mcp_server_has_no_triggers_and_a_webhook_is_never_one() {
+fn an_mcp_server_runs_no_command_and_a_webhook_is_never_a_trigger() {
     let notion = manifest(bundled("notion"));
     let refused = notion.routine_trigger("pages.updated", None, false).unwrap_err();
-    assert!(refused.contains("remote MCP server: it has no triggers"), "{refused}");
+    assert!(refused.contains("has no trigger `pages.updated`"), "{refused}");
+    // Read without the checks, a command on an MCP server never runs.
+    let mut hosted = bundled("notion");
+    hosted["triggers"] = json!([{ "kind": "poll", "id": "pages.updated", "name": "X", "command_args": ["x"], "poll_interval_secs": 60, "cursor_field": "at" }]);
+    let refused = manifest(hosted).routine_trigger("pages.updated", None, false).unwrap_err();
+    assert!(refused.contains("runs no command"), "{refused}");
     // A manifest that says `webhook` is never read at all.
     let mut hooked = bundled("github");
     hooked["triggers"][0]["kind"] = json!("webhook");
@@ -630,7 +635,142 @@ fn a_live_subscription_plans_a_subscription_only_trigger_and_a_routine_still_nev
     let (_, args) = github.plan_subscription_trigger("prs.opened", &params(&[("repo", "octo/app")]), None).expect("one a routine may run too");
     assert!(args.windows(2).any(|w| w == ["--repo", "octo/app"]), "{args:?}");
     assert!(github.plan_subscription_trigger("prs.opened", &params(&[("repo", "octo")]), None).is_err(), "held to its pattern");
-    assert!(checked(bundled("notion")).unwrap().subscription_trigger("pages.updated").unwrap_err().contains("remote MCP server"));
+    assert!(checked(bundled("notion")).unwrap().subscription_trigger("pages.updated").unwrap_err().contains("has no trigger"));
+}
+
+// ------------------------------------------- mcp_poll: an MCP server's tool
+
+/// One `mcp_poll` over an MCP manifest, `change`d, as the validator reads it.
+fn asked(folder: &str, change: impl FnOnce(&mut Value, &mut Value)) -> Result<IntegrationManifest, String> {
+    let mut raw = bundled(folder);
+    let mut trigger = json!({
+        "kind": "mcp_poll", "id": "items.new", "name": "X", "tool_name": "list_items", "poll_interval_secs": 60, "dedupe_key": "id",
+        "tool_args": { "query": "{param:q}", "limit": 20 }, "params": { "q": { "type": "string", "description": "What to look for." } }
+    });
+    change(&mut trigger, &mut raw);
+    raw["triggers"] = json!([trigger]);
+    raw["triggers_policy"] = json!("enabled");
+    checked(raw)
+}
+
+#[test]
+fn an_mcp_server_declares_a_tool_that_reads_and_nothing_else() {
+    for folder in ["telegram", "better-stack"] {
+        asked(folder, |_, _| {}).unwrap_or_else(|why| panic!("{folder}: {why}"));
+        asked(folder, |t, _| {
+            t["cursor_field"] = json!("at");
+            t["tool_args"]["after"] = json!("{cursor}");
+            t["tool_args"]["deep"] = json!({ "q": ["from:{param:who}"] });
+            t["params"]["who"] = json!({ "type": "string", "description": "Whose.", "pattern": "[a-z]+" });
+            t["error_field"] = json!("error.message");
+        })
+        .unwrap_or_else(|why| panic!("{folder}: {why}"));
+        let says = |change: &dyn Fn(&mut Value, &mut Value), words: &str| {
+            let refused = asked(folder, change).expect_err(words);
+            assert!(refused.contains(words), "{folder}: {words}: {refused}");
+        };
+        let set = |field: &'static str, value: Value| move |t: &mut Value, _: &mut Value| t[field] = value.clone();
+        for tool in ["send_message", "delete-item", "createItem", "run_query", "items.update", "get_and_delete", "markRead", "exec"] {
+            says(&set("tool_name", json!(tool)), "changes something");
+        }
+        for tool in ["get_post", "list_runs", "incident", "searchOrders", "list_open_issues"] {
+            asked(folder, |t, _| t["tool_name"] = json!(tool)).unwrap_or_else(|why| panic!("{tool}: {why}"));
+        }
+        says(&set("tool_name", json!("list items")), "is not a tool's name");
+        says(&|t, _| { t.as_object_mut().unwrap().remove("tool_name"); }, "needs tool_name");
+        says(&set("command_args", json!(["list"])), "takes no command_args");
+        says(&set("empty_exit", json!({ "code": 1, "stderr_contains": "none" })), "takes no empty_exit");
+        says(&set("poll_interval_secs", json!(4)), "is under 5");
+        says(&set("server_id", json!("mail")), "this integration is one server");
+        says(&|t, _| { t.as_object_mut().unwrap().remove("dedupe_key"); }, "needs cursor_field, dedupe_key or diff_fields");
+        says(&|t, _| t["tool_args"]["after"] = json!("{cursor}"), "no cursor_field says where");
+        says(&|t, _| { t["tool_args"]["after"] = json!("{cursor}"); t["diff_fields"] = json!(["status"]); }, "it takes no cursor_field, no {cursor}");
+        says(&|t, _| t["tool_args"]["{param:q}"] = json!(1), "argument's name");
+        says(&|t, _| t["tool_args"]["x"] = json!("{param:gone}"), "does not declare");
+        says(&|t, _| t["tool_args"] = json!({}), "fills nothing in tool_args");
+        says(&|t, _| t["tool_args"]["query"] = json!("from:{param:q}"), "it needs a pattern");
+        says(&|t, _| t["params"]["q"]["flag"] = json!("--q"), "a tool has none");
+        says(&|t, _| t["tool_args"]["x"] = json!("x".repeat(4_096)), "at most 4096 bytes");
+        says(&set("empty_text_match", json!([" "])), "empty_text_match is at most");
+        says(&set("error_text_match", json!(vec!["x"; 9])), "error_text_match is at most");
+        says(&set("error_field", json!("a..b")), "error_field is not a dotted path");
+        says(&|t, _| { t["kind"] = json!("poll"); t["command_args"] = json!(["x"]); }, "runs no command");
+        assert!(asked(folder, |t, _| t["tool_args"] = json!(["x"])).is_err() && asked(folder, |t, _| t["tool_nmae"] = json!("x")).is_err());
+    }
+    // A command-line tool has no tool to call, nor the words of one.
+    says(|t| { t["kind"] = json!("mcp_poll"); }, "runtime.mode is cli");
+    says(|t| t["tool_name"] = json!("list_items"), "tool_name is an mcp_poll trigger's alone");
+    says(|t| t["empty_text_match"] = json!(["none"]), "empty_text_match is an mcp_poll trigger's alone");
+}
+
+/// Where a manifest lists its reads, the list decides, whatever a name says.
+#[test]
+fn a_manifests_own_list_of_reads_outranks_a_tools_name() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
+    let listed = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).find_map(|folder| {
+        let raw = bundled(&folder);
+        let tools = raw["auth"]["remote_mcp_api_key"]["read_only_tools"].as_array()?.clone();
+        (!tools.is_empty() && raw["runtime"]["remote_mcp_servers"].is_null() && raw["retention"].is_null()).then_some((folder, tools))
+    });
+    let Some((folder, tools)) = listed else { panic!("no built-in lists its reads") };
+    let named = asked(&folder, |t, _| t["tool_name"] = tools[0].clone()).unwrap_or_else(|why| panic!("{folder}: {why}"));
+    let call = named.trigger_tool(&named.triggers[0], &params(&[]), None, pill_proto::CapabilityTier::ReadOnly).unwrap().unwrap();
+    assert!(call.named_read_only, "{folder}: {call:?}");
+    let refused = asked(&folder, |_, _| {}).unwrap_err();
+    assert!(refused.contains("not among auth.remote_mcp_api_key.read_only_tools"), "{folder}: {refused}");
+}
+
+#[test]
+fn a_bundles_trigger_names_its_server_and_kept_data_is_bounded_first() {
+    let bundle = |change: &dyn Fn(&mut Value)| {
+        asked("google-workspace", |t, raw| {
+            raw.as_object_mut().unwrap().remove("retention");
+            t["server_id"] = json!("gmail");
+            change(t);
+        })
+    };
+    let google = bundle(&|_| {}).expect("one of its servers");
+    assert_eq!(google.trigger_tool(&google.triggers[0], &params(&[]), None, pill_proto::CapabilityTier::Standard).unwrap().unwrap().server_id.as_deref(), Some("gmail"));
+    assert!(bundle(&|t| { t.as_object_mut().unwrap().remove("server_id"); }).unwrap_err().contains("say which with server_id"));
+    assert!(bundle(&|t| t["server_id"] = json!("maps")).unwrap_err().contains("none of runtime.remote_mcp_servers"));
+    let kept = asked("google-workspace", |t, _| t["server_id"] = json!("gmail")).unwrap_err();
+    assert!(kept.contains("not purged by it yet"), "{kept}");
+}
+
+/// The proofs shipped: each checks clean, calls the tool its audit names,
+/// and fills its arguments as that tool takes them.
+#[test]
+fn the_shipped_tool_triggers_call_what_they_were_audited_to() {
+    let filled = |m: &IntegrationManifest, id: &str, given: &[(&str, &str)]| {
+        let trigger = m.subscription_trigger(id).unwrap();
+        let call = m.trigger_tool(trigger, &params(given), None, pill_proto::CapabilityTier::Standard)?.expect("a tool's");
+        pill_proto::integrations_exec::fill_tool_args(&call.tool_args, "", &params(given), &trigger.params).map(|args| (call.tool_name, Value::Object(args)))
+    };
+    let telegram = checked(bundled("telegram")).expect("checks clean");
+    let new = |given: &[(&str, &str)]| filled(&telegram, "messages.new", given);
+    assert_eq!(new(&[("chat", "-1001234567890"), ("topic", "7")]).unwrap(), ("list_messages".to_owned(), json!({ "chat_id": "-1001234567890", "topic_id": 7, "limit": 50 })));
+    assert_eq!(new(&[("chat", "@example_chat")]).unwrap().1, json!({ "chat_id": "@example_chat", "limit": 50 }));
+    for bad in ["", "+15550100", "a b", "@x", "https://t.me/example", "1\n2", "\"}"] {
+        assert!(new(&[("chat", bad)]).is_err(), "{bad:?}");
+    }
+    assert!(new(&[]).unwrap_err().contains("needs the parameter `chat`") && new(&[("chat", "1"), ("topic", "x")]).is_err());
+    // One chat, named: nothing watches a whole account (AUDIT.md, Triggers).
+    assert!(telegram.triggers.iter().all(|t| t.params.get("chat").is_some_and(|chat| chat.required)), "each needs its chat");
+
+    let flighty = checked(bundled("flighty")).expect("checks clean");
+    assert_eq!(filled(&flighty, "flight.status_changed", &[("date", "2030-01-31")]).unwrap(), ("list_flights".to_owned(), json!({ "when": "all", "start_date": "2030-01-31", "end_date": "2030-01-31", "limit": 200, "refresh": true })));
+    for bad in ["2030-13-01", "2030-1-1", "tomorrow", "2030-01-311"] {
+        assert!(filled(&flighty, "flight.status_changed", &[("date", bad)]).is_err(), "{bad}");
+    }
+    let refused = flighty.routine_trigger("flight.status_changed", None, false).unwrap_err();
+    assert!(refused.contains("only for a live subscription"), "a private API is never polled so around the clock: {refused}");
+    assert!(flighty.routine_trigger("flights.changed", None, false).unwrap().poll_interval_secs >= Some(600));
+    assert!(flighty.routine_trigger("flights.changed", Some(60), false).unwrap_err().contains("polls every 600 s at least"));
+
+    let better = checked(bundled("better-stack")).expect("checks clean");
+    assert_eq!(filled(&better, "monitor.status_changed", &[("monitor", "7")]).unwrap(), ("monitor".to_owned(), json!({ "id": "7" })));
+    assert_eq!(filled(&better, "incident.status_changed", &[("incident", "12")]).unwrap(), ("incident".to_owned(), json!({ "id": "12" })));
+    assert!(filled(&better, "incident.status_changed", &[("incident", "12/../13")]).is_err());
 }
 
 /// A spend request's events are kept and read by an agent: they name plain

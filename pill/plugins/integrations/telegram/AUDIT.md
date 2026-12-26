@@ -242,6 +242,22 @@ The server was started the way Pill's runner starts it: cleared environment, `PA
 
 Also: the server holds no listening socket, and no feed file is written at start.
 
+## Triggers
+
+Read from the source at the pinned commit (`tools/messages.py`, `sanitize.py`, `runtime.py`), 2026-12-25. Not yet run against a live account.
+
+| Trigger | Tool | Every | Reads |
+|---|---|---|---|
+| `messages.new` | `list_messages` `{chat_id, topic_id?, limit: 50}` | 20 s | `results`, newest first, each with its `id` |
+
+- **One chat, always named.** `chats.activity`, a poll of `list_chats` for whichever of the 100 newest chats had something new, is left out on purpose: by the owner's rule of 2026-12-26, nothing watches Telegram as a whole. `messages.new` watches the one chat it is given.
+- **It only reads** (`readOnlyHint: true` in the live `tools/list`), and marks nothing as read.
+- **Words, not JSON.** An empty page is a sentence (`No messages found matching the criteria.`), and so is an error (`An error occurred (code: …)`), with `isError: false`. `empty_text_match` and `error_text_match` tell them apart; any other words fail the poll. A flood wait says `Rate limit exceeded`, and is waited out.
+- **No cursor.** `from_date` is a whole day, so each poll of `messages.new` reads the 50 newest and an id is passed on once. More than 50 in 20 seconds are missed. An edit keeps its id, so it is no new message.
+- **One session at a time.** Upstream locks an account's session on a machine. A poll goes on a thread's live session where there is one. The triggers' own gives way as soon as a thread opens one.
+- **The feed stays off** (`TELEGRAM_EVENT_FEED=0`): the trigger asks, nothing listens.
+- **Not reachable from a hosted session yet.** See "No host list" below: a session the hub hosts is held to named hosts, and Telegram's data centres have none. The trigger runs exactly as those sessions do, so it connects only once those can.
+
 ## Known gaps
 
 - **The session is the whole account.** Telegram has no scoped session. The third tip tells members, and how to end it (Settings, Devices). The safety notes forbid agents from asking for it or printing it.

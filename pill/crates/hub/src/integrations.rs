@@ -3729,10 +3729,11 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
     let subscribes = way.offers_feature(subscriptions::FEATURE);
+    let polls_tools = way.offers_feature(pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE);
     for one in &mut listed {
         let Some(entry) = one["id"].as_str().and_then(|id| known.get(id)) else { continue };
         let Some(fields) = one.as_object_mut() else { continue };
-        if let Some(triggers) = subscriptions::catalog_triggers(entry, narrow).filter(|_| subscribes) {
+        if let Some(triggers) = subscriptions::catalog_triggers(entry, narrow, polls_tools).filter(|_| subscribes) {
             fields.insert("triggers".into(), triggers);
         }
         if narrow {
@@ -8019,6 +8020,102 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
     plan_trigger_run(entry, spec, args, trigger, used, cursor_epoch, None)
 }
 
+/// The machine a hosted (`remote_mcp`) server's triggers run at: this hub,
+/// which holds that sign-in and calls the server itself. An id no machine is
+/// ever paired under, so nothing kept for one is ever read as a node's.
+pub const HUB_TRIGGER_HOST: &str = "nod_00000000000000000000000HVB";
+
+/// [`HUB_TRIGGER_HOST`], as a node's id.
+pub fn hub_trigger_host() -> NodeId {
+    NodeId::parse(HUB_TRIGGER_HOST).expect("26 Crockford characters, the first a zero, are a ULID")
+}
+
+/// Whether what runs at `host` runs in this hub ([`HUB_TRIGGER_HOST`]).
+pub fn runs_in_hub(host: &NodeId) -> bool {
+    host.as_str() == HUB_TRIGGER_HOST
+}
+
+/// Why a trigger that calls an MCP server's tool does not run on a hub that
+/// does not offer them.
+pub const MCP_TRIGGERS_NOT_OFFERED: &str = "`integration_mcp_triggers` is not enabled on this hub: it runs no trigger that polls an MCP server's tool";
+
+/// Whether `trigger` is one of `entry`'s that polls an MCP server's tool.
+pub fn polls_a_tool(entry: &Entry, trigger: &str) -> bool {
+    entry.manifest.triggers.iter().any(|t| t.id == trigger && t.kind == pill_plugin::integration::TriggerKind::McpPoll)
+}
+
+/// How a trigger's call of a hosted server goes for a profile: its server,
+/// its sign-in and its level.
+pub(crate) fn polled_server(entry: &Entry, profile: Option<&IntegrationProfileRow>, call: &pill_proto::integrations_exec::McpPollRun) -> Result<crate::mcp_proxy::RemotePlan, String> {
+    let provider = profile.and_then(|p| p.provider.as_deref());
+    let endpoints = entry.remote_mcp_endpoints(provider, &entry.kept_fields(profile))?;
+    let server = call.server_id.as_deref().unwrap_or("default");
+    let endpoint = crate::view_contracts::adapter::remote_endpoint(&endpoints, server).cloned().ok_or_else(|| format!("{} has no server `{server}`", entry.name()))?;
+    let auth = remote_mcp_auth(entry, provider)?;
+    let token_key = crate::remote_mcp::token_key(&entry.id, profile.map(|p| p.id.as_str()));
+    Ok(crate::mcp_proxy::RemotePlan { integration: entry.id.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: call.tier, auth, tool_most: usize::MAX })
+}
+
+/// The run an `mcp_poll` trigger the manifest let through (`spec`) makes: one
+/// read-only tool of the integration's server, at the level its place is
+/// given, never more than its profile's own. A `stdio_mcp` server's runs on
+/// the machine that keeps the profile, as a session of it is hosted there for
+/// a thread at that level ([`plan_mcp_run_for_tier`]: the same program,
+/// profile and sandbox, no word of anyone's); a hosted one's in this hub ([`HUB_TRIGGER_HOST`]).
+fn plan_tool_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+    let own = used.profile.as_ref().map_or(CapabilityTier::Admin, |p| p.capability_tier);
+    let tier = effective_tier(entry, used.access.capability_tier.min(own)).ok_or_else(|| format!("{} offers no level as low as this place's", entry.name()))?;
+    let mut call = entry.manifest.trigger_tool(spec, &trigger.params, trigger.match_filter.as_ref(), tier)?.ok_or_else(|| format!("`{}` calls no tool", spec.id))?;
+    let (host, run) = match entry.manifest.runtime.mode {
+        RuntimeMode::RemoteMcp => {
+            polled_server(entry, used.profile.as_ref(), &call)?;
+            call.profile = used.profile.as_ref().map(|p| p.id.clone());
+            let profile = used.profile.as_ref().map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
+            (hub_trigger_host(), IntegrationRunSpec { integration_id: entry.id.clone(), profile, ..IntegrationRunSpec::default() })
+        }
+        _ => {
+            let host = used.access.node_id.clone().ok_or_else(|| format!("no machine keeps {}: the owner picks one in Settings, Integrations", entry.name()))?;
+            // The server its level runs, where a level has one of its own: as
+            // its machine is told to host it, word for word.
+            (host, plan_mcp_run_for_tier(entry, used.profile.as_ref(), Some(tier))?)
+        }
+    };
+    Ok((
+        host,
+        pill_proto::wire::IntegrationTriggerRun {
+            run,
+            integration_id: trigger.integration_id.clone(),
+            profile_id: trigger.profile_id.clone(),
+            trigger_id: trigger.trigger_id.clone(),
+            kind: pill_proto::TriggerRunKind::McpPoll,
+            poll_interval_secs: trigger.poll_every(spec.poll_interval_secs),
+            cursor_field: spec.cursor_field.clone(),
+            dedupe_key: spec.dedupe_key.clone(),
+            cursor_epoch: cursor_epoch.to_owned(),
+            items_path: spec.items_path.clone(),
+            order: spec.order,
+            empty_exit: None,
+            params: trigger.params.clone(),
+            // Whether or not one is set: its arguments name them all, and
+            // those not set are left out where they are filled.
+            param_specs: wire_params(spec),
+            diff_fields: spec.diff_fields.clone(),
+            match_filter: trigger.match_filter.clone(),
+            shared: false,
+            require_jid_resolve: false,
+            keep_fields: Vec::new(),
+            adopt: Vec::new(),
+            mcp: Some(call),
+        },
+    ))
+}
+
+/// A trigger's parameters as its machine is told them: what each is held to,
+/// without its description.
+fn wire_params(spec: &pill_plugin::integration::TriggerSpec) -> std::collections::BTreeMap<String, pill_proto::integrations_exec::TriggerParamSpec> {
+    spec.params.iter().map(|(name, spec)| (name.clone(), pill_proto::integrations_exec::TriggerParamSpec { description: String::new(), ..spec.clone() })).collect()
+}
+
 /// [`plan_trigger`] for a thread's live subscription
 /// (`integration_subscribe`): one that is `subscription_only` too, since a
 /// subscription ends by itself, and one whose words its manifest names among
@@ -8029,6 +8126,11 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
 pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, os_of: impl FnOnce(&NodeId) -> Option<&'a str>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
     let (spec, args) = entry.manifest.plan_subscription_trigger(&trigger.trigger_id, &trigger.params, trigger.match_filter.as_ref())?;
     let (host, run) = plan_trigger_run(entry, spec, args.clone(), trigger, used, cursor_epoch, Some(&entry.tier_rules()))?;
+    // A tool's arguments are no words of a program's: each parameter's value
+    // was held to name no such path as it was checked.
+    if run.mcp.is_some() {
+        return Ok((host, run));
+    }
     // No one approved its parameters, as the owner does a routine's: they
     // name no path outside the run's own folder, as a call's words from
     // elsewhere may not, whether or not the run itself is held in one.
@@ -8041,6 +8143,9 @@ pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::Integr
 /// level names, where a call of these words by who asks would be let through
 /// by them.
 fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, args: Vec<String>, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, named: Option<&IntegrationTierRules>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+    if spec.kind == pill_plugin::integration::TriggerKind::McpPoll {
+        return plan_tool_run(entry, spec, trigger, used, cursor_epoch);
+    }
     let slug = used.profile.as_ref().map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     // At the level its place is given: a level's own blocked flags hold.
     let tier = effective_tier(entry, used.access.capability_tier).unwrap_or(used.access.capability_tier);
@@ -8063,12 +8168,13 @@ fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec,
     let mut param_specs = std::collections::BTreeMap::new();
     if !trigger.params.is_empty() {
         run.argv = spec.command_args.clone();
-        param_specs = spec.params.iter().map(|(name, spec)| (name.clone(), pill_proto::integrations_exec::TriggerParamSpec { description: String::new(), ..spec.clone() })).collect();
+        param_specs = wire_params(spec);
     }
     let host = used.access.node_id.clone().ok_or_else(|| format!("no machine keeps {}: the owner picks one in Settings, Integrations", entry.name()))?;
     let kind = match spec.kind {
         pill_plugin::integration::TriggerKind::Stream => pill_proto::TriggerRunKind::Stream,
         pill_plugin::integration::TriggerKind::Poll => pill_proto::TriggerRunKind::Poll,
+        pill_plugin::integration::TriggerKind::McpPoll => pill_proto::TriggerRunKind::McpPoll,
     };
     Ok((
         host,
@@ -8097,15 +8203,21 @@ fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec,
             require_jid_resolve: false,
             keep_fields: Vec::new(),
             adopt: Vec::new(),
+            mcp: None,
         },
     ))
 }
 
 /// Whether an integration's triggers run in their host's own sandbox: yes,
 /// unless its manifest declares files of the host's it reads
-/// ([`plan_trigger`]).
+/// ([`plan_trigger`]); an MCP server's as its sessions do ([`mcp_confined`]),
+/// and a hosted one's, which no machine runs, in none.
 pub fn trigger_confined(entry: &Entry) -> bool {
-    entry.manifest.permissions.files.is_empty()
+    match entry.manifest.runtime.mode {
+        RuntimeMode::Cli => entry.manifest.permissions.files.is_empty(),
+        RuntimeMode::StdioMcp => mcp_confined(entry),
+        RuntimeMode::RemoteMcp => false,
+    }
 }
 
 /// The level a gate's integration call runs at: as it says, else the
@@ -8166,8 +8278,8 @@ pub fn plan_routine_poll(entry: &Entry, poll: &pill_proto::IntegrationPollSpec, 
 
 /// A routine's integration trigger and gate call, held to the catalog's
 /// manifests before the record reads them: the integration is known, its
-/// trigger is one of its own (a stream or a poll, never on a remote MCP
-/// server, a filter script only where it takes one), and what each runs
+/// trigger is one of its own, a filter script only where it takes one, and
+/// what each runs
 /// passes the manifest's blocked subcommands and flags. Who may use the
 /// profile is the record's to say ([`ROUTINE_NOT_GIVEN`]), with nothing of
 /// the catalog said first.
@@ -8177,10 +8289,18 @@ pub fn check_routine_in(catalog: &Catalog, when: &pill_proto::RoutineWhen, gate:
         let entry = catalog.get(&trigger.integration_id).ok_or_else(|| format!("no integration `{}` in the catalog", trigger.integration_id))?;
         let spec = entry.manifest.routine_trigger(&trigger.trigger_id, trigger.poll_interval_secs, gate.is_some())?;
         let args = entry.manifest.trigger_args(spec, &trigger.params, trigger.match_filter.as_ref())?;
+        // One that calls an MCP server's tool runs no words.
+        if entry.manifest.trigger_tool(spec, &trigger.params, trigger.match_filter.as_ref(), CapabilityTier::ReadOnly)?.is_some() {
+            return check_gate_poll_in(catalog, gate);
+        }
         // Its place's level is the record's to say: held here to what holds
         // at every level, and to its level's own flags once it is planned.
         plan_run_for_tier(entry, DEFAULT_PROFILE, CapabilityTier::Admin, &args)?;
     }
+    check_gate_poll_in(catalog, gate)
+}
+
+fn check_gate_poll_in(catalog: &Catalog, gate: Option<&pill_proto::RoutineGate>) -> Result<(), String> {
     if let Some(poll) = gate.and_then(|gate| gate.integration_poll.as_ref()) {
         poll.validate()?;
         let entry = catalog.get(&poll.integration_id).ok_or_else(|| format!("no integration `{}` in the catalog", poll.integration_id))?;
@@ -8202,6 +8322,7 @@ pub async fn check_routine_command(way: &WayIn, command: &Command) -> Result<(),
         for each in &bundle.changes {
             if let pill_proto::command::ProposedChange::RoutinePropose(create) = &each.change {
                 if create.when.integration_trigger().is_some() || create.gate.as_ref().is_some_and(|gate| gate.integration_poll.is_some()) {
+                    tool_trigger_offered(way, catalog(), &create.when)?;
                     check_routine_in(catalog(), &create.when, create.gate.as_ref()).map_err(Rejected::invalid)?;
                 }
             }
@@ -8224,7 +8345,19 @@ pub async fn check_routine_command(way: &WayIn, command: &Command) -> Result<(),
     }
     // The built-ins and the owner's approved plugins: a routine is never set
     // off one in test.
-    check_routine_in(&way.custom_plugins.for_agents(), &when, gate.as_ref()).map_err(Rejected::invalid)
+    let known = way.custom_plugins.for_agents();
+    tool_trigger_offered(way, &known, &when)?;
+    check_routine_in(&known, &when, gate.as_ref()).map_err(Rejected::invalid)
+}
+
+/// Refuses a routine set off by a trigger that calls an MCP server's tool,
+/// where this hub runs none ([`MCP_TRIGGERS_NOT_OFFERED`]).
+fn tool_trigger_offered(way: &WayIn, catalog: &Catalog, when: &pill_proto::RoutineWhen) -> Result<(), Rejected> {
+    let asked = when.integration_trigger().is_some_and(|trigger| catalog.get(&trigger.integration_id).is_some_and(|entry| polls_a_tool(entry, &trigger.trigger_id)));
+    if asked && !way.offers_feature(pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE) {
+        return Err(Rejected::invalid(MCP_TRIGGERS_NOT_OFFERED));
+    }
+    Ok(())
 }
 
 
@@ -10805,6 +10938,36 @@ mod tests {
         assert!(host == studio && run.proxied, "a plain call from elsewhere still goes, contained on the host");
     }
 
+    /// A trigger that polls a `stdio_mcp` server's tool runs the very server
+    /// its machine hosts for that level's threads, word for word, as that is
+    /// how the machine finds it: the level's own where it pins its switches
+    /// (Microsoft 365 at Read-only), else the shared one; and with the
+    /// address ranges its manifest names (Telegram).
+    #[test]
+    fn a_tools_poll_runs_the_server_its_level_is_hosted_as() {
+        let catalog = bundled();
+        let studio: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let polled = |entry: &Entry, tier: CapabilityTier| {
+            let mut entry = entry.clone();
+            let trigger = json!({ "kind": "mcp_poll", "id": "items.new", "name": "X", "tool_name": "list_items", "poll_interval_secs": 60, "dedupe_key": "id" });
+            entry.manifest.triggers = vec![serde_json::from_value(trigger).unwrap()];
+            let used = RoutineUse { profile: None, access: EffectiveIntegrationAccess { node_id: Some(studio.clone()), capability_tier: tier, ..access() }, owner_proxy: None };
+            let watch = pill_proto::IntegrationTriggerWatch { integration_id: entry.id.clone(), profile_id: "default".into(), trigger_id: "items.new".into(), poll_interval_secs: None, debounce_ms: None, coalesce: true, params: BTreeMap::new(), match_filter: None };
+            let (host, run) = plan_trigger(&entry, &watch, &used, false, "").unwrap();
+            assert_eq!((host, run.mcp.unwrap().tier), (studio.clone(), tier));
+            run.run
+        };
+        let m365 = catalog.get("microsoft-365").unwrap();
+        let read = polled(m365, CapabilityTier::ReadOnly);
+        assert_eq!(read, plan_mcp_run_for_tier(m365, None, Some(CapabilityTier::ReadOnly)).unwrap());
+        assert_ne!(read, plan_mcp_run(m365, None).unwrap(), "never the one that may write");
+        assert_eq!(polled(m365, CapabilityTier::Standard), plan_mcp_run(m365, None).unwrap());
+        let telegram = catalog.get("telegram").unwrap();
+        let run = polled(telegram, CapabilityTier::Standard);
+        assert_eq!(run, plan_mcp_run(telegram, None).unwrap());
+        assert!(run.proxied && run.needs_egress_cidrs_feature() && !run.allowed_cidrs.is_empty());
+    }
+
     /// `#13499` P2-4: a run names the secrets its way in requires, so the
     /// node refuses it rather than run the program signed in as nobody (or
     /// as the host's own `~/.netrc`); never an optional one, a vault's
@@ -11676,6 +11839,8 @@ mod tests {
         let old = catalog_entry(&old);
         let older = &old["setup_steps"][1];
         let step = std::mem::replace(&mut served["setup_steps"][1], older.clone());
+        // Its triggers came since, and are no way in.
+        assert!(served["triggers"].take().as_array().is_some_and(|triggers| !triggers.is_empty()));
         assert_eq!(served, old);
         let (text, copy) = (step["text"].as_str().unwrap(), step["copy"].as_str().unwrap());
         assert!(text.starts_with("On a Mac") && text.contains("uv and git"), "{text}");

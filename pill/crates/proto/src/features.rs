@@ -209,6 +209,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // them (`integration_subscribe`, `integration_unsubscribe`,
     // `integration_subscriptions`) nor any trigger in `integration_catalog`.
     redpill("integration_subscriptions", "A thread's live subscriptions to its integrations' events"),
+    // A hub that does not say it runs no `mcp_poll` trigger, names none in
+    // `integration_catalog` or on an integration's page, and refuses one to
+    // a routine (`crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE`). Hidden
+    // until one has run against each kind of server it is shipped for.
+    hidden("integration_mcp_triggers", "Triggers that poll a read-only tool of an integration's MCP server"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread

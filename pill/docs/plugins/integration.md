@@ -1203,7 +1203,7 @@ for `storage.table@1` or `storage.kv@1`. A CLI adapter for either is
 |---|---|
 | `version` | The adapter's own version, `MAJOR.MINOR.PATCH`. A binding keeps the adapter it was approved under: any change to it unbinds its slots until they are bound again. |
 | `mode` | `read_only` or `read_write`. A `read_only` adapter has `list` alone; a `read_write` one has the contract's write too, and a contract with no write is `read_only`. |
-| `refresh` | How its slots stay fresh: `stream`, `poll` or both, each the `id` of one of its own [triggers](#event-triggers) of that kind. Never on a remote MCP server. |
+| `refresh` | How its slots stay fresh: `stream`, `poll` or both, each the `id` of one of its own [triggers](#event-triggers) of that kind (an `mcp_poll` is a `poll`). |
 | `ops` | `list` always, and the write by its contract's name when `read_write`. |
 
 Each op runs one of two ways, by `kind`, and must match the runtime:
@@ -2379,7 +2379,7 @@ approving it adds the grant.
 ## Event triggers
 
 `triggers[]` declares events a routine can wait on: `prs.opened`,
-`messages.new`, `deploys.failed`. They are outbound only. There are two
+`messages.new`, `deploys.failed`. They are outbound only. There are three
 kinds, and the schema accepts no other field, so nothing can declare a
 listener:
 
@@ -2395,6 +2395,10 @@ listener:
   [Poll pages: envelope and order](#poll-pages-envelope-and-order)).
   `cursor_field` names the field that becomes the next cursor. The cursor
   is kept durably per profile.
+- **`mcp_poll`**: a `poll` of an MCP server (`runtime.mode` `stdio_mcp` or
+  `remote_mcp`), and the only kind one takes. It runs no command: it calls
+  one of the server's own tools that only reads
+  ([Polling an MCP tool](#polling-an-mcp-tool-mcp_poll)).
 
 `dedupe_key` names the field that identifies an event, so one already seen
 is never passed on twice. Join 2 to 4 with `+` to know an event by all of them
@@ -2404,8 +2408,8 @@ one of them is known by its whole payload instead. `event_schema` describes an e
 wraps each event as `{integration_id, profile_id, event_type, item_id,
 cursor, timestamp, payload}` and hands it to routines. Routines bring
 debounce, caps, quiet hours and loop prevention with them. A trigger runs on
-the node that hosts the integration; the agent it wakes runs wherever its
-project runs. A remote MCP has no triggers.
+the node that hosts the integration (a remote MCP's in the hub, which holds
+its sign-in); the agent it wakes runs wherever its project runs.
 
 **Scheduled polls and filter scripts.** A routine can also call any
 integration on a schedule and run a filter script over what comes back
@@ -2436,7 +2440,7 @@ optional fields on a `poll` trigger cover APIs that page another way:
 
 Rules:
 
-- Both fields are only for `poll`. A `stream` takes no `items_path`, and
+- Both fields are only for `poll` and `mcp_poll`. A `stream` takes no `items_path`, and
   its `order` can only be `"oldest_first"` (left out, normally). The
   manifest check and the schema both refuse anything else.
 - With `items_path` set, the whole output must be one JSON object, and the
@@ -2529,7 +2533,7 @@ narrow the call itself, to one repository or one flight:
 | `required` | `false` | A routine that leaves it out is refused. |
 | `pattern` | | A `string`'s: a regular expression the **whole** value matches, whether or not it says `^` and `$`. Rust's `regex` syntax, at most 512 bytes. |
 | `max_len` | `256` | A `string`'s longest, in bytes: at most 1024. |
-| `flag` | | The flag it is the value of, just before it in `command_args`. |
+| `flag` | | The flag it is the value of, just before it in `command_args`. Never with `mcp_poll`. |
 
 At most 16 per trigger, each named in lower-case letters, digits and `_`,
 and each used in `command_args` as `{param:<name>}`. A value only ever
@@ -2661,6 +2665,111 @@ the same parameters: routines, Views and threads. The hub reads each one's
 filter, so write `filter_fields` for what a listener would pick by: of an event
 too long to pass on whole, those fields are kept, up to 1 KB each.
 
+### Polling an MCP tool: `mcp_poll`
+
+An MCP server's trigger calls one of its tools every `poll_interval_secs`:
+
+```json
+{
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "messages.new",
+      "name": "New message in a chat",
+      "tool_name": "list_messages",
+      "tool_args": { "chat_id": "{param:chat}", "topic_id": "{param:topic}", "limit": 50 },
+      "params": {
+        "chat": { "type": "string", "description": "The chat's id or username", "required": true },
+        "topic": { "type": "integer", "description": "One topic of a forum" }
+      },
+      "poll_interval_secs": 20,
+      "items_path": "results",
+      "order": "newest_first",
+      "dedupe_key": "id",
+      "empty_text_match": ["No messages found"],
+      "error_text_match": ["An error occurred"]
+    }
+  ]
+}
+```
+
+| Field | Default | Rules |
+| --- | --- | --- |
+| `tool_name` | | Required. The tool, by the exact name its server lists. |
+| `server_id` | | Required on a bundle, refused elsewhere: which of `runtime.remote_mcp_servers`, by its `id`. |
+| `tool_args` | `{}` | The tool's arguments: at most 4 KiB, nested at most 8 deep. |
+| `empty_text_match` | | Up to 8 texts (128 bytes each). An answer that is no JSON and holds one means nothing was found. |
+| `error_text_match` | | Up to 8 texts. An answer that is no JSON and holds one means the tool failed. Looked for first. |
+| `error_field` | | A dotted path in the tool's JSON that is there only when it failed. |
+
+It takes no `command_args` or `empty_exit`, and none of these fields is taken
+by the other kinds. `items_path`, `order`, `cursor_field`, `dedupe_key`,
+`diff_fields`, `params`, `filter_fields` and `subscription_only` mean what they
+do for a `poll`.
+
+**Only a tool that reads.** Three checks, each on its own:
+
+1. The manifest is refused where the tool's name says it changes something
+   (`send_message`, `run_query`). Where the way in gives
+   `remote_mcp_api_key.read_only_tools`, that list decides instead: a tool not
+   on it is refused, whatever its name.
+2. Before its first call in a session, the server's own `tools/list` must give
+   the tool once, with `readOnlyHint: true` and no `destructiveHint: true`. A
+   server that annotates nothing needs `read_only_tools`; one that says
+   `readOnlyHint: false` is refused whatever that list says.
+3. A remote MCP's tool must also be allowed at the level the place is given.
+
+A trigger whose tool fails 2 or 3 calls nothing, and says why.
+
+**Arguments.** `{cursor}` and `{param:<name>}` are filled in text values, never
+in an argument's name:
+
+- `"{param:topic}"`, a parameter whole, becomes it in its own type: `7`, `true`
+  or `"seven"`. A cursor is always text.
+- Within a longer text (`"after:{cursor}"`) it is put in as text. A `string`
+  parameter used so needs a `pattern`: the tool may read that text as a query.
+- A value whose parameter is not set, or that reads `{cursor}` on a first poll,
+  is left out with its name. One text never fills both.
+- Values are put into the JSON itself, never pasted into its text, so none can
+  add an argument, close a string or change a type. They are held to `type`,
+  `pattern` and `max_len` as any parameter; there are no flags, so an `integer`
+  may be negative and `flag` is refused.
+
+**What to know an event by.** A poll that is not of a state needs `cursor_field`
+or `dedupe_key`. Many tools have no way to ask for what is new: give
+`dedupe_key` alone and let each poll read the newest page. Pick a page and an
+interval that a busy hour does not outrun, since what falls between is missed.
+
+**Reading the answer.** JSON is read from `structuredContent`, else from the
+first text in `content` that is JSON, or is JSON after a first blank line (a
+server that heads its answer with the request it made). Then:
+
+- `isError: true` is always a failure. So are an empty answer, and words that
+  neither list names. A failure moves no cursor and changes no baseline.
+- The two text lists read only an answer with no JSON in it (and what stands
+  before the blank line), never the JSON: a message someone wrote may say
+  "An error occurred".
+- An answer that says it is rate limited, and a `429`, make the trigger wait,
+  as long as `Retry-After` says where it does.
+- What the server says is scrubbed of the profile's secrets before it is read,
+  and again once JSON is read out of a text.
+
+**Where it runs.** A `stdio_mcp` server's on the machine that keeps the profile,
+exactly as a thread's session of it is hosted: the same install, profile and
+sandbox. It shares a thread's live session where there is one. Otherwise it
+keeps one session of its own, which ends as soon as a thread opens one, so a
+server that allows a single session at a time stays the threads'. A
+`remote_mcp` server's runs in the hub, under the profile's own sign-in, renewed
+as a thread's is.
+
+Not with `retention`, yet: what a trigger keeps between polls is not purged by
+it, so a manifest that has both is refused.
+
+A hub offers this by the product feature `integration_mcp_triggers`, which no hub
+does yet unless told to by name (`PILL_HUB_FEATURES`). Elsewhere the catalog names no such trigger, and a routine or
+subscription that asks for one is refused. A machine on an older Pill is never
+sent one: the trigger waits, and says to update it.
+
 ### Triggers, or why none
 
 A manifest says outright whether it offers triggers:
@@ -2746,9 +2855,9 @@ narrowed it is gone: after updating again it still waits, and says to set its
 trigger again. Never write `#narrowed` yourself.
 
 When a routine is created, proposed or updated, the hub checks it against
-the catalog first. The integration must exist and must not be a remote MCP
-server. The trigger must be one of its own `stream` or `poll` triggers. Its
-`command_args` must pass the manifest's blocked subcommands and flags. A
+the catalog first. The integration must exist, and the trigger must be one of
+its own. Its `command_args` must pass the manifest's blocked subcommands and
+flags; an `mcp_poll`'s parameters must fill its `tool_args`. A
 routine with a gate counts as filtered, so a trigger with
 `filter_script_supported: false` refuses one. The record then checks that
 the routine's place has been given that integration's profile (Settings,
@@ -2757,7 +2866,8 @@ approval in Inbox. Losing access later, or a signed-out profile, stops the
 trigger; the routine then shows *waiting* and says why. Regaining access
 starts the trigger again.
 
-The trigger runs on the machine that keeps the profile, never as a webhook.
+The trigger runs on the machine that keeps the profile (a remote MCP's in the
+hub), never as a webhook.
 `routine.reset_position` starts its cursor and seen events from scratch:
 the next poll primes again and passes nothing from the past. Removing the
 routine deletes its state on that machine. State unused for 90 days is
@@ -3292,7 +3402,8 @@ when it loads.
 }
 ```
 
-A remote MCP has no `install`, no program and no `triggers`.
+A remote MCP has no `install` and no program. Its `triggers` are of kind
+`mcp_poll`.
 
 ## Conformance checklist
 
@@ -3315,7 +3426,8 @@ Before an integration is offered:
    names, and none is printed.
 7. **Triggers.** A poll's output carries `cursor_field` and `dedupe_key`, or
    it watches a state with `diff_fields`. Every `filter_fields` entry is in
-   the output. With no triggers, `triggers_policy` says why.
+   the output. An `mcp_poll` names a tool its server lists with
+   `readOnlyHint: true`, and says how an empty or failed answer reads. With no triggers, `triggers_policy` says why.
    A stream reconnects by itself and prints only JSON lines.
 8. **Agents.** `summary_line` reads well on its own. Destructive commands
    are named in `safety_notes`, and `capability_tiers` says which tiers

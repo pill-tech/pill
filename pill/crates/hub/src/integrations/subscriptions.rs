@@ -541,6 +541,7 @@ pub fn standing(store: &SqliteStore, entry: Option<&Entry>, thread: &ThreadId, i
         return Ok(Standing::Lost(why));
     }
     let Some(runtime) = crate::access_policy::runtime_of(store, &row)? else { return Ok(Standing::Waits(super::RUNTIME_UNKNOWN.to_owned())) };
+    let hosted_by_hub = entry.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::RemoteMcp;
     let lost = || Ok(Standing::Lost(format!("this thread may no longer use that profile of {}", entry.name())));
     let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration && c.enabled) else {
         return Ok(Standing::Lost(format!("{} is not connected, or is turned off", entry.name())));
@@ -557,6 +558,11 @@ pub fn standing(store: &SqliteStore, entry: Option<&Entry>, thread: &ThreadId, i
     let Some(mut access) = pill_record::resolve_integration_access_for_thread(store, thread, integration, kept.as_ref().map(|p| &p.id), Some(&runtime), now)? else { return lost() };
     if !super::live(&entry.offered_tiers(), kept.as_ref(), &access) {
         return lost();
+    }
+    // A hosted server is called by the hub itself, wherever the thread runs.
+    if hosted_by_hub {
+        access.node_id = Some(super::hub_trigger_host());
+        return Ok(Standing::Given(Box::new(RoutineUse { profile: kept, access, owner_proxy: connection.proxy_allowed })));
     }
     let host = match super::hosting_node(entry, connection.proxy_allowed.unwrap_or_else(|| entry.proxy_allowed()), &access, Some(&runtime)) {
         Ok(host) => host,
@@ -793,8 +799,11 @@ pub fn specs() -> Vec<ToolSpec> {
 /// An integration's triggers as `integration_catalog` says them, or none
 /// where it has none: in a listing narrowed to a few (`whole`), all it takes
 /// to subscribe to each; in a broad one, enough to ask for more by name.
-pub fn catalog_triggers(entry: &Entry, whole: bool) -> Option<Value> {
-    if entry.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::RemoteMcp || entry.manifest.triggers.is_empty() {
+/// `tools`: whether this hub runs those that poll an MCP server's tool; where
+/// it does not, none of them is named.
+pub fn catalog_triggers(entry: &Entry, whole: bool, tools: bool) -> Option<Value> {
+    let offered: Vec<&pill_plugin::integration::TriggerSpec> = entry.manifest.triggers.iter().filter(|t| tools || t.kind != pill_plugin::integration::TriggerKind::McpPoll).collect();
+    if offered.is_empty() {
         return None;
     }
     let one = |t: &pill_plugin::integration::TriggerSpec| {
@@ -810,7 +819,7 @@ pub fn catalog_triggers(entry: &Entry, whole: bool) -> Option<Value> {
         said.insert("poll_interval_secs".into(), json!(t.poll_interval_secs));
         Value::Object(said)
     };
-    Some(entry.manifest.triggers.iter().map(one).collect())
+    Some(offered.into_iter().map(one).collect())
 }
 
 /// One call of a subscription tool by `thread`: its answer, or why not.
@@ -894,6 +903,9 @@ async fn subscribe(way: &WayIn, thread: &ThreadId, args: SubscribeArgs) -> Resul
     let entry = way.custom_plugins.for_agents().get(&integration).cloned().ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?;
     if let Some(why) = keeps_no_events(&entry) {
         return Err(why);
+    }
+    if super::polls_a_tool(&entry, args.trigger.trim()) && !way.offers_feature(pill_proto::wire::INTEGRATION_MCP_TRIGGERS_FEATURE) {
+        return Err(super::MCP_TRIGGERS_NOT_OFFERED.to_owned());
     }
     // Named as `integration_exec` names one: among those this thread may use
     // from where it runs, the only one when it names none.

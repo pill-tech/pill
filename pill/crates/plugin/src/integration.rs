@@ -918,16 +918,26 @@ pub enum TriggerKind {
     Stream,
     /// Outbound cursor/watermark polling, every `poll_interval_secs`.
     Poll,
+    /// [`TriggerKind::Poll`] of an MCP server: one of its tools that only
+    /// reads, called every `poll_interval_secs`. The one kind an integration
+    /// whose runtime is an MCP server may declare.
+    McpPoll,
 }
 
 /// Why a trigger kind of `"webhook"` is refused.
 pub const WEBHOOK_REFUSED: &str = "trigger kind \"webhook\" is refused: pill never opens inbound webhooks or tunnels; use \"stream\" (an outbound WebSocket, SSE, long-poll or local watch) or \"poll\" (cursor polling)";
 
 impl TriggerKind {
+    /// Whether it asks every interval, rather than being told.
+    pub fn polls(self) -> bool {
+        matches!(self, Self::Poll | Self::McpPoll)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Stream => "stream",
             Self::Poll => "poll",
+            Self::McpPoll => "mcp_poll",
         }
     }
 }
@@ -944,8 +954,9 @@ impl<'de> Deserialize<'de> for TriggerKind {
         match text.as_str() {
             "stream" => Ok(Self::Stream),
             "poll" => Ok(Self::Poll),
+            "mcp_poll" => Ok(Self::McpPoll),
             other if other.to_ascii_lowercase().contains("webhook") => Err(serde::de::Error::custom(WEBHOOK_REFUSED)),
-            other => Err(serde::de::Error::unknown_variant(other, &["stream", "poll"])),
+            other => Err(serde::de::Error::unknown_variant(other, &["stream", "poll", "mcp_poll"])),
         }
     }
 }
@@ -975,6 +986,8 @@ pub struct TriggerSpec {
     /// The integration's own arguments that produce the events (JSON
     /// lines for a stream; one page per call for a poll). `{cursor}` is
     /// replaced with the last cursor ([`crate::runner::substitute_cursor`]).
+    /// Every kind's but `mcp_poll`'s, which runs none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_args: Vec<String>,
     /// How often a poll runs: at least [`POLL_INTERVAL_LEAST_SECS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1036,6 +1049,70 @@ pub struct TriggerSpec {
     /// may close the account of whoever polls it all day).
     #[serde(default, skip_serializing_if = "is_false")]
     pub subscription_only: bool,
+    /// An `mcp_poll`'s: the tool it calls, by the exact name its server
+    /// lists. One that only reads: its name says so ([`writes_by_name`]) or
+    /// the manifest's own `read_only_tools` does, and the server's listing is
+    /// held to it again before it is called
+    /// ([`pill_proto::integrations_exec::check_polled_tool`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    /// An `mcp_poll`'s, on a bundle: which of `runtime.remote_mcp_servers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    /// An `mcp_poll`'s: the tool's arguments, `{cursor}` and
+    /// `{param:<name>}` filled in the values
+    /// ([`pill_proto::integrations_exec::fill_tool_args`]).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub tool_args: serde_json::Map<String, Value>,
+    /// An `mcp_poll`'s: words (case aside) of an answer that is no JSON and
+    /// means nothing was found (telegram-mcp's `No chats found`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty_text_match: Vec<String>,
+    /// An `mcp_poll`'s: words (case aside) of an answer that is no JSON and
+    /// means the tool failed, where its server does not say `isError`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_text_match: Vec<String>,
+    /// An `mcp_poll`'s: the dotted path that is in the tool's JSON only when
+    /// it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_field: Option<String>,
+}
+
+/// Whether a tool's name says it changes something, or runs what it is
+/// given: a word of it that is a write whatever it stands beside (`delete`,
+/// `send`), or, where it does not begin with a word that reads (`get`,
+/// `list`), one that can be either (`post`, `run`). Words are told apart at
+/// `_`, `-`, `.` and a capital. A name is no proof that a tool only reads:
+/// the server's own listing is held to that as it is called.
+pub fn writes_by_name(tool: &str) -> bool {
+    const READS: [&str; 24] = ["get", "list", "read", "search", "find", "show", "describe", "fetch", "query", "count", "check", "view", "poll", "browse", "lookup", "retrieve", "export", "summarize", "inspect", "monitor", "watch", "diff", "compare", "whoami"];
+    const WRITES: [&str; 34] = [
+        "send", "create", "update", "delete", "remove", "write", "patch", "put", "exec", "execute", "mutate", "mutation", "insert", "upsert", "upload", "publish", "deploy", "invite", "destroy", "drop", "purge", "grant", "revoke", "approve", "reject", "pay",
+        "refund", "transfer", "acknowledge", "escalate", "resolve", "rename", "terminate", "overwrite",
+    ];
+    const EITHER: [&str; 36] = [
+        "post", "run", "edit", "set", "add", "mark", "start", "stop", "cancel", "close", "open", "reply", "forward", "archive", "unarchive", "move", "copy", "join", "leave", "pin", "unpin", "merge", "submit", "trigger", "enable", "disable", "subscribe", "unsubscribe",
+        "book", "order", "buy", "call", "restart", "reset", "apply", "import",
+    ];
+    let mut words: Vec<String> = Vec::new();
+    let mut lower_before = false;
+    for c in tool.chars() {
+        if !c.is_ascii_alphanumeric() {
+            words.push(String::new());
+            lower_before = false;
+            continue;
+        }
+        if words.is_empty() || (c.is_ascii_uppercase() && lower_before) {
+            words.push(String::new());
+        }
+        lower_before = !c.is_ascii_uppercase();
+        if let Some(word) = words.last_mut() {
+            word.push(c.to_ascii_lowercase());
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    let reads = words.first().is_some_and(|first| READS.contains(&first.as_str()));
+    words.iter().any(|word| WRITES.contains(&word.as_str()) || (!reads && EITHER.contains(&word.as_str())))
 }
 
 impl TriggerSpec {
@@ -5274,9 +5351,8 @@ impl IntegrationManifest {
         self.display_name.as_deref().unwrap_or(&self.name)
     }
 
-    /// The trigger a routine names, as a routine may run it: never on a
-    /// remote MCP server (it has no triggers, and a webhook is never one),
-    /// only one of `triggers[]`, only a `stream` or a `poll`, a stream
+    /// The trigger a routine names, as a routine may run it: only one of
+    /// `triggers[]`, never a webhook (none is ever one), a stream
     /// never slowed by an interval of the routine's, and, where its
     /// manifest says `filter_script_supported: false`, never under a
     /// filter script (`filtered`); never one that is `subscription_only`. Checked when a routine is made or
@@ -5289,7 +5365,7 @@ impl IntegrationManifest {
         match (trigger.kind, routine_interval, trigger.poll_interval_secs) {
             (TriggerKind::Stream, Some(_), _) => return Err(format!("`{trigger_id}` is a stream: it has no poll interval")),
             // Slowed, never sped up: what runs is what the member approved.
-            (TriggerKind::Poll, Some(asked), Some(least)) if asked < least => {
+            (TriggerKind::Poll | TriggerKind::McpPoll, Some(asked), Some(least)) if asked < least => {
                 return Err(format!("`{trigger_id}` polls every {least} s at least (its manifest's): a routine may slow it, never speed it up"));
             }
             _ => {}
@@ -5317,19 +5393,73 @@ impl IntegrationManifest {
         Ok((trigger, args))
     }
 
-    /// One of `triggers[]` that names a command: never a remote MCP
-    /// server's (it has none, and a webhook is never one).
+    /// One of `triggers[]` this runtime can run: an MCP server's calls a
+    /// tool, any other runs a command.
     fn known_trigger(&self, trigger_id: &str) -> Result<&TriggerSpec, String> {
-        if self.runtime.mode == RuntimeMode::RemoteMcp {
-            return Err(format!("{} is a remote MCP server: it has no triggers", self.display()));
-        }
         let Some(trigger) = self.triggers.iter().find(|t| t.id == trigger_id) else {
             return Err(format!("{} has no trigger `{trigger_id}`", self.display()));
         };
-        if trigger.command_args.is_empty() {
-            return Err(format!("`{trigger_id}` names no command"));
+        match (self.runtime.mode, trigger.kind) {
+            (RuntimeMode::Cli, TriggerKind::McpPoll) => Err(format!("`{trigger_id}` calls an MCP server's tool, and {} is none", self.display())),
+            (RuntimeMode::StdioMcp | RuntimeMode::RemoteMcp, TriggerKind::Stream | TriggerKind::Poll) => Err(format!("{} is an MCP server: it runs no command, and its triggers are of kind mcp_poll", self.display())),
+            (_, TriggerKind::McpPoll) if trigger.tool_name.is_none() => Err(format!("`{trigger_id}` names no tool")),
+            (_, TriggerKind::Stream | TriggerKind::Poll) if trigger.command_args.is_empty() => Err(format!("`{trigger_id}` names no command")),
+            _ => Ok(trigger),
         }
-        Ok(trigger)
+    }
+
+    /// Whether a trigger's parameters and filter are what its manifest
+    /// declares: each parameter one of its own, of its type and pattern, and
+    /// a filter on its `filter_fields` alone.
+    fn check_trigger_scope(&self, trigger: &TriggerSpec, params: &BTreeMap<String, String>, filter: Option<&pill_proto::TriggerMatchFilter>) -> Result<(), String> {
+        use pill_proto::integrations_exec::{check_tool_params, check_trigger_params, EscapeOptions};
+        let opts = EscapeOptions { block_bare_env_vars: self.runtime.block_bare_env_vars(), block_coder_paths: self.runtime.block_coder_paths(), ..EscapeOptions::default() };
+        let check = if trigger.kind == TriggerKind::McpPoll { check_tool_params } else { check_trigger_params };
+        check(&trigger.params, params, opts, &param_matches).map_err(|why| format!("`{}`: {why}", trigger.id))?;
+        let Some(filter) = filter else { return Ok(()) };
+        filter.validate()?;
+        match filter.fields().find(|field| !trigger.filters_on(field)) {
+            None => Ok(()),
+            Some(_) if trigger.filter_fields.is_empty() => Err(format!("`{}` takes no filter", trigger.id)),
+            Some(field) => Err(format!("`{}` cannot be filtered on `{field}` (it can on {})", trigger.id, trigger.filter_fields.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "))),
+        }
+    }
+
+    /// What an `mcp_poll` trigger calls, for whoever runs it at `tier`: its
+    /// parameters and filter held to what the manifest declares, and its
+    /// arguments filled once with them, so what cannot be is said now rather
+    /// than at its first poll. None for a trigger of another kind.
+    pub fn trigger_tool(&self, trigger: &TriggerSpec, params: &BTreeMap<String, String>, filter: Option<&pill_proto::TriggerMatchFilter>, tier: pill_proto::CapabilityTier) -> Result<Option<pill_proto::integrations_exec::McpPollRun>, String> {
+        if trigger.kind != TriggerKind::McpPoll {
+            return Ok(None);
+        }
+        self.check_trigger_scope(trigger, params, filter)?;
+        pill_proto::integrations_exec::fill_tool_args(&trigger.tool_args, "", params, &trigger.params).map_err(|why| format!("`{}`: {why}", trigger.id))?;
+        let tool_name = trigger.tool_name.clone().ok_or_else(|| format!("`{}` names no tool", trigger.id))?;
+        let named_read_only = self.names_read_only(&tool_name);
+        Ok(Some(pill_proto::integrations_exec::McpPollRun {
+            tool_name,
+            server_id: trigger.server_id.clone(),
+            tool_args: trigger.tool_args.clone(),
+            empty_text_match: trigger.empty_text_match.clone(),
+            error_text_match: trigger.error_text_match.clone(),
+            error_field: trigger.error_field.clone(),
+            named_read_only,
+            tier,
+            profile: None,
+        }))
+    }
+
+    /// The lists of tools that only read this manifest gives, one for each
+    /// way in that has one (`remote_mcp_api_key.read_only_tools`).
+    fn read_only_tool_lists(&self) -> Vec<&Vec<String>> {
+        self.auth.ways().into_iter().filter_map(|way| way.remote_mcp_api_key).map(|key| &key.read_only_tools).filter(|tools| !tools.is_empty()).collect()
+    }
+
+    /// Whether every such list, there being one, names `tool`.
+    fn names_read_only(&self, tool: &str) -> bool {
+        let lists = self.read_only_tool_lists();
+        !lists.is_empty() && lists.iter().all(|tools| tools.iter().any(|name| name == tool))
     }
 
     /// A trigger's `command_args` as a routine narrows it: its parameters
@@ -5339,18 +5469,8 @@ impl IntegrationManifest {
     /// holds a caller's words, so it is held to every check a call is. The
     /// node checks the same again, on its own system.
     pub fn trigger_args(&self, trigger: &TriggerSpec, params: &BTreeMap<String, String>, filter: Option<&pill_proto::TriggerMatchFilter>) -> Result<Vec<String>, String> {
-        use pill_proto::integrations_exec::{check_trigger_params, substitute_trigger_args, EscapeOptions, CURSOR_PLACEHOLDER};
-        let opts = EscapeOptions { block_bare_env_vars: self.runtime.block_bare_env_vars(), block_coder_paths: self.runtime.block_coder_paths(), ..EscapeOptions::default() };
-        check_trigger_params(&trigger.params, params, opts, &param_matches).map_err(|why| format!("`{}`: {why}", trigger.id))?;
-        if let Some(filter) = filter {
-            filter.validate()?;
-            if let Some(field) = filter.fields().find(|field| !trigger.filters_on(field)) {
-                return Err(match trigger.filter_fields.as_slice() {
-                    [] => format!("`{}` takes no filter", trigger.id),
-                    known => format!("`{}` cannot be filtered on `{field}` (it can on {})", trigger.id, known.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")),
-                });
-            }
-        }
+        use pill_proto::integrations_exec::{substitute_trigger_args, CURSOR_PLACEHOLDER};
+        self.check_trigger_scope(trigger, params, filter)?;
         substitute_trigger_args(&trigger.command_args, CURSOR_PLACEHOLDER, params, &trigger.params)
     }
 
@@ -5805,9 +5925,6 @@ impl IntegrationManifest {
                     if present {
                         wrong.push(format!("runtime.{field} is for a local program: a remote_mcp integration runs none"));
                     }
-                }
-                if !self.triggers.is_empty() {
-                    wrong.push("a remote_mcp integration has no triggers: they run its program, and it has none".into());
                 }
                 if !self.auth.flows().iter().all(|flow| matches!(flow, AuthFlow::RemoteMcpOauth | AuthFlow::ApiKeyGuided | AuthFlow::None)) {
                     wrong.push("a remote_mcp integration signs in with remote_mcp_oauth, api_key_guided or none".into());
@@ -8845,13 +8962,16 @@ impl IntegrationManifest {
             if trigger.name.trim().is_empty() {
                 wrong.push(format!("{at} has no name"));
             }
-            if trigger.command_args.is_empty() {
+            check_trigger_runtime(&at, self.runtime.mode, trigger, wrong);
+            if trigger.kind == TriggerKind::McpPoll {
+                self.check_mcp_poll(&at, trigger, wrong);
+            } else if trigger.command_args.is_empty() {
                 wrong.push(format!("{at} has no command_args"));
             }
             check_argv(&format!("{at} command_args"), &trigger.command_args, wrong);
             match (trigger.kind, trigger.poll_interval_secs) {
-                (TriggerKind::Poll, None) => wrong.push(format!("{at}: a poll trigger needs poll_interval_secs")),
-                (TriggerKind::Poll, Some(secs)) if secs < POLL_INTERVAL_LEAST_SECS => wrong.push(format!("{at}: poll_interval_secs {secs} is under {POLL_INTERVAL_LEAST_SECS}")),
+                (TriggerKind::Poll | TriggerKind::McpPoll, None) => wrong.push(format!("{at}: a poll trigger needs poll_interval_secs")),
+                (TriggerKind::Poll | TriggerKind::McpPoll, Some(secs)) if secs < POLL_INTERVAL_LEAST_SECS => wrong.push(format!("{at}: poll_interval_secs {secs} is under {POLL_INTERVAL_LEAST_SECS}")),
                 (TriggerKind::Stream, Some(_)) => wrong.push(format!("{at}: a stream trigger takes no poll_interval_secs")),
                 _ => {}
             }
@@ -8874,7 +8994,7 @@ impl IntegrationManifest {
             }
             match (trigger.kind, trigger.items_path.as_deref()) {
                 (TriggerKind::Stream, Some(_)) => wrong.push(format!("{at}: a stream trigger takes no items_path (it prints one JSON event per line)")),
-                (TriggerKind::Poll, Some(path)) if !pill_proto::integrations_exec::trigger_items_path_ok(path) => wrong.push(format!(
+                (TriggerKind::Poll | TriggerKind::McpPoll, Some(path)) if !pill_proto::integrations_exec::trigger_items_path_ok(path) => wrong.push(format!(
                     "{at}: items_path {path:?} is not a dotted path of letters, digits, `_` and `-` (e.g. data), at most {} parts",
                     pill_proto::TRIGGER_PATH_DEPTH_MAX
                 )),
@@ -8885,6 +9005,7 @@ impl IntegrationManifest {
             }
             match (trigger.kind, trigger.empty_exit.as_ref()) {
                 (TriggerKind::Stream, Some(_)) => wrong.push(format!("{at}: a stream trigger takes no empty_exit (a poll's quiet ending)")),
+                (TriggerKind::McpPoll, Some(_)) => wrong.push(format!("{at}: an mcp_poll trigger takes no empty_exit (a tool has no exit code): say empty_text_match")),
                 (TriggerKind::Poll, Some(quiet)) if !quiet.is_ok() => wrong.push(format!(
                     "{at}: empty_exit needs a code of 1 to 255 and stderr_contains of one line, not blank, at most {} bytes",
                     pill_proto::integrations_exec::TRIGGER_EMPTY_EXIT_SAYS_MAX
@@ -8904,6 +9025,118 @@ impl IntegrationManifest {
             if crate::runner::check_blocked_dotted_flags(self, &trigger.command_args).is_err() {
                 wrong.push(format!("{at}: command_args pass a dotted flag, and runtime.block_dotted_flags refuses one"));
             }
+        }
+    }
+}
+
+/// Whether a trigger is of a kind its runtime can run: an MCP server's calls
+/// one of its tools, any other runs a command.
+fn check_trigger_runtime(at: &str, mode: RuntimeMode, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
+    match (mode, trigger.kind) {
+        (RuntimeMode::Cli, TriggerKind::McpPoll) => wrong.push(format!("{at}: kind mcp_poll calls an MCP server's tool, and runtime.mode is cli")),
+        (RuntimeMode::StdioMcp | RuntimeMode::RemoteMcp, TriggerKind::Stream | TriggerKind::Poll) => wrong.push(format!("{at}: an MCP server runs no command: its triggers are of kind mcp_poll, calling a tool that only reads")),
+        _ => {}
+    }
+    if trigger.kind == TriggerKind::McpPoll {
+        return;
+    }
+    for (field, present) in [
+        ("tool_name", trigger.tool_name.is_some()),
+        ("server_id", trigger.server_id.is_some()),
+        ("tool_args", !trigger.tool_args.is_empty()),
+        ("empty_text_match", !trigger.empty_text_match.is_empty()),
+        ("error_text_match", !trigger.error_text_match.is_empty()),
+        ("error_field", trigger.error_field.is_some()),
+    ] {
+        if present {
+            wrong.push(format!("{at}: {field} is an mcp_poll trigger's alone"));
+        }
+    }
+}
+
+impl IntegrationManifest {
+    /// What an `mcp_poll` trigger calls and how its answer reads.
+    fn check_mcp_poll(&self, at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
+        use pill_proto::integrations_exec as exec;
+        if !trigger.command_args.is_empty() {
+            wrong.push(format!("{at}: an mcp_poll trigger takes no command_args: it calls tool_name with tool_args"));
+        }
+        match trigger.tool_name.as_deref() {
+            None => wrong.push(format!("{at}: an mcp_poll trigger needs tool_name")),
+            Some(tool) if !is_tool_name(tool) => wrong.push(format!("{at}: tool_name {tool:?} is not a tool's name (1 to 128 letters, digits, _, - or .)")),
+            Some(tool) => {
+                let lists = self.read_only_tool_lists();
+                if !lists.is_empty() && !self.names_read_only(tool) {
+                    wrong.push(format!("{at}: tool_name {tool} is not among auth.remote_mcp_api_key.read_only_tools: a trigger calls only what reads"));
+                } else if lists.is_empty() && writes_by_name(tool) {
+                    wrong.push(format!("{at}: tool_name {tool} reads as one that changes something: a trigger calls only a tool that reads"));
+                }
+            }
+        }
+        let servers = &self.runtime.remote_mcp_servers;
+        match (trigger.server_id.as_deref(), servers.is_empty()) {
+            (None, false) => wrong.push(format!("{at}: runtime.remote_mcp_servers names several servers: say which with server_id")),
+            (Some(_), true) => wrong.push(format!("{at}: server_id is for runtime.remote_mcp_servers alone: this integration is one server")),
+            (Some(id), false) if !servers.iter().any(|server| server.id == id) => wrong.push(format!("{at}: server_id {id:?} is none of runtime.remote_mcp_servers")),
+            _ => {}
+        }
+        // What a trigger keeps between polls (ids, the fields it watches) is
+        // no part of what a purge reaches yet.
+        if self.retention.is_some() {
+            wrong.push(format!("{at}: retention bounds how long Pill keeps this integration's data, and what an mcp_poll trigger keeps is not purged by it yet"));
+        }
+        if serde_json::to_string(&trigger.tool_args).map_or(usize::MAX, |text| text.len()) > exec::MCP_TOOL_ARGUMENTS_MOST {
+            wrong.push(format!("{at}: tool_args are at most {} bytes", exec::MCP_TOOL_ARGUMENTS_MOST));
+        }
+        let cursor = exec::McpPollRun { tool_args: trigger.tool_args.clone(), ..Default::default() }.reads_cursor();
+        if !trigger.is_diff() {
+            if cursor && trigger.cursor_field.is_none() {
+                wrong.push(format!("{at}: tool_args read {}, and no cursor_field says where it comes from", exec::CURSOR_PLACEHOLDER));
+            }
+            // A tool with no way to ask for what is new gives its newest
+            // page each time: what is known there is told by its id.
+            if trigger.cursor_field.is_none() && trigger.dedupe_key.is_none() {
+                wrong.push(format!("{at}: an mcp_poll trigger needs cursor_field, dedupe_key or diff_fields"));
+            }
+        }
+        for (what, texts) in [("empty_text_match", &trigger.empty_text_match), ("error_text_match", &trigger.error_text_match)] {
+            let ok = |text: &String| !text.trim().is_empty() && text.len() <= exec::TRIGGER_TEXT_MATCH_LEN_MAX && !text.chars().any(char::is_control);
+            if texts.len() > exec::TRIGGER_TEXT_MATCHES_MAX || !texts.iter().all(ok) {
+                wrong.push(format!("{at}: {what} is at most {} texts of one line, not blank, at most {} bytes each", exec::TRIGGER_TEXT_MATCHES_MAX, exec::TRIGGER_TEXT_MATCH_LEN_MAX));
+            }
+        }
+        if trigger.error_field.as_deref().is_some_and(|field| !exec::trigger_items_path_ok(field)) {
+            wrong.push(format!("{at}: error_field is not a dotted path of letters, digits, `_` and `-`"));
+        }
+    }
+}
+
+/// An `mcp_poll` trigger's `params`, each used in `tool_args`: a value whole
+/// keeps its type, and a string put within a longer one, where the tool may
+/// read it as part of a query, needs a `pattern`.
+fn check_tool_params_used(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>) {
+    let names = match pill_proto::integrations_exec::tool_args_params(&trigger.tool_args) {
+        Ok(names) => names,
+        Err(why) => {
+            wrong.push(format!("{at}: tool_args: {why}"));
+            return;
+        }
+    };
+    for (name, whole) in &names {
+        match trigger.params.get(name) {
+            None => wrong.push(format!("{at}: tool_args fill {{param:{name}}}, which params does not declare")),
+            Some(spec) if !whole && spec.kind == TriggerParamKind::String && spec.pattern.is_none() => {
+                wrong.push(format!("{at}: {{param:{name}}} is part of a longer text in tool_args: it needs a pattern, so no value says more than it should there"));
+            }
+            Some(_) => {}
+        }
+    }
+    for (name, spec) in &trigger.params {
+        if spec.flag.is_some() {
+            wrong.push(format!("{at}: param {name:?} names a flag, and a tool has none"));
+        }
+        if !names.iter().any(|(used, _)| used == name) {
+            wrong.push(format!("{at}: param {name:?} fills nothing in tool_args"));
         }
     }
 }
@@ -8940,6 +9173,10 @@ fn check_trigger_params_declared(at: &str, trigger: &TriggerSpec, wrong: &mut Ve
         if spec.flag.as_deref().is_some_and(|flag| !is_flag_word(flag)) {
             wrong.push(format!("{at}: flag is not one flag (--repo)"));
         }
+    }
+    if trigger.kind == TriggerKind::McpPoll {
+        check_tool_params_used(at, trigger, wrong);
+        return;
     }
     let mut used = BTreeSet::new();
     for (n, word) in trigger.command_args.iter().enumerate() {
@@ -9012,7 +9249,7 @@ fn check_trigger_fields(at: &str, trigger: &TriggerSpec, wrong: &mut Vec<String>
     if trigger.kind == TriggerKind::Stream {
         wrong.push(format!("{at}: a stream trigger takes no diff_fields (a poll's, for a change of state)"));
     }
-    if trigger.cursor_field.is_some() || !trigger.order.is_oldest_first() || trigger.command_args.iter().any(|arg| arg.contains(pill_proto::integrations_exec::CURSOR_PLACEHOLDER)) {
+    if trigger.cursor_field.is_some() || !trigger.order.is_oldest_first() || trigger.command_args.iter().any(|arg| arg.contains(pill_proto::integrations_exec::CURSOR_PLACEHOLDER)) || (pill_proto::integrations_exec::McpPollRun { tool_args: trigger.tool_args.clone(), ..Default::default() }).reads_cursor() {
         wrong.push(format!("{at}: a poll with diff_fields reads a state, not a list: it takes no cursor_field, no {{cursor}} and no order"));
     }
     // Its event is `{change, previous, current, changed_fields, snapshot}`,
@@ -9879,9 +10116,6 @@ impl IntegrationManifest {
                 }
             }
             if let Some(refresh) = &adapter.refresh {
-                if self.runtime.mode == RuntimeMode::RemoteMcp {
-                    wrong.push(format!("{field}.refresh: a remote MCP server has no trigger to refresh by"));
-                }
                 if refresh.stream.is_none() && refresh.poll.is_none() {
                     wrong.push(format!("{field}.refresh names a `stream`, a `poll` or both"));
                 }
@@ -9890,7 +10124,8 @@ impl IntegrationManifest {
                     match self.triggers.iter().find(|t| &t.id == id) {
                         None => wrong.push(format!("{field}.refresh.{} `{id}` is no trigger of this integration", want.as_str())),
                         Some(t) if t.subscription_only => wrong.push(format!("{field}.refresh.{} `{id}` is only for a live subscription", want.as_str())),
-                        Some(t) if t.kind != want => wrong.push(format!("{field}.refresh.{} `{id}` is a {} trigger", want.as_str(), t.kind.as_str())),
+                        // An MCP server's poll is one: it is asked all the same.
+                        Some(t) if t.kind != want && !(want == TriggerKind::Poll && t.kind == TriggerKind::McpPoll) => wrong.push(format!("{field}.refresh.{} `{id}` is a {} trigger", want.as_str(), t.kind.as_str())),
                         Some(_) => {}
                     }
                 }

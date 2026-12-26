@@ -335,6 +335,23 @@ The `macos_app` way reads the token that the Flighty app for macOS already keeps
 - No TLS downgrades: no `*_VERIFY*`, `*_INSECURE` or CA-override variable is set.
 - No artificial fences. The safety notes cover the unofficial API, the token's reach and where flights are added. Nothing else.
 
+## Triggers
+
+Read from the source at the pinned commit (`server.py`, `service.py`, `client.py`, `config.py`, `data/schema.json`), 2026-12-25. Not yet run against a live account.
+
+Both call `list_flights` (`readOnlyHint: true`), which answers one object: `flights`, each a flat summary (`flight_summary`) with an `id`, `flight_number`, times, gates, terminals and `canceled`. A failure is raised, so it comes back `isError: true`.
+
+| Trigger | Call | Every | For |
+|---|---|---|---|
+| `flight.status_changed` | `when: all`, `start_date` = `end_date` = the day asked for, `refresh: true` | 120 s | live subscriptions alone |
+| `flights.changed` | `when: upcoming` | 600 s | anyone |
+
+- **Not `poll_flight`.** It answers `data`, a list of `SyncResponseData` wrappers (27 kinds, one field each), in no stated order and over pages. No path names a gate or a status in it, and nothing in the source says which kinds come. `list_flights` narrowed to one day carries the same facts under fixed names, and still lists the flight once it has left (`when: all`), to its arrival.
+- **Following one flight** is a filter on `snapshot.id` or `snapshot.flight_number`.
+- **`removed` from `flights.changed`** is a flight deleted, or one whose scheduled departure has passed (`when: upcoming` drops it then).
+- **Pace.** Flighty's private API states no limits, and the safety note says to avoid polling. The server itself syncs an account at most once a minute (`MIN_SYNC_INTERVAL`) and otherwise answers from memory for two. `POLICIES['dev.pill.flighty']` refuses a trigger faster than 120 s, or than 600 s where a routine could run it around the clock.
+- **At most 200 flights** a poll, the tool's own limit, earliest first.
+
 ## Repository checks
 
 Run for `0.1.1` in a clean cloud sandbox, from `pill/`:

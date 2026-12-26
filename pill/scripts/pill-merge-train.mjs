@@ -511,7 +511,7 @@ export function selectBatch(ready, maxBatch, board) {
 // Lane C-leaf, dynamic batch size, lookahead pre-flight
 
 /** The core server and wire crates: their source, manifest or build script is never a leaf change. */
-const CORE_CRATES = "hub|proto|record|sync|gateway|watchdog|files|git-confine|git-handoff|macpkg|release";
+const CORE_CRATES = "hub|proto|record|sync|gateway|watchdog|files|git-confine|git-handoff|trigger-engine|macpkg|release";
 const CORE_PATHS = [
   // Anything of a core crate but its integration tests: src/, Cargo.toml, build.rs, and what is compiled in (assets/, fixtures/, benches/, examples/).
   new RegExp(`^pill/crates/(${CORE_CRATES})/(?!tests/)`),

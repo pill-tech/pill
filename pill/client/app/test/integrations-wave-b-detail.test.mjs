@@ -611,9 +611,10 @@ test("a trigger that needs a repository, a chat or the like is not listed, and a
   const t = { id: "a.b", name: "A", kind: "poll", poll_interval_secs: 60 };
   const listed = (params) => C.listedTriggers(C.toEntry({ ...BUNDLED_MANIFESTS.find((m) => m.folder === "github"), triggers: [{ ...t, params }] })).length;
   assert.deepEqual([listed(undefined), listed({ repo: { type: "string", description: "One", required: false, flag: "--repo" } }), listed({ repo: { type: "string", description: "One", required: true, flag: "--repo" } })], [1, 1, 0]);
-  // Both lists on its page, before connecting and after.
-  assert.equal((detail.match(/<For each=\{listedTriggers\(e\(\)\)\}/g) ?? []).length, 2);
-  assert.equal((detail.match(/<Show when=\{listedTriggers\(e\(\)\)\.length\}>/g) ?? []).length, 2);
+  // Both lists on its page, before connecting and after: these, less what this hub does not run.
+  assert.match(detail, /const triggersHere = \(e: Entry\): Trigger\[\] => listedTriggers\(e\)\.filter\(/);
+  assert.equal((detail.match(/<For each=\{triggersHere\(e\(\)\)\}/g) ?? []).length, 2);
+  assert.equal((detail.match(/<Show when=\{triggersHere\(e\(\)\)\.length\}>/g) ?? []).length, 2);
   // An agent's routine on one keeps its name under "What they wake" and in the Connected table.
   const [w] = D.wakesOf([{ id: "r1", name: "Watch the PR", state: "on", when: { kind: "integration_trigger", integration_id: "github", profile_id: "work", trigger_id: "pr.changed" }, scope: { kind: "workspace" } }], byId("github"), LIVE_IN);
   assert.equal(w.trigger.name, "One pull request changed");

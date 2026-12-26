@@ -1,0 +1,24 @@
+[package]
+name = "pill-trigger-engine"
+description = "Integration triggers, polled: the store of cursors, seen items and last states, what a page or a state comes to, and the loop that asks, backs off and parks. One engine for the node (a program, a stdio MCP server) and the hub (a hosted MCP server)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Lean on purpose: the node and the hub both link it.
+[dependencies]
+pill-proto.workspace = true
+# Owner-only files, never through a link.
+pill-platform = { path = "../platform", default-features = false }
+regex = "1"
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { version = "1", features = ["macros", "time"] }
+# A range, not the workspace's own: the hub's workspace links SQLite through
+# rusqlite 0.37 and the node's through 0.32, and one build can link only one.
+# Each lock picks its own; what is used here is the same in both.
+rusqlite = { version = ">=0.32, <0.38", features = ["bundled"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "test-util"] }

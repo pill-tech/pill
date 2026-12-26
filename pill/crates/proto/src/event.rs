@@ -1270,9 +1270,10 @@ pub struct PluginDownload {
 pub struct PluginTriggerRun {
     pub id: String,
     pub name: String,
-    /// `poll` or `stream`.
+    /// `poll`, `stream` or `mcp_poll`.
     pub kind: String,
-    /// The arguments it runs (`command_args`).
+    /// The arguments it runs (`command_args`); an `mcp_poll`'s, the tool it
+    /// calls and what it passes it.
     pub args: Vec<String>,
     /// A poll's interval, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]

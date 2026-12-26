@@ -78,7 +78,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable")] }, "pill_link_cards"), false, "a Stable hub");
-  for (const id of ["terminal", "web_deploy_release", "answered_ask_parts"]) assert.ok(table.some((f) => f.id === id), id);
+  for (const id of ["terminal", "web_deploy_release", "answered_ask_parts", "integration_mcp_triggers"]) assert.ok(table.some((f) => f.id === id), id);
 });
 
 test("a part is on only where the hub said it: never before a welcome, on an older hub, or for another's name", () => {

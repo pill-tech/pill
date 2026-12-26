@@ -33,6 +33,7 @@ domain, URLs and email addresses, and use `pill` for the command.
 | `crates/sandbox-boat`, `crates/sandbox-*` | The nine integrated sandbox providers (boat.dev, instabox.sh, daytona.io, e2b.dev, boxd.sh, sprites.dev, modal.com, blaxel.ai, morph.so), each a plugin on the same protocol a custom one uses. |
 | `crates/git-confine` | Git run in a folder someone else may write, without reading that repository's own config. |
 | `crates/git-handoff` | A thread's branch handed to another place as a checked Git bundle, through the hub. |
+| `crates/trigger-engine` | Integrations' polled triggers: cursors, seen items and last states kept, what is new or changed told apart, and polls backed off and parked. Shared by the node and the hub. |
 | `crates/vault-sync` | `pill-vault-sync`: the password manager sync adapter contract, an adapter for each of seven managers, the provider registry, item fingerprints, domain normalization and namespaced vault keys, shared by the hub and the node. |
 | `crates/release`, `crates/watchdog` | Signed release manifests and their checks; the supervisor that swaps in a new hub and rolls back when it doesn't come up. |
 | `crates/shim`, `crates/coalition` | Long-running processes kept alive across a node restart (`pill-shim`, also `pill-tool`); spawn workers that give a node's children on macOS CPU of their own. |

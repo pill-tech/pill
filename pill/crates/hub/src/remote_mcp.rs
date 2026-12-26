@@ -3253,6 +3253,12 @@ pub trait ServerRequests: Send + Sync {
         let _ = refused;
         Box::pin(std::future::ready(None))
     }
+    /// Told where the message itself was answered outside 2xx (never a `401`
+    /// or `404`): its status, and how long its `Retry-After` says to wait.
+    /// The error that comes back says the status alone.
+    fn refused(&self, status: u16, retry_after: Option<&str>) {
+        let _ = (status, retry_after);
+    }
 }
 
 /// [`mcp_post`], its answer read as it comes ([`Transport::open`]): each
@@ -3276,6 +3282,7 @@ pub async fn mcp_post_answering<T: Transport + Sync>(transport: &T, url: &str, a
         return Ok(posted);
     }
     if !(200..300).contains(&response.status) {
+        requests.refused(response.status, response.headers_named("retry-after").next().map(str::trim));
         return Err(failure::answered(&at, response.status));
     }
     let kind = response.headers_named("content-type").next().unwrap_or_default().to_ascii_lowercase();

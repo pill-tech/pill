@@ -150,6 +150,203 @@
       }
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "flight.status_changed",
+      "name": "A flight's times, gates or status",
+      "description": "Changes to the member's flights that leave on one day, to their arrival: times, gates, terminals, a cancellation. For one flight, filter on `snapshot.id` or `snapshot.flight_number`.",
+      "tool_name": "list_flights",
+      "tool_args": { "when": "all", "start_date": "{param:date}", "end_date": "{param:date}", "limit": 200, "refresh": true },
+      "params": {
+        "date": {
+          "type": "string",
+          "description": "The day it leaves, YYYY-MM-DD, where it leaves from",
+          "required": true,
+          "pattern": "20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])",
+          "max_len": 10
+        }
+      },
+      "poll_interval_secs": 120,
+      "items_path": "flights",
+      "dedupe_key": "id",
+      "diff_fields": ["departure_scheduled", "departure_estimated", "departure_actual", "departure_gate", "departure_terminal", "arrival_scheduled", "arrival_estimated", "arrival_actual", "arrival_gate", "arrival_terminal", "canceled"],
+      "filter_fields": ["change", "changed_fields", "current.canceled", "current.departure_gate", "current.arrival_gate", "snapshot.id", "snapshot.flight_number", "snapshot.airline"],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "change",
+          "previous",
+          "current",
+          "changed_fields",
+          "snapshot"
+        ],
+        "properties": {
+          "change": {
+            "enum": [
+              "added",
+              "changed",
+              "removed"
+            ]
+          },
+          "previous": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields before: departure_scheduled, departure_estimated, departure_actual, departure_gate, departure_terminal, arrival_scheduled, arrival_estimated, arrival_actual, arrival_gate, arrival_terminal, canceled."
+          },
+          "current": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The same fields now; null once it is no longer listed."
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The flight as list_flights gives it. Times are ISO 8601.",
+            "properties": {
+              "id": { "type": "string" },
+              "flight_number": { "type": [ "string", "null" ] },
+              "airline": { "type": [ "string", "null" ] },
+              "departure_scheduled": { "type": [ "string", "null" ] },
+              "departure_local": { "type": [ "string", "null" ] },
+              "departure_estimated": { "type": [ "string", "null" ] },
+              "departure_actual": { "type": [ "string", "null" ] },
+              "departure_gate": { "type": [ "string", "null" ] },
+              "departure_terminal": { "type": [ "string", "null" ] },
+              "arrival_scheduled": { "type": [ "string", "null" ] },
+              "arrival_local": { "type": [ "string", "null" ] },
+              "arrival_estimated": { "type": [ "string", "null" ] },
+              "arrival_actual": { "type": [ "string", "null" ] },
+              "arrival_gate": { "type": [ "string", "null" ] },
+              "arrival_terminal": { "type": [ "string", "null" ] },
+              "canceled": { "type": "boolean" },
+              "is_mine": { "type": "boolean" },
+              "origin": {
+                "type": "object",
+                "properties": {
+                  "iata": { "type": [ "string", "null" ] },
+                  "name": { "type": [ "string", "null" ] },
+                  "timezone": { "type": [ "string", "null" ] }
+                }
+              },
+              "destination": {
+                "type": "object",
+                "properties": {
+                  "iata": { "type": [ "string", "null" ] },
+                  "name": { "type": [ "string", "null" ] },
+                  "timezone": { "type": [ "string", "null" ] }
+                }
+              }
+            }
+          }
+        }
+      },
+      "subscription_only": true
+    },
+    {
+      "kind": "mcp_poll",
+      "id": "flights.changed",
+      "name": "Upcoming flights added or changed",
+      "description": "An upcoming flight of the member's added (`added`), or with new times, gates or terminals, or canceled (`changed`). `removed`: deleted, or its scheduled departure has passed.",
+      "tool_name": "list_flights",
+      "tool_args": { "when": "upcoming", "limit": 200 },
+      "poll_interval_secs": 600,
+      "items_path": "flights",
+      "dedupe_key": "id",
+      "diff_fields": ["departure_scheduled", "departure_estimated", "departure_gate", "departure_terminal", "arrival_scheduled", "arrival_estimated", "arrival_gate", "arrival_terminal", "canceled"],
+      "filter_fields": ["change", "changed_fields", "current.canceled", "snapshot.id", "snapshot.flight_number", "snapshot.airline", "snapshot.is_mine"],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "change",
+          "previous",
+          "current",
+          "changed_fields",
+          "snapshot"
+        ],
+        "properties": {
+          "change": {
+            "enum": [
+              "added",
+              "changed",
+              "removed"
+            ]
+          },
+          "previous": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields before: departure_scheduled, departure_estimated, departure_gate, departure_terminal, arrival_scheduled, arrival_estimated, arrival_gate, arrival_terminal, canceled."
+          },
+          "current": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The same fields now; null once it is no longer listed."
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The flight as list_flights gives it. Times are ISO 8601.",
+            "properties": {
+              "id": { "type": "string" },
+              "flight_number": { "type": [ "string", "null" ] },
+              "airline": { "type": [ "string", "null" ] },
+              "departure_scheduled": { "type": [ "string", "null" ] },
+              "departure_local": { "type": [ "string", "null" ] },
+              "departure_estimated": { "type": [ "string", "null" ] },
+              "departure_actual": { "type": [ "string", "null" ] },
+              "departure_gate": { "type": [ "string", "null" ] },
+              "departure_terminal": { "type": [ "string", "null" ] },
+              "arrival_scheduled": { "type": [ "string", "null" ] },
+              "arrival_local": { "type": [ "string", "null" ] },
+              "arrival_estimated": { "type": [ "string", "null" ] },
+              "arrival_actual": { "type": [ "string", "null" ] },
+              "arrival_gate": { "type": [ "string", "null" ] },
+              "arrival_terminal": { "type": [ "string", "null" ] },
+              "canceled": { "type": "boolean" },
+              "is_mine": { "type": "boolean" },
+              "origin": {
+                "type": "object",
+                "properties": {
+                  "iata": { "type": [ "string", "null" ] },
+                  "name": { "type": [ "string", "null" ] },
+                  "timezone": { "type": [ "string", "null" ] }
+                }
+              },
+              "destination": {
+                "type": "object",
+                "properties": {
+                  "iata": { "type": [ "string", "null" ] },
+                  "name": { "type": [ "string", "null" ] },
+                  "timezone": { "type": [ "string", "null" ] }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "agent_hints": {
     "recommend_when": "Use when the member wants Flighty flight status, live delays, gate changes, airport or airline lookups, friends' flights and personal flight history. Prefer over generic web search for flight tracking.",
     "summary_line": "Flighty (read-only MCP): the member's flights, live status, gates, delays, friends' flights, airports and airlines.",

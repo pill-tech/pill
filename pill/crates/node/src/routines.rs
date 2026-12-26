@@ -40,12 +40,11 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use pill_proto::wire::{
     NodeFrame, RoutineScriptResultFrame, RoutineScriptRun, RoutineScriptStage, RoutineWatchEventFrame, RoutineWatchSpec, RoutineWatchStateFrame,
-    ROUTINE_WATCH_EVENT_PAYLOADS_MAX,
 };
 use pill_proto::{
     GateEvaluation, NodeId, RoutineId, RoutineScript, RoutineWatchReport, RunId, DEBOUNCE_MAX_MS, DEBOUNCE_MIN_MS, ROUTINE_ERROR_MAX, ROUTINE_PAYLOAD_MAX,
@@ -61,6 +60,7 @@ use crate::node::now_ms;
 use crate::process::{AsyncProcessTree, LaunchSpec, ProcessTree, StdioSpec, Tree};
 use crate::tasks::AbortOnDrop;
 use pill_platform::process::os::{self, Signal};
+use pill_trigger_engine::Batch;
 
 /// Integrations' triggers for routines, run in place of a watcher's script
 /// (`integration_triggers.rs`): a stream or a cursor poll, and the store of
@@ -855,86 +855,6 @@ fn last_bytes(text: &str, max: usize) -> &str {
     &text[at..]
 }
 
-// ----------------------------------------------------------------- batching
-
-/// A watcher's lines on their way to the hub: the first after a quiet spell
-/// goes at once. With `coalesce`, those that follow within the debounce are
-/// gathered and go together when it has passed; without, they are dropped,
-/// counted in the next one sent. Either way a watcher sends at most about
-/// one event per debounce.
-struct Batch {
-    debounce: Duration,
-    coalesce: bool,
-    /// Never leaves a line out: what has gathered goes at once when the next
-    /// line would not fit beside it.
-    whole: bool,
-    last_flush: Option<Instant>,
-    pending: Vec<String>,
-    bytes: usize,
-    dropped: u32,
-    deadline: Option<Instant>,
-}
-
-impl Batch {
-    fn new(debounce: Duration, coalesce: bool) -> Self {
-        Self { debounce, coalesce, whole: false, last_flush: None, pending: Vec::new(), bytes: 0, dropped: 0, deadline: None }
-    }
-
-    /// One that gathers for `debounce` and leaves no line out, however many
-    /// come at once: for a trigger several listen to, whose filters the hub
-    /// reads ([`pill_proto::wire::IntegrationTriggerRun::shared`]). A line
-    /// left out here might be the one another waits for.
-    fn whole(debounce: Duration) -> Self {
-        Self { whole: true, ..Self::new(debounce, true) }
-    }
-
-    /// A line: what to send now, if anything.
-    fn push(&mut self, payload: String, now: Instant) -> Option<(Vec<String>, u32)> {
-        let quiet = self.last_flush.is_none_or(|at| now.duration_since(at) >= self.debounce);
-        if !self.coalesce {
-            if quiet {
-                self.last_flush = Some(now);
-                return Some((vec![payload], std::mem::take(&mut self.dropped)));
-            }
-            self.dropped = self.dropped.saturating_add(1);
-            return None;
-        }
-        if self.pending.is_empty() && self.deadline.is_none() && quiet {
-            self.last_flush = Some(now);
-            return Some((vec![payload], 0));
-        }
-        if self.pending.len() < ROUTINE_WATCH_EVENT_PAYLOADS_MAX && self.bytes + payload.len() <= ROUTINE_PAYLOAD_MAX {
-            self.bytes += payload.len();
-            self.pending.push(payload);
-        } else if self.whole {
-            // Its deadline stands for the line that begins the next.
-            let full = std::mem::replace(&mut self.pending, vec![payload]);
-            self.bytes = self.pending[0].len();
-            self.last_flush = Some(now);
-            self.deadline = Some(now + self.debounce);
-            return Some((full, std::mem::take(&mut self.dropped)));
-        } else {
-            self.dropped = self.dropped.saturating_add(1);
-        }
-        if self.deadline.is_none() {
-            self.deadline = Some(self.last_flush.unwrap_or(now) + self.debounce);
-        }
-        None
-    }
-
-    /// What has gathered, if anything. Lines dropped with nothing gathered
-    /// wait to be counted in the next event.
-    fn flush(&mut self, now: Instant) -> Option<(Vec<String>, u32)> {
-        self.deadline = None;
-        if self.pending.is_empty() {
-            return None;
-        }
-        self.last_flush = Some(now);
-        self.bytes = 0;
-        Some((std::mem::take(&mut self.pending), std::mem::take(&mut self.dropped)))
-    }
-}
-
 // --------------------------------------------------------------- supervisor
 
 /// How a watcher or a run is told to stop.
@@ -994,6 +914,9 @@ struct Inner {
     data: PathBuf,
     /// The triggers' state, opened when a trigger first runs.
     trigger_store: Mutex<Option<Arc<integration_triggers::TriggerStore>>>,
+    /// Where integrations' MCP servers are hosted, for triggers that call
+    /// one's tool ([`RoutineSupervisor::set_mcp_host`]).
+    mcp_host: OnceLock<Arc<crate::mcp_host::McpHost>>,
     node: NodeId,
     config: RoutineConfig,
     issued: AtomicU64,
@@ -1091,7 +1014,7 @@ impl Says {
 
 /// The words of a watcher parked after repeated crashes: the notice first,
 /// so cutting the error to its bound never cuts it off.
-pub const PARKED_NOTICE: &str = "stopped after repeated crashes; not started again until the routine changes";
+pub use pill_trigger_engine::PARKED_NOTICE;
 
 fn error_text(text: &str) -> String {
     pill_proto::truncate_utf8(text, ROUTINE_ERROR_MAX).0.to_owned()
@@ -1118,6 +1041,7 @@ impl RoutineSupervisor {
                 root,
                 data,
                 trigger_store: Mutex::new(None),
+                mcp_host: OnceLock::new(),
                 node,
                 config,
                 issued: AtomicU64::new(0),
@@ -1130,6 +1054,12 @@ impl RoutineSupervisor {
                 slots,
             }),
         }
+    }
+
+    /// The host of this node's MCP servers, whose sessions triggers that call
+    /// a tool share: the first set stays.
+    pub fn set_mcp_host(&self, host: Arc<crate::mcp_host::McpHost>) {
+        let _ = self.inner.mcp_host.set(host);
     }
 
     /// `<data>/routines`.
@@ -1229,7 +1159,7 @@ impl RoutineSupervisor {
         // watcher it was kept for may start again on another trigger here.
         for (routine, spec) in wanted.iter().filter(|(routine, _)| !held.by_routine.contains_key(*routine)) {
             if let Some(run) = spec.integration.as_ref().filter(|run| !run.adopt.is_empty())
-                && let Err(why) = self.inner.trigger_store().and_then(|store| integration_triggers::adopt(&store, routine.as_str(), run))
+                && let Err(why) = self.inner.trigger_store().and_then(|store| integration_triggers::adopt(&store, routine.as_str(), run, now_ms()))
             {
                 tracing::warn!(routine = %routine, "what a trigger kept could not be taken over; it starts afresh: {why}");
             }
@@ -1643,6 +1573,10 @@ impl Inner {
         Ok(store)
     }
 
+    fn mcp_host(&self) -> Option<Arc<crate::mcp_host::McpHost>> {
+        self.mcp_host.get().cloned()
+    }
+
     async fn run_once(&self, order: &RoutineScriptRun, mut cancel: watch::Receiver<Option<StopHow>>) -> RoutineScriptResultFrame {
         let redactor = Redactor::from_env(&order.env);
         let mut result = RoutineScriptResultFrame {
@@ -1780,6 +1714,7 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pill_proto::wire::ROUTINE_WATCH_EVENT_PAYLOADS_MAX;
 
     #[test]
     fn a_redactor_scrubs_longest_first_and_in_one_pass() {

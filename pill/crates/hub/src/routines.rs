@@ -68,7 +68,7 @@ use pill_proto::integrations_exec::{CallsHeld, IntegrationOp, IntegrationResult,
 use pill_proto::wire::{
     HubFrame, RoutineScriptCancel, RoutineScriptIntegration, RoutineScriptResultFrame, RoutineScriptRun, RoutineScriptStage, RoutineWatchEventFrame, RoutineWatchSpec,
     IntegrationTriggerRun, RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_SHARED_FEATURE,
-    INTEGRATION_TRIGGER_V2_FEATURE,
+    INTEGRATION_MCP_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE,
 };
 use pill_proto::integration_subscriptions::{IntegrationSubscription, SubscriptionStatus};
 use pill_proto::{
@@ -84,6 +84,7 @@ use tokio::task::JoinHandle;
 use crate::clock::Clock;
 use crate::connections::{self, Serving};
 use crate::files::IntegrationCallError;
+use crate::integrations::runs_in_hub;
 use crate::integrations::subscriptions::{self, HostState, Seat, Standing, Subscriptions, Taken, Told};
 use crate::keys::Keys;
 use crate::nodes::{NodeNow, Nodes};
@@ -197,8 +198,13 @@ impl Routines {
     /// With `subscriptions` (a hub that offers them), it runs threads' live
     /// subscriptions too, and a trigger several listen to once for them all;
     /// with none, each routine's and View's runs by itself.
+    ///
+    /// With `tools` (a hub that offers them: its data folder, and its MCP
+    /// servers), it runs triggers that poll an MCP server's tool: on the
+    /// machine that keeps a `stdio_mcp` one, and here for a hosted one
+    /// ([`crate::mcp_triggers`]).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn start(record: Record, nodes: Nodes, keys: Arc<Keys>, clock: Arc<dyn Clock>, plugins: Arc<crate::custom_plugins::CustomPlugins>, every: Duration, views: Option<(Arc<crate::view_contracts::ViewContracts>, crate::clients::Lines)>, subscriptions: Option<Arc<Subscriptions>>) -> (Arc<Routines>, Vec<JoinHandle<()>>) {
+    pub(crate) fn start(record: Record, nodes: Nodes, keys: Arc<Keys>, clock: Arc<dyn Clock>, plugins: Arc<crate::custom_plugins::CustomPlugins>, every: Duration, views: Option<(Arc<crate::view_contracts::ViewContracts>, crate::clients::Lines)>, subscriptions: Option<Arc<Subscriptions>>, tools: Option<(std::path::PathBuf, Arc<crate::mcp_proxy::McpHub>)>) -> (Arc<Routines>, Vec<JoinHandle<()>>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let told = tx.clone();
         record.subscribe(move |events| {
@@ -216,13 +222,15 @@ impl Routines {
         let mut worker = Worker::new(record, nodes.clone(), keys, clock, start_rev);
         worker.tx = Some(tx.clone());
         worker.plugins = plugins;
+        let polls_tools = tools.is_some();
+        worker.tools = tools.map(|(data, mcp)| crate::mcp_triggers::McpTriggers::new(&data, mcp, worker.clock.clone(), tx.clone()));
         if let Some(subscriptions) = subscriptions {
             let woken = tx.clone();
             subscriptions.wire(
                 Arc::new(move || {
                     let _ = woken.send(Msg::SubscriptionsChanged);
                 }),
-                Arc::new(move |node, os, run| host_state(nodes.connected_now().iter().find(|(id, _)| id == node).map(|(_, now)| now), os, run, true)),
+                Arc::new(move |node, os, run| host_state(node, nodes.connected_now().iter().find(|(id, _)| id == node).map(|(_, now)| now), os, run, true, polls_tools)),
             );
             worker.fans.seats = subscriptions.seats().unwrap_or_else(|err| {
                 eprintln!("pill-hub: routines: which watchers were shared could not be read: {err}");
@@ -375,7 +383,7 @@ fn runs_triggers(now: &NodeNow) -> bool {
 /// Why a node connected now cannot hold a trigger's run in its own sandbox,
 /// its network included, if it cannot ([`CallsHeld`]): none for a run that
 /// is not held (`proxied`). A poll is one run to its end each time; a
-/// stream is not, and Windows holds none.
+/// stream is not, nor an MCP server a trigger polls, and Windows holds none.
 fn trigger_not_held(now: &NodeNow, run: &pill_proto::wire::IntegrationTriggerRun) -> Option<NotHeld> {
     if !run.run.proxied {
         return None;
@@ -437,6 +445,10 @@ fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec,
 /// parameter's check or a poll for a change of state without a word, and
 /// wake the routine for everything.
 fn trigger_wait(run: &pill_proto::wire::IntegrationTriggerRun, os: &str, says: impl Fn(&str) -> bool) -> Option<String> {
+    // One from before could not even read what it is sent.
+    if run.needs_mcp_triggers_feature() && !says(INTEGRATION_MCP_TRIGGERS_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before triggers that poll an MCP server's tool: update it".into());
+    }
     if run.needs_trigger_v2_feature() && !says(INTEGRATION_TRIGGER_V2_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before triggers' parameters, filters and state changes: update it".into());
     }
@@ -447,13 +459,23 @@ fn trigger_wait(run: &pill_proto::wire::IntegrationTriggerRun, os: &str, says: i
 /// `now` is its connection, none while it is away, and `os` its system, as it
 /// said it when it was paired. `subscribed`: a thread's
 /// subscription listens, which only a machine that shares a trigger runs.
-fn host_state(now: Option<&NodeNow>, os: &str, run: &IntegrationTriggerRun, subscribed: bool) -> HostState {
+/// `tools`: whether this hub runs triggers that poll an MCP server's tool; it
+/// is itself the machine of a hosted server's, and never away.
+fn host_state(host: &NodeId, now: Option<&NodeNow>, os: &str, run: &IntegrationTriggerRun, subscribed: bool, tools: bool) -> HostState {
+    if run.needs_mcp_triggers_feature() && !tools {
+        return HostState::Unable(crate::integrations::MCP_TRIGGERS_NOT_OFFERED.into());
+    }
+    if runs_in_hub(host) {
+        return HostState::Ready;
+    }
     let Some(now) = now else { return HostState::Away("the machine that keeps its integration is away".into()) };
     let says = |feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
     let why = if !runs_triggers(now) {
         Some("the machine that keeps its integration runs a pill.dev from before integration triggers: update it")
     } else {
         trigger_not_held(now, run).map(|why| match why {
+            // Its server stays up between polls, as a session's does.
+            NotHeld::RunsOnce if run.mcp.is_some() => crate::mcp_proxy::HOST_CANNOT_HOLD,
             NotHeld::NoEgress => "the machine that keeps its integration runs a pill.dev from before integrations' network egress confinement: update it",
             NotHeld::NoSandbox => "the machine that keeps its integration cannot hold an integration's run in its own sandbox (its system has none pill can use), and this trigger runs only held in one",
             NotHeld::NeedsSetup => "the machine that keeps its integration runs Windows without the one-time administrator setup this trigger needs to reach the network: run `pill-node setup-windows-confinement` there as an administrator, with Pill up to date",
@@ -1308,6 +1330,8 @@ struct Worker {
     feed: Option<crate::clients::Lines>,
     /// Integrations' triggers, one for all who listen to the same.
     fans: Fans,
+    /// Hosted servers' triggers, which run in this hub, where it offers them.
+    tools: Option<crate::mcp_triggers::McpTriggers>,
     /// Threads' live subscriptions, where this hub offers them.
     subscriptions: Option<Arc<Subscriptions>>,
     /// Those that listened as last read: what goes on running while the
@@ -1422,6 +1446,7 @@ impl Worker {
             view_contracts: None,
             feed: None,
             fans: Fans::default(),
+            tools: None,
             subscriptions: None,
             listening: Vec::new(),
             subscribed: HashSet::new(),
@@ -1654,6 +1679,12 @@ impl Worker {
     /// and the seen items it kept for it. Said once, off the task; a node
     /// away now forgets them itself once they have gone unused long enough.
     fn clear_trigger_state(&self, host: NodeId, routine: &RoutineId) {
+        if runs_in_hub(&host) {
+            if let Some(tools) = &self.tools {
+                tools.forget(routine);
+            }
+            return;
+        }
         let files = self.nodes.files();
         let op = IntegrationOp::TriggerStateClear { routine: routine.to_string() };
         tokio::spawn(async move {
@@ -1985,6 +2016,11 @@ impl Worker {
         for (node, spec) in sent {
             want.entry(node).or_default().push(spec);
         }
+        // What the hub runs by itself: hosted servers' triggers.
+        let hosted = want.remove(&crate::integrations::hub_trigger_host()).unwrap_or_default();
+        if let Some(tools) = &mut self.tools {
+            tools.sync(hosted).await;
+        }
         // Each node that runs scripts is told all it is to run, if that
         // changed (an empty list stops what it runs).
         for (node, now) in &connected {
@@ -2126,11 +2162,11 @@ impl Worker {
                     let watch = subscriptions::watch_of(&sub);
                     match crate::integrations::plan_subscription_trigger(&entry, &watch, &used, "", |host| rows.nodes.iter().find(|n| n.id == *host).map(|n| n.os.as_str())) {
                         Err(why) => Some((SubscriptionStatus::Failed, why)),
-                        Ok((host, _)) if !rows.nodes.iter().any(|n| n.id == host && !n.revoked) => Some((SubscriptionStatus::AccessLost, "the machine that keeps its integration is no longer paired".to_owned())),
+                        Ok((host, _)) if !runs_in_hub(&host) && !rows.nodes.iter().any(|n| n.id == host && !n.revoked) => Some((SubscriptionStatus::AccessLost, "the machine that keeps its integration is no longer paired".to_owned())),
                         Ok((host, run)) => {
                             let key = watch_key(&host, &run, used.profile.as_ref());
                             let os = rows.nodes.iter().find(|n| n.id == host).map_or("", |n| n.os.as_str());
-                            match host_state(connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), os, &run, true) {
+                            match host_state(&host, connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), os, &run, true, self.tools.is_some()) {
                                 HostState::Ready => {
                                     // It runs from here: what it waited for is over.
                                     let listens = self.fans.running.values().any(|fan| fan.listeners.iter().any(|l| l.subscription() == Some(&sub.id)));
@@ -2180,7 +2216,7 @@ impl Worker {
     /// each node, and what is to be said of routines whose node will not.
     fn seat(&mut self, wanted: Vec<Wanted>, held: &HashSet<String>, existing: &HashSet<RoutineId>, connected: &[(NodeId, NodeNow)]) -> (Sent, Reports) {
         let offered = self.subscriptions.is_some();
-        let shares = |node: &NodeId| offered && connected.iter().any(|(id, now)| id == node && now.capabilities.iter().chain(&now.features).any(|c| c == INTEGRATION_TRIGGER_SHARED_FEATURE));
+        let shares = |node: &NodeId| offered && (runs_in_hub(node) || connected.iter().any(|(id, now)| id == node && now.capabilities.iter().chain(&now.features).any(|c| c == INTEGRATION_TRIGGER_SHARED_FEATURE)));
         let (boot, n) = (self.boot.clone(), &mut self.n);
         let mark = || {
             *n += 1;
@@ -2278,6 +2314,8 @@ impl Worker {
             return Vec::new();
         }
         let now = self.clock.now();
+        // A hosted server's sign-in, where a View may be served from one.
+        let tokens = self.tools.is_some().then(|| crate::remote_mcp::RemoteMcpTokenStore::new(self.keys.clone()));
         let found = {
             let catalog = catalog.clone();
             self.record
@@ -2285,9 +2323,7 @@ impl Worker {
                     let mut found = Vec::new();
                     for lease in &leases {
                         let Some(spec) = pill_proto::view_contracts::contract_spec(lease.contract) else { continue };
-                        // A refresh trigger is never a remote MCP server's:
-                        // no sign-in is read.
-                        let (options, _) = crate::view_contracts::adapter::options_in(store, &catalog, lease.project.as_ref(), spec, pill_proto::ViewContractMode::ReadOnly, now, None)?;
+                        let (options, _) = crate::view_contracts::adapter::options_in(store, &catalog, lease.project.as_ref(), spec, pill_proto::ViewContractMode::ReadOnly, now, tokens.as_ref())?;
                         found.extend(options.into_iter().find(|o| o.provider_ref() == lease.provider_ref && o.adapter.digest() == lease.digest));
                     }
                     Ok(found)
@@ -2301,20 +2337,18 @@ impl Worker {
                 return Vec::new();
             }
         };
-        let says = |now: &NodeNow, feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
         let mut planned: BTreeMap<(NodeId, String, String), Wanted> = BTreeMap::new();
         for option in options {
-            let (Some(refresh), Some(host)) = (option.adapter.refresh.clone(), option.host.clone()) else { continue };
+            // A hosted server, which no machine runs, is called from here.
+            let (Some(refresh), host) = (option.adapter.refresh.clone(), option.host.clone().unwrap_or_else(crate::integrations::hub_trigger_host)) else { continue };
             let provider_ref = option.provider_ref();
-            // Its machine paired, here, and running triggers: else it waits
-            // for the next sync.
-            let Some(hosting) = rows.nodes.iter().find(|n| n.id == host && !n.revoked) else {
-                continue;
+            // Its machine paired, here, and able to run it: else it waits for
+            // the next sync. This hub always is.
+            let machine = match (runs_in_hub(&host), rows.nodes.iter().find(|n| n.id == host && !n.revoked), connected.iter().find(|(id, _)| id == &host)) {
+                (true, ..) => None,
+                (false, Some(hosting), Some((_, node_now))) => Some((hosting, node_now)),
+                _ => continue,
             };
-            let Some((_, node_now)) = connected.iter().find(|(id, _)| id == &host) else { continue };
-            if !runs_triggers(node_now) {
-                continue;
-            }
             // At the View's own level, as its reads run.
             let mut access = option.access.clone();
             access.capability_tier = option.tier;
@@ -2330,17 +2364,19 @@ impl Worker {
                 if at != host {
                     continue;
                 }
-                // A View's caller is elsewhere: always held in its
-                // machine's sandbox, its words held to its own folder.
-                run.run.proxied = true;
-                // One its machine cannot hold (Windows holds no stream) is
-                // left for the next: its poll.
-                if trigger_not_held(node_now, &run).is_some() {
-                    continue;
+                // A View's caller is elsewhere: a program is always held in
+                // its machine's sandbox, its words held to its own folder. An
+                // MCP server runs as its sessions do, with no words.
+                if run.mcp.is_none() {
+                    run.run.proxied = true;
+                    // On its machine's own system: a drive-relative `C:x` or
+                    // a bare `%NAME%` where it is Windows.
+                    if crate::integrations::proxied_path_check_for_os(&run.run, machine.map(|(hosting, _)| hosting.os.as_str())).is_err() {
+                        continue;
+                    }
                 }
-                // On its machine's own system: a drive-relative `C:x` or a
-                // bare `%NAME%` where it is Windows.
-                if crate::integrations::proxied_path_check_for_os(&run.run, Some(hosting.os.as_str())).is_err() || trigger_wait(&run, &hosting.os, |feature| says(node_now, feature)).is_some() {
+                let os = machine.map_or("", |(hosting, _)| hosting.os.as_str());
+                if !matches!(host_state(&host, machine.map(|(_, node_now)| node_now), os, &run, false, self.tools.is_some()), HostState::Ready) {
                     continue;
                 }
                 let spec = RoutineWatchSpec {
@@ -2989,11 +3025,13 @@ impl Worker {
             Ok(planned) => planned,
             Err(why) => return TriggerPlaced::Refused(why),
         };
-        let Some(paired) = rows.nodes.iter().find(|n| n.id == host && !n.revoked) else {
+        // This hub calls a hosted server itself: no machine of its own.
+        let paired = rows.nodes.iter().find(|n| n.id == host && !n.revoked);
+        if !runs_in_hub(&host) && paired.is_none() {
             return TriggerPlaced::Refused("the machine that keeps its integration is no longer paired".into());
-        };
+        }
         let key = watch_key(&host, &run, used.profile.as_ref());
-        match host_state(connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), &paired.os, &run, false) {
+        match host_state(&host, connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), paired.map_or("", |n| n.os.as_str()), &run, false, self.tools.is_some()) {
             HostState::Ready => {}
             HostState::Away(why) | HostState::Unable(why) => return TriggerPlaced::Wait(why, Some(host), key),
         }
@@ -3763,6 +3801,7 @@ mod tests {
             require_jid_resolve: false,
             keep_fields: Vec::new(),
             adopt: Vec::new(),
+            mcp: None,
         };
         // A poll and a stream that name a host, then each that names none.
         let all = |said: &[&str]| [(Poll, true), (Stream, true), (Poll, false), (Stream, false)].map(|(kind, hosts)| trigger_not_held(&now(said), &run(kind, if hosts { &["api.example.com"] } else { &[] }, true)));
@@ -3780,27 +3819,36 @@ mod tests {
         assert_eq!(trigger_not_held(&now(&[CONTAINER]), &run(Stream, &["api.example.com"], false)), None, "its host's own run");
         // A routine's and a subscription's alike; and a subscription asks
         // for a machine that shares a trigger besides.
+        let host = id::<NodeId>(A);
         let (poll, stream) = (run(Poll, &["api.example.com"], true), run(Stream, &["api.example.com"], true));
         let windows = [CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_SHARED_FEATURE, SANDBOX, EGRESS, CONTAINER, PROXIED];
-        let unable = |said: &[&str], run: &IntegrationTriggerRun, subscribed: bool| match host_state(Some(&now(said)), "Windows 11", run, subscribed) {
+        let unable = |said: &[&str], run: &IntegrationTriggerRun, subscribed: bool| match host_state(&host, Some(&now(said)), "Windows 11", run, subscribed, true) {
             HostState::Unable(why) => why,
             stands => panic!("{stands:?}"),
         };
         for subscribed in [false, true] {
-            assert_eq!(host_state(Some(&now(&windows)), "Windows 11", &poll, subscribed), HostState::Ready);
+            assert_eq!(host_state(&host, Some(&now(&windows)), "Windows 11", &poll, subscribed, true), HostState::Ready);
             assert!(unable(&windows, &stream, subscribed).contains("cannot hold a trigger that streams"));
             assert!(unable(&windows[..6], &poll, subscribed).contains("setup-windows-confinement"));
             assert!(unable(&windows[2..], &poll, subscribed).contains("from before integration triggers"));
-            assert!(matches!(host_state(None, "Windows 11", &poll, subscribed), HostState::Away(_)));
+            assert!(matches!(host_state(&host, None, "Windows 11", &poll, subscribed, true), HostState::Away(_)));
             // One with a home of its profile's own waits for a Mac that gives
             // it one: never run in its owner's.
             let homed = IntegrationTriggerRun { run: pill_proto::integrations_exec::IntegrationRunSpec { isolate_home: true, ..poll.run.clone() }, ..poll.clone() };
-            assert!(matches!(host_state(Some(&now(&windows)), "macOS 27", &homed, subscribed), HostState::Unable(why) if why.contains("own home folders")));
-            assert_eq!(host_state(Some(&now(&windows)), "Ubuntu 24.04", &homed, subscribed), HostState::Ready);
+            assert!(matches!(host_state(&host, Some(&now(&windows)), "macOS 27", &homed, subscribed, true), HostState::Unable(why) if why.contains("own home folders")));
+            assert_eq!(host_state(&host, Some(&now(&windows)), "Ubuntu 24.04", &homed, subscribed, true), HostState::Ready);
         }
         let unshared: Vec<&str> = windows.into_iter().filter(|said| *said != INTEGRATION_TRIGGER_SHARED_FEATURE).collect();
-        assert_eq!(host_state(Some(&now(&unshared)), "Windows 11", &poll, false), HostState::Ready);
+        assert_eq!(host_state(&host, Some(&now(&unshared)), "Windows 11", &poll, false, true), HostState::Ready);
         assert!(unable(&unshared, &poll, true).contains("from before live subscriptions"));
+        // An MCP server a trigger polls stays up between its polls: held, it
+        // is as its sessions are there, and says so in their words.
+        let mut tool = run(pill_proto::TriggerRunKind::McpPoll, &["api.example.com"], true);
+        tool.mcp = Some(Default::default());
+        let says_all: Vec<&str> = windows.into_iter().chain([INTEGRATION_MCP_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_V2_FEATURE]).collect();
+        assert_eq!(unable(&says_all, &tool, false), crate::mcp_proxy::HOST_CANNOT_HOLD);
+        let linux: Vec<&str> = says_all.iter().copied().filter(|said| ![CONTAINER, PROXIED].contains(said)).collect();
+        assert_eq!(host_state(&host, Some(&now(&linux)), "Ubuntu 24.04", &tool, true, true), HostState::Ready);
     }
 
     fn rows(nodes: Vec<Node>, places: Vec<Place>) -> Rows {

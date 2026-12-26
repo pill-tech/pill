@@ -6051,6 +6051,38 @@
         }
       }
     },
+    "tool_trigger": {
+      "description": "An MCP server's trigger: it runs no command, so it calls one of its tools.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "mcp_poll"
+        }
+      }
+    },
+    "command_trigger": {
+      "description": "A command-line tool's trigger: it runs a command.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "stream",
+            "poll"
+          ]
+        }
+      }
+    },
+    "trigger_texts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*\\S[^\\u0000-\\u001f\\u007f-\\u009f]*$"
+      }
+    },
     "integration_trigger": {
       "description": "An event source routines can watch. Outbound only: a stream it keeps open, or a cursor it polls. There is no webhook or inbound-listener field, and none is accepted.",
       "type": "object",
@@ -6072,16 +6104,23 @@
           "params",
           "filter_fields",
           "diff_fields",
-          "subscription_only"
+          "subscription_only",
+          "tool_name",
+          "server_id",
+          "tool_args",
+          "empty_text_match",
+          "error_text_match",
+          "error_field"
         ]
       },
       "properties": {
         "kind": {
           "enum": [
             "stream",
-            "poll"
+            "poll",
+            "mcp_poll"
           ],
-          "description": "`stream`: a long-running call that prints one JSON event per line over an outbound WebSocket, SSE, long-poll or local watch; restarted with backoff. `poll`: a call run every `poll_interval_secs` that prints what is new since the cursor."
+          "description": "`stream`: a long-running call that prints one JSON event per line over an outbound WebSocket, SSE, long-poll or local watch; restarted with backoff. `poll`: a call run every `poll_interval_secs` that prints what is new since the cursor. `mcp_poll`: an MCP server's (`runtime.mode` `stdio_mcp` or `remote_mcp`), and the only kind one takes: one of its tools that only reads, called every `poll_interval_secs`."
         },
         "id": {
           "type": "string",
@@ -6186,13 +6225,40 @@
           "type": "boolean",
           "default": false,
           "description": "Only for a live subscription, which ends by itself: refused to a routine or a View, which would run it around the clock."
+        },
+        "tool_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+          "description": "An `mcp_poll`'s: the tool it calls, by the exact name its server lists. One that only reads: a name that says it changes something is refused, and before it is called the server must list it with `readOnlyHint: true` (or `auth.remote_mcp_api_key.read_only_tools` name it)."
+        },
+        "server_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "description": "An `mcp_poll`'s, needed on a bundle: which of `runtime.remote_mcp_servers`, by its `id`."
+        },
+        "tool_args": {
+          "type": "object",
+          "description": "An `mcp_poll`'s: the tool's arguments. `{cursor}` and `{param:<name>}` are filled in its text values, never its names; a text that is one parameter whole becomes it in its own type. A value whose parameter is not set, or that reads `{cursor}` before there is one, is left out with its name. At most 4 KiB, nested at most 8 deep."
+        },
+        "empty_text_match": {
+          "$ref": "#/$defs/trigger_texts",
+          "description": "An `mcp_poll`'s: words, case aside, of an answer that is no JSON and means nothing was found (`No chats found`): an empty page rather than a failure."
+        },
+        "error_text_match": {
+          "$ref": "#/$defs/trigger_texts",
+          "description": "An `mcp_poll`'s: words, case aside, of an answer that is no JSON and means the tool failed, where its server does not say `isError`. Looked for before `empty_text_match`."
+        },
+        "error_field": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$",
+          "description": "An `mcp_poll`'s: the dotted path that is in the tool's JSON only when it failed, where its server does not say `isError` (`error`)."
         }
       },
       "required": [
         "kind",
         "id",
-        "name",
-        "command_args"
+        "name"
       ],
       "allOf": [
         {
@@ -6200,7 +6266,49 @@
             "type": "object",
             "properties": {
               "kind": {
-                "const": "poll"
+                "const": "mcp_poll"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "tool_name": true,
+              "command_args": false,
+              "empty_exit": false
+            },
+            "required": [
+              "tool_name"
+            ]
+          },
+          "else": {
+            "type": "object",
+            "properties": {
+              "command_args": true,
+              "tool_name": false,
+              "server_id": false,
+              "tool_args": false,
+              "empty_text_match": false,
+              "error_text_match": false,
+              "error_field": false
+            },
+            "required": [
+              "command_args"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "poll",
+                  "mcp_poll"
+                ]
               }
             },
             "required": [
@@ -6234,13 +6342,53 @@
               }
             },
             "else": {
-              "type": "object",
-              "properties": {
-                "cursor_field": true
+              "if": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "mcp_poll"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
               },
-              "required": [
-                "cursor_field"
-              ]
+              "then": {
+                "type": "object",
+                "properties": {
+                  "cursor_field": true,
+                  "dedupe_key": true
+                },
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "cursor_field": true
+                    },
+                    "required": [
+                      "cursor_field"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "dedupe_key": true
+                    },
+                    "required": [
+                      "dedupe_key"
+                    ]
+                  }
+                ]
+              },
+              "else": {
+                "type": "object",
+                "properties": {
+                  "cursor_field": true
+                },
+                "required": [
+                  "cursor_field"
+                ]
+              }
             }
           },
           "else": {
@@ -6942,11 +7090,77 @@
                 "properties": {
                   "triggers": {
                     "type": "array",
-                    "maxItems": 0
+                    "items": {
+                      "$ref": "#/$defs/tool_trigger"
+                    }
                   }
                 }
               }
             ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "const": "stdio_mcp"
+                  }
+                },
+                "required": [
+                  "mode"
+                ]
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/tool_trigger"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "const": "cli"
+                  }
+                },
+                "required": [
+                  "mode"
+                ]
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/command_trigger"
+                }
+              }
+            }
           }
         },
         {
@@ -8012,7 +8226,7 @@
       }
     },
     "adapter_refresh": {
-      "description": "How the adapter keeps its slot's rows fresh: this manifest's own triggers, a `stream` one, a `poll` one or both. Never on a remote MCP server.",
+      "description": "How the adapter keeps its slot's rows fresh: this manifest's own triggers, a `stream` one, a `poll` one or both. An MCP server's `mcp_poll` is a `poll` here.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,

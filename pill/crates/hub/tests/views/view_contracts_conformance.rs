@@ -2188,6 +2188,81 @@ async fn a_view_and_a_subscription_share_one_watcher_and_each_goes_on_without_th
     assert!(!shared(&alone) && from(&alone).last() == Some(&left.routine.to_string()), "{:?}", from(&alone));
 }
 
+/// A hosted server whose one tool lists what it is given.
+struct HostedItems(Mutex<Vec<Value>>, std::sync::atomic::AtomicUsize);
+
+impl pill_hub::remote_mcp::Transport for HostedItems {
+    async fn send(&self, request: pill_hub::remote_mcp::HttpRequest) -> Result<pill_hub::remote_mcp::HttpResponse, String> {
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+        let result = match body["method"].as_str().unwrap_or_default() {
+            "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": {} }),
+            "tools/list" => json!({ "tools": [{ "name": "list_items", "annotations": { "readOnlyHint": true } }] }),
+            "tools/call" => {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                json!({ "structuredContent": { "items": self.0.lock().unwrap().clone() }, "content": [] })
+            }
+            _ => return Ok(pill_hub::remote_mcp::HttpResponse { status: 202, ..Default::default() }),
+        };
+        let said = json!({ "jsonrpc": "2.0", "id": body["id"], "result": result });
+        Ok(pill_hub::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body: said.to_string().into_bytes() })
+    }
+}
+
+/// A View filled from a hosted MCP server is told to list again by the hub's
+/// own poll of it, while a lease reads it and no longer; nothing of what the
+/// poll read reaches the View. Where the hub offers no such trigger, none runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_view_of_a_hosted_server_is_refreshed_by_the_hubs_own_poll() {
+    use std::sync::atomic::Ordering;
+    for (name, told) in [("vc-conf-hosted-poll", "integration_mcp_triggers"), ("vc-conf-hosted-none", "-integration_mcp_triggers")] {
+        let offered = !told.starts_with('-');
+        let mut w = world_told(name, Some(told)).await;
+        let mut open = mcp_fixture("coingecko", "read_only");
+        open["triggers"] = json!([{ "kind": "mcp_poll", "id": "items.changed", "name": "Items", "tool_name": "list_items", "poll_interval_secs": 5, "items_path": "items", "dedupe_key": "id", "diff_fields": ["state"] }]);
+        open["triggers_policy"] = json!("enabled");
+        open.as_object_mut().unwrap().remove("triggers_none_reason");
+        open["adapters"]["work.items@1"]["refresh"] = json!({ "poll": "items.changed" });
+        let label = label_of("coingecko", &open);
+        w.hub.way.view_contracts().register_adapter_catalog(Catalog::of([entry("coingecko", open)]));
+        let server = Arc::new(HostedItems(Mutex::new(vec![json!({ "id": "M-1", "state": "open", "note": CANARY })]), Default::default()));
+        w.hub.way.mcp().expect("the hub's MCP servers").set_remote_transport(server.clone());
+        let launch = w.launch.clone();
+        connect(&mut w, "coingecko", "read_only", json!({ "kind": "project", "project": launch }), "read_only").await;
+        // Before a device is paired: the local key publishes no View after.
+        let page = publish(&mut w, Some(&launch), "work", "read_only");
+        let token = "a-token-for-anas-laptop";
+        w.ana.created("device.pair", json!({ "name": "Ana's laptop", "public_key": pill_hub::keys::digest(token) }));
+        let feed = w.hub.clients.as_ref().expect("listening for clients").address();
+        let mut line = Line::dial(feed, token).await;
+
+        let lease = bound(&mut w, &page, &label, "read_only").await;
+        if !offered {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(server.1.load(Ordering::SeqCst), 0);
+            continue;
+        }
+        let by = std::time::Instant::now() + Duration::from_secs(30);
+        while server.1.load(Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < by, "the hub polls it");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        server.0.lock().unwrap()[0]["state"] = json!("done");
+        line.until("the View told to list again", |frame| match frame {
+            pill_proto::client::FeedFrame::ViewContractChanged(changed) if changed.kind == pill_proto::view_contracts::ViewContractChange::Invalidate => {
+                assert!(!serde_json::to_string(changed).unwrap().contains(CANARY));
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        read(&mut w.ana, "view_contract.close", json!({ "lease": lease }));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let asked = server.1.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(server.1.load(Ordering::SeqCst), asked, "nobody reads it: not asked");
+    }
+}
+
 impl Line {
     /// No slot told to list again within `quiet`.
     async fn quiet_of_invalidate(&mut self, quiet: Duration) {

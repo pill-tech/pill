@@ -50,6 +50,7 @@ export const PRODUCT_FEATURE_IDS = [
   "media_renders",
   "outward_email_cal_drafts",
   "integration_subscriptions",
+  "integration_mcp_triggers",
   "web_deploy_release",
   "synced_snippets",
   "synced_drafts",

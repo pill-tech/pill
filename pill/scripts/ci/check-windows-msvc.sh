@@ -13,7 +13,7 @@
 #
 # Green crates (libraries and binaries): pill-proto, pill-platform,
 # pill-release, pill-files, pill-shim, pill-plugin, pill-gateway,
-# pill-vault-sync, pill-watchdog, pill-record, pill-sync, pill-git-handoff, pill-office, the pill-link crates and pill-hub (the pill workspace) and zeron-harness,
+# pill-vault-sync, pill-watchdog, pill-record, pill-sync, pill-git-handoff, pill-trigger-engine, pill-office, the pill-link crates and pill-hub (the pill workspace) and zeron-harness,
 # zeron-engine (the root workspace), and pill-vm-wire, pill-vm-guest (the
 # node's workspace; the guest a Unix-only library and a binary that exits 2
 # elsewhere) and pill-node (its library, both its binaries, pill-node and
@@ -70,11 +70,11 @@ XWIN_VERSION=17
 XWIN_CRT_VERSION=14.44.17.14
 XWIN_SDK_VERSION=10.0.26100
 TARGET=x86_64-pc-windows-msvc
-PILL_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
-PILL_TEST_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
+PILL_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-trigger-engine pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
+PILL_TEST_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-trigger-engine pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
 ROOT_CRATES=(zeron-harness zeron-engine)
 NODE_CRATES=(pill-vm-wire pill-vm-guest pill-node)
-PILL_CLIPPY_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
+PILL_CLIPPY_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-trigger-engine pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
 NODE_CLIPPY_CRATES=(pill-vm-wire pill-vm-guest pill-node)
 APT_PACKAGES=(clang-19 lld-19 llvm-19 cmake nasm ninja-build)
 

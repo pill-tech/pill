@@ -53,6 +53,7 @@ pill-release = { path = "../release" }                                          
 pill-shim = { path = "../shim" }                                                # processes that outlive the node
 pill-platform = { path = "../platform" }                                         # the OS seams: process trees started, cancelled and reaped as one; sealed folders walked from a handle held open (harness_tools::at); owner-only files, folders and locks
 pill-vault-sync = { path = "../vault-sync" }                                    # password managers synced on this machine (VS-1): adapters, origins pinned
+pill-trigger-engine = { path = "../trigger-engine" }                               # integrations' polled triggers: the engine the hub runs hosted servers' with too
 
 # The engine, by path. Only `src/engine.rs` names these.
 zeron-engine = { path = "../../../crates/engine" }

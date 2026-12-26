@@ -1028,7 +1028,7 @@ pub(crate) const NOT_SIGNED_IN: &str = "it is not signed in";
 
 /// Why [`McpHub::renew`] had no token to use.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Renewal {
+pub(crate) enum Renewal {
     /// None kept, kept for another server, refused, or for another
     /// audience: signed out.
     SignedOut(String),
@@ -1343,7 +1343,7 @@ impl McpHub {
     /// server rotated is always kept (`renew`'s `save_if`), never lost to a
     /// check that stopped waiting. With no handle on the hub (tests), it is
     /// waited on whole.
-    async fn renew_detached(&self, plan: &RemotePlan, stale: Option<String>, deadline: tokio::time::Instant) -> Result<RemoteMcpTokens, Renewal> {
+    pub(crate) async fn renew_detached(&self, plan: &RemotePlan, stale: Option<String>, deadline: tokio::time::Instant) -> Result<RemoteMcpTokens, Renewal> {
         let late = || Renewal::Away("its token endpoint did not answer in time (timeout): its renewal goes on".into());
         let Some(me) = self.me.get().and_then(std::sync::Weak::upgrade) else {
             let transport = self.transport().ok_or_else(|| Renewal::Away("the hub has no HTTPS client for hosted servers".into()))?;
@@ -1372,7 +1372,7 @@ impl McpHub {
     /// The hub's HTTPS client for hosted servers: public addresses alone,
     /// no redirect, answers up to [`MCP_PROXY_REPLY_MOST`], waited for as a
     /// proxied call is.
-    fn transport(&self) -> Option<SharedTransport> {
+    pub(crate) fn transport(&self) -> Option<SharedTransport> {
         if let Some(transport) = self.transport.get() {
             return Some(transport.clone());
         }
@@ -4103,6 +4103,46 @@ impl McpHub {
         Ok(RemotePlan { integration: integration.to_owned(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: CapabilityTier::Standard, auth, tool_most: usize::MAX })
     }
 
+    /// How a trigger's `mcp_poll` of a hosted server goes now: its server
+    /// (the bundle's `server_id`, else the one there is) and its sign-in,
+    /// under the very profile it was planned for. Read again at every poll,
+    /// from the catalog and the record as they are: an integration switched
+    /// off or disconnected, or a profile removed, is not called again,
+    /// though the trigger is only stopped a moment later. What its place is
+    /// given, and the level it calls at ([`McpPollRun::tier`]), are not
+    /// worked out again here: the routines do, at each change of either, and
+    /// stop or start it anew (`Worker::reconcile`).
+    ///
+    /// [`McpPollRun::tier`]: pill_proto::integrations_exec::McpPollRun::tier
+    pub(crate) async fn poll_plan(&self, run: &pill_proto::wire::IntegrationTriggerRun) -> Result<RemotePlan, String> {
+        let call = run.mcp.as_ref().ok_or("the trigger names no tool to call")?;
+        let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
+        let entry = catalog.get(&run.integration_id).cloned().ok_or_else(|| format!("{} is not in the catalog", run.integration_id))?;
+        if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp {
+            return Err(format!("{} is no hosted MCP server", entry.name()));
+        }
+        let (integration, profile) = (run.integration_id.clone(), call.profile.clone());
+        let (connected, row) = self
+            .record
+            .read(move |store| {
+                let connected = store.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().any(|c| c.integration_id == integration && c.enabled);
+                let row = match profile {
+                    Some(id) => store.find::<IntegrationProfileRow>(id.as_str())?.filter(|p| p.integration_id == integration),
+                    None => None,
+                };
+                Ok((connected, row))
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        if !connected {
+            return Err(format!("{} is not connected now, or is switched off", entry.name()));
+        }
+        if row.is_none() && (call.profile.is_some() || run.run.profile != pill_proto::integrations_exec::DEFAULT_PROFILE) {
+            return Err(format!("{} has no profile `{}` now", entry.name(), run.run.profile));
+        }
+        crate::integrations::polled_server(&entry, row.as_ref(), call)
+    }
+
     /// One op of a View's MCP adapter (Foundations F3 follow-up), run in a
     /// session of the View's own, never a thread's: opened for this call
     /// alone (`initialize` advertising no capability, so no elicitation),
@@ -4668,11 +4708,17 @@ impl McpHub {
     /// never sent to this one, and the session is left to the server to
     /// let go.
     fn end_remote(&self, bound: RemoteBound) {
-        let Some(session) = bound.mcp_session else { return };
+        if let Some(session) = bound.mcp_session {
+            self.end_remote_session(bound.plan, session);
+        }
+    }
+
+    /// [`Self::end_remote`] of the session a server gave the id `session`
+    /// under `plan`: a trigger's too. Signed out since, nothing is sent.
+    pub(crate) fn end_remote_session(&self, plan: RemotePlan, session: String) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let Some(transport) = self.transport() else { return };
         let store = RemoteMcpTokenStore::new(self.keys.clone());
-        let plan = bound.plan;
         runtime.spawn(async move {
             let bearer = if plan.auth.signs_in {
                 match store.load(&plan.token_key).filter(|(tokens, _)| tokens.signed_in_for(&plan.url)) {
@@ -5592,7 +5638,7 @@ pub struct RemotePlan {
 /// A hosted server's tool policy at its level, made from its sign-in now:
 /// the scopes it signed in with and was granted, as the manifest holds a
 /// Read-only grant ([`ToolPolicy::new_with_scope_requirement`]).
-fn remote_policy(plan: &RemotePlan, tokens: Option<&RemoteMcpTokens>) -> ToolPolicy {
+pub(crate) fn remote_policy(plan: &RemotePlan, tokens: Option<&RemoteMcpTokens>) -> ToolPolicy {
     // An API key: held by its tools alone (a key carries no scopes).
     if let Some(key) = &plan.auth.api_key {
         return ToolPolicy::for_api_key(plan.tier, key.read_only_tools.as_deref());
@@ -5662,7 +5708,7 @@ fn shape_answer(shape: &Shape, mut answer: Value) -> (Value, Option<(bool, Vec<V
 /// counted as written. What is past either is never kept, so a call of it
 /// is refused (fail closed). Built outside the hub's lock and shared, so a
 /// call checks it without copying it.
-fn kept_tools(held: Option<&[Value]>, given: Vec<Value>) -> Arc<Vec<Value>> {
+pub(crate) fn kept_tools(held: Option<&[Value]>, given: Vec<Value>) -> Arc<Vec<Value>> {
     let size = |tool: &Value| serde_json::to_vec(tool).map_or(usize::MAX, |bytes| bytes.len());
     let mut kept: Vec<Value> = Vec::new();
     let mut bytes = 0usize;

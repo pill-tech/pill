@@ -49,6 +49,134 @@
   "auth": {
     "flow": "remote_mcp_oauth"
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "incident.status_changed",
+      "name": "An incident acknowledged or resolved",
+      "description": "One incident, followed: its status, and when it was acknowledged and resolved.",
+      "tool_name": "incident",
+      "tool_args": { "id": "{param:incident}" },
+      "params": {
+        "incident": { "type": "string", "description": "The incident's id, as incidents lists it", "required": true, "pattern": "[0-9]{1,20}", "max_len": 20 }
+      },
+      "poll_interval_secs": 30,
+      "items_path": "data.attributes",
+      "diff_fields": ["status", "acknowledged_at", "resolved_at"],
+      "filter_fields": ["changed_fields", "current.status", "previous.status"],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "change",
+          "previous",
+          "current",
+          "changed_fields",
+          "snapshot"
+        ],
+        "properties": {
+          "change": {
+            "const": "changed"
+          },
+          "previous": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields before: status, acknowledged_at, resolved_at."
+          },
+          "current": {
+            "type": "object",
+            "description": "The same fields now."
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": "object",
+            "description": "The incident's attributes, among them these.",
+            "properties": {
+              "name": { "type": [ "string", "null" ] },
+              "cause": { "type": [ "string", "null" ] },
+              "status": { "type": "string" },
+              "url": { "type": [ "string", "null" ] },
+              "started_at": { "type": "string" },
+              "acknowledged_at": { "type": [ "string", "null" ] },
+              "acknowledged_by": {
+                "description": "Who, or null."
+              },
+              "resolved_at": { "type": [ "string", "null" ] },
+              "resolved_by": {
+                "description": "Who, or null."
+              },
+              "team_name": { "type": [ "string", "null" ] },
+              "web_url": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "mcp_poll",
+      "id": "monitor.status_changed",
+      "name": "A monitor going down or coming back",
+      "description": "One uptime monitor, followed: its status (up, down, validating, maintenance, pending, paused).",
+      "tool_name": "monitor",
+      "tool_args": { "id": "{param:monitor}" },
+      "params": {
+        "monitor": { "type": "string", "description": "The monitor's id, as monitors lists it", "required": true, "pattern": "[0-9]{1,20}", "max_len": 20 }
+      },
+      "poll_interval_secs": 60,
+      "items_path": "data.attributes",
+      "diff_fields": ["status"],
+      "filter_fields": ["current.status", "previous.status"],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "change",
+          "previous",
+          "current",
+          "changed_fields",
+          "snapshot"
+        ],
+        "properties": {
+          "change": {
+            "const": "changed"
+          },
+          "previous": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields before: status."
+          },
+          "current": {
+            "type": "object",
+            "description": "The same fields now."
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": "object",
+            "description": "The monitor's attributes, among them these.",
+            "properties": {
+              "url": { "type": "string" },
+              "pronounceable_name": { "type": [ "string", "null" ] },
+              "monitor_type": { "type": "string" },
+              "status": { "type": "string" },
+              "last_checked_at": { "type": [ "string", "null" ] },
+              "paused": { "type": "boolean" },
+              "team_name": { "type": [ "string", "null" ] },
+              "web_url": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  ],
   "agent_hints": {
     "summary_line": "Better Stack: query logs, spans and metrics; monitors, heartbeats, incidents, on-call and error groups.",
     "recommend_when": "Use to investigate production on Better Stack: query logs, spans and metrics with SQL, check uptime monitors and heartbeats, read or acknowledge incidents, see who is on-call and triage error groups. Not for Datadog or Sentry.",

@@ -348,6 +348,9 @@ export function StopsRows(props: { groups: readonly StopGroup[] }): JSX.Element 
   );
 }
 
+/** Its triggers its page lists and this hub runs: one that polls an MCP tool only where the hub says it does. */
+const triggersHere = (e: Entry): Trigger[] => listedTriggers(e).filter((t) => !t.tool || hasFeature("integration_mcp_triggers"));
+
 /** The live routines (`liveRoutine`, in `places`) one of its triggers wakes (`triggerIn`), each with that trigger and its place. */
 export function wakesOf(routines: readonly Row[], e: Pick<Entry, "id" | "manifestId" | "triggers">, places: ReadonlyArray<Pick<PlaceRef, "key">>): Array<{ routine: Row; trigger: Trigger | undefined; place: string }> {
   return routines.flatMap((r) => {
@@ -507,10 +510,10 @@ export function Offer(props: { entry: Entry; go: GoTo; also?: readonly Entry[] }
           <SetupGuide entry={e()} />
         </LSection>
       </Show>
-      <Show when={listedTriggers(e()).length}>
+      <Show when={triggersHere(e()).length}>
         <LSection name="Triggers" id="int-triggers">
           <LRows label="Triggers">
-            <For each={listedTriggers(e())} keyed={(t) => t.id}>
+            <For each={triggersHere(e())} keyed={(t) => t.id}>
               {(t) => <LRow name={t().name} value={howSays(t())} />}
             </For>
           </LRows>
@@ -597,10 +600,10 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
       <Show when={e().tier !== "remote"}>
         <RunsOn entry={e()} k={props.k} profiles={profiles()} along={along()} />
       </Show>
-      <Show when={listedTriggers(e()).length}>
+      <Show when={triggersHere(e()).length}>
         <LSection name="Triggers" id="int-triggers">
           <LRows label="Triggers">
-            <For each={listedTriggers(e())} keyed={(t) => t.id}>
+            <For each={triggersHere(e())} keyed={(t) => t.id}>
               {(t) => (
                 <LRow
                   name={t().name}

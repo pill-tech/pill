@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/proto", "crates/record", "crates/gateway", "crates/hub", "crates/sync", "crates/files", "crates/plugin", "crates/release", "crates/release-sign", "crates/shim", "crates/coalition", "crates/watchdog", "crates/sandbox-sdk", "crates/sandbox-boat", "crates/sandbox-instabox", "crates/sandbox-daytona", "crates/sandbox-e2b", "crates/sandbox-boxd", "crates/sandbox-sprites", "crates/sandbox-blaxel", "crates/sandbox-modal", "crates/sandbox-morph", "crates/office", "crates/office-wasm", "crates/git-confine", "crates/git-handoff", "crates/macpkg", "crates/platform", "crates/vault-sync", "crates/workspace-hack",
+    "crates/proto", "crates/record", "crates/gateway", "crates/hub", "crates/sync", "crates/files", "crates/plugin", "crates/release", "crates/release-sign", "crates/shim", "crates/coalition", "crates/watchdog", "crates/sandbox-sdk", "crates/sandbox-boat", "crates/sandbox-instabox", "crates/sandbox-daytona", "crates/sandbox-e2b", "crates/sandbox-boxd", "crates/sandbox-sprites", "crates/sandbox-blaxel", "crates/sandbox-modal", "crates/sandbox-morph", "crates/office", "crates/office-wasm", "crates/git-confine", "crates/git-handoff", "crates/macpkg", "crates/platform", "crates/vault-sync", "crates/workspace-hack", "crates/trigger-engine",
     # The pill.link relay's crates, vendored at a pinned commit
     # (vendor/pill-link/README.md). The hub links the client; the server is
     # for the hub's end-to-end tests alone.

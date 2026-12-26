@@ -26,14 +26,35 @@ MCP entries.
   servers. `agent_hints.safety_notes` say so, and the tier badge marks it
   closed source.
 - **Network.** `mcp.betterstack.com` only.
-- **No program, no triggers.** A remote MCP runs nothing on a node and
-  takes no `triggers` (schema rule). Routines that need incident or error
-  events call the MCP tools (`incidents`, `errors`) on a schedule through a
-  filter script (docs/plugins/integration.md, "Scheduled polls and filter
-  scripts").
+- **No program.** A remote MCP runs nothing on a node. Its triggers are the
+  hub's own calls of two read tools (below).
 - **Write actions.** Acknowledging, resolving or escalating incidents and
   changing monitors notify people or change alerting; the safety notes ask
   for the member's confirmation.
+
+## Triggers
+
+Read live on 2026-12-25, one call of each tool on a signed-in account,
+nothing changed:
+
+| Tool | Answers | Trigger |
+|---|---|---|
+| `incident` `{id}` | a line naming the request, a blank line, then JSON: `{"data": {"id", "type", "attributes": {"status", "acknowledged_at", "resolved_at", ...}}}` | `incident.status_changed` |
+| `monitor` `{id}` | the same, `attributes.status` among them | `monitor.status_changed` |
+| `incidents`, `monitors` | the same first line, then a **Markdown table** and words. No JSON, and long cells are cut | none |
+
+- **One record each, not the lists.** The list tools give no JSON to read, and
+  no documented way to ask for any. So a trigger follows one incident or one
+  monitor, named to it (`params`), and nothing yet says that a new incident
+  began. Re-check when Better Stack gives the lists `structuredContent`.
+- **`items_path` is `data.attributes`**, so an event carries the record's
+  attributes alone. The server leaves secret fields out, and says it may give
+  one-time links to them (`secret_links`); none was in the answers read. The
+  fields kept between polls are the watched ones alone.
+- **Read-only.** Better Stack's own `get_tool` says `monitor` is a read. The hub
+  still calls either only if `tools/list` marks it `readOnlyHint: true`, which
+  these reads did not show: if it does not, the trigger calls nothing and says so.
+- **Pace.** 30 and 60 seconds. A `429` or a `Retry-After` is waited out.
 
 ## Re-audit
 

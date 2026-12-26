@@ -423,6 +423,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   `*.photon.codes` and `*.imsg.photon.codes`, and `*.amazonaws.com` and `storage.googleapis.com` for
   media); WhatsApp (`api.whatsapp.com`, and `lookaside.fbsbx.com` for media) and Telegram
   (`api.telegram.org`, media included).
+- **Integrations' triggers.** Only for an integration you connected, and only while a routine you
+  approved, a View that is open or a thread's live subscription waits on one of its triggers. A
+  hosted MCP server is asked by the hub itself, at the address in its manifest and under its own
+  sign-in: one tool the server marks as read-only, at the interval the manifest says. Any other runs
+  on the machine that keeps the integration. Nothing listens for a call in.
 - **Telegram sign-in.** Only when you connect the Telegram integration, the machine you keep it on
   signs in and runs it over MTProto straight to Telegram's own servers, never through one of
   Pill's; held in that machine's sandbox, it reaches only the address ranges Telegram publishes,

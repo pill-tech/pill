@@ -405,13 +405,23 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         triggers: manifest
             .triggers
             .iter()
-            .map(|trigger| PluginTriggerRun { id: trigger.id.clone(), name: trigger.name.clone(), kind: word(&trigger.kind), args: trigger.command_args.clone(), every_secs: trigger.poll_interval_secs })
+            .map(|trigger| PluginTriggerRun { id: trigger.id.clone(), name: trigger.name.clone(), kind: word(&trigger.kind), args: trigger_words(trigger), every_secs: trigger.poll_interval_secs })
             .collect(),
         setup: setup_of(manifest),
         seed_files: seed_paths_of(manifest),
         extra_envs: extra_envs_of(manifest),
         secret_envs: manifest.secret_envs().into_iter().collect(),
         sign_ins: sign_ins_of(manifest),
+    }
+}
+
+/// What a trigger runs, for whoever approves the plugin: its command's own
+/// words, or the tool it calls (on which of a bundle's servers) and what it
+/// passes, as JSON.
+fn trigger_words(trigger: &pill_plugin::integration::TriggerSpec) -> Vec<String> {
+    match &trigger.tool_name {
+        Some(tool) => ["tools/call".to_owned()].into_iter().chain(trigger.server_id.clone()).chain([tool.clone(), serde_json::to_string(&trigger.tool_args).unwrap_or_default()]).collect(),
+        None => trigger.command_args.clone(),
     }
 }
 

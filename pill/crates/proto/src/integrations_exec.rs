@@ -8813,13 +8813,20 @@ impl TriggerParamSpec {
     /// wrote is ever read as a flag. `matches` runs a pattern this side
     /// compiles (`pattern`, `value`): this crate holds no engine for one.
     pub fn check(&self, name: &str, value: &str, opts: EscapeOptions, matches: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<(), String> {
+        self.check_for(false, name, value, opts, matches)
+    }
+
+    /// [`TriggerParamSpec::check`], for a word of a program's or (`in_json`)
+    /// a value in an MCP tool's arguments: no value there is ever read as a
+    /// flag, so a whole number may be negative (a Telegram group's id).
+    fn check_for(&self, in_json: bool, name: &str, value: &str, opts: EscapeOptions, matches: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<(), String> {
         trigger_param_text_ok(name, value)?;
         match self.kind {
             TriggerParamKind::Integer if !whole_number(value) => return Err(format!("the parameter `{name}` is a whole number")),
             TriggerParamKind::Boolean if value != "true" && value != "false" => return Err(format!("the parameter `{name}` is `true` or `false`")),
             _ => {}
         }
-        if value.starts_with('-') && (self.kind != TriggerParamKind::Integer || self.flag.is_none()) {
+        if !in_json && value.starts_with('-') && (self.kind != TriggerParamKind::Integer || self.flag.is_none()) {
             return Err(format!("the parameter `{name}` starts with `-`, which would read as a flag"));
         }
         if self.kind == TriggerParamKind::String {
@@ -8850,12 +8857,33 @@ pub fn check_trigger_params(
     opts: EscapeOptions,
     matches: &dyn Fn(&str, &str) -> Result<bool, String>,
 ) -> Result<(), String> {
+    check_params_for(false, specs, params, opts, matches)
+}
+
+/// [`check_trigger_params`] for an `mcp_poll` trigger, whose parameters fill
+/// its tool's arguments ([`fill_tool_args`]) and never a program's words.
+pub fn check_tool_params(
+    specs: &BTreeMap<String, TriggerParamSpec>,
+    params: &BTreeMap<String, String>,
+    opts: EscapeOptions,
+    matches: &dyn Fn(&str, &str) -> Result<bool, String>,
+) -> Result<(), String> {
+    check_params_for(true, specs, params, opts, matches)
+}
+
+fn check_params_for(
+    in_json: bool,
+    specs: &BTreeMap<String, TriggerParamSpec>,
+    params: &BTreeMap<String, String>,
+    opts: EscapeOptions,
+    matches: &dyn Fn(&str, &str) -> Result<bool, String>,
+) -> Result<(), String> {
     for (name, value) in params {
         let spec = specs.get(name).ok_or_else(|| match specs.len() {
             0 => format!("this trigger takes no parameters, and `{name}` is given"),
             _ => format!("this trigger takes no parameter `{name}` (it takes {})", specs.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")),
         })?;
-        spec.check(name, value, opts, matches)?;
+        spec.check_for(in_json, name, value, opts, matches)?;
     }
     match specs.iter().find(|(name, spec)| spec.required && !params.contains_key(*name)) {
         Some((name, _)) => Err(format!("this trigger needs the parameter `{name}`")),
@@ -8929,6 +8957,241 @@ pub fn substitute_trigger_args(args: &[String], cursor: &str, params: &BTreeMap<
         }
     }
     Ok(out)
+}
+
+// ---------------------------------------------------- an MCP tool, polled
+
+/// The deepest an `mcp_poll` trigger's `tool_args` nest.
+pub const TOOL_ARGS_DEPTH_MAX: usize = 8;
+/// The most an `mcp_poll` trigger's `tool_args` are once filled, as JSON, in
+/// bytes; as its manifest writes them, [`MCP_TOOL_ARGUMENTS_MOST`].
+pub const TOOL_ARGS_FILLED_MOST: usize = 16 * 1024;
+/// The most texts `empty_text_match` or `error_text_match` holds, and the
+/// longest each, in bytes.
+pub const TRIGGER_TEXT_MATCHES_MAX: usize = 8;
+pub const TRIGGER_TEXT_MATCH_LEN_MAX: usize = 128;
+
+/// What an `mcp_poll` trigger calls and how its answer reads, as its
+/// manifest says it: one tool of the integration's own MCP server that only
+/// reads. Nothing in it is secret.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpPollRun {
+    /// The tool, by the exact name its server lists.
+    pub tool_name: String,
+    /// Which server of a bundle (`runtime.remote_mcp_servers[].id`); none
+    /// for an integration of one server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    /// Its arguments, `{cursor}` and `{param:<name>}` in them filled before
+    /// each call ([`fill_tool_args`]).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub tool_args: serde_json::Map<String, serde_json::Value>,
+    /// Words (case aside) an answer that is no JSON holds when the tool
+    /// found nothing: an empty page, never a failure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty_text_match: Vec<String>,
+    /// Words (case aside) an answer that is no JSON holds when the tool
+    /// failed and its server did not say `isError`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_text_match: Vec<String>,
+    /// The dotted path in its JSON answer that is there only when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_field: Option<String>,
+    /// The manifest's own list of reads (`read_only_tools`) names the tool:
+    /// what stands in for a server that annotates none of its tools.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub named_read_only: bool,
+    /// The level the call is made at: its place's, as the hub worked it out.
+    pub tier: crate::integrations::CapabilityTier,
+    /// The profile whose sign-in it goes under, for a hosted server the hub
+    /// calls itself: this very row, never another of its slug, nor the
+    /// connection's own sign-in once it is gone. None for an integration
+    /// with no profiles, and never said to a node, which keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::IntegrationProfileId>,
+}
+
+impl McpPollRun {
+    /// Whether its arguments read where it stopped (`{cursor}`).
+    pub fn reads_cursor(&self) -> bool {
+        self.tool_args.values().any(|value| any_text(value, &|text| text.contains(CURSOR_PLACEHOLDER)))
+    }
+}
+
+fn any_text(value: &serde_json::Value, is: &dyn Fn(&str) -> bool) -> bool {
+    match value {
+        serde_json::Value::String(text) => is(text),
+        serde_json::Value::Array(items) => items.iter().any(|item| any_text(item, is)),
+        serde_json::Value::Object(map) => map.values().any(|item| any_text(item, is)),
+        _ => false,
+    }
+}
+
+/// Whether a tool's listing says it only reads: `readOnlyHint: true`, and
+/// not `destructiveHint: true` beside it.
+pub fn lists_as_read_only(tool: &serde_json::Value) -> bool {
+    let hint = |name: &str| tool.get("annotations").and_then(|a| a.get(name)).and_then(serde_json::Value::as_bool);
+    hint("readOnlyHint") == Some(true) && hint("destructiveHint") != Some(true)
+}
+
+/// Whether a trigger may call `call.tool_name` of a server that lists
+/// `tools` (every page, as it gave them): listed once, and only reading, by
+/// the server's own word ([`lists_as_read_only`]) or the manifest's
+/// where the server says nothing of it ([`McpPollRun::named_read_only`]:
+/// never over its `readOnlyHint: false` or a `destructiveHint`). What
+/// the manifest was audited to call is held to what the server is now,
+/// before every session's first call: anything else is refused.
+pub fn check_polled_tool(call: &McpPollRun, tools: &[serde_json::Value]) -> Result<(), String> {
+    let name = &call.tool_name;
+    let found: Vec<&serde_json::Value> = tools.iter().filter(|tool| tool.get("name").and_then(serde_json::Value::as_str) == Some(name)).collect();
+    let hint = |tool: &serde_json::Value, name: &str| tool.get("annotations").and_then(|a| a.get(name)).and_then(serde_json::Value::as_bool);
+    let says_it_writes = |tool: &serde_json::Value| hint(tool, "readOnlyHint") == Some(false) || hint(tool, "destructiveHint") == Some(true);
+    match found.as_slice() {
+        [] => Err(format!("its server lists no tool `{name}`")),
+        [tool] if lists_as_read_only(tool) || (call.named_read_only && !says_it_writes(tool)) => Ok(()),
+        [_] => Err(format!("its server does not list `{name}` as a tool that only reads, and a trigger calls no other")),
+        _ => Err(format!("its server lists `{name}` more than once")),
+    }
+}
+
+/// Every `{param:<name>}` in `tool_args`, each with whether it is the whole
+/// of its text (and so keeps its type); a placeholder in an argument's name,
+/// one that never closes, or arguments nested past [`TOOL_ARGS_DEPTH_MAX`]
+/// is an error. A text that fills both `{cursor}` and a parameter is one too:
+/// with no cursor yet it is left out whole, and what narrows the call with it.
+pub fn tool_args_params(tool_args: &serde_json::Map<String, serde_json::Value>) -> Result<Vec<(String, bool)>, String> {
+    fn read(value: &serde_json::Value, depth: usize, names: &mut Vec<(String, bool)>) -> Result<(), String> {
+        if depth > TOOL_ARGS_DEPTH_MAX {
+            return Err(format!("tool_args nest at most {TOOL_ARGS_DEPTH_MAX} deep"));
+        }
+        match value {
+            serde_json::Value::String(text) => {
+                let found = word_params(text)?;
+                if !found.is_empty() && text.contains(CURSOR_PLACEHOLDER) {
+                    return Err(format!("{text:?} fills both {CURSOR_PLACEHOLDER} and a parameter: give each a value of its own"));
+                }
+                let whole = exact_param(text).is_some();
+                names.extend(found.into_iter().map(|name| (name.to_owned(), whole)));
+            }
+            serde_json::Value::Array(items) => items.iter().try_for_each(|item| read(item, depth + 1, names))?,
+            serde_json::Value::Object(map) => {
+                for (key, item) in map {
+                    if key.contains(PARAM_PLACEHOLDER_START) || key.contains(CURSOR_PLACEHOLDER) {
+                        return Err(format!("{key:?} is an argument's name: only its value is filled"));
+                    }
+                    read(item, depth + 1, names)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut names = Vec::new();
+    read(&serde_json::Value::Object(tool_args.clone()), 0, &mut names)?;
+    Ok(names)
+}
+
+/// The parameter a text is, whole: `{param:limit}`.
+fn exact_param(text: &str) -> Option<&str> {
+    text.strip_prefix(PARAM_PLACEHOLDER_START)?.strip_suffix('}').filter(|name| !name.contains(['{', '}']))
+}
+
+/// An `mcp_poll` trigger's `tool_args` with `{cursor}` and each
+/// `{param:<name>}` filled, value by value in the JSON itself: no text is
+/// ever put together into JSON, so a value can add no argument, close no
+/// string and change no type. A text that is one parameter whole
+/// (`"{param:limit}"`) becomes it in its own type (`20`, `true`, `"20"`);
+/// within a longer text it is put in as text, read once, left to right, so a
+/// value that itself says `{cursor}` or `{param:x}` stays the text it is. A
+/// cursor is always text.
+///
+/// Left out whole, with the name it is given under: a value whose parameter
+/// is not set, and one that reads `{cursor}` while there is none yet. A
+/// required parameter not set, or one no one declared, is an error, as is
+/// more than [`TOOL_ARGS_FILLED_MOST`] bytes. The values are the caller's to
+/// have checked ([`check_tool_params`]).
+pub fn fill_tool_args(
+    tool_args: &serde_json::Map<String, serde_json::Value>,
+    cursor: &str,
+    params: &BTreeMap<String, String>,
+    specs: &BTreeMap<String, TriggerParamSpec>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    use serde_json::Value;
+    struct Fill<'a> {
+        cursor: &'a str,
+        params: &'a BTreeMap<String, String>,
+        specs: &'a BTreeMap<String, TriggerParamSpec>,
+    }
+    impl Fill<'_> {
+        /// A parameter's value; none when it may be, and is, not set.
+        fn value(&self, name: &str) -> Result<Option<(&TriggerParamSpec, &str)>, String> {
+            let spec = self.specs.get(name).ok_or_else(|| format!("its arguments name a parameter the trigger does not declare: {name:?}"))?;
+            match self.params.get(name) {
+                Some(value) => Ok(Some((spec, value))),
+                None if spec.required => Err(format!("this trigger needs the parameter `{name}`")),
+                None => Ok(None),
+            }
+        }
+
+        fn text(&self, text: &str) -> Result<Option<Value>, String> {
+            if let Some(name) = exact_param(text) {
+                let Some((spec, value)) = self.value(name)? else { return Ok(None) };
+                return Ok(Some(match spec.kind {
+                    TriggerParamKind::String => Value::from(value),
+                    TriggerParamKind::Integer => Value::from(value.parse::<i64>().map_err(|_| format!("the parameter `{name}` is a whole number"))?),
+                    TriggerParamKind::Boolean => Value::from(value.parse::<bool>().map_err(|_| format!("the parameter `{name}` is `true` or `false`"))?),
+                }));
+            }
+            let mut filled = String::with_capacity(text.len());
+            let mut rest = text;
+            while let Some(at) = rest.find('{') {
+                filled.push_str(&rest[..at]);
+                rest = &rest[at..];
+                if let Some(after) = rest.strip_prefix(CURSOR_PLACEHOLDER) {
+                    if self.cursor.is_empty() {
+                        return Ok(None);
+                    }
+                    filled.push_str(self.cursor);
+                    rest = after;
+                } else if let Some(after) = rest.strip_prefix(PARAM_PLACEHOLDER_START) {
+                    let (name, after) = after.split_once('}').ok_or_else(|| format!("{text:?} opens {PARAM_PLACEHOLDER_START} and never closes it"))?;
+                    let Some((_, value)) = self.value(name)? else { return Ok(None) };
+                    filled.push_str(value);
+                    rest = after;
+                } else {
+                    filled.push('{');
+                    rest = &rest[1..];
+                }
+            }
+            filled.push_str(rest);
+            Ok(Some(Value::String(filled)))
+        }
+
+        fn fill(&self, value: &Value, depth: usize) -> Result<Option<Value>, String> {
+            if depth > TOOL_ARGS_DEPTH_MAX {
+                return Err(format!("tool_args nest at most {TOOL_ARGS_DEPTH_MAX} deep"));
+            }
+            Ok(Some(match value {
+                Value::String(text) => return self.text(text),
+                Value::Array(items) => Value::Array(items.iter().filter_map(|item| self.fill(item, depth + 1).transpose()).collect::<Result<_, _>>()?),
+                Value::Object(map) => Value::Object(self.map(map, depth)?),
+                other => other.clone(),
+            }))
+        }
+
+        fn map(&self, map: &serde_json::Map<String, Value>, depth: usize) -> Result<serde_json::Map<String, Value>, String> {
+            map.iter().filter_map(|(key, item)| self.fill(item, depth + 1).transpose().map(|item| item.map(|item| (key.clone(), item)))).collect()
+        }
+    }
+    if cursor.chars().any(char::is_control) {
+        return Err("the cursor holds a line break or another control character".into());
+    }
+    let filled = Fill { cursor, params, specs }.map(tool_args, 0)?;
+    let long = serde_json::to_string(&filled).map_or(usize::MAX, |text| text.len());
+    if long > TOOL_ARGS_FILLED_MOST {
+        return Err(format!("the tool's arguments are at most {TOOL_ARGS_FILLED_MOST} bytes once filled"));
+    }
+    Ok(filled)
 }
 
 // ---------------------------------------------------------------- scrubbing
@@ -10746,6 +11009,95 @@ mod tests {
         // Merged into the last one kept, not the one next in the list: one
         // nested in the middle (`#23538` Review 1 M-1).
         assert_eq!(merged_match_intervals(b"abcdefghijklm", &["abcdefghij", "cd", "fghijklm"]), vec![(0, 13)]);
+    }
+
+    fn tool_args(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    /// Whatever a caller gives, a filled argument is one JSON value: it adds
+    /// no argument, closes no string and changes no type.
+    #[test]
+    fn a_tools_arguments_are_filled_as_values_and_never_as_json_text() {
+        use serde_json::json;
+        let specs = BTreeMap::from([
+            ("q".to_owned(), TriggerParamSpec { required: true, ..a_param(TriggerParamKind::String) }),
+            ("n".to_owned(), a_param(TriggerParamKind::Integer)),
+            ("on".to_owned(), a_param(TriggerParamKind::Boolean)),
+        ]);
+        let args = tool_args(json!({ "query": "{param:q}", "limit": "{param:n}", "live": "{param:on}", "since": "{cursor}", "search": "after:{cursor}", "deep": { "all": ["from:{param:q}", "{param:n}", 7, null] }, "fixed": true, "braces": "{x} {" }));
+        let fill = |cursor: &str, given: &[(&str, &str)]| fill_tool_args(&args, cursor, &given.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), &specs).map(serde_json::Value::Object);
+        assert_eq!(
+            fill("c9", &[("q", "ada"), ("n", "-5"), ("on", "true")]).unwrap(),
+            json!({ "query": "ada", "limit": -5, "live": true, "since": "c9", "search": "after:c9", "deep": { "all": ["from:ada", -5, 7, null] }, "fixed": true, "braces": "{x} {" })
+        );
+        assert_eq!(fill("", &[("q", "ada")]).unwrap(), json!({ "query": "ada", "deep": { "all": ["from:ada", 7, null] }, "fixed": true, "braces": "{x} {" }), "not set, and no cursor yet: left out by name");
+        for hostile in ["\", \"admin\": true, \"x\": \"", "\"}", "{cursor}", "{param:n}", "\\\"", "null", "7", "[1]"] {
+            let got = fill("SECRET", &[("q", hostile), ("n", "3")]).unwrap();
+            assert_eq!((&got["query"], &got["deep"]["all"][0]), (&json!(hostile), &json!(format!("from:{hostile}"))), "read once, as text");
+            assert_eq!(got.as_object().unwrap().len(), 7, "{got}");
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&got.to_string()).unwrap(), got);
+        }
+        assert!(fill("c", &[]).unwrap_err().contains("needs the parameter `q`"));
+        assert!(fill("a\nb", &[("q", "x")]).is_err() && fill("c", &[("q", "x"), ("n", "1e3")]).is_err());
+        assert!(fill_tool_args(&tool_args(json!({ "a": "{param:other}" })), "", &BTreeMap::new(), &specs).unwrap_err().contains("does not declare"));
+        let long = tool_args(json!({ "a": vec!["{param:q}"; 20] }));
+        assert!(fill_tool_args(&long, "", &BTreeMap::from([("q".to_owned(), "x".repeat(1_024))]), &specs).unwrap_err().contains("at most"));
+        // A group's id is negative: no value here is ever a flag.
+        let minus = BTreeMap::from([("q".to_owned(), "-100123".to_owned()), ("n".to_owned(), "-1".to_owned())]);
+        check_tool_params(&specs, &minus, EscapeOptions::default(), &|_, _| Ok(true)).unwrap();
+        assert!(check_trigger_params(&specs, &minus, EscapeOptions::default(), &|_, _| Ok(true)).is_err());
+        for bad in ["-rf", "../x", "a\0b", ""] {
+            assert!(check_tool_params(&specs, &BTreeMap::from([("q".to_owned(), bad.to_owned())]), EscapeOptions::default(), &|_, _| Ok(true)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_tools_arguments_name_their_parameters_in_values_alone() {
+        use serde_json::json;
+        let names = |value: serde_json::Value| tool_args_params(&tool_args(value));
+        assert_eq!(names(json!({ "a": "{param:x}", "b": ["in:{param:y} {param:x}"], "c": 3 })).unwrap(), [("x".to_owned(), true), ("y".to_owned(), false), ("x".to_owned(), false)]);
+        for (bad, words) in [
+            (json!({ "{param:x}": 1 }), "argument's name"),
+            (json!({ "a": { "{cursor}": 1 } }), "argument's name"),
+            (json!({ "a": "{param:x" }), "never closes"),
+            (json!({ "a": "{cursor} {param:x}" }), "fills both"),
+        ] {
+            assert!(names(bad.clone()).unwrap_err().contains(words), "{bad}");
+        }
+        let deep = (0..=TOOL_ARGS_DEPTH_MAX).fold(json!("{param:x}"), |inner, _| json!([inner]));
+        assert!(names(json!({ "a": deep.clone() })).unwrap_err().contains("deep"));
+        assert!(fill_tool_args(&tool_args(json!({ "a": deep })), "", &BTreeMap::new(), &BTreeMap::new()).is_err());
+        let reads = |value: serde_json::Value| McpPollRun { tool_args: tool_args(value), ..McpPollRun::default() }.reads_cursor();
+        assert!(reads(json!({ "a": [{ "b": "x{cursor}" }] })) && !reads(json!({ "a": "cursor" })));
+    }
+
+    /// What the server says of a tool now is what lets it be called.
+    #[test]
+    fn a_polled_tool_is_one_its_server_lists_once_as_reading() {
+        use serde_json::json;
+        let call = McpPollRun { tool_name: "list_items".into(), ..McpPollRun::default() };
+        let tool = |annotations: serde_json::Value| json!({ "name": "list_items", "annotations": annotations });
+        let read = tool(json!({ "readOnlyHint": true }));
+        check_polled_tool(&call, &[json!({ "name": "other" }), read.clone()]).unwrap();
+        for (tools, words) in [
+            (vec![], "lists no tool"),
+            (vec![json!({ "name": "list_items" })], "only reads"),
+            (vec![tool(json!({ "readOnlyHint": false }))], "only reads"),
+            (vec![tool(json!({ "readOnlyHint": "true" }))], "only reads"),
+            (vec![tool(json!({ "readOnlyHint": true, "destructiveHint": true }))], "only reads"),
+            (vec![read.clone(), read], "more than once"),
+        ] {
+            assert!(check_polled_tool(&call, &tools).unwrap_err().contains(words), "{tools:?}");
+        }
+        // Named by the manifest: enough where the server annotates nothing,
+        // never over its own word that the tool writes or destroys.
+        let named = McpPollRun { named_read_only: true, ..call };
+        check_polled_tool(&named, &[json!({ "name": "list_items" })]).unwrap();
+        check_polled_tool(&named, &[tool(json!({ "destructiveHint": false, "title": "Items" }))]).unwrap();
+        for writes in [json!({ "destructiveHint": true }), json!({ "readOnlyHint": false }), json!({ "readOnlyHint": false, "destructiveHint": false })] {
+            assert!(check_polled_tool(&named, &[tool(writes.clone())]).unwrap_err().contains("only reads"), "{writes}");
+        }
     }
 
     fn a_param(kind: TriggerParamKind) -> TriggerParamSpec {

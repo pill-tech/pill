@@ -206,10 +206,11 @@ export function customHostOf(m: RawManifest): boolean {
   return ways.some((w) => w?.remote_mcp_api_key?.allow_custom_host === true);
 }
 
+/** What a routine can wait on as it is: not one kept for live subscriptions, nor one that runs only for one thing named to it. */
 function triggersOf(m: RawManifest): Trigger[] {
   return (m.triggers ?? [])
     .filter((t) => !t.subscription_only)
-    .map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30), ...(Object.values(t.params ?? {}).some((p) => p.required) ? { asks: true } : {}) }));
+    .map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30), ...(Object.values(t.params ?? {}).some((p) => p.required) ? { asks: true } : {}), ...(t.kind === "mcp_poll" ? { tool: true } : {}) }));
 }
 
 /**

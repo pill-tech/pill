@@ -307,6 +307,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     INTEGRATION_TRIGGERS_FEATURE,
     INTEGRATION_TRIGGER_V2_FEATURE,
     INTEGRATION_TRIGGER_SHARED_FEATURE,
+    INTEGRATION_MCP_TRIGGERS_FEATURE,
     JOB_ENV_FEATURE,
     HARNESS_WARM_FEATURE,
     CREATE_BASE_FEATURE,
@@ -744,6 +745,17 @@ pub const INTEGRATION_TRIGGER_V2_FEATURE: &str = "integration_trigger_v2";
 /// without it would lose events without a word, so each routine's trigger
 /// runs there by itself, and no thread's subscription does.
 pub const INTEGRATION_TRIGGER_SHARED_FEATURE: &str = "integration_trigger_shared";
+
+/// The feature that says a node runs an integration's `mcp_poll` trigger: a
+/// tool that only reads, called every interval on the integration's own
+/// `stdio_mcp` server ([`IntegrationTriggerRun::mcp`]). A node without it
+/// could not read the frame at all (its `kind` names nothing it knows), so
+/// it is never sent one: the trigger waits, saying to update that machine.
+///
+/// A hub says it too, as the product feature `feat:integration_mcp_triggers`
+/// ([`crate::features`]): whether it runs any, on a node or (a `remote_mcp`
+/// server's) by itself.
+pub const INTEGRATION_MCP_TRIGGERS_FEATURE: &str = "integration_mcp_triggers";
 
 /// The capability that says a node runs Sidebar Pages' actions
 /// ([`HubFrame::PageActionRun`], answered by [`NodeFrame::PageActionResult`]).
@@ -7818,6 +7830,11 @@ pub struct IntegrationTriggerRun {
     /// take, nothing is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adopt: Vec<TriggerStateFrom>,
+    /// An `mcp_poll`'s: the tool it calls and how its answer reads. `run` is
+    /// then the server's own, as a session of it is hosted, with no words of
+    /// a trigger's in `argv`. Left out for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<crate::integrations_exec::McpPollRun>,
 }
 
 /// Whose kept state a trigger goes on from ([`IntegrationTriggerRun::adopt`]):
@@ -7843,6 +7860,12 @@ impl IntegrationTriggerRun {
     /// sent it.
     pub fn needs_trigger_shared_feature(&self) -> bool {
         self.shared || self.require_jid_resolve || !self.adopt.is_empty()
+    }
+
+    /// Whether only a node with [`INTEGRATION_MCP_TRIGGERS_FEATURE`] may be
+    /// sent it.
+    pub fn needs_mcp_triggers_feature(&self) -> bool {
+        self.kind == crate::routine_script::TriggerRunKind::McpPoll || self.mcp.is_some()
     }
 
     /// Whether only a node with [`INTEGRATION_TRIGGER_V2_FEATURE`] may be
@@ -12171,6 +12194,7 @@ mod tests {
                 require_jid_resolve: false,
                 keep_fields: Vec::new(),
                 adopt: Vec::new(),
+                mcp: None,
             }),
         };
         let json = round_trip_hub(HubFrame::RoutineWatchSync(RoutineWatchSync { watches: vec![spec.clone()] }));
@@ -12210,6 +12234,7 @@ mod tests {
             require_jid_resolve: false,
             keep_fields: Vec::new(),
             adopt: Vec::new(),
+            mcp: None,
         };
         let json = serde_json::to_value(&run).unwrap();
         assert_eq!(json["empty_exit"], serde_json::json!({ "code": 1, "stderr_contains": "No result found" }), "{json}");
@@ -12286,6 +12311,31 @@ mod tests {
             assert!(scoped.needs_trigger_v2_feature(), "{scoped:?}");
             assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(serde_json::to_value(&scoped).unwrap()).unwrap(), scoped);
         }
+    }
+
+    /// A trigger that calls a tool goes only to a node that says it runs one:
+    /// an older node could not even read its `kind`. Every other trigger's
+    /// frame says nothing of tools.
+    #[test]
+    fn a_tools_poll_is_said_only_to_a_node_that_runs_one() {
+        use crate::integrations_exec::McpPollRun;
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_MCP_TRIGGERS_FEATURE));
+        assert_eq!(crate::features::PRODUCT_FEATURES.iter().find(|f| f.id == INTEGRATION_MCP_TRIGGERS_FEATURE).map(|f| f.stage), Some(crate::features::FeatureStage::Hidden));
+        let plain: IntegrationTriggerRun = serde_json::from_value(serde_json::json!({
+            "run": { "integration_id": "telegram", "profile": "me", "program": "telegram-mcp" },
+            "integration_id": "telegram", "profile_id": "me", "trigger_id": "messages.new", "kind": "poll"
+        }))
+        .unwrap();
+        assert!(!plain.needs_mcp_triggers_feature() && serde_json::to_value(&plain).unwrap().get("mcp").is_none());
+        let call = McpPollRun { tool_name: "list_messages".into(), tool_args: serde_json::json!({ "chat_id": "{param:chat}", "limit": 50 }).as_object().unwrap().clone(), empty_text_match: vec!["No messages".into()], ..McpPollRun::default() };
+        let run = IntegrationTriggerRun { kind: crate::routine_script::TriggerRunKind::McpPoll, mcp: Some(call), ..plain };
+        assert!(run.needs_mcp_triggers_feature());
+        let said = serde_json::to_value(&run).unwrap();
+        assert_eq!((&said["kind"], &said["mcp"]["tool_name"]), (&serde_json::json!("mcp_poll"), &serde_json::json!("list_messages")));
+        for quiet in ["server_id", "error_text_match", "error_field", "named_read_only"] {
+            assert!(said["mcp"].get(quiet).is_none(), "{quiet}: {said}");
+        }
+        assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(said).unwrap(), run);
     }
 
     #[test]
