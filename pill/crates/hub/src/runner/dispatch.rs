@@ -3297,8 +3297,12 @@ impl Runner {
             Some(Some(readying)) => self.sandbox_readying(thread, row.turn.as_ref(), readying).await,
             // Reached only while its link is there: one gone since waits
             // for it, as said before.
-            Some(None) if link.is_some() => self.sandbox_ready(thread, row.turn.as_ref().filter(|_| row.sandbox_status.is_some())).await,
-            Some(None) | None => {}
+            Some(None) if link.is_none() => {}
+            // Reached, or placed at no sandbox (moved to a machine while its
+            // sandbox was made, say): it waits for none any more. Were that
+            // left said, a turn waiting for a machine would be passed over
+            // as where it may run changes ([`Runner::waiters`]).
+            Some(None) | None => self.sandbox_ready(thread, row.turn.as_ref().filter(|_| row.sandbox_status.is_some())).await,
         }
         // Placed in its node's Isolated VM by an earlier look at its
         // connections: held to what this very one does, so a node back as
@@ -6867,8 +6871,10 @@ impl Runner {
         self.tell_sandbox_status(thread, turn, Some(readying)).await;
     }
 
-    /// The turn reached its sandbox: what the record was told of it being
-    /// made or woken is over. `held`: the running turn, when its row still
+    /// The turn reached its sandbox, or was placed at none (moved to a
+    /// machine, say): what the record was told of it being made or woken is
+    /// over, and the turn, where it waits still, is placed again as where it
+    /// may run changes ([`Runner::waiters`]). `held`: the running turn, when its row still
     /// says its sandbox is being made ready though this hub said nothing of
     /// it (the hub restarted since): cleared too, never left until the
     /// turn ends.

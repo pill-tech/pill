@@ -27,7 +27,7 @@ use pill_proto::wire::{
 };
 use pill_proto::{Millis, NodeId, ThreadId};
 use serde::Serialize;
-use tokio::net::TcpListener;
+use tokio::net::TcpSocket;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -1677,6 +1677,50 @@ pub struct Nodes {
     inner: Arc<Inner>,
 }
 
+/// How many dials may wait to be accepted: as many as `TcpListener::bind`
+/// takes (mio's 128).
+const LISTEN_BACKLOG: u32 = 128;
+
+/// The port nodes dial, taken before they are let in: bound, so a port
+/// another process listens on is found out at once, and not listened on, so
+/// no dial is taken until [`Nodes::listen_on`]: refused on Linux, left
+/// unanswered on macOS. Dropped, it is let go.
+///
+/// Not proof against every process: on Linux another that asks to share the
+/// address (`SO_REUSEADDR`, as a second hub does) may still bind it, and
+/// whichever of the two listens first has it.
+pub struct HeldPort {
+    /// As it was asked for, to be named in what goes wrong.
+    address: String,
+    socket: TcpSocket,
+}
+
+impl HeldPort {
+    /// Binds the first of what `address` names that can be, as
+    /// `TcpListener::bind` does.
+    pub async fn hold(address: &str) -> Result<HeldPort, String> {
+        let named = |err: std::io::Error| format!("{address}: {err}");
+        let mut why = None;
+        for at in tokio::net::lookup_host(address).await.map_err(named)? {
+            match Self::bound(at) {
+                Ok(socket) => return Ok(HeldPort { address: address.to_owned(), socket }),
+                Err(err) => why = Some(err),
+            }
+        }
+        Err(named(why.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "it names no address"))))
+    }
+
+    fn bound(at: SocketAddr) -> std::io::Result<TcpSocket> {
+        let socket = if at.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }?;
+        // A hub started again takes the port its last connections linger on.
+        // On Windows it would let two processes listen there at once.
+        #[cfg(not(windows))]
+        socket.set_reuseaddr(true)?;
+        socket.bind(at)?;
+        Ok(socket)
+    }
+}
+
 impl Nodes {
     /// Sets (or takes back) the address one node reaches the gateway by
     /// (an Agent-Managed server's, through its tunnel): sent to it at once
@@ -2072,7 +2116,14 @@ impl Nodes {
     /// Listens where nodes dial in, and serves every connection until the
     /// task is dropped. Returns the address it listens on.
     pub async fn listen(&self, address: &str) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
-        let listener = TcpListener::bind(address).await.map_err(|err| format!("{address}: {err}"))?;
+        self.listen_on(HeldPort::hold(address).await?)
+    }
+
+    /// As [`Nodes::listen`], at a port held for it: the same socket, so no
+    /// dial is taken there until now, and none is refused after one was.
+    pub fn listen_on(&self, held: HeldPort) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
+        let HeldPort { address, socket } = held;
+        let listener = socket.listen(LISTEN_BACKLOG).map_err(|err| format!("{address}: {err}"))?;
         let bound = listener.local_addr().map_err(|err| err.to_string())?;
         let inner = self.inner.clone();
         let task = tokio::spawn(async move {
@@ -7410,6 +7461,37 @@ mod silent_cut_tests {
         world.clock.advance(NODE_GAP_WINDOW_MS);
         let thread: ThreadId = ids.id(1);
         assert!(takes(inner.clone(), thread).await.is_some(), "a new window");
+        world.end().await;
+    }
+
+    /// The nodes' port, held as the hub starts: no dial is taken until nodes
+    /// are let in (refused on Linux, left unanswered on macOS), no one else
+    /// can bind it, and it is the same socket that then listens, so none is
+    /// refused after one was taken. Where another already listens, it cannot
+    /// be held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_port_is_refused_until_it_is_listened_on_and_never_after() {
+        let world = World::start("held-port").await;
+        let held = HeldPort::hold("127.0.0.1:0").await.unwrap();
+        let at = held.socket.local_addr().unwrap();
+        let dial = || tokio::net::TcpStream::connect(at);
+        match tokio::time::timeout(Duration::from_millis(500), dial()).await {
+            Ok(Ok(_)) => panic!("a dial was taken before it is listened on"),
+            Ok(Err(err)) => assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused),
+            Err(_) if cfg!(target_os = "linux") => panic!("Linux refuses it at once"),
+            Err(_) => {}
+        }
+        let other = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        assert_eq!(other.bind(&at.into()).expect_err("held").kind(), std::io::ErrorKind::AddrInUse);
+
+        let (address, listening) = world.nodes.listen_on(held).unwrap();
+        assert_eq!(address, at);
+        for _ in 0..20 {
+            dial().await.expect("listened on");
+        }
+        let why = HeldPort::hold(&at.to_string()).await.err().expect("listened on by another");
+        assert!(why.starts_with(&at.to_string()), "it names the port: {why}");
+        listening.abort();
         world.end().await;
     }
 

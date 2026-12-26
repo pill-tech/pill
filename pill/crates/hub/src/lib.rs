@@ -1430,18 +1430,22 @@ impl Hub {
         //
         // A nodes' port that cannot be bound (another hub on it, a process
         // left over) still stops the start here, before a move's one-use
-        // token is spent below: tried, as `Nodes::listen` binds it, and let
-        // go at once, so nothing is let in until binding. A port taken in
-        // the time between this try and the bind in binding (the length of
-        // the start) still fails the start there, after the token is spent;
-        // closing that would mean handing the bound socket to `Nodes`. Port
-        // 0 takes any free port, so it is never tried.
+        // token is spent below. It is held from here on, bound and not
+        // listened on, and that same socket listens in binding: no dial is
+        // taken meanwhile (refused on Linux, left unanswered on macOS), and
+        // once one is taken none is refused after ([`nodes::HeldPort`]). Two
+        // hubs starting at once on Linux can still both hold it, as each
+        // asks to share the address (`SO_REUSEADDR`): the one that listens
+        // second fails the start there, after the token is spent. Port 0
+        // takes any free port, so it is bound only then. A shadow takes no
+        // node: tried, and let go.
         let any_port = config.nodes.parse::<SocketAddr>().is_ok_and(|at| at.port() == 0);
-        if !any_port {
-            if let Err(err) = tokio::net::TcpListener::bind(config.nodes.as_str()).await {
-                return Err(format!("{}: {err}", config.nodes));
-            }
-        }
+        let nodes_port = if any_port {
+            None
+        } else {
+            let held = nodes::HeldPort::hold(&config.nodes).await?;
+            (!shadow).then_some(held)
+        };
 
         // Started at the address a move was under way to, or with the
         // move's token on a new machine: the move is done. A token that is
@@ -2159,7 +2163,10 @@ impl Hub {
         let node_address = if shadow {
             SocketAddr::from(([127, 0, 0, 1], 0))
         } else {
-            let (node_address, listening) = nodes.listen(&config.nodes).await?;
+            let (node_address, listening) = match nodes_port {
+                Some(held) => nodes.listen_on(held)?,
+                None => nodes.listen(&config.nodes).await?,
+            };
             tasks.push(listening);
             let _ = std::fs::write(config.data.join(NODES_ADDRESS_FILE), node_address.to_string());
             let _ = places.nodes_at.set(node_address);

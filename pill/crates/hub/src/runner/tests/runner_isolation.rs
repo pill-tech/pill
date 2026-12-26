@@ -1505,6 +1505,110 @@ async fn a_turn_placed_on_a_machine_paused_or_switched_off_since_goes_to_another
     }
 }
 
+/// A sandbox provider that answers no `create` until a file `refuse` is
+/// beside its program, then takes that file and refuses it for good (its
+/// key), the next `create` waiting for another: the target that names it,
+/// and that file.
+#[cfg(unix)]
+async fn a_provider_that_refuses(hub: &crate::Hub, owner: &Actor, dir: &std::path::Path) -> (String, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    const PROGRAM: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1" in
+describe) echo '{"api":1,"name":"Mock Cloud","create":["project","ttl","from","inbound","isolated"],"fields":{},"capabilities":{"endpoint":true,"resume":true}}' ;;
+create) n=0; while [ ! -e "$here/refuse" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; rm -f "$here/refuse"
+  echo '{"error":{"code":"auth","message":"401 unauthorized: the key was refused"}}'; exit 1 ;;
+list) echo '{"sandboxes":[],"next":null}' ;;
+count) echo '{"active":0}' ;;
+*) echo '{"error":{"code":"unsupported","message":"no"}}'; exit 3 ;;
+esac
+"#;
+    let here = dir.join("plugin");
+    std::fs::create_dir_all(&here).unwrap();
+    let program = here.join("pill-sandbox-mock");
+    std::fs::write(&program, PROGRAM).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    owner_does(hub, owner, "sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": program, "name": "Mock Cloud", "fields": {}, "capabilities": { "endpoint": true, "resume": true } })).await;
+    let provider = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.clone();
+    (format!("sandbox:{provider}"), here.join("refuse"))
+}
+
+/// `thread`'s turn waits for its cloud sandbox to be made.
+#[cfg(unix)]
+async fn waits_for_its_sandbox(hub: &crate::Hub, thread: &ThreadId) {
+    within("its sandbox is being made", || async { row_of(hub, thread).await.sandbox_status.map(drop) }).await;
+}
+
+/// Where a turn may run changes (a place added) while its sandbox is being
+/// made, and its provider then refuses to make it, for good: that is said at
+/// once. The turn was not placed again meanwhile, which would have said its
+/// sandbox is being made ready over the refusal, and tried it once more.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandbox_refused_for_good_as_places_change_is_said_at_once() {
+    let (hub, owner, dir) = hub_that_runs("sandbox-refused-places-change").await;
+    let (target, refuse) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let thread = resting_thread(&hub, &owner, "Refused").await;
+    let later = resting_thread(&hub, &owner, "Later").await;
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+    let gate = dispatch::prep_gate::hold(&thread);
+    say(&hub, &owner, &thread, "go").await;
+    reading(&gate, 1).await;
+    gate.let_one_by();
+    waits_for_its_sandbox(&hub, &thread).await;
+
+    // Taken up by the time what comes after it is: were the turn placed
+    // again, it would be held on its reader as the refusal comes, and say
+    // that its sandbox is being made ready once let by.
+    let after = dispatch::prep_gate::hold(&later);
+    owner_does(&hub, &owner, "place.add", serde_json::json!({ "name": "Anywhere", "where": "away", "at_once": 8, "when_full": { "then": "next" } })).await;
+    say(&hub, &owner, &later, "go").await;
+    reading(&after, 1).await;
+    std::fs::write(&refuse, "").unwrap();
+    within("its provider refuses", || async { (!refuse.exists() && hub.sandbox_links.binding(&thread).is_none()).then_some(()) }).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    preps(&hub).await;
+    gate.release();
+
+    let row = within("its turn ends, refused", || async { Some(row_of(&hub, &thread).await).filter(|row| row.turn.is_none()) }).await;
+    let last = row.last_turn.as_ref().expect("a turn ended");
+    assert_eq!(last.how, HowEnded::Failed, "{last:?}");
+    assert!(last.reason.as_deref().is_some_and(|why| why.contains("401 unauthorized")), "{last:?}");
+    assert_eq!(heads(&row), ["go"], "its message is still queued");
+    assert!(hub.transcripts.view(&thread).is_none_or(|view| view.pending_recovery.is_none()), "never parked to be tried again");
+    assert_eq!(gate.reads(), 1, "placed once");
+    after.release();
+    stopped(hub, dir).await;
+}
+
+/// A turn whose sandbox is being made is moved to a machine that is paused:
+/// it waits for that machine, no longer for a sandbox, and runs there as it
+/// is resumed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_moved_off_its_sandbox_to_a_paused_machine_runs_once_that_is_resumed() {
+    let (hub, owner, dir) = hub_that_runs("sandbox-moved-to-paused").await;
+    let (target, refuse) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let desk = StandIn::pair(&hub, &owner, "Desk", "03", 1).await;
+    owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": desk.node })).await;
+    let thread = resting_thread(&hub, &owner, "Moved").await;
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+    say(&hub, &owner, &thread, "go").await;
+    waits_for_its_sandbox(&hub, &thread).await;
+
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": format!("node:{}", desk.node) })).await;
+    let row = within("it waits for no sandbox", || async { Some(row_of(&hub, &thread).await).filter(|row| row.sandbox_status.is_none()) }).await;
+    assert_eq!((row.state, heads(&row)), (ThreadState::Running, vec!["go"]), "it waits for the machine");
+    assert!(desk.told(&thread).is_empty(), "{:?}", desk.told(&thread));
+
+    owner_does(&hub, &owner, "node.resume", serde_json::json!({ "node": desk.node })).await;
+    desk.started(&thread, 1).await;
+    std::fs::write(&refuse, "").unwrap();
+    desk.caught_up(&hub).await;
+    assert_eq!(desk.told(&thread), ["start go"]);
+    stopped(hub, dir).await;
+}
+
 /// The machines `One` and `Two`, connected: the one a turn that may run on
 /// either is placed on, then the other. Of two as busy as each other, that
 /// is the one whose id is first.
