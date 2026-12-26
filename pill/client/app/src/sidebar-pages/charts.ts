@@ -84,7 +84,8 @@ export interface Charts {
 /** The pieces under the drawing calls, for the tests: never on `window.pill.charts`. */
 export interface ChartInternals {
   check(spec: ChartSpec): Normal;
-  ticks(lo: number, hi: number): { lo: number; hi: number; ticks: number[]; decimals: number };
+  /** `whole`: gridlines at whole numbers only (default false). */
+  ticks(lo: number, hi: number, whole?: boolean): { lo: number; hi: number; ticks: number[]; decimals: number };
   layout(n: Normal, w: number, h: number, at?: number | null): Layout;
   svg(n: Normal, w?: number, h?: number, at?: number | null): string;
   drawCanvas(ctx: CanvasRenderingContext2D, n: Normal, w: number, h: number, colors: Record<Tone, string>, at?: number | null): void;
@@ -163,12 +164,14 @@ export function makeCharts(internals?: boolean): Charts | (Charts & { readonly i
     };
   };
 
-  const nice = (span: number): number => {
+  /** A round step for about four gridlines over `span`; `whole`: a whole number, so never under 1 and never 2.5. */
+  const nice = (span: number, whole = false): number => {
     if (!(span > 0)) return 1;
     const raw = span / 4;
+    if (whole && raw <= 1) return 1;
     const p = Math.pow(10, Math.floor(Math.log10(raw)));
     const f = raw / p;
-    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 && !(whole && p < 10) ? 2.5 : f <= 5 ? 5 : 10) * p;
   };
 
   /** The fewest decimals (at most 6) that write every multiple of `step` exactly: 2.5 needs one, 0.25 two, 5 none. */
@@ -182,9 +185,10 @@ export function makeCharts(internals?: boolean): Charts | (Charts & { readonly i
 
   /**
    * The axis for values from `lo0` to `hi0`: gridlines at a round step, counted by index (never by adding the step
-   * up, which stops moving once the step is below the numbers' precision), at most MOST_TICKS of them.
+   * up, which stops moving once the step is below the numbers' precision), at most MOST_TICKS of them. `whole`: only
+   * at whole numbers.
    */
-  const ticksOf = (lo0: number, hi0: number) => {
+  const ticksOf = (lo0: number, hi0: number, whole = false) => {
     const span = hi0 - lo0;
     // Numbers too far apart (or too odd) for a round step: the two ends, as they are.
     const plain = () => {
@@ -193,9 +197,10 @@ export function makeCharts(internals?: boolean): Charts | (Charts & { readonly i
       return { lo: a, hi: b, ticks: Number.isFinite(b - a) && b > a ? [a, b] : [a], decimals: 0 };
     };
     if (!Number.isFinite(lo0) || !Number.isFinite(hi0) || !Number.isFinite(span) || !(span > 0)) return plain();
-    let step = nice(span);
+    let step = nice(span, whole);
     // Below about 1e-12 of the numbers' size a step is lost in their precision: never finer than that.
     step = Math.max(step, Math.abs(lo0) * 1e-12, Math.abs(hi0) * 1e-12);
+    if (whole && Number.isFinite(step)) step = Math.max(1, Math.ceil(step));
     if (!(step > 0) || !Number.isFinite(step)) step = span;
     let k0 = Math.floor(lo0 / step);
     let k1 = Math.ceil(hi0 / step);
@@ -212,6 +217,12 @@ export function makeCharts(internals?: boolean): Charts | (Charts & { readonly i
     const hi = Math.max(top, ticks[ticks.length - 1] ?? lo);
     return { lo, hi, ticks, decimals: stepDecimals(step) };
   };
+
+  /**
+   * Whether the axis counts in whole numbers: asked for with `decimals: 0`, or, where the Page says no decimals, when
+   * every value is whole. There is no 16.25 of a download.
+   */
+  const wholeAxis = (n: Normal): boolean => (n.decimals === null ? n.series.every((s) => s.values.every((v) => v === null || Number.isInteger(v))) : n.decimals === 0);
 
   const extent = (n: Normal): [number, number] => {
     let lo = Infinity;
@@ -284,7 +295,7 @@ export function makeCharts(internals?: boolean): Charts | (Charts & { readonly i
     const L = n.labels.length;
     const [lo0, hi0] = extent(n);
     const spark = n.type === "sparkline";
-    const axis = spark ? { lo: lo0, hi: hi0, ticks: [] as number[], decimals: 0 } : ticksOf(lo0, hi0);
+    const axis = spark ? { lo: lo0, hi: hi0, ticks: [] as number[], decimals: 0 } : ticksOf(lo0, hi0, wholeAxis(n));
     const { lo, hi, ticks } = axis;
     const tickText = ticks.map((t) => format(t, axis.decimals));
     const named = !spark && n.series.length > 1;

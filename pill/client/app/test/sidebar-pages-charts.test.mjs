@@ -282,8 +282,8 @@ test("gridline labels keep the step's decimals: a 2.5 step reads 2.5 and 7.5, ne
     // Every gridline's label reads back as the gridline's own value.
     for (const t of a.ticks) assert.equal(Number(charts.format(t, a.decimals).replace("\u2212", "-").replace(/,/g, "")), Number(t.toFixed(a.decimals)));
   }
-  // The reported chart: largest value 10, gridlines at 0, 2.5, 5, 7.5, 10.
-  const spec = { labels: ["a", "b"], series: [{ name: "n", values: [10, 4] }] };
+  // Values that are not all whole, the largest 10: gridlines at 0, 2.5, 5, 7.5, 10.
+  const spec = { labels: ["a", "b"], series: [{ name: "n", values: [10, 4.5] }] };
   const svg = I.svg(I.check({ ...spec, type: "bar" }), 640, 200);
   const texts = [...svg.matchAll(/text-anchor="end"[^>]*>([^<]*)</g)].map((m) => m[1]);
   assert.deepEqual(texts, ["0.0", "2.5", "5.0", "7.5", "10.0"]);
@@ -293,6 +293,75 @@ test("gridline labels keep the step's decimals: a 2.5 step reads 2.5 and 7.5, ne
   const drawn = calls.filter((c) => c[0] === "fillText").map((c) => c[1]);
   for (const s of ["2.5", "7.5"]) assert.ok(drawn.includes(s), `canvas draws ${s}: ${drawn.join(" ")}`);
   for (const s of ["3", "8"]) assert.ok(!drawn.includes(s), `canvas never draws ${s}`);
+});
+
+/** The labels down the axis, as the SVG writes them; the canvas must write the same. */
+function axis(type, values, more = {}) {
+  const series = (Array.isArray(values[0]) ? values : [values]).map((v, i) => ({ name: `s${i}`, values: v }));
+  const spec = { type, labels: series[0].values.map((_, i) => `d${i}`), series, ...more };
+  const svg = I.svg(I.check(spec), 640, 200);
+  const said = [...svg.matchAll(/text-anchor="end"[^>]*>([^<]*)</g)].map((m) => m[1]);
+  const drawn = [];
+  const ctx = new Proxy({}, { get: (t, k) => (k in t ? t[k] : (...a) => k === "fillText" && t.textAlign === "right" && drawn.push(a[0])), set: (t, k, v) => ((t[k] = v), true) });
+  I.drawCanvas(ctx, I.check({ ...spec, renderer: "canvas" }), 640, 200, { text: "a", "text-2": "b", rule: "c", ground: "d" });
+  assert.deepEqual(drawn, said, `${type} ${JSON.stringify(values)}: the canvas draws the SVG's gridlines`);
+  return said;
+}
+
+test("whole-number counts get whole-number gridlines: never 16.25 downloads", () => {
+  // The reported chart, mounted as a Page mounts it.
+  const doc = new Doc();
+  doc.defaultView = { devicePixelRatio: 1, getComputedStyle: () => ({ getPropertyValue: () => "" }) };
+  const el = doc.createElement("div");
+  charts.line(el, { labels: ["25 Dec", "26 Dec"], series: [{ name: "Unique downloads", values: [16, 17] }], decimals: 0 });
+  const mounted = [...el.children[1].innerHTML.matchAll(/text-anchor="end"[^>]*>([^<]*)</g)].map((m) => m[1]);
+  assert.deepEqual(mounted, ["16", "17"]);
+
+  for (const [type, values, want] of [
+    ["line", [16, 17], ["16", "17"]],
+    ["line", [16, 18], ["16", "17", "18"]],
+    ["line", [16, null, 17], ["16", "17"]],
+    ["line", [-17, -16], ["−17", "−16"]],
+    ["line", [16, 26], ["15", "20", "25", "30"]],
+    ["bar", [10, 4], ["0", "5", "10"]],
+    ["bar", [9, 4], ["0", "5", "10"]],
+    ["bar", [0, 1], ["0", "1"]],
+    ["bar", [1, 1], ["0", "1"]],
+    ["bar", [0, 0], ["0", "1"]],
+    ["bar", [-1, 1], ["−1", "0", "1"]],
+    ["stacked-bar", [[1, 0], [0, 1]], ["0", "1"]],
+    ["stacked-bar", [[1, 2], [1, 0]], ["0", "1", "2"]],
+    ["line", [null, null], ["0", "1"]],
+    // From 100 up a 2.5 step is whole already: 25.
+    ["bar", [100, 40], ["0", "25", "50", "75", "100"]],
+  ]) {
+    assert.deepEqual(axis(type, values), want, `${type} ${JSON.stringify(values)}, inferred`);
+    assert.deepEqual(axis(type, values, { decimals: 0 }), want, `${type} ${JSON.stringify(values)}, decimals: 0`);
+  }
+  // Asked for with `decimals: 0`, whatever the values.
+  assert.deepEqual(axis("line", [16.2, 16.8], { decimals: 0 }), ["16", "17"]);
+});
+
+test("fractional gridlines stay where the values or the decimals asked for are fractional", () => {
+  assert.deepEqual(axis("line", [16, 17], { decimals: 2 }), ["16.00", "16.25", "16.50", "16.75", "17.00"]);
+  assert.deepEqual(axis("line", [1, 2], { decimals: 1 }), ["1.00", "1.25", "1.50", "1.75", "2.00"]);
+  assert.deepEqual(axis("bar", [10, 4.5]), ["0.0", "2.5", "5.0", "7.5", "10.0"]);
+  assert.deepEqual(axis("line", [0.1, 0.9]), ["0.0", "0.2", "0.4", "0.6", "0.8", "1.0"]);
+  assert.deepEqual(axis("line", [[16, 17], [16, 16.5]]), ["16.00", "16.25", "16.50", "16.75", "17.00"], "one fractional value in any series");
+});
+
+test("whole ticks, at any size: whole, ascending, around the values, at most 32", () => {
+  const ranges = [[1e15 + 1, 1e15 + 2], [1e17, 1e17 + 16], [-1e15 - 2, -1e15 - 1], [1.5e12, 1.5e12 + 1], [0, Number.MAX_SAFE_INTEGER], [16.2, 16.8], [0, 1e-9]];
+  for (let span = 1; span <= 1200; span++) ranges.push([0, span], [16, 16 + span], [-7, span - 7]);
+  for (const [lo, hi] of ranges) {
+    const a = I.ticks(lo, hi, true);
+    const say = `${lo}..${hi}: ${a.ticks.join(" ")}`;
+    assert.ok(a.ticks.length >= 2 && a.ticks.length <= MAX_TICKS, say);
+    assert.ok(a.ticks.every(Number.isInteger), say);
+    assert.ok(a.ticks.every((t, i) => i === 0 || t > a.ticks[i - 1]), say);
+    assert.ok(a.lo <= lo && a.hi >= hi && a.hi > a.lo, say);
+    assert.equal(a.decimals, 0, say);
+  }
 });
 
 test("a label at either end of the axis is whole: it moves in from the picture's edge, and a neighbour it meets stands aside", () => {
