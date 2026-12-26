@@ -15,7 +15,7 @@ and real models working in a throwaway Pill workspace. Grading is programmatic. 
 - **[AskBench](ask/README.md)** checks structured Inbox asks: whether an agent (a project's Hive, a worker, or the
   owner's assistant in Home) puts the member's decisions in one structured ask with options, consequences, a
   recommendation and a context that reads cold, keeps the thread reply a brief pointer instead of a loose-text option
-  menu, and asks nothing when the answer belongs inline, across 14 scenarios (A01–A14), and what that costs in tokens.
+  menu, and asks nothing when the answer belongs inline, across 15 scenarios (A01–A15), and what that costs in tokens.
 
 PillBench is MIT-licensed ([LICENSE](LICENSE)). Results are published in [results/LEADERBOARD.md](results/LEADERBOARD.md), WikiBench's in
 [results/wiki/LEADERBOARD.md](results/wiki/LEADERBOARD.md) and CheckInBench's in
