@@ -49,7 +49,9 @@ const logic = await load("shell/whatsNewLogic");
 const progress = await load("fleet/progress");
 const model = await load("settings/notificationsModel");
 const zones = await load("settings/zoneList");
+const updater = await load("shell/desktopUpdater");
 const upd = await loadTsx("settings/Updates", {
+  "../shell/desktopUpdater": updater,
   "../fleet/progress": progress,
   "../ui": { str },
   "./Overlay": { plural },
@@ -364,13 +366,17 @@ test("Auto-update: a choice in Version under Release track, sent as workspace.se
   assert.equal(upd.autoLine("off"), "Check automatically; start updates manually");
   assert.equal(upd.autoLine("non_interrupting"), "Install updates that don't interrupt running threads");
   assert.equal(upd.autoLine("all"), "Install every release on this track automatically");
+  // Where the desktop app updates the hub: downloaded by itself, and in at the next quit, whichever mode is on.
+  assert.deepEqual(["off", "non_interrupting", "all"].map((a) => upd.autoLine(a, true)), ["Check automatically; start updates manually", "Download automatically; install on quit", "Download automatically; install on quit"]);
+  assert.match(S, /line=\{managed\(\) && !autoOff\(\) \? "Machines only" : scheduleLine\(/);
+  assert.match(S, /line=\{managed\(\) \? "In the background; install on quit" : "In the background, without installing"\}/);
   // Found by Settings' search.
   assert.ok(upd.updatesIndex().some((f) => f.name === "Auto-update" && f.path.length === 0 && /automatic/.test(f.words)));
   // Always drawn (never behind showTrack), right under the track's row, with the track's row parts.
   const version = S.slice(S.indexOf('<LSection name="Version"'), S.indexOf("</LSection>", S.indexOf('<LSection name="Version"')));
   assert.ok(version.indexOf('data-row="track"') < version.indexOf('data-row="auto-update"'), "under Release track");
   assert.ok(version.indexOf('data-row="auto-update"') > version.indexOf("</Show>", version.indexOf('data-row="track"')), "outside the track's Show");
-  assert.match(version, /<li data-row="auto-update">\s*<div class="us-row us-pick">\s*<LWords name="Auto-update" nameId=\{autoId\} lineId=\{`\$\{autoId\}-d`\} line=\{autoLine\(autoUpdate\(\)\)\} \/>/);
+  assert.match(version, /<li data-row="auto-update">\s*<div class="us-row us-pick">\s*<LWords name="Auto-update" nameId=\{autoId\} lineId=\{`\$\{autoId\}-d`\} line=\{autoLine\(autoUpdate\(\), managed\(\)\)\} \/>/);
   assert.match(version, /aria-labelledby=\{autoId\}\s*aria-describedby=\{`\$\{autoId\}-d`\}\s*value=\{autoUpdate\(\)\}\s*options=\{AUTO_UPDATES\}/);
   // The pick shown at once; refused, back on what is saved with a toast.
   const auto = S.slice(S.indexOf("const setAuto = async"), S.indexOf("const [asking, setAsking]"));
@@ -452,7 +458,7 @@ test("Advanced is drawn, and its commands sent, only where the hub offers update
   assert.match(S, /const controls = \(\) => hasFeature\("update_controls_v2"\);/);
   assert.match(S, /<Show when=\{controls\(\)\}>\s*<section class="us-sec upa upx"/);
   assert.match(S, /<Show when=\{controls\(\)\}>\s*<LRow name="Notifications"/);
-  assert.match(S, /name=\{DOWNLOADS\} line="In the background, without installing"/);
+  assert.match(S, /name=\{DOWNLOADS\} line=\{managed\(\) \? "In the background; install on quit" : "In the background, without installing"\}/);
   // Last on the page: after the machines, before what is asked.
   assert.ok(S.indexOf('<LSection name="Machines"') < S.indexOf('data-sec-name="Advanced"') && S.indexOf('data-sec-name="Advanced"') < S.indexOf("<Confirm"));
   // The row leads to the section itself.
@@ -579,4 +585,70 @@ test("What's new holds the release on offer: the source retires the notes' own p
   // Its words: no "Updated to" (said once, as a section's name), no mid-dot, no dead end once installed.
   assert.doesNotMatch(page, /Updated to|·|is now installed/);
   assert.match(S, /<span class="pfn-gt"><bdi>\{s\.title\}<\/bdi><\/span>/);
+});
+
+test("the desktop app's own update: what its section shows, and the hub's offer where the app updates the hub", () => {
+  const said = (over = {}) => ({ current_version: "0.2.4", channel: "stable", channel_pinned: false, install_mode: "self_update", phase: "idle", version: null, published_at: null, notes: null, bytes_done: null, bytes_total: null, checked_at: 1, error_code: null, ...over });
+  const found = { version: "0.3.0", manifest_seq: 1, published_at: 7, checked_at: 1 };
+  // What the shell has in hand is the section, whatever the hub offers.
+  for (const phase of ["available", "downloading", "verifying", "ready", "restarting", "error"]) {
+    const d = said({ phase, version: "0.3.0" });
+    assert.equal(upd.ownUpdate(d, null, "0.2.4"), d, phase);
+  }
+  // A release the hub found first is offered at once; one it says is the machines' alone, or that runs already, is not.
+  assert.deepEqual(upd.ownUpdate(said(), found, "0.2.4"), said({ phase: "available", version: "0.3.0", published_at: 7 }));
+  assert.equal(upd.ownUpdate(said({ version: "0.3.0", error_code: "no_desktop_build" }), found, "0.2.4").error_code, "no_desktop_build");
+  assert.equal(upd.ownUpdate(said({ version: "0.2.9", error_code: "no_desktop_build" }), found, "0.2.4").error_code, null, "said of another release");
+  assert.equal(upd.ownUpdate(said(), { ...found, updates_hub: false }, "0.2.4"), null);
+  assert.equal(upd.ownUpdate(said(), found, "v0.3.0"), null);
+  assert.equal(upd.ownUpdate(said(), null, "0.2.4"), null);
+  assert.equal(upd.ownUpdate(null, found, "0.2.4"), null, "no shell: the web, a phone, an older app");
+  // A look that failed with nothing known is the line under Running, never a section of its own.
+  const failed = said({ phase: "error", error_code: "offline" });
+  assert.equal(upd.ownUpdate(failed, null, "0.2.4"), null);
+  assert.equal(upd.ownLookFailed(failed), true);
+  assert.equal(upd.ownLookFailed(said({ phase: "available", version: "0.3.0", error_code: "offline" })), true, "beside what is known");
+  assert.equal(upd.ownLookFailed(said({ phase: "error", version: "0.3.0", error_code: "no_space" })), false, "a download's, said by its section");
+  for (const calm of ["no_desktop_build", "downgrade", null]) assert.equal(upd.ownLookFailed(said({ error_code: calm })), false, String(calm));
+  assert.equal(upd.ownLookFailed(null), false);
+  // The hub's offer: as it is, but on a hub the desktop app updates, where only the machines behind it are a rollout's.
+  assert.equal(upd.fleetOfferOf(found, false, 0), found, "any other hub: as ever");
+  assert.equal(upd.fleetOfferOf(null, true, 3), null);
+  assert.equal(upd.fleetOfferOf(found, true, 0), null, "nothing a rollout could do");
+  assert.equal(upd.fleetOfferOf({ ...found, updates_nodes: false }, true, 3), null);
+  assert.deepEqual(upd.fleetOfferOf(found, true, 2), { ...found, updates_hub: false });
+  assert.equal(upd.offerName(upd.fleetOfferOf(found, true, 2)), "0.3.0 for machines");
+  const catchUp = { ...found, updates_hub: false };
+  assert.equal(upd.fleetOfferOf(catchUp, true, 0), catchUp, "the hub's own word on a catch-up stands");
+  const node = (over) => ({ node: "n", name: "n", version: "0.2.4", state: "current", connected: true, ...over });
+  assert.equal(upd.machinesBehind([node(), node({ version: "0.3.0" }), node({ version: "0.4.0" }), node({ connected: false }), node({ state: "skipped" }), node({ display_version: "0.3.0" })], "v0.3.0"), 1);
+  assert.equal(upd.machinesBehind(undefined, "0.3.0"), 0);
+});
+
+test("the desktop app's own update: taken from the shell alone, never by a rollout; and the machines without the hub", () => {
+  const code = S.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  // The app is its hub's only where it runs that hub itself: connected to another device it updates only itself.
+  assert.match(S, /const ownHub = \(\) => !!shell && desktopMode\(\) === "local" && managed\(\);/);
+  assert.match(S, /setHubManaged\(s\.desktop_managed === true\);/);
+  // On another device's hub it names no channel: that hub's track is never made the app's.
+  assert.match(S, /askUpdater\(\(u\) => u\.checkNow\(ownHub\(\) \? \{ channel: track\(\) \} : undefined\)\)/);
+  // Check for updates asks both, side by side: the app's look begins before the hub's is waited for.
+  const check = S.slice(S.indexOf("const check = async () => {"), S.indexOf("// The hub's last look for a release failed"));
+  assert.ok(check.indexOf("const mine = lookOwn();") > 0 && check.indexOf("const mine = lookOwn();") < check.indexOf("const c = await checkNow();"));
+  // On a hub the desktop app updates, a rollout always leaves the hub out.
+  assert.match(S, /run\("fleet\.update_start", \{ version: v\.version, include_hub: false \}, "Not started"\)/);
+  assert.match(S, /managed\(\) \? updateMachines\(a\(\)\) : update\(a\(\)\)/);
+  const section = code.slice(code.indexOf("function DesktopUpdate("), code.indexOf("function StepMark("));
+  assert.doesNotMatch(section, /fleet\.|run\(|send\(/, "its section sends the hub nothing");
+  assert.doesNotMatch(section, /·/);
+  for (const words of ['"Restart to update"', '"Retry"', '"Update"', '"Cancel"', '"Update desktop app"', 'name="Size"', '"Ready to install"', 'name="Interrupts"', 'value="Installs automatically"', 'name="Reason"', 'name="Download manually"', 'name="Install"']) assert.ok(section.includes(words), words);
+  // A restart that stops threads is asked first, with what stops, and so is one before it is known whether any run; none
+  // running, it goes at once.
+  assert.match(S, /const threads = useRowsLoaded\("thread", \(\) => \(\{ kind: "thread", where: \{ state: "running" \} \}\)\);/);
+  assert.match(S, /const askRestart = \(\) => \(ownHub\(\) && \(!threads\.loaded\(\) \|\| runningThreads\(\)\.length > 0\) \? \(setWhy\(""\), setAsking\("restart"\)\) : void restartOwn\(\)\);/);
+  assert.match(S, /open=\{asking\(\) === "restart"\}[\s\S]{0,260}ok="Restart"\s+stops=\{updateStops\(/);
+  // The toast: staged, said once, and never over Updates (the one card's rules).
+  const banner = source("shell/Update.tsx");
+  assert.match(banner, /`\$\{plainVersion\(version\)\} ready to install`/);
+  assert.match(banner, /action: \{ label: "Restart", primary: true, keepOpen: true, run: \(\) => void restart\(\) \}/);
 });

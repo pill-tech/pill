@@ -25,8 +25,8 @@ don't get backports, so run the latest release.
 ## What pill.dev sends over the network
 
 No client-side telemetry, no analytics SDKs, no crash reporting. Nothing below is sent until you set
-up the thing it belongs to, apart from the hub's own update checks, the desktop app's daily update
-check, the mobile apps' checks for newer screens, a node's download of its Isolated VM guest image and of the agent CLIs that run in it, the
+up the thing it belongs to, apart from the hub's own update checks, the desktop app's own update
+checks, the mobile apps' checks for newer screens, a node's download of its Isolated VM guest image and of the agent CLIs that run in it, the
 hub's download of `pill-node` for a
 cloud sandbox that lacks it, and the update checks for the agent CLIs a node has installed.
 
@@ -39,11 +39,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   check share it). It fetches the signed release manifest and What's New notes for your track from
   `releases.pill.dev`. On the `stable` track only, it falls back to
   `github.com/pill-tech/pill/releases` for the manifest, which GitHub
-  serves from `release-assets.githubusercontent.com`. The desktop app checks `releases.pill.dev` at
-  launch, at most once a day, for a newer desktop build, and downloads and stages it in the
-  background. The hub's `User-Agent` header names only the release (`pill-hub/<version>`): no commit
-  hash, no instance ID, and no hardware or OS details. The desktop app sends its HTTP library's
-  default `User-Agent` (`ureq/<version>`). When you update, or when auto-update (off by default in
+  serves from `release-assets.githubusercontent.com`. The desktop app checks `releases.pill.dev` for
+  a newer desktop build at launch, about every hour after (every five minutes while a check fails),
+  when the release track changes, and when you ask it to check now. It downloads one when you press
+  **Update**, or by itself while auto-update or **Download updates automatically** is on, and installs
+  it when you restart or quit Pill. The hub's `User-Agent` header names only the release (`pill-hub/<version>`): no commit
+  hash, no instance ID, and no hardware or OS details. The desktop app's
+  names only its own release (`pill-desktop/<version>`). When you update, or when auto-update (off by default in
   Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
   from the addresses in the manifest, and each file is checked against it. With **Download updates
   automatically** (off by default, in Settings → Updates → Advanced), the hub fetches those same
@@ -54,8 +56,8 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   use the URLs in the signed manifest; with a `file://` mirror, those that are `file://` too are read
   only from inside its folder), or `PILL_HUB_RELEASE_CHECK_MS` to set how often the hub
   checks on any track (`0` turns the automatic checks off; a check you or an agent asks for still
-  runs). Both settings apply to the hub only: the desktop app's check has no off switch or
-  mirror setting yet. When enabled, `releases.pill.dev` counts each update check, download and
+  runs). `0` turns the desktop app's automatic checks off too; its own times, and where it looks,
+  have no setting yet. When enabled, `releases.pill.dev` counts each update check, download and
   install-script fetch: the release track, version and platform (from the address asked for and the
   `User-Agent`), the country, and three hashes of your IP address made with a secret key (one
   changes each day, one each week, and one each month). The more often a hub checks, the more

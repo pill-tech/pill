@@ -152,6 +152,13 @@
 .upu .upg-n{min-width:0;overflow-wrap:anywhere}
 .upu .upg-p{flex:none;color:var(--u-text-2);font:var(--u-t-val);font-variant-numeric:tabular-nums}
 .upu .upg .pfm{display:block;flex:none;width:100%;max-width:none;height:6px}
+/* Beside its percent, how much of it has come. */
+.upu .upg-p:has(>[data-bytes]){display:flex;gap:12px}
+/* The desktop app's update keeps one head from the offer to the restart: with no button at its end, its height is kept. */
+html[data-u-at="desk"] .us-page .us-sec.upd.upu>.us-sec-h{min-height:calc(var(--u-tap) + 6px)}
+html[data-u-at="phone"] .us-page .us-sec.upd.upu:not([data-sec-action])>.us-sec-h{min-height:calc(var(--u-tap) + 4px);padding-bottom:4px}
+/* The same step off whatever it stands on, page or panel, in both themes. */
+html[data-u-at="desk"] .us-page .upu .upg .pfm{background:color-mix(in srgb,var(--u-text) 14%,transparent)}
 .upu .upst{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:12px;margin:2px 0 0;padding:0;list-style:none}
 .upu .upst>li{position:relative;display:flex;align-items:flex-start;gap:8px;min-width:0}
 /* On the phone each step is as wide as its words, spread across the column: thirds broke "Downloading 34%" in two. */

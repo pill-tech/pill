@@ -250,7 +250,7 @@ test("S10: the update notices: View opens Updates in a toast of the kit's stack;
   assert.match(upd, /createEffect\(card, \(o\) => \{\s*if \(o === drawn\) return;/);
   assert.doesNotMatch(upd, /openSystem\("Places"/);
   assert.match(upd, /id: UPDATE_TOAST,[\s\S]*?duration: 0,\s*silent: true,/);
-  assert.match(upd, /const offer = \(\) => \(visible\(\) \? `ready \$\{ready\(\)\}` : found\(\) && !quiet\(\) \? `available \$\{found\(\)\}` : null\);/);
+  assert.match(upd, /const offer = \(\) => \(visible\(\) \? `ready \$\{ready\(\)\}` : quiet\(\) \? null : staged\(\) \? `install \$\{staged\(\)\}` : found\(\) \? `available \$\{found\(\)\}` : null\);/);
   assert.doesNotMatch(upd, /class="updr"|class="upd"/, "no banner of its own");
   // Both notices read the dock's one leaf (`shell/dockOn.ts`): over the dock only while it shows, and quiet while a flow's
   // foot has put it away (`footsUp() === 0`), never `Dock.tsx`, which reaches the sidebar. The one offered waits for a dock

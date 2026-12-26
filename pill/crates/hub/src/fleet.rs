@@ -2418,6 +2418,20 @@ impl Fleet {
             }
             decided
         };
+        // Told before a release file is fetched for a machine, which may take
+        // minutes: the rollout is seen to have begun, and which machine it is at.
+        if let Some(progress) = decided.progress.clone() {
+            let changed = self.last_progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() != Some(&progress);
+            let differs = rollout.state != progress.state || rollout.wave != progress.wave || rollout.halted != progress.halted || rollout.halted_code != progress.halted_code || rollout.counts != progress.counts;
+            if changed && differs {
+                if let Some(record) = self.record.get() {
+                    let key = format!("fleet-progress:{}:{}", progress.target_version, now);
+                    if record.hub(key, Command::HubFleetProgress(progress.clone())).await.is_ok() {
+                        *self.last_progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(progress);
+                    }
+                }
+            }
+        }
         if !decided.orders.is_empty() {
             match release.as_ref() {
                 Some(release) => {
@@ -2433,8 +2447,10 @@ impl Fleet {
                                 continue;
                             }
                         };
-                        // The hub holds the file before a node is told to fetch it.
-                        if let Err(err) = self.releases.artifact(release, &order.artifact).await {
+                        // The hub holds the file before a node is told to fetch it,
+                        // and says how its own fetch goes as that machine's.
+                        let said = |progress: UpdateProgress| self.fetching_for(node, id, progress);
+                        if let Err(err) = self.releases.artifact_saying(release, &order.artifact, &said).await {
                             eprintln!("pill-hub: {err}");
                             self.set(node, NodeUpdateState::Waiting, None);
                             fetched = false;
@@ -2442,6 +2458,8 @@ impl Fleet {
                         }
                         let sent = self.nodes.get().is_some_and(|nodes| NodeId::parse(node).is_ok_and(|n| nodes.order_update(&n, order)));
                         if sent {
+                            // Told: at once, though the files of the machines after it are still to come.
+                            self.fetched_for(node, id);
                             went_out.push((node, id));
                         } else {
                             self.set(node, NodeUpdateState::QueuedOffline, None);
@@ -2482,18 +2500,6 @@ impl Fleet {
             let fleet = self.clone();
             tokio::spawn(async move { fleet.check().await });
         }
-        if let Some(progress) = decided.progress.clone() {
-            let changed = self.last_progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() != Some(&progress);
-            let differs = rollout.state != progress.state || rollout.wave != progress.wave || rollout.halted != progress.halted || rollout.halted_code != progress.halted_code || rollout.counts != progress.counts;
-            if changed && differs {
-                if let Some(record) = self.record.get() {
-                    let key = format!("fleet-progress:{}:{}", progress.target_version, now);
-                    if record.hub(key, Command::HubFleetProgress(progress.clone())).await.is_ok() {
-                        *self.last_progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(progress);
-                    }
-                }
-            }
-        }
         if decided.hub_due {
             let fleet = self.clone();
             let rollout = rollout.clone();
@@ -2513,6 +2519,31 @@ impl Fleet {
         }
     }
 
+    /// The hub fetches the file `node`'s order (`id`) names, before the node
+    /// is told: where that has come, as the node's own progress. Its first
+    /// word to the node is still to come (`moved_at` stays none), and the book
+    /// is not written for a download's bytes alone.
+    fn fetching_for(&self, node: &str, id: &str, progress: UpdateProgress) {
+        let mut book = self.lock();
+        let Some(entry) = book.nodes.get_mut(node).filter(|e| e.state == NodeUpdateState::Staging && e.moved_at.is_none() && e.ordered.as_ref().is_some_and(|(_, order)| order == id)) else { return };
+        let counter_alone = only_counter_moved(entry.progress.as_ref(), Some(&progress));
+        entry.progress = Some(progress);
+        entry.at = crate::now_ms();
+        if !counter_alone {
+            self.keep_book(&mut book);
+        }
+    }
+
+    /// The file `node`'s order (`id`) names is there, and the node told of it:
+    /// the rest is the node's to say. In memory alone: [`Fleet::sent`] writes
+    /// the book once for them all.
+    fn fetched_for(&self, node: &str, id: &str) {
+        let mut book = self.lock();
+        if let Some(entry) = book.nodes.get_mut(node).filter(|e| e.state == NodeUpdateState::Staging && e.moved_at.is_none() && e.ordered.as_ref().is_some_and(|(_, order)| order == id)) {
+            entry.progress = None;
+        }
+    }
+
     /// The orders (node, order id) went out now: each one's ack timeout
     /// counts from here, not from the step that decided it (the hub may
     /// have fetched the release file first). The book is written once.
@@ -2527,6 +2558,8 @@ impl Fleet {
             let Some(entry) = book.nodes.get_mut(*node).filter(|e| e.state == NodeUpdateState::Staging && e.moved_at.is_none()) else { continue };
             if let Some((at, _)) = entry.ordered.as_mut().filter(|(_, order)| order.as_str() == *id) {
                 *at = now;
+                // What the hub fetched for it is there: the rest is the node's to say.
+                entry.progress = None;
                 changed = true;
             }
         }
@@ -2544,6 +2577,7 @@ impl Fleet {
             if state != NodeUpdateState::Staging {
                 entry.tried = state == NodeUpdateState::Failed && entry.tried;
                 entry.ordered = None;
+                entry.progress = None;
             }
         }
         self.keep_book(&mut book);
@@ -3203,10 +3237,29 @@ impl Fleet {
             } else if !fresh(&release.manifest) {
                 return Err(format!("v{} expired: it is no longer offered to machines", release.manifest.version));
             }
-            return Ok(());
+            return self.has_someone_to_update(&release.manifest, ws).await;
         }
         let release = self.releases.release(&version, channel).await?;
-        older(&release.manifest.version)
+        older(&release.manifest.version)?;
+        self.has_someone_to_update(&release.manifest, ws).await
+    }
+
+    /// Refuses a rollout with nothing to do: this hub does not swap itself,
+    /// and no machine is behind the build the release has for them. It would
+    /// end at once with everything as it was. One away or that cannot update
+    /// itself still counts (its row says how it went), and so does a list
+    /// that could not be read.
+    async fn has_someone_to_update(&self, manifest: &pill_release::Manifest, ws: &Workspace) -> Result<(), String> {
+        if self.swaps_self() {
+            return Ok(());
+        }
+        let Some(views) = self.views().await else { return Ok(()) };
+        let local = ws.local_node.as_ref().map(|n| n.as_str());
+        let build = if manifest.names_older_node_build() { &manifest.node_version } else { &manifest.version };
+        if views.iter().any(|v| !v.sandbox && Some(v.id.as_str()) != local && !at_or_past(&v.version, build)) {
+            return Ok(());
+        }
+        Err(if self.desktop_managed { "This hub updates with the desktop app" } else { "This hub updates by hand" }.into())
     }
 
     /// The node line's relay: a paired node fetches a release file the
@@ -3268,7 +3321,9 @@ impl Fleet {
         let views = live_views.as_deref().unwrap_or(&[]);
         let sandboxes: HashSet<&str> = views.iter().filter(|v| v.sandbox).map(|v| v.id.as_str()).collect();
         let seen = |id: &str, sandbox: bool| told.is_none_or(|told| !(sandbox || sandboxes.contains(id)) && told.iter().any(|node| node.as_str() == id));
-        let of_rollout = rollout.as_ref().is_some_and(|r| r.target_version.trim_start_matches('v') == book.target);
+        // The book is a step behind a rollout just started: of another start,
+        // even of the same version, it says nothing of this one.
+        let of_rollout = rollout.as_ref().is_some_and(|r| r.target_version.trim_start_matches('v') == book.target && r.started_at == book.started_at);
         let mut nodes = status_nodes(of_rollout.then_some(&book), views, local.as_deref(), seen, args.state);
         with_last_errors(&mut nodes, &book);
         let (checked_at, check_code) = self.last_look();
@@ -3304,7 +3359,11 @@ impl Fleet {
             "channel": channel,
             "available": available,
             "rollout": rollout,
-            "hub": book.hub,
+            "hub": if of_rollout { book.hub } else { HubEntry::default() },
+            // Whether the desktop app updates this hub, and whether the hub
+            // swaps itself: neither, it is updated by hand.
+            "desktop_managed": self.desktop_managed,
+            "hub_swaps_self": self.swaps_self(),
             "nodes": nodes,
             "total": total,
             "artifacts": { "fetches": self.releases.fetches() },
@@ -6023,20 +6082,251 @@ pub(crate) mod tests {
     /// `redpill`'s newest on `mirror`: `version`, with a file for this
     /// system (put there when `there`), signed.
     fn publish_with_file(mirror: &Path, version: &str, seq: u64, bytes: &[u8], there: bool) -> String {
-        let (text, _) = signed_redpill(version, seq, version, u64::MAX / 2);
-        let mut manifest = pill_release::Manifest::parse(text.as_bytes()).unwrap();
         let artifact = cli(version, pill_release::manifest::this_os(), pill_release::manifest::this_arch(), bytes, mirror);
         let name = artifact.name.clone();
+        publish_artifact(mirror, version, seq, artifact);
+        if there {
+            std::fs::write(mirror.join(&name), bytes).unwrap();
+        }
+        name
+    }
+
+    /// `redpill`'s newest on `mirror`: `version`, of the one file, signed.
+    fn publish_artifact(mirror: &Path, version: &str, seq: u64, artifact: pill_release::Artifact) {
+        let (text, _) = signed_redpill(version, seq, version, u64::MAX / 2);
+        let mut manifest = pill_release::Manifest::parse(text.as_bytes()).unwrap();
         manifest.artifacts = vec![artifact];
         let text = manifest.render();
         let sig = pill_release::sshsig::sign_ed25519(&pill_release::keys::test::redpill_primary(), text.as_bytes(), pill_release::MANIFEST_NAMESPACE);
         std::fs::create_dir_all(mirror.join("channels")).unwrap();
         std::fs::write(mirror.join("channels/redpill.json"), &text).unwrap();
         std::fs::write(mirror.join("channels/redpill.json.sig"), &sig).unwrap();
-        if there {
-            std::fs::write(mirror.join(&name), bytes).unwrap();
+    }
+
+    /// A hub of `redpill` with one machine paired, `Studio`, and a fleet of
+    /// the test's own on it: what the hub does by itself is ended, so no
+    /// other fleet steps its rollout.
+    struct WithMachine {
+        dir: PathBuf,
+        hub: crate::Hub,
+        owner: pill_proto::MemberId,
+        node: NodeId,
+        fleet: Arc<Fleet>,
+        mirror: PathBuf,
+        address: std::net::SocketAddr,
+        listening: tokio::task::JoinHandle<()>,
+    }
+
+    impl WithMachine {
+        async fn start(name: &str, desktop_managed: bool) -> WithMachine {
+            use crate::nodes::door_tests::{scratch, KEY};
+            use pill_proto::command::NodePair;
+            let dir = scratch(name);
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(dir.join("hub"));
+            std::fs::create_dir_all(dir.join("hub")).unwrap();
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let mut hub = crate::Hub::start(config, clock).await.unwrap();
+            for task in hub.tasks.drain(..) {
+                task.abort();
+                let _ = task.await;
+            }
+            let pair = Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: crate::keys::digest(KEY) });
+            let node = match hub.record.apply(pill_proto::Envelope::new("pair", Actor::Member { member: owner.clone() }, pair)).await.unwrap().output {
+                pill_proto::Output::Created { row } => NodeId::parse(&row.id).unwrap(),
+                other => panic!("{other:?}"),
+            };
+            crate::mirror(&hub.record, &hub.keys).await.unwrap();
+            follow(&hub.record, &owner, "redpill").await;
+            let (address, listening) = hub.nodes.listen("127.0.0.1:0").await.unwrap();
+
+            let (data, mirror) = (dir.join("fleet"), dir.join("mirror"));
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::create_dir_all(&mirror).unwrap();
+            pill_release::keys::test::seed_trust(&data).unwrap();
+            let mut fleet = Fleet::new(&data, FROM);
+            {
+                let own = Arc::get_mut(&mut fleet).unwrap();
+                own.desktop_managed = desktop_managed;
+                let releases = Arc::get_mut(&mut own.releases).unwrap();
+                releases.over_http();
+                releases.on_mirror(format!("file://{}", mirror.display()));
+            }
+            WithMachine { dir, hub, owner, node, fleet, mirror, address, listening }
         }
-        name
+
+        /// The machine connects, running `version`: its line.
+        async fn connect(&self, version: &str) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+            use futures_util::SinkExt;
+            let tcp = tokio::net::TcpStream::connect(self.address).await.unwrap();
+            let (mut line, _) = tokio_tungstenite::client_async(format!("ws://{}/", self.address), tcp).await.unwrap();
+            let hello = json!({
+                "frame": "hello", "wire": pill_proto::wire::WIRE_VERSION, "node": self.node, "key": crate::nodes::door_tests::KEY, "engine": "stand-in",
+                "version": version, "binary_version": version, "protocol_version": pill_proto::wire::WIRE_VERSION, "arch": "x86_64",
+                "capabilities": [CAP_SELF_UPDATE, pill_proto::fleet::release_channel_capability("redpill")],
+            });
+            line.send(tokio_tungstenite::tungstenite::Message::Text(hello.to_string())).await.unwrap();
+            for _ in 0..1_000 {
+                if self.hub.nodes.list().iter().any(|n| n.id == self.node && n.now.connected && n.now.binary_version == version) {
+                    return line;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("the machine never connected");
+        }
+
+        /// The newest on the mirror by its version too, as a start asks for it.
+        fn by_version(&self, version: &str) {
+            let at = self.mirror.join(format!("v{version}"));
+            std::fs::create_dir_all(&at).unwrap();
+            for (from, to) in [("redpill.json", "manifest.json"), ("redpill.json.sig", "manifest.json.sig")] {
+                std::fs::copy(self.mirror.join("channels").join(from), at.join(to)).unwrap();
+            }
+        }
+
+        async fn start_rollout(&self, id: &str, version: &str) -> FleetRollout {
+            let start = Command::FleetUpdateStart(pill_proto::fleet::FleetUpdateStart { version: Some(version.into()), include_hub: true });
+            self.hub.record.apply(pill_proto::Envelope::new(id, Actor::Member { member: self.owner.clone() }, start)).await.unwrap();
+            row(&self.hub.record).await.fleet.unwrap()
+        }
+
+        async fn end(self) {
+            self.listening.abort();
+            self.hub.stop().await;
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A hub that does not swap itself has nothing to roll out with no
+    /// machine behind the release: refused in words the app shows, never
+    /// begun to end at once with everything as it was. One behind, one away
+    /// or a list that cannot be read is let through, and so is every start on
+    /// a hub that swaps itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hub_that_does_not_swap_itself_starts_no_rollout_with_nothing_in_it() {
+        for (desktop_managed, said) in [(true, "This hub updates with the desktop app"), (false, "This hub updates by hand")] {
+            let w = WithMachine::start(if desktop_managed { "noop-desktop" } else { "noop-by-hand" }, desktop_managed).await;
+            publish_redpill(&w.mirror, "0.2.0-redpill.4", 4);
+            w.by_version("0.2.0-redpill.4");
+            let ws = row(&w.hub.record).await;
+            let start = |ws: Workspace| {
+                let fleet = w.fleet.clone();
+                async move { fleet.check_start(Some("0.2.0-redpill.4"), true, &ws).await }
+            };
+            assert_eq!(start(ws.clone()).await, Ok(()), "no machine could be read");
+            w.fleet.attach(w.hub.record.clone(), w.hub.nodes.clone());
+            assert_eq!(start(ws.clone()).await, Ok(()), "one away, its version not known");
+            let behind = w.connect("0.1.0").await;
+            assert_eq!(start(ws.clone()).await, Ok(()), "one behind");
+            drop(behind);
+            let _there = w.connect("0.2.0-redpill.4").await;
+            assert_eq!(start(ws.clone()).await, Err(said.to_owned()));
+            // The machine that goes with the hub is none of its own.
+            let local = Workspace { local_node: Some(w.node.clone()), ..ws.clone() };
+            let _behind = w.connect("0.1.0").await;
+            assert_eq!(start(local).await, Err(said.to_owned()));
+            // The release the hub runs already: no more to do, with no machine behind it.
+            let data = w.dir.join("fleet-same");
+            std::fs::create_dir_all(&data).unwrap();
+            pill_release::keys::test::seed_trust(&data).unwrap();
+            let mut same = Arc::into_inner(Fleet::new(&data, "0.2.0-redpill.4")).expect("this test's own");
+            same.desktop_managed = desktop_managed;
+            Arc::get_mut(&mut same.releases).unwrap().on_mirror(format!("file://{}", w.mirror.display()));
+            same.attach(w.hub.record.clone(), w.hub.nodes.clone());
+            assert_eq!(same.check_start(Some("0.2.0-redpill.4"), false, &ws).await, Ok(()), "one behind it");
+            let there = w.connect("0.2.0-redpill.4").await;
+            assert_eq!(same.check_start(Some("0.2.0-redpill.4"), false, &ws).await, Err(said.to_owned()));
+            drop(there);
+            let status = w.fleet.status(&Default::default(), None).await;
+            assert_eq!((&status["desktop_managed"], &status["hub_swaps_self"]), (&json!(desktop_managed), &json!(false)));
+            w.fleet.swaps.store(true, Ordering::Relaxed);
+            let _there = w.connect("0.2.0-redpill.4").await;
+            assert_eq!(start(ws).await, Ok(()), "the hub's own update is work enough");
+            assert_eq!(w.fleet.status(&Default::default(), None).await["hub_swaps_self"], json!(true));
+            w.end().await;
+        }
+    }
+
+    /// The hub's part in the last rollout says nothing of one started since,
+    /// though it is of the same version: "stays on" is never shown before
+    /// the hub's turn has come.
+    #[tokio::test]
+    async fn the_hubs_part_in_the_last_rollout_is_never_shown_as_this_ones() {
+        use crate::nodes::door_tests::{scratch, with_a_node};
+        let dir = scratch("stale-hub-part");
+        let (record, owner, _node, _transcripts) = with_a_node(&dir).await;
+        let fleet = Fleet::new(&dir.join("fleet"), FROM);
+        let _ = fleet.record.set(record.clone());
+        let skipped = HubEntry { state: NodeUpdateState::Skipped, code: Some(FailureCode::DesktopManaged), at: 1_000, halted: false, progress: None };
+        *fleet.lock() = Book { target: TO.into(), started_at: 1_000, hub: skipped, ..Book::default() };
+        let start = Command::FleetUpdateStart(pill_proto::fleet::FleetUpdateStart { version: Some(TO.into()), include_hub: true });
+        record.apply(pill_proto::Envelope::new("again", Actor::Member { member: owner }, start)).await.unwrap();
+        let started_at = row(&record).await.fleet.unwrap().started_at;
+        assert_ne!(started_at, 1_000);
+        let hub = fleet.status(&Default::default(), None).await["hub"].clone();
+        assert_eq!(hub, serde_json::to_value(HubEntry::default()).unwrap());
+        // Once the book is this rollout's, its hub's part is.
+        fleet.lock().started_at = started_at;
+        let hub = fleet.status(&Default::default(), None).await["hub"].clone();
+        assert_eq!((&hub["state"], &hub["code"]), (&json!("skipped"), &json!("desktop_managed")));
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the hub fetches the file a machine is to take, the rollout is
+    /// seen to have begun and that machine to download, its bytes rising:
+    /// never a rollout that says nothing until the file is there. Then the
+    /// machine is told, and the rest is its own to say.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rollout_says_how_the_hubs_own_fetch_for_a_machine_goes() {
+        use futures_util::StreamExt;
+        const NEXT: &str = "0.2.0-redpill.4";
+        let w = WithMachine::start("fetch-said", true).await;
+        let bytes: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
+        let (url, server) = crate::release::slow_file(bytes.clone(), 20, Duration::from_millis(60)).await;
+        publish_artifact(&w.mirror, NEXT, 4, pill_release::Artifact { url, ..cli(NEXT, "linux", "x86_64", &bytes, &w.mirror) });
+        w.by_version(NEXT);
+        w.fleet.attach(w.hub.record.clone(), w.hub.nodes.clone());
+        let mut line = w.connect("0.1.0").await;
+        let started = w.start_rollout("go", NEXT).await;
+        assert_eq!((started.counts.nodes, started.state), (0, RolloutState::Rolling));
+
+        let ticking = {
+            let fleet = w.fleet.clone();
+            tokio::spawn(async move { fleet.tick().await })
+        };
+        let mut seen: Vec<u64> = Vec::new();
+        while !ticking.is_finished() {
+            let status = w.fleet.status(&Default::default(), None).await;
+            let machine = &status["nodes"][0];
+            if let Some(done) = machine["progress"]["bytes_done"].as_u64() {
+                assert_eq!((&machine["state"], &machine["progress"]["stage"], &machine["progress"]["bytes_total"]), (&json!("staging"), &json!("downloading"), &json!(400_000)));
+                // The record was told before the file was fetched.
+                assert_eq!((&status["rollout"]["counts"]["nodes"], &status["rollout"]["counts"]["updating"]), (&json!(1), &json!(1)));
+                if seen.last() != Some(&done) {
+                    seen.push(done);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        ticking.await.unwrap();
+        server.abort();
+        assert!(seen.len() >= 3 && seen.windows(2).all(|p| p[0] < p[1]), "its bytes, rising: {seen:?}");
+
+        // Told now, with nothing of the hub's fetch left on its part.
+        let order = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(Ok(message)) = line.next().await {
+                let Ok(text) = message.into_text() else { continue };
+                if let Ok(pill_proto::wire::HubFrame::Update(order)) = serde_json::from_str(&text) {
+                    return Some(order);
+                }
+            }
+            None
+        });
+        assert_eq!(order.await.unwrap().expect("the order").version, NEXT);
+        let entry = w.fleet.lock().nodes[w.node.as_str()].clone();
+        assert_eq!((entry.state, entry.progress, entry.moved_at), (NodeUpdateState::Staging, None, None));
+        w.end().await;
     }
 
     /// Ticks until the download said settles, then answers it.
@@ -6814,6 +7104,12 @@ pub(crate) mod tests {
         assert_eq!(fleet.lock().nodes["n"].ordered.clone().map(|(at, _)| at), Some(1_000), "another order's word changes nothing");
         fleet.sent(&[("n", "o1")]);
         assert!(fleet.lock().nodes["n"].ordered.clone().is_some_and(|(at, id)| at > 1_000 && id == "o1"));
+        // What the hub fetched for it is said until it is told, then no more; never for another order.
+        fleet.fetching_for("n", "o1", UpdateProgress::downloading(5, Some(10)));
+        fleet.fetched_for("n", "o-other");
+        assert!(fleet.lock().nodes["n"].progress.is_some());
+        fleet.fetched_for("n", "o1");
+        assert_eq!(fleet.lock().nodes["n"].progress, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

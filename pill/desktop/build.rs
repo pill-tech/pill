@@ -11,8 +11,9 @@
 // (`tray::capabilities`): its settings for the main window alone, reading its
 // state, opening the main window, hiding the popover and quitting for the main
 // window and the popover. The `pill_workspace_*` commands (which device Pill
-// is connected to) are the main window's alone (`workspace::capability`). No
-// other page gets IPC.
+// is connected to) are the main window's alone (`workspace::capability`), and
+// so are the `pill_updater_*` ones, the app's own update
+// (`update::capability`). No other page gets IPC.
 fn main() {
     // A build with Rust's static C runtime (`-C target-feature=+crt-static`)
     // links the whole of it, UCRT included: tauri-build's own static
@@ -56,6 +57,12 @@ fn main() {
         "pill_workspace_use_this_computer",
         "pill_workspace_retry",
         "pill_workspace_rename",
+        "pill_updater_get_state",
+        "pill_updater_check",
+        "pill_updater_download",
+        "pill_updater_cancel",
+        "pill_updater_restart",
+        "pill_updater_set_channel",
     ])))
     .expect("tauri-build");
 }

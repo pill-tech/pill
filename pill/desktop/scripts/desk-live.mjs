@@ -154,7 +154,7 @@ writeFileSync(pending, "{}");
 for (const file of [image, before]) (writeFileSync(file, `#!/bin/sh\ntouch '${putBack}'\n`), chmodSync(file, 0o755));
 
 try {
-  open({ APPIMAGE: image });
+  open({ APPIMAGE: image, APPDIR: dirname(APP) });
   await until("this computer's hub", async () => (await healthy(port("port"))) === 200, 120_000);
   await until("Welcome", () => run(`!!document.querySelector('.ofl-have')`), 90_000);
   await wait(3500);

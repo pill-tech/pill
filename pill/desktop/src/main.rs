@@ -2,7 +2,8 @@
 //! hub's own node) on loopback under `pill-watchdog`, waits until the hub is
 //! healthy, pairs this machine once, and opens one window on the app the hub
 //! serves at `http://127.0.0.1:<port>/`. The app updates with the hub; the
-//! shell itself updates rarely (see `update`). On quit the hub is stopped
+//! shell looks for its own update by the hour and takes it when asked, or at
+//! the next quit (see `update`). On quit the hub is stopped
 //! cleanly. The first launch of a new shell is on probation: when its hub
 //! does not come up, the old shell is put back and started instead.
 //!
@@ -59,7 +60,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 struct Shell {
     data: PathBuf,
@@ -78,6 +79,8 @@ struct Shell {
     /// This copy's hold on being the one copy (`single_instance`); `None`
     /// when no lock could be had, or once let go on the way out.
     instance: Mutex<Option<single_instance::Guard>>,
+    /// The app's own update: looked for, downloaded and put in (`update`).
+    updater: Arc<update::UpdaterService>,
 }
 
 /// A start of the hub under way: `starting` from the moment it is decided
@@ -277,7 +280,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
                 });
                 match probation {
                     Some(target) => settle_after_probation(app.clone(), target),
-                    None => update::check_in_background(shell.data.clone()),
+                    None => shell.updater.start(),
                 }
             }
             Err(err) => {
@@ -313,7 +316,7 @@ fn boot_with_no_hub(app: AppHandle, finish: FinishBoot, saved: &workspace::Saved
             });
             match probation {
                 Some(target) => settle_once_loaded(app.clone(), target, true),
-                None => update::check_in_background(shell.data.clone()),
+                None => shell.updater.start(),
             }
         }
         Err(err) => {
@@ -360,7 +363,7 @@ fn settle_once_loaded(app: AppHandle, target: PathBuf, began: bool) {
         if let Err(err) = update::settle(&target, true) {
             hub::say(&shell.data, &format!("dropping the old app: {err}"));
         }
-        update::check_in_background(shell.data.clone());
+        shell.updater.start();
     });
 }
 
@@ -423,7 +426,7 @@ fn settle_after_probation(app: AppHandle, target: PathBuf) {
                 if let Err(err) = update::settle(&target, true) {
                     hub::say(&shell.data, &format!("dropping the old app: {err}"));
                 }
-                update::check_in_background(shell.data.clone());
+                shell.updater.start();
             }
         }
     });
@@ -448,6 +451,8 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
                 let _ = window.eval(script::FORGET_HUB);
             }
         }
+        // Opened below: nothing this version staged goes in under it.
+        shell.updater.stand_down();
         begin_shutdown(&shell);
         stop_hub(&shell);
         release_instance(&shell);
@@ -657,6 +662,10 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
     }
     if let Err(err) = workspace::allow_ipc(app, port) {
         // The app still runs; it cannot be connected to another device, or to this computer again.
+        hub::say(&shell.data, &err);
+    }
+    if let Err(err) = update::allow_ipc(app, port) {
+        // The app still runs, and updates at the next quit; its page cannot say how that goes.
         hub::say(&shell.data, &err);
     }
     // The proof's IPC only when the page is offered the hooks that use it.
@@ -885,6 +894,12 @@ fn main() {
             workspace::pill_workspace_use_this_computer,
             workspace::pill_workspace_retry,
             workspace::pill_workspace_rename,
+            update::pill_updater_get_state,
+            update::pill_updater_check,
+            update::pill_updater_download,
+            update::pill_updater_cancel,
+            update::pill_updater_restart,
+            update::pill_updater_set_channel,
         ])
         // The Menu Bar's menu, heard once here (a tray built again would add its handler again).
         .on_menu_event(tray::on_menu_event)
@@ -897,7 +912,12 @@ fn main() {
             // Off by default: the tray goes up and the shortcut in only when the person turned them on.
             tray::init(app.handle(), &data);
             let instance = for_setup.lock().unwrap_or_else(|e| e.into_inner()).take();
-            app.manage(Shell { data, resources, hub: Mutex::new(None), workspace: workspace::State::default(), boot: Arc::default(), quitting: AtomicBool::new(false), instance: Mutex::new(instance) });
+            let updater = update::UpdaterService::new(&data);
+            let to_page = app.handle().clone();
+            updater.on_state(move |state| {
+                let _ = to_page.emit_to(notify::MAIN, update::STATE_EVENT, state);
+            });
+            app.manage(Shell { data, resources, hub: Mutex::new(None), workspace: workspace::State::default(), boot: Arc::default(), quitting: AtomicBool::new(false), instance: Mutex::new(instance), updater });
             app.manage(windows::PopoutState::new(app.handle()));
             app.manage(oauth_capture::for_app(app.handle()));
             start(app.handle().clone());
@@ -972,7 +992,7 @@ fn main() {
                 // What came on disk while the hub drained.
                 downloads::finish_quitting();
                 release_instance(&shell);
-                update::apply_on_quit(&shell.data);
+                shell.updater.quitting();
             }
             // Setup never ran: the lock taken before it is let go here.
             drop(instance.lock().unwrap_or_else(|e| e.into_inner()).take());

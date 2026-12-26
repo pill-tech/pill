@@ -1621,3 +1621,424 @@ test("Auto-update: always in Version, off until picked, each pick kept by the hu
     await app.close();
   }
 });
+
+/**
+ * The desktop shell's updater stood in before the page loads (`__PILL_TEST_UPDATER__`, desktopUpdater.ts): it says
+ * `__updater.state`, moved by the test (`__updater.move`) or by what the page asks of it, each ask kept in
+ * `__updater.sent`. A download begins and goes no further by itself.
+ */
+const UPDATER = (state = {}) => `(() => {
+  if (window.top !== window) return;
+  const heard = new Set();
+  const u = (window.__updater = {
+    sent: [],
+    found: '0.3.0',
+    state: { current_version: '0.2.4', channel: 'stable', channel_pinned: false, install_mode: 'self_update', phase: 'idle', version: null, published_at: null, notes: null, bytes_done: null, bytes_total: null, checked_at: 1797000000, error_code: null, ...${J(state)} },
+    move(to) { Object.assign(u.state, to); for (const cb of heard) cb({ ...u.state }); return { ...u.state }; },
+  });
+  const offered = () => ({ phase: 'available', version: u.found, published_at: Math.floor(Date.now() / 1000) - 10800, bytes_done: null, bytes_total: 490000000, error_code: null });
+  const asked = (name, to, args) => { u.sent.push(args ? [name, args] : [name]); return u.refuse ? Promise.reject(u.refuse === true ? 'not allowed' : u.refuse) : Promise.resolve(u.move(to())); };
+  const quiet = () => ['downloading', 'verifying', 'ready', 'restarting'].includes(u.state.phase);
+  window.__PILL_TEST_UPDATER__ = {
+    version: 1,
+    getState: () => Promise.resolve({ ...u.state }),
+    checkNow: (r) => asked('check', () => (quiet() ? {} : u.offline ? { phase: 'error', version: null, error_code: 'offline' } : u.found ? { ...offered(), channel: r?.channel ?? u.state.channel } : { phase: 'idle', version: null, error_code: null }), { ...r }),
+    download: () => asked('download', () => ({ phase: 'downloading', bytes_done: 0, error_code: null })),
+    cancel: () => asked('cancel', () => ({ phase: 'available', bytes_done: null })),
+    restartToUpdate: () => asked('restart', () => ({ phase: 'restarting', bytes_done: null })),
+    setChannel: (channel) => asked('channel', () => ({ channel })),
+    onState: (cb) => (heard.add(cb), () => heard.delete(cb)),
+  };
+})();`;
+/** The page loaded again with that shell, or (null) with none. */
+async function withShell(app, state) {
+  if (app.__shell) await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: app.__shell });
+  app.__shell = state === null ? null : (await app.send("Page.addScriptToEvaluateOnNewDocument", { source: UPDATER(state) })).identifier;
+  app.__loads = (app.__loads ?? 0) + 1;
+  await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?load=${app.__loads}` });
+  await app.until(`location.search === '?load=${app.__loads}' && !!window.__pill?.fleet && !!__pill.the?.()?.status?.caughtUp`, 30_000);
+}
+const move = (app, to) => app.run(`(__updater.move(${J(to)}), true)`);
+const asked = (app) => app.run(`JSON.parse(JSON.stringify(__updater.sent.filter(([n]) => n !== 'check')))`);
+/** The desktop app's own section, its phase and its buttons. */
+const OWN = `${UPD}?.querySelector('section[data-desktop]')`;
+const ownPhase = `${OWN}?.dataset.desktop`;
+const ownName = `${OWN}?.querySelector('.us-sec-h h2')?.textContent`;
+/** Those that show: a section draws its action twice, at its head and as the phone's last row, one of them hidden. */
+const buttons = (within) => `[...(${within}?.querySelectorAll('button') ?? [])].filter((b) => b.checkVisibility()).map((b) => b.textContent.trim())`;
+const names = (within) => `[...(${within}?.querySelectorAll('.us-row-n') ?? [])].filter((n) => n.checkVisibility()).map((n) => n.textContent.trim())`;
+const TOAST = `document.querySelector('.u-toast-card[data-update], [data-update].u-toast-card, .u-toast-item [data-update]') ?? [...document.querySelectorAll('.u-toast-card')].find((c) => /0\\.3\\.0/.test(c.textContent))`;
+
+/** The page's shell says this window shows another device's hub, or (false) its own again (`shell/workspace.ts`). */
+const connected = (app, on = true) =>
+  app.run(`(() => {
+    const no = () => Promise.resolve({ ok: false, why: 'busy' });
+    window.__PILL_DESKTOP__ = ${on} ? { workspace: { version: 1, mode: 'connected', computer: 'Laptop', local: 'used', name: 'Studio', entry: null, fault: null, connect: no, disconnect: no, useThisComputer: no, retry: no, rename: no } } : undefined;
+    return true;
+  })()`);
+/** The toasts up now (not one leaving), each as its words and its buttons. */
+const toasts = (app) => app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-card')].map((c) => c.textContent.trim())`);
+const toastUp = (app, words, ms = 10_000) => app.until(`[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-card')].some((c) => c.textContent.includes(${J(words)}))`, ms).catch(async () => assert.fail(`no toast "${words}": ${J(await toasts(app))}`));
+const noToast = async (app, words) => assert.equal((await toasts(app)).some((t) => t.includes(words)), false, `a toast "${words}"`);
+const pressToast = (app, words, label) => app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving]) .u-toast-card')].find((c) => c.textContent.includes(${J(words)})).querySelectorAll('button').forEach((b) => b.textContent.trim() === ${J(label)} && b.click())`);
+
+test("The desktop app updates itself from Updates: found, downloaded with its bytes, stopped, taken again, checked, and put in as it restarts; the hub is never asked", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    await withShell(app, {});
+    await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0 })`);
+    await updates(app);
+
+    step("found: one section, named for the version, with the page's one main action");
+    await app.until(`${ownPhase} === 'available' && ${ownName} === '0.3.0 available'`, 15_000);
+    assert.equal(await app.run(`!!${AVAIL}`), false, "the hub's own offer beside it");
+    await app.until(`${value(OWN, "Size")} === '490 MB'`);
+    assert.deepEqual(await app.run(names(OWN)), ["Released", "Size"]);
+    assert.deepEqual(await app.run(buttons(OWN)), ["Update"]);
+    await noDot(app, UPD);
+
+    step("Update: the bar, its bytes and Cancel, with focus on it");
+    await app.run(`(() => { const b = ${button(OWN, "Update")}; b.focus(); b.click(); })()`);
+    await app.until(`${ownPhase} === 'downloading'`);
+    await app.until(`document.activeElement === ${button(OWN, "Cancel")}`, 5_000).catch(async () => assert.fail(`focus is on ${await focusAt(app)}, not Cancel`));
+    await move(app, { bytes_done: 206_000_000 });
+    await app.until(`${OWN}.querySelector('[data-pct]')?.textContent === '42%'`);
+    assert.equal(await app.run(ownName), "Update to 0.3.0");
+    assert.deepEqual(await app.run(`(() => { const b = ${OWN}.querySelector('[role=progressbar]'); return [b.getAttribute('aria-label'), b.getAttribute('aria-valuenow')]; })()`), ["Downloading 0.3.0", "42"]);
+    assert.equal(await app.run(`${OWN}.querySelector('[data-bytes]').textContent`), "206 MB / 490 MB");
+    assert.deepEqual(await app.run(names(OWN)), [], "a row that says the bar again");
+    assert.deepEqual(await app.run(buttons(OWN)), ["Cancel"]);
+    assert.equal(await app.run(`${UPD}.querySelector('[data-check]').getAttribute('aria-disabled')`), "true", "a look offered in the download's way");
+
+    step("Cancel: offered again, focus on Update");
+    await sleep(700);
+    await app.run(click(OWN, "Cancel"));
+    await app.until(`${ownPhase} === 'available' && document.activeElement === ${button(OWN, "Update")}`, 5_000).catch(async () => assert.fail(`focus is on ${await focusAt(app)}, not Update`));
+
+    step("taken again: checked, then ready, said so");
+    await app.run(click(OWN, "Update"));
+    await app.until(`${ownPhase} === 'downloading' && !!${button(OWN, "Cancel")}`);
+    // The second click of a double click lands on Cancel: it stops nothing.
+    await app.run(click(OWN, "Cancel"));
+    await sleep(300);
+    assert.equal((await asked(app)).filter(([n]) => n === "cancel").length, 1, "a double click on Update stopped it");
+    assert.equal(await app.run(ownPhase), "downloading");
+    await move(app, { phase: "verifying", bytes_done: 490_000_000 });
+    await app.until(`${OWN}.querySelector('.upg-n')?.textContent === 'Verifying'`);
+    assert.deepEqual(await app.run(`[${OWN}.querySelector('[role=progressbar]').getAttribute('aria-valuenow'), !!${OWN}.querySelector('[data-pct], [data-bytes]')]`), ["100", false]);
+    await move(app, { phase: "ready", bytes_done: null });
+    await app.until(`${ownPhase} === 'ready'`);
+    assert.equal(await app.run(ownName), "0.3.0 ready");
+    assert.deepEqual(await app.run(names(OWN)), ["On quit", "Interrupts"]);
+    assert.equal(await app.run(value(OWN, "On quit")), "Installs automatically");
+    assert.match(await app.run(value(OWN, "Interrupts")), /^\d+ running threads?$/);
+    assert.deepEqual(await app.run(buttons(OWN)), ["Restart to update"]);
+    // The release's own toast, up over Home before this page opened, has left by now; none comes in its place.
+    await app.until(`!(${TOAST})`, 5_000);
+    await sleep(500);
+    assert.equal(await app.run(`!!(${TOAST})`), false, "its toast over the page that says it");
+
+    step("Restart to update with threads running: asked first, with what stops");
+    await app.until(`__pill.the().status.caughtUp`);
+    const running = rows(app.hub, "thread").filter((r) => r.state === "running").length;
+    assert.ok(running > 0, "the demo runs no thread");
+    await app.run(click(OWN, "Restart to update"));
+    await app.until(`${CONFIRM}?.querySelector('h2')?.textContent === 'Restart to update?'`);
+    assert.match(await app.run(`${CONFIRM}.textContent`), /Pill reopens on 0\.3\.0\..*Running threads/);
+    assert.deepEqual((await asked(app)).map(([n]) => n), ["download", "cancel", "download"], "restarted before it was agreed to");
+
+    step("refused while the last update has not proved itself: said, and as ready as before");
+    await app.run(`(__updater.refuse = 'settling', true)`);
+    await app.run(click(CONFIRM, "Restart"));
+    await toastUp(app, "Last update still finishing");
+    await app.until(`!${CONFIRM}`);
+    assert.equal(await app.run(ownPhase), "ready");
+    await app.run(`(__updater.refuse = false, true)`);
+    await app.run(click(OWN, "Restart to update"));
+    await app.until(`!!${CONFIRM}`);
+    await app.run(click(CONFIRM, "Restart"));
+    await app.until(`${ownPhase} === 'restarting' && !${CONFIRM}`);
+    assert.equal(await app.run(`${OWN}.querySelector('.upg-n').textContent`), "Installing");
+    assert.equal(await app.run(`!!${OWN}.querySelector('.pfm.ind') && !${OWN}.querySelector('[data-pct]')`), true, "a share made up for a restart");
+    assert.deepEqual(await app.run(buttons(OWN)), []);
+    assert.deepEqual(await sent(app), [], "a rollout was asked of the hub");
+    await noDot(app, UPD);
+  } finally {
+    await app.close();
+  }
+});
+
+test("The desktop app's update that did not go says why and is tried again; one it cannot put in says how; the toast offers a staged one", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    step("failed: why in fixed words, Retry, and where a build is had by hand");
+    await withShell(app, { phase: "error", version: "0.3.0", published_at: Math.floor(Date.now() / 1000) - 10_800, error_code: "fetch_failed", bytes_total: 490_000_000 });
+    await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0 })`);
+    await updates(app);
+    await app.until(`${ownPhase} === 'error'`, 15_000);
+    assert.equal(await app.run(value(OWN, "Reason")), "Download failed");
+    assert.equal(await app.run(`${OWN}.querySelector('a').href`), "https://pill.dev/download");
+    assert.deepEqual(await app.run(buttons(OWN)), ["Retry"]);
+    await app.run(click(OWN, "Retry"));
+    await app.until(`${ownPhase} === 'downloading'`);
+
+    step("refused by the shell: said, and nothing moved");
+    await move(app, { phase: "available", bytes_done: null });
+    await app.run(`(__updater.refuse = true)`);
+    await app.until(`!!${button(OWN, "Update")}`);
+    await app.run(click(OWN, "Update"));
+    await app.until(`[...document.querySelectorAll('.u-toast-card')].some((c) => /Update not started/.test(c.textContent))`);
+    assert.equal(await app.run(ownPhase), "available");
+    await app.run(`(__updater.refuse = false, true)`);
+
+    step("where the app cannot be written: how to have it updated, and no button that cannot");
+    await move(app, { install_mode: "read_only" });
+    await app.until(`!!(${row(OWN, "Install")})`);
+    assert.match(await app.run(value(OWN, "Install")), /^(Drag to Applications|Move Pill to your home folder)$/);
+    assert.deepEqual(await app.run(names(OWN)), ["Released", "Download", "Install"], "the build is had first");
+    assert.deepEqual(await app.run(buttons(OWN)), []);
+    // After an attempt that failed the same rows, calm: Retry could not help.
+    await move(app, { phase: "error", error_code: "read_only" });
+    await app.until(`${ownPhase} === 'error'`);
+    assert.equal(await app.run(ownName), "0.3.0 available");
+    assert.deepEqual([await app.run(names(OWN)), await app.run(buttons(OWN))], [["Released", "Download", "Install"], []]);
+    await move(app, { phase: "available", error_code: null });
+    await move(app, { install_mode: "package_manager" });
+    await app.until(`${ownPhase} === 'available' && ['Package manager', 'Drag to Applications'].includes(${value(OWN, "Install")})`);
+    // On Windows the download is the installer: nothing more to say.
+    await app.run(`(Object.defineProperty(navigator, 'platform', { configurable: true, get: () => 'Win32' }), Object.defineProperty(navigator, 'userAgent', { configurable: true, get: () => 'Windows NT 10.0' }), true)`);
+    await move(app, { install_mode: "read_only" });
+    await move(app, { install_mode: "package_manager" });
+    await app.until(`!(${row(OWN, "Install")})`);
+    assert.deepEqual(await app.run(names(OWN)), ["Released", "Download"]);
+    await app.run(`(delete navigator.platform, delete navigator.userAgent, true)`);
+    assert.equal(await app.run(`${OWN}.querySelector('a').href`), "https://pill.dev/download");
+
+    step("a release with no desktop build: calm, and nothing to press");
+    await move(app, { install_mode: "self_update", phase: "idle", version: "0.3.0", error_code: "no_desktop_build" });
+    await app.until(`${value(OWN, "Status")} === 'No desktop build yet'`);
+    assert.deepEqual(await app.run(buttons(OWN)), []);
+
+    step("offered by the hub alone, and the app cannot look: the press says why, and nothing is downloaded");
+    await app.run(`(__updater.offline = true, __updater.sent.length = 0, true)`);
+    await move(app, { phase: "error", version: null, error_code: "offline" });
+    await app.until(`${ownPhase} === 'available' && !!${button(OWN, "Update")}`);
+    await app.run(click(OWN, "Update"));
+    await app.until(`[...document.querySelectorAll('.u-toast-card')].some((c) => /No connection/.test(c.textContent))`, 5_000);
+    assert.deepEqual(await asked(app), [], "a download of nothing");
+    assert.equal(await app.run(ownPhase), "available", "still offered");
+    await app.run(`(__updater.offline = false, true)`);
+
+    step("Check for updates asks the app and the hub");
+    await app.run(`(__updater.sent.length = 0, true)`);
+    await app.run(`${UPD}.querySelector('[data-check]').click()`);
+    await app.until(`__updater.sent.length === 1 && __pill.fleet.sent().some((s) => s.name === 'fleet.check')`);
+    assert.deepEqual(await app.run(`JSON.parse(JSON.stringify(__updater.sent))`), [["check", { channel: "stable" }]]);
+    await app.until(`${ownPhase} === 'available'`);
+
+    step("staged, over Home: a toast with Restart, which asks on Updates while threads run");
+    await close(app);
+    await move(app, { phase: "ready", bytes_done: null });
+    const toast = await app.until(`(() => { const c = [...document.querySelectorAll('.u-toast-card')].find((x) => /0\\.3\\.0 ready to install/.test(x.textContent)); return c ? [...c.querySelectorAll('button')].map((b) => b.textContent.trim()) : false; })()`, 10_000);
+    assert.ok(toast.includes("Restart"), J(toast));
+    await app.run(`[...document.querySelectorAll('.u-toast-card button')].find((b) => b.textContent.trim() === 'Restart').click()`);
+    await app.until(`location.hash === '#/settings/updates' && ${CONFIRM}?.querySelector('h2')?.textContent === 'Restart to update?'`, 15_000);
+    assert.equal((await asked(app)).some(([n]) => n === "restart"), false);
+    await app.run(click(CONFIRM, "Restart"));
+    await app.until(`${ownPhase} === 'restarting'`);
+    assert.equal((await asked(app)).filter(([n]) => n === "restart").length, 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test("A hub the desktop app updates: its machines update without it, a browser on it says where it updates, and on another hub the app updates itself alone", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    step("machines behind: the app's own update, and theirs beside it, the hub left out");
+    await withShell(app, {});
+    await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 4, away: false })`);
+    await updates(app);
+    await app.until(`${ownPhase} === 'available' && ${AVAIL}?.dataset.secName === '0.3.0 for machines'`, 15_000);
+    assert.equal(await app.run(value(OWN, "Applies to")), "Desktop app", "beside the machines' own");
+    assert.equal(await app.run(value(AVAIL, "Applies to")), "4 machines");
+    assert.deepEqual(await app.run(buttons(AVAIL)), ["Update machines"]);
+    await app.run(click(AVAIL, "Update machines"));
+    await app.until(`${CONFIRM}?.querySelector('h2')?.textContent === 'Update machines to 0.3.0?'`);
+    assert.match(await app.run(`${CONFIRM}.textContent`), /4 machines update\./);
+    await app.run(click(CONFIRM, "Update"));
+    await app.until(`${rollState} === 'rolling'`);
+    assert.deepEqual(await sent(app), [{ name: "fleet.update_start", args: { version: "0.3.0", include_hub: false } }]);
+    assert.equal(await app.run(rollName), "Updating machines to 0.3.0");
+    assert.equal(await app.run(`!!(${row(ROLL, "Hub")})`), false, "the hub said to stay behind beside its own update");
+    assert.equal(await app.run(ownPhase), "available", "its own is still there to take");
+
+    step("an ended rollout of the hub alone, which the desktop app updates, is not said to have updated anything");
+    await app.run(`__pill.fleet.fixture({ state: "done", scope: "hub", desktopManaged: true, nodes: 0 })`);
+    await app.until(`!${ROLL}`);
+    assert.equal(await updatedTo(app), 0);
+
+    step("a browser on that hub: where it updates from, no button that cannot");
+    await withShell(app, null);
+    await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0 })`);
+    await updates(app);
+    await app.until(`${UPD}?.querySelector('section[data-from-desktop]')?.dataset.secName === '0.3.0 available'`, 15_000);
+    const FROM = `${UPD}.querySelector('section[data-from-desktop]')`;
+    assert.deepEqual(await app.run(names(FROM)), ["Released", "Update in"]);
+    assert.equal(await app.run(value(FROM, "Update in")), "Desktop app");
+    assert.deepEqual(await app.run(buttons(FROM)), []);
+    assert.equal(await app.run(`!!${OWN}`), false);
+
+    step("the desktop app on another hub: that hub's update as ever, and its own named for the app");
+    await withShell(app, { phase: "available", version: "0.3.0", bytes_total: 490_000_000 });
+    await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: false })`);
+    await updates(app);
+    await app.until(`${AVAIL}?.dataset.secName === '0.3.0 available' && ${ownName} === 'Desktop app'`, 15_000);
+    assert.deepEqual(await app.run(buttons(AVAIL)), ["Update"]);
+    assert.deepEqual(await app.run(names(OWN)), ["Running", "Available", "Size"]);
+    assert.deepEqual([await app.run(value(OWN, "Running")), await app.run(value(OWN, "Available"))], ["0.2.4", "0.3.0"]);
+    assert.equal(await app.run(`${button(OWN, "Update")}.getAttribute('aria-label')`), "Update desktop app", "two buttons of one name");
+    await app.run(click(OWN, "Update"));
+    await app.until(`${OWN}?.querySelector('.upg-n')?.textContent === 'Downloading 0.3.0'`);
+    assert.deepEqual(await sent(app), []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("The desktop app's toasts: a staged update leaves by itself and is not put up again once seen; one that failed is said where Updates is not open", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    step("a swap that failed, as Pill opens again: said, and seen once Updates is open");
+    await withShell(app, { phase: "error", version: "0.3.0", error_code: "swap_failed", bytes_total: 490_000_000 });
+    await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0 })`);
+    await toastUp(app, "0.3.0 not installed", 15_000);
+    await sleep(800);
+    await noToast(app, "is available");
+    await pressToast(app, "0.3.0 not installed", "View");
+    await app.until(`location.hash === '#/settings/updates' && ${ownPhase} === 'error'`, 15_000);
+    assert.equal(await app.run(value(OWN, "Reason")), "Couldn't install");
+    await close(app);
+    await sleep(800);
+    await noToast(app, "0.3.0");
+
+    step("a download begun, then left: its failure is said over Home");
+    await updates(app);
+    await app.until(`!!${button(OWN, "Retry")}`);
+    await app.run(click(OWN, "Retry"));
+    await app.until(`${ownPhase} === 'downloading'`);
+    await close(app);
+    await move(app, { phase: "error", bytes_done: null, error_code: "fetch_failed" });
+    await toastUp(app, "0.3.0 not downloaded");
+    await sleep(500);
+    await noToast(app, "is available");
+
+    step("ready while Updates is open: not put up as it is left, but a newer one is");
+    await updates(app);
+    await move(app, { phase: "ready", error_code: null });
+    await app.until(`${ownPhase} === 'ready'`);
+    await close(app);
+    await sleep(800);
+    await noToast(app, "ready to install");
+    await move(app, { version: "0.3.1" });
+    await toastUp(app, "0.3.1 ready to install");
+
+    step("it leaves by itself, as any toast with an action, and stays away");
+    await app.until(`![...document.querySelectorAll('.u-toast-card')].some((c) => /ready to install/.test(c.textContent))`, 12_000);
+    await app.run(`(location.hash = '#/settings/general', true)`);
+    await sleep(500);
+    await close(app).catch(() => {});
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+    await sleep(800);
+    await noToast(app, "ready to install");
+  } finally {
+    await app.close();
+  }
+});
+
+test("Auto-update downloads the desktop app's update by itself: only while it is on, never again once stopped, and a newer one afresh", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    const downloads = async () => (await asked(app)).filter(([n]) => n === "download").length;
+    await app.run(`__pill.fleet.fixture({ state: "none" })`);
+    step("off: found, and left for the person");
+    await withShell(app, { phase: "available", version: "0.3.0", bytes_total: 490_000_000 });
+    await sleep(1_500);
+    assert.equal(await downloads(), 0);
+
+    step("on: begun once, whatever the state says meanwhile");
+    cmd(app.hub, "workspace.set_auto_update", { auto_update: "all" });
+    await app.until(`__updater.state.phase === 'downloading'`, 15_000);
+    await move(app, { bytes_done: 5_000_000 });
+    assert.equal(await downloads(), 1);
+
+    step("stopped: not begun again, nor after the next look finds it still there");
+    await updates(app);
+    await app.until(`!!${button(OWN, "Cancel")}`);
+    await app.run(click(OWN, "Cancel"));
+    await app.until(`${ownPhase} === 'available'`);
+    await move(app, { checked_at: 1_797_003_600 });
+    await sleep(1_200);
+    assert.equal(await downloads(), 1, "begun again after Cancel");
+
+    step("a newer release is another matter");
+    await move(app, { version: "0.3.1", checked_at: 1_797_007_200 });
+    await app.until(`__updater.state.phase === 'downloading'`, 10_000);
+    assert.equal(await downloads(), 2);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Connected to another device's hub, the desktop app keeps its own track and downloads nothing by itself, and still says it has an update", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    await withShell(app, {});
+    await app.run(`__pill.fleet.fixture({ state: "none" })`);
+    await sleep(500);
+    await connected(app);
+    await app.run(`(__updater.sent.length = 0, true)`);
+
+    step("that hub on Redpill with Auto-update on: nothing is asked of the app");
+    cmd(app.hub, "workspace.set_release_channel", { release_channel: "redpill" });
+    cmd(app.hub, "workspace.set_auto_update", { auto_update: "all" });
+    for (let i = 0; i < 100 && rows(app.hub, "workspace")[0]?.auto_update !== "all"; i++) await sleep(100);
+    await move(app, { phase: "available", version: "0.3.0", bytes_total: 490_000_000 });
+    await toastUp(app, "0.3.0 is available");
+    await sleep(1_500);
+    assert.deepEqual(await app.run(`JSON.parse(JSON.stringify(__updater.sent))`), [], "that hub's track or settings reached this app");
+
+    step("View update: seen, and not said again; a look asked for names no channel");
+    await pressToast(app, "0.3.0 is available", "View update");
+    await app.until(`location.hash === '#/settings/updates' && ${ownName} === 'Desktop app'`, 15_000);
+    await app.run(`${UPD}.querySelector('[data-check]').click()`);
+    await app.until(`__updater.sent.length === 1`);
+    assert.deepEqual(await app.run(`JSON.parse(JSON.stringify(__updater.sent))`), [["check", {}]]);
+    await close(app);
+    await sleep(800);
+    await noToast(app, "0.3.0 is available");
+
+    step("ready: its toast restarts at once, for that hub's threads go on without it");
+    await move(app, { phase: "ready" });
+    await toastUp(app, "0.3.0 ready to install");
+    await pressToast(app, "0.3.0 ready to install", "Restart");
+    await app.until(`__updater.state.phase === 'restarting'`, 5_000);
+    assert.equal(await app.run(`!!${CONFIRM}`), false);
+  } finally {
+    await app.close();
+  }
+});
+
+test("With no thread running, the desktop app's toast restarts at once", async (t) => {
+  const app = await openApp({ bare: true, signal: t.signal });
+  try {
+    await withShell(app, { phase: "ready", version: "0.3.0" });
+    assert.equal(rows(app.hub, "thread").filter((r) => r.state === "running").length, 0);
+    await toastUp(app, "0.3.0 ready to install", 15_000);
+    await pressToast(app, "0.3.0 ready to install", "Restart");
+    await app.until(`__updater.state.phase === 'restarting'`, 5_000);
+    assert.deepEqual((await asked(app)).map(([n]) => n), ["restart"]);
+  } finally {
+    await app.close();
+  }
+});

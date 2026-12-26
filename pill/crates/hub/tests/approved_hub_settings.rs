@@ -102,6 +102,13 @@ impl Hubbed {
         self.hub.way.apply(Envelope::new(id.to_owned(), self.actor(), command)).await.unwrap_or_else(|err| panic!("{name}: {err}"))
     }
 
+    /// A machine paired, for a rollout to update: this hub does not swap
+    /// itself, and starts none with nothing in it.
+    async fn with_a_machine(self) -> Hubbed {
+        self.feed("pair-a-machine", "node.pair", json!({ "name": "Studio", "public_key": pill_hub::keys::digest("the studio machine's own key, long enough") })).await;
+        self
+    }
+
     /// A thread outside every project, and a client speaking as it.
     fn worker(&mut self) -> (String, Client) {
         self.member.harness("a-harness");
@@ -715,7 +722,7 @@ fn publish(version: &str) {
 /// rollout starts, and the yes is spent, so no later start rolls it out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_yes_to_a_rollout_is_checked_as_the_hub_is_when_it_is_said() {
-    let mut h = started_with("approved-fleet", true).await;
+    let mut h = started_with("approved-fleet", true).await.with_a_machine().await;
     publish(TO);
     let (_thread, mut worker) = h.worker();
     let (ask, part) = asked(&mut worker, "fleet.update_start", json!({ "version": TO, "include_hub": false }));
@@ -762,7 +769,7 @@ async fn started_rollout(h: &Hubbed) -> Option<pill_proto::fleet::FleetRollout> 
 /// the hub starts its rollout by itself (the way in wakes the fleet).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auto_update_turned_on_by_the_member_starts_the_release_offered() {
-    let h = started_with("approved-auto-direct", true).await;
+    let h = started_with("approved-auto-direct", true).await.with_a_machine().await;
     publish(TO);
     offered(&h, TO).await;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
@@ -779,7 +786,7 @@ async fn auto_update_turned_on_by_the_member_starts_the_release_offered() {
 /// the release offered rolls out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_yes_to_a_threads_auto_update_is_finished_as_the_members_and_starts_the_release_offered() {
-    let mut h = started_with("approved-auto-ask", true).await;
+    let mut h = started_with("approved-auto-ask", true).await.with_a_machine().await;
     publish(TO);
     offered(&h, TO).await;
     let (_thread, mut worker) = h.worker();
@@ -1027,7 +1034,7 @@ async fn a_batch_past_the_fast_readers_most_reads_its_asks_on_the_shared_readers
 /// to another release track since, which never offers that release.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_rollout_told_again_after_a_restart_is_answered_by_its_first_result() {
-    let h = started_with("replay-rollout", true).await;
+    let h = started_with("replay-rollout", true).await.with_a_machine().await;
     publish(TO);
     let start = json!({ "version": TO, "include_hub": false });
     let first = h.feed("roll-1", "fleet.update_start", start.clone()).await;

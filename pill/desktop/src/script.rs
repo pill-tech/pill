@@ -192,6 +192,8 @@ const HERE: &str = r#"  var hereId = __PILL_HERE_ID__;
 /// (`workspace`): its facts are constants, since the window is made again at
 /// each change. The commands are the main window's alone; a pop-out's or the
 /// popover's are refused by the shell.
+/// `updater` (frozen too) says how the app's own update stands and takes it
+/// (`update`): the main window's alone, as `workspace` is.
 const BRIDGE: &str = r##"  var tauri = function () {
     var t = window.__TAURI_INTERNALS__;
     if (!t || typeof t.invoke !== "function") throw new Error("Pill desktop IPC is not available");
@@ -349,6 +351,18 @@ const BRIDGE: &str = r##"  var tauri = function () {
     retry: function () { return call("pill_workspace_retry"); },
     rename: function (name) { return call("pill_workspace_rename", { name: String(name).slice(0, 200) }); }
   });
+  // The app's own update (`update`): the page names a channel alone, never an address.
+  var channelOf = function (c) { return typeof c === "string" && c ? c.slice(0, 32) : null; };
+  var updater = Object.freeze({
+    version: 1,
+    getState: function () { return call("pill_updater_get_state"); },
+    checkNow: function (req) { return call("pill_updater_check", { channel: channelOf(req && req.channel) }); },
+    download: function () { return call("pill_updater_download"); },
+    cancel: function () { return call("pill_updater_cancel"); },
+    restartToUpdate: function () { return call("pill_updater_restart"); },
+    setChannel: function (channel) { return call("pill_updater_set_channel", { channel: String(channel).slice(0, 32) }); },
+    onState: function (cb) { return listen("pill://updater-state", cb); }
+  });
   var api = Object.freeze({
     version: 2,
     notifyPermission: function () { return call("pill_notify_permission"); },
@@ -423,7 +437,8 @@ const BRIDGE: &str = r##"  var tauri = function () {
       });
     },
     companion: companion,
-    workspace: workspace
+    workspace: workspace,
+    updater: updater
   });
   try {
     Object.defineProperty(window, "__PILL_DESKTOP__", { value: api, writable: false, configurable: false, enumerable: false });
@@ -578,7 +593,7 @@ mod tests {
         for command in crate::notify::COMMANDS.iter().chain(crate::tray::MAIN_COMMANDS.iter()).chain(crate::tray::SHARED_COMMANDS.iter()) {
             assert!(s.contains(&format!("call(\"{command}\"")), "{command}");
         }
-        assert!(api.contains("companion: companion") && api.contains("workspace: workspace"), "the companion's and the workspace's methods hang off the bridge");
+        assert!(api.contains("companion: companion") && api.contains("workspace: workspace") && api.contains("updater: updater"), "the companion's, the workspace's and the updater's methods hang off the bridge");
         for event in [crate::notify::TAP_EVENT, crate::notify::FOCUS_EVENT, crate::notify::REPLY_EVENT] {
             assert!(s.contains(&format!("listen(\"{event}\", cb)")), "{event}");
         }
@@ -610,6 +625,26 @@ mod tests {
         assert!(!init_script(7420, Some("abc123"), None).contains("__PILL_IS_TRAY__"));
         // Never the host proof, a token or the hub's address.
         assert!(!companion.contains("host_proof") && !companion.contains("pill.hub") && !companion.contains("ws://"));
+    }
+
+    #[test]
+    fn the_updater_offers_its_methods_and_its_event_alone() {
+        let start = BRIDGE.find("var updater = Object.freeze({").unwrap();
+        let end = BRIDGE[start..].find("\n  });\n").unwrap() + start;
+        let updater = &BRIDGE[start..end];
+        assert!(updater.contains("    version: 1,"));
+        let methods = ["getState", "checkNow", "download", "cancel", "restartToUpdate", "setChannel", "onState"];
+        for m in methods {
+            assert_eq!(updater.matches(&format!("    {m}: function (")).count(), 1, "{m}");
+        }
+        assert_eq!(updater.matches(": function (").count(), methods.len(), "no other method is offered");
+        for command in crate::update::COMMANDS {
+            assert_eq!(BRIDGE.matches(&format!("call(\"{command}\"")).count(), 1, "{command}");
+        }
+        assert_eq!(updater.matches("call(\"").count(), crate::update::COMMANDS.len());
+        assert!(updater.contains(&format!("listen(\"{}\", cb)", crate::update::STATE_EVENT)));
+        // A channel's name is all the page gives: no address, no version, no file.
+        assert!(!updater.contains("url") && !updater.contains("http"));
     }
 
     #[test]
@@ -1039,6 +1074,21 @@ const resolvesTo = async (w, want, what) => {
   await ws.retry();
   await ws.rename("Studio");
   check(JSON.stringify(w.calls.slice(1).map((c) => c.cmd)) === JSON.stringify(["pill_workspace_disconnect", "pill_workspace_use_this_computer", "pill_workspace_retry", "pill_workspace_rename"]), "each its own command");
+  // The app's own update: each its own command, a channel's name all it is given.
+  w = run(s.some, page());
+  const up = w.__PILL_DESKTOP__.updater;
+  check(Object.isFrozen(up) && up.version === 1, "the updater is frozen");
+  await up.getState();
+  await up.checkNow({ channel: "redpill", url: "https://evil.example/" });
+  await up.checkNow();
+  await up.download();
+  await up.cancel();
+  await up.restartToUpdate();
+  await up.setChannel("stable");
+  check(JSON.stringify(w.calls.map((c) => [c.cmd, c.args])) === JSON.stringify([
+    ["pill_updater_get_state", {}], ["pill_updater_check", { channel: "redpill" }], ["pill_updater_check", { channel: null }], ["pill_updater_download", {}],
+    ["pill_updater_cancel", {}], ["pill_updater_restart", {}], ["pill_updater_set_channel", { channel: "stable" }],
+  ]), "the updater's commands: " + JSON.stringify(w.calls));
   // Placeholders in what the other device says of itself: the script runs, and the way back is there.
   w = run(s.hostile, page());
   ws = w.__PILL_DESKTOP__.workspace;

@@ -201,6 +201,10 @@ export interface FleetStatus {
   auto_update?: AutoUpdate;
   /** The offered release's download ahead of time: none while the workspace asks for none, or from an older hub. */
   download?: UpdateDownload | null;
+  /** The desktop app updates this hub, never a rollout. Absent, as from a hub from before it: false. */
+  desktop_managed?: boolean;
+  /** The hub swaps its own binaries. With neither, it is updated by hand. */
+  hub_swaps_self?: boolean;
 }
 
 /** `fleet.check`: how the check stands once the hub looked now, or answered the look just made (`looked` false). */

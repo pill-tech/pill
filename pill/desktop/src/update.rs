@@ -1,21 +1,29 @@
-//! Shell updates: rare, and nothing to look at. At most once a day the
-//! signed manifest of the shell's channel ([`release_channel`]:
-//! `PILL_RELEASE_CHANNEL`, `stable` unless said) is fetched and checked as
-//! every install checks it ([`pill_release::TrustState`], kept in the app's
+//! Shell updates. The signed manifest of the shell's channel (kept in
+//! `shell-update/channel`, `stable` unless said; `PILL_RELEASE_CHANNEL` pins
+//! another) is looked at when Pill starts and every hour after, and checked
+//! as every install checks it ([`pill_release::TrustState`], kept in the app's
 //! data folder: signature by that channel's own root, channel, expiry,
-//! sequence, no downgrade). A newer desktop build for this
-//! system is downloaded, its size and SHA-256 checked, and staged under
-//! `shell-update/<version>/`, folders and files this user's alone, with the
-//! signed manifest it came by. Before it is used the manifest's signature is
-//! checked again and the build against it, so what is applied is what was
-//! signed, whatever became of the folder meanwhile. It replaces the app after
-//! the next quit:
+//! sequence, no downgrade). A newer desktop build for this system is offered
+//! ([`Phase::Available`]); taken, it is downloaded, its size and SHA-256
+//! checked, and staged under `shell-update/<version>/`, folders and files this
+//! user's alone, with the signed manifest it came by. Before it is used the
+//! manifest's signature is checked again and the build against it, so what is
+//! applied is what was signed, whatever became of the folder meanwhile. It
+//! replaces the app after the next quit, or at once with "Restart to update"
+//! ([`UpdaterService::ready_to_restart`]), which opens Pill again after:
+//!
+//! [`UpdaterService`] holds where that stands ([`UpdaterState`]) and tells the
+//! main window each move of it ([`STATE_EVENT`]). What goes wrong is said to
+//! the page as a fixed code ([`Fault`]) alone; its own words go to the log.
 //!
 //! - macOS: a small helper waits for the app to exit, then swaps `Pill.app`
 //!   for the staged one (renames on one volume), once `codesign` says it is
 //!   whole and signed by the same team as the app it replaces.
-//! - Linux AppImage: the same helper swaps the file `$APPIMAGE` names.
-//! - Linux .deb and .rpm: left staged; their package manager updates them.
+//! - Linux AppImage: the same helper swaps the file `$APPIMAGE` names, when
+//!   this program runs from its mount ([`own_appimage`]), and runs with nothing
+//!   of that mount, which is gone by then ([`leave_mount`]).
+//! - Linux .deb and .rpm, and an app where it cannot be written (a disk
+//!   image): nothing is downloaded; the page says how it is updated.
 //!
 //! The old app is kept beside the new one (`.<name>.pill-old`) until the new
 //! one's first launch has its hub up and through the watchdog's probation
@@ -26,19 +34,36 @@
 //! The hub, its node and the web app update apart from this (Settings, the
 //! hub's own updates): the shell only changes when its WebView side does.
 
-use std::io::Read;
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use pill_release::manifest::{this_arch, this_os};
 use pill_release::trust::{verify_file, write_atomic};
 use pill_release::{Artifact, Check, Manifest, TrustState, Version};
+use serde::Serialize;
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindow};
+
+use crate::notify::MAIN;
 
 /// Where each channel's manifest is published (`channels/<channel>.json`).
 pub const RELEASES_BASE: &str = "https://releases.pill.dev";
-/// The channel the shell follows unless `PILL_RELEASE_CHANNEL` says another.
+/// The channel the shell follows until told another.
 pub const DEFAULT_CHANNEL: &str = pill_release::keys::STABLE_CHANNEL;
-pub const EVERY: u64 = 86_400;
+/// How long after a look that went through the next one is due, in seconds.
+pub const EVERY: u64 = 3_600;
+/// How long after a look in the background that failed the next one is due.
+const RETRY_ON_ERROR_SECS: u64 = 300;
+/// How often the background loop asks whether a look is due: by the clock on
+/// the wall, so a Mac that slept through the hour looks soon after it wakes.
+const POLL: Duration = Duration::from_secs(30);
+/// How much of a build is read at a time; a cancel is seen between two.
+const CHUNK: usize = 64 * 1024;
+/// The least time between two words of a download's progress.
+const TELL_EVERY: Duration = Duration::from_millis(150);
 /// The largest manifest read: it is a page of text.
 const MANIFEST_MAX: u64 = 1 << 20;
 
@@ -47,18 +72,13 @@ pub fn current() -> &'static str {
     option_env!("PILL_DESKTOP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
-/// The release channel the shell takes updates from: `PILL_RELEASE_CHANNEL`,
-/// `stable` unless said. A channel this build has no root for is an error,
-/// never a fallback to another channel.
-pub fn release_channel() -> Result<String, String> {
-    channel_from(std::env::var("PILL_RELEASE_CHANNEL").ok().as_deref())
-}
-
-/// [`release_channel`] of a given setting.
+/// The release channel a setting names, `stable` when it names none. A
+/// channel this build has no root for is an error, never a fallback to
+/// another channel.
 pub fn channel_from(given: Option<&str>) -> Result<String, String> {
     let channel = given.map(str::trim).filter(|c| !c.is_empty()).unwrap_or(DEFAULT_CHANNEL);
     if !pill_release::keys::CHANNELS.contains(&channel) {
-        return Err(format!("PILL_RELEASE_CHANNEL `{channel}` is not one of {}", pill_release::keys::CHANNELS.join(", ")));
+        return Err(format!("the release channel `{channel}` is not one of {}", pill_release::keys::CHANNELS.join(", ")));
     }
     Ok(channel.to_owned())
 }
@@ -68,8 +88,8 @@ pub fn channel_url(channel: &str) -> String {
     format!("{RELEASES_BASE}/channels/{channel}.json")
 }
 
-/// Whether a check is due: none yet, a day since the last, or a clock that
-/// went back.
+/// Whether a check is due: none yet, [`EVERY`] since the last that went
+/// through, or a clock that went back.
 pub fn due(last: Option<u64>, now: u64) -> bool {
     match last {
         None => true,
@@ -86,6 +106,9 @@ pub fn pick<'a>(manifest: &'a Manifest, os: &str, arch: &str) -> Option<&'a Arti
 pub enum Decision {
     UpToDate,
     Stage(Artifact),
+    /// Newer, with no desktop build for this system (a release of the
+    /// command-line programs alone).
+    NoArtifact { version: String },
 }
 
 /// The check, without the network: the manifest's bytes and signature
@@ -97,8 +120,11 @@ pub fn decide(state: &TrustState, channel: &str, bytes: &[u8], sig: &str, now: u
     if Version::parse(&manifest.version)? <= Version::parse(current)? {
         return Ok((manifest, Decision::UpToDate));
     }
-    let artifact = pick(&manifest, os, arch).cloned().ok_or_else(|| pill_release::Error::Malformed(format!("release {} has no desktop build for {os} {arch}", manifest.version)))?;
-    Ok((manifest, Decision::Stage(artifact)))
+    let decision = match pick(&manifest, os, arch) {
+        Some(artifact) => Decision::Stage(artifact.clone()),
+        None => Decision::NoArtifact { version: manifest.version.clone() },
+    };
+    Ok((manifest, decision))
 }
 
 fn now_secs() -> u64 {
@@ -154,59 +180,256 @@ fn looks_like_commit(part: &str) -> bool {
     hex.len() >= 12 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Every request to the release mirror (manifests, signatures, builds)
-/// carries [`release_user_agent`] of [`current`].
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().user_agent(&release_user_agent(current())).timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(60)).redirects(5).https_only(true).build()
+/// Why a look or a download did not go, as the page is told it: a code of its
+/// own, never the words of the system, the network or an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// No answer from the release server: no network, most likely.
+    Offline,
+    /// It answered, and the file did not come whole.
+    FetchFailed,
+    /// The build's size or SHA-256 is not the manifest's.
+    VerifyFailed,
+    NoSpace,
+    /// The newest release has no desktop build for this system.
+    NoDesktopBuild,
+    /// The app cannot be replaced where it is (a disk image, another's).
+    ReadOnly,
+    /// This install is updated by its package manager.
+    PackageManager,
+    /// The manifest is not one this app's channel is signed for.
+    SignatureInvalid,
+    Expired,
+    /// The channel's newest is older than this app.
+    Downgrade,
+    Cancelled,
+    /// The new app could not be put in the old one's place.
+    SwapFailed,
 }
 
-fn get(url: &str, max: u64) -> Result<Vec<u8>, String> {
-    if !url.starts_with("https://") {
-        return Err(format!("{url} is not https"));
+impl Fault {
+    /// Every one, for the tests: the page's words are held to these codes.
+    #[cfg(test)]
+    pub const ALL: &'static [Fault] = &[
+        Fault::Offline,
+        Fault::FetchFailed,
+        Fault::VerifyFailed,
+        Fault::NoSpace,
+        Fault::NoDesktopBuild,
+        Fault::ReadOnly,
+        Fault::PackageManager,
+        Fault::SignatureInvalid,
+        Fault::Expired,
+        Fault::Downgrade,
+        Fault::Cancelled,
+        Fault::SwapFailed,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Fault::Offline => "offline",
+            Fault::FetchFailed => "fetch_failed",
+            Fault::VerifyFailed => "verify_failed",
+            Fault::NoSpace => "no_space",
+            Fault::NoDesktopBuild => "no_desktop_build",
+            Fault::ReadOnly => "read_only",
+            Fault::PackageManager => "package_manager",
+            Fault::SignatureInvalid => "signature_invalid",
+            Fault::Expired => "expired",
+            Fault::Downgrade => "downgrade",
+            Fault::Cancelled => "cancelled",
+            Fault::SwapFailed => "swap_failed",
+        }
     }
-    let resp = agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
-    let mut out = Vec::new();
-    resp.into_reader().take(max + 1).read_to_end(&mut out).map_err(|e| format!("{url}: {e}"))?;
-    if out.len() as u64 > max {
-        return Err(format!("{url} is larger than {max} bytes"));
-    }
-    Ok(out)
 }
 
-fn download(url: &str, to: &Path, size: u64) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err(format!("{url} is not https"));
+/// A [`Fault`], and what it was in its own words, for the log alone.
+#[derive(Clone, Debug)]
+struct Failure {
+    fault: Fault,
+    said: String,
+}
+
+impl Failure {
+    fn new(fault: Fault, said: impl Into<String>) -> Failure {
+        Failure { fault, said: said.into() }
     }
-    let resp = agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
-    let mut file = create_private(to)?;
-    std::io::copy(&mut resp.into_reader().take(size + 1), &mut file).map_err(|e| format!("{url}: {e}"))?;
-    file.sync_all().map_err(|e| e.to_string())
+
+    /// A file of the app's own that could not be read or written.
+    fn disk(at: &Path, err: &std::io::Error) -> Failure {
+        let full = err.kind() == std::io::ErrorKind::StorageFull;
+        Failure::new(if full { Fault::NoSpace } else { Fault::FetchFailed }, format!("{}: {err}", at.display()))
+    }
+
+    /// The release server did not give `url`.
+    fn net(url: &str, err: &ureq::Error) -> Failure {
+        let away = matches!(err.kind(), ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed);
+        Failure::new(if away { Fault::Offline } else { Fault::FetchFailed }, format!("{url}: {err}"))
+    }
+
+    /// What a manifest, a signature or a file was refused for.
+    fn refused(err: &pill_release::Error) -> Failure {
+        use pill_release::Error;
+        let fault = match err {
+            Error::Expired { .. } => Fault::Expired,
+            Error::Downgrade { .. } => Fault::Downgrade,
+            Error::HashMismatch { .. } | Error::SizeMismatch { .. } => Fault::VerifyFailed,
+            Error::Io(said) if disk_full(said) => Fault::NoSpace,
+            // An older copy of the manifest than one taken already, as a cache may still give: signed all the same.
+            Error::Io(_) | Error::StaleSeq { .. } => Fault::FetchFailed,
+            _ => Fault::SignatureInvalid,
+        };
+        Failure::new(fault, format!("refused: {err} [{}]", err.code()))
+    }
+}
+
+/// Whether an [`pill_release::Error::Io`], which keeps the system's words
+/// alone, was a full disk: `std` ends them with the system's own number.
+fn disk_full(said: &str) -> bool {
+    #[cfg(unix)]
+    let full = [libc::ENOSPC];
+    // ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL.
+    #[cfg(not(unix))]
+    let full = [39, 112];
+    full.iter().any(|code| said.ends_with(&format!("(os error {code})")))
+}
+
+/// Where releases are had from: the pinned roots over https alone. A test
+/// serves its own on loopback, signed with the test keys.
+#[derive(Clone, Default)]
+struct Source {
+    #[cfg(test)]
+    test: Option<tests::Mirror>,
+}
+
+impl Source {
+    fn https_only(&self) -> bool {
+        #[cfg(test)]
+        let only = self.test.is_none();
+        #[cfg(not(test))]
+        let only = true;
+        only
+    }
+
+    fn channel_url(&self, channel: &str) -> String {
+        #[cfg(test)]
+        if let Some(mirror) = &self.test {
+            return format!("{}/channels/{channel}.json", mirror.base);
+        }
+        channel_url(channel)
+    }
+
+    fn trust(&self, path: &Path, channel: &str) -> Result<TrustState, pill_release::Error> {
+        // The channel's own root, reconciled with its own pin.
+        let pinned = pill_release::keys::pinned_root_for(channel)?;
+        #[cfg(test)]
+        let pinned = self.test.as_ref().map_or(pinned, |mirror| mirror.root.clone());
+        TrustState::load_channel_with(path, channel, &pinned)
+    }
+
+    /// [`requirement_for`] the app at `target`; a test names its own.
+    fn requirement(&self, target: &Path) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(mirror) = &self.test {
+            return mirror.requirement.clone();
+        }
+        requirement_for(target)
+    }
+
+    /// Every request to the release mirror (manifests, signatures, builds)
+    /// carries [`release_user_agent`] of [`current`].
+    fn agent(&self) -> ureq::Agent {
+        ureq::AgentBuilder::new()
+            .user_agent(&release_user_agent(current()))
+            .timeout_connect(Duration::from_secs(20))
+            .timeout_read(Duration::from_secs(60))
+            .redirects(5)
+            .https_only(self.https_only())
+            .build()
+    }
+
+    fn open(&self, url: &str) -> Result<ureq::Response, Failure> {
+        if self.https_only() && !url.starts_with("https://") {
+            return Err(Failure::new(Fault::FetchFailed, format!("{url} is not https")));
+        }
+        self.agent().get(url).call().map_err(|err| Failure::net(url, &err))
+    }
+
+    fn get(&self, url: &str, max: u64) -> Result<Vec<u8>, Failure> {
+        let mut out = Vec::new();
+        self.open(url)?.into_reader().take(max + 1).read_to_end(&mut out).map_err(|err| Failure::new(Fault::FetchFailed, format!("{url}: {err}")))?;
+        if out.len() as u64 > max {
+            return Err(Failure::new(Fault::FetchFailed, format!("{url} is larger than {max} bytes")));
+        }
+        Ok(out)
+    }
+
+    /// `url` written to `to`, a chunk at a time: never more than `size`
+    /// bytes, stopped between two chunks once `cancel` is set, `told` how far
+    /// it has come after each.
+    fn download(&self, url: &str, to: &Path, size: u64, cancel: &AtomicBool, told: &mut dyn FnMut(u64)) -> Result<(), Failure> {
+        let mut from = self.open(url)?.into_reader();
+        let mut file = create_private(to).map_err(|err| Failure::disk(to, &err))?;
+        let mut buf = vec![0u8; CHUNK];
+        let mut done: u64 = 0;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(Failure::new(Fault::Cancelled, "cancelled"));
+            }
+            let n = from.read(&mut buf).map_err(|err| Failure::new(Fault::FetchFailed, format!("{url}: {err}")))?;
+            if n == 0 {
+                break;
+            }
+            done += n as u64;
+            if done > size {
+                return Err(Failure::new(Fault::VerifyFailed, format!("{url} is larger than the {size} bytes it is signed as")));
+            }
+            file.write_all(&buf[..n]).map_err(|err| Failure::disk(to, &err))?;
+            told(done);
+        }
+        if done < size {
+            return Err(Failure::new(Fault::FetchFailed, format!("{url} ended after {done} of {size} bytes")));
+        }
+        file.sync_all().map_err(|err| Failure::disk(to, &err))
+    }
 }
 
 /// A new file of this user's alone (`0600`; on Windows its folder's own access list is the user's alone). One left there
 /// by a download cut off is taken away first: never written into, nor through a link.
-fn create_private(path: &Path) -> Result<std::fs::File, String> {
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
         _ => {}
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path).map_err(|e| e.to_string())
+    options.open(path)
 }
 
 /// Keeps `bytes` at `path`, whole or not at all, for this user alone.
-fn keep_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    write_atomic(path, bytes).map_err(|e| e.to_string())?;
+fn keep_private(path: &Path, bytes: &[u8]) -> Result<(), pill_release::Error> {
+    write_atomic(path, bytes)?;
     #[cfg(unix)]
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(|err| pill_release::Error::Io(format!("{}: {err}", path.display())))?;
     Ok(())
 }
 
 pub fn folder(data: &Path) -> PathBuf {
     data.join("shell-update")
+}
+
+/// [`folder`], made when it is not there, and this user's alone: refused when it is a link, another's, or no folder.
+fn private_folder(data: &Path) -> Result<PathBuf, Failure> {
+    std::fs::create_dir_all(data).map_err(|err| Failure::disk(data, &err))?;
+    let dir = folder(data);
+    private(&dir)?;
+    Ok(dir)
+}
+
+fn private(dir: &Path) -> Result<(), Failure> {
+    crate::files_native::ensure_private_dir(dir).map_err(|err| Failure::new(Fault::FetchFailed, format!("{}: {err}", dir.display())))
 }
 
 /// The env that turns the hub's own release checks off (`0`), which turns
@@ -222,49 +445,784 @@ pub fn background_checks_disabled(given: Option<&str>) -> bool {
     given.and_then(|value| value.trim().parse::<u64>().ok()) == Some(0)
 }
 
-/// Runs a due check in the background; failures go to the log only. With
-/// `PILL_HUB_RELEASE_CHECK_MS=0`, none: no thread, nothing fetched.
-pub fn check_in_background(data: PathBuf) {
-    if background_checks_disabled(std::env::var(RELEASE_CHECK_MS_ENV).ok().as_deref()) {
-        return;
+/// How this install takes an update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallMode {
+    /// The app replaces itself.
+    SelfUpdate,
+    /// It would, but cannot write where it is.
+    ReadOnly,
+    /// A `.deb`, an `.rpm`, Windows or a build run by hand.
+    PackageManager,
+}
+
+/// How `target` ([`swap_target`]) can be replaced: the app and the folder
+/// that holds it, both the person's to write. Asked, never tried.
+pub fn install_mode(target: Option<&Path>) -> InstallMode {
+    match target {
+        None => InstallMode::PackageManager,
+        Some(target) if writable(target) && target.parent().is_some_and(writable) => InstallMode::SelfUpdate,
+        Some(_) => InstallMode::ReadOnly,
     }
-    std::thread::spawn(move || {
-        let checked = release_channel().and_then(|channel| check(&data, &channel, &channel_url(&channel)));
-        if let Err(err) = checked {
-            eprintln!("pill-desktop: shell update: {err}");
+}
+
+#[cfg(unix)]
+fn writable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+
+#[cfg(not(unix))]
+fn writable(_path: &Path) -> bool {
+    false
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Nothing newer is known.
+    #[default]
+    Idle,
+    Checking,
+    /// A newer build waits to be downloaded.
+    Available,
+    Downloading,
+    Verifying,
+    /// Staged: it goes in at the next quit.
+    Ready,
+    /// Pill quits to put it in, and opens again.
+    Restarting,
+    Error,
+}
+
+/// Where the shell's update stands, as the page is told it. `published_at`
+/// and `checked_at` are Unix seconds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UpdaterState {
+    pub current_version: String,
+    pub channel: String,
+    /// `PILL_RELEASE_CHANNEL` names it: the page cannot change it.
+    pub channel_pinned: bool,
+    pub install_mode: InstallMode,
+    pub phase: Phase,
+    /// The newer version `phase` is about.
+    pub version: Option<String>,
+    pub published_at: Option<u64>,
+    pub notes: Option<String>,
+    pub bytes_done: Option<u64>,
+    pub bytes_total: Option<u64>,
+    /// When a look last went through on this channel.
+    pub checked_at: Option<u64>,
+    /// Why `phase` is `error`; beside another phase, why the last look asked
+    /// for found nothing new to say ([`Fault::code`]).
+    pub error_code: Option<&'static str>,
+}
+
+/// The newer build a look found.
+#[derive(Clone, Debug)]
+struct Offer {
+    version: String,
+    published_at: u64,
+    notes: String,
+    artifact: Artifact,
+    signed: Signed,
+}
+
+/// A manifest as it was fetched, and its signature.
+#[derive(Clone, Debug)]
+struct Signed {
+    manifest: Vec<u8>,
+    signature: String,
+}
+
+#[derive(Default)]
+struct Inner {
+    channel: String,
+    pinned: bool,
+    phase: Phase,
+    /// The version `phase` is about, when no `offer` holds it (a build staged
+    /// before this launch).
+    version: Option<String>,
+    offer: Option<Offer>,
+    done: Option<u64>,
+    checked_at: Option<u64>,
+    fault: Option<Fault>,
+    /// When a look in the background last failed: tried again sooner.
+    failed_at: Option<u64>,
+    /// Counts what makes work under way stale (a cancel, another channel): a
+    /// look or a download that began under an older one changes nothing.
+    turn: u64,
+    /// Stops the download under way.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Inner {
+    /// A download or a restart that nothing else may move.
+    fn busy(&self) -> bool {
+        matches!(self.phase, Phase::Downloading | Phase::Verifying | Phase::Restarting)
+    }
+
+    /// The newer version known, if any.
+    fn known(&self) -> Option<String> {
+        self.offer.as_ref().map(|offer| offer.version.clone()).or_else(|| self.version.clone())
+    }
+
+    /// A look went through at `now`: what the last one found is let go.
+    fn looked(&mut self, now: u64) {
+        self.checked_at = Some(now);
+        self.failed_at = None;
+        self.offer = None;
+        self.version = None;
+    }
+
+    fn at(&mut self, phase: Phase, fault: Option<Fault>) {
+        self.phase = phase;
+        self.fault = fault;
+        if !matches!(phase, Phase::Downloading | Phase::Verifying) {
+            self.done = None;
         }
-    });
+    }
 }
 
-pub fn check(data: &Path, channel: &str, url: &str) -> Result<(), String> {
-    let pinned = pill_release::keys::pinned_root_for(channel).map_err(|e| e.to_string())?;
-    let dir = folder(data);
-    std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
-    crate::files_native::ensure_private_dir(&dir)?;
-    let now = now_secs();
-    // Each channel's own day: a switch of tracks looks at once.
-    let last_check = dir.join(last_check_file(channel));
-    let last = std::fs::read_to_string(&last_check).ok().and_then(|t| t.trim().parse().ok());
-    if !due(last, now) {
-        return Ok(());
-    }
-    // Kept before the fetch: a mirror that fails is not asked again today.
-    keep_private(&last_check, format!("{now}\n").as_bytes())?;
-    let state_path = dir.join("trust.json");
-    // The channel's own root, reconciled with its own pin.
-    let mut state = TrustState::load_channel_with(&state_path, channel, &pinned).map_err(|e| e.to_string())?;
-    let bytes = get(url, MANIFEST_MAX)?;
-    let sig = String::from_utf8(get(&format!("{url}.sig"), MANIFEST_MAX)?).map_err(|_| "the signature is not text")?;
-    let (manifest, decision) = decide(&state, channel, &bytes, &sig, now, current(), this_os(), this_arch()).map_err(|e| format!("refused: {e} [{}]", e.code()))?;
-    if let Decision::Stage(artifact) = decision {
-        stage(&dir, channel, &manifest.version, &artifact, &Signed { manifest: &bytes, signature: &sig })?;
-    }
-    state.accept(&manifest, &bytes);
-    state.save(&state_path).map_err(|e| e.to_string())
+type Tell = Box<dyn Fn(&UpdaterState) + Send + Sync>;
+
+/// The shell's updater: one for the app, whatever window asks.
+pub struct UpdaterService {
+    data: PathBuf,
+    current: String,
+    target: Option<PathBuf>,
+    source: Source,
+    inner: Mutex<Inner>,
+    /// Told each move, in order.
+    tell: OnceLock<Tell>,
+    /// One look at a time: each reads and writes what is trusted.
+    looking: Mutex<()>,
+    /// One restart asked at a time: its build is read whole first.
+    restarting: Mutex<()>,
+    looping: AtomicBool,
+    relaunch: AtomicBool,
+    /// Nothing goes in as Pill ends ([`UpdaterService::stand_down`]).
+    stood_down: AtomicBool,
 }
 
-/// When `channel` was last checked: `last-check` for `stable` (as it
-/// always was), `last-check-<channel>` for another.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl UpdaterService {
+    pub fn new(data: &Path) -> Arc<UpdaterService> {
+        Arc::new(UpdaterService::of(data, current(), swap_target(), Source::default(), std::env::var("PILL_RELEASE_CHANNEL").ok().as_deref()))
+    }
+
+    fn of(data: &Path, current: &str, target: Option<PathBuf>, source: Source, env: Option<&str>) -> UpdaterService {
+        // Before any page can ask for a download: never beside one.
+        tidy(data, current);
+        let (channel, pinned) = channel_of(data, env);
+        let checked_at = last_check(data, &channel);
+        UpdaterService {
+            data: data.to_path_buf(),
+            current: current.to_owned(),
+            target,
+            source,
+            inner: Mutex::new(Inner { channel, pinned, checked_at, ..Inner::default() }),
+            tell: OnceLock::new(),
+            looking: Mutex::default(),
+            restarting: Mutex::default(),
+            looping: AtomicBool::new(false),
+            relaunch: AtomicBool::new(false),
+            stood_down: AtomicBool::new(false),
+        }
+    }
+
+    /// Who is told each move. Once: a second is dropped.
+    pub fn on_state(&self, tell: impl Fn(&UpdaterState) + Send + Sync + 'static) {
+        let _ = self.tell.set(Box::new(tell));
+    }
+
+    pub fn state(&self) -> UpdaterState {
+        self.said(&lock(&self.inner))
+    }
+
+    fn said(&self, inner: &Inner) -> UpdaterState {
+        let offer = inner.offer.as_ref();
+        let moving = matches!(inner.phase, Phase::Downloading | Phase::Verifying);
+        UpdaterState {
+            current_version: self.current.clone(),
+            channel: inner.channel.clone(),
+            channel_pinned: inner.pinned,
+            install_mode: install_mode(self.target.as_deref()),
+            phase: inner.phase,
+            version: inner.known(),
+            published_at: offer.map(|o| o.published_at).filter(|at| *at > 0),
+            notes: offer.map(|o| o.notes.clone()).filter(|notes| !notes.is_empty()),
+            bytes_done: inner.done.filter(|_| moving),
+            bytes_total: offer.map(|o| o.artifact.size),
+            checked_at: inner.checked_at,
+            error_code: inner.fault.map(Fault::code),
+        }
+    }
+
+    /// Tells the page, with `inner` still held: two moves are heard in the
+    /// order they were made.
+    fn told(&self, inner: &Inner) -> UpdaterState {
+        let state = self.said(inner);
+        if let Some(tell) = self.tell.get() {
+            tell(&state);
+        }
+        state
+    }
+
+    fn log(&self, line: &str) {
+        crate::hub::say(&self.data, &format!("shell update: {line}"));
+    }
+
+    /// Once Pill has come up: what is staged already is offered at once, then
+    /// the release server is looked at, and again as [`EVERY`] says. Called
+    /// again, nothing. With `PILL_HUB_RELEASE_CHECK_MS=0` nothing is fetched
+    /// unless the person asks.
+    pub fn start(self: &Arc<Self>) {
+        self.start_with(background_checks_disabled(std::env::var(RELEASE_CHECK_MS_ENV).ok().as_deref()));
+    }
+
+    fn start_with(self: &Arc<Self>, checks_off: bool) {
+        if self.looping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let service = self.clone();
+        std::thread::spawn(move || {
+            service.take_staged();
+            if checks_off {
+                return;
+            }
+            service.look(false);
+            loop {
+                std::thread::sleep(POLL);
+                let (last, failed) = {
+                    let inner = lock(&service.inner);
+                    (inner.checked_at, inner.failed_at)
+                };
+                if look_due(last, failed, now_secs()) {
+                    service.look(false);
+                }
+            }
+        });
+    }
+
+    /// The newest build staged for `channel` that `takes` says yes to, where
+    /// this install can put it in. Its manifest is held to the channel's root
+    /// as it is trusted now: with that unreadable, nothing staged is used.
+    fn held(&self, channel: &str, takes: impl Fn(&Version) -> bool) -> Option<Staged> {
+        if install_mode(self.target.as_deref()) != InstallMode::SelfUpdate {
+            return None;
+        }
+        match self.source.trust(&folder(&self.data).join("trust.json"), channel) {
+            Ok(state) => staged(&self.data, channel, &self.current, &state, this_os(), this_arch(), takes),
+            Err(err) => {
+                self.log(&format!("no staged build is used: {err}"));
+                None
+            }
+        }
+    }
+
+    /// The build of exactly `version` staged for `channel`: what the page
+    /// named, never another that lies beside it.
+    fn held_as(&self, channel: &str, version: &str) -> Option<Staged> {
+        let named = Version::parse(version).ok()?;
+        self.held(channel, |v| *v == named)
+    }
+
+    /// Whether this is a new version that has not proved itself yet: the one
+    /// before it is still kept, and nothing may take its place.
+    fn unproven(&self) -> bool {
+        self.target.as_deref().is_some_and(|target| on_probation(target).is_some())
+    }
+
+    /// A build staged before (by an earlier launch, or before a change of
+    /// channel and back): ready at once, checked again. One the swap could not
+    /// put in place says so, once, and so does one the swap itself refused and
+    /// dropped.
+    fn take_staged(&self) {
+        let (channel, turn) = {
+            let inner = lock(&self.inner);
+            (inner.channel.clone(), inner.turn)
+        };
+        let refused = folder(&self.data).join(SWAP_REFUSED);
+        let dropped = std::fs::read_to_string(&refused).ok().map(|said| said.trim().to_owned());
+        let _ = std::fs::remove_file(&refused);
+        let (version, swap_failed) = match self.held(&channel, |_| true) {
+            Some(build) => {
+                let failed = build.file.with_file_name(SWAP_FAILED);
+                let swap_failed = failed.exists();
+                let _ = std::fs::remove_file(&failed);
+                (build.version, swap_failed)
+            }
+            None => {
+                let newer = |said: &String| matches!((Version::parse(said), Version::parse(&self.current)), (Ok(v), Ok(own)) if v > own);
+                let Some(version) = dropped.filter(newer) else { return };
+                (version, true)
+            }
+        };
+        let mut inner = lock(&self.inner);
+        if inner.turn != turn || !matches!(inner.phase, Phase::Idle | Phase::Checking) {
+            return;
+        }
+        inner.version = Some(version);
+        if swap_failed {
+            inner.at(Phase::Error, Some(Fault::SwapFailed));
+        } else {
+            inner.at(Phase::Ready, None);
+        }
+        self.told(&inner);
+    }
+
+    /// The person asked to look now, on `channel` when they named one.
+    pub fn check(&self, channel: Option<&str>) -> Result<UpdaterState, String> {
+        if let Some(channel) = channel {
+            self.set_channel(channel)?;
+        }
+        Ok(self.look(true))
+    }
+
+    /// Looks at the channel's manifest. Asked for, the page hears that it looks
+    /// and why it could not; in the background, only what it found. Never while a
+    /// build downloads or Pill restarts.
+    fn look(&self, asked: bool) -> UpdaterState {
+        let _one = lock(&self.looking);
+        let (channel, turn, was, was_fault, knew) = {
+            let mut inner = lock(&self.inner);
+            if inner.busy() {
+                return self.said(&inner);
+            }
+            let (was, was_fault, knew) = (inner.phase, inner.fault, inner.known());
+            // With an update known, its section stays as it is while the page says it looks.
+            if asked && knew.is_none() {
+                inner.at(Phase::Checking, None);
+                self.told(&inner);
+            }
+            (inner.channel.clone(), inner.turn, was, was_fault, knew)
+        };
+        let now = now_secs();
+        let looked = self.fetch_manifest(&channel, now);
+        // What is staged that the channel still stands by: the release it names, or, where that has no build for this
+        // system, the newest before it. Read whole with nothing held, and not again while it is known to be ready: a
+        // build is hundreds of megabytes, and its digest is read once more before it goes in.
+        let held = match &looked {
+            Ok((manifest, decision, _)) => {
+                let newest = Version::parse(&manifest.version).ok();
+                let exact = matches!(decision, Decision::Stage(_));
+                let stands = |v: &Version| newest.as_ref().is_some_and(|newest| if exact { v == newest } else { v <= newest });
+                match &knew {
+                    Some(knew) if was == Phase::Ready && Version::parse(knew).is_ok_and(|v| stands(&v)) => Some(knew.clone()),
+                    _ => self.held(&channel, stands).map(|build| build.version),
+                }
+            }
+            Err(_) => None,
+        };
+        let mut inner = lock(&self.inner);
+        if inner.turn != turn || inner.busy() {
+            return self.said(&inner);
+        }
+        match looked {
+            Ok((manifest, decision, signed)) => {
+                inner.looked(now);
+                // A release taken back: what is staged past the one the channel names now is let go, never put in.
+                self.unstage(&channel, |v| Version::parse(&manifest.version).is_ok_and(|newest| *v > newest));
+                match decision {
+                    Decision::Stage(artifact) => {
+                        // What will go wrong again by itself stays said until the person tries it; a download the network cut
+                        // short is offered again.
+                        let stuck = matches!(was_fault, Some(Fault::VerifyFailed | Fault::NoSpace | Fault::SwapFailed));
+                        let fault = was_fault.filter(|_| stuck && !asked && was == Phase::Error && knew.as_deref() == Some(manifest.version.as_str()));
+                        let ready = held.as_deref() == Some(manifest.version.as_str());
+                        inner.offer = Some(Offer { version: manifest.version, published_at: manifest.published_at, notes: manifest.notes, artifact, signed });
+                        inner.at(if fault.is_some() { Phase::Error } else if ready { Phase::Ready } else { Phase::Available }, fault);
+                    }
+                    // The newest has no build for this system: the one staged before it still goes in at the next quit.
+                    Decision::NoArtifact { .. } if held.is_some() => {
+                        inner.version = held;
+                        inner.at(Phase::Ready, None);
+                    }
+                    Decision::NoArtifact { version } => {
+                        inner.version = Some(version);
+                        inner.at(Phase::Idle, Some(Fault::NoDesktopBuild));
+                    }
+                    Decision::UpToDate => inner.at(Phase::Idle, None),
+                }
+            }
+            // The channel's newest is older than this app (back on Stable from Redpill): nothing to take, nothing wrong.
+            Err(failure) if failure.fault == Fault::Downgrade => {
+                let _ = keep_private(&folder(&self.data).join(last_check_file(&channel)), format!("{now}\n").as_bytes());
+                inner.looked(now);
+                // Signed, and older than this app: whatever is staged past this app was taken back with it.
+                self.unstage(&channel, |_| true);
+                inner.at(Phase::Idle, Some(Fault::Downgrade));
+            }
+            Err(failure) => {
+                self.log(&failure.said);
+                inner.failed_at = Some(now);
+                if asked {
+                    // What was known still holds. With nothing known, the failure is all there is to say.
+                    let (phase, fault) = match was {
+                        _ if inner.phase == Phase::Ready => (Phase::Ready, failure.fault),
+                        Phase::Available | Phase::Ready => (was, failure.fault),
+                        Phase::Error if knew.is_some() => (was, was_fault.unwrap_or(failure.fault)),
+                        // Known, and nothing for this system in it.
+                        Phase::Idle if knew.is_some() => (was, failure.fault),
+                        _ => (Phase::Error, failure.fault),
+                    };
+                    inner.at(phase, Some(fault));
+                }
+            }
+        }
+        self.told(&inner)
+    }
+
+    /// The manifest, checked against what is trusted, which it then moves on.
+    /// `last-check` is written only once all of that went through: a look
+    /// that failed is no look.
+    fn fetch_manifest(&self, channel: &str, now: u64) -> Result<(Manifest, Decision, Signed), Failure> {
+        let dir = private_folder(&self.data)?;
+        let state_path = dir.join("trust.json");
+        let mut state = self.source.trust(&state_path, channel).map_err(|err| Failure::refused(&err))?;
+        let url = self.source.channel_url(channel);
+        let bytes = self.source.get(&url, MANIFEST_MAX)?;
+        let signature = String::from_utf8(self.source.get(&format!("{url}.sig"), MANIFEST_MAX)?).map_err(|_| Failure::new(Fault::SignatureInvalid, "the signature is not text"))?;
+        let (manifest, decision) = decide(&state, channel, &bytes, &signature, now, &self.current, this_os(), this_arch()).map_err(|err| Failure::refused(&err))?;
+        state.accept(&manifest, &bytes);
+        state.save(&state_path).map_err(|err| Failure::refused(&err))?;
+        keep_private(&dir.join(last_check_file(channel)), format!("{now}\n").as_bytes()).map_err(|err| Failure::refused(&err))?;
+        Ok((manifest, decision, Signed { manifest: bytes, signature }))
+    }
+
+    /// Begins the download of the build found, in the background: asked again
+    /// while it goes on, it goes on. The code it is refused with, where this
+    /// install cannot take it.
+    pub fn download(self: &Arc<Self>) -> Result<UpdaterState, String> {
+        match install_mode(self.target.as_deref()) {
+            InstallMode::SelfUpdate => {}
+            InstallMode::ReadOnly => return Err(Fault::ReadOnly.code().into()),
+            InstallMode::PackageManager => return Err(Fault::PackageManager.code().into()),
+        }
+        if let Some(state) = self.again_from_disk() {
+            return Ok(state);
+        }
+        let mut inner = lock(&self.inner);
+        if inner.busy() || inner.phase == Phase::Ready {
+            return Ok(self.said(&inner));
+        }
+        // Nothing to download (up to date, no build for this system, a look that failed): as it is said. Answered from
+        // `inner` itself, still held here: `state` would wait on it for good.
+        let Some(offer) = inner.offer.clone() else { return Ok(self.said(&inner)) };
+        inner.turn += 1;
+        inner.cancel = Arc::default();
+        inner.at(Phase::Downloading, None);
+        inner.done = Some(0);
+        let (channel, turn, cancel) = (inner.channel.clone(), inner.turn, inner.cancel.clone());
+        let state = self.told(&inner);
+        drop(inner);
+        let service = self.clone();
+        std::thread::spawn(move || service.fetch_build(&channel, &offer, turn, &cancel));
+        Ok(state)
+    }
+
+    /// Tried again, a build known from the disk alone (its swap failed, or it
+    /// was not what had been checked, and no look has gone through since): it
+    /// is ready again where it is whole. Where it is not, the channel is
+    /// looked at for one to download in its place; with none found, why stays
+    /// said. None: there is an offer to download, or nothing to try again.
+    fn again_from_disk(&self) -> Option<UpdaterState> {
+        let (channel, turn, version) = {
+            let inner = lock(&self.inner);
+            let version = inner.version.clone().filter(|_| inner.phase == Phase::Error && inner.offer.is_none())?;
+            (inner.channel.clone(), inner.turn, version)
+        };
+        let whole = self.held_as(&channel, &version).is_some();
+        if !whole {
+            self.look(true);
+        }
+        let mut inner = lock(&self.inner);
+        if inner.turn != turn || inner.phase != Phase::Error || inner.offer.is_some() {
+            return None;
+        }
+        if whole {
+            inner.at(Phase::Ready, None);
+        } else {
+            inner.at(Phase::Error, Some(Fault::VerifyFailed));
+        }
+        Some(self.told(&inner))
+    }
+
+    fn fetch_build(&self, channel: &str, offer: &Offer, turn: u64, cancel: &AtomicBool) {
+        let at = folder(&self.data).join(&offer.version);
+        // A part of its own: one cancelled a moment ago may still hold its.
+        let part = at.join(format!("{}.{turn}.part", offer.artifact.name));
+        let fetched = self.fetch_part(&at, &part, channel, offer, turn, cancel);
+        // Kept, it was renamed: only a part no one will use is still here.
+        let _ = std::fs::remove_file(&part);
+        let mut inner = lock(&self.inner);
+        if inner.turn != turn {
+            return;
+        }
+        match fetched {
+            Ok(()) => {
+                inner.at(Phase::Ready, None);
+                self.told(&inner);
+                drop(inner);
+                self.drop_older(channel, &offer.version);
+            }
+            Err(failure) => {
+                self.log(&failure.said);
+                inner.at(Phase::Error, Some(failure.fault));
+                self.told(&inner);
+            }
+        }
+    }
+
+    /// The build, had from where the manifest says (its mirrors after),
+    /// checked, and staged. Nothing is staged once its turn has passed.
+    fn fetch_part(&self, at: &Path, part: &Path, channel: &str, offer: &Offer, turn: u64, cancel: &AtomicBool) -> Result<(), Failure> {
+        let artifact = &offer.artifact;
+        private_folder(&self.data)?;
+        private(at)?;
+        let file = at.join(&artifact.name);
+        if file.exists() {
+            self.progress(turn, Phase::Verifying, artifact.size);
+        }
+        if verify_file(&file, artifact).is_err() {
+            let mut last = Failure::new(Fault::FetchFailed, "no place to download it from");
+            let mut got = false;
+            for url in std::iter::once(&artifact.url).chain(artifact.mirrors.iter()) {
+                match self.fetch_checked(url, part, artifact, turn, cancel) {
+                    Ok(()) => {
+                        got = true;
+                        break;
+                    }
+                    // Another place gives neither room nor a change of mind.
+                    Err(failure) if matches!(failure.fault, Fault::Cancelled | Fault::NoSpace) => return Err(failure),
+                    // Bytes that came and were wrong are said before a mirror that was away.
+                    Err(failure) if last.fault != Fault::VerifyFailed => last = failure,
+                    Err(_) => {}
+                }
+            }
+            if !got {
+                return Err(last);
+            }
+        }
+        // Held, so a cancel is before all of this or after it.
+        let inner = lock(&self.inner);
+        if inner.turn != turn || cancel.load(Ordering::SeqCst) {
+            return Err(Failure::new(Fault::Cancelled, "cancelled"));
+        }
+        if part.exists() {
+            std::fs::rename(part, &file).map_err(|err| Failure::disk(&file, &err))?;
+        }
+        say_staged(at, channel, artifact, &offer.version, &offer.signed).map_err(|err| Failure::refused(&err))
+    }
+
+    fn fetch_checked(&self, url: &str, part: &Path, artifact: &Artifact, turn: u64, cancel: &AtomicBool) -> Result<(), Failure> {
+        let mut last: Option<Instant> = None;
+        let mut told = |done: u64| {
+            let whole = done == artifact.size;
+            if whole || last.is_none_or(|at| at.elapsed() >= TELL_EVERY) {
+                last = Some(Instant::now());
+                self.progress(turn, Phase::Downloading, done);
+            }
+        };
+        told(0);
+        self.source.download(url, part, artifact.size, cancel, &mut told)?;
+        self.progress(turn, Phase::Verifying, artifact.size);
+        verify_file(part, artifact).map_err(|err| Failure::refused(&err))
+    }
+
+    fn progress(&self, turn: u64, phase: Phase, done: u64) {
+        let mut inner = lock(&self.inner);
+        if inner.turn == turn && inner.busy() {
+            inner.phase = phase;
+            inner.done = Some(done);
+            self.told(&inner);
+        }
+    }
+
+    /// Stops the download, at once for the page: what it had written goes as
+    /// the download sees it.
+    pub fn cancel(&self) -> UpdaterState {
+        let mut inner = lock(&self.inner);
+        if !matches!(inner.phase, Phase::Downloading | Phase::Verifying) {
+            return self.said(&inner);
+        }
+        inner.cancel.store(true, Ordering::SeqCst);
+        inner.turn += 1;
+        inner.at(Phase::Available, None);
+        self.told(&inner)
+    }
+
+    /// Follows `channel` from now on, across launches. A name this build has
+    /// no root for is refused; one the environment pins stays.
+    pub fn set_channel(&self, channel: &str) -> Result<UpdaterState, String> {
+        if !pill_release::keys::CHANNELS.contains(&channel) {
+            return Err("unknown_channel".into());
+        }
+        let channel = channel.to_owned();
+        {
+            let mut inner = lock(&self.inner);
+            if inner.pinned || inner.channel == channel || inner.phase == Phase::Restarting {
+                return Ok(self.said(&inner));
+            }
+            let kept = private_folder(&self.data).and_then(|dir| keep_private(&dir.join(CHANNEL_FILE), format!("{channel}\n").as_bytes()).map_err(|err| Failure::refused(&err)));
+            kept.map_err(|failure| {
+                self.log(&format!("the channel was not kept: {}", failure.said));
+                "not kept".to_owned()
+            })?;
+            inner.cancel.store(true, Ordering::SeqCst);
+            *inner = Inner { checked_at: last_check(&self.data, &channel), channel, turn: inner.turn + 1, ..Inner::default() };
+            self.told(&inner);
+        }
+        self.take_staged();
+        Ok(self.state())
+    }
+
+    /// Before Pill quits to put the staged build in: its manifest's signature
+    /// and its digest checked again now. `true` when Pill is to quit; else why not is in the state, or the
+    /// code this install refuses it with. Refused ([`UNPROVEN`]) while this
+    /// version is itself on probation: the swap would drop the one it goes
+    /// back to.
+    pub fn ready_to_restart(&self) -> Result<(UpdaterState, bool), String> {
+        let _one = lock(&self.restarting);
+        match install_mode(self.target.as_deref()) {
+            InstallMode::SelfUpdate => {}
+            InstallMode::ReadOnly => return Err(Fault::ReadOnly.code().into()),
+            InstallMode::PackageManager => return Err(Fault::PackageManager.code().into()),
+        }
+        if self.unproven() {
+            return Err(UNPROVEN.into());
+        }
+        let (channel, turn, version) = {
+            let inner = lock(&self.inner);
+            let Some(version) = inner.known().filter(|_| inner.phase == Phase::Ready) else {
+                return Ok((self.said(&inner), false));
+            };
+            (inner.channel.clone(), inner.turn, version)
+        };
+        let whole = self.held_as(&channel, &version).is_some();
+        let mut inner = lock(&self.inner);
+        if inner.turn != turn || inner.phase != Phase::Ready {
+            return Ok((self.said(&inner), false));
+        }
+        if !whole {
+            self.log("the staged build is gone, or is not the one that was checked");
+            inner.at(Phase::Error, Some(Fault::VerifyFailed));
+            return Ok((self.told(&inner), false));
+        }
+        inner.at(Phase::Restarting, None);
+        self.relaunch.store(true, Ordering::SeqCst);
+        Ok((self.told(&inner), true))
+    }
+
+    /// The version before is put back and opened as this one ends
+    /// (`main.rs`, `put_back`): nothing is swapped in under it.
+    pub fn stand_down(&self) {
+        self.stood_down.store(true, Ordering::SeqCst);
+    }
+
+    /// As Pill ends: the staged build goes in, and Pill opens again when that
+    /// is what the quit was for.
+    pub fn quitting(&self) {
+        drop(self.quitting_as(std::process::id()));
+    }
+
+    /// [`UpdaterService::quitting`], for the process `pid` to end. Exactly the
+    /// version said to be ready goes in: never one a newer look has passed by
+    /// or taken back, whatever else is on the disk.
+    fn quitting_as(&self, pid: u32) -> Option<std::process::Child> {
+        if self.stood_down.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (channel, version) = {
+            let inner = lock(&self.inner);
+            (inner.channel.clone(), inner.known().filter(|_| matches!(inner.phase, Phase::Ready | Phase::Restarting)))
+        };
+        let relaunch = self.relaunch.load(Ordering::SeqCst);
+        let build = version.filter(|_| !self.unproven()).and_then(|version| self.held_as(&channel, &version));
+        apply_on_quit(&self.data, build, self.target.as_deref(), |target| self.source.requirement(target), relaunch, pid)
+    }
+
+    /// Lets go of what an update before this one staged on `channel`: only
+    /// the newest goes in.
+    fn drop_older(&self, channel: &str, version: &str) {
+        if let Ok(newest) = Version::parse(version) {
+            self.unstage(channel, |v| *v < newest);
+        }
+    }
+
+    /// Lets go of the builds staged for `channel` that `gone` says yes to.
+    fn unstage(&self, channel: &str, gone: impl Fn(&Version) -> bool) {
+        for entry in std::fs::read_dir(folder(&self.data)).into_iter().flatten().flatten() {
+            let of_channel = staged_for(&entry.path()).as_deref() == Some(channel);
+            let version = entry.file_name().to_str().and_then(|name| Version::parse(name).ok());
+            if of_channel && version.is_some_and(|v| gone(&v)) {
+                // No longer staged first, whatever becomes of the rest.
+                let _ = std::fs::remove_file(entry.path().join(READY_FILE));
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+/// Why a restart is refused while this version has not proved itself. No
+/// [`Fault`]: nothing is wrong with the update, which is as ready as before.
+const UNPROVEN: &str = "settling";
+
+/// What earlier updates left behind: builds this version is at or past, and
+/// downloads cut short.
+fn tidy(data: &Path, current: &str) {
+    let Ok(entries) = std::fs::read_dir(folder(data)) else { return };
+    let Ok(own) = Version::parse(current) else { return };
+    for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+        let past = entry.file_name().to_str().and_then(|name| Version::parse(name).ok()).is_some_and(|v| v <= own);
+        if past {
+            let _ = std::fs::remove_dir_all(entry.path());
+            continue;
+        }
+        for file in std::fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+            if file.path().extension().is_some_and(|e| e == "part") {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+}
+
+/// Whether the background loop looks now: as [`due`], or, after a look that
+/// failed since, [`RETRY_ON_ERROR_SECS`] later.
+fn look_due(last: Option<u64>, failed: Option<u64>, now: u64) -> bool {
+    match failed {
+        Some(failed) => now < failed || now - failed >= RETRY_ON_ERROR_SECS,
+        None => due(last, now),
+    }
+}
+
+/// Where the channel the person picked is kept, under [`folder`].
+const CHANNEL_FILE: &str = "channel";
+
+/// The channel followed, and whether the environment pins it: `env`
+/// (`PILL_RELEASE_CHANNEL`) as it is, though this build has no root for it
+/// (then every look is refused, never another channel's taken); else the one
+/// kept, else [`DEFAULT_CHANNEL`].
+fn channel_of(data: &Path, env: Option<&str>) -> (String, bool) {
+    if let Some(named) = env.map(str::trim).filter(|c| !c.is_empty()) {
+        if let Err(err) = channel_from(Some(named)) {
+            crate::hub::say(data, &format!("shell update: {err}"));
+        }
+        return (named.to_owned(), true);
+    }
+    let kept = std::fs::read_to_string(folder(data).join(CHANNEL_FILE)).ok();
+    (channel_from(kept.as_deref()).unwrap_or_else(|_| DEFAULT_CHANNEL.to_owned()), false)
+}
+
+/// When a look last went through on `channel`: `last-check` for `stable` (as
+/// it always was), `last-check-<channel>` for another.
 fn last_check_file(channel: &str) -> String {
     if channel == pill_release::keys::STABLE_CHANNEL {
         "last-check".into()
@@ -273,93 +1231,71 @@ fn last_check_file(channel: &str) -> String {
     }
 }
 
-/// A manifest as it was fetched, and its signature.
-struct Signed<'a> {
-    manifest: &'a [u8],
-    signature: &'a str,
+fn last_check(data: &Path, channel: &str) -> Option<u64> {
+    std::fs::read_to_string(folder(data).join(last_check_file(channel))).ok()?.trim().parse().ok()
 }
 
+/// Beside a staged build, once it is whole: which channel it was staged for.
+const READY_FILE: &str = "ready.json";
 /// The signed manifest a staged build came by, kept beside it.
 const MANIFEST_FILE: &str = "manifest.json";
 const SIGNATURE_FILE: &str = "manifest.json.sig";
 
-fn stage(dir: &Path, channel: &str, version: &str, artifact: &Artifact, signed: &Signed) -> Result<(), String> {
-    let at = dir.join(version);
-    crate::files_native::ensure_private_dir(&at)?;
-    let file = at.join(&artifact.name);
-    let ready = at.join("ready.json");
-    let keep = || {
-        keep_private(&at.join(MANIFEST_FILE), signed.manifest)?;
-        keep_private(&at.join(SIGNATURE_FILE), signed.signature.as_bytes())?;
-        let said = serde_json::json!({ "version": version, "channel": channel, "name": artifact.name, "sha256": artifact.sha256, "size": artifact.size });
-        keep_private(&ready, said.to_string().as_bytes())
-    };
-    // There already, and still what was signed: only what says so is kept anew (a shell before this one kept no manifest).
-    if ready.is_file() && verify_file(&file, artifact).is_ok() {
-        return keep();
-    }
-    let part = at.join(format!("{}.part", artifact.name));
-    let mut last_err = String::from("no place to download it from");
-    for url in std::iter::once(&artifact.url).chain(artifact.mirrors.iter()) {
-        match download(url, &part, artifact.size).and_then(|_| verify_file(&part, artifact).map_err(|e| e.to_string())) {
-            Ok(()) => {
-                std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
-                return keep();
-            }
-            Err(err) => {
-                let _ = std::fs::remove_file(&part);
-                last_err = err;
-            }
-        }
-    }
-    Err(last_err)
+/// The channel the build in `at` is staged for, when one is: what is staged
+/// before channels were named is `stable`'s.
+fn staged_for(at: &Path) -> Option<String> {
+    let ready: serde_json::Value = serde_json::from_slice(&std::fs::read(at.join(READY_FILE)).ok()?).ok()?;
+    Some(ready["channel"].as_str().unwrap_or(pill_release::keys::STABLE_CHANNEL).to_owned())
+}
+
+/// Says of the build in `at` that it is staged for `channel`, and keeps the
+/// signed manifest it came by: [`READY_FILE`] last, once the rest is there. A
+/// build an earlier shell staged with no manifest gets its own here.
+fn say_staged(at: &Path, channel: &str, artifact: &Artifact, version: &str, signed: &Signed) -> Result<(), pill_release::Error> {
+    keep_private(&at.join(MANIFEST_FILE), &signed.manifest)?;
+    keep_private(&at.join(SIGNATURE_FILE), signed.signature.as_bytes())?;
+    let ready = serde_json::json!({ "version": version, "channel": channel, "name": artifact.name, "sha256": artifact.sha256, "size": artifact.size });
+    keep_private(&at.join(READY_FILE), ready.to_string().as_bytes())
 }
 
 /// A staged build, checked and ready to be swapped in.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Staged {
-    pub version: String,
-    pub file: PathBuf,
-    pub sha256: String,
+struct Staged {
+    version: String,
+    file: PathBuf,
+    sha256: String,
 }
 
-/// A staged build of `channel` newer than this one for this system, checked
-/// again before it is used: the manifest kept beside it is signed by the
-/// channel's root as `state` holds it now, and the build is the one that
-/// manifest names, byte for byte. What `ready.json` says only finds them. A
-/// build staged for another channel (before a switch of tracks) is never
-/// swapped in, nor is one with no manifest (a shell before this one staged it;
-/// the next check keeps one).
-pub fn staged(data: &Path, channel: &str, state: &TrustState, os: &str, arch: &str) -> Option<Staged> {
-    let mut best: Option<(Version, Staged)> = None;
-    for entry in std::fs::read_dir(folder(data)).ok()?.flatten() {
+/// The newest staged build of `channel` past `current`, for this system, that
+/// `takes` says yes to, checked again before it is used: the manifest kept
+/// beside it is signed by the channel's root as `state` holds it now, and the
+/// build is the one that manifest names, byte for byte. What `ready.json` says
+/// only finds them. A build staged for another channel (before a switch of
+/// tracks) is never swapped in, nor is one with no manifest (a shell before
+/// this one staged it; downloaded again, it is found whole and gets one).
+fn staged(data: &Path, channel: &str, current: &str, state: &TrustState, os: &str, arch: &str, takes: impl Fn(&Version) -> bool) -> Option<Staged> {
+    let own = Version::parse(current).ok();
+    let mut found: Vec<(Version, Staged, Artifact)> = std::fs::read_dir(folder(data))
+        .ok()?
+        .flatten()
         // A folder itself, never a link to one.
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let at = entry.path();
-        let read = |name: &str| std::fs::read(at.join(name)).ok();
-        let Some(ready) = read("ready.json").and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()) else { continue };
-        if ready["channel"].as_str().unwrap_or(pill_release::keys::STABLE_CHANNEL) != channel {
-            continue;
-        }
-        let (Some(bytes), Some(signature)) = (read(MANIFEST_FILE), read(SIGNATURE_FILE).and_then(|sig| String::from_utf8(sig).ok())) else { continue };
-        let Ok(manifest) = state.verify_pinned(channel, &bytes, &[signature]) else { continue };
-        let Ok(version) = Version::parse(&manifest.version) else { continue };
-        if entry.file_name().to_str() != Some(&manifest.version) || Version::parse(current()).is_ok_and(|now| version <= now) {
-            continue;
-        }
-        let Some(artifact) = pick(&manifest, os, arch) else { continue };
-        if artifact.name.contains(['/', '\\']) {
-            continue;
-        }
-        let file = at.join(&artifact.name);
-        if best.as_ref().is_some_and(|(b, _)| version <= *b) || verify_file(&file, artifact).is_err() {
-            continue;
-        }
-        best = Some((version, Staged { version: manifest.version.clone(), file, sha256: artifact.sha256.clone() }));
-    }
-    best.map(|(_, staged)| staged)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let at = entry.path();
+            staged_for(&at).filter(|of| of == channel)?;
+            let signature = String::from_utf8(std::fs::read(at.join(SIGNATURE_FILE)).ok()?).ok()?;
+            let manifest = state.verify_pinned(channel, &std::fs::read(at.join(MANIFEST_FILE)).ok()?, &[signature]).ok()?;
+            let version = Version::parse(&manifest.version).ok().filter(|v| own.as_ref().is_none_or(|own| v > own) && takes(v))?;
+            if entry.file_name().to_str() != Some(&manifest.version) {
+                return None;
+            }
+            let artifact = pick(&manifest, os, arch).filter(|artifact| !artifact.name.contains(['/', '\\']))?.clone();
+            Some((version, Staged { version: manifest.version, file: at.join(&artifact.name), sha256: artifact.sha256.clone() }, artifact))
+        })
+        .collect();
+    // Newest first: a build is read whole to be checked, so no more than need be.
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().find(|(_, build, artifact)| verify_file(&build.file, artifact).is_ok()).map(|(_, build, _)| build)
 }
 
 /// What the swap replaces on this system, if the shell can replace itself.
@@ -371,44 +1307,175 @@ pub fn swap_target() -> Option<PathBuf> {
             let app = exe.parent()?.parent()?.parent()?.to_path_buf();
             app.extension().is_some_and(|e| e == "app").then_some(app)
         }
-        "linux" => std::env::var_os("APPIMAGE").map(PathBuf::from),
+        "linux" => own_appimage(std::env::var_os("APPIMAGE").as_deref(), std::env::var_os("APPDIR").as_deref(), std::env::current_exe().ok().as_deref()),
         _ => None,
     }
 }
 
-/// The helper that swaps after this process exits: `sh -c <script> pill-swap <pid> <tarball> <target> <stage dir> <sha-256> <requirement>`.
+/// The AppImage this program (`exe`) runs from: the file `$APPIMAGE` names,
+/// itself and never a link to it, when `exe` lies in the folder that AppImage
+/// is mounted at (`$APPDIR`). A Pill installed from a package and opened by
+/// another program's AppImage has that one's two variables, and is not in it:
+/// what they name is never Pill's to replace.
+fn own_appimage(appimage: Option<&OsStr>, appdir: Option<&OsStr>, exe: Option<&Path>) -> Option<PathBuf> {
+    let mount = mount_of(appdir)?.canonicalize().ok().filter(|mount| mount.parent().is_some())?;
+    if !exe?.canonicalize().ok()?.starts_with(mount) {
+        return None;
+    }
+    let app = Path::new(appimage?);
+    if !app.is_absolute() {
+        return None;
+    }
+    app.canonicalize().ok().filter(|app| app.is_file())
+}
+
+/// `$APPDIR`, when it names a folder an AppImage can be mounted at.
+fn mount_of(appdir: Option<&OsStr>) -> Option<&Path> {
+    appdir.map(Path::new).filter(|mount| mount.is_absolute() && mount.parent().is_some())
+}
+
+/// What an AppImage's own start says of itself, which is not so of a program
+/// it starts. `APPIMAGE_EXTRACT_AND_RUN` stays: it is the person's, on a
+/// system that cannot mount one, and the new app needs it as much.
+const APPIMAGE_VARS: [&str; 5] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "APPIMAGE_COMMAND"];
+
+/// How `vars` differ for a program that outlives this one's mount: each
+/// variable to set anew, or to drop. [`APPIMAGE_VARS`] go, and so does every
+/// entry of a list (`PATH`, `LD_LIBRARY_PATH`, `GTK_PATH`…, whichever the
+/// AppImage's start put its folders in) that lies in the mount, with the empty
+/// ones its joining left. Any other variable is as it was.
+fn outside_mount(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, Option<OsString>)> {
+    let vars: Vec<(OsString, OsString)> = vars.into_iter().collect();
+    let appdir = vars.iter().find(|(name, _)| name == "APPDIR").map(|(_, value)| value.as_os_str());
+    let mount = mount_of(appdir).map(Path::to_path_buf);
+    let real = mount.as_ref().and_then(|mount| mount.canonicalize().ok()).filter(|real| real.parent().is_some());
+    let inside = |entry: &Path| [&mount, &real].into_iter().flatten().any(|mount| entry.starts_with(mount));
+    let mut changed: Vec<(OsString, Option<OsString>)> = APPIMAGE_VARS.iter().map(|name| (OsString::from(name), None)).collect();
+    for (name, value) in vars {
+        if APPIMAGE_VARS.iter().any(|own| name == *own) || !std::env::split_paths(&value).any(|entry| inside(&entry)) {
+            continue;
+        }
+        let kept: Vec<PathBuf> = std::env::split_paths(&value).filter(|entry| !entry.as_os_str().is_empty() && !inside(entry)).collect();
+        changed.push((name, std::env::join_paths(kept).ok().filter(|kept| !kept.is_empty())));
+    }
+    changed
+}
+
+/// On Linux, has `command` run as it would outside this app's AppImage: with
+/// none of its variables or folders, and from beside `target`. The mount is
+/// gone once Pill has ended, and what still reads its libraries, or stands in
+/// it, fails then.
+fn leave_mount(command: &mut std::process::Command, target: &Path, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+    if this_os() != "linux" {
+        return;
+    }
+    for (name, value) in outside_mount(vars) {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    command.current_dir(target.parent().filter(|dir| dir.is_dir()).unwrap_or(Path::new("/")));
+}
+
+/// Beside a staged build the swap could not put in place, until Pill has said
+/// so ([`UpdaterService::take_staged`]).
+const SWAP_FAILED: &str = "swap-failed";
+
+/// In [`folder`], the version of a build the swap refused and dropped, until
+/// Pill has said so ([`UpdaterService::take_staged`]).
+const SWAP_REFUSED: &str = "swap-refused";
+
+/// The helper that swaps after this process exits: `sh -c <script> pill-swap <pid> <tarball> <target> <stage dir> <sha-256> <requirement> <relaunch>`.
 /// The old app is kept as `.<name>.pill-old` beside the new one, for
 /// [`settle`] to drop once the new one has come up, or to put back.
 ///
 /// The tarball is checked again as it is unpacked (the wait for the exit may
 /// be long), and the new app, in the place it is renamed from, against the
 /// code requirement when there is one ([`requirement_for`]). A build that
-/// fails either is dropped, the app left as it is; the next check stages anew.
-/// The requirement is an argument of its own: it starts with the `=` that says
-/// it is one and not a file, and `-R=` would add another, which `codesign`
-/// cannot read, so no signed app would ever be swapped in.
+/// fails either is dropped, the app left as it is; the next check offers it
+/// anew. The requirement is an argument of its own: it starts with the `=`
+/// that says it is one and not a file, and `-R=` would add another, which
+/// `codesign` cannot read, so no signed app would ever be swapped in.
+///
+/// It waits a minute at most for the app to exit, and touches nothing of one
+/// that still runs. Whatever fails, an app is left at `target`: the old one
+/// until the new one is whole beside it, and again if the last rename fails.
+/// With `relaunch` `1` the app there is opened in every case, so a person who
+/// pressed "Restart to update" is never left with none.
 pub const SWAP_SCRIPT: &str = r#"set -eu
-pid="$1" tarball="$2" target="$3" stage="$4" sum="$5" requirement="$6"
-while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+pid="$1" tarball="$2" target="$3" stage="$4" sum="$5" requirement="$6" relaunch="${7:-0}"
+dir="$(dirname "$target")"
+old="$dir/.$(basename "$target").pill-old"
+swap="$dir/.pill-swap.$$"
+gone=0
+finish() {
+  code=$?
+  trap - EXIT
+  set +e
+  if [ "$code" -ne 0 ]; then
+    rm -rf "$swap" "$stage/unpacked"
+    [ -d "$stage" ] && : >"$stage/swap-failed"
+  fi
+  if [ "$relaunch" = "1" ] && [ "$gone" = "1" ] && [ -e "$target" ]; then
+    case "$target" in
+      *.app) open -n "$target" >/dev/null 2>&1 ;;
+      *) [ -x "$target" ] && { "$target" </dev/null >/dev/null 2>&1 & } ;;
+    esac
+  fi
+  exit "$code"
+}
+trap finish EXIT
+refuse() {
+  rm -rf "$stage"
+  basename "$stage" >"$(dirname "$stage")/swap-refused" || :
+  exit 1
+}
+tries=0
+while kill -0 "$pid" 2>/dev/null; do
+  tries=$((tries + 1))
+  [ "$tries" -le 300 ] || exit 1
+  sleep 0.2
+done
+gone=1
 got="$({ shasum -a 256 "$tarball" 2>/dev/null || sha256sum "$tarball"; } | cut -d ' ' -f 1)"
-[ -n "$sum" ] && [ "$got" = "$sum" ] || { rm -rf "$stage"; exit 1; }
-rm -rf "$stage/unpacked" && mkdir -p "$stage/unpacked"
+[ -n "$sum" ] && [ "$got" = "$sum" ] || refuse
+rm -rf "$stage/unpacked"
+mkdir -p "$stage/unpacked"
 tar -xzf "$tarball" -C "$stage/unpacked"
 new="$stage/unpacked/$(basename "$target")"
 [ -e "$new" ] || new="$(find "$stage/unpacked" -maxdepth 2 \( -name '*.app' -o -name '*.AppImage' \) | head -n 1)"
 [ -n "$new" ] && [ -e "$new" ] || exit 1
-dir="$(dirname "$target")"
-old="$dir/.$(basename "$target").pill-old"
-swap="$dir/.pill-swap.$$"
-rm -rf "$swap" "$old" && cp -R "$new" "$swap"
+rm -rf "$swap"
+if ! { [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/ditto ] && /usr/bin/ditto "$new" "$swap"; }; then
+  rm -rf "$swap"
+  cp -pPR "$new" "$swap"
+fi
 if [ -n "$requirement" ] && ! /usr/bin/codesign --verify --deep --strict -R "$requirement" "$swap" 2>/dev/null; then
-  rm -rf "$swap" "$stage"
+  refuse
+fi
+case "$target" in
+  *.app) ;;
+  *) chmod 755 "$swap" ;;
+esac
+rm -rf "$old"
+mv "$target" "$old"
+if ! mv "$swap" "$target"; then
+  mv "$old" "$target"
   exit 1
 fi
-mv "$target" "$old"
-mv "$swap" "$target"
-rm -rf "$stage"
+# In place: what is left of the staging is no failure of the swap.
+rm -rf "$stage" || :
 "#;
+
+/// [`SWAP_SCRIPT`], to put `build` in once the process `pid` has ended.
+fn swap_command(pid: u32, build: &Staged, target: &Path, stage: &Path, requirement: &str, relaunch: bool) -> std::process::Command {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.arg("-c").arg(SWAP_SCRIPT).arg("pill-swap").arg(pid.to_string()).arg(&build.file).arg(target).arg(stage).arg(&build.sha256).arg(requirement).arg(if relaunch { "1" } else { "0" });
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    leave_mount(&mut command, target, std::env::vars_os());
+    command
+}
 
 /// The bundle's identifier (`tauri.conf.json`), as its signature names it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -485,6 +1552,10 @@ pub fn settle(target: &Path, came_up: bool) -> Result<(), String> {
 
 /// Starts the app at `target` again, apart from this process.
 pub fn relaunch(target: &Path) -> Result<(), String> {
+    relaunch_command(target).spawn().map(|_| ()).map_err(|e| format!("{}: {e}", target.display()))
+}
+
+fn relaunch_command(target: &Path) -> std::process::Command {
     let mut command = if this_os() == "macos" {
         let mut c = std::process::Command::new("open");
         c.arg("-n").arg(target);
@@ -492,62 +1563,129 @@ pub fn relaunch(target: &Path) -> Result<(), String> {
     } else {
         std::process::Command::new(target)
     };
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    leave_mount(&mut command, target, std::env::vars_os());
     command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("{}: {e}", target.display()))
 }
 
-/// On quit: hands a staged build to the swap helper.
-pub fn apply_on_quit(data: &Path) {
-    let channel = match release_channel() {
-        Ok(channel) => channel,
-        Err(err) => {
-            eprintln!("pill-desktop: no staged build is applied: {err}");
-            return;
+/// On quit: hands the staged `build` to the swap helper, which waits for the
+/// process `pid`, with what the new app's signature is held to. Not known,
+/// nothing is swapped in, and the next launch says so. With `relaunch` the app
+/// opens again after; with nothing to hand over, it is opened as it is. The
+/// helper, once it has begun.
+fn apply_on_quit(data: &Path, build: Option<Staged>, target: Option<&Path>, requirement: impl Fn(&Path) -> Result<String, String>, relaunch: bool, pid: u32) -> Option<std::process::Child> {
+    let say = |line: String| crate::hub::say(data, &format!("shell update: {line}"));
+    let target = target?;
+    let swapping = build.and_then(|build| {
+        let stage = build.file.parent()?;
+        let begun = requirement(target).and_then(|requirement| swap_command(pid, &build, target, stage, &requirement, relaunch).spawn().map_err(|err| format!("could not start the swap: {err}")));
+        begun
+            .map_err(|err| {
+                say(format!("{} is not applied: {err}", build.version));
+                let _ = keep_private(&stage.join(SWAP_FAILED), b"");
+            })
+            .ok()
+    });
+    if relaunch && swapping.is_none() {
+        if let Err(err) = self::relaunch(target) {
+            say(format!("Pill did not open again: {err}"));
         }
-    };
-    let state = pill_release::keys::pinned_root_for(&channel).and_then(|pinned| TrustState::load_channel_with(&folder(data).join("trust.json"), &channel, &pinned));
-    let state = match state {
-        Ok(state) => state,
-        Err(err) => {
-            eprintln!("pill-desktop: no staged build is applied: {err}");
-            return;
-        }
-    };
-    let Some(Staged { version, file: tarball, sha256 }) = staged(data, &channel, &state, this_os(), this_arch()) else { return };
-    let Some(target) = swap_target() else {
-        eprintln!("pill-desktop: {version} is staged; this install is updated by its package manager");
-        return;
-    };
-    let Some(stage) = tarball.parent() else { return };
-    let requirement = match requirement_for(&target) {
-        Ok(requirement) => requirement,
-        Err(err) => {
-            eprintln!("pill-desktop: {version} is not applied: {err}");
-            return;
-        }
-    };
-    let spawned = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(SWAP_SCRIPT)
-        .arg("pill-swap")
-        .arg(std::process::id().to_string())
-        .arg(&tarball)
-        .arg(&target)
-        .arg(stage)
-        .arg(sha256)
-        .arg(requirement)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if let Err(err) = spawned {
-        eprintln!("pill-desktop: could not start the swap to {version}: {err}");
     }
+    swapping
+}
+
+/// Where the updater stands, told the main window as it moves.
+pub const STATE_EVENT: &str = "pill://updater-state";
+
+/// The page's commands: the main window's alone, on the hub's own origin.
+pub const COMMANDS: &[&str] = &["pill_updater_get_state", "pill_updater_check", "pill_updater_download", "pill_updater_cancel", "pill_updater_restart", "pill_updater_set_channel"];
+
+/// The updater, for the app's page in the main window and no other.
+fn for_caller(window: &WebviewWindow, app: &AppHandle) -> Result<Arc<UpdaterService>, String> {
+    let shell = app.state::<crate::Shell>();
+    let port = shell.workspace.port()?;
+    let url: Url = window.url().map_err(|_| "no page".to_owned())?;
+    if !crate::host_proof::is_allowed_caller(window.label(), &url, port) {
+        return Err("not allowed".into());
+    }
+    Ok(shell.updater.clone())
+}
+
+/// `work` off the main thread: it reads a build whole, or waits on the network.
+async fn apart<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|_| "not done".to_owned())?
+}
+
+#[tauri::command]
+pub async fn pill_updater_get_state(window: WebviewWindow, app: AppHandle) -> Result<UpdaterState, String> {
+    Ok(for_caller(&window, &app)?.state())
+}
+
+/// `channel`: one of [`pill_release::keys::CHANNELS`], never an address.
+#[tauri::command]
+pub async fn pill_updater_check(window: WebviewWindow, app: AppHandle, channel: Option<String>) -> Result<UpdaterState, String> {
+    let updater = for_caller(&window, &app)?;
+    apart(move || updater.check(channel.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn pill_updater_download(window: WebviewWindow, app: AppHandle) -> Result<UpdaterState, String> {
+    let updater = for_caller(&window, &app)?;
+    apart(move || updater.download()).await
+}
+
+#[tauri::command]
+pub async fn pill_updater_cancel(window: WebviewWindow, app: AppHandle) -> Result<UpdaterState, String> {
+    Ok(for_caller(&window, &app)?.cancel())
+}
+
+/// Quits as the Menu Bar's Quit does, so the hub drains and the lock is let
+/// go first (`main.rs`, `RunEvent::Exit`); the helper opens Pill again.
+#[tauri::command]
+pub async fn pill_updater_restart(window: WebviewWindow, app: AppHandle) -> Result<UpdaterState, String> {
+    let updater = for_caller(&window, &app)?;
+    let (state, quit) = apart(move || updater.ready_to_restart()).await?;
+    if quit {
+        crate::tray::quitting(&app);
+        app.exit(0);
+    }
+    Ok(state)
+}
+
+#[tauri::command]
+pub async fn pill_updater_set_channel(window: WebviewWindow, app: AppHandle, channel: String) -> Result<UpdaterState, String> {
+    let updater = for_caller(&window, &app)?;
+    apart(move || updater.set_channel(&channel)).await
+}
+
+/// The IPC the page in the main window gets for this, and nothing else: the
+/// commands above and hearing [`STATE_EVENT`], for exactly
+/// `http://127.0.0.1:<port>`.
+pub fn capability(port: u16) -> String {
+    let mut permissions: Vec<String> = COMMANDS.iter().map(|c| format!("allow-{}", c.replace('_', "-"))).collect();
+    permissions.push("core:event:allow-listen".into());
+    permissions.push("core:event:allow-unlisten".into());
+    serde_json::json!({
+        "identifier": format!("updater-{port}"),
+        "description": "The app's page in the main window may look for, download and install the desktop app's own update.",
+        "local": false,
+        "remote": { "urls": [crate::script::origin(port)] },
+        "windows": [MAIN],
+        "permissions": permissions,
+    })
+    .to_string()
+}
+
+/// Gives the page these commands, once per port.
+pub fn allow_ipc<R: Runtime>(app: &AppHandle<R>, port: u16) -> Result<(), String> {
+    static ALLOWED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    let mut allowed = lock(&ALLOWED);
+    if allowed.contains(&port) {
+        return Ok(());
+    }
+    app.add_capability(capability(port)).map_err(|e| format!("the updater capability: {e}"))?;
+    allowed.push(port);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -599,7 +1737,7 @@ mod tests {
         let agent = release_user_agent(current());
         assert!(agent.starts_with("pill-desktop/"), "{agent}");
         assert!(Version::parse(agent.trim_start_matches("pill-desktop/")).is_ok(), "{agent}");
-        let _ = super::agent();
+        let _ = Source::default().agent();
     }
 
     /// Only a value `pill-hub` reads as 0 turns the shell's checks off.
@@ -673,11 +1811,17 @@ mod tests {
     }
 
     #[test]
-    fn a_check_is_due_once_a_day() {
+    fn a_check_is_due_every_hour_and_five_minutes_after_one_that_failed() {
         assert!(due(None, 100));
         assert!(!due(Some(100), 100 + EVERY - 1));
         assert!(due(Some(100), 100 + EVERY));
         assert!(due(Some(500), 100), "a clock that went back");
+        assert_eq!((EVERY, RETRY_ON_ERROR_SECS), (3_600, 300));
+        // One that failed since is tried again sooner, whenever the last good one was.
+        assert!(!look_due(Some(100), Some(200), 200 + RETRY_ON_ERROR_SECS - 1));
+        assert!(look_due(Some(100), Some(200), 200 + RETRY_ON_ERROR_SECS));
+        assert!(look_due(None, Some(200), 100), "a clock that went back");
+        assert!(look_due(None, None, 100) && !look_due(Some(100), None, 101));
     }
 
     #[test]
@@ -692,8 +1836,9 @@ mod tests {
         // Older than the shell: refused as a downgrade, never staged.
         let err = decide(&state, "stable", &bytes, &sig, now, "0.4.0", "linux", "x86_64").unwrap_err();
         assert_eq!(err.code(), "downgrade");
-        // Newer, but no build for this system.
-        assert!(decide(&state, "stable", &bytes, &sig, now, "0.2.0", "linux", "aarch64").is_err());
+        // Newer, but no build for this system: known, and no failure.
+        let (_, d) = decide(&state, "stable", &bytes, &sig, now, "0.2.0", "linux", "aarch64").unwrap();
+        assert_eq!(d, Decision::NoArtifact { version: "0.3.0".into() });
     }
 
     #[test]
@@ -914,10 +2059,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A build staged as [`stage`] leaves it: `body` under a manifest of `channel` signed by `key`.
+    /// A build staged as [`UpdaterService::fetch_part`] leaves it: `body` under a manifest of `channel` signed by `key`.
     fn put(data: &Path, version: &str, channel: &str, key: &str, body: &[u8]) -> PathBuf {
         let at = folder(data).join(version);
-        std::fs::create_dir_all(&at).unwrap();
+        std::fs::create_dir_all(folder(data)).unwrap();
+        crate::files_native::ensure_private_dir(&at).unwrap();
         let name = format!("pill-desktop-v{version}-linux-x86_64.tar.gz");
         std::fs::write(at.join(&name), body).unwrap();
         let mut build = artifact(&name, "linux", "x86_64", "desktop");
@@ -926,9 +2072,7 @@ mod tests {
         let mut m = manifest(version, 1, vec![build.clone()]);
         m.channel = channel.into();
         let (bytes, sig) = signed(&m, key);
-        // Downloaded already: nothing is fetched.
-        std::fs::write(at.join("ready.json"), "{}").unwrap();
-        stage(&folder(data), channel, version, &build, &Signed { manifest: &bytes, signature: &sig }).unwrap();
+        say_staged(&at, channel, &build, version, &Signed { manifest: bytes, signature: sig }).unwrap();
         at.join(name)
     }
 
@@ -940,7 +2084,7 @@ mod tests {
         let mut redpill_root = test::root();
         redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }];
         state.set_channel_root("redpill", redpill_root).unwrap();
-        let on = |channel: &str| staged(&data, channel, &state, "linux", "x86_64");
+        let on = |channel: &str| staged(&data, channel, current(), &state, "linux", "x86_64", |_| true);
         assert_eq!(on("stable"), None, "nothing staged");
 
         let good = put(&data, "99.0.0", "stable", "primary", b"good");
@@ -964,7 +2108,7 @@ mod tests {
         let best = on("stable").unwrap();
         assert_eq!((best.version.as_str(), &best.file), ("99.0.0", &good));
         assert_eq!(best.sha256, pill_release::trust::sha256_file(&good).unwrap());
-        assert_eq!(staged(&data, "stable", &state, "linux", "aarch64"), None, "another system's");
+        assert_eq!(staged(&data, "stable", current(), &state, "linux", "aarch64", |_| true), None, "another system's");
         #[cfg(unix)]
         {
             // A link in a version's place is not looked through.
@@ -1032,5 +2176,1169 @@ mod tests {
         }
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["identifier"], IDENTIFIER);
+    }
+
+    /// Where a test's releases are had from: its own server on loopback,
+    /// signed with the test keys.
+    #[derive(Clone)]
+    pub struct Mirror {
+        pub base: String,
+        pub root: pill_release::Root,
+        /// What the new app's signature is held to: nothing, unless a test says.
+        pub requirement: Result<String, String>,
+    }
+
+    fn mirror(base: String) -> Mirror {
+        Mirror { base, root: test::root(), requirement: Ok(String::new()) }
+    }
+
+    /// What the server answers a path with.
+    #[derive(Clone)]
+    enum Answer {
+        Whole(Vec<u8>),
+        /// In pieces, a moment between them.
+        Slowly(Vec<u8>),
+        /// Its length said, and the line cut half way.
+        Cut(Vec<u8>),
+    }
+
+    #[derive(Clone, Default)]
+    struct Server {
+        paths: Arc<Mutex<std::collections::HashMap<String, Answer>>>,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Server {
+        /// Served until the test's process ends.
+        fn start() -> (Server, Source) {
+            let server = Server::default();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let serving = server.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let server = serving.clone();
+                    std::thread::spawn(move || server.answer(stream));
+                }
+            });
+            (server, Source { test: Some(mirror(base)) })
+        }
+
+        fn answer(&self, mut stream: std::net::TcpStream) {
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte) {
+                    Ok(1) => head.push(byte[0]),
+                    _ => return,
+                }
+            }
+            let path = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_owned();
+            lock(&self.asked).push(path.clone());
+            let Some(answer) = lock(&self.paths).get(&path).cloned() else {
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                return;
+            };
+            let (Answer::Whole(body) | Answer::Slowly(body) | Answer::Cut(body)) = &answer;
+            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes());
+            match &answer {
+                Answer::Whole(body) => drop(stream.write_all(body)),
+                Answer::Cut(body) => drop(stream.write_all(&body[..body.len() / 2])),
+                Answer::Slowly(body) => {
+                    for piece in body.chunks(CHUNK) {
+                        if stream.write_all(piece).is_err() {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                }
+            }
+        }
+
+        fn put(&self, path: &str, answer: Answer) {
+            lock(&self.paths).insert(path.to_owned(), answer);
+        }
+
+        /// How many times `path` was asked for.
+        fn asked(&self, path: &str) -> usize {
+            lock(&self.asked).iter().filter(|p| *p == path).count()
+        }
+
+        /// `version` as `channel`'s newest, signed: its desktop build for
+        /// this system when there is one, at `/build.tar.gz`.
+        fn publish(&self, source: &Source, channel: &str, version: &str, seq: u64, build: Option<&[u8]>) {
+            self.publish_until(source, channel, version, seq, build, now_secs() + 86_400);
+        }
+
+        fn publish_until(&self, source: &Source, channel: &str, version: &str, seq: u64, build: Option<&[u8]>, expires_at: u64) {
+            let base = &source.test.as_ref().unwrap().base;
+            let artifacts = build
+                .map(|build| {
+                    // A name of its own: tests run side by side.
+                    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    let at = std::env::temp_dir().join(format!("pill-desktop-sha-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+                    std::fs::write(&at, build).unwrap();
+                    let sha256 = pill_release::trust::sha256_file(&at).unwrap();
+                    std::fs::remove_file(&at).unwrap();
+                    let name = format!("pill-desktop-v{version}-{}-{}.tar.gz", this_os(), this_arch());
+                    Artifact { name, os: this_os().into(), arch: this_arch().into(), kind: "desktop".into(), sha256, size: build.len() as u64, url: format!("{base}/build.tar.gz"), mirrors: vec![] }
+                })
+                .into_iter()
+                .collect();
+            let mut m = manifest(version, seq, artifacts);
+            (m.channel, m.published_at, m.expires_at, m.notes) = (channel.into(), now_secs() - 60, expires_at, "## Calmer updates".into());
+            let (bytes, sig) = signed(&m, "primary");
+            self.put(&format!("/channels/{channel}.json"), Answer::Whole(bytes));
+            self.put(&format!("/channels/{channel}.json.sig"), Answer::Whole(sig.into_bytes()));
+        }
+    }
+
+    /// A folder of the test's own, gone with it.
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("pill-updater-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("data")).unwrap();
+            std::fs::create_dir_all(dir.join("Applications")).unwrap();
+            Scratch(dir)
+        }
+        fn data(&self) -> PathBuf {
+            self.0.join("data")
+        }
+        /// `0.1.0`, installed.
+        fn app(&self) -> PathBuf {
+            let app = self.0.join("Applications/Pill.app");
+            if !app.exists() {
+                self.program(&app, "0.1.0");
+            }
+            app
+        }
+        /// A `Pill.app` whose program says, when it runs, which version ran.
+        fn program(&self, app: &Path, version: &str) {
+            let bin = app.join("Contents/MacOS");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(app.join("Contents/version"), version).unwrap();
+            let ran = self.0.join("ran");
+            std::fs::write(bin.join("pill-desktop"), format!("#!/bin/sh\necho {version} >>'{}'\n", ran.display())).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(bin.join("pill-desktop"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        /// The signed build of `version`: a `Pill.app` with a few megabytes
+        /// that do not compress in it.
+        fn build(&self, version: &str) -> Vec<u8> {
+            let pack = self.0.join(format!("pack-{version}"));
+            self.program(&pack.join("Pill.app"), version);
+            let mut x: u32 = 7;
+            let noise: Vec<u8> = (0..3_000_000u32)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x as u8
+                })
+                .collect();
+            std::fs::write(pack.join("Pill.app/Contents/noise"), noise).unwrap();
+            let tarball = self.0.join(format!("{version}.tar.gz"));
+            assert!(std::process::Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&pack).arg("Pill.app").status().unwrap().success());
+            std::fs::read(&tarball).unwrap()
+        }
+        fn service(&self, source: &Source) -> Arc<UpdaterService> {
+            Arc::new(UpdaterService::of(&self.data(), "0.1.0", Some(self.app()), source.clone(), None))
+        }
+        fn parts(&self) -> usize {
+            let folders = std::fs::read_dir(folder(&self.data())).into_iter().flatten().flatten().filter(|e| e.path().is_dir());
+            folders.flat_map(|e| std::fs::read_dir(e.path()).unwrap().flatten()).filter(|f| f.path().extension().is_some_and(|x| x == "part")).count()
+        }
+        fn version(&self) -> String {
+            std::fs::read_to_string(self.app().join("Contents/version")).unwrap()
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Every state told, in order.
+    fn heard(service: &UpdaterService) -> Arc<Mutex<Vec<UpdaterState>>> {
+        let all: Arc<Mutex<Vec<UpdaterState>>> = Arc::default();
+        let to = all.clone();
+        service.on_state(move |state| lock(&to).push(state.clone()));
+        all
+    }
+
+    fn until(what: &str, mut so: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !so() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn settled(service: &UpdaterService) -> UpdaterState {
+        until("the download settles", || !matches!(service.state().phase, Phase::Downloading | Phase::Verifying));
+        service.state()
+    }
+
+    /// The helper run as at a quit: `app` stands in for the app that is still
+    /// running, `path` first on its PATH.
+    #[cfg(unix)]
+    fn swapped(pid: u32, build: &Staged, target: &Path, relaunch: bool, path: &Path) -> std::process::ExitStatus {
+        let path = format!("{}:{}", path.display(), std::env::var("PATH").unwrap());
+        swap_command(pid, build, target, build.file.parent().unwrap(), "", relaunch).env("PATH", path).status().unwrap()
+    }
+
+    /// `open`, as macOS has it, for a bundle whose program can run here.
+    #[cfg(unix)]
+    fn tools(scratch: &Scratch) -> PathBuf {
+        let bin = scratch.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::test_programs::write_program(&bin.join("open"), "#!/bin/sh\n[ \"$1\" = -n ] || exit 2\nexec \"$2/Contents/MacOS/pill-desktop\"\n");
+        bin
+    }
+
+    #[cfg(unix)]
+    fn gone_pid() -> u32 {
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        gone.id()
+    }
+
+    /// The whole way, against a server of its own and a signed build: a look
+    /// that fails, one that finds it, a download stopped and taken up again,
+    /// a staged build tampered with, the swap and Pill opened again, and the
+    /// new one kept or the old one put back.
+    #[cfg(unix)]
+    #[test]
+    fn an_update_goes_from_a_failed_look_to_the_new_app_running() {
+        let scratch = Scratch::new("e2e");
+        let (server, source) = Server::start();
+        let service = scratch.service(&source);
+        let heard = heard(&service);
+        let last_check = folder(&scratch.data()).join("last-check");
+        assert_eq!(service.state(), UpdaterState { current_version: "0.1.0".into(), channel: "stable".into(), channel_pinned: false, install_mode: InstallMode::SelfUpdate, phase: Phase::Idle, version: None, published_at: None, notes: None, bytes_done: None, bytes_total: None, checked_at: None, error_code: None });
+
+        // Nothing published: the look fails, and is no look.
+        let state = service.check(None).unwrap();
+        assert_eq!((state.phase, state.error_code, state.checked_at), (Phase::Error, Some("fetch_failed"), None));
+        assert!(!last_check.exists(), "a look that failed is not kept as one");
+
+        // Published: found by the next look, at once.
+        let build = scratch.build("0.2.0");
+        server.put("/build.tar.gz", Answer::Slowly(build.clone()));
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        lock(&heard).clear();
+        let state = service.check(None).unwrap();
+        assert_eq!((state.phase, state.version.as_deref(), state.error_code), (Phase::Available, Some("0.2.0"), None));
+        assert_eq!((state.bytes_total, state.notes.as_deref()), (Some(build.len() as u64), Some("## Calmer updates")));
+        assert!(state.published_at.is_some() && state.checked_at.is_some());
+        assert!(last_check.is_file(), "one that went through is");
+        assert_eq!(lock(&heard).iter().map(|s| s.phase).collect::<Vec<_>>(), [Phase::Checking, Phase::Available]);
+        assert_eq!(server.asked("/build.tar.gz"), 0, "nothing is downloaded until it is asked for");
+
+        // Taken, and stopped on the way: offered again, and nothing left of it.
+        lock(&heard).clear();
+        assert_eq!(service.download().unwrap().phase, Phase::Downloading);
+        assert_eq!(service.download().unwrap().phase, Phase::Downloading, "asked again, it goes on");
+        until("half a megabyte", || service.state().bytes_done.is_some_and(|done| done > 500_000));
+        assert_eq!(service.check(None).unwrap().phase, Phase::Downloading, "no look in its way");
+        assert_eq!(service.cancel().phase, Phase::Available, "at once");
+        assert_eq!(service.state().error_code, None);
+        until("its part goes", || scratch.parts() == 0);
+        assert_eq!(service.state().phase, Phase::Available, "nothing of the one stopped comes after");
+        assert!(!folder(&scratch.data()).join("0.2.0/ready.json").exists());
+        assert_eq!(server.asked("/build.tar.gz"), 1);
+
+        // Taken again, whole: its bytes rise, it is checked, and it is ready.
+        lock(&heard).clear();
+        service.download().unwrap();
+        let state = settled(&service);
+        assert_eq!((state.phase, state.version.as_deref(), state.error_code), (Phase::Ready, Some("0.2.0"), None));
+        let states = lock(&heard).clone();
+        let bytes: Vec<u64> = states.iter().filter(|s| s.phase == Phase::Downloading).filter_map(|s| s.bytes_done).collect();
+        assert_eq!((bytes.first(), bytes.last()), (Some(&0), Some(&(build.len() as u64))), "{bytes:?}");
+        assert!(bytes.windows(2).all(|w| w[0] <= w[1]) && bytes.iter().filter(|b| **b > 0 && **b < build.len() as u64).count() >= 2, "it moves: {bytes:?}");
+        assert!(bytes.len() < 40, "and is not said for each chunk: {}", bytes.len());
+        let mut phases: Vec<Phase> = states.iter().map(|s| s.phase).collect();
+        phases.dedup();
+        assert_eq!(phases, [Phase::Downloading, Phase::Verifying, Phase::Ready]);
+        assert_eq!(scratch.parts(), 0);
+
+        // The staged build changed on the disk: Pill does not quit for it.
+        let staged = service.held("stable", |_| true).unwrap();
+        let tarball = staged.file.clone();
+        std::fs::write(&tarball, b"not what was signed").unwrap();
+        let (state, quit) = service.ready_to_restart().unwrap();
+        assert_eq!((state.phase, state.error_code, quit), (Phase::Error, Some("verify_failed"), false));
+        assert!(!service.relaunch.load(Ordering::SeqCst));
+        // Tried again, it is had afresh.
+        service.download().unwrap();
+        assert_eq!(settled(&service).phase, Phase::Ready);
+        assert_eq!(std::fs::read(&tarball).unwrap(), build);
+
+        // Opened anew meanwhile (another launch): ready from the disk alone.
+        let again = scratch.service(&source);
+        again.take_staged();
+        assert_eq!((again.state().phase, again.state().version.as_deref()), (Phase::Ready, Some("0.2.0")));
+
+        // Restart: said, and once.
+        let (state, quit) = service.ready_to_restart().unwrap();
+        assert_eq!((state.phase, quit), (Phase::Restarting, true));
+        assert!(!service.ready_to_restart().unwrap().1, "one quit");
+        assert_eq!(service.check(None).unwrap().phase, Phase::Restarting);
+        assert!(service.relaunch.load(Ordering::SeqCst));
+
+        // The helper waits for the app to end, swaps, and opens the new one.
+        let mut app = std::process::Command::new("sleep").arg("1").spawn().unwrap();
+        let pid = app.id();
+        let began = Instant::now();
+        let reaped = std::thread::spawn(move || app.wait().unwrap());
+        assert!(swapped(pid, &staged, &scratch.app(), true, &tools(&scratch)).success());
+        reaped.join().unwrap();
+        assert!(began.elapsed() >= Duration::from_millis(900), "it waited for the app to end");
+        assert_eq!(scratch.version(), "0.2.0");
+        let old = old_of(&scratch.app());
+        assert_eq!(std::fs::read_to_string(old.join("Contents/version")).unwrap(), "0.1.0", "the old one is kept");
+        assert!(!tarball.parent().unwrap().exists(), "what was staged goes");
+        let ran = scratch.0.join("ran");
+        until("the new app runs", || std::fs::read_to_string(&ran).is_ok_and(|t| t == "0.2.0\n"));
+        assert!(std::fs::read_dir(scratch.0.join("Applications")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".pill-swap")));
+
+        // On probation: it came up, and the old one goes; or it did not, and the old one is back.
+        assert!(on_probation(&scratch.app()).is_some());
+        let kept = scratch.0.join("kept");
+        assert!(std::process::Command::new("cp").arg("-R").arg(&old).arg(&kept).status().unwrap().success());
+        settle(&scratch.app(), true).unwrap();
+        assert!(on_probation(&scratch.app()).is_none());
+        assert_eq!(scratch.version(), "0.2.0");
+        std::fs::rename(&kept, &old).unwrap();
+        settle(&scratch.app(), false).unwrap();
+        assert_eq!(scratch.version(), "0.1.0");
+    }
+
+    /// An AppImage is one file, run as it is.
+    #[cfg(unix)]
+    #[test]
+    fn an_appimage_is_swapped_and_run_again() {
+        let scratch = Scratch::new("appimage");
+        let (stage, pack) = (scratch.0.join("stage"), scratch.0.join("pack"));
+        let (target, ran) = (scratch.0.join("Applications/Pill.AppImage"), scratch.0.join("ran"));
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::create_dir_all(&pack).unwrap();
+        for (at, version) in [(&target, "0.1.0"), (&pack.join("Pill.AppImage"), "0.2.0")] {
+            crate::test_programs::write_program(at, &format!("#!/bin/sh\necho {version} >>'{}'\n", ran.display()));
+        }
+        let tarball = stage.join("build.tar.gz");
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&pack).arg("Pill.AppImage").status().unwrap().success());
+        let build = Staged { version: "0.2.0".into(), sha256: pill_release::trust::sha256_file(&tarball).unwrap(), file: tarball };
+        assert!(swapped(gone_pid(), &build, &target, true, &scratch.0).success());
+        until("the new one runs", || std::fs::read_to_string(&ran).is_ok_and(|t| t == "0.2.0\n"));
+        assert!(old_of(&target).is_file());
+    }
+
+    /// Another program's AppImage is never taken for Pill's, and a link to
+    /// Pill's own is followed to the file it names.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_appimage_this_program_runs_from_is_replaced() {
+        let scratch = Scratch::new("own-appimage");
+        let at = |name: &str| scratch.0.canonicalize().unwrap().join(name);
+        for dir in ["mount/usr/bin", "mount-2/usr/bin", "share", "bin", "usr/bin"] {
+            std::fs::create_dir_all(at(dir)).unwrap();
+        }
+        for file in ["mount/usr/bin/pill-desktop", "mount-2/usr/bin/pill-desktop", "usr/bin/pill-desktop", "share/Pill.AppImage"] {
+            std::fs::write(at(file), "x").unwrap();
+        }
+        std::os::unix::fs::symlink(at("share/Pill.AppImage"), at("bin/pill")).unwrap();
+        std::os::unix::fs::symlink(at("mount"), at("mounted")).unwrap();
+        let own = |appimage: Option<&str>, appdir: Option<&str>, exe: &str| {
+            let (appimage, appdir) = (appimage.map(at), appdir.map(at));
+            own_appimage(appimage.as_deref().map(Path::as_os_str), appdir.as_deref().map(Path::as_os_str), Some(&at(exe)))
+        };
+        let (pill, exe) = (Some("share/Pill.AppImage"), "mount/usr/bin/pill-desktop");
+        assert_eq!(own(pill, Some("mount"), exe), Some(at("share/Pill.AppImage")));
+        assert_eq!(own(pill, Some("mounted"), exe), Some(at("share/Pill.AppImage")), "the mount named by a link");
+        assert_eq!(own(Some("bin/pill"), Some("mount"), exe), Some(at("share/Pill.AppImage")), "the file, not the link to it");
+        // Installed from a package, opened by another program's AppImage.
+        assert_eq!(own(pill, Some("mount"), "usr/bin/pill-desktop"), None);
+        assert_eq!(own(pill, Some("mount"), "mount-2/usr/bin/pill-desktop"), None, "a name that only begins the same");
+        // One of the two alone, one that is not there, or a folder.
+        assert_eq!(own(pill, None, exe), None);
+        assert_eq!(own(None, Some("mount"), exe), None);
+        assert_eq!(own(Some("share/gone.AppImage"), Some("mount"), exe), None);
+        assert_eq!(own(Some("share"), Some("mount"), exe), None);
+        assert_eq!(own(pill, Some("gone"), exe), None);
+        let (exe, pill) = (at(exe), at("share/Pill.AppImage"));
+        assert_eq!(own_appimage(Some(OsStr::new("Pill.AppImage")), Some(at("mount").as_os_str()), Some(&exe)), None, "a path from nowhere in particular");
+        // Everything lies in `/`: it is no mount.
+        for nowhere in ["/", "", "mount"] {
+            assert_eq!(own_appimage(Some(pill.as_os_str()), Some(OsStr::new(nowhere)), Some(&exe)), None, "{nowhere:?}");
+        }
+        assert_eq!(own_appimage(Some(pill.as_os_str()), Some(at("mount").as_os_str()), None), None);
+    }
+
+    /// What an AppImage's start (`AppRun`) leaves in the environment.
+    #[cfg(target_os = "linux")]
+    fn mounted(mount: &Path) -> Vec<(OsString, OsString)> {
+        let m = mount.display();
+        [
+            ("APPDIR", format!("{m}")),
+            ("APPIMAGE", "/home/a/Pill.AppImage".into()),
+            ("ARGV0", "Pill.AppImage".into()),
+            ("OWD", "/home/a".into()),
+            ("APPIMAGE_COMMAND", "pill".into()),
+            ("APPIMAGE_EXTRACT_AND_RUN", "1".into()),
+            ("PATH", format!("{m}/usr/bin/:{m}/usr/sbin/:/usr/local/bin:/usr/bin:/bin")),
+            ("LD_LIBRARY_PATH", format!("{m}/usr/lib/:{m}/usr/lib/x86_64-linux-gnu/:")),
+            ("XDG_DATA_DIRS", format!("{m}/usr/share/:/usr/local/share:/usr/share")),
+            ("GTK_PATH", format!("{m}//usr/lib/gtk-3.0:{m}-2/gtk-3.0:/usr/lib64/gtk-3.0")),
+            ("GSETTINGS_SCHEMA_DIR", format!("{m}/usr/share/glib-2.0/schemas")),
+            ("GDK_PIXBUF_MODULE_FILE", format!("{m}//usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache")),
+            ("GTK_IM_MODULE_FILE", format!("{m}//usr/lib/gtk-3.0/3.0.0/immodules.cache")),
+            ("LANG", "en_US.UTF-8".into()),
+            ("SAID", "a::b:".into()),
+        ]
+        .map(|(name, value)| (name.into(), value.into()))
+        .into()
+    }
+
+    /// A program started to outlive the AppImage has nothing of its mount, and
+    /// everything else as the person has it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_outlives_the_appimage_has_nothing_of_its_mount() {
+        let scratch = Scratch::new("mount-env");
+        let mount = scratch.0.join("mount");
+        std::fs::create_dir_all(&mount).unwrap();
+        let said: std::collections::BTreeMap<String, Option<String>> = outside_mount(mounted(&mount)).into_iter().map(|(name, value)| (name.into_string().unwrap(), value.map(|v| v.into_string().unwrap()))).collect();
+        let is = |name: &str| said[name].as_deref();
+        for gone in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "APPIMAGE_COMMAND", "LD_LIBRARY_PATH", "GSETTINGS_SCHEMA_DIR", "GDK_PIXBUF_MODULE_FILE", "GTK_IM_MODULE_FILE"] {
+            assert_eq!(is(gone), None, "{gone}");
+        }
+        assert_eq!(is("PATH"), Some("/usr/local/bin:/usr/bin:/bin"));
+        assert_eq!(is("XDG_DATA_DIRS"), Some("/usr/local/share:/usr/share"));
+        assert_eq!(is("GTK_PATH"), Some(format!("{}-2/gtk-3.0:/usr/lib64/gtk-3.0", mount.display()).as_str()), "another folder that begins the same");
+        for kept in ["APPIMAGE_EXTRACT_AND_RUN", "LANG", "SAID"] {
+            assert!(!said.contains_key(kept), "{kept} is as it was");
+        }
+        // Named by a link: both ways of saying it are the mount.
+        let link = scratch.0.join("mounted");
+        std::os::unix::fs::symlink(&mount, &link).unwrap();
+        let vars = [("APPDIR", link.display().to_string()), ("PATH", format!("{}/a:{}/b:/bin", link.display(), mount.canonicalize().unwrap().display()))];
+        assert!(outside_mount(vars.map(|(n, v)| (n.into(), v.into()))).contains(&("PATH".into(), Some("/bin".into()))));
+        // Not in an AppImage: only what names one goes, and no list is touched.
+        for appdir in [None, Some("/"), Some("")] {
+            let vars = appdir.map(|dir| ("APPDIR".into(), dir.into())).into_iter().chain([("PATH".into(), "/usr/bin::/bin".into())]);
+            assert_eq!(outside_mount(vars).len(), APPIMAGE_VARS.len(), "{appdir:?}");
+        }
+        // Both that Pill starts as it ends are started so.
+        let target = scratch.0.join("Applications/Pill.AppImage");
+        let build = Staged { version: "0.2.0".into(), file: scratch.0.join("b"), sha256: String::new() };
+        for command in [swap_command(1, &build, &target, &scratch.0, "", true), relaunch_command(&target)] {
+            assert!(APPIMAGE_VARS.iter().all(|name| command.get_envs().any(|(n, value)| n == *name && value.is_none())), "{:?}", command.get_program());
+            assert_eq!(command.get_current_dir(), target.parent());
+        }
+    }
+
+    /// The whole swap as an AppImage's Pill starts it, its mount gone by the
+    /// time the new one opens: from a link's real file, and run whatever its
+    /// mode was packed as.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_opens_again_outside_the_mount_it_left() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("mount-swap");
+        let (stage, pack, mount) = (scratch.0.join("stage"), scratch.0.join("pack"), scratch.0.join("mount"));
+        for dir in [&stage, &pack, &mount.join("usr/bin")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let (target, link, ran) = (scratch.0.join("Applications/Pill.AppImage"), scratch.0.join("pill"), scratch.0.join("ran"));
+        crate::test_programs::write_program(&target, "#!/bin/sh\nexit 1\n");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let new = pack.join("Pill.AppImage");
+        crate::test_programs::write_program(&new, &format!("#!/bin/sh\n{{ pwd; env; }} >'{0}.part' && mv '{0}.part' '{0}'\n", ran.display()));
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // The mount's own programs break once it is gone: none of them may be found.
+        crate::test_programs::write_program(&mount.join("usr/bin/tar"), "#!/bin/sh\nexit 9\n");
+        let tarball = stage.join("build.tar.gz");
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&pack).arg("Pill.AppImage").status().unwrap().success());
+        let build = Staged { version: "0.2.0".into(), sha256: pill_release::trust::sha256_file(&tarball).unwrap(), file: tarball };
+        let vars = mounted(&mount);
+        let real = link.canonicalize().unwrap();
+        let mut command = swap_command(gone_pid(), &build, &real, &stage, "", true);
+        // These alone: what the new one writes down is never the environment of whoever runs the tests.
+        command.env_clear().envs(vars.clone()).current_dir(&mount);
+        leave_mount(&mut command, &real, vars);
+        let mut helper = command.spawn().unwrap();
+        std::fs::remove_dir_all(&mount).unwrap();
+        assert!(helper.wait().unwrap().success());
+        until("the new one runs", || ran.is_file());
+        let said = std::fs::read_to_string(&ran).unwrap();
+        let mut lines = said.lines();
+        assert_eq!(lines.next().map(Path::new), real.parent());
+        assert!(!said.contains(&format!("{}/", mount.display())), "{said}");
+        assert!(lines.clone().all(|line| !APPIMAGE_VARS.iter().any(|name| line.starts_with(&format!("{name}=")))), "{said}");
+        assert!(lines.clone().any(|line| line == "APPIMAGE_EXTRACT_AND_RUN=1") && lines.any(|line| line == "PATH=/usr/local/bin:/usr/bin:/bin"));
+        assert!(link.is_symlink() && old_of(&real).is_file(), "the link still names the app, and the old one is beside the file");
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+
+    /// Whatever the swap cannot do, an app is left there and opened again,
+    /// and Pill says so once.
+    #[cfg(unix)]
+    #[test]
+    fn a_swap_that_fails_leaves_the_old_app_there_and_says_so() {
+        let scratch = Scratch::new("swap-fails");
+        let (server, source) = Server::start();
+        let build = scratch.build("0.2.0");
+        server.put("/build.tar.gz", Answer::Whole(build.clone()));
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        let service = scratch.service(&source);
+        service.check(None).unwrap();
+        service.download().unwrap();
+        assert_eq!(settled(&service).phase, Phase::Ready);
+        let staged = service.held("stable", |_| true).unwrap();
+        let tarball = staged.file.clone();
+        let ran = scratch.0.join("ran");
+        let bin = tools(&scratch);
+
+        // The last rename fails: the old app is put back, and opened.
+        crate::test_programs::write_program(&bin.join("mv"), "#!/bin/sh\ncase \"$1\" in */.pill-swap.*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n");
+        assert!(!swapped(gone_pid(), &staged, &scratch.app(), true, &bin).success());
+        std::fs::remove_file(bin.join("mv")).unwrap();
+        assert_eq!(scratch.version(), "0.1.0");
+        assert!(on_probation(&scratch.app()).is_none());
+        until("the old app opens again", || std::fs::read_to_string(&ran).is_ok_and(|t| t == "0.1.0\n"));
+        assert!(std::fs::read_dir(scratch.0.join("Applications")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".pill-swap")));
+
+        // The next launch says so once, keeps saying it past a look in the background, and has it ready when tried again.
+        let next = scratch.service(&source);
+        next.take_staged();
+        assert_eq!((next.state().phase, next.state().error_code, next.state().version.as_deref()), (Phase::Error, Some("swap_failed"), Some("0.2.0")));
+        next.look(false);
+        assert_eq!((next.state().phase, next.state().error_code), (Phase::Error, Some("swap_failed")));
+        next.download().unwrap();
+        assert_eq!(settled(&next).phase, Phase::Ready);
+        assert_eq!(server.asked("/build.tar.gz"), 1, "what is on the disk is not had again");
+
+        // An app that never ends is not touched, nor a second one opened.
+        crate::test_programs::write_program(&bin.join("sleep"), "#!/bin/sh\nexit 0\n");
+        std::fs::remove_file(&ran).unwrap();
+        assert!(!swapped(std::process::id(), &staged, &scratch.app(), true, &bin).success());
+        assert_eq!(scratch.version(), "0.1.0");
+        assert!(tarball.is_file(), "it goes in another time");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!ran.exists());
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_release_or_a_build_is_a_code() {
+        let scratch = Scratch::new("faults");
+        let (server, source) = Server::start();
+        let service = scratch.service(&source);
+        let said = |s: UpdaterState| (s.phase, s.version, s.error_code);
+
+        // No one there: a port no test's server is ever given.
+        let nowhere = Source { test: Some(mirror("http://127.0.0.1:1".into())) };
+        assert_eq!(said(scratch.service(&nowhere).check(None).unwrap()), (Phase::Error, None, Some("offline")));
+
+        // Expired; signed by a key that is not the channel's.
+        server.publish_until(&source, "stable", "0.2.0", 2, None, now_secs() - 5);
+        assert_eq!(said(service.check(None).unwrap()), (Phase::Error, None, Some("expired")));
+        server.publish(&source, "stable", "0.2.0", 2, None);
+        server.put("/channels/stable.json.sig", Answer::Whole(signed(&manifest("0.2.0", 2, vec![]), "stranger").1.into_bytes()));
+        assert_eq!(said(service.check(None).unwrap()), (Phase::Error, None, Some("signature_invalid")));
+
+        // The command-line programs alone: calm, and named.
+        server.publish(&source, "stable", "0.2.0", 2, None);
+        assert_eq!(said(service.check(None).unwrap()), (Phase::Idle, Some("0.2.0".into()), Some("no_desktop_build")));
+        assert_eq!(said(service.download().unwrap()), (Phase::Idle, Some("0.2.0".into()), Some("no_desktop_build")), "nothing to download, and still said so");
+        server.put("/channels/stable.json", Answer::Whole(b"{".to_vec()));
+        assert_eq!(said(service.check(None).unwrap()), (Phase::Idle, Some("0.2.0".into()), Some("signature_invalid")), "a look that failed since changes nothing known");
+        // The version that runs, then one before it (Stable again after Redpill).
+        server.publish(&source, "stable", "0.1.0", 3, None);
+        assert_eq!(said(service.check(None).unwrap()), (Phase::Idle, None, None));
+        server.publish(&source, "stable", "0.0.9", 4, None);
+        assert_eq!(said(service.check(None).unwrap()), (Phase::Idle, None, Some("downgrade")));
+
+        // A build that is not what was signed: other bytes, too many of them, too few.
+        let build = vec![7u8; 200_000];
+        server.publish(&source, "stable", "0.2.0", 5, Some(&build));
+        assert_eq!(said(service.check(None).unwrap()), (Phase::Available, Some("0.2.0".into()), None));
+        for (answer, code) in [
+            (Answer::Whole(vec![8u8; 200_000]), "verify_failed"),
+            (Answer::Whole(vec![7u8; 900_000]), "verify_failed"),
+            (Answer::Cut(build.clone()), "fetch_failed"),
+            (Answer::Whole(vec![7u8; 1_000]), "fetch_failed"),
+        ] {
+            server.put("/build.tar.gz", answer);
+            service.download().unwrap();
+            assert_eq!(said(settled(&service)), (Phase::Error, Some("0.2.0".into()), Some(code)));
+            assert_eq!(scratch.parts(), 0);
+        }
+        // A download the network cut short is offered again by the next look, never one that was wrong.
+        service.look(false);
+        assert_eq!(service.state().phase, Phase::Available);
+        // The server gone since: what was found is still offered, and why the look failed is said beside it.
+        lock(&server.paths).clear();
+        assert_eq!(said(service.check(None).unwrap()), (Phase::Available, Some("0.2.0".into()), Some("fetch_failed")));
+        // In the background, not a word.
+        let before = service.check(None).unwrap();
+        service.look(false);
+        assert_eq!(service.state(), before);
+        // An older copy of the manifest than the one taken: a cache's, never said to be unsigned.
+        server.publish(&source, "stable", "0.2.0", 1, None);
+        assert_eq!(service.check(None).unwrap().error_code, Some("fetch_failed"));
+        assert_eq!(Failure::refused(&pill_release::Error::StaleSeq { got: 1, highest: 5 }).fault, Fault::FetchFailed);
+        // No room left on the disk, whichever file was being written.
+        for (code, fault) in [(if cfg!(unix) { 28 } else { 112 }, Fault::NoSpace), (5, Fault::FetchFailed)] {
+            let said = format!("/x/ready.json: {}", std::io::Error::from_raw_os_error(code));
+            assert_eq!(Failure::refused(&pill_release::Error::Io(said.clone())).fault, fault, "{said}");
+        }
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert_eq!(Failure::disk(Path::new("/x"), &full).fault, Fault::NoSpace);
+        #[cfg(unix)]
+        assert_eq!(Failure::disk(Path::new("/x"), &std::io::Error::from_raw_os_error(libc::ENOSPC)).fault, Fault::NoSpace);
+    }
+
+    #[test]
+    fn the_channel_picked_is_kept_and_the_environments_cannot_be_changed() {
+        let scratch = Scratch::new("channel");
+        let (server, source) = Server::start();
+        let build = vec![7u8; 100_000];
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build.clone()));
+        let service = scratch.service(&source);
+        service.check(None).unwrap();
+        service.download().unwrap();
+        assert_eq!(settled(&service).phase, Phase::Ready);
+
+        // Another channel: nothing of the last one's stays, and it is kept for the next launch.
+        let state = service.set_channel("redpill").unwrap();
+        assert_eq!((state.channel.as_str(), state.phase, state.version, state.checked_at), ("redpill", Phase::Idle, None, None));
+        assert_eq!(scratch.service(&source).state().channel, "redpill");
+        // And back: what was staged there is ready at once, its look the one it had.
+        let state = service.set_channel("stable").unwrap();
+        assert_eq!((state.phase, state.version.as_deref()), (Phase::Ready, Some("0.2.0")));
+        assert!(state.checked_at.is_some());
+        // Named with a look: looked at there.
+        assert_eq!(service.check(Some("redpill")).unwrap().error_code, Some("fetch_failed"));
+        assert_eq!(server.asked("/channels/redpill.json"), 1);
+
+        // No channel this build has a root for: refused, nothing moved. Never an address.
+        for bad in ["beta", "https://evil.example/stable", "../stable", ""] {
+            assert_eq!(service.set_channel(bad).unwrap_err(), "unknown_channel", "{bad}");
+            assert!(service.check(Some(bad)).is_err());
+        }
+        assert_eq!(service.state().channel, "redpill");
+        std::fs::write(folder(&scratch.data()).join(CHANNEL_FILE), "beta\n").unwrap();
+        assert_eq!(channel_of(&scratch.data(), None), ("stable".into(), false), "one no longer followed");
+
+        // The environment's: pinned, whatever is kept or asked.
+        let pinned = UpdaterService::of(&scratch.data(), "0.1.0", None, source.clone(), Some(" redpill "));
+        assert_eq!((pinned.state().channel.as_str(), pinned.state().channel_pinned), ("redpill", true));
+        assert_eq!(pinned.set_channel("stable").unwrap().channel, "redpill");
+        assert!(!channel_of(&scratch.data(), Some("  ")).1);
+        // One this build has no root for: never another's release in its place.
+        let unknown = UpdaterService::of(&scratch.data(), "0.1.0", None, source, Some("beta"));
+        assert_eq!(unknown.check(None).unwrap().error_code, Some("signature_invalid"));
+    }
+
+    /// The page is live from the first launch of a new version; the updater's
+    /// own loop only once that version has proved itself. A download begun
+    /// between the two is not the loop's to clean up.
+    #[test]
+    fn a_download_begun_before_the_loop_starts_is_not_swept_away() {
+        let scratch = Scratch::new("early");
+        let (server, source) = Server::start();
+        let build = vec![7u8; 3_000_000];
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Slowly(build));
+        let service = scratch.service(&source);
+        service.check(None).unwrap();
+        service.download().unwrap();
+        until("it began", || scratch.parts() == 1 && service.state().bytes_done.is_some_and(|done| done > 0));
+        service.start_with(true);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(scratch.parts(), 1, "its part is still there");
+        let state = settled(&service);
+        assert_eq!((state.phase, state.error_code), (Phase::Ready, None));
+        assert_eq!(server.asked("/build.tar.gz"), 1);
+    }
+
+    /// While a new version is on probation the one before it is all there is
+    /// to go back to: no restart and no quit puts another over it.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_goes_in_while_this_version_is_on_probation() {
+        let scratch = Scratch::new("probation");
+        let (server, source) = Server::start();
+        let build = scratch.build("0.2.0");
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build));
+        let service = scratch.service(&source);
+        let old = old_of(&scratch.app());
+        scratch.program(&old, "0.0.9");
+        service.check(None).unwrap();
+        service.download().unwrap();
+        assert_eq!(settled(&service).phase, Phase::Ready, "it may be downloaded meanwhile");
+        assert_eq!(service.ready_to_restart().unwrap_err(), UNPROVEN);
+        assert!(!service.relaunch.load(Ordering::SeqCst));
+        assert!(service.quitting_as(gone_pid()).is_none(), "nor at a quit");
+        assert_eq!(service.state().phase, Phase::Ready, "as ready as before");
+        assert_eq!(std::fs::read_to_string(old.join("Contents/version")).unwrap(), "0.0.9");
+        // Proved: it goes in at the quit.
+        settle(&scratch.app(), true).unwrap();
+        assert!(service.quitting_as(gone_pid()).unwrap().wait().unwrap().success());
+        assert_eq!(scratch.version(), "0.2.0");
+        // Put back and opened as this one ends: nothing goes in under it.
+        service.stand_down();
+        assert!(service.quitting_as(gone_pid()).is_none());
+    }
+
+    /// `version`, staged for `stable` by hand, whole and signed.
+    fn stage_by_hand(scratch: &Scratch, version: &str) -> PathBuf {
+        let at = folder(&scratch.data()).join(version);
+        std::fs::create_dir_all(&at).unwrap();
+        let file = at.join("build.tar.gz");
+        std::fs::write(&file, scratch.build(version)).unwrap();
+        let mut build = artifact("build.tar.gz", this_os(), this_arch(), "desktop");
+        (build.sha256, build.size) = (pill_release::trust::sha256_file(&file).unwrap(), std::fs::metadata(&file).unwrap().len());
+        let (manifest, signature) = signed(&manifest(version, 1, vec![build.clone()]), "primary");
+        say_staged(&at, "stable", &build, version, &Signed { manifest, signature }).unwrap();
+        at
+    }
+
+    /// What is staged is what was signed, or it is not used: a build and the
+    /// note beside it changed together, a manifest changed or gone, a trust
+    /// that cannot be read. Whole, only its manifest is had again.
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_build_is_held_to_the_manifest_it_was_signed_in() {
+        let scratch = Scratch::new("signed");
+        let (server, source) = Server::start();
+        let build = scratch.build("0.2.0");
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build.clone()));
+        let service = scratch.service(&source);
+        let ready = |asked: usize| {
+            service.check(None).unwrap();
+            service.download().unwrap();
+            assert_eq!(settled(&service).phase, Phase::Ready);
+            assert_eq!(server.asked("/build.tar.gz"), asked);
+        };
+        ready(1);
+        let at = folder(&scratch.data()).join("0.2.0");
+        let file = service.held("stable", |_| true).unwrap().file;
+        let refused = |what: &str| {
+            assert!(service.quitting_as(gone_pid()).is_none(), "{what}: not at a quit");
+            let (state, quit) = service.ready_to_restart().unwrap();
+            assert_eq!((state.phase, state.error_code, quit), (Phase::Error, Some("verify_failed"), false), "{what}");
+            let next = scratch.service(&source);
+            next.take_staged();
+            assert_eq!(next.state().phase, Phase::Idle, "{what}: nor offered by the next launch");
+            assert_eq!(scratch.version(), "0.1.0", "{what}");
+        };
+
+        // Another build, and the note beside it made to match.
+        std::fs::write(&file, b"another").unwrap();
+        let sum = pill_release::trust::sha256_file(&file).unwrap();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        std::fs::write(at.join(READY_FILE), serde_json::json!({ "version": "0.2.0", "channel": "stable", "name": name, "sha256": sum, "size": 7 }).to_string()).unwrap();
+        refused("another build");
+        ready(2);
+        // The manifest made to match it too, under the good signature.
+        let kept = std::fs::read_to_string(at.join(MANIFEST_FILE)).unwrap();
+        std::fs::write(at.join(MANIFEST_FILE), kept.replace("Calmer", "Louder")).unwrap();
+        refused("an edited manifest");
+        // The build is still what is signed: nothing of it is had again.
+        ready(2);
+        std::fs::remove_file(at.join(SIGNATURE_FILE)).unwrap();
+        refused("no signature");
+        ready(2);
+        // What is trusted cannot be read: nothing staged is used.
+        let trust = folder(&scratch.data()).join("trust.json");
+        let was = std::fs::read(&trust).unwrap();
+        std::fs::write(&trust, b"{").unwrap();
+        refused("no trust");
+        std::fs::write(&trust, was).unwrap();
+        ready(2);
+        assert!(service.quitting_as(gone_pid()).unwrap().wait().unwrap().success());
+        assert_eq!(scratch.version(), "0.2.0");
+    }
+
+    /// A build a shell before this one staged has no manifest beside it: never
+    /// put in as it is, and not downloaded twice.
+    #[test]
+    fn a_build_staged_before_manifests_were_kept_is_checked_and_not_had_again() {
+        let scratch = Scratch::new("earlier");
+        let (server, source) = Server::start();
+        let build = vec![7u8; 100_000];
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        let at = folder(&scratch.data()).join("0.2.0");
+        std::fs::create_dir_all(&at).unwrap();
+        let name = format!("pill-desktop-v0.2.0-{}-{}.tar.gz", this_os(), this_arch());
+        std::fs::write(at.join(&name), &build).unwrap();
+        let sum = pill_release::trust::sha256_file(&at.join(&name)).unwrap();
+        std::fs::write(at.join(READY_FILE), serde_json::json!({ "version": "0.2.0", "channel": "stable", "name": name, "sha256": sum }).to_string()).unwrap();
+        let service = scratch.service(&source);
+        service.take_staged();
+        assert_eq!(service.state().phase, Phase::Idle);
+        assert_eq!(service.check(None).unwrap().phase, Phase::Available);
+        service.download().unwrap();
+        assert_eq!(settled(&service).phase, Phase::Ready);
+        assert_eq!(server.asked("/build.tar.gz"), 0);
+        assert!(service.ready_to_restart().unwrap().1);
+    }
+
+    /// Every folder and file the updater makes, by its own hand, is this
+    /// user's alone, whatever an earlier shell left them as.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_updater_keeps_is_this_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("modes");
+        let (server, source) = Server::start();
+        let build = vec![7u8; 100_000];
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build));
+        let (dir, at) = (folder(&scratch.data()), folder(&scratch.data()).join("0.2.0"));
+        std::fs::create_dir_all(&at).unwrap();
+        for open in [&dir, &at] {
+            std::fs::set_permissions(open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        let service = scratch.service(&source);
+        service.check(None).unwrap();
+        service.download().unwrap();
+        assert_eq!(settled(&service).phase, Phase::Ready);
+        let file = service.held("stable", |_| true).unwrap().file;
+        service.set_channel("redpill").unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for private in [&dir, &at] {
+            assert_eq!(mode(private), 0o700, "{}", private.display());
+        }
+        for private in [file, at.join(READY_FILE), at.join(MANIFEST_FILE), at.join(SIGNATURE_FILE), dir.join("last-check"), dir.join(CHANNEL_FILE)] {
+            assert_eq!(mode(&private), 0o600, "{}", private.display());
+        }
+        // A link in the folder's place: nothing is written through it.
+        std::fs::rename(&dir, scratch.0.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(scratch.0.join("elsewhere"), &dir).unwrap();
+        service.set_channel("stable").unwrap_err();
+        assert_eq!(service.check(None).unwrap().error_code, Some("fetch_failed"));
+    }
+
+    /// A new app the old one's team did not sign is dropped, the old one left
+    /// as it is; and where that team cannot be read, nothing is begun. Either
+    /// way the next launch says so, and it is had again when asked.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_signed_by_another_team_is_refused_and_said_so() {
+        for (tag, requirement) in [("team", Ok(requirement_from("TeamIdentifier=AB12CD34EF").unwrap())), ("unread", Err("this app's own signature could not be read".to_owned()))] {
+            let begun = requirement.is_ok();
+            let scratch = Scratch::new(&format!("refused-{tag}"));
+            let (server, mut source) = Server::start();
+            source.test.as_mut().unwrap().requirement = requirement;
+            let build = scratch.build("0.2.0");
+            server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+            server.put("/build.tar.gz", Answer::Whole(build));
+            let service = scratch.service(&source);
+            service.check(None).unwrap();
+            service.download().unwrap();
+            assert_eq!(settled(&service).phase, Phase::Ready);
+            // Not signed here, and with no `codesign` (Linux) nothing says it is: refused all the same.
+            let helper = service.quitting_as(gone_pid());
+            assert_eq!(helper.is_some(), begun, "{tag}");
+            if let Some(mut helper) = helper {
+                assert!(!helper.wait().unwrap().success());
+            }
+            assert_eq!(scratch.version(), "0.1.0", "{tag}");
+            assert!(on_probation(&scratch.app()).is_none(), "{tag}");
+            assert_eq!(folder(&scratch.data()).join("0.2.0").exists(), !begun, "{tag}: what was refused is dropped");
+            assert!(std::fs::read_dir(scratch.0.join("Applications")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".pill-swap")));
+
+            let next = scratch.service(&source);
+            next.take_staged();
+            let said = |s: UpdaterState| (s.phase, s.version, s.error_code);
+            assert_eq!(said(next.state()), (Phase::Error, Some("0.2.0".into()), Some("swap_failed")), "{tag}");
+            next.look(false);
+            assert_eq!(said(next.state()), (Phase::Error, Some("0.2.0".into()), Some("swap_failed")), "{tag}: past a look in the background");
+            next.download().unwrap();
+            assert_eq!(settled(&next).phase, Phase::Ready, "{tag}");
+            assert_eq!(server.asked("/build.tar.gz"), if begun { 2 } else { 1 }, "{tag}");
+            // Said once.
+            let after = scratch.service(&source);
+            after.take_staged();
+            assert_eq!(after.state().phase, Phase::Ready, "{tag}");
+        }
+    }
+
+    /// A release taken back (the channel signed again, at an older version
+    /// and a higher number) is let go, and what goes in is the version said.
+    #[cfg(unix)]
+    #[test]
+    fn a_release_taken_back_never_goes_in() {
+        let scratch = Scratch::new("taken-back");
+        let (server, source) = Server::start();
+        let newer = scratch.build("0.3.0");
+        server.publish(&source, "stable", "0.3.0", 3, Some(&newer));
+        server.put("/build.tar.gz", Answer::Whole(newer));
+        let service = scratch.service(&source);
+        service.check(None).unwrap();
+        service.download().unwrap();
+        assert_eq!(settled(&service).version.as_deref(), Some("0.3.0"));
+        let staged = folder(&scratch.data()).join("0.3.0");
+        assert!(staged.join("ready.json").is_file());
+
+        // Back to 0.2.0: offered, 0.3.0 gone.
+        let build = scratch.build("0.2.0");
+        server.publish(&source, "stable", "0.2.0", 4, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build));
+        let state = service.check(None).unwrap();
+        assert_eq!((state.phase, state.version.as_deref()), (Phase::Available, Some("0.2.0")));
+        assert!(!staged.exists(), "what was taken back is let go");
+        service.download().unwrap();
+        assert_eq!(settled(&service).phase, Phase::Ready);
+        // Whatever else is on the disk, the version said is the one that goes in.
+        stage_by_hand(&scratch, "0.9.0");
+        let (state, quit) = service.ready_to_restart().unwrap();
+        assert_eq!((state.version.as_deref(), quit), (Some("0.2.0"), true));
+        service.relaunch.store(false, Ordering::SeqCst);
+        assert!(service.quitting_as(gone_pid()).unwrap().wait().unwrap().success());
+        assert_eq!(scratch.version(), "0.2.0");
+    }
+
+    /// Taken back to the version that runs, or to one before it: nothing is
+    /// ready any more, and nothing goes in at the quit. One staged before a
+    /// release with no build for this system still does.
+    #[cfg(unix)]
+    #[test]
+    fn a_channel_back_at_this_version_lets_go_of_what_was_staged() {
+        for (back_to, code) in [("0.1.0", None), ("0.0.9", Some("downgrade"))] {
+            let scratch = Scratch::new(&format!("back-{back_to}"));
+            let (server, source) = Server::start();
+            let service = scratch.service(&source);
+            let staged = stage_by_hand(&scratch, "0.3.0");
+            service.take_staged();
+            assert_eq!(service.state().phase, Phase::Ready);
+            server.publish(&source, "stable", "0.3.1", 5, None);
+            let state = service.check(None).unwrap();
+            assert_eq!((state.phase, state.version.as_deref()), (Phase::Ready, Some("0.3.0")), "0.3.1 has no build for this system");
+            server.publish(&source, "stable", back_to, 6, None);
+            let state = service.check(None).unwrap();
+            assert_eq!((state.phase, state.version, state.error_code), (Phase::Idle, None, code), "{back_to}");
+            assert!(!staged.exists(), "{back_to}");
+            assert!(service.quitting_as(gone_pid()).is_none(), "{back_to}");
+            assert_eq!(scratch.version(), "0.1.0");
+        }
+    }
+
+    /// A quit with a newer release found and not downloaded puts in nothing:
+    /// the page says no build is ready.
+    #[cfg(unix)]
+    #[test]
+    fn a_quit_puts_in_only_what_is_said_to_be_ready() {
+        let scratch = Scratch::new("quit");
+        let (server, source) = Server::start();
+        let service = scratch.service(&source);
+        assert!(service.quitting_as(gone_pid()).is_none(), "nothing known");
+        stage_by_hand(&scratch, "0.2.0");
+        service.take_staged();
+        server.publish(&source, "stable", "0.3.0", 3, Some(b"a build"));
+        assert_eq!(service.check(None).unwrap().phase, Phase::Available);
+        assert!(service.quitting_as(gone_pid()).is_none(), "0.3.0 is not here yet");
+        assert_eq!(scratch.version(), "0.1.0");
+        // Changed on the disk since it was said to be ready: not that either.
+        let again = scratch.service(&source);
+        again.take_staged();
+        assert_eq!(again.state().phase, Phase::Ready);
+        std::fs::write(folder(&scratch.data()).join("0.2.0/build.tar.gz"), b"not it").unwrap();
+        assert!(again.quitting_as(gone_pid()).is_none());
+        assert_eq!(scratch.version(), "0.1.0");
+    }
+
+    /// Tried again after its swap failed, with the staged build damaged since
+    /// and no look gone through: it says so rather than nothing, and is had
+    /// afresh as soon as the channel can be reached.
+    #[test]
+    fn a_damaged_build_tried_again_is_had_afresh_or_says_why() {
+        let scratch = Scratch::new("damaged");
+        let (server, source) = Server::start();
+        let at = stage_by_hand(&scratch, "0.2.0");
+        std::fs::write(at.join(SWAP_FAILED), b"").unwrap();
+        let service = scratch.service(&source);
+        service.take_staged();
+        assert_eq!(service.state().error_code, Some("swap_failed"));
+        std::fs::write(at.join("build.tar.gz"), b"damaged").unwrap();
+        for _ in 0..2 {
+            let state = service.download().unwrap();
+            assert_eq!((state.phase, state.version.as_deref(), state.error_code), (Phase::Error, Some("0.2.0"), Some("verify_failed")));
+        }
+        let build = vec![7u8; 100_000];
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Whole(build));
+        assert_eq!(service.download().unwrap().phase, Phase::Downloading);
+        assert_eq!(settled(&service).phase, Phase::Ready);
+    }
+
+    /// Whatever is asked with nothing to act on is answered, never left
+    /// waiting on the updater's own lock: each on a thread of its own, so one
+    /// that waits fails here rather than hanging every test.
+    #[test]
+    fn every_ask_is_answered_with_nothing_to_act_on() {
+        let scratch = Scratch::new("answered");
+        let (server, source) = Server::start();
+        let service = scratch.service(&source);
+        let answered = |when: &str| {
+            type Ask = fn(&Arc<UpdaterService>) -> UpdaterState;
+            let asks: [(&str, Ask); 5] = [
+                ("download", |s| s.download().unwrap()),
+                ("cancel", |s| s.cancel()),
+                ("restart", |s| s.ready_to_restart().unwrap().0),
+                ("the same channel", |s| s.set_channel("stable").unwrap()),
+                ("state", |s| s.state()),
+            ];
+            for (name, ask) in asks {
+                let before = service.state();
+                let (say, hear) = std::sync::mpsc::channel();
+                let asked = service.clone();
+                std::thread::spawn(move || drop(say.send(ask(&asked))));
+                let said = hear.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("{name}, {when}: never answered"));
+                assert_eq!(said, before, "{name}, {when}: nothing moved");
+            }
+        };
+        answered("before the first look");
+        assert_eq!(service.check(None).unwrap().phase, Phase::Error);
+        answered("after a look that failed, with nothing known");
+        server.publish(&source, "stable", "0.1.0", 2, None);
+        assert_eq!(service.check(None).unwrap().phase, Phase::Idle);
+        answered("up to date");
+        server.publish(&source, "stable", "0.2.0", 3, None);
+        assert_eq!(service.check(None).unwrap().error_code, Some("no_desktop_build"));
+        answered("with no build for this system");
+    }
+
+    #[test]
+    fn a_download_stops_when_the_channel_changes() {
+        let scratch = Scratch::new("channel-mid");
+        let (server, source) = Server::start();
+        let build = vec![7u8; 3_000_000];
+        server.publish(&source, "stable", "0.2.0", 2, Some(&build));
+        server.put("/build.tar.gz", Answer::Slowly(build));
+        let service = scratch.service(&source);
+        service.check(None).unwrap();
+        service.download().unwrap();
+        until("it began", || service.state().bytes_done.is_some_and(|done| done > 0));
+        assert_eq!(service.set_channel("redpill").unwrap().phase, Phase::Idle);
+        until("its part goes", || scratch.parts() == 0);
+        assert_eq!((service.state().phase, service.state().version), (Phase::Idle, None));
+        assert!(!folder(&scratch.data()).join("0.2.0/ready.json").exists());
+    }
+
+    #[test]
+    fn an_install_says_how_it_is_updated_and_touches_nothing_to_know() {
+        let scratch = Scratch::new("mode");
+        let app = scratch.app();
+        assert_eq!(install_mode(Some(&app)), InstallMode::SelfUpdate);
+        assert_eq!(install_mode(None), InstallMode::PackageManager);
+        assert_eq!(install_mode(Some(&scratch.0.join("nowhere/Pill.app"))), InstallMode::ReadOnly);
+        let here = || std::fs::read_dir(scratch.0.join("Applications")).unwrap().count();
+        assert_eq!(here(), 1);
+        #[cfg(unix)]
+        // SAFETY: `geteuid` takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = scratch.0.join("Applications");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let mode = install_mode(Some(&app));
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(mode, InstallMode::ReadOnly);
+        }
+        // Refused with its code, and offered all the same.
+        let (server, source) = Server::start();
+        server.publish(&source, "stable", "0.2.0", 2, Some(b"a build"));
+        for (target, mode, code) in [(None, InstallMode::PackageManager, "package_manager"), (Some(scratch.0.join("nowhere/Pill.app")), InstallMode::ReadOnly, "read_only")] {
+            let service = Arc::new(UpdaterService::of(&scratch.data(), "0.1.0", target, source.clone(), None));
+            assert_eq!(service.check(None).unwrap().phase, Phase::Available);
+            assert_eq!(service.download().unwrap_err(), code);
+            assert_eq!(service.ready_to_restart().unwrap_err(), code);
+            assert_eq!((service.state().phase, service.state().install_mode), (Phase::Available, mode));
+        }
+        assert_eq!(server.asked("/build.tar.gz"), 0);
+    }
+
+    #[test]
+    fn a_launch_looks_once_and_tidies_what_is_behind_it() {
+        let scratch = Scratch::new("launch");
+        let (server, source) = Server::start();
+        server.publish(&source, "stable", "0.2.0", 2, Some(b"a build"));
+        let at = |version: &str| folder(&scratch.data()).join(version);
+        for version in ["0.0.9", "0.1.0", "0.3.0"] {
+            std::fs::create_dir_all(at(version)).unwrap();
+            std::fs::write(at(version).join("build.tar.gz.3.part"), b"cut short").unwrap();
+        }
+        std::fs::write(folder(&scratch.data()).join("trust-note"), b"x").unwrap();
+        let service = scratch.service(&source);
+        service.start_with(false);
+        service.start_with(false);
+        until("the first look", || service.state().phase == Phase::Available);
+        assert_eq!(server.asked("/channels/stable.json"), 1, "one loop");
+        assert!(!at("0.0.9").exists() && !at("0.1.0").exists() && at("0.3.0").is_dir());
+        assert_eq!(scratch.parts(), 0);
+        assert!(folder(&scratch.data()).join("trust-note").is_file());
+
+        // Checks off: nothing is fetched by itself; the person may still ask.
+        let quiet = scratch.service(&source);
+        quiet.start_with(true);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(server.asked("/channels/stable.json"), 1);
+        assert_eq!(quiet.check(None).unwrap().phase, Phase::Available);
+    }
+
+    /// The page's words are held to the same codes (`desktopUpdater.test.mjs`).
+    #[test]
+    fn every_fault_is_a_code_of_its_own_and_the_state_is_said_as_the_page_reads_it() {
+        let codes: std::collections::BTreeSet<&str> = Fault::ALL.iter().map(|f| f.code()).collect();
+        assert_eq!(codes.len(), 12);
+        assert!(codes.iter().all(|c| c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')));
+        let scratch = Scratch::new("shape");
+        let said = serde_json::to_value(scratch.service(&Source::default()).state()).unwrap();
+        assert_eq!(
+            said,
+            serde_json::json!({ "current_version": "0.1.0", "channel": "stable", "channel_pinned": false, "install_mode": "self_update", "phase": "idle", "version": null, "published_at": null, "notes": null, "bytes_done": null, "bytes_total": null, "checked_at": null, "error_code": null })
+        );
+    }
+
+    /// Without a test's own server, only the pinned release server over https.
+    #[test]
+    fn a_shipped_source_is_https_alone() {
+        let source = Source::default();
+        assert!(source.https_only());
+        assert_eq!(source.channel_url("stable"), "https://releases.pill.dev/channels/stable.json");
+        let failure = source.get("http://127.0.0.1:1/channels/stable.json", 10).unwrap_err();
+        assert!(failure.said.contains("is not https"), "{}", failure.said);
+    }
+
+    #[test]
+    fn the_commands_are_the_main_windows_on_the_hubs_origin_alone() {
+        let said: serde_json::Value = serde_json::from_str(&capability(7420)).unwrap();
+        assert_eq!(said["windows"], serde_json::json!(["main"]));
+        assert_eq!(said["remote"]["urls"], serde_json::json!(["http://127.0.0.1:7420"]));
+        assert_eq!(said["local"], false);
+        let build = include_str!("../build.rs");
+        let main = include_str!("main.rs");
+        let own = include_str!("update.rs");
+        for command in COMMANDS {
+            assert!(build.contains(&format!("\"{command}\"")), "{command} in build.rs");
+            assert!(main.contains(&format!("update::{command},")), "{command} in main.rs");
+            assert!(said["permissions"].as_array().unwrap().contains(&serde_json::json!(format!("allow-{}", command.replace('_', "-")))));
+            let body = &own[own.find(&format!("pub async fn {command}(")).unwrap()..];
+            assert!(body[..body.find("\n}\n").unwrap()].contains("for_caller(&window, &app)?"), "{command} checks who asks");
+        }
+        assert_eq!(said["permissions"].as_array().unwrap().len(), COMMANDS.len() + 2, "and hearing events");
+        assert!(main.contains("update::allow_ipc(app, port)"));
     }
 }

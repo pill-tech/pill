@@ -62,11 +62,18 @@ export interface FixtureOptions {
    * with the hub on its old version, the release still offered.
    */
   hubSkipped?: "desktop_managed" | "no_watchdog";
+  /**
+   * The desktop app runs this hub and updates it (`fleet.status`'s `desktop_managed`): a rollout takes the machines
+   * alone, and one with none in it is refused, as the hub refuses it. The hub's part of one that ended is skipped.
+   */
+  desktopManaged?: boolean;
   /** A rollout just started, before its first word of progress: the record's counts still at zero, the first wave. */
   fresh?: boolean;
   /** Some machines are away (the default): queued offline in a rollout. False: every machine is connected. */
   away?: boolean;
-  /** How many nodes. */
+  /** What the hub runs, and the release found, in place of `0.2.4` and `0.3.0` (never a catch-up's): a long version. */
+  versions?: { runs: string; next: string };
+  /** How many nodes: 0, a hub with no machine but its own. */
   nodes?: number;
   /** The wave under way, for a rollout. */
   wave?: number;
@@ -144,9 +151,9 @@ export const NOTES_MARKDOWN = [
 /** The same release's notes as plain lines, as an older hub kept them. */
 export const NOTES_PLAIN = "Faster thread switching.\nMachines reconnect on their own after a hub update.\nFixes a crash when a sandbox stops mid-turn.";
 
-const FROM = "0.2.4";
-const TO = "0.3.0";
-/** The hub's own release in a catch-up, offered to the machines behind the build it names (`TO`). */
+const RUNS = "0.2.4";
+const NEXT = "0.3.0";
+/** The hub's own release in a catch-up, offered to the machines behind the build it names (`NEXT`). */
 const HUB_AHEAD = "0.3.1";
 /** A release out since a rollout started (`newer`). */
 const NEWER = "0.4.0";
@@ -154,10 +161,12 @@ const NAMES = ["Studio", "Build box", "Home Offbox", "Mac mini", "Render farm", 
 const pad = (n: number) => String(n).padStart(3, "0");
 const nodeId = (n: number) => `nod_01JDFLT${String(n).padStart(19, "0")}`;
 
-export function install(opts: FixtureOptions = {}): void {
+export function install(given: FixtureOptions = {}): void {
+  const opts: FixtureOptions = given.desktopManaged ? { hubSkipped: "desktop_managed", ...given } : given;
+  const { runs: FROM, next: TO } = opts.versions ?? { runs: RUNS, next: NEXT };
   const now = Date.now();
   const raw = !!opts.raw;
-  const count = Math.max(1, opts.nodes ?? 24);
+  const count = opts.nodes === 0 ? 0 : Math.max(1, opts.nodes ?? 24);
   let hubVersion = raw ? `${FROM}-3-g1a2b3c4` : opts.scope === "catchup" ? HUB_AHEAD : FROM;
   let available: UpdateAvailable | undefined =
     opts.state === "none"
@@ -327,6 +336,7 @@ export function install(opts: FixtureOptions = {}): void {
     checked_at: checkedAt,
     check_code: checkCode,
     ...(opts.redpill ? { redpill_enabled: true } : {}),
+    ...(opts.desktopManaged !== undefined ? { desktop_managed: opts.desktopManaged, hub_swaps_self: !opts.desktopManaged } : {}),
     ...(opts.download && available ? { download: { version: available.version, ready: 0, total: 2, ...opts.download } } : {}),
   });
   const check = async (): Promise<FleetCheck> => {
@@ -348,6 +358,7 @@ export function install(opts: FixtureOptions = {}): void {
     switch (name) {
       case "fleet.update_start":
         if (!available) return { ok: false, reason: "no update to roll out" };
+        if (opts.desktopManaged && !nodes.some((n) => n.state !== "skipped" && n.version !== available!.version)) return { ok: false, reason: "This hub updates with the desktop app" };
         hubOnly = (liveAvailable() ?? available).updates_nodes === false;
         fresh = false;
         if (!hubOnly) for (const n of nodes) if (n.state !== "skipped") n.state = n.wave === 0 ? "staging" : "waiting";
@@ -389,7 +400,7 @@ export function install(opts: FixtureOptions = {}): void {
     }
     restarted = null;
     // A catch-up of the machines alone leaves the hub on the newer release it runs.
-    if (rollout.include_hub === false) available = undefined;
+    if (rollout.include_hub === false) available = opts.desktopManaged ? available : undefined;
     else if (!opts.hubSkipped) {
       hubVersion = rollout.target_version;
       available = undefined;

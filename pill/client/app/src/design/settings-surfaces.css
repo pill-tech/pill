@@ -76,7 +76,7 @@ html[data-u-at="phone"] .us-page .popts.sub {
 }
 /* In a confirm the sheet is the surface: what stops stands on its edges. Auto-settle's Amount and Unit the same, on the
    edges its title, its refusal and Save stand on. */
-html[data-u-at="phone"] .u-confirm .us-rows.us-stops,
+html[data-u-at="phone"] :is(.u-confirm, .pcf) .us-rows.us-stops,
 html[data-u-at="phone"] .u-sheet-b > .us-rows.us-checks,
 html[data-u-at="phone"] .us-sheet .us-rows {
   padding: 0;
@@ -123,7 +123,7 @@ html[data-u-at="phone"] .us-page .upu .upg {
   padding: 14px 16px 16px;
 }
 html[data-u-at="phone"] .us-page .upu .upg .pfm {
-  background: var(--u-control);
+  background: color-mix(in srgb, var(--u-text) 14%, transparent);
 }
 /* What's new's parts: each a panel that opens in place; one inside another is a row of it. */
 html[data-u-at="phone"] .us-page .pfn-g {
