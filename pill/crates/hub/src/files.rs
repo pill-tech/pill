@@ -297,6 +297,9 @@ pub struct Files {
     /// ranges its manifest names
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]).
     integration_egress_cidrs: Mutex<HashMap<NodeId, bool>>,
+    /// Whether each said it tunnels a call from elsewhere to its declared
+    /// ports ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE`]).
+    integration_egress_ports: Mutex<HashMap<NodeId, bool>>,
     /// The tier each node said it holds a call from elsewhere's network in
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES`]):
     /// shown, never routed on ([`Files::calls_held`] is).
@@ -507,6 +510,7 @@ impl Files {
             integration_calls_held: Mutex::new(HashMap::new()),
             integration_exec_helpers: Mutex::new(HashMap::new()),
             integration_egress_cidrs: Mutex::new(HashMap::new()),
+            integration_egress_ports: Mutex::new(HashMap::new()),
             integration_confinement_tier: Mutex::new(HashMap::new()),
             integration_profiles_v2: Mutex::new(HashMap::new()),
             hub_skills: Mutex::new(HashMap::new()),
@@ -949,6 +953,10 @@ impl Files {
         // no address.
         let cidrs = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE);
         self.integration_egress_cidrs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), cidrs);
+        // Said beside egress confinement alone: a proxy that holds none
+        // tunnels nowhere.
+        let ports = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE);
+        self.integration_egress_ports.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), ports);
         let tier = confines.then(|| confinement_tier(features)).flatten();
         let mut tiers = self.integration_confinement_tier.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match tier {
@@ -1069,6 +1077,7 @@ impl Files {
         drop_from(&self.integration_calls_held, node);
         drop_from(&self.integration_exec_helpers, node);
         drop_from(&self.integration_egress_cidrs, node);
+        drop_from(&self.integration_egress_ports, node);
         drop_from(&self.integration_confinement_tier, node);
         drop_from(&self.integration_profiles_v2, node);
         drop_from(&self.hub_skills, node);
@@ -1137,6 +1146,7 @@ impl Files {
             || has(&self.integration_calls_held, node)
             || has(&self.integration_exec_helpers, node)
             || has(&self.integration_egress_cidrs, node)
+            || has(&self.integration_egress_ports, node)
             || has(&self.integration_confinement_tier, node)
             || has(&self.integration_profiles_v2, node)
             || has(&self.hub_skills, node)
@@ -3782,6 +3792,14 @@ impl Files {
         self.integration_egress_cidrs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it tunnels a call from
+    /// elsewhere to the ports its manifest declares besides 443
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE`]),
+    /// beside [`Self::confines_integration_egress`].
+    pub fn reaches_integration_egress_ports(&self, node: &NodeId) -> bool {
+        self.integration_egress_ports.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// The tier `node` said, at its last welcome, that it holds a call from
     /// elsewhere's network in (`user_netns`, `landlock_tcp`, `seatbelt`,
     /// `appcontainer`;
@@ -4023,6 +4041,7 @@ impl Files {
         // An older node would drop the address ranges without a word, and run
         // the program with no network at all.
         egress_cidrs_gate(op, self.reaches_integration_cidrs(node), &self.name_of(node))?;
+        egress_ports_gate(op, self.reaches_integration_egress_ports(node), &self.name_of(node))?;
         // An older node would drop the MCP check and pass the probe on its
         // program being found.
         if op.needs_mcp_probe_feature() && !self.probes_mcp_integrations(node) {
@@ -6013,6 +6032,22 @@ pub fn egress_cidrs_gate(op: &pill_proto::integrations_exec::IntegrationOp, cidr
     Ok(())
 }
 
+/// Whether a node that said `egress_ports`
+/// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE`]) may
+/// be sent `op`'s declared ports (`runtime.egress_ports`), once
+/// [`integration_gate`] lets it have the call: none, and there is nothing to
+/// ask. One no call may name (a profile's own mail server on port 25) is
+/// refused as it is, never as an update; a node from before would refuse
+/// every connection to them, so it is told to update.
+fn egress_ports_gate(op: &pill_proto::integrations_exec::IntegrationOp, egress_ports: bool, machine: &str) -> Result<(), String> {
+    let Some(run) = op.run().filter(|run| run.needs_egress_ports_feature()) else { return Ok(()) };
+    pill_proto::integrations_exec::egress_ports_check(&run.egress_ports).map_err(|why| format!("{}: {why}. Use another port in its profile, or use it from a thread on {machine} itself", run.integration_id))?;
+    if !egress_ports {
+        return Err(format!("{machine} runs a pill.dev from before integrations' declared network ports: update this machine's pill.dev, then retry"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod host_ask_tests {
     use super::*;
@@ -6887,6 +6922,11 @@ mod waiting_tests {
         files.note_features(&node, &said(&[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE]), false);
         assert!(files.runs_integration_exec_helpers(&node));
         assert_eq!(files.integration_confinement_tier(&node), Some("user_netns"));
+        assert!(!files.reaches_integration_egress_ports(&node), "never taken on another feature's word");
+        files.note_features(&node, &said(&[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE]), false);
+        assert!(files.reaches_integration_egress_ports(&node));
+        files.note_features(&node, &said(&[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE]), false);
+        assert!(!files.reaches_integration_egress_ports(&node), "nor without egress confinement");
         files.note_features(&node, &said(&[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE]), false);
         assert!(!files.runs_integration_exec_helpers(&node), "said again at each welcome");
         assert_eq!(files.integration_confinement_tier(&node), Some("landlock_tcp"));
@@ -8406,7 +8446,7 @@ pub fn appdrop_reach_gate(op: &pill_proto::integrations_exec::IntegrationOp, onl
 
 #[cfg(test)]
 mod integration_gate_tests {
-    use super::{appdrop_gate, appdrop_reach_gate, integration_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
+    use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, integration_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
 
     /// Flighty's one-click sign-in: the order goes only to a node that said
     /// it reads an app's sign-in; one from before is told, in the sheet's
@@ -8546,6 +8586,25 @@ mod integration_gate_tests {
         assert!(egress_cidrs_gate(&exec(run.clone()), true, "Studio").is_ok());
         assert!(egress_cidrs_gate(&exec(IntegrationRunSpec { allowed_cidrs: Vec::new(), ..run.clone() }), false, "Studio").is_ok(), "a run naming none needs nothing new");
         assert!(egress_cidrs_gate(&exec(IntegrationRunSpec { proxied: false, ..run }), false, "Studio").is_ok(), "the host's own run is not held");
+    }
+
+    /// A call from elsewhere naming ports besides 443 (`runtime.egress_ports`)
+    /// goes only to a node that says it reaches them; one from before is
+    /// told to update. A port no call may name is refused as that, whatever
+    /// the node says; the host's own run is held to neither.
+    #[test]
+    fn a_call_from_elsewhere_naming_ports_needs_a_node_that_reaches_them() {
+        use pill_proto::integrations_exec::{EgressPort, EgressPortSecurity};
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let named = |proxied: bool, ports: &[u16]| exec(IntegrationRunSpec { integration_id: "emails".into(), proxied, egress_ports: ports.iter().map(|port| EgressPort { port: *port, security: EgressPortSecurity::Tls }).collect(), ..IntegrationRunSpec::default() });
+        assert_eq!(egress_ports_gate(&named(true, &[993]), false, "Studio").unwrap_err(), "Studio runs a pill.dev from before integrations' declared network ports: update this machine's pill.dev, then retry");
+        assert_eq!(egress_ports_gate(&named(true, &[993]), true, "Studio"), Ok(()));
+        for says in [false, true] {
+            let why = egress_ports_gate(&named(true, &[993, 25]), says, "Studio").unwrap_err();
+            assert!(why.starts_with("emails: port 25 ") && why.contains("from a thread on Studio itself") && !why.contains("update"), "{why}");
+            assert_eq!(egress_ports_gate(&named(true, &[]), says, "Studio"), Ok(()), "a run naming none needs nothing new");
+            assert_eq!(egress_ports_gate(&named(false, &[993, 25]), says, "Studio"), Ok(()), "the host's own run is not held");
+        }
     }
 
     /// `#17876` N5: the one tier a node says is kept, read alone; none

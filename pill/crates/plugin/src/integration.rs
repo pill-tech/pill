@@ -1479,6 +1479,13 @@ pub struct IntegrationRuntime {
     /// its interpreter and the folder it was installed in alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exec_helpers: Vec<String>,
+    /// Ports a call from elsewhere may tunnel to besides 443, on the hosts
+    /// it may reach alone, for a `cli` only (`[{"port": 993, "security":
+    /// "tls"}, {"port_field": "smtp_port", "security": "smtp_starttls"}]`):
+    /// at most [`pill_proto::integrations_exec::EGRESS_PORTS_MOST`], each
+    /// once ([`EgressPortRule`]). Left out: 443 alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress_ports: Vec<EgressPortRule>,
     pub os_support: Vec<OsKind>,
     pub execution_locality: ExecutionLocality,
     /// It reaches a privileged local socket (Docker): gated by policy.
@@ -2293,6 +2300,19 @@ pub struct FieldOption {
     /// (`{ "app": "app.example.eu" }`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vars: BTreeMap<String, String>,
+}
+
+/// One of `runtime.egress_ports`: a port of the manifest's own (`port`), or
+/// the one a profile gives beside a `host` field (`port_field`, that port's
+/// name), and how a tunnel to it is held to TLS.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EgressPortRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_field: Option<String>,
+    pub security: pill_proto::integrations_exec::EgressPortSecurity,
 }
 
 /// A `host` field's port: a value of its own beside the server's name.
@@ -5735,6 +5755,7 @@ impl IntegrationManifest {
                 }
             }
         }
+        self.check_egress_ports(wrong);
         for (i, entry) in runtime.blocked_flags.iter().enumerate() {
             if !blocked_flag_token().is_match(&entry.flag) {
                 wrong.push(format!("runtime.blocked_flags[{i}].flag {:?} is not one flag: - or -- then a name, with no = or whitespace (-L, -rc, --webhook)", entry.flag));
@@ -6636,6 +6657,79 @@ impl IntegrationManifest {
             out.insert(env.clone(), value.clone());
         }
         Ok(out)
+    }
+
+    /// `runtime.egress_ports`: a `cli`'s alone, each a port a call from
+    /// elsewhere may name ([`pill_proto::integrations_exec::egress_port_check`])
+    /// or a `host` field's own, each once and held one way.
+    fn check_egress_ports(&self, wrong: &mut Vec<String>) {
+        use pill_proto::integrations_exec::{EGRESS_PORTS_MOST, egress_port_check, egress_ports_check};
+        let rules = &self.runtime.egress_ports;
+        if rules.is_empty() {
+            return;
+        }
+        if self.runtime.mode != RuntimeMode::Cli {
+            wrong.push("runtime.egress_ports is for runtime.mode cli alone: the ports a program run per call reaches from elsewhere".into());
+        }
+        if rules.len() > EGRESS_PORTS_MOST {
+            wrong.push(format!("runtime.egress_ports names {} ports: at most {EGRESS_PORTS_MOST}", rules.len()));
+        }
+        let ways = self.auth.ways();
+        let found = wrong.len();
+        for (i, rule) in rules.iter().enumerate() {
+            let here = format!("runtime.egress_ports[{i}]");
+            if rules[..i].iter().any(|earlier| (&earlier.port, &earlier.port_field) == (&rule.port, &rule.port_field)) {
+                wrong.push(format!("{here} is named twice"));
+            }
+            match (rule.port, &rule.port_field) {
+                (Some(port), None) => {
+                    if let Err(why) = egress_port_check(port) {
+                        wrong.push(format!("{here}: {why}"));
+                    }
+                }
+                (None, Some(name)) => {
+                    let mut ports = ways.iter().flat_map(|way| way.fields).filter(|field| field.field_type == FieldType::Host).filter_map(|field| field.port.as_ref());
+                    if !ports.any(|port| &port.name == name) {
+                        wrong.push(format!("{here}.port_field {name:?} is not a host field's port"));
+                    }
+                }
+                _ => wrong.push(format!("{here} names either port or port_field")),
+            }
+        }
+        if wrong.len() > found {
+            return;
+        }
+        // What a profile that gives no port of its own is held to.
+        for way in &ways {
+            if let Err(why) = egress_ports_check(&self.egress_ports(way.provider, &BTreeMap::new())) {
+                wrong.push(format!("runtime.egress_ports, as {} starts with: {why}", way.at()));
+            }
+        }
+    }
+
+    /// The ports a call from elsewhere as a profile may tunnel to besides
+    /// 443 (`runtime.egress_ports`): the manifest's own, then those the
+    /// profile's way in gives beside a `host` field, each once. One a
+    /// profile gives as 443 over TLS is reached already, and left out. As
+    /// given: whether a call may name them is checked where one is sent
+    /// ([`pill_proto::integrations_exec::egress_ports_check`]).
+    pub fn egress_ports(&self, provider: Option<&str>, fields: &BTreeMap<String, String>) -> Vec<pill_proto::integrations_exec::EgressPort> {
+        use pill_proto::integrations_exec::{EgressPort, EgressPortSecurity};
+        let way = self.way(provider).ok();
+        let values = self.profile_values(provider, fields).unwrap_or_default();
+        let given = |name: &str| {
+            way.as_ref()?.fields.iter().filter(|field| field.field_type == FieldType::Host).filter_map(|field| field.port.as_ref()).find(|port| port.name == name)?;
+            values.get(name)?.trim().parse::<u16>().ok()
+        };
+        let mut ports: Vec<EgressPort> = Vec::new();
+        for rule in &self.runtime.egress_ports {
+            let Some(port) = rule.port.or_else(|| given(rule.port_field.as_deref()?)) else { continue };
+            let one = EgressPort { port, security: rule.security };
+            if one != (EgressPort { port: 443, security: EgressPortSecurity::Tls }) && !ports.contains(&one) {
+                ports.push(one);
+            }
+        }
+        ports
     }
 
     /// A profile's non-secret values by input name: its own, else the

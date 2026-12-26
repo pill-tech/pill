@@ -621,16 +621,17 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   public site or server its profile names, through a proxy of its own on the loopback: HTTP, HTTPS
   through `CONNECT`, and HTTPS asked of the proxy whole (the way axios asks; the proxy then makes
   the TLS connection itself, checked against the web's root certificates for that host), on ports
-  80 and 443 alone, a host by name and never an address, each name resolved once by the machine and
+  80 and 443 (and the few a manifest declares, below) alone, a host by name and never an address, each name resolved once by the machine and
   every address it gives checked public (never this machine, your local network, your tailnet or a
   cloud's metadata address) before that very address is dialed. A redirect is passed back, never
   followed, and nothing of a request is logged. A plain `http://` request carrying a credential
   header (`Authorization`, `Cookie`, `Private-Token`, `X-Api-Key`, `Token`, `X-Honeycomb-Team`,
   any name ending `-token`, `-key`, `-secret` and the like) is refused with `403 Forbidden` before
-  its host is looked up or dialed. `CONNECT` reaches port 443 alone, and the tunnel carries TLS to
-  the host it was opened for alone: the proxy reads the ClientHello whole before anything goes on,
-  and ends the tunnel when its `server_name` names another host (one behind the same CDN address),
-  is missing or malformed, or is hidden (Encrypted Client Hello). `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
+  its host is looked up or dialed. `CONNECT` reaches port 443 and the ports a manifest declares
+  alone, and the tunnel carries TLS to the host it was opened for alone: the proxy reads the
+  ClientHello whole before anything goes on, and ends the tunnel when its `server_name` names
+  another host (one behind the same CDN address), is missing or malformed, or is hidden (Encrypted
+  Client Hello). `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
   `http://` request through `CONNECT`, gets `403` for one; the vendor APIs manifests name are
   HTTPS. An address is reached in one case alone. An integration Pill ships may name public address
   ranges (`permissions.network_cidrs`, at most 32, IPv4 `/16` or narrower and IPv6 `/32` or
@@ -642,6 +643,19 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   refused. A host named by name still carries TLS alone, a plain `http://` or whole `https://`
   request to any address is still refused, and a plugin of your own that names a range is refused.
   A machine whose Pill is from before this is never sent such a call: the hub says to update it.
+  A manifest may declare ports besides 443 for a protocol of its own over TLS
+  (`runtime.egress_ports`: mail's 993 and 587, or the port your profile gives its mail server), at
+  most eight, never 25 or 80 nor another port under 1024 but 465, 587, 993 and 995, on the hosts it
+  names alone, never an address; the hub and the machine each check them. A port declared `tls`
+  carries TLS from its first byte, as 443 does. One declared `smtp_starttls` carries SMTP's own turn
+  to TLS first, step by step: the server's greeting, one `EHLO`, an answer offering `STARTTLS`,
+  `STARTTLS`, the server's `220`, then TLS. Any other command (`AUTH`, `MAIL`), one sent behind
+  another, or a server that offers no `STARTTLS` ends the connection with nothing of it sent on, so a
+  mail program's password or message never goes out in the clear. All of that, the ClientHello
+  included, has 30 seconds. The name the `EHLO` gives does go in the clear, as SMTP has it. On every
+  declared port the ClientHello is read whole and held to the host the tunnel was opened for, as on
+  443; what follows it is not read, so hostile code inside a call could send a true ClientHello and
+  then what it likes, to the call's own hosts alone.
   Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
   (`?private_token=`, `?api_key=`), which the header check never sees. A CLI whose manifest names
   no host and no range gets no proxy and no network at all. Every other connection is refused by
@@ -668,11 +682,13 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   `/bin/sh` hands over to, only when the CLI's own `#!` line names `/bin/sh`, and the tool `xcrun`
   names for an Xcode shim in `/usr/bin` (`/usr/bin/python3`, `/usr/bin/git`; `xcrun` asked once per
   tool, given two seconds, and never for a program that is no shim). A manifest may name helper
-  programs as well (`runtime.exec_helpers`: AppDrop's `node`), each a bare name that is never a
+  programs as well (`runtime.exec_helpers`: AppDrop's `node`, Email's `printenv`), each a bare name that is never a
   shell, a launcher, a remote shell, a network client, version control, a package manager or the
   Keychain's tool, found on the machine's own `PATH` and held to the same rules; a helper that is a
   script whose `#!` line runs a shell or a launcher (`#!/bin/sh`, an asdf or pyenv
-  `#!/usr/bin/env bash` shim) refuses the call, and a helper never gets `/bin/sh`'s shell. A
+  `#!/usr/bin/env bash` shim) refuses the call, as does one that is the same file as `env` (every
+  coreutils program in one file, as Ubuntu has since 25.10), and a helper never gets `/bin/sh`'s
+  shell. A
   chain of links to the program or a helper, through a folder the call may not read (`~/.hermes`,
   `/Volumes`), is looked up link by link, never read or listed. Beyond those, no shell, `ssh`,
   `curl`, `security` or other program from a shared `bin` folder, nor a file it wrote: `execve` of

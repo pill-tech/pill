@@ -1840,6 +1840,7 @@
           "non_path_flags",
           "non_path_positionals",
           "exec_helpers",
+          "egress_ports",
           "os_support",
           "execution_locality",
           "requires_socket_gate",
@@ -2287,10 +2288,66 @@
                   "pattern": "\\.\\."
                 },
                 {
-                  "pattern": "^([Ss][Hh]|[Bb][Aa][Ss][Hh]|[Rr][Bb][Aa][Ss][Hh]|[Bb][Aa][Ss][Hh]-[Ss][Tt][Aa][Tt][Ii][Cc]|[Zz][Ss][Hh]|[Dd][Aa][Ss][Hh]|[Kk][Ss][Hh]|[Mm][Kk][Ss][Hh]|[Ff][Ii][Ss][Hh]|[Cc][Ss][Hh]|[Tt][Cc][Ss][Hh]|[Aa][Ss][Hh]|[Bb][Uu][Ss][Yy][Bb][Oo][Xx]|[Tt][Oo][Yy][Bb][Oo][Xx]|[Cc][Mm][Dd]|[Pp][Oo][Ww][Ee][Rr][Ss][Hh][Ee][Ll][Ll]|[Pp][Ww][Ss][Hh]|[Ee][Nn][Vv]|[Ss][Uu][Dd][Oo]|[Ss][Uu]|[Dd][Oo][Aa][Ss]|[Pp][Kk][Ee][Xx][Ee][Cc]|[Nn][Oo][Hh][Uu][Pp]|[Ss][Ee][Tt][Ss][Ii][Dd]|[Xx][Aa][Rr][Gg][Ss]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Nn][Ii][Cc][Ee]|[Cc][Hh][Rr][Oo][Oo][Tt]|[Uu][Nn][Ss][Hh][Aa][Rr][Ee]|[Nn][Ss][Ee][Nn][Tt][Ee][Rr]|[Ss][Ee][Cc][Uu][Rr][Ii][Tt][Yy]|[Oo][Ss][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Xx][Cc][Rr][Uu][Nn]|[Ll][Aa][Uu][Nn][Cc][Hh][Cc][Tt][Ll]|[Oo][Pp][Ee][Nn]|[Xx][Dd][Gg]-[Oo][Pp][Ee][Nn]|[Ss][Ss][Hh]|[Ss][Cc][Pp]|[Ss][Ff][Tt][Pp]|[Rr][Ss][Yy][Nn][Cc]|[Tt][Ee][Ll][Nn][Ee][Tt]|[Cc][Uu][Rr][Ll]|[Ww][Gg][Ee][Tt]|[Nn][Cc]|[Nn][Cc][Aa][Tt]|[Nn][Ee][Tt][Cc][Aa][Tt]|[Ss][Oo][Cc][Aa][Tt]|[Gg][Ii][Tt]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Pp][Oo][Dd][Mm][Aa][Nn]|[Kk][Uu][Bb][Ee][Cc][Tt][Ll]|[Pp][Ss][Qq][Ll]|[Mm][Yy][Ss][Qq][Ll]|[Ss][Qq][Ll][Ii][Tt][Ee]3|[Nn][Pp][Mm]|[Nn][Pp][Xx]|[Yy][Aa][Rr][Nn]|[Pp][Nn][Pp][Mm]|[Bb][Uu][Nn]|[Bb][Uu][Nn][Xx]|[Pp][Ii][Pp]|[Pp][Ii][Pp]3|[Pp][Ii][Pp][Xx]|[Uu][Vv]|[Uu][Vv][Xx]|[Cc][Aa][Rr][Gg][Oo]|[Bb][Rr][Ee][Ww]|[Gg][Ee][Mm]|[Gg][Oo]|[Yy][Aa][Rr][Nn][Pp][Kk][Gg]|[Cc][Oo][Rr][Ee][Pp][Aa][Cc][Kk]|[Pp][Nn][Pp][Xx])[0-9._-]*(\\.([eE][xX][eE]|[cC][oO][mM]))?$"
+                  "pattern": "^([Ss][Hh]|[Bb][Aa][Ss][Hh]|[Rr][Bb][Aa][Ss][Hh]|[Bb][Aa][Ss][Hh]-[Ss][Tt][Aa][Tt][Ii][Cc]|[Zz][Ss][Hh]|[Dd][Aa][Ss][Hh]|[Kk][Ss][Hh]|[Mm][Kk][Ss][Hh]|[Ff][Ii][Ss][Hh]|[Cc][Ss][Hh]|[Tt][Cc][Ss][Hh]|[Aa][Ss][Hh]|[Bb][Uu][Ss][Yy][Bb][Oo][Xx]|[Tt][Oo][Yy][Bb][Oo][Xx]|[Cc][Mm][Dd]|[Pp][Oo][Ww][Ee][Rr][Ss][Hh][Ee][Ll][Ll]|[Pp][Ww][Ss][Hh]|[Ee][Nn][Vv]|[Ss][Uu][Dd][Oo]|[Ss][Uu]|[Dd][Oo][Aa][Ss]|[Pp][Kk][Ee][Xx][Ee][Cc]|[Nn][Oo][Hh][Uu][Pp]|[Ss][Ee][Tt][Ss][Ii][Dd]|[Xx][Aa][Rr][Gg][Ss]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Nn][Ii][Cc][Ee]|[Cc][Hh][Rr][Oo][Oo][Tt]|[Uu][Nn][Ss][Hh][Aa][Rr][Ee]|[Nn][Ss][Ee][Nn][Tt][Ee][Rr]|[Ss][Ee][Cc][Uu][Rr][Ii][Tt][Yy]|[Oo][Ss][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Xx][Cc][Rr][Uu][Nn]|[Ll][Aa][Uu][Nn][Cc][Hh][Cc][Tt][Ll]|[Oo][Pp][Ee][Nn]|[Xx][Dd][Gg]-[Oo][Pp][Ee][Nn]|[Ss][Ss][Hh]|[Ss][Cc][Pp]|[Ss][Ff][Tt][Pp]|[Rr][Ss][Yy][Nn][Cc]|[Tt][Ee][Ll][Nn][Ee][Tt]|[Cc][Uu][Rr][Ll]|[Ww][Gg][Ee][Tt]|[Nn][Cc]|[Nn][Cc][Aa][Tt]|[Nn][Ee][Tt][Cc][Aa][Tt]|[Ss][Oo][Cc][Aa][Tt]|[Gg][Ii][Tt]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Pp][Oo][Dd][Mm][Aa][Nn]|[Kk][Uu][Bb][Ee][Cc][Tt][Ll]|[Pp][Ss][Qq][Ll]|[Mm][Yy][Ss][Qq][Ll]|[Ss][Qq][Ll][Ii][Tt][Ee]3|[Nn][Pp][Mm]|[Nn][Pp][Xx]|[Yy][Aa][Rr][Nn]|[Pp][Nn][Pp][Mm]|[Bb][Uu][Nn]|[Bb][Uu][Nn][Xx]|[Pp][Ii][Pp]|[Pp][Ii][Pp]3|[Pp][Ii][Pp][Xx]|[Uu][Vv]|[Uu][Vv][Xx]|[Cc][Aa][Rr][Gg][Oo]|[Bb][Rr][Ee][Ww]|[Gg][Ee][Mm]|[Gg][Oo]|[Yy][Aa][Rr][Nn][Pp][Kk][Gg]|[Cc][Oo][Rr][Ee][Pp][Aa][Cc][Kk]|[Pp][Nn][Pp][Xx]|[Cc][Oo][Rr][Ee][Uu][Tt][Ii][Ll][Ss])[0-9._-]*(\\.([eE][xX][eE]|[cC][oO][mM]))?$"
                 }
               ]
             }
+          }
+        },
+        "egress_ports": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "description": "For `mode: cli` alone: ports a call from elsewhere may connect to besides 443, on the hosts it may reach (`permissions.network` and its profile's own) and no other. Each is a `port`, or a `port_field`: the port a profile gives beside a `host` field, by that port's name. A connection must start with a TLS ClientHello whose `server_name` is the host asked for (what follows is not read), so a tool that speaks a plain protocol reaches none.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "security"
+            ],
+            "properties": {
+              "port": {
+                "type": "integer",
+                "anyOf": [
+                  {
+                    "enum": [
+                      465,
+                      587,
+                      993,
+                      995
+                    ]
+                  },
+                  {
+                    "minimum": 1024,
+                    "maximum": 65535
+                  }
+                ],
+                "description": "Mail's own ports over TLS (465, 587, 993, 995), or one from 1024 up. Never 25 or 80; 443 needs no entry."
+              },
+              "port_field": {
+                "$ref": "#/$defs/input_name",
+                "description": "The `port.name` of one of this integration's `host` fields (`smtp_port`). A profile that gives a port no entry may name is refused from elsewhere, and still runs on its own machine."
+              },
+              "security": {
+                "enum": [
+                  "tls",
+                  "smtp_starttls"
+                ],
+                "description": "`tls`: TLS from the first byte (IMAPS on 993, SMTPS on 465). `smtp_starttls`: SMTP submission that turns to TLS (587): the server's greeting, one `EHLO`, `STARTTLS`, then TLS; any other command before it ends the connection, nothing sent on."
+              }
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "port"
+                ]
+              },
+              {
+                "required": [
+                  "port_field"
+                ]
+              }
+            ]
           }
         },
         "os_support": {

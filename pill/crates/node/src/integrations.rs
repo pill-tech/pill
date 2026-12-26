@@ -2825,7 +2825,7 @@ impl Runner {
         // neither, whose every connection is refused): set after every other
         // variable, never overridden (`env_reserved` holds the hub's to none
         // of them).
-        let egress = if proxied { Some(crate::integration_egress::Egress::plan(&run.allowed_hosts, &run.allowed_cidrs, &self.data)?) } else { None };
+        let egress = if proxied { Some(crate::integration_egress::Egress::plan(&run.allowed_hosts, &run.allowed_cidrs, &run.egress_ports, &self.data)?) } else { None };
         if let Some(egress) = &egress {
             crate::integration_egress::set_proxy_env(&mut env, egress, &run.integration_id, &run.program);
         }
@@ -16048,7 +16048,7 @@ mod windows_tests {
             link: None,
             redact: None,
             confine: Some(Confine { write: vec![run.clone()], exec_files: vec![cmd.clone()], install: data.clone(), ..Confine::default() }),
-            egress: Some(Egress::plan_with(&[], &[], Net::AppContainer).unwrap()),
+            egress: Some(Egress::plan_with(&[], &[], &[], Net::AppContainer).unwrap()),
             _secret_files: None,
             _scratch: None,
             terminal: false,
@@ -16093,7 +16093,7 @@ mod windows_tests {
         let run = data.join(DIR).join(RUNS).join(format!("w1-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&run).unwrap();
         let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32").join("curl.exe");
-        let egress = Egress::plan(&["example.com".to_owned()], &[], &data).unwrap();
+        let egress = Egress::plan(&["example.com".to_owned()], &[], &[], &data).unwrap();
         let prepared = Prepared {
             umask: None,
             program: curl,

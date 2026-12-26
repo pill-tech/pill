@@ -74,6 +74,7 @@ Each pair has `collections = ["from b"]` and `implicit = "create"`, `b` being th
 
 - Secrets are read at run time by `password.fetch = ["command", "printenv", "VDIRSYNCER_PASSWORD"]` (Google: `client_secret.fetch` with `VDIRSYNCER_GOOGLE_CLIENT_SECRET`). `command` runs the words as an argument list, with no shell. Pill refuses a template that names a secret of any way in.
 - vdirsyncer reads the file with `RawConfigParser` (no interpolation) and each value with `json.loads`. Every field has a `pattern` that refuses `"`, `\`, `{` and control characters, checked when a profile is made and again before every run; the renderer refuses control characters and line separators by itself. So no value can close its string or add a line, a key or a section.
+- `runtime.exec_helpers: ["printenv"]` (2026-12-25): a call from another machine or a sandbox may start no program its manifest does not name, so without it no `fetch` could read its secret there. `printenv` prints variables of the run's own environment and starts nothing, so it is no launcher (`env` is, and stays refused; a machine whose `printenv` is one file with `env`, such as `coreutils` on Ubuntu 25.10 and later, refuses the call); what it prints is fixed by Pill's own config, since `-c` and `--config` are blocked.
 
 ## Advisories
 

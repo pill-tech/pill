@@ -25,7 +25,7 @@ use pill_hub::integrations::{before_in_app_login, catalog_entry, catalog_id, hos
 use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
-    INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
+    EgressPort, EgressPortSecurity, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
     INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
@@ -1032,6 +1032,58 @@ async fn a_call_naming_a_helper_goes_only_to_a_machine_that_runs_helpers() {
     assert_eq!((caps["exec_helpers"].clone(), caps["confinement_tier"].clone()), (json!(true), json!("user_netns")), "{caps}");
 }
 
+/// The shipped Email called from elsewhere: its order names `printenv`, its
+/// mail ports and those its profile's own server gives, to a machine that
+/// says it reaches them; one from before is told to update, and a profile
+/// whose server is on a port no call may name is refused as that. Neither
+/// is sent anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn emails_ports_go_only_to_a_machine_that_reaches_them() {
+    let before = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE];
+    let now: Vec<&str> = before.iter().copied().chain([INTEGRATION_EGRESS_PORTS_FEATURE]).collect();
+    let server = |smtp_port: &str| json!({ "email": "me@example.com", "imap_host": "imap.example.com", "smtp_host": "smtp.example.com", "smtp_port": smtp_port });
+    for (name, features, reaches) in [("integrations-proxy-ports-old", &before[..], false), ("integrations-proxy-ports", &now[..], true)] {
+        let mut w = World::open_with(name, features, Runs::Laptop, |hub, plugins, _| {
+            with_shipped(plugins, "emails");
+            hub.stop();
+            hub.start_again();
+        })
+        .await;
+        let studio = w.studio_id.clone();
+        w.client.done("integration.connect", json!({ "integration_id": "emails", "default_node": studio }));
+        for (slug, smtp_port) in [("own", "2525"), ("plain", "25")] {
+            let made = w.client.created("integration.profile_add", json!({ "integration_id": "emails", "name": slug, "slug": slug, "provider": "custom", "fields": server(smtp_port), "capability_tier": "standard" }));
+            w.hub.signed_in(&made);
+        }
+        w.grant("emails", "standard");
+        let catalog = {
+            let mut client = w.hub.client();
+            tokio::task::spawn_blocking(move || client.try_get("read", json!({ "name": "integration.catalog", "args": {} }))).await.unwrap().unwrap()
+        };
+        let caps = &catalog["node_capabilities"][&studio];
+        assert_eq!((&caps["exec_helpers"], &caps["egress_ports"]), (&json!(true), &json!(reaches)), "{caps}");
+        let args = |profile: &str| json!({ "integration": "emails", "profile": profile, "args": ["account", "check"] });
+        let refused = w.refused(EXEC_TOOL, args("plain")).await;
+        assert!(refused.contains("port 25 is not one a call from elsewhere may reach") && !refused.contains("update"), "{refused}");
+        if !reaches {
+            let refused = w.refused(EXEC_TOOL, args("own")).await;
+            assert!(refused.contains("from before integrations' declared network ports: update this machine's pill.dev, then retry"), "{refused}");
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
+        if !reaches {
+            continue;
+        }
+        let call = w.call(EXEC_TOOL, args("own")).await;
+        let order = w.studio_runs("ok\n").await;
+        let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+        assert!(run.proxied && run.exec_helpers == words(&["printenv"]), "{run:?}");
+        let port = |port, security| EgressPort { port, security };
+        assert_eq!(run.egress_ports, [port(993, EgressPortSecurity::Tls), port(587, EgressPortSecurity::SmtpStarttls), port(2525, EgressPortSecurity::SmtpStarttls)]);
+        assert!(["imap.gmail.com", "imap.example.com", "smtp.example.com"].iter().all(|host| run.allowed_hosts.iter().any(|allowed| allowed == host)), "{:?}", run.allowed_hosts);
+        assert_eq!(w.result(&call).await.error, None);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blocked_flags_and_the_owners_proxy_choice_are_held_by_the_hub() {
     let mut w = World::open("integrations-proxy-a3b", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
@@ -1900,7 +1952,7 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     let ids: Vec<&str> = catalog["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["aws", "better-stack", "contabo", "docker", "github", "gitlab", "stripe-link", "your-browser"], "sorted by id");
     let caps = &catalog["node_capabilities"];
-    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "os": caps[&studio]["os"], "online": true }));
+    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "egress_ports": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "os": caps[&studio]["os"], "online": true }));
     assert_eq!(catalog["plugins"], json!([]), "always said, so a screen knows this hub lists plugins");
     assert_eq!(caps[&w.laptop_id]["egress_confinement"].as_bool(), Some(false));
     assert_eq!((caps[&w.laptop_id]["sandboxes_integrations"].as_bool(), caps[&w.laptop_id]["profiles_v2"].as_bool()), (Some(false), Some(false)));
@@ -5485,7 +5537,7 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
 /// said not sent, and one that stopped it midway not confirmed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_approved_email_spends_its_yes_only_on_a_machine_that_is_there() {
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE];
     let mut w = World::open_with("integrations-proxy-outward", &features, Runs::Laptop, |hub, plugins, _| {
         let to = plugins.join("integrations").join("emails");
         std::fs::create_dir_all(&to).unwrap();

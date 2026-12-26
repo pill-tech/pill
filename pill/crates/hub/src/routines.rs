@@ -391,8 +391,20 @@ fn trigger_not_held(now: &NodeNow, run: &pill_proto::wire::IntegrationTriggerRun
 /// `integration_secret_config_file` (an older machine would drop it, and
 /// the tool would read its owner's own config in its place); a held run's
 /// address ranges need `integration_egress_cidrs` (an older machine would
-/// run it with no network).
-fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, says: impl Fn(&str) -> bool) -> Option<&'static str> {
+/// run it with no network). One held in its machine's sandbox that names a
+/// port no call may (its profile's mail server on 25) is never sent,
+/// whatever the machine says: only its profile can put that right.
+fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, says: impl Fn(&str) -> bool) -> Option<String> {
+    if run.needs_egress_ports_feature() {
+        if let Err(why) = pill_proto::integrations_exec::egress_ports_check(&run.egress_ports) {
+            return Some(format!("this trigger runs held in its machine's sandbox, and {why}: use another port in its profile"));
+        }
+    }
+    trigger_feature_wait(run, says).map(str::to_owned)
+}
+
+/// [`trigger_update_wait`]'s features alone.
+fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, says: impl Fn(&str) -> bool) -> Option<&'static str> {
     if run.needs_runtime_v3_feature() && !says(pill_proto::integrations_exec::INTEGRATION_RUNTIME_V3_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before its session files and output redaction: update it");
     }
@@ -402,6 +414,14 @@ fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, 
     if run.needs_egress_cidrs_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations could reach a service by its addresses: update it");
     }
+    // Held in the machine's sandbox, it would be refused its helper program
+    // or its mail server's port there.
+    if run.needs_exec_helpers_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before integrations' helper programs: update it");
+    }
+    if run.needs_egress_ports_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before integrations' declared network ports: update it");
+    }
     None
 }
 
@@ -410,9 +430,9 @@ fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, 
 /// machine from before `integration_trigger_v2` would drop a filter, a
 /// parameter's check or a poll for a change of state without a word, and
 /// wake the routine for everything.
-fn trigger_wait(run: &pill_proto::wire::IntegrationTriggerRun, says: impl Fn(&str) -> bool) -> Option<&'static str> {
+fn trigger_wait(run: &pill_proto::wire::IntegrationTriggerRun, says: impl Fn(&str) -> bool) -> Option<String> {
     if run.needs_trigger_v2_feature() && !says(INTEGRATION_TRIGGER_V2_FEATURE) {
-        return Some("the machine that keeps its integration runs a pill.dev from before triggers' parameters, filters and state changes: update it");
+        return Some("the machine that keeps its integration runs a pill.dev from before triggers' parameters, filters and state changes: update it".into());
     }
     trigger_update_wait(&run.run, says)
 }
@@ -437,7 +457,7 @@ fn host_state(now: Option<&NodeNow>, run: &IntegrationTriggerRun, subscribed: bo
         return HostState::Unable(why.into());
     }
     if let Some(why) = trigger_wait(run, says) {
-        return HostState::Unable(why.into());
+        return HostState::Unable(why);
     }
     if subscribed && !says(INTEGRATION_TRIGGER_SHARED_FEATURE) {
         return HostState::Unable("the machine that keeps its integration runs a pill.dev from before live subscriptions: update it".into());
@@ -3452,6 +3472,29 @@ mod tests {
         assert_eq!(keys.secret_typed("CARD").map(|t| t.kind), Some(SecretKind::Generic));
         assert!(secret_env(&keys, &reached, &["CARD".to_owned()], &BTreeMap::new(), None).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A trigger held in its machine's sandbox waits for one that runs its
+    /// helper program and reaches its declared ports; one run as the
+    /// machine's own waits for neither.
+    #[test]
+    fn a_held_trigger_waits_for_a_machine_that_knows_its_helpers_and_ports() {
+        use pill_proto::integrations_exec::{EgressPort, EgressPortSecurity, IntegrationRunSpec, INTEGRATION_EGRESS_PORTS_FEATURE as PORTS, INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS};
+        let own = IntegrationRunSpec { exec_helpers: vec!["printenv".into()], egress_ports: vec![EgressPort { port: 993, security: EgressPortSecurity::Tls }], ..IntegrationRunSpec::default() };
+        let held = IntegrationRunSpec { proxied: true, ..own.clone() };
+        let wait = |run: &IntegrationRunSpec, features: &[&str]| trigger_update_wait(run, |feature| features.contains(&feature));
+        assert!(wait(&held, &[PORTS]).unwrap().contains("helper programs"));
+        assert!(wait(&held, &[HELPERS]).unwrap().contains("network ports"));
+        assert_eq!(wait(&held, &[HELPERS, PORTS]), None);
+        assert_eq!(wait(&own, &[]), None);
+        // A port no call may name: said as that whatever the machine says,
+        // never as an update; the machine's own run is not held to it.
+        let on_25 = |proxied| IntegrationRunSpec { proxied, egress_ports: vec![EgressPort { port: 25, security: EgressPortSecurity::SmtpStarttls }], ..own.clone() };
+        for says in [&[][..], &[HELPERS, PORTS]] {
+            let why = wait(&on_25(true), says).expect("never sent");
+            assert!(why.contains("port 25 is not one") && why.contains("its profile") && !why.contains("update"), "{why}");
+        }
+        assert_eq!(wait(&on_25(false), &[]), None);
     }
 
     /// Wave AMN-1b (Review 1 M5): a trigger whose run carries a secret

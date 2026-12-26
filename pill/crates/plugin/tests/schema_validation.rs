@@ -2863,6 +2863,34 @@ fn exec_helpers_refused_in_the_schema_match_the_nodes_own_list() {
     }
 }
 
+/// The schema's `runtime.egress_ports` item takes a port exactly when a run
+/// may name it (`egress_port_check`), and one of `port` and `port_field`.
+#[test]
+fn egress_ports_in_the_schema_match_the_nodes_own_rule() {
+    use pill_proto::integrations_exec::{egress_port_check, EGRESS_PORTS_MOST};
+    let schema = schema();
+    let validator = Validator::new(&schema);
+    let ports = schema.pointer("/$defs/runtime/properties/egress_ports").expect("runtime.egress_ports has a schema");
+    assert_eq!(ports["maxItems"], EGRESS_PORTS_MOST);
+    let takes = |item: Value| validator.passes(&ports["items"], &item, "/runtime/egress_ports/0");
+    for port in (0..=1100).chain([2525, 8443, 65535]) {
+        for security in ["tls", "smtp_starttls"] {
+            assert_eq!(takes(json!({ "port": port, "security": security })), egress_port_check(port).is_ok(), "{port} {security}");
+        }
+    }
+    assert!(takes(json!({ "port_field": "smtp_port", "security": "smtp_starttls" })));
+    for bad in [
+        json!({ "port": 65536, "security": "tls" }),
+        json!({ "port": 993 }),
+        json!({ "security": "tls" }),
+        json!({ "port": 993, "port_field": "imap_port", "security": "tls" }),
+        json!({ "port": 993, "security": "none" }),
+        json!({ "port": 993, "security": "tls", "host": "imap.example.com" }),
+    ] {
+        assert!(!takes(bad.clone()), "{bad}");
+    }
+}
+
 /// A sound contract adapter (Foundations F3) on the CLI template: `list`
 /// and `set_state` of `work.items@1`, refreshed by the template's poll.
 fn with_adapter(mut manifest: Value) -> Value {

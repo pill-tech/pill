@@ -63,7 +63,7 @@ pub const INTEGRATION_SANDBOX_FEATURE: &str = "integration_sandbox";
 /// The feature that says a node holds a call from elsewhere to the network
 /// its manifest names and nothing else: a per-run loopback proxy that
 /// reaches only [`IntegrationRunSpec::allowed_hosts`] (ports 80 and 443,
-/// public addresses alone, each name resolved once and pinned), the OS
+/// and those of [`IntegrationRunSpec::egress_ports`]; public addresses alone, each name resolved once and pinned), the OS
 /// sandbox denying every other connection (Seatbelt on macOS; a network
 /// namespace of its own, or Landlock's TCP rules and a seccomp filter, on
 /// Linux), and no program run but its own. Said only beside
@@ -98,6 +98,16 @@ pub const INTEGRATION_EXEC_HELPERS_FEATURE: &str = "integration_exec_helpers";
 /// it, never sends it the call
 /// ([`IntegrationRunSpec::needs_egress_cidrs_feature`]).
 pub const INTEGRATION_EGRESS_CIDRS_FEATURE: &str = "integration_egress_cidrs";
+
+/// The feature that says a node's proxy tunnels a call from elsewhere to the
+/// ports its manifest declares besides 443 ([`IntegrationRunSpec::egress_ports`],
+/// `runtime.egress_ports`: a mail server's 993 and 587), each checked again
+/// ([`egress_ports_check`]) and held to TLS as [`EgressPortSecurity`] says.
+/// Said only beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
+/// ([`crate::wire::HOST_FEATURES`]); a call from elsewhere that names such
+/// ports goes only to a node that says it: one from before would refuse
+/// every connection to them, so the hub says to update it.
+pub const INTEGRATION_EGRESS_PORTS_FEATURE: &str = "integration_egress_ports";
 
 /// The confinement tier a node holds a call from elsewhere's network in,
 /// one of these four, said beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
@@ -1325,6 +1335,16 @@ pub struct IntegrationRunSpec {
     /// Left out (empty) for every run that names none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exec_helpers: Vec<String>,
+    /// The ports a call from elsewhere may tunnel to besides 443, on its
+    /// [`Self::allowed_hosts`] alone (the manifest's `runtime.egress_ports`
+    /// and the ports its profile's own `host` fields give), each held to
+    /// TLS as it says ([`EgressPortSecurity`]). Checked on the hub and again
+    /// on the node ([`egress_ports_check`]) for a call from elsewhere; a
+    /// local run's network is not held, and reads none of it. Left out
+    /// (empty) for every run that names none. Only to a node with
+    /// [`INTEGRATION_EGRESS_PORTS_FEATURE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress_ports: Vec<EgressPort>,
     /// Variables pointed at files of the profile's own
     /// (`profiles.file_envs`): each a relative path under it
     /// ([`profile_file_check`]). Only the file's folders are made (`0700`,
@@ -1754,6 +1774,13 @@ impl IntegrationRunSpec {
     /// programs are not held, so it needs nothing new.
     pub fn needs_exec_helpers_feature(&self) -> bool {
         self.proxied && !self.exec_helpers.is_empty()
+    }
+
+    /// Whether only a node with [`INTEGRATION_EGRESS_PORTS_FEATURE`] may run
+    /// it: a call from elsewhere that names ports besides 443. A local run's
+    /// network is not held, so it needs nothing new.
+    pub fn needs_egress_ports_feature(&self) -> bool {
+        self.proxied && !self.egress_ports.is_empty()
     }
 
     /// Whether it carries what only a node with
@@ -2615,7 +2642,7 @@ impl IntegrationOp {
     }
 
     /// The run it carries, if any.
-    fn run(&self) -> Option<&IntegrationRunSpec> {
+    pub fn run(&self) -> Option<&IntegrationRunSpec> {
         match self {
             IntegrationOp::Exec { run, .. }
             | IntegrationOp::OwnerStep { run, .. }
@@ -2664,6 +2691,12 @@ impl IntegrationOp {
     /// sent it: a call from elsewhere whose run names address ranges.
     pub fn needs_egress_cidrs_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_egress_cidrs_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_EGRESS_PORTS_FEATURE`] may be
+    /// sent it: a call from elsewhere whose run names ports besides 443.
+    pub fn needs_egress_ports_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_egress_ports_feature)
     }
 
     /// Whether only a node with [`INTEGRATION_PROFILES_V2_FEATURE`] may be
@@ -5198,6 +5231,9 @@ pub const EXEC_HELPERS_REFUSED: &[&str] = &[
     // Yarn by another name, the package-manager shim that runs any of
     // them, and pnpm's `npx`.
     "yarnpkg", "corepack", "pnpx",
+    // One file that is every coreutils program, `env` and `timeout` among
+    // them, by the name it is called by (Ubuntu's since 25.10).
+    "coreutils",
 ];
 
 /// The most helper programs one manifest names (`runtime.exec_helpers`).
@@ -5231,6 +5267,71 @@ pub fn exec_helper_check(name: &str) -> Result<(), String> {
     let refused = |candidate: &str| EXEC_HELPERS_REFUSED.contains(&candidate);
     if EXEC_HELPERS_REFUSED.iter().any(|listed| base.strip_prefix(listed).is_some_and(|rest| rest.chars().all(version))) || program_names(name).iter().any(|candidate| refused(candidate)) {
         return Err(format!("`{shown}` is never a helper program: a shell, a launcher, a remote shell, a network client, a package manager or the Keychain's tool would let a call from elsewhere run anything"));
+    }
+    Ok(())
+}
+
+/// How a tunnel to a declared port is held to TLS ([`EgressPort`]). What
+/// is checked is how TLS starts: the client's ClientHello, read whole
+/// ([`crate::client_hello`]) and for the host the tunnel was opened for, as
+/// on 443, else the tunnel ends with nothing of it sent on. So a client that
+/// speaks a plain protocol, or falls back to one, never gets a request, a
+/// sign-in or a message out in the clear, and none reaches another host
+/// behind the same address. What follows is not read: a program made to
+/// forge a ClientHello could send anything after, to that host alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EgressPortSecurity {
+    /// TLS from the first byte (IMAPS on 993, SMTPS on 465): the first
+    /// thing the client sends is that ClientHello.
+    Tls,
+    /// SMTP that turns to TLS (submission on 587): the server's greeting,
+    /// one `EHLO`, its answer offering `STARTTLS`, `STARTTLS`, its `220`,
+    /// then that ClientHello, and nothing else before it.
+    SmtpStarttls,
+}
+
+/// One port a call from elsewhere may tunnel to besides 443
+/// ([`IntegrationRunSpec::egress_ports`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct EgressPort {
+    pub port: u16,
+    pub security: EgressPortSecurity,
+}
+
+/// The most ports one manifest, or one run, names (`runtime.egress_ports`).
+pub const EGRESS_PORTS_MOST: usize = 8;
+
+/// The ports under 1024 a call from elsewhere may name: mail's own over TLS
+/// (SMTPS, submission, IMAPS, POP3S).
+pub const EGRESS_PORTS_WELL_KNOWN: [u16; 4] = [465, 587, 993, 995];
+
+/// Whether `port` may be named besides 443: one of
+/// [`EGRESS_PORTS_WELL_KNOWN`], or 1024 and up. Never 0, 25 or 80, nor any
+/// other system port; nor 443, which every call reaches over TLS already and
+/// no declaration may loosen.
+pub fn egress_port_check(port: u16) -> Result<(), String> {
+    if port == 443 {
+        return Err("port 443 is reached over TLS already: a call from elsewhere names it for nothing else".into());
+    }
+    if port >= 1024 || EGRESS_PORTS_WELL_KNOWN.contains(&port) {
+        return Ok(());
+    }
+    Err(format!("port {port} is not one a call from elsewhere may reach: 465, 587, 993, 995, or 1024 and up"))
+}
+
+/// A run's ports ([`IntegrationRunSpec::egress_ports`]), checked on the hub
+/// and again on the node: at most [`EGRESS_PORTS_MOST`], each
+/// [`egress_port_check`] takes, and none held two ways.
+pub fn egress_ports_check(ports: &[EgressPort]) -> Result<(), String> {
+    if ports.len() > EGRESS_PORTS_MOST {
+        return Err(format!("a call from elsewhere names more than {EGRESS_PORTS_MOST} ports: it is never run"));
+    }
+    for (i, one) in ports.iter().enumerate() {
+        egress_port_check(one.port)?;
+        if ports[..i].iter().any(|earlier| earlier.port == one.port && earlier.security != one.security) {
+            return Err(format!("port {} is named both for TLS and for STARTTLS: a call from elsewhere reaches a port one way", one.port));
+        }
     }
     Ok(())
 }
@@ -12838,6 +12939,7 @@ mod tests {
         assert!(!local.needs_exec_helpers_feature());
         for feature in [
             INTEGRATION_EXEC_HELPERS_FEATURE,
+            INTEGRATION_EGRESS_PORTS_FEATURE,
             INTEGRATION_EGRESS_USER_NETNS_FEATURE,
             INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE,
             INTEGRATION_EGRESS_SEATBELT_FEATURE,
@@ -12849,6 +12951,54 @@ mod tests {
         }
         let tiers: Vec<&str> = INTEGRATION_EGRESS_TIER_FEATURES.iter().map(|(_, tier)| *tier).collect();
         assert_eq!(tiers, ["user_netns", "landlock_tcp", "seatbelt", "appcontainer"]);
+    }
+
+    /// `egress_ports` is on the wire only when a run names some, and only a
+    /// call from elsewhere naming some needs a node that says
+    /// [`INTEGRATION_EGRESS_PORTS_FEATURE`]. A way of holding one that is not
+    /// known is never read as another.
+    #[test]
+    fn egress_ports_are_on_the_wire_only_when_named_and_gate_only_a_proxied_run() {
+        let bare = IntegrationRunSpec { integration_id: "example-mail".into(), profile: "default".into(), program: "example-mail".into(), ..IntegrationRunSpec::default() };
+        assert!(!serde_json::to_string(&bare).unwrap().contains("egress_ports"));
+        let named = IntegrationRunSpec { egress_ports: vec![EgressPort { port: 993, security: EgressPortSecurity::Tls }, EgressPort { port: 587, security: EgressPortSecurity::SmtpStarttls }], ..bare.clone() };
+        let text = serde_json::to_string(&named).unwrap();
+        assert!(text.contains(r#""egress_ports":[{"port":993,"security":"tls"},{"port":587,"security":"smtp_starttls"}]"#), "{text}");
+        assert_eq!(serde_json::from_str::<IntegrationRunSpec>(&text).unwrap(), named);
+        for unknown in [text.replace("smtp_starttls", "none"), text.replace(r#","security":"tls""#, ""), text.replace("993", "70000")] {
+            assert!(serde_json::from_str::<IntegrationRunSpec>(&unknown).is_err(), "{unknown}");
+        }
+        assert!(!named.needs_egress_ports_feature(), "a local run's network is not held");
+        let proxied = IntegrationRunSpec { proxied: true, ..named.clone() };
+        assert!(proxied.needs_egress_ports_feature());
+        assert!(!IntegrationRunSpec { proxied: true, ..bare }.needs_egress_ports_feature());
+        let exec = |run| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        assert!(exec(proxied).needs_egress_ports_feature() && !exec(named).needs_egress_ports_feature());
+    }
+
+    /// A call from elsewhere names mail's own ports over TLS or an
+    /// unprivileged one: never 0, 25, 80, 443 or another system port, never
+    /// one port two ways, never more than eight.
+    #[test]
+    fn a_declared_port_is_a_mail_port_over_tls_or_an_unprivileged_one_held_one_way() {
+        use EgressPortSecurity::{SmtpStarttls, Tls};
+        for good in [465, 587, 993, 995, 1024, 2525, 8443, 65535] {
+            assert_eq!(egress_port_check(good), Ok(()), "{good}");
+        }
+        for bad in [0, 1, 22, 25, 53, 80, 110, 143, 443, 445, 636, 1023] {
+            let why = egress_port_check(bad).unwrap_err();
+            assert!(why.contains(&bad.to_string()), "{why}");
+            for security in [Tls, SmtpStarttls] {
+                assert!(egress_ports_check(&[EgressPort { port: bad, security }]).is_err(), "{bad} {security:?}");
+            }
+        }
+        let port = |port, security| EgressPort { port, security };
+        assert_eq!(egress_ports_check(&[]), Ok(()));
+        assert_eq!(egress_ports_check(&[port(993, Tls), port(587, SmtpStarttls), port(993, Tls)]), Ok(()));
+        assert!(egress_ports_check(&[port(2525, Tls), port(2525, SmtpStarttls)]).unwrap_err().contains("one way"));
+        let many: Vec<EgressPort> = (0..9).map(|n| port(2000 + n, Tls)).collect();
+        assert_eq!(egress_ports_check(&many[..8]), Ok(()));
+        assert!(egress_ports_check(&many).unwrap_err().contains("more than 8"));
     }
 
     /// `#54761` n2: Windows' AppContainer without the word that its setup is

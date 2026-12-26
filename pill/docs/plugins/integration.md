@@ -505,9 +505,36 @@ keeps the defaults.
   interpreter and loader and the folder it was installed in (a Homebrew
   keg, an npm package), never a shared `bin` whole. A helper that is a
   script whose `#!` line runs a shell or a launcher (`#!/bin/sh`,
-  `#!/usr/bin/env bash`) refuses the call; a machine from before it is
-  told to update, never sent the call.
+  `#!/usr/bin/env bash`) refuses the call, and so does one that is the same
+  file as `env` (`coreutils` or BusyBox under another name); a machine from
+  before it is told to update, never sent the call.
   See [what a call from elsewhere runs](#where-it-runs-nodes-sandboxes-and-the-hub).
+- `egress_ports` (a `cli` only) names the ports a call from elsewhere may
+  connect to besides 443, for a tool that speaks a protocol of its own over
+  TLS. At most 8, each once:
+
+  ```json
+  "egress_ports": [
+    { "port": 993, "security": "tls" },
+    { "port": 587, "security": "smtp_starttls" },
+    { "port_field": "smtp_port", "security": "smtp_starttls" }
+  ]
+  ```
+
+  `port` is 465, 587, 993, 995, or 1024 and up; never 25 or 80, and 443
+  needs no entry. `port_field` is the port a profile gives beside a `host`
+  field, by its `port.name`. `security` says how the connection is held to
+  TLS: `tls` from its first byte; `smtp_starttls` after SMTP's own exchange
+  (the greeting, one `EHLO`, `STARTTLS`) and nothing else, all of it and the
+  ClientHello within 30 seconds. The check is that TLS starts with a
+  ClientHello whose `server_name` is the host asked for, as on 443: a tool
+  that speaks a plain protocol, or sends no `server_name`, is cut off with
+  nothing of it sent on. The hosts stay those of
+  `permissions.network` and the profile's own. A profile whose own port may
+  not be named is refused from elsewhere and still runs on its own machine;
+  a machine from before `egress_ports` is told to update, never
+  sent the call. The tool must honor `HTTPS_PROXY` or `ALL_PROXY` for that
+  protocol.
 - `open_source_cli` integrations run as `cli`, `open_source_mcp` as
   `stdio_mcp`, `official_remote_mcp` as `remote_mcp`. `custom` may be any.
 - **A remote MCP** is always `hub_direct`, and only a remote MCP is: the hub
@@ -2684,14 +2711,15 @@ notes that only what the script prints goes on.
   coder grammar embedded in one: the OS sandbox above stays the backstop.
 - **A call from elsewhere reaches only its manifest's hosts and runs only
   its own program.** Its network goes through a proxy of its own to the
-  hosts `permissions.network` names (ports 80 and 443, public addresses
-  alone), the OS denying every other connection. A plain `http://`
+  hosts `permissions.network` names (ports 80 and 443 and those
+  `runtime.egress_ports` declares, public addresses alone), the OS denying
+  every other connection. A plain `http://`
   request carrying a credential header (`Authorization`, `Cookie`,
   `Private-Token`, `Token`, `X-Api-Key`, `X-Honeycomb-Team`, any name
   ending `-token`, `-key`, `-secret` and the like) is refused with
   `403 Forbidden` before its host is looked up or dialed. `CONNECT`
-  reaches port 443 alone and carries TLS alone: `CONNECT` to port 80 is
-  refused, so Node's `fetch` (undici), which tunnels even a plain
+  reaches port 443 and the declared ports alone and carries TLS alone:
+  `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
   `http://` request through `CONNECT`, gets `403` for one; call the
   vendor's API over HTTPS. Not inspected: a credential put in a plain
   `http://` request's query string or body (`?private_token=`,

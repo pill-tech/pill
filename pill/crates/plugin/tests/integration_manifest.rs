@@ -4189,7 +4189,7 @@ fn the_schema_refuses_exec_helpers_as_the_node_does() {
     // (name, refused)
     let cases = [
         ("YARNPKG", true), ("Corepack", true), ("BASH", true), ("bash5.exe", true), ("BASH-5.2.EXE", true), ("cmd.com", true), ("BASH-5.2.COM", true), ("curl_8", true), ("ssh-", true), ("pnpx9", true),
-        ("rbash", true), ("bash-static", true), ("toybox", true), ("sqlite3", true), ("sqlite3.40", true), ("SQLite35", true), ("pip3.12", true),
+        ("rbash", true), ("bash-static", true), ("toybox", true), ("coreutils", true), ("Coreutils-9.7", true), ("sqlite3", true), ("sqlite3.40", true), ("SQLite35", true), ("pip3.12", true),
         ("no..de", true), ("..", true), ("-node", true), (".node", true), ("node/x", true), ("no de", true), ("", true), ("node\0", true),
         ("node", false), ("jq", false), ("rg", false), ("python-tool", false), ("_helper", false), ("node22", false), ("bashful", false), ("gopher", false), ("sqlite", false), ("mytool.com", false), ("node.com", false),
     ];

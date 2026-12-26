@@ -162,6 +162,15 @@ Two polls every 60 s, both `envelope search`, which Read-only may run and which 
 
 `permissions.network` lists the IMAP and SMTP servers of the three known providers. Another server reaches the member's own servers.
 
+### A call from another machine or a sandbox (2026-12-25)
+
+Such a call runs in the OS's own sandbox, and its only way out is Pill's proxy. Two things are declared for it:
+
+- **`runtime.exec_helpers: ["printenv"]`.** The config's secret `command` is `["printenv", "HIMALAYA_..."]` (above), and a sandboxed run may start no program its manifest does not name: without this every sign-in ended with `Spawn secret command error: Operation not permitted (os error 1)` on macOS, and was refused on Linux too. A machine whose `printenv` is one file with `env` (`coreutils` on Ubuntu 25.10 and later, BusyBox) refuses the call instead: allowing that file would allow `env`. `printenv` prints variables of the run's own environment and starts nothing, so it is no launcher (`env` is, and stays refused). A caller cannot choose what it prints: the config is Pill's, and `-c` is blocked.
+- **`runtime.egress_ports`.** 993 (`tls`) and 587 (`smtp_starttls`), and for Another server the profile's own `imap_port` and `smtp_port`. The proxy opens these on the hosts above and the profile's own servers alone. On an IMAP port the first thing sent must be a TLS ClientHello for the server asked for. On an SMTP port only the server's greeting, one `EHLO`, `STARTTLS` and their answers pass before the same ClientHello, so a password or a message never leaves in the clear, even if the server's offer of `STARTTLS` was stripped on the way. A server on port 25, or on another port under 1024 that is not 465, 587, 993 or 995, is refused from elsewhere and still works on the machine that keeps the profile.
+
+`proxy.url` is not needed in the config. With none, v3 reads `all_proxy`, then `https_proxy`, either case, an empty value read as unset (`pimalaya-stream 0.4.1` `src/proxy.rs` `Proxy::from_env`). Checked with the pinned Linux build against a `CONNECT` proxy, a TLS IMAP server and a STARTTLS SMTP server: `account check` sent `CONNECT imap.example.com:993` and `CONNECT smtp.example.com:587`, with `NO_PROXY` unset or empty. All it said on 587 before TLS was `EHLO [127.0.0.1]` and `STARTTLS`; the password went only inside TLS. A loopback host is never sent to the proxy.
+
 ## Advisories
 
 OSV `crates.io/himalaya@3.0.0`: `{}`. GitHub security advisories for `pimalaya/himalaya`: `[]`. Both checked 2026-12-15.

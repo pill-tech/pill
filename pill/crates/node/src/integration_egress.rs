@@ -10,13 +10,16 @@
 //!   `CONNECT host:port`, plain
 //!   `http://` requests, and absolute-form `https://` ones (axios's way: the
 //!   proxy makes the TLS connection itself, verified against the web's
-//!   roots, its SNI the checked host) alone; `CONNECT` on 443 alone, its
+//!   roots, its SNI the checked host) alone; `CONNECT` on 443 and the ports
+//!   its manifest declares ([`IntegrationRunSpec::egress_ports`]) alone, its
 //!   tunnel carrying TLS to that very host alone (its ClientHello is read
 //!   whole first, [`pill_proto::client_hello`]: one that names another host,
 //!   none, or hides it (an encrypted ClientHello), and anything but TLS, end
 //!   it with nothing sent on, so an address many hosts share, a CDN's, leads
 //!   to no other; Node's `fetch` tunnels plain `http://` too, so such a
-//!   request gets no answer), a
+//!   request gets no answer; on a port declared `smtp_starttls`, SMTP's own
+//!   turn to TLS goes first, step by step and nothing else, [`starttls`],
+//!   and the ClientHello after it is held the same), a
 //!   request on 80 or 443, and a plain `http://` one carrying a credential
 //!   header (`Authorization`, `Cookie`, `*-Token`, `*-Api-Key`...) refused
 //!   before any lookup ([`credential_header`]); a host on the run's
@@ -57,7 +60,8 @@
 //!   `.framework/Versions/<version>`); and the helpers its manifest names
 //!   (`runtime.exec_helpers`: a Node-based CLI's `node`), each found on the node's
 //!   own `PATH` ([`find_on_path`]) and held to the same rules, refused
-//!   when its `#!` line runs a shell or a launcher ([`helpers_found`]),
+//!   when its `#!` line runs a shell or a launcher, or it is the same file
+//!   as `env` ([`helpers_found`]),
 //!   and never given `/bin/sh`'s shell. Never a
 //!   folder it writes, a temporary folder, or a shared `bin` whole
 //!   (`/usr/bin`, `/bin`, `/opt/homebrew/bin`, pill's own `bin`, any on its
@@ -101,18 +105,29 @@ use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use pill_proto::integrations_exec::{NETWORK_CIDRS_MOST, NetworkCidr, exec_helper_check, host_matches_allowlist, ip_is_public, network_cidr_check, network_host_check};
+use pill_proto::integrations_exec::{
+    EgressPort, EgressPortSecurity, NETWORK_CIDRS_MOST, NetworkCidr, egress_ports_check, exec_helper_check, host_matches_allowlist, ip_is_public, network_cidr_check, network_host_check,
+};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
-/// The only ports the proxy connects to.
+mod starttls;
+
+/// The ports a request is forwarded to; a tunnel reaches 443 and the run's
+/// declared ports ([`Policy::tunnels`]).
 pub(crate) const PROXY_PORTS: [u16; 2] = [80, 443];
-/// The only port a tunnel is opened to.
+/// The port any run's tunnel may be opened to, and the only one to an
+/// address ([`Policy::address`]).
 const TUNNEL_PORT: u16 = 443;
 /// The most connections one run's proxy holds at once.
 const CONNECTIONS_MOST: usize = 64;
 /// How long a request's head, a name's resolution and a connection may take.
 const WAIT: Duration = Duration::from_secs(10);
+/// How long a tunnel on a `smtp_starttls` port has in all to turn to TLS,
+/// its ClientHello included: a server slow to greet (some wait
+/// on purpose) has all of it, every other step [`WAIT`] at most, and none
+/// holds one of [`CONNECTIONS_MOST`] for longer.
+const STARTTLS_TOTAL_WAIT: Duration = Duration::from_secs(30);
 /// The variables a proxied run's proxy is named in.
 pub(crate) const PROXY_ENV: [&str; 6] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"];
 /// The variables that would exempt a host from it: cleared from a proxied
@@ -189,10 +204,13 @@ impl Holds {
     /// confinement (`#54761` n2): the hub sends it only what reaches no
     /// network, and one from before knows neither word and sends it nothing.
     pub(crate) fn features(self) -> Vec<&'static str> {
-        use pill_proto::integrations_exec::{INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+        use pill_proto::integrations_exec::{
+            INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE,
+            INTEGRATION_SANDBOX_FEATURE,
+        };
         let mut said = Vec::new();
         if self.hosts {
-            said.extend([INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE]);
+            said.extend([INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE]);
         }
         said.extend([INTEGRATION_EXEC_HELPERS_FEATURE, self.net.feature()]);
         if self.hosts && self.net == Net::AppContainer {
@@ -462,6 +480,8 @@ pub(crate) fn set_proxy_env(env: &mut std::collections::BTreeMap<String, String>
 pub(crate) struct Egress {
     hosts: Arc<[String]>,
     cidrs: Arc<[NetworkCidr]>,
+    /// The ports it may tunnel to besides 443.
+    ports: Arc<[EgressPort]>,
     port: Option<u16>,
     net: Net,
     /// The proxy's listening socket on the host's loopback, until served.
@@ -497,26 +517,28 @@ impl Drop for Egress {
 }
 
 impl Egress {
-    /// A proxied run's network as this machine holds it, its hosts and
-    /// address ranges checked again; its proxy's socket bound where it listens on the host's
-    /// loopback (on Windows the broker of the node whose data folder is
+    /// A proxied run's network as this machine holds it, its hosts, address
+    /// ranges and declared ports checked again; its proxy's socket bound
+    /// where it listens on the host's loopback (on Windows the broker of the
+    /// node whose data folder is
     /// `install`, [`w1::plan`]). Fails closed: a machine that cannot hold
-    /// it, a host or range not as checked, a socket that cannot be bound, and the run
-    /// does not run.
-    pub(crate) fn plan(hosts: &[String], cidrs: &[String], install: &Path) -> Result<Egress, String> {
+    /// it, a host, range or port not as checked, a socket that cannot be
+    /// bound, and the run does not run.
+    pub(crate) fn plan(hosts: &[String], cidrs: &[String], ports: &[EgressPort], install: &Path) -> Result<Egress, String> {
         let net = net().ok_or_else(cannot_confine)?;
         #[cfg(windows)]
         if !hosts.is_empty() || !cidrs.is_empty() {
-            return w1::plan(hosts, cidrs, install);
+            return w1::plan(hosts, cidrs, ports, install);
         }
         let _ = install;
-        Egress::plan_with(hosts, cidrs, net)
+        Egress::plan_with(hosts, cidrs, ports, net)
     }
 
     /// [`Egress::plan`], held as `net` says.
-    pub(crate) fn plan_with(hosts: &[String], cidrs: &[String], net: Net) -> Result<Egress, String> {
+    pub(crate) fn plan_with(hosts: &[String], cidrs: &[String], ports: &[EgressPort], net: Net) -> Result<Egress, String> {
         let hosts = hosts_checked(hosts)?;
         let cidrs = cidrs_checked(cidrs)?;
+        egress_ports_check(ports)?;
         let offline = hosts.is_empty() && cidrs.is_empty();
         if net == Net::AppContainer && !offline {
             // Held by the install's broker alone ([`w1::plan`]), never by a
@@ -538,6 +560,7 @@ impl Egress {
         Ok(Egress {
             hosts: hosts.into(),
             cidrs: cidrs.into(),
+            ports: ports.into(),
             port,
             net,
             listener: Mutex::new(listener),
@@ -644,6 +667,7 @@ impl Egress {
         Policy {
             hosts: self.hosts.clone(),
             cidrs: self.cidrs.clone(),
+            ports: self.ports.clone(),
             permits: self.permits.clone(),
             stop: self.stop.subscribe(),
             gate: None,
@@ -688,6 +712,7 @@ struct Policy {
     /// The address ranges a tunnel alone may be opened into
     /// ([`Policy::address`]).
     cidrs: Arc<[NetworkCidr]>,
+    ports: Arc<[EgressPort]>,
     permits: Arc<Semaphore>,
     stop: watch::Receiver<()>,
     /// Who may use it, asked for every request where runs share one broker
@@ -728,13 +753,24 @@ impl Policy {
         }
     }
 
-    /// Where `host:port` may be reached, or why not: a port of
-    /// [`PROXY_PORTS`], a host of the run's (never an address), resolved
-    /// once, every address it gives public.
-    async fn target(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, Refusal> {
-        if !PROXY_PORTS.contains(&port) {
-            return Err((StatusCode::FORBIDDEN, "pill: only ports 80 and 443 are reached\n"));
+    /// How a tunnel to `port` is held to TLS, or why there is none: 443 from
+    /// its first byte whatever the run declares, a declared port as it says.
+    fn tunnels(&self, port: u16) -> Result<EgressPortSecurity, Refusal> {
+        if port == TUNNEL_PORT {
+            return Ok(EgressPortSecurity::Tls);
         }
+        match self.ports.iter().find(|one| one.port == port) {
+            Some(one) => Ok(one.security),
+            None if self.ports.is_empty() => Err((StatusCode::FORBIDDEN, "pill: CONNECT is only allowed on port 443\n")),
+            None => Err((StatusCode::FORBIDDEN, "pill: CONNECT is only allowed on port 443 and the ports the integration names\n")),
+        }
+    }
+
+    /// Where `host:port` may be reached, or why not: a host of the run's
+    /// (never an address), resolved once, every address it gives public. The
+    /// port is the caller's to have checked ([`Policy::tunnels`],
+    /// [`PROXY_PORTS`]).
+    async fn target(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, Refusal> {
         if host.starts_with('[') || host.parse::<IpAddr>().is_ok() {
             return Err((StatusCode::FORBIDDEN, "pill: an address is never reached, only a host the integration names\n"));
         }
@@ -872,13 +908,14 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
     let port = authority.port_u16().ok_or(bad)?;
     // An opaque tunnel on 80 would carry cleartext `Authorization` past
     // [`forward`]'s plain-HTTP check (`#19020` P1-3).
-    if port != TUNNEL_PORT {
-        return Err((StatusCode::FORBIDDEN, "pill: CONNECT is only allowed on port 443\n"));
-    }
+    let security = policy.tunnels(port)?;
     let host = authority.host().to_owned();
-    let (found, tls_alone) = match address_literal(&host)? {
-        Some(ip) => (vec![policy.address(ip)?], false),
-        None => (policy.target(&host, port).await?, true),
+    let (found, security) = match address_literal(&host)? {
+        // An address of the run's ranges, on 443 alone: a declared port is
+        // for the run's hosts by name.
+        Some(ip) if port == TUNNEL_PORT => (vec![policy.address(ip)?], None),
+        Some(_) => return Err((StatusCode::FORBIDDEN, "pill: an address is only reached on port 443\n")),
+        None => (policy.target(&host, port).await?, Some(security)),
     };
     let mut upstream = policy.dial(&found).await?;
     let upgrading = hyper::upgrade::on(request);
@@ -891,16 +928,29 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
             // TLS alone goes through to a name (`#20890` R1 P2-1): Node's
             // `fetch` tunnels a plain `http://` request too (undici's
             // `ProxyAgent`), so a tunnel on 443 would carry a cleartext
-            // `Authorization`. And TLS to the host asked for alone: another
-            // behind the same address would be reached by its SNI. Anything
-            // else ends the tunnel with nothing sent on. To an address of a
-            // built-in's own ranges the protocol is its own (MTProto), and
-            // passed on as it is.
-            if tls_alone {
-                let Ok(Some(hello)) = tokio::time::timeout(WAIT, hello_for(&mut client, &host)).await else { return };
-                if tokio::io::AsyncWriteExt::write_all(&mut upstream, &hello).await.is_err() {
-                    return;
-                }
+            // `Authorization`. And TLS to the host asked for alone, on every
+            // port: another behind the same address would be reached by its
+            // SNI. Anything else ends the tunnel with nothing sent on. To an
+            // address of a built-in's own ranges the protocol is its own
+            // (MTProto), and passed on as it is.
+            let hello = match security {
+                None => Vec::new(),
+                Some(EgressPortSecurity::Tls) => match tokio::time::timeout(WAIT, hello_for(&mut client, &host)).await {
+                    Ok(Some(hello)) => hello,
+                    _ => return,
+                },
+                // SMTP turns to TLS in the clear: that exchange and nothing
+                // else goes first, or the tunnel ends.
+                Some(EgressPortSecurity::SmtpStarttls) => match starttls::turn(&mut client, &mut upstream, &host, WAIT, STARTTLS_TOTAL_WAIT).await {
+                    Ok(hello) => hello,
+                    Err(why) => {
+                        tracing::debug!("a run's STARTTLS tunnel was ended before TLS: {why}");
+                        return;
+                    }
+                },
+            };
+            if tokio::io::AsyncWriteExt::write_all(&mut upstream, &hello).await.is_err() {
+                return;
             }
             let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
         };
@@ -974,6 +1024,10 @@ async fn forward(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedS
     // before any lookup or connection.
     if !secure && request.headers().keys().any(credential_header) {
         return Err((StatusCode::FORBIDDEN, "pill: credential headers are never sent over plain HTTP\n"));
+    }
+    // A declared port is a tunnel's alone: no request goes to one.
+    if !PROXY_PORTS.contains(&port) {
+        return Err((StatusCode::FORBIDDEN, "pill: only ports 80 and 443 are reached\n"));
     }
     let found = policy.target(authority.host(), port).await?;
     let upstream = policy.dial(&found).await?;
@@ -1593,13 +1647,41 @@ pub(crate) fn find_on_path(name: &str, own_bin: &Path, path: &OsString) -> Optio
     std::iter::once(own_bin.to_path_buf()).chain(std::env::split_paths(path).filter(|dir| dir.is_absolute())).find_map(|dir| crate::setup::runnable_as(dir.join(name)))
 }
 
+/// Whether `file` is the very file (device and inode) an `env` on `path`,
+/// `/usr/bin` or `/bin` is: one program that is many by the name it is
+/// called by (`coreutils`, BusyBox), whatever this name of it is. One that
+/// cannot be read is an error, never taken as another file.
+#[cfg(unix)]
+fn is_env(file: &Path, path: &OsString) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let id = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
+    let this = id(&std::fs::metadata(file)?);
+    let folders = std::env::split_paths(path).chain(["/usr/bin", "/bin"].map(PathBuf::from)).filter(|dir| dir.is_absolute());
+    for env in folders.map(|dir| dir.join("env")) {
+        match std::fs::metadata(&env) {
+            Ok(meta) if id(&meta) == this => return Ok(true),
+            Ok(_) => {}
+            Err(err) if matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::PermissionDenied) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(unix))]
+fn is_env(_file: &Path, _path: &OsString) -> std::io::Result<bool> {
+    Ok(false)
+}
+
 /// A call from elsewhere's helper programs (`runtime.exec_helpers`), each
 /// checked again ([`exec_helper_check`]: the hub's word is never taken),
 /// found on the node ([`find_on_path`]), and with links followed still a
 /// helper ([`exec_helper_check`] on its real name: `node` linked to a
-/// shell is refused), never in a folder the run writes, a temporary one
-/// or `guarded` (pill's profiles, secrets and runs). Any that is not
-/// refuses the run (fail closed); each once, as named.
+/// shell is refused) and not the same file as `env` ([`is_env`]: a
+/// multicall program hard-linked under a helper's name), never in a folder
+/// the run writes, a temporary one or `guarded` (pill's profiles, secrets
+/// and runs). Any that is not refuses the run (fail closed); each once, as
+/// named.
 pub(crate) fn helpers_found(helpers: &[String], own_bin: &Path, path: &OsString, writable: &[PathBuf], guarded: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     if helpers.len() > pill_proto::integrations_exec::EXEC_HELPERS_MOST {
         return Err(format!("a call from elsewhere names more than {} helper programs: it is never run", pill_proto::integrations_exec::EXEC_HELPERS_MOST));
@@ -1616,6 +1698,9 @@ pub(crate) fn helpers_found(helpers: &[String], own_bin: &Path, path: &OsString,
         if let Err(why) = exec_helper_check(&real_name) {
             return Err(format!("{name} is {}: {why}", real.display()));
         }
+        if is_env(&real, path).map_err(|err| format!("{name}: {err}"))? {
+            return Err(format!("{name} is the same file as env on this machine: a helper is never a program that starts any other"));
+        }
         if [&found, &real].iter().any(|file| kept.iter().any(|dir| file.starts_with(dir))) {
             return Err(format!("{name} is in a folder a run writes, a temporary one or pill's own: a helper is never run from there"));
         }
@@ -1629,8 +1714,8 @@ pub(crate) fn helpers_found(helpers: &[String], own_bin: &Path, path: &OsString,
             // (`#18273`'s shell and launcher checks are never skipped).
             let parts = shebang_parts(&current, path).map_err(|held| format!("{name} could not be checked: {held}"))?;
             let Some((interpreter, target)) = parts else { break };
-            let is_env = interpreter.file_name().is_some_and(|n| n == "env");
-            let next = if is_env {
+            let names_env = interpreter.file_name().is_some_and(|n| n == "env");
+            let next = if names_env {
                 let Some(target) = target else {
                     return Err(format!("{name} is a script whose `#!` line names /usr/bin/env without a program found here: a helper is never run that way"));
                 };
@@ -1647,6 +1732,9 @@ pub(crate) fn helpers_found(helpers: &[String], own_bin: &Path, path: &OsString,
                 if kept.iter().any(|dir| one.starts_with(dir)) {
                     return Err(format!("{name} is a script run from a folder a run writes, a temporary one or pill's own: a helper is never run that way"));
                 }
+            }
+            if is_env(&next_real, path).map_err(|err| format!("{name}: {err}"))? {
+                return Err(format!("{name} is a script run by {}, the same file as env on this machine: a helper is never run that way", next.display()));
             }
             current = next_real;
         }

@@ -48,6 +48,9 @@
     "os_support": ["macos", "linux"],
     "blocked_flags": [{ "flag": "-c" }, { "flag": "--config" }, { "flag": "-v" }, { "flag": "--verbosity" }],
     "normalize_blocked_flags": true,
+    "exec_helpers": [
+      "printenv"
+    ],
     "execution_locality": "any_node",
     "capability_tiers": ["standard"]
   },

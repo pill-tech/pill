@@ -5,6 +5,7 @@
 //! refused by the OS.
 
 use super::*;
+use EgressPortSecurity::{SmtpStarttls, Tls};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -139,9 +140,18 @@ async fn http_upstream() -> (SocketAddr, Arc<Mutex<Vec<String>>>, String) {
 
 /// A proxy for `allowed`, on the host's loopback, over `net`.
 fn proxy(allowed: &[&str], net: Arc<TestNet>) -> Egress {
-    let egress = Egress::plan_with(&hosts(allowed), &[], Net::LandlockTcp).unwrap().with_test_net(net);
+    proxy_to(allowed, &[], net)
+}
+
+/// [`proxy`] for a run that declares `ports` too.
+fn proxy_to(allowed: &[&str], ports: &[EgressPort], net: Arc<TestNet>) -> Egress {
+    let egress = Egress::plan_with(&hosts(allowed), &[], ports, Net::LandlockTcp).unwrap().with_test_net(net);
     egress.started().unwrap();
     egress
+}
+
+fn port(port: u16, security: EgressPortSecurity) -> EgressPort {
+    EgressPort { port, security }
 }
 
 /// What the proxy at `port` answers `request`: its head, and the stream.
@@ -173,9 +183,9 @@ fn the_runs_hosts_are_checked_again_on_the_node_and_fail_closed() {
         assert!(hosts_checked(&hosts(&["api.github.com", bad])).is_err(), "{bad}");
     }
     // A run that names no host gets no proxy, and nothing in its variables.
-    let offline = Egress::plan_with(&[], &[], Net::LandlockTcp).unwrap();
+    let offline = Egress::plan_with(&[], &[], &[], Net::LandlockTcp).unwrap();
     assert_eq!((offline.port(), offline.env()), (None, Vec::new()));
-    let namespaced = Egress::plan_with(&hosts(&["api.github.com"]), &[], Net::UserNetns).unwrap();
+    let namespaced = Egress::plan_with(&hosts(&["api.github.com"]), &[], &[], Net::UserNetns).unwrap();
     assert!(namespaced.port().is_some_and(|port| (49152..=65000).contains(&port)), "a port free in its own namespace");
     let env = namespaced.env();
     let url = format!("http://127.0.0.1:{}", namespaced.port().unwrap());
@@ -195,9 +205,9 @@ fn the_runs_hosts_are_checked_again_on_the_node_and_fail_closed() {
 /// any socket is made.
 #[test]
 fn an_appcontainer_holds_an_offline_run_alone() {
-    let offline = Egress::plan_with(&[], &[], Net::AppContainer).unwrap();
+    let offline = Egress::plan_with(&[], &[], &[], Net::AppContainer).unwrap();
     assert_eq!((offline.port(), offline.env()), (None, Vec::new()));
-    let err = Egress::plan_with(&hosts(&["api.github.com"]), &[], Net::AppContainer).unwrap_err();
+    let err = Egress::plan_with(&hosts(&["api.github.com"]), &[], &[], Net::AppContainer).unwrap_err();
     assert!(err.contains("never run unconfined"), "{err}");
     assert_eq!(Net::AppContainer.feature(), "integration_egress_appcontainer");
     assert!(pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.contains(&(Net::AppContainer.feature(), "appcontainer")));
@@ -392,6 +402,258 @@ async fn a_tunnel_carries_tls_to_the_host_it_was_opened_for_alone() {
     assert_eq!(got.load(Ordering::SeqCst), 0, "not one byte reached the shared address");
 }
 
+/// A port the run declares `tls` is tunnelled to on its own hosts alone and
+/// held to TLS from its first byte, as 443 is; every other port, every
+/// other host and every request that is no tunnel is refused as before,
+/// before any lookup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_tls_port_carries_tls_alone_to_the_runs_own_hosts() {
+    let (upstream, got) = counting_upstream().await;
+    let net = test_net(upstream);
+    let egress = proxy_to(&["imap.example.com"], &[port(993, Tls), port(587, SmtpStarttls)], net.clone());
+    let at = egress.port().unwrap();
+    for refused in ["imap.example.com:25", "imap.example.com:80", "imap.example.com:143", "imap.example.com:465", "imap.example.com:994", "imap.example.com:0", "evil.example.com:993", "evil.example.com:587", "example.com:993", "1.1.1.1:993", "127.0.0.1:993", "[::1]:587"] {
+        let (head, _) = ask(at, &format!("CONNECT {refused} HTTP/1.1\r\nHost: {refused}\r\n\r\n")).await;
+        assert!(matches!(status(&head), 400 | 403), "{refused}: {head}");
+    }
+    // A declared port is a tunnel's: never a plain request's, nor one the
+    // proxy would make the TLS of.
+    for url in ["http://imap.example.com:993/", "https://imap.example.com:993/", "http://imap.example.com:587/", "https://imap.example.com:587/"] {
+        let (head, _) = ask(at, &format!("GET {url} HTTP/1.1\r\nHost: {}\r\n\r\n", url.split('/').nth(2).unwrap())).await;
+        assert_eq!(status(&head), 403, "{url}: {head}");
+    }
+    assert_eq!(net.lookups.load(Ordering::SeqCst), 0, "nothing refused was ever looked up");
+    assert!(net.dialed.lock().unwrap().is_empty(), "nor dialed");
+    // In the clear: IMAP's own sign-in, HTTP, SMTP. Nothing leaves.
+    for sent in [&b"a1 LOGIN me@example.com s3cr3t\r\n"[..], b"GET / HTTP/1.1\r\nAuthorization: Bearer s3cr3t\r\n\r\n", b"EHLO [127.0.0.1]\r\n", b"\x17\x03\x03app-data"] {
+        let (head, mut stream) = ask(at, "CONNECT imap.example.com:993 HTTP/1.1\r\n\r\n").await;
+        assert_eq!(status(&head), 200, "{head}");
+        stream.write_all(sent).await.unwrap();
+        let mut byte = [0u8; 1];
+        let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await.expect("the tunnel ends at once");
+        assert!(matches!(ended, Ok(0) | Err(_)), "{:?}: {ended:?}", String::from_utf8_lossy(sent));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(got.load(Ordering::SeqCst), 0, "not one byte in the clear reached the server");
+    assert_eq!(net.dialed.lock().unwrap().last(), Some(&SocketAddr::new(PUBLIC, 993)), "the checked, pinned address on the port asked");
+
+    let egress = proxy_to(&["imap.example.com"], &[port(993, Tls)], test_net(echo_upstream().await));
+    let (head, mut stream) = ask(egress.port().unwrap(), "CONNECT imap.example.com:993 HTTP/1.1\r\n\r\n").await;
+    assert_eq!(status(&head), 200, "{head}");
+    let ping = tls_ping("imap.example.com");
+    stream.write_all(&ping).await.unwrap();
+    let mut back = vec![0u8; ping.len()];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut back)).await.unwrap().unwrap();
+    assert_eq!(back, ping, "a ClientHello for the host goes through, both ways");
+}
+
+/// The ClientHellos no tunnel to `host` carries on: for another host (one
+/// `reached` by the run too), for none, and one whose host is hidden.
+fn wrong_hellos(reached: &str, host: &str) -> Vec<(&'static str, Vec<u8>)> {
+    use pill_proto::client_hello::for_tests;
+    let whole = 1 << 14;
+    vec![
+        ("another host", for_tests(Some("evil.example.net"), &[], whole)),
+        ("another host the run may reach", for_tests(Some(reached), &[], whole)),
+        ("another host, a byte a record", for_tests(Some("evil.example.net"), &[], 1)),
+        ("no host", for_tests(None, &[(43, vec![2, 3, 4])], whole)),
+        ("an encrypted hello", for_tests(Some(host), &[(0xfe0d, vec![0; 64])], whole)),
+        ("a record's head and no hello", b"\x16\x03\x01a1 LOGIN me@example.com s3cr3t\r\n".to_vec()),
+    ]
+}
+
+/// H-5 on a declared `tls` port, as on 443: TLS to the host the tunnel was
+/// opened for alone, or not one byte leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_tls_port_carries_tls_to_the_host_it_was_opened_for_alone() {
+    let (upstream, got) = counting_upstream().await;
+    let egress = proxy_to(&["imap.example.com", "smtp.example.com"], &[port(993, Tls)], test_net(upstream));
+    for (what, sent) in wrong_hellos("smtp.example.com", "imap.example.com") {
+        let (head, mut stream) = ask(egress.port().unwrap(), "CONNECT imap.example.com:993 HTTP/1.1\r\n\r\n").await;
+        assert_eq!(status(&head), 200, "{what}: {head}");
+        stream.write_all(&sent).await.unwrap();
+        let mut byte = [0u8; 1];
+        let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await.expect("the tunnel ends at once");
+        assert!(matches!(ended, Ok(0) | Err(_)), "{what}: {ended:?}");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(got.load(Ordering::SeqCst), 0, "not one byte reached the server");
+}
+
+/// Ports and address ranges in one run loosen nothing of each other: an
+/// address of its ranges is reached on 443 alone, never on a declared port,
+/// and there still carries any protocol; a declared port still carries TLS
+/// to its own host alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn declared_ports_and_address_ranges_loosen_nothing_of_each_other() {
+    let net = test_net(echo_upstream().await);
+    let egress = Egress::plan_with(&hosts(&["imap.example.com"]), &telegram_cidrs(), &[port(993, Tls), port(587, SmtpStarttls), port(5222, Tls)], Net::LandlockTcp).unwrap().with_test_net(net.clone());
+    egress.started().unwrap();
+    let at = egress.port().unwrap();
+    for refused in ["149.154.167.51:993", "149.154.167.51:587", "149.154.167.51:5222", "149.154.167.51:80", "[2001:b28:f23d::a]:993", "[2001:b28:f23d::a]:587", "8.8.8.8:443", "8.8.8.8:993"] {
+        let (head, _) = ask(at, &format!("CONNECT {refused} HTTP/1.1\r\nHost: {refused}\r\n\r\n")).await;
+        assert_eq!(status(&head), 403, "{refused}: {head}");
+    }
+    assert!(net.dialed.lock().unwrap().is_empty() && net.lookups.load(Ordering::SeqCst) == 0, "nothing refused was looked up or dialed");
+    for (target, sent, passes) in [("149.154.167.51:443", MTPROTO.to_vec(), true), ("imap.example.com:993", tls_ping("imap.example.com"), true), ("imap.example.com:993", MTPROTO.to_vec(), false), ("imap.example.com:443", MTPROTO.to_vec(), false)] {
+        let (head, mut stream) = ask(at, &format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")).await;
+        assert_eq!(status(&head), 200, "{target}: {head}");
+        stream.write_all(&sent).await.unwrap();
+        let mut back = vec![0u8; sent.len()];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut back)).await.expect("answered or ended");
+        assert_eq!(read.is_ok() && back == sent, passes, "{target}: {read:?}");
+    }
+}
+
+/// The node takes no port on the hub's word: one no run may name, one held
+/// two ways, or too many, and the run does not run.
+#[test]
+fn a_runs_declared_ports_are_checked_again_on_the_node_and_fail_closed() {
+    let plan = |ports: &[EgressPort]| Egress::plan_with(&hosts(&["mail.example.com"]), &[], ports, Net::LandlockTcp).map(|_| ());
+    assert_eq!(plan(&[port(993, Tls), port(587, SmtpStarttls), port(2525, SmtpStarttls)]), Ok(()));
+    for bad in [0, 22, 25, 80, 143, 443, 1023] {
+        for security in [Tls, SmtpStarttls] {
+            assert!(plan(&[port(bad, security)]).unwrap_err().contains(&format!("port {bad} ")), "{bad} {security:?}");
+        }
+    }
+    assert!(plan(&[port(993, Tls), port(993, SmtpStarttls)]).unwrap_err().contains("one way"));
+    assert!(plan(&(0..9).map(|n| port(3000 + n, Tls)).collect::<Vec<_>>()).unwrap_err().contains("more than 8"));
+}
+
+/// An SMTP server as scripted: `answers[0]` on connecting, the next for
+/// each line it is sent, then an echo; and every byte it was sent.
+async fn smtp_upstream(answers: &[&str]) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let got: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let kept = got.clone();
+    let answers: Vec<String> = answers.iter().map(|a| (*a).to_owned()).collect();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (kept, answers) = (kept.clone(), answers.clone());
+            tokio::spawn(async move {
+                let mut answers = answers.into_iter();
+                if let Some(greeting) = answers.next() {
+                    let _ = stream.write_all(greeting.as_bytes()).await;
+                }
+                let mut buf = [0u8; 1024];
+                while let Ok(read) = stream.read(&mut buf).await {
+                    if read == 0 {
+                        break;
+                    }
+                    kept.lock().unwrap().extend_from_slice(&buf[..read]);
+                    let answer = answers.next().map_or_else(|| buf[..read].to_vec(), String::into_bytes);
+                    let _ = stream.write_all(&answer).await;
+                }
+            });
+        }
+    });
+    (addr, got)
+}
+
+const GREETS: &str = "220-smtp.example.com ESMTP\r\n220 ready\r\n";
+const OFFERS: &str = "250-smtp.example.com\r\n250-AUTH PLAIN\r\n250-STARTTLS\r\n250 SIZE 1000\r\n";
+const READY: &str = "220 2.0.0 go ahead\r\n";
+const HELLO: &str = "EHLO [127.0.0.1]\r\n";
+const STARTTLS: &str = "STARTTLS\r\n";
+
+/// A client that sends each of `steps` once the server has answered (or
+/// ended), through a tunnel to a port declared `smtp_starttls`: all it was
+/// sent, all the server was, and whether the tunnel ended.
+async fn smtp_client(answers: &[&str], steps: &[&[u8]]) -> (String, String, bool) {
+    let (upstream, got) = smtp_upstream(answers).await;
+    let egress = proxy_to(&["smtp.example.com"], &[port(587, SmtpStarttls)], test_net(upstream));
+    let (head, mut stream) = ask(egress.port().unwrap(), "CONNECT smtp.example.com:587 HTTP/1.1\r\nHost: smtp.example.com:587\r\n\r\n").await;
+    assert_eq!(status(&head), 200, "{head}");
+    let mut heard = Vec::new();
+    let mut ended = false;
+    let mut buf = [0u8; 1024];
+    for step in std::iter::once(None).chain(steps.iter().map(Some)) {
+        if let Some(step) = step {
+            let _ = stream.write_all(step).await;
+        }
+        // The server's whole answer, or the tunnel's end.
+        match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await.expect("answered or ended, never waited out") {
+            Ok(0) | Err(_) => ended = true,
+            Ok(read) => heard.extend_from_slice(&buf[..read]),
+        }
+    }
+    // What came in more than one piece.
+    while !ended && let Ok(more) = tokio::time::timeout(Duration::from_millis(300), stream.read(&mut buf)).await {
+        match more {
+            Ok(0) | Err(_) => ended = true,
+            Ok(read) => heard.extend_from_slice(&buf[..read]),
+        }
+    }
+    let got = got.lock().unwrap().clone();
+    (String::from_utf8_lossy(&heard).into_owned(), String::from_utf8_lossy(&got).into_owned(), ended)
+}
+
+/// A port declared `smtp_starttls`: the server's greeting, one `EHLO`, its
+/// offer, `STARTTLS` and its answer pass as they are, then a TLS handshake,
+/// then whatever TLS carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_starttls_port_carries_smtps_turn_to_tls_and_then_tls() {
+    let ping = tls_ping("smtp.example.com");
+    for (hello, ask) in [(HELLO, STARTTLS), ("ehlo laptop.example.com\r\n", "starttls\r\n")] {
+        let (heard, got, ended) = smtp_client(&[GREETS, OFFERS, READY], &[hello.as_bytes(), ask.as_bytes(), &ping]).await;
+        let ping = String::from_utf8_lossy(&ping);
+        assert_eq!(heard, format!("{GREETS}{OFFERS}{READY}{ping}"));
+        assert_eq!(got, format!("{hello}{STARTTLS}{ping}"));
+        assert!(!ended);
+    }
+}
+
+/// Nothing else ever leaves on such a port: no sign-in, no message, no
+/// request, before `STARTTLS`, behind it or in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_starttls_port_never_carries_a_sign_in_a_message_or_a_request_in_the_clear() {
+    let ping = tls_ping("smtp.example.com");
+    // In place of the EHLO, or with it.
+    for first in [
+        &b"AUTH PLAIN AG1lAHMzY3IzdA==\r\n"[..], b"MAIL FROM:<me@example.com>\r\n", b"DATA\r\n", b"HELO a.example.com\r\n", b"STARTTLS\r\n", b"NOOP\r\n",
+        b"GET / HTTP/1.1\r\nAuthorization: Bearer s3cr3t\r\n\r\n", b"EHLO a.example.com\r\nAUTH PLAIN AG1lAHMzY3IzdA==\r\n", b"EHLO a.example.com\r\nSTARTTLS\r\n", b"EHLO a.example.com\n", b"EHLO a b\r\n",
+        b"EHLO a.example.com\rAUTH PLAIN x\r\n", b"EHLO AG1lAHMzY3IzdA==\r\n", &ping,
+    ] {
+        let (heard, got, ended) = smtp_client(&[GREETS, OFFERS, READY], &[first]).await;
+        assert_eq!((heard.as_str(), got.as_str(), ended), (GREETS, "", true), "{:?}", String::from_utf8_lossy(first));
+    }
+    // In place of STARTTLS, or with it.
+    for second in [&b"AUTH PLAIN AG1lAHMzY3IzdA==\r\n"[..], b"MAIL FROM:<me@example.com>\r\n", b"EHLO a.example.com\r\n", b"STARTTLS now\r\n", b"STARTTLS\r\nAUTH PLAIN AG1lAHMzY3IzdA==\r\n", b"STARTTLS\n", b" STARTTLS\r\n", &ping] {
+        let (heard, got, ended) = smtp_client(&[GREETS, OFFERS, READY], &[HELLO.as_bytes(), second]).await;
+        assert_eq!((heard, got.as_str(), ended), (format!("{GREETS}{OFFERS}"), HELLO, true), "{:?}", String::from_utf8_lossy(second));
+    }
+    // In place of the TLS handshake.
+    for third in [&b"AUTH PLAIN AG1lAHMzY3IzdA==\r\n"[..], b"MAIL FROM:<me@example.com>\r\n", b"EHLO a.example.com\r\n", b"\x17\x03\x03app-data", b"\x16\x02\x01hello"] {
+        let (heard, got, ended) = smtp_client(&[GREETS, OFFERS, READY], &[HELLO.as_bytes(), STARTTLS.as_bytes(), third]).await;
+        assert_eq!((heard, got, ended), (format!("{GREETS}{OFFERS}{READY}"), format!("{HELLO}{STARTTLS}"), true), "{:?}", String::from_utf8_lossy(third));
+    }
+    // TLS, but not to the host the tunnel was opened for.
+    for (what, third) in wrong_hellos("imap.example.com", "smtp.example.com") {
+        let (heard, got, ended) = smtp_client(&[GREETS, OFFERS, READY], &[HELLO.as_bytes(), STARTTLS.as_bytes(), &third]).await;
+        assert_eq!((heard, got, ended), (format!("{GREETS}{OFFERS}{READY}"), format!("{HELLO}{STARTTLS}"), true), "{what}");
+    }
+}
+
+/// A server that does not take the turn, or says more than it was asked
+/// (an answer slipped in ahead of TLS), ends the tunnel too; what it said
+/// out of turn is never passed on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_starttls_port_ends_with_a_server_that_does_not_turn_to_tls() {
+    for greeting in ["554 5.3.2 no\r\n", "220 hi\n", "220 hi\r\n250 STARTTLS\r\n", "220-hi\r\n250 STARTTLS\r\n", "HTTP/1.1 200 OK\r\n\r\n", "2200 hi\r\n"] {
+        let said = smtp_client(&[greeting], &[]).await;
+        assert_eq!(said, (String::new(), String::new(), true), "{greeting:?}");
+    }
+    for offer in ["250 smtp.example.com\r\n", "250-smtp.example.com\r\n250 AUTH PLAIN\r\n", "250-smtp.example.com\r\n250 XSTARTTLS\r\n", "502 5.5.1 no\r\n", "250-smtp.example.com\r\n250 STARTTLS\r\n220 go ahead\r\n"] {
+        let said = smtp_client(&[GREETS, offer], &[HELLO.as_bytes(), b"AUTH PLAIN AG1lAHMzY3IzdA==\r\n"]).await;
+        assert_eq!(said, (GREETS.to_owned(), HELLO.to_owned(), true), "{offer:?}");
+    }
+    for ready in ["454 4.7.0 not now\r\n", "250 ok\r\n", "220-go\r\n220 ahead\r\n", "220 go ahead\r\n250 AUTH PLAIN\r\n"] {
+        let said = smtp_client(&[GREETS, OFFERS, ready], &[HELLO.as_bytes(), STARTTLS.as_bytes(), &tls_ping("smtp.example.com")]).await;
+        assert_eq!(said, (format!("{GREETS}{OFFERS}"), format!("{HELLO}{STARTTLS}"), true), "{ready:?}");
+    }
+}
+
 #[test]
 fn credential_headers_are_named_exactly_or_by_their_ending() {
     for name in ["authorization", "Proxy-Authorization", "cookie", "PRIVATE-TOKEN", "apikey", "api-key", "ocp-apim-subscription-key", "x-sentry-auth", "x-csrf-token", "dd-application-key", "xi-api-key", "x-goog-api-key", "x-amz-credential", "x-api-key", "x-apikey", "x-vault-token", "x-client-secret", "x-user-password", "x-service-credentials", "x-signing-key", "x-authorization", "Authentication", "x-honeycomb-team", "X-JFrog-Art-Api", "token", "api_key",
@@ -450,7 +712,7 @@ async fn aws_endpoint_urls_reach_only_its_manifests_hosts() {
         assert!(!host_matches_allowlist(host, &allowed), "{host}");
     }
     let net = test_net(echo_upstream().await);
-    let egress = Egress::plan_with(&allowed, &[], Net::LandlockTcp).unwrap().with_test_net(net.clone());
+    let egress = Egress::plan_with(&allowed, &[], &[], Net::LandlockTcp).unwrap().with_test_net(net.clone());
     egress.started().unwrap();
     let port = egress.port().unwrap();
     for target in ["evil.example:443", "evil.example:80", "amazonaws.com:443", "169.254.169.254:80"] {
@@ -738,6 +1000,74 @@ fn a_runs_helpers_are_found_checked_and_held_as_its_program_is() {
     assert!(!without.files.iter().any(|f| f.file_name().is_some_and(|n| n == "cat")), "named only when the manifest names it: {without:?}");
     assert_eq!(package_dir(&package.join("bin/helper.js"), &data.join("integrations/installs")), Some(package));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A secret read through `printenv` (Email's and vdirsyncer's configs):
+/// Seatbelt's rules and the exec allowlist name it only when the manifest
+/// does, and never another program of its shared `bin`.
+#[cfg(unix)]
+#[test]
+fn printenv_is_let_run_only_when_the_manifest_names_it() {
+    let dir = scratch("printenv");
+    let path = OsString::from("/usr/bin:/bin");
+    let program = dir.join("integrations/bin/tool");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "").unwrap();
+    let found = helpers_found(&hosts(&["printenv"]), &dir.join("no-own-bin"), &path, &[], &[]).unwrap();
+    let [printenv] = found.as_slice() else { panic!("{found:?}") };
+    let named = exec_allow(&program, &found, &path, &dir, None, &[]);
+    let without = exec_allow(&program, &[], &path, &dir, None, &[]);
+    assert!(named.files.contains(printenv) && !without.files.contains(printenv), "{named:?} {without:?}");
+    assert!(!named.dirs.iter().any(|d| printenv.starts_with(d)), "its file alone: {named:?}");
+    let literal = format!("(literal {})", quoted(printenv));
+    assert!(seatbelt_rules(Some(41234), &named).contains(&literal) && !seatbelt_rules(Some(41234), &without).contains(&literal));
+    for other in ["/bin/sh", "/usr/bin/env", "/bin/cat"] {
+        assert!(!seatbelt_rules(Some(41234), &named).contains(&format!("\"{other}\"")), "{other}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `#72401` P2-1: a `printenv` that is one file with `env` (`coreutils`,
+/// BusyBox) would let the run start anything through it: refused by the
+/// name its link leads to, and by the file itself when a hard link gives it
+/// a harmless one, as a script's interpreter too. The system's own, a file
+/// apart, still passes.
+#[cfg(unix)]
+#[test]
+fn a_helper_that_is_one_file_with_env_refuses_the_run() {
+    // Never a temporary folder: beside this test program, as an install is.
+    let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("pill-multicall-{}", uuid::Uuid::new_v4().simple()));
+    let folder = |name: &str| {
+        let made = dir.join(name);
+        std::fs::create_dir_all(&made).unwrap();
+        made
+    };
+    let (linked, renamed, apart, tools) = (folder("linked"), folder("renamed"), folder("apart"), folder("tools"));
+    // No `#!` line: a program, as far as a helper's check reads it.
+    let program = |file: &Path| crate::test_files::write_executable(file, "multicall");
+    // Ubuntu's way: `printenv` a link to `coreutils`.
+    program(&tools.join("coreutils"));
+    std::os::unix::fs::symlink(tools.join("coreutils"), linked.join("printenv")).unwrap();
+    // One file, its links named for each program and none for the whole.
+    program(&tools.join("env"));
+    std::fs::hard_link(tools.join("env"), renamed.join("printenv")).unwrap();
+    crate::test_files::write_executable(&renamed.join("pill-script"), format!("#!{}\n", renamed.join("printenv").display()));
+    program(&apart.join("printenv"));
+    let search = |first: &Path| std::env::join_paths([first, &tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let found = |name: &str, first: &Path| helpers_found(&hosts(&[name]), &dir.join("no-own-bin"), &search(first), &[], &[]);
+    let by_name = found("printenv", &linked);
+    let own_name = found("coreutils", &linked);
+    let by_file = found("printenv", &renamed);
+    let script = found("pill-script", &renamed);
+    let passes = found("printenv", &apart);
+    let systems = helpers_found(&hosts(&["printenv"]), &dir.join("no-own-bin"), &OsString::from("/usr/bin:/bin"), &[], &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(by_name.as_ref().is_err_and(|why| why.contains("coreutils") && why.contains("never a helper")), "{by_name:?}");
+    assert!(own_name.as_ref().is_err_and(|why| why.contains("never a helper")), "{own_name:?}");
+    assert!(by_file.as_ref().is_err_and(|why| why.contains("the same file as env")), "{by_file:?}");
+    assert!(script.as_ref().is_err_and(|why| why.contains("a script run by") && why.contains("the same file as env")), "{script:?}");
+    assert_eq!(passes, Ok(vec![apart.join("printenv")]), "a file of its own");
+    assert_eq!(systems.map(|found| found.len()), Ok(1), "the system's own");
 }
 
 /// `#18273` R1 P2-1: a helper that is a script is held by what its `#!`
@@ -1055,6 +1385,10 @@ fn probe_child() {
             "bind" => std::net::TcpListener::bind(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             "unix" => std::os::unix::net::UnixStream::connect(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             "exec" => std::process::Command::new(target).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
+            // As a CLI's config reads its secret: the value handed back.
+            "printenv" => std::process::Command::new("printenv").arg(target).stderr(std::process::Stdio::null()).output().map_err(|e| format!("denied:{e}")).map_or_else(|why| why, |out| {
+                if out.status.success() && String::from_utf8_lossy(&out.stdout).trim_end() == marker { "ok".to_owned() } else { format!("printed something else ({})", out.status) }
+            }),
             "read" => std::fs::read(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             "dns" => {
                 use std::net::ToSocketAddrs;
@@ -1313,6 +1647,7 @@ fn hostile(dir: &Path, host_tcp: SocketAddr, unix: &Path, temporary: &Path) -> V
         format!("unix:{}", unix.display()),
         "exec:/bin/sh".into(),
         "exec:/bin/cat".into(),
+        "exec:/usr/bin/env".into(),
         format!("exec:{}", planted.display()),
         format!("exec:{}", temporary.display()),
         // It resolves no name itself (Linux: no UDP socket, no resolver's
@@ -1396,6 +1731,10 @@ async fn live_case_with(net: Net, allowed: &[&str], helper_names: &[&str]) {
             actions.push(action.clone());
         }
     }
+    // A secret read as Email's config reads its own: only with `printenv`
+    // named (or another name of the same file).
+    let reads_secret = ["/usr/bin/printenv", "/bin/printenv"].iter().find_map(|file| std::fs::canonicalize(file).ok()).is_some_and(|real| real_helpers.contains(&real));
+    actions.push("printenv:PILL_EGRESS_MARKER".into());
     actions.push("read:/etc/passwd".into());
     actions.push("socketpair_stream:-".into());
     if cfg!(target_os = "linux") {
@@ -1406,12 +1745,14 @@ async fn live_case_with(net: Net, allowed: &[&str], helper_names: &[&str]) {
         actions.push("proxy:evil.example.com".into());
         actions.push("proxy:127.0.0.1".into());
     }
-    let egress = Egress::plan_with(&hosts(allowed), &[], net).unwrap().with_test_net(test_net(echo));
+    let egress = Egress::plan_with(&hosts(allowed), &[], &[], net).unwrap().with_test_net(test_net(echo));
     let (said, reached) = live(egress, &actions, &dir, &helpers, host_tcp, host_unix).await;
     assert_denied(&said, &denied);
     for action in &helped {
         assert_eq!(said.get(action).map(String::as_str), Some("ok"), "a declared helper runs: {action} ({said:?})");
     }
+    let secret = &said["printenv:PILL_EGRESS_MARKER"];
+    assert!(if reads_secret { secret == "ok" } else { secret.starts_with("denied:") }, "a secret is read through printenv only where it is named ({helper_names:?}): {said:?}");
     assert!(!reached, "the host's own listeners were never reached: {said:?}");
     let _ = std::fs::remove_file(&temporary);
     assert_eq!(said.get("read:/etc/passwd").map(String::as_str), Some("ok"), "the system's files still read: {said:?}");
@@ -1451,6 +1792,7 @@ async fn live_in_its_own_network_namespace_only_the_proxy_is_reached() {
     live_case(Net::UserNetns, &["api.example.com"]).await;
     live_case(Net::UserNetns, &[]).await;
     live_case_with(Net::UserNetns, &["api.example.com"], &["cat"]).await;
+    live_case_with(Net::UserNetns, &["api.example.com"], &["printenv"]).await;
 }
 
 /// Linux without namespaces: Landlock's TCP rules let it connect to its
@@ -1465,6 +1807,245 @@ async fn live_under_landlocks_tcp_rules_only_the_proxys_port_is_reached() {
     live_case(Net::LandlockTcp, &["api.example.com"]).await;
     live_case(Net::LandlockTcp, &[]).await;
     live_case_with(Net::LandlockTcp, &["api.example.com"], &["cat"]).await;
+    live_case_with(Net::LandlockTcp, &["api.example.com"], &["printenv"]).await;
+}
+
+/// Email's own CLI as its manifest has it run, held as a call from elsewhere
+/// is: the real pinned `himalaya` (`$PILL_LIVE_HIMALAYA`, its SHA-256
+/// checked by who runs this), its manifest's config, helpers and ports
+/// (`$PILL_LIVE_EMAILS_MANIFEST`: `plugins/integrations/emails/pill-plugin.json`), this machine's own confinement and the run's real proxy, against
+/// an IMAP server over TLS and an SMTP server that turns to it. Ignored: it
+/// needs both files.
+#[cfg(target_os = "linux")]
+mod live_himalaya {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio_rustls::rustls;
+
+    const PASSWORD: &str = "pill-live-0123456789";
+
+    /// What the two servers saw: each SMTP line in the clear, and each
+    /// verb of either inside TLS (with whether the password came).
+    #[derive(Default)]
+    struct Seen {
+        clear: Vec<String>,
+        inside: Vec<String>,
+    }
+
+    /// An authority of its own (its certificate, for `SSL_CERT_FILE`) and a
+    /// server certificate for both hosts.
+    fn certificates() -> (String, tokio_rustls::TlsAcceptor) {
+        let mut authority = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        authority.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        authority.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let key = rcgen::KeyPair::generate().unwrap();
+        let pem = authority.self_signed(&key).unwrap().pem();
+        let issuer = rcgen::Issuer::new(authority, key);
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["imap.example.com".to_owned(), "smtp.example.com".to_owned()]).unwrap().signed_by(&leaf_key, &issuer).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf.der().clone()], rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into())
+            .unwrap();
+        (pem, tokio_rustls::TlsAcceptor::from(Arc::new(config)))
+    }
+
+    fn noted(seen: &Mutex<Seen>, protocol: &str, line: &str, verb: usize) {
+        use base64::Engine as _;
+        let given = line.contains(PASSWORD) || line.split_whitespace().any(|word| base64::engine::general_purpose::STANDARD.decode(word).is_ok_and(|raw| String::from_utf8_lossy(&raw).contains(PASSWORD)));
+        seen.lock().unwrap().inside.push(format!("{protocol} {}{}", line.split_whitespace().nth(verb).unwrap_or_default().to_ascii_uppercase(), if given { " with the password" } else { "" }));
+    }
+
+    async fn imap(tls: tokio_rustls::TlsAcceptor, seen: Arc<Mutex<Seen>>) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (tls, seen) = (tls.clone(), seen.clone());
+                tokio::spawn(async move {
+                    let Ok(stream) = tls.accept(stream).await else { return };
+                    let (read, mut write) = tokio::io::split(stream);
+                    let _ = write.write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN AUTH=LOGIN SASL-IR] ready\r\n").await;
+                    let mut lines = BufReader::new(read).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        noted(&seen, "imap", &line, 1);
+                        let mut words = line.split_whitespace();
+                        let (tag, verb) = (words.next().unwrap_or("*"), words.next().unwrap_or_default().to_ascii_uppercase());
+                        let untagged = match verb.as_str() {
+                            "CAPABILITY" => "* CAPABILITY IMAP4rev1 AUTH=PLAIN AUTH=LOGIN SASL-IR\r\n",
+                            "LIST" => "* LIST () \"/\" \"INBOX\"\r\n",
+                            "LOGOUT" => "* BYE\r\n",
+                            _ => "",
+                        };
+                        let _ = write.write_all(format!("{untagged}{tag} OK done\r\n").as_bytes()).await;
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    async fn smtp(tls: tokio_rustls::TlsAcceptor, seen: Arc<Mutex<Seen>>, offers: bool) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (tls, seen) = (tls.clone(), seen.clone());
+                tokio::spawn(async move {
+                    let _ = stream.write_all(b"220 smtp.example.com ESMTP\r\n").await;
+                    {
+                        let (read, mut write) = stream.split();
+                        let mut lines = BufReader::new(read).lines();
+                        loop {
+                            let Ok(Some(line)) = lines.next_line().await else { return };
+                            seen.lock().unwrap().clear.push(line.clone());
+                            if line.eq_ignore_ascii_case("STARTTLS") {
+                                let _ = write.write_all(b"220 go ahead\r\n").await;
+                                break;
+                            }
+                            let _ = write.write_all(if offers { b"250-smtp.example.com\r\n250 STARTTLS\r\n" } else { b"250-smtp.example.com\r\n250 AUTH PLAIN\r\n" }).await;
+                        }
+                    }
+                    let Ok(stream) = tls.accept(stream).await else { return };
+                    let (read, mut write) = tokio::io::split(stream);
+                    let mut lines = BufReader::new(read).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        noted(&seen, "smtp", &line, 0);
+                        let answer: &[u8] = if line.starts_with("EHLO") {
+                            b"250-smtp.example.com\r\n250 AUTH PLAIN\r\n"
+                        } else if line.starts_with("AUTH") {
+                            b"235 2.7.0 ok\r\n"
+                        } else {
+                            b"250 ok\r\n"
+                        };
+                        let _ = write.write_all(answer).await;
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    /// One case: what of the manifest the run is given, and the servers'
+    /// ports as its profile (`custom`) names them.
+    struct Case<'a> {
+        args: &'a [&'a str],
+        helpers: bool,
+        ports: bool,
+        offers: bool,
+        imap_port: u16,
+        smtp_port: u16,
+    }
+
+    async fn ran(net: Net, himalaya: &Path, case: Case<'_>) -> (Option<i32>, String, Seen, Vec<SocketAddr>) {
+        let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::env::var_os("PILL_LIVE_EMAILS_MANIFEST").expect("PILL_LIVE_EMAILS_MANIFEST names Email's pill-plugin.json")).unwrap()).unwrap();
+        let runtime = &manifest["runtime"];
+        let list = |value: &serde_json::Value| value.as_array().unwrap().iter().map(|word| word.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        // As the hub renders it (`IntegrationManifest::egress_ports`,
+        // `render_seed_files`), for the `custom` way.
+        let fields = [("email", "me@example.com".to_owned()), ("imap_host", "imap.example.com".into()), ("smtp_host", "smtp.example.com".into()), ("imap_port", case.imap_port.to_string()), ("smtp_port", case.smtp_port.to_string())];
+        let mut ports: Vec<EgressPort> = Vec::new();
+        for rule in runtime["egress_ports"].as_array().unwrap() {
+            let port = rule["port"].as_u64().unwrap_or_else(|| fields.iter().find(|(name, _)| Some(*name) == rule["port_field"].as_str()).unwrap().1.parse().unwrap());
+            let one = EgressPort { port: port.try_into().unwrap(), security: serde_json::from_value(rule["security"].clone()).unwrap() };
+            if !ports.contains(&one) {
+                ports.push(one);
+            }
+        }
+        let preset = manifest["auth"]["providers"].as_array().unwrap().iter().find(|way| way["id"] == "custom").unwrap()["preset"].as_object().unwrap().clone();
+        let mut config = manifest["profiles"]["seed_files"][0]["content"].as_str().unwrap().to_owned();
+        for (name, value) in &fields {
+            config = config.replace(&format!("{{{{field.{name}}}}}"), value);
+        }
+        for (name, value) in &preset {
+            config = config.replace(&format!("{{{{preset.{name}}}}}"), value.as_str().unwrap());
+        }
+        assert!(!config.contains("{{") && !config.contains(PASSWORD), "{config}");
+
+        let dir = scratch("himalaya");
+        let (run, trust) = (dir.join("run"), dir.join("trust"));
+        std::fs::create_dir_all(run.join("config/himalaya")).unwrap();
+        std::fs::create_dir_all(&trust).unwrap();
+        std::fs::write(run.join("config/himalaya/config.toml"), config).unwrap();
+        let (authority, tls) = certificates();
+        std::fs::write(trust.join("ca.pem"), authority).unwrap();
+        let seen: Arc<Mutex<Seen>> = Arc::default();
+        let (imap, smtp) = (imap(tls.clone(), seen.clone()).await, smtp(tls, seen.clone(), case.offers).await);
+        let imap_port = case.imap_port;
+        let test = Arc::new(TestNet { resolve: Box::new(|_| vec![PUBLIC]), dial: Box::new(move |to| if to.port() == imap_port { imap } else { smtp }), lookups: AtomicUsize::new(0), dialed: Mutex::default() });
+        let egress = Egress::plan_with(&hosts(&["imap.example.com", "smtp.example.com"]), &[], if case.ports { &ports } else { &[] }, net).unwrap().with_test_net(test.clone());
+
+        let path = OsString::from("/usr/bin:/bin");
+        let write = vec![run.clone()];
+        let named = if case.helpers { list(&runtime["exec_helpers"]) } else { Vec::new() };
+        let helpers = helpers_found(&named, &dir.join("no-own-bin"), &path, &write, &[]).unwrap();
+        let exec = exec_allow(himalaya, &helpers, &path, &dir, None, &write);
+        let confine = crate::integrations::Confine { write, read: vec![trust.clone()], private: Vec::new(), exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(&dir, &path, None), proxy_port: egress.port(), install: PathBuf::new() };
+        let args: Vec<String> = list(&runtime["args"]).into_iter().chain(case.args.iter().map(|word| (*word).to_owned())).collect();
+        let mut command = linux::command(himalaya, &args, &confine, &egress).unwrap();
+        command
+            .env_clear()
+            .env("PATH", &path)
+            .env("HOME", &run)
+            .env("XDG_CONFIG_HOME", run.join("config"))
+            .env("XDG_DATA_HOME", run.join("data"))
+            .env("SSL_CERT_FILE", trust.join("ca.pem"))
+            .env("HIMALAYA_PASSWORD", PASSWORD)
+            .envs(egress.env())
+            .current_dir(&run)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let child = command.spawn().unwrap();
+        egress.started().unwrap();
+        let out = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output()).await.expect("it ends").unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let dialed = test.dialed.lock().unwrap().clone();
+        let seen = std::mem::take(&mut *seen.lock().unwrap());
+        eprintln!("himalaya {} ({net:?}, helpers {}, ports {}, offers {}): {}\n{said}clear {:?}\ninside {:?}\ndialed {dialed:?}", case.args.join(" "), case.helpers, case.ports, case.offers, out.status, seen.clear, seen.inside);
+        let _ = std::fs::remove_dir_all(dir);
+        (out.status.code(), said, seen, dialed)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs the pinned himalaya and Email's manifest: PILL_LIVE_HIMALAYA, PILL_LIVE_EMAILS_MANIFEST"]
+    async fn himalaya_signs_in_over_imap_and_smtp_from_elsewhere() {
+        let himalaya = PathBuf::from(std::env::var_os("PILL_LIVE_HIMALAYA").expect("PILL_LIVE_HIMALAYA names the program"));
+        let nets: Vec<Net> = [(linux::abi() >= 1 && linux::userns_works(), Net::UserNetns), (linux::abi() >= 4, Net::LandlockTcp)].into_iter().filter(|(held, _)| *held).map(|(_, net)| net).collect();
+        assert!(!nets.is_empty(), "this machine holds no call from elsewhere: nothing would be proven");
+        let check = &["account", "check"][..];
+        for net in nets {
+            // The known providers' ports, then a member's own server's.
+            for (imap_port, smtp_port) in [(993, 587), (1993, 2525)] {
+                let (code, said, seen, dialed) = ran(net, &himalaya, Case { args: check, helpers: true, ports: true, offers: true, imap_port, smtp_port }).await;
+                assert_eq!(code, Some(0), "{said}");
+                assert_eq!(seen.clear, ["EHLO [127.0.0.1]", "STARTTLS"], "all SMTP says before TLS");
+                for signed in ["imap LOGIN with the password", "smtp AUTH with the password"] {
+                    assert!(seen.inside.iter().any(|line| line == signed), "{signed}: {:?}", seen.inside);
+                }
+                assert_eq!(dialed, [SocketAddr::new(PUBLIC, imap_port), SocketAddr::new(PUBLIC, smtp_port)]);
+            }
+            let (code, said, ..) = ran(net, &himalaya, Case { args: &["mailbox", "list"], helpers: true, ports: true, offers: true, imap_port: 993, smtp_port: 587 }).await;
+            assert!(code == Some(0) && said.to_lowercase().contains("inbox"), "{said}");
+
+            // As it was reported: `printenv` not named, no secret read.
+            let (code, said, seen, dialed) = ran(net, &himalaya, Case { args: check, helpers: false, ports: true, offers: true, imap_port: 993, smtp_port: 587 }).await;
+            assert!(code != Some(0) && (said.contains("Permission denied") || said.contains("Operation not permitted")), "{said}");
+            assert!(seen.inside.is_empty() && seen.clear.is_empty() && dialed.is_empty(), "{:?} {:?} {dialed:?}", seen.clear, seen.inside);
+            // `printenv` alone: neither port is reached.
+            let (code, said, _, dialed) = ran(net, &himalaya, Case { args: check, helpers: true, ports: false, offers: true, imap_port: 993, smtp_port: 587 }).await;
+            assert!(code != Some(0) && dialed.is_empty(), "{said} {dialed:?}");
+            // A server (or one between) that offers no STARTTLS: SMTP ends
+            // before any sign-in, IMAP still signs in.
+            let (code, said, seen, _) = ran(net, &himalaya, Case { args: check, helpers: true, ports: true, offers: false, imap_port: 993, smtp_port: 587 }).await;
+            assert_ne!(code, Some(0), "{said}");
+            assert_eq!(seen.clear, ["EHLO [127.0.0.1]"]);
+            assert!(seen.inside.iter().all(|line| line.starts_with("imap")) && seen.inside.iter().any(|line| line == "imap LOGIN with the password"), "{:?}", seen.inside);
+        }
+    }
 }
 
 /// A kernel that can hold neither says so, and holds no call from elsewhere.
@@ -1475,7 +2056,7 @@ fn a_kernel_that_can_hold_neither_runs_no_call_from_elsewhere() {
     assert_eq!(net().is_some(), can);
     assert_eq!(crate::integrations::can_confine(), can);
     if !can {
-        assert!(Egress::plan(&[], &[], Path::new("/d")).unwrap_err().contains("never run unconfined"));
+        assert!(Egress::plan(&[], &[], &[], Path::new("/d")).unwrap_err().contains("never run unconfined"));
     }
 }
 
@@ -1487,6 +2068,7 @@ async fn live_under_seatbelt_only_the_proxy_is_reached() {
     live_case(Net::Seatbelt, &["api.example.com"]).await;
     live_case(Net::Seatbelt, &[]).await;
     live_case_with(Net::Seatbelt, &["api.example.com"], &["cat"]).await;
+    live_case_with(Net::Seatbelt, &["api.example.com"], &["printenv"]).await;
 }
 
 /// `#17876` m2: macOS's `/usr/bin/python3`, an Xcode shim, run as a call
@@ -1728,9 +2310,9 @@ fn the_offline_tier_opens_on_a_verified_windows_build_alone() {
 /// ([`w1`]) is on the port its filters name. One that names none plans.
 #[test]
 fn on_windows_a_run_that_names_a_host_gets_no_proxy_of_its_own() {
-    let offline = Egress::plan_with(&[], &[], Net::AppContainer).unwrap();
+    let offline = Egress::plan_with(&[], &[], &[], Net::AppContainer).unwrap();
     assert_eq!((offline.net(), offline.port(), offline.env()), (Net::AppContainer, None, Vec::new()));
-    let err = Egress::plan_with(&hosts(&["api.github.com"]), &[], Net::AppContainer).unwrap_err();
+    let err = Egress::plan_with(&hosts(&["api.github.com"]), &[], &[], Net::AppContainer).unwrap_err();
     assert!(err.contains("never run unconfined"), "{err}");
     #[cfg(not(windows))]
     assert!(proxied_capability(Path::new("/d")).is_blocked(), "AppContainer is Windows' alone");
@@ -1744,7 +2326,7 @@ fn on_windows_a_run_that_names_a_host_gets_no_proxy_of_its_own() {
 async fn a_shared_brokers_every_request_carries_its_runs_credential() {
     let (upstream, seen, marker) = http_upstream().await;
     let net = test_net(upstream);
-    let egress = Egress::plan_with(&hosts(&["api.example.com"]), &[], Net::LandlockTcp).unwrap().with_test_net(net.clone());
+    let egress = Egress::plan_with(&hosts(&["api.example.com"]), &[], &[], Net::LandlockTcp).unwrap().with_test_net(net.clone());
     let listener = tokio::net::TcpListener::from_std(egress.listener.lock().unwrap().take().unwrap()).unwrap();
     let port = egress.port().unwrap();
     let asked = Arc::new(AtomicUsize::new(0));
@@ -1803,7 +2385,7 @@ fn telegram_cidrs() -> Vec<String> {
 
 /// A proxy for a run that names `allowed` hosts and `cidrs`, over `net`.
 fn ranged_proxy(allowed: &[&str], cidrs: &[String], net: Arc<TestNet>) -> (Egress, u16) {
-    let egress = Egress::plan_with(&hosts(allowed), cidrs, Net::LandlockTcp).unwrap().with_test_net(net);
+    let egress = Egress::plan_with(&hosts(allowed), cidrs, &[], Net::LandlockTcp).unwrap().with_test_net(net);
     egress.started().unwrap();
     let port = egress.port().unwrap();
     (egress, port)
@@ -1825,18 +2407,18 @@ fn the_runs_address_ranges_are_checked_again_on_the_node_and_fail_closed() {
     for bad in ["10.0.0.0/16", "127.0.0.0/16", "169.254.0.0/16", "100.64.0.0/16", "0.0.0.0/0", "149.154.0.0/15", "149.154.160.1/20", " 149.154.160.0/20", "149.154.167.51", "::/0", "fc00::/32", "::ffff:149.154.160.0/116", "2A0A:F280::/32", "telegram.org", ""] {
         assert!(cidrs_checked(&hosts(&["149.154.160.0/20", bad])).is_err(), "{bad}");
         for net in [Net::LandlockTcp, Net::UserNetns, Net::Seatbelt, Net::AppContainer] {
-            assert!(Egress::plan_with(&hosts(&["api.example.com"]), &hosts(&[bad]), net).is_err(), "{bad} ({net:?})");
+            assert!(Egress::plan_with(&hosts(&["api.example.com"]), &hosts(&[bad]), &[], net).is_err(), "{bad} ({net:?})");
         }
     }
     let many: Vec<String> = (0..=NETWORK_CIDRS_MOST).map(|n| format!("8.8.{n}.0/24")).collect();
     assert!(cidrs_checked(&many).unwrap_err().contains("at most 32") && cidrs_checked(&many[1..]).is_ok());
 
     for net in [Net::LandlockTcp, Net::UserNetns, Net::Seatbelt] {
-        let egress = Egress::plan_with(&[], &telegram, net).unwrap();
+        let egress = Egress::plan_with(&[], &telegram, &[], net).unwrap();
         assert!(egress.port().is_some() && !egress.env().is_empty(), "{net:?}: ranges alone are a proxy's reason");
         assert_eq!(egress.proxy_credentials(), None, "one run alone can reach it");
     }
-    let err = Egress::plan_with(&[], &telegram, Net::AppContainer).unwrap_err();
+    let err = Egress::plan_with(&[], &telegram, &[], Net::AppContainer).unwrap_err();
     assert!(err.contains("never run unconfined"), "{err}");
 }
 
@@ -1953,7 +2535,7 @@ fn a_telegram_run_is_told_its_proxy_and_no_other_is_left_in_its_environment() {
             .chain([("TELEGRAM_API_ID".to_owned(), "12345".to_owned()), ("TELEGRAM_EVENT_FEED".to_owned(), "0".to_owned())])
             .collect()
     };
-    let ranged = Egress::plan_with(&[], &telegram_cidrs(), Net::UserNetns).unwrap();
+    let ranged = Egress::plan_with(&[], &telegram_cidrs(), &[], Net::UserNetns).unwrap();
     let port = ranged.port().unwrap().to_string();
     let of_telegram = |env: &std::collections::BTreeMap<String, String>| -> Vec<(String, String)> { env.iter().filter(|(name, _)| name.to_ascii_uppercase().starts_with("TELEGRAM_PROXY_")).map(|(name, value)| (name.clone(), value.clone())).collect() };
     let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
@@ -1974,7 +2556,7 @@ fn a_telegram_run_is_told_its_proxy_and_no_other_is_left_in_its_environment() {
     }
     // Held to no network at all: told of no proxy.
     let mut env = planted();
-    set_proxy_env(&mut env, &Egress::plan_with(&[], &[], Net::UserNetns).unwrap(), "telegram", "telegram-mcp");
+    set_proxy_env(&mut env, &Egress::plan_with(&[], &[], &[], Net::UserNetns).unwrap(), "telegram", "telegram-mcp");
     assert!(of_telegram(&env).is_empty() && !env.contains_key("HTTPS_PROXY"), "{env:?}");
 
     // Windows' broker tells runs apart by a user and a password.
@@ -2547,9 +3129,9 @@ mod live_w0 {
         let said = holds(nowhere).expect("an offline run is held");
         println!("live: with no setup the hello says {:?}", said.features());
         assert_eq!(said, Holds { net: Net::AppContainer, hosts: false });
-        let err = Egress::plan(&hosts(&["api.github.com"]), &[], nowhere).unwrap_err();
+        let err = Egress::plan(&hosts(&["api.github.com"]), &[], &[], nowhere).unwrap_err();
         assert!(err.contains("RequiresAdministratorSetup") && err.contains("never run unconfined"), "{err}");
-        assert_eq!(Egress::plan(&[], &[], nowhere).unwrap().port(), None, "a run that names no host needs no setup");
+        assert_eq!(Egress::plan(&[], &[], &[], nowhere).unwrap().port(), None, "a run that names no host needs no setup");
         let network = appcontainer::Profile::derive(&appcontainer::network_profile_name(nowhere)).unwrap();
         assert!(!appcontainer::proxied_capability(network.sid()).is_available(), "an exemption alone holds no run");
     }
@@ -2816,7 +3398,7 @@ mod live_w1 {
     /// `program args` started in the proxied tier for `allowed`, its proxy
     /// variables as a real run's but for `env`.
     fn start(allowed: &[&str], program: &Path, args: &[&str], env: &[(&str, String)]) -> Result<Live, String> {
-        let egress = Egress::plan(&hosts(allowed), &[], &data())?;
+        let egress = Egress::plan(&hosts(allowed), &[], &[], &data())?;
         let folder = run_folder();
         let mut vars: BTreeMap<String, String> = egress.env().into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
         for (name, value) in env {
@@ -2877,13 +3459,13 @@ mod live_w1 {
         let port = pool::ready(&data()).unwrap().port;
         let held = std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port is free before");
         for _ in 0..2 {
-            let err = Egress::plan(&hosts(&["example.com"]), &[], &data()).unwrap_err();
+            let err = Egress::plan(&hosts(&["example.com"]), &[], &[], &data()).unwrap_err();
             println!("live: with the port held: {err}");
             assert!(err.contains("could not listen") && err.contains(&port.to_string()), "{err}");
         }
-        assert!(Egress::plan(&[], &[], &data()).is_ok(), "a run that names no host needs no broker");
+        assert!(Egress::plan(&[], &[], &[], &data()).is_ok(), "a run that names no host needs no broker");
         drop(held);
-        let egress = Egress::plan(&hosts(&["example.com"]), &[], &data()).expect("free again");
+        let egress = Egress::plan(&hosts(&["example.com"]), &[], &[], &data()).expect("free again");
         assert_eq!(egress.port(), Some(port));
         std::net::TcpListener::bind(("127.0.0.1", port)).expect_err("and now no other program's");
     }
@@ -3314,7 +3896,7 @@ mod live_w1 {
     #[test]
     #[ignore = "live: Windows, set up by an administrator"]
     fn live_w1_c_no_time_left_starts_nothing() {
-        let egress = Egress::plan(&hosts(&["example.com"]), &[], &data()).unwrap();
+        let egress = Egress::plan(&hosts(&["example.com"]), &[], &[], &data()).unwrap();
         let folder = run_folder();
         let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
         let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
@@ -3340,7 +3922,7 @@ mod live_w1 {
     fn live_w1_e_what_comes_too_late_starts_nothing() {
         let size = pool::ready(&data()).unwrap().slots.len();
         let long = || start(&["example.com"], &system32("cmd.exe"), &LONG, &[]);
-        let egress = Egress::plan(&hosts(&["example.com"]), &[], &data()).unwrap();
+        let egress = Egress::plan(&hosts(&["example.com"]), &[], &[], &data()).unwrap();
         let folder = run_folder();
         let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
         let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
@@ -3478,7 +4060,7 @@ mod live_w1 {
             let folder = run_folder();
             let live = {
                 // Into a folder it may write, known before it starts.
-                let egress = Egress::plan(&hosts(&["example.com"]), &[], &data()).unwrap();
+                let egress = Egress::plan(&hosts(&["example.com"]), &[], &[], &data()).unwrap();
                 let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
                 let args: Vec<String> = args.iter().map(|arg| arg.replace("{}", &folder.display().to_string())).collect();
                 let vars = egress.env().into_iter().map(|(name, value)| (name.to_owned(), value)).collect();

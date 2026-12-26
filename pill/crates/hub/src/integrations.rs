@@ -1192,6 +1192,9 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         allowed_hosts: manifest_hosts(manifest),
         allowed_cidrs: manifest_cidrs(manifest),
         exec_helpers: exec_helpers(entry)?,
+        // The manifest's own; its profile's, once it is known
+        // ([`plan_profile`]).
+        egress_ports: manifest.egress_ports(None, &BTreeMap::new()),
         // Every run of it is scrubbed as its manifest says, an owner's step
         // and a probe's test too.
         output_redaction: entry.output_redaction()?,
@@ -1419,6 +1422,7 @@ pub fn plan_profile_with_provider(entry: &Entry, row: Option<&IntegrationProfile
                 run.allowed_hosts.push(host);
             }
         }
+        run.egress_ports = manifest.egress_ports(provider, fields);
         plan_aws_sso(entry, provider, fields, &mut run)?;
     }
     let spec = manifest.profile_spec();
@@ -5702,15 +5706,17 @@ async fn node_capabilities(way: &WayIn, actor: &Actor) -> Result<serde_json::Map
         let sandboxes_offline = files.is_some_and(|files| files.lets_tool_in(&node.id, true));
         let custom_plugins = files.is_some_and(|files| files.reads_custom_plugins(&node.id));
         // Read alone (`#17876` N5): which tier holds a call from elsewhere's
-        // network there, and whether it runs a manifest's helper programs.
+        // network there, and whether it runs a manifest's helper programs and
+        // reaches its declared ports.
         let exec_helpers = files.is_some_and(|files| files.runs_integration_exec_helpers(&node.id));
+        let egress_ports = files.is_some_and(|files| files.reaches_integration_egress_ports(&node.id));
         let tier = files.and_then(|files| files.integration_confinement_tier(&node.id));
         // Whether a Telegram sign-in can run there: its Pill signs in itself
         // (one from before is to be updated), and holds Pill's own app (a
         // build from source holds none).
         let telegram_auth = files.is_some_and(|files| files.signs_in_telegram(&node.id));
         let telegram_app = files.is_some_and(|files| files.holds_telegram_app(&node.id));
-        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "sandboxes_offline_integrations": sandboxes_offline, "egress_confinement": egress, "exec_helpers": exec_helpers, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "os": node.os, "online": online }));
+        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "sandboxes_offline_integrations": sandboxes_offline, "egress_confinement": egress, "exec_helpers": exec_helpers, "egress_ports": egress_ports, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "os": node.os, "online": online }));
     }
     Ok(capabilities)
 }

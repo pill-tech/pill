@@ -262,8 +262,8 @@ impl Proxied {
 /// A run's network in the proxied tier: the broker's port and a credential
 /// of its own. Refused, saying what is missing, unless the setup is whole.
 #[cfg(windows)]
-pub(super) fn plan(hosts: &[String], cidrs: &[String], install: &Path) -> Result<Egress, String> {
-    let mut egress = Egress::plan_with(&[], &[], Net::AppContainer)?;
+pub(super) fn plan(hosts: &[String], cidrs: &[String], ports: &[super::EgressPort], install: &Path) -> Result<Egress, String> {
+    let mut egress = Egress::plan_with(&[], &[], ports, Net::AppContainer)?;
     egress.hosts = super::hosts_checked(hosts)?.into();
     egress.cidrs = super::cidrs_checked(cidrs)?.into();
     let broker = Broker::open(install)?;

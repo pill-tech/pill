@@ -199,6 +199,27 @@
     ],
     "block_bare_env_vars": true,
     "blocked_arg_substrings": ["${", "$HIMALAYA_", "$NO_PROXY"],
+    "exec_helpers": [
+      "printenv"
+    ],
+    "egress_ports": [
+      {
+        "port": 993,
+        "security": "tls"
+      },
+      {
+        "port": 587,
+        "security": "smtp_starttls"
+      },
+      {
+        "port_field": "imap_port",
+        "security": "tls"
+      },
+      {
+        "port_field": "smtp_port",
+        "security": "smtp_starttls"
+      }
+    ],
     "os_support": [
       "macos",
       "linux"
