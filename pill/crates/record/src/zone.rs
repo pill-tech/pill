@@ -8,8 +8,10 @@ use chrono_tz::Tz;
 use pill_proto::{Millis, Weekday};
 
 /// Whether `name` is a time zone the time zone database knows, or `auto`
-/// (the hub's machine's).
-pub(crate) fn known(name: &str) -> bool {
+/// (the hub's machine's). Spaces around it are not its own, as whoever
+/// reads or keeps one trims it.
+pub fn known(name: &str) -> bool {
+    let name = name.trim();
     pill_proto::settings::is_auto_timezone(name) || name.parse::<Tz>().is_ok()
 }
 
@@ -143,5 +145,6 @@ mod tests {
         assert!(!known("Mars/Olympus"));
         // Empty or `auto`, any case: the hub's machine's.
         assert!(known("") && known("auto") && known("AUTO"));
+        assert!(known(" Asia/Dubai ") && known(" auto ") && !known(" Mars/Olympus "));
     }
 }

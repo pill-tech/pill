@@ -29,7 +29,7 @@ import { Ic, iso, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { createPressModel } from "../kit/pressModel";
 import type { PressState } from "../kit/pressModel";
-import { wordsFound } from "./find";
+import { optionsFound, wordsFound } from "./find";
 // The kit's frame on the root (html[data-u-at]): the phone's measures of the switch and the rows hang on it.
 import "../kit/frame";
 import { Sheet as KitSheet } from "../kit/Sheet";
@@ -519,13 +519,16 @@ export function SearchPicks(props: { id: string; what: string; placeholder: stri
 // kit's (`kit/Sheet.tsx`); the select is the app's native one (ruling 41); the switch is `SwitchIn` (ruling 34).
 
 /** A row's words: its name (and the help mark at its end), and at most one second line. */
-export function LWords(props: { name: JSX.Element | string; line?: JSX.Element | string; lineFault?: boolean; help?: string; nameId?: string; lineId?: string }): JSX.Element {
+export function LWords(props: { name: JSX.Element | string; /** A chip beside the name: "This device". */ tag?: string; line?: JSX.Element | string; lineFault?: boolean; help?: string; nameId?: string; lineId?: string }): JSX.Element {
   return (
     <span class="us-row-t">
       <span class="us-row-nb">
         <span class="us-row-n" id={props.nameId}>
           {props.name}
         </span>
+        <Show when={props.tag}>
+          <span class="u-chip us-row-tag">{props.tag}</span>
+        </Show>
         <Show when={props.help}>
           <Help id={uid("us-h")} label={typeof props.name === "string" ? props.name : "Setting"} class={["us-help", "us-tip"]}>
             {props.help}
@@ -694,6 +697,13 @@ export interface LOption {
   value: string;
   name: string;
   hint?: string;
+  /** What else a long choice's search finds it by, never drawn. */
+  keywords?: string;
+  /** In a long choice: a chip beside its name, and what its row ends with before the check (a zone's offset). */
+  tag?: string;
+  end?: string;
+  /** It follows something else (Auto-detect): once chosen, the row says its name without its `end`. */
+  follows?: boolean;
   /** Offered but not choosable (a cap more than the machine gives). */
   disabled?: boolean;
 }
@@ -781,7 +791,9 @@ export function LChoice(props: {
 /**
  * A long choice: a list past eight that is searched. The row ends in what is chosen and opens a sheet with the search
  * field and the list, a check at the chosen one's end, the chosen one in sight as it opens. Choosing closes the sheet
- * and applies at once; Close changes nothing. With nothing found: "No match".
+ * and applies at once, as Enter does the first one found (nothing typed, it chooses nothing); Close changes nothing. With
+ * nothing found: "No match". `pinTop`: the list opens at its top, for
+ * one whose first options are the likely ones (this device's time zone); the row still says the chosen one.
  */
 export function LLongChoice(props: {
   name: string;
@@ -790,6 +802,8 @@ export function LLongChoice(props: {
   onChange: (v: string) => Promise<Wrote> | Wrote;
   /** The search field's name: "Search time zones". */
   search: string;
+  /** Opens at the list's top, not at the chosen one. */
+  pinTop?: boolean;
   line?: string;
   lineFault?: boolean;
   help?: string;
@@ -803,12 +817,10 @@ export function LLongChoice(props: {
   const { busy, run } = rowWrite(props.refused ?? "Not saved");
   const [chosen, setChosen] = createSignal<string | null>(null);
   const value = () => chosen() ?? props.value;
-  const shown = () => props.options.find((o) => o.value === value())?.name ?? (value() || props.none || "");
+  const at = () => props.options.find((o) => o.value === value());
+  const shown = () => at()?.name ?? (value() || props.none || "");
   const listId = uid("us-l");
-  const hits = () => {
-    const want = q().trim().toLowerCase();
-    return want ? props.options.filter((o) => wordsFound(`${o.name} ${o.hint ?? ""}`, want)) : props.options;
-  };
+  const hits = () => optionsFound(props.options, q());
   const pick = (v: string) => {
     setOpen(false);
     if (v === props.value) return;
@@ -821,19 +833,22 @@ export function LLongChoice(props: {
     setQ("");
     setOpen(true);
     // The chosen one in sight as the sheet opens.
-    requestAnimationFrame(() => list?.querySelector<HTMLElement>('[aria-checked="true"]')?.scrollIntoView({ block: "center" }));
+    if (!props.pinTop) requestAnimationFrame(() => list?.querySelector<HTMLElement>('[aria-checked="true"]')?.scrollIntoView({ block: "center" }));
   };
   return (
     <li>
       <button type="button" class="us-row us-long" aria-haspopup="dialog" disabled={props.disabled} aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={opened}>
         <LWords name={props.name} line={props.line} lineFault={props.lineFault} />
         <span class="us-row-e">
-          <span class={props.fault && !props.options.some((o) => o.value === value()) ? "us-row-v fault" : "us-row-v"}>{iso(shown())}</span>
+          <span class={props.fault && !at() ? "us-row-v fault" : "us-row-v"}>
+            {iso(shown())}
+            <Show when={!at()?.follows && at()?.end}>{(end) => <span class="us-row-o"> {end()}</span>}</Show>
+          </span>
           <Ic i="i-down" class="ic s" />
         </span>
       </button>
-      <KitSheet open={open()} title={props.name} onClose={() => setOpen(false)} initialFocus=".u-search input">
-        <KitSearch label={props.search} value={q()} onInput={setQ} controls={listId} onEnter={() => hits()[0] && pick(hits()[0]!.value)} />
+      <KitSheet open={open()} title={props.name} class="us-long-sh" onClose={() => setOpen(false)} initialFocus=".u-search input">
+        <KitSearch label={props.search} value={q()} onInput={setQ} controls={listId} onEnter={() => q().trim() && hits()[0] && pick(hits()[0]!.value)} />
         <Show when={!hits().length}>
           <p class="us-none" role="status">
             No match
@@ -845,8 +860,9 @@ export function LLongChoice(props: {
             {(o) => (
               <li role="none">
                 <button type="button" class="us-row" role="radio" aria-checked={o().value === value() ? "true" : "false"} disabled={o().disabled} onClick={() => pick(o().value)}>
-                  <LWords name={o().name} line={o().hint} />
+                  <LWords name={o().name} tag={o().tag} line={o().hint} />
                   <span class="us-row-e">
+                    <Show when={o().end}>{(end) => <span class="us-row-o">{end()}</span>}</Show>
                     <Ic i="i-check" class="ic s" />
                   </span>
                 </button>

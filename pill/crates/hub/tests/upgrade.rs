@@ -311,7 +311,7 @@ impl Lane {
         pill_release::keys::test::seed_trust(&data).unwrap();
         wrapper(&install.join("pill-hub"), hub, FROM, None);
         let made = clean(Command::new(install.join("pill-hub")))
-            .args(["init", "--workspace", "A workspace", "--owner", "Its owner", "--data"])
+            .args(["init", "--workspace", "A workspace", "--owner", "Its owner", "--timezone=UTC", "--data"])
             .arg(&data)
             .output()
             .unwrap();

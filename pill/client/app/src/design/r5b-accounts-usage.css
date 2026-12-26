@@ -94,6 +94,9 @@
 .r5p-dw{margin-inline-start:8px;color:var(--text-2)}
 .r5p-when{display:grid;grid-template-columns:136px 136px minmax(0,1fr);gap:8px 12px;align-items:end;min-width:0}
 .r5p-tz>.sel{max-width:100%}
+/* The zone on the tone of the From and To beside it (detail-pages.css draws a page's form's select on the control's:
+   `.us-page`, as there, since Settings' page stands in no `.db`). */
+.us-page .stf.r5p-ed .r5p-tz>.sel select{background:var(--step)}
 .db .r5p-ed .r5p-tz>.sel select{width:100%;max-width:100%;height:32px;margin:0;padding-inline-start:12px;border-width:0;field-sizing:fixed}
 .r5p-mul{grid-template-columns:auto 96px auto;align-items:center;column-gap:8px;justify-content:start}
 .r5p-mul>.q{color:var(--text-2)}

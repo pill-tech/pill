@@ -49,6 +49,7 @@ mod zone;
 pub use board::{channel_id_named, filter_flags, grant_for, list_limit, next_of, read_limit, schedules_touched_sql, title_of, BoardQuery, BoardStats, BoardView, ChannelView, Lease, Matcher, ReadGate, ThreadSummary, Who};
 pub use ctx::Stored;
 pub use wiki::ContactTurnWikis;
+pub use zone::known as timezone_known;
 pub use curated::{
     is_doc_id as curated_is_doc_id, match_query as curated_match_query, CatalogueEntry, CircleReach, CuratedHit, CuratedReach, EnrichSource, Enriched, PageMeta, Superseded, BY_IDS_MOST as CURATED_BY_IDS_MOST,
     BackfillAt as CuratedBackfillAt, CuratedKindStats, CuratedStats, ENRICH_KINDS as CURATED_ENRICH_KINDS, KINDS as CURATED_KINDS, REPLACES_MOST as CURATED_REPLACES_MOST, SUPERSEDABLE_KINDS as CURATED_SUPERSEDABLE_KINDS,

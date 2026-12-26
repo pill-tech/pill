@@ -1144,6 +1144,20 @@ test("overlapping-controls: the Desk's band laid over the thread's foot (.desk-b
   }
 });
 
+test("the copy floor passes a time zone as it is said, and no mid-dot, a zone's own among them", async () => {
+  const p = await page();
+  try {
+    const found = async (words) => {
+      await p.run(`(document.body.innerHTML = '<p></p>', document.querySelector('p').textContent = ${JSON.stringify(words)}, true)`);
+      return p.run(COPY_FLOOR);
+    };
+    for (const words of ["Dubai (GMT+4)", "This hub (UTC)", "Follows this device", "GMT-3:30"]) assert.deepEqual(await found(words), [], words);
+    for (const words of ["Dubai · GMT+4", "This hub · UTC", "This device · United States", "Dubai · Online"]) assert.deepEqual(await found(words), [`a mid-dot: ${words}`]);
+  } finally {
+    await p.close();
+  }
+});
+
 // ------------------------------------------------------------------ where a step landed
 // The Queue as the walk names it, and a page that answers the landing's expression with `got`, every audit expression
 // with nothing found, and records what it was asked and what it shot.

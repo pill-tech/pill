@@ -25,6 +25,8 @@ import { hasFeature } from "../features";
 import { liveNames, placeLabel } from "../shell/backLabel";
 import { wideDetailBack } from "../shell/wideBack";
 import { uid, useAct } from "../settings/Form";
+import { useWorkspaceZone } from "../settings/workspaceZone";
+import { formatZone } from "../settings/zoneList";
 import { link, status, useListLoaded, usePage, useRow, useRows, useRowsLoaded, useRowsOf } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { hubExhaustion } from "../paging";
@@ -75,7 +77,7 @@ import {
 import type { Draft, ProgDraft, Refusal, Slot, Target, TargetKind } from "./target";
 import { ACTORS, EVENTS, LEDGER_PAGE, eventWords, failingRuns, hubText, lastRun, noWake, outcome, pageSections, where } from "./words";
 import type { Names, PageNames } from "./words";
-import { KeyedFacts, PickRow, Section, Steps, hintId, invalid } from "./RoutineParts";
+import { KeyedFacts, PickRow, Section, Steps, asideId, hintId, invalid } from "./RoutineParts";
 import { ActSheets, actLines, changeable, useActs } from "./RoutineActs";
 import { RoutineList } from "./RoutineList";
 import { Ledger, RunScreen, useThreadOf } from "./RunLedger";
@@ -1021,9 +1023,6 @@ if (typeof window !== "undefined")
 type Does = "agent" | "script" | "both";
 const doesOf = (d: Draft): Does => (d.script ? (d.wake ? "both" : "script") : "agent");
 
-/** Where its schedule is read, when it is a zone by name; undefined for the hub's own, which only it knows. */
-const zoneOf = (v: unknown): string | undefined => (str(v) && str(v).toLowerCase() !== "auto" ? str(v) : undefined);
-
 /**
  * A routine made (`routine.create`), made as another is (`from`) or changed (`routine.update`). What a person has in
  * mind comes first: its name, what it does and is told, when; then what few set: a check, its limit. A refused save puts
@@ -1044,7 +1043,6 @@ function RoutineForm(props: { r?: Row; from?: Row; at?: string; project?: string
   const note = r ? "" : str(base?.note);
   // A new one is made in the project its screen is shown in (`Runs`'s), never the place a move is on its way to.
   const project = () => (base ? str(((base.scope ?? {}) as Row).project) : props.project === undefined ? place().project : props.project) || null;
-  const m = useModel();
   const first = targetOf(does) ?? { kind: "new_thread" as TargetKind };
   const start: Kept = {
     d: { ...draftOf(base), ...(base && !r ? { name: `${str(base.name)} copy` } : {}) },
@@ -1103,6 +1101,8 @@ function RoutineForm(props: { r?: Row; from?: Row; at?: string; project?: string
   const [reviewing, setReviewing] = createSignal(false);
   const id = uid("rtf");
   const names = useNames();
+  // The one zone every routine's times are read in, said beside them; it is set in Settings, General.
+  const zone = useWorkspaceZone();
   let form: HTMLDivElement | undefined;
 
   // A project's tasks, outcomes and discussions with Hive, for the pickers.
@@ -1344,9 +1344,9 @@ function RoutineForm(props: { r?: Row; from?: Row; at?: string; project?: string
                     <Days value={d().days} onChange={(v) => set({ days: v })} />
                   </div>
                 </PickRow>
-                <PickRow id={ctx.idOf("times")} label="Times" error={err("times")}>
+                <PickRow id={ctx.idOf("times")} label="Times" aside={formatZone(zone())} asideName="Time zone" error={err("times")}>
                   <div data-field="times">
-                    <Times id={ctx.idOf("times")} value={d().times} onInput={(v) => set({ times: v })} invalid={!!err("times")} describedby={err("times") ? hintId(ctx.idOf("times")) : undefined} />
+                    <Times id={ctx.idOf("times")} value={d().times} onInput={(v) => set({ times: v })} invalid={!!err("times")} describedby={[zone() ? asideId(ctx.idOf("times")) : "", err("times") ? hintId(ctx.idOf("times")) : ""].filter(Boolean).join(" ") || undefined} />
                   </div>
                 </PickRow>
               </Show>
@@ -1358,7 +1358,7 @@ function RoutineForm(props: { r?: Row; from?: Row; at?: string; project?: string
                 </PickRow>
               </Show>
               <Show when={hasFeature("routines_ux_v2")}>
-                <Preview draft={d()} zone={zoneOf(m.workspace()?.timezone)} setLimit={(perDay) => set({ perDay })} />
+                <Preview draft={d()} zone={zone()} setLimit={(perDay) => set({ perDay })} />
               </Show>
             </Show>
             <Show when={d().starts === "event"}>

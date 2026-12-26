@@ -134,6 +134,118 @@ fn a_routine_at_a_time_of_day_runs_then_and_on_its_days() {
     assert_eq!(routine(&w, &id).next_at, Some(START + 6 * DAY + 90 * MINUTE), "Monday's, after Friday's");
 }
 
+fn zone(w: &mut World, timezone: &str) -> Applied {
+    w.ok(w.member(), Command::WorkspaceSetTimezone(SetTimezone { timezone: timezone.into() }))
+}
+
+fn daily(hour: u32) -> RoutineWhen {
+    RoutineWhen::At { at: AtTimes { times: vec![hour * 60], days: Vec::new() } }
+}
+
+fn moved(applied: &Applied) -> Vec<String> {
+    let mut ids: Vec<String> = events_of(&applied.events, EventKind::RoutineRescheduled).iter().map(|e| e.row.id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+/// The next runs move with the command itself: no tick between.
+#[test]
+fn a_new_time_zone_moves_the_next_run_of_every_routine_at_set_times_at_once() {
+    let mut w = World::new();
+    // START is Tuesday 09:00 UTC, 13:00 in Dubai.
+    let project = w.project("Ops");
+    let make = |w: &mut World, name: &str, when: RoutineWhen, does: RoutineDoes| -> RoutineId { made(&w.ok(w.member(), create(in_project(&project), name, when, does))) };
+    let morning = make(&mut w, "Morning", daily(9), turn("Sum up.", RoutineTarget::NewThread));
+    let afternoon = make(&mut w, "Afternoon", daily(15), turn("Sum up.", RoutineTarget::NewThread));
+    let noon = make(&mut w, "Noon", daily(12), turn("Sum up.", RoutineTarget::NewThread));
+    let script = RoutineDoes::Script {
+        script: RoutineScript::Argv { program: "backup".into(), args: Vec::new(), cwd: None },
+        runs_on: RoutineRunsOn::ProjectDefault,
+        timeout_ms: None,
+        env_keys: Vec::new(),
+        env_secrets: Default::default(),
+        on_error: None,
+    };
+    let backup = make(&mut w, "Backup", daily(9), script);
+    let tested = make(&mut w, "Tested", daily(9), turn("Sum up.", RoutineTarget::NewThread));
+    w.ok(w.member(), Command::RoutineTest(OnRoutine { routine: tested.clone() }));
+    // None of these reads the zone, or runs.
+    let off = make(&mut w, "Off", daily(9), turn("Sum up.", RoutineTarget::NewThread));
+    w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: off.clone() }));
+    let every = make(&mut w, "Every", hourly(), turn("Sum up.", RoutineTarget::NewThread));
+    let event = make(&mut w, "Event", RoutineWhen::on("item.closed"), turn("Sum up.", RoutineTarget::NewThread));
+    let manual = make(&mut w, "Manual", RoutineWhen::Manual, turn("Sum up.", RoutineTarget::NewThread));
+    let still = [&off, &every, &event, &manual].map(|id| routine(&w, id));
+    assert_eq!(routine(&w, &tested).state, RoutineState::Test);
+    assert_eq!(routine(&w, &morning).next_at, Some(START + DAY), "tomorrow's 09:00 UTC");
+
+    let applied = zone(&mut w, "Asia/Dubai");
+    for id in [&morning, &backup, &tested] {
+        assert_eq!(routine(&w, id).next_at, Some(START + DAY - 4 * HOUR), "tomorrow's 09:00 in Dubai");
+    }
+    assert_eq!(routine(&w, &afternoon).next_at, Some(START + 2 * HOUR), "today's 15:00 in Dubai is still to come");
+    assert_eq!(routine(&w, &noon).next_at, Some(START + DAY - HOUR), "today's 12:00 in Dubai has gone: tomorrow's");
+    let mut want: Vec<String> = [&morning, &afternoon, &noon, &backup, &tested].iter().map(|id| id.to_string()).collect();
+    want.sort();
+    assert_eq!(moved(&applied), want, "each says so once");
+    assert_eq!([&off, &every, &event, &manual].map(|id| routine(&w, id)), still, "the rest are not written");
+
+    // The same time by another name: nothing moves and nothing is said.
+    let applied = zone(&mut w, "Asia/Muscat");
+    assert_eq!(events_of(&applied.events, EventKind::WorkspaceTimezoneSet).len(), 1);
+    assert!(moved(&applied).is_empty(), "{:?}", applied.events);
+
+    // The run then comes at the new time, once.
+    w.pass(DAY - 4 * HOUR);
+    w.tick();
+    assert_eq!(runs(&w, &morning).len(), 1);
+    assert_eq!(routine(&w, &morning).next_at, Some(START + 2 * DAY - 4 * HOUR));
+}
+
+#[test]
+fn a_new_time_zone_leaves_a_slot_that_is_due_to_the_tick() {
+    let mut w = World::new();
+    let id: RoutineId = made(&w.ok(w.member(), create(Scope::Workspace, "Ten", daily(10), turn("Go.", RoutineTarget::NewThread))));
+    // 10:00 UTC has come and the hub has not ticked yet.
+    w.pass(HOUR);
+    let applied = zone(&mut w, "Asia/Dubai");
+    assert!(moved(&applied).is_empty(), "{:?}", applied.events);
+    assert_eq!(routine(&w, &id).next_at, Some(START + HOUR));
+    w.tick();
+    assert_eq!(runs(&w, &id).len(), 1, "the run that was due is not lost");
+    assert_eq!(routine(&w, &id).next_at, Some(START + DAY - 3 * HOUR), "its next is 10:00 in Dubai");
+}
+
+#[test]
+fn a_new_time_zone_that_leaves_no_slot_before_the_day_it_ends_turns_it_off() {
+    let mut w = World::new();
+    let mut c = RoutineCreate {
+        id: None,
+        scope: Scope::Workspace,
+        name: "Last one".into(),
+        note: String::new(),
+        reads: None,
+        when: daily(12),
+        does: turn("Go.", RoutineTarget::NewThread),
+        settings: RoutineSettings::default(),
+        gate: None,
+    };
+    // Its last slot is today's 12:00 UTC. In Dubai today's 12:00 has gone.
+    c.settings.ends = RoutineEnds::On { date: START + 4 * HOUR };
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(c)));
+    assert_eq!(routine(&w, &id).next_at, Some(START + 3 * HOUR));
+    let applied = zone(&mut w, "Asia/Dubai");
+    let row = routine(&w, &id);
+    assert_eq!((row.state, row.next_at), (RoutineState::Off, None));
+    let off = events_of(&applied.events, EventKind::RoutineTurnedOff);
+    assert_eq!(off.len(), 1);
+    assert_eq!(off[0].detail["why"], "it reached the day it ends");
+    assert!(moved(&applied).is_empty(), "turned off, not moved");
+    // Changed back, it stays off: the member turns it on again.
+    zone(&mut w, "UTC");
+    assert_eq!(routine(&w, &id), row);
+}
+
 #[test]
 fn quiet_hours_skip_a_slot_and_an_end_date_turns_it_off() {
     let mut w = World::new();

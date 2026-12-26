@@ -35,7 +35,7 @@ export class RealHub {
   static async start(dir: string, env: Record<string, string> = {}): Promise<RealHub> {
     const data = join(dir, "hub");
     const made = JSON.parse(
-      execFileSync(HUB, ["init", "--workspace", "A workspace", "--owner", "Its owner", "--data", data], { env: clean() }).toString(),
+      execFileSync(HUB, ["init", "--workspace", "A workspace", "--owner", "Its owner", "--timezone=UTC", "--data", data], { env: clean() }).toString(),
     );
     assert.ok(made.owner, JSON.stringify(made));
     const child = spawn(HUB, ["run"], {

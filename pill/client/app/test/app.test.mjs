@@ -661,8 +661,8 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     await app.until(`${sysAs}.value === ''`);
     for (const gone of ["New work starts on", "Name", "Rules budget", "Decisions", "Judging actions", "Cleaning up", "Voice transcription"]) assert.ok(!sysNames.includes(gone), `General still shows ${gone}`);
     assert.ok(!(await app.run(`!!document.querySelector(".us-page [aria-label^='Decision model']")`)), "no decision model in General");
-    // Every time zone picker offers Auto-detect (System) first. It shows the zone that applies (the workspace's UTC);
-    // picking Auto-detect stores `auto`, the hub machine's zone.
+    // The workspace's time zone offers this device's zone first, then Auto-detect (System), then the one it is on. It shows the zone that
+    // applies (the workspace's UTC); picking Auto-detect stores `auto`, the hub machine's zone.
     const wsZone = () => rows(app.hub, "workspace")[0]?.timezone ?? "";
     const tzRow = `${rowOf("Time zone")}?.querySelector('button.us-row')`;
     const ZONES = `document.querySelector('[role=dialog] [role=radiogroup][aria-label="Time zone"]')`;
@@ -670,20 +670,45 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     assert.equal(wsZone(), "UTC", "the demo workspace is on UTC");
     await app.until(`${tzRow}?.querySelector('.us-row-v')?.textContent === 'UTC' && !${tzRow}.disabled`, 15_000);
     await app.send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Dubai" });
+    // The device's zone is read as the page draws: drawn again on the new one.
+    await app.run(`[...document.querySelectorAll('.us-side .us-side-row')].find((b) => b.querySelector('span')?.textContent.trim() === 'Notifications').click()`);
+    await app.until(`${usTitle} === 'Notifications'`, 10_000);
+    await app.run(`[...document.querySelectorAll('.us-side .us-side-row')].find((b) => b.querySelector('span')?.textContent.trim() === 'General').click()`);
+    await app.until(`${usTitle} === 'General' && !!${tzRow} && !${tzRow}.disabled`, 15_000);
     await app.run(`${tzRow}.click()`);
     await app.until(`!!${ZONES}?.querySelector('[role=radio]')`);
-    assert.equal(await app.run(`${ZONES}.querySelector('[role=radio] .us-row-n')?.textContent.trim()`), "Auto-detect (System)", "Auto-detect first");
+    assert.deepEqual(await app.run(`[...${ZONES}.querySelectorAll('[role=radio]')].slice(0, 2).map((r) => ['.us-row-n', '.us-row-tag', '.us-row-s', '.us-row-o'].map((c) => r.querySelector(c)?.textContent.trim() ?? null))`), [["Dubai", "This device", "United Arab Emirates", "GMT+4"], ["Auto-detect (System)", null, "Follows this hub", "UTC"]], "this device's zone, then Auto-detect");
+    assert.equal(await app.run(`[...${ZONES}.querySelectorAll('[role=radio]')].findIndex((r) => r.getAttribute('aria-checked') === 'true')`), 2, "then the chosen one, in sight");
+    assert.equal(await app.run(`${ZONES}.closest('.u-sheet-b')?.scrollTop ?? 0`), 0, "opened at its top");
+    assert.equal(await app.run(`[...${ZONES}.querySelectorAll('[role=radio] .us-row-n')].filter((n) => n.textContent.startsWith('Dubai')).length`), 1, "this device's zone once");
+    // Found by what a person types: a country, an abbreviation, an offset, an id.
+    const zoneSearch = `document.querySelector('[role=dialog] .u-search input')`;
+    const enter = `${zoneSearch}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`;
+    for (const typed of ["UAE", "United Arab Emirates", "GST", "GMT+4", "UTC+4", "+4", "Asia/Dubai"]) {
+      await app.run(`(() => { const i = ${zoneSearch}; i.value = ${JSON.stringify(typed)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`);
+      await app.until(`${ZONES}.querySelectorAll('[role=radio]').length < 60 && !!${zone("Dubai")}`, 5_000);
+    }
+    await app.run(`(() => { const i = ${zoneSearch}; i.value = ''; i.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`);
+    await app.until(`!!${zone("Auto-detect (System)")}`);
+    // Enter with nothing typed, or only spaces, chooses nothing: the sheet stays, and this device's zone is not written.
+    await app.run(enter);
+    await app.run(`(() => { const i = ${zoneSearch}; i.value = '  '; i.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`);
+    await app.run(enter);
     await new Promise((r) => setTimeout(r, 500));
-    assert.equal(wsZone(), "UTC", "opening the picker writes nothing");
+    assert.ok(await app.run(`!!${ZONES}`), "Enter on an empty search leaves the sheet open");
+    assert.equal(wsZone(), "UTC", "opening the picker, or Enter on an empty search, writes nothing");
     await app.run(`${zone("Auto-detect (System)")}.click()`);
     await settle(() => wsZone() === "auto");
     assert.equal(wsZone(), "auto", "Auto-detect stores auto");
     await app.until(`!${ZONES} && ${tzRow}?.querySelector('.us-row-v')?.textContent === 'Auto-detect (System)'`);
-    // Back to UTC by hand.
+    // Back to UTC by typing it: Enter picks the zone named so, before every one found by its offset (UTC+4).
     await app.run(`${tzRow}.click()`);
     await app.until(`!!${zone("UTC")}`);
-    await app.run(`${zone("UTC")}.click()`);
+    await app.run(`(() => { const i = ${zoneSearch}; i.value = 'utc'; i.dispatchEvent(new InputEvent('input', { bubbles: true })); })()`);
+    await app.until(`${ZONES}.querySelector('[role=radio] .us-row-n')?.textContent.trim() === 'UTC'`);
+    await app.run(enter);
     await settle(() => wsZone() === "UTC");
+    assert.equal(wsZone(), "UTC", "Enter picks the first found");
     await app.send("Emulation.setTimezoneOverride", { timezoneId: "" });
     await app.until(`${tzRow}?.querySelector('.us-row-v')?.textContent === 'UTC'`);
     assert.ok(!(await app.run(`/\\(default\\)/.test(document.querySelector('.us-page').textContent)`)), "no (default) label in General");

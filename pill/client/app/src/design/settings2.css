@@ -276,6 +276,11 @@ button.us-row:is(:disabled, [aria-disabled="true"]),
   gap: 4px;
   min-width: 0;
 }
+/* The kit's chip beside a name, inside the name's 20 so a row with one is as tall as a row without. */
+.us-row-nb > .us-row-tag {
+  height: 18px;
+  margin-inline-start: 4px;
+}
 .us-row-n {
   margin: 0;
   font: var(--u-t-ui);
@@ -330,6 +335,19 @@ button.us-row:is(:disabled, [aria-disabled="true"]),
 }
 .us-row-v.fault {
   color: var(--u-fault);
+}
+/* What a value is measured by (a zone's offset), quiet: beside the value in its row, in a column of its own in a sheet. */
+.us-row-o {
+  color: var(--u-text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.us-row-v > .us-row-o {
+  margin-inline-start: 3px;
+}
+/* The phone says a value in the second colour whole, so there the space alone parts the two. */
+html[data-u-at="phone"] .us-row-v > .us-row-o {
+  margin-inline-start: 7px;
 }
 /* A fact whose value reads on its name's line, its note under the name (a connection from before integrations: Remote
    access): the row's words and its end meet on their first baseline, never centred on the two lines. */
@@ -682,8 +700,32 @@ html[data-u-at="phone"] .us-step > .us-step-n {
 .us-checks .us-row-e {
   color: var(--u-text);
 }
-.us-checks [aria-checked="false"] > .us-row-e {
+/* The check keeps its place on every row, so what stands before it (a zone's offset) ends on one edge down the list. */
+.us-checks [aria-checked="false"] > .us-row-e > .ic {
   visibility: hidden;
+}
+/* The check's ink ends on the search field's edge. The sheet is drawn inside the page's own row, whose list's 11 at a
+   mark's end (above) reached in here; the check's glyph ends 4.5 of 24 in, not the chevron's 6. */
+html[data-u-at] .us-rows.us-checks .us-row > .us-row-e > .ic {
+  width: 16px;
+  height: 16px;
+  margin-inline: 0;
+}
+html[data-u-at] .us-rows.us-checks .us-row > .us-row-e > .ic > use {
+  translate: 3px;
+}
+html[data-u-at] .us-rows.us-checks .us-row > .us-row-e > .ic:is([dir=rtl],[dir=rtl] *) > use {
+  translate: -3px;
+}
+/* A long choice's sheet keeps its height while it is searched: its field never moves under the words typed in it. */
+.u-sheet.u-sheet-in.us-long-sh {
+  height: min(660px, calc(var(--u-win-h, 100%) - 64px));
+}
+html[data-u-at="phone"] .u-sheet.u-sheet-in.us-long-sh {
+  height: min(86dvh, calc(var(--app-h, 100dvh) - var(--_sheet-gap)));
+}
+.us-long-sh > .u-sheet-b {
+  scrollbar-gutter: stable;
 }
 /* The search field stays at the list's top as it scrolls, on a band of the sheet's own surface the rows pass under; the
    field itself is drawn on the control's step (a field the eye finds, never the sheet's own tone). The band is its

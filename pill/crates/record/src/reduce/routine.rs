@@ -4737,12 +4737,13 @@ pub(crate) fn fire_due_routines(ctx: &mut Ctx) -> R<()> {
         }
         let Some(at) = row.next_at else {
             // Made before routines kept their next run: from now on. With
-            // no slot left before the day it ends, it has ended.
+            // no slot left before the day it ends, it has ended, once no
+            // run of it goes ([`reschedule_at_routines`]).
             row.next_at = scheduled(ctx, &row, ctx.now)?;
             if row.next_at.is_some() {
                 ctx.put(&mut row)?;
                 rescheduled(ctx, &row);
-            } else if matches!(row.settings.ends, RoutineEnds::On { .. }) {
+            } else if row.running.is_none() && matches!(row.settings.ends, RoutineEnds::On { .. }) {
                 reached_its_end(ctx, &mut row)?;
             }
             continue;
@@ -4798,6 +4799,43 @@ fn reached_its_end(ctx: &mut Ctx, row: &mut Routine) -> R<()> {
         ctx::row_ref(row),
         json!({ "by": Actor::Hub, "why": "it reached the day it ends" }),
     );
+    Ok(())
+}
+
+/// The workspace's time zone changed: every routine run here at set times
+/// has its next run read again from now in the new one, at once. Only a row
+/// whose next run moves is written, and says so.
+///
+/// - A run due already (`next_at` now or past) is left to the tick about to
+///   run it, so a change of zone drops none; the one after is read in the
+///   new zone.
+/// - A routine with no slot left before the day it ends is turned off, as
+///   the tick does ([`fire_due_routines`]), and stays off if the zone is
+///   changed back: the member turns it on again. While a run of it goes
+///   (one waiting on its gate), it is left on with no next run, so that run
+///   is not dropped; the tick turns it off once the run has ended.
+pub(crate) fn reschedule_at_routines(ctx: &mut Ctx) -> R<()> {
+    // A demoted copy runs none: the hub that moved owns them ([`moved_away`]).
+    if moved_away(ctx)?.is_some() {
+        return Ok(());
+    }
+    let rows = ctx.list::<Routine>(
+        "json_extract(body, '$.state') IN ('on', 'test') \
+         AND json_extract(body, '$.when.kind') = 'at' \
+         AND json_extract(body, '$.does.kind') IN ('turn', 'script') \
+         AND (json_extract(body, '$.next_at') IS NULL OR json_extract(body, '$.next_at') > ?)",
+        &[Sql::Integer(ctx.now)],
+    )?;
+    for mut row in rows {
+        let next = scheduled(ctx, &row, ctx.now)?;
+        if next.is_none() && row.running.is_none() && matches!(row.settings.ends, RoutineEnds::On { .. }) {
+            reached_its_end(ctx, &mut row)?;
+        } else if next != row.next_at {
+            row.next_at = next;
+            ctx.put(&mut row)?;
+            rescheduled(ctx, &row);
+        }
+    }
     Ok(())
 }
 

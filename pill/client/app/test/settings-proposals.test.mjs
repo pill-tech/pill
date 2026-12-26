@@ -105,19 +105,20 @@ test("Approvals, Merge drafts, Time zone and Days begin in: a choice is kept by 
     await app.run(`(() => { const s = ${row(name)}.querySelector('select'); s.value = [...s.options].find((o) => o.value !== s.value && !o.disabled).value; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
     await until(() => J(ws()[field] ?? null) !== was, `the hub takes ${name}`);
   };
-  const chooseLong = async (name, zone) => {
+  // The sheet names a zone by its city; the row then says its offset today beside it ("Tokyo GMT+9").
+  const chooseLong = async (name, city) => {
     await app.until(`!!${row(name)} && !${row(name)}.disabled`, 15_000);
     await app.run(`(${row(name)}.click(), true)`);
-    const pick = `[...document.querySelectorAll('.us-checks[aria-label=${J(name)}] button')].find((b) => b.querySelector('.us-row-n').textContent.trim() === ${J(zone)})`;
+    const pick = `[...document.querySelectorAll('.us-checks[aria-label=${J(name)}] button')].find((b) => b.querySelector('.us-row-n').textContent.trim() === ${J(city)})`;
     await app.until(`!!${pick}`, 10_000);
     await app.run(`(${pick}.click(), true)`);
-    await app.until(`!document.querySelector('.us-checks') && ${row(name)}.querySelector('.us-row-v').textContent.includes(${J(zone)}) && !${row(name)}.getAttribute('aria-busy')`, 10_000);
+    await app.until(`!document.querySelector('.us-checks') && ${row(name)}.querySelector('.us-row-v').textContent.trim().startsWith(${J(`${city} GMT`)}) && !${row(name)}.getAttribute('aria-busy')`, 10_000);
   };
   await choose("Approvals", "asks_first");
   await choose("Merge drafts", "drafts_window");
-  await chooseLong("Time zone", "Asia/Tokyo");
+  await chooseLong("Time zone", "Tokyo");
   await until(() => ws().timezone === "Asia/Tokyo", "the hub takes Time zone");
-  await chooseLong("Days begin in", "Europe/Paris");
+  await chooseLong("Days begin in", "Paris");
   await wait(1200);
   assert.deepEqual(await app.run(`window.__said.filter((w) => /undo/i.test(w))`), [], "no toast offers Undo");
   assert.equal(await app.run(`[...document.querySelectorAll('button')].some((b) => /^undo\b/i.test(b.textContent.trim()))`), false, "and nothing else on the screen does");

@@ -1,7 +1,7 @@
 //! `pill-hub`: the hub of one workspace, and a small way to talk to it.
 //!
 //! ```text
-//! pill-hub init --workspace <name> --owner <name>
+//! pill-hub init --workspace <name> --owner <name> [--timezone <IANA|auto>]
 //! pill-hub run
 //! pill-hub pair <name>                    pairs a node; prints its id and key once
 //! pill-hub device <name>                  pairs a device; prints its id and token once
@@ -93,7 +93,7 @@ use serde_json::{json, Value};
 /// The exit status of a hub that drained for a restart (`EX_TEMPFAIL`).
 const EX_TEMPFAIL: u8 = 75;
 
-const VALUED: &[&str] = &["data", "socket", "workspace", "owner", "kind", "label", "id", "as-member", "as-thread", "as-outside", "as-thread-id", "expect", "to", "token", "range", "tz", "group-by", "days", "url"];
+const VALUED: &[&str] = &["data", "socket", "workspace", "owner", "kind", "label", "timezone", "id", "as-member", "as-thread", "as-outside", "as-thread-id", "expect", "to", "token", "range", "tz", "group-by", "days", "url"];
 
 /// The options that take a value only when one follows (a number): `usage
 /// demo --live 5` (or `--live=5`) writes five live turns. After `plugin
@@ -246,11 +246,16 @@ fn init(args: &Args) -> Result<ExitCode, String> {
     let config = config(args)?;
     let workspace = args.option("workspace").ok_or("--workspace is missing: the workspace's name")?;
     let owner = args.option("owner").ok_or("--owner is missing: its first owner's name")?;
+    // Left out, a workspace a person makes reads its clock times where its
+    // hub is, not in UTC.
+    let timezone = args.option("timezone").unwrap_or(pill_proto::settings::AUTO_TIMEZONE);
+    // Refused before anything is made.
+    record::check_timezone(timezone).map_err(|err| err.to_string())?;
     std::fs::create_dir_all(&config.data).map_err(|err| format!("{}: {err}", config.data.display()))?;
     if record::is_made(&config.record_path()).map_err(|err| err.to_string())? {
         return Err(format!("{}: a workspace has already been made here", config.data.display()));
     }
-    let member = record::init(&config.record_path(), workspace, owner, &SystemClock).map_err(|err| err.to_string())?;
+    let member = record::init_with_timezone(&config.record_path(), workspace, owner, timezone, &SystemClock).map_err(|err| err.to_string())?;
     std::fs::write(config.owner_path(), member.to_string()).map_err(|err| err.to_string())?;
     keys::local_key(&config.local_key_path())?;
     println!("{}", json!({ "ok": true, "owner": member }));
@@ -941,7 +946,8 @@ fn follow(args: &Args) -> Result<ExitCode, String> {
 }
 
 const USAGE: &str = "\
-pill-hub init --workspace <name> --owner <name>
+pill-hub init --workspace <name> --owner <name> [--timezone <IANA|auto>]
+                                     (its time zone: auto, this machine's, when left out)
 pill-hub run
 pill-hub pair <name>
 pill-hub device <name>               (the first device; the rest are paired in Pill)

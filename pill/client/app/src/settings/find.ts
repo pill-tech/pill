@@ -157,6 +157,23 @@ export function wordsFound(text: string, typed: string): boolean {
 }
 
 /**
+ * What a long choice's search finds, best first: the options whose name has the words, then those found by their second
+ * line or their other words alone ("london": London before Auto-detect, whose line says the hub is there). Each keeps the
+ * list's order. Nothing typed finds them all.
+ */
+export function optionsFound<T extends { name: string; tag?: string; hint?: string; keywords?: string }>(options: readonly T[], typed: string): readonly T[] {
+  const want = typed.trim();
+  if (!want) return options;
+  const named: T[] = [];
+  const other: T[] = [];
+  for (const o of options) {
+    if (wordsFound(o.name, want)) named.push(o);
+    else if (wordsFound(`${o.name} ${o.tag ?? ""} ${o.hint ?? ""} ${o.keywords ?? ""}`, want)) other.push(o);
+  }
+  return [...named, ...other];
+}
+
+/**
  * The record's names for what a tab no longer draws, never offered by search: the workspace's name, its rules
  * budget and its decision model are set by agents, not on System.
  */

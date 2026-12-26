@@ -67,6 +67,23 @@ test("the next runs: the days it runs, each time once, in the workspace's zone",
   for (const over of [{ runs: "manual" }, { starts: "event" }, { runs: "every", every: "soon" }, { times: "" }]) assert.deepEqual(C.nextRuns(draft(over), now, "UTC"), []);
 });
 
+test("the next runs as they are said: set times in the zone they are read in, none until it is known; an interval on this device's clock", () => {
+  const tz = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const now = Date.parse("2026-12-23T10:00:00Z"); // 05:00 here, a Wednesday
+    const nine = draft({ times: "09:00" });
+    assert.deepEqual(C.nextSaid(nine, "UTC", now), ["Tomorrow 09:00", "Fri 09:00", "Sat 09:00"], "today's has gone by there, though not here");
+    assert.deepEqual(C.nextSaid(nine, "America/Los_Angeles", now)[0], "09:00");
+    assert.deepEqual(C.nextSaid(nine, "", now), [], "not said on this device's clock instead");
+    const six = draft({ runs: "every", every: "6 hours" });
+    for (const zone of ["", "Europe/London"]) assert.deepEqual(C.nextSaid(six, zone, now), ["11:00", "17:00", "23:00"]);
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
+});
+
 test("a change of hour: a time it skips does not run that day, one it says twice runs the first time, as the hub has it", () => {
   const runs = (times, from, zone, n, days = []) => C.nextRuns(draft({ times, days }), Date.parse(from), zone, n).map(iso);
   // Berlin, 28 March 2027: 02:00 to 03:00 is not there.

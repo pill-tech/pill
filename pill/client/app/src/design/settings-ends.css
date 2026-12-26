@@ -20,6 +20,10 @@ html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e {
   background: var(--u-control-g);
   color: var(--u-text);
 }
+html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e > .ic {
+  color: var(--u-text-2);
+  stroke-width: 1.6;
+}
 @media (hover: hover) {
   html:not([data-u-at="phone"]) .us-row.us-long:not(:disabled, [aria-disabled="true"]):hover > .us-row-e {
     background: var(--u-control);

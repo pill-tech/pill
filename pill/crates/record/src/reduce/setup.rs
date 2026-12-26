@@ -93,7 +93,8 @@ pub(crate) fn usage_set_settings(ctx: &mut Ctx, a: &UsageSetSettings) -> R<Outpu
     }
 }
 
-/// The days and clock times in a rule's limits are read in this zone.
+/// The days and clock times in a rule's limits and a routine's schedule are
+/// read in this zone.
 pub(crate) fn set_timezone(ctx: &mut Ctx, a: &SetTimezone) -> R<Output> {
     if !crate::zone::known(&a.timezone) {
         return invalid(format!(
@@ -116,6 +117,9 @@ pub(crate) fn set_timezone(ctx: &mut Ctx, a: &SetTimezone) -> R<Output> {
         ctx::row_ref(&row),
         json!({ "from": from, "to": to }),
     );
+    // A routine's set times are read in it too: each one's next run moves
+    // now, not after a run at the old zone's time.
+    super::routine::reschedule_at_routines(ctx)?;
     Ok(Output::Done)
 }
 

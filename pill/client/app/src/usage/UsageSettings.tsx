@@ -46,7 +46,7 @@ import {
   windowMode,
 } from "./pricing";
 import type { CatalogPlan, PriceDraft, PriceRow, PricingRead, RateSet, TierDraft, Unpriced, WindowDraft } from "./pricing";
-import { ZoneSelect, systemZone, zoneOptions } from "../settings/zones";
+import { ZoneSelect, zoneGroups } from "../settings/zones";
 import "../design/settings-fix.css";
 import "../design/r5b-accounts-usage.css";
 
@@ -173,7 +173,7 @@ function WindowRow(props: { win: WindowDraft; split: boolean; bad: string; onCha
   const id = uid("pw");
   const put = (patch: Partial<WindowDraft>) => props.onChange({ ...w(), ...patch });
   const flip = (d: WeekDay) => put({ days: w().days.includes(d) ? w().days.filter((x) => x !== d) : [...w().days, d] });
-  const zones = createMemo(() => zoneOptions(w().tz, undefined, "UTC").map((o) => (o.value === "auto" ? { value: systemZone(), name: `This device (${systemZone()})` } : o)));
+  const zones = createMemo(() => zoneGroups(w().tz));
   return (
     <li class="r5p-rule" aria-labelledby={id}>
       <div class="r5p-rh">
@@ -217,7 +217,7 @@ function WindowRow(props: { win: WindowDraft; split: boolean; bad: string; onCha
           <Select
             aria-label={`Window ${props.n} time zone`}
             value={w().tz}
-            options={zones()}
+            groups={zones()}
             onChange={(v) => put({ tz: v })}
           />
         </label>

@@ -45,7 +45,7 @@ async function world(t) {
       throw new Error(`${args.join(" ")}: ${e.stdout ?? e}`);
     }
   };
-  cli(["init", "--workspace", "A workspace", "--owner", "Robin"]);
+  cli(["init", "--workspace", "A workspace", "--owner", "Robin", "--timezone=UTC"]);
   const relayUrl = `http://127.0.0.1:${await freePort()}`;
   const relay = spawn(LINK, [], { env: clean({ PILL_LINK_LISTEN: relayUrl.slice(7), RUST_LOG: "warn" }), stdio: "ignore" });
   // Demo seats: the device is let in, and cut off again though it is the only one, from the command line.

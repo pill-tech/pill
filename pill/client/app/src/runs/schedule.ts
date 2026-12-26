@@ -4,7 +4,7 @@
 
 import { WEEKDAYS, everyMs, typedTime } from "./target";
 import type { Draft } from "./target";
-import { parts } from "./standing";
+import { moment, parts } from "./standing";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -116,6 +116,16 @@ export function nextRuns(d: Draft, now = Date.now(), zone?: string, n = 3): numb
     }
   }
   return out;
+}
+
+/**
+ * A draft's next runs as they are said. Set times are read and said in `zone`, which the form names beside them: none
+ * until it is known, never a guess on this device's clock. An interval goes by no clock: it is said on this device's, as
+ * a routine's next run is everywhere else.
+ */
+export function nextSaid(d: Draft, zone: string, now = Date.now()): string[] {
+  if (d.runs !== "at") return nextRuns(d, now).map((at) => moment(at, now));
+  return zone ? nextRuns(d, now, zone).map((at) => moment(at, now, zone)) : [];
 }
 
 /** How many times a day a draft would run, on a day it runs; null where that is not known before it happens, and for an interval longer than a day. */

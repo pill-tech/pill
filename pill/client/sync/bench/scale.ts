@@ -490,7 +490,7 @@ class Hub {
   }
 
   async start(extra: Record<string, string>) {
-    const made = JSON.parse(execFileSync(this.program, ["init", "--workspace", "Scale", "--owner", "The owner", "--data", this.data], { env: cleanEnv() }).toString());
+    const made = JSON.parse(execFileSync(this.program, ["init", "--workspace", "Scale", "--owner", "The owner", "--timezone=UTC", "--data", this.data], { env: cleanEnv() }).toString());
     if (!made.ok) throw new Error(`init: ${JSON.stringify(made)}`);
     this.member = made.owner;
     this.child = spawn(this.program, ["run"], {

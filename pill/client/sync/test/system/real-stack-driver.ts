@@ -536,7 +536,7 @@ class Stack {
     this.ids = await import("../../src/ids.js");
     this.clientsPort = await freePort();
     this.nodesPort = await freePort();
-    const made = JSON.parse(execFileSync(HUB_BIN, ["init", "--workspace", "A workspace", "--owner", "Its owner", "--data", this.data], { env: cleanEnv() }).toString());
+    const made = JSON.parse(execFileSync(HUB_BIN, ["init", "--workspace", "A workspace", "--owner", "Its owner", "--timezone=UTC", "--data", this.data], { env: cleanEnv() }).toString());
     if (!made.owner) throw new Error(`init: ${JSON.stringify(made)}`);
     this.owner = String(made.owner);
     await this.startHub();

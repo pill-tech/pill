@@ -784,6 +784,48 @@ fn an_event_routine_past_the_day_it_ends_turns_off() {
     assert_eq!(runs(&w, &id).len(), 1);
 }
 
+/// A run that waits on its gate goes on when the zone changes under it,
+/// though the new zone leaves its routine no slot before the day it ends:
+/// neither the change nor a tick turns the routine off until that run ends.
+#[test]
+fn a_new_time_zone_drops_no_run_that_waits_on_its_gate() {
+    for lets_through in [true, false] {
+        let mut w = World::new();
+        // Its slots are 10:00 and 12:00 UTC today; it ends at 13:00 UTC. At
+        // 10:00 UTC it is 14:00 in Dubai: no slot of today's is left.
+        let at = RoutineWhen::At { at: AtTimes { times: vec![10 * 60, 12 * 60], days: Vec::new() } };
+        let mut ending = create(Scope::Workspace, "Last day", at, turn("Read the news."), Some(gate()));
+        ending.settings.ends = RoutineEnds::On { date: START + 4 * HOUR };
+        let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(ending)));
+        w.pass(HOUR);
+        w.tick();
+        let open = routine(&w, &id);
+        assert!(open.running.is_some(), "its run waits on its gate");
+        assert_eq!(open.next_at, Some(START + 3 * HOUR));
+
+        let applied = w.ok(w.member(), Command::WorkspaceSetTimezone(SetTimezone { timezone: "Asia/Dubai".into() }));
+        assert!(events_of(&applied.events, EventKind::RoutineTurnedOff).is_empty());
+        for _ in 0..2 {
+            let row = routine(&w, &id);
+            assert_eq!((row.state, row.next_at), (RoutineState::On, None), "on, with no next run");
+            assert_eq!(row.running, open.running, "its run still goes");
+            w.pass(1_000);
+            w.tick();
+        }
+
+        let says = if lets_through { GateEvaluation::Triggered { payload: "3 new posts".into(), truncated: false } } else { GateEvaluation::Skipped { reason: None } };
+        gate_says(&mut w, &id, says);
+        assert_eq!(run_threads(&w, &id).len(), usize::from(lets_through), "the gate's word is what decides");
+        assert_eq!(last_run(&w, &id).result, Some(if lets_through { RunResult::Ok } else { RunResult::Skipped }));
+        // That run over, it has reached its end.
+        w.pass(1_000);
+        let events = w.tick();
+        assert_eq!(events_of(&events, EventKind::RoutineTurnedOff).len(), 1);
+        assert_eq!(routine(&w, &id).state, RoutineState::Off);
+        assert_eq!(runs(&w, &id).len(), 1);
+    }
+}
+
 // ------------------------------------------------------------ watcher
 
 #[test]

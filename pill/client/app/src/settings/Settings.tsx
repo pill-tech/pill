@@ -27,7 +27,7 @@ import { MemoryArea, memoryIndex, memorySays, memoryTitle, memoryUp, memoryWaits
 import { links, setLinks, readSettingsRecord } from "./Auth";
 import { ModelsArea, modelsIndex, modelsSays, modelsTitle, modelsUp, modelsWaits } from "./Harnesses";
 import { defaults, defaultsSettled, readDefaults } from "./workspaceDefaults";
-import { AUTO_ZONE, AUTO_ZONE_NAME, ZONES, hubZoneName, systemZone, zoneOptions, zoneShown } from "./zoneList";
+import { AUTO_ZONE, hubZoneName, hubZoneOf, systemZone, workspaceZoneOptions, zoneOptions, zoneShown } from "./zoneList";
 import { useDaysBeginIn } from "../usage/UsageSettings";
 import { VoiceArea, onOpenProviders, voiceIndex, voiceSays, voiceTitle } from "./Dictation";
 import { onDictationSetup } from "../dictation/VoiceButton";
@@ -503,6 +503,7 @@ function DaysBeginIn(): JSX.Element {
   );
   const saved = () => d.got()?.tz ?? "";
   const inUse = () => d.got()?.machineTz ?? "";
+  const options = createMemo(() => zoneOptions(saved(), inUse()));
   // Auto-detect, once picked on this device, keeps the day on this device's zone when another one is in use.
   let sentFor = "";
   createEffect(
@@ -547,8 +548,9 @@ function DaysBeginIn(): JSX.Element {
         name="Days begin in"
         line="Sets the day in Usage."
         search="Search time zones"
+        pinTop
         value={zoneShown({ auto: auto(), value: saved(), inUse: inUse(), hubDefault: true })}
-        options={zoneOptions(saved(), hubZoneName(inUse() || undefined), undefined)}
+        options={options()}
         disabled={!d.got()}
         onChange={pick}
       />
@@ -556,23 +558,21 @@ function DaysBeginIn(): JSX.Element {
   );
 }
 
-/** The workspace's "Time zone": a long choice, Auto-detect (System) first, the zone it found said under the name. */
+/** The workspace's "Time zone": a long choice, this device's zone first, then Auto-detect (System), the hub's own. */
 function TimeZoneRow(): JSX.Element {
   const m = useModel();
   const set = () => str(m.workspace()?.timezone);
   createEffect(set, () => readDefaults());
   const auto = () => set().toLowerCase() === AUTO_ZONE || (!set() && defaults()?.timezone?.is_auto === true);
   const value = () => (auto() ? AUTO_ZONE : set() || "UTC");
-  const detected = () => defaults()?.timezone?.system || defaults()?.timezone?.in_use || "";
-  const options = createMemo(() => {
-    const zones = [...new Set([value() === AUTO_ZONE ? "" : value(), "UTC", ...ZONES])].filter(Boolean);
-    return [{ value: AUTO_ZONE, name: AUTO_ZONE_NAME }, ...zones.map((z) => ({ value: z, name: z }))];
-  });
+  const detected = () => hubZoneOf(defaults()?.timezone);
+  const options = createMemo(() => workspaceZoneOptions(value(), detected() || undefined));
   return (
     <LLongChoice
       name="Time zone"
-      line={auto() && detected() ? detected() : undefined}
+      line={auto() && detected() ? hubZoneName(detected()) : undefined}
       search="Search time zones"
+      pinTop
       value={value()}
       options={options()}
       disabled={!m.workspace()}

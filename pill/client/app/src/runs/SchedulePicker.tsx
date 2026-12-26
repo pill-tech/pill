@@ -10,9 +10,8 @@ import { Seg } from "../kit/Field";
 import { DAYS } from "./words";
 import { WEEKDAYS } from "./target";
 import type { Draft } from "./target";
-import { INTERVALS, PRESET_DAYS, daysOn, hhmm, intervalOf, nextRuns, nextTime, overLimit, presetOf, pressDay, runsADay, timeFields, timesText, typedTime } from "./schedule";
+import { INTERVALS, PRESET_DAYS, daysOn, hhmm, intervalOf, nextSaid, nextTime, overLimit, presetOf, pressDay, runsADay, timeFields, timesText, typedTime } from "./schedule";
 import type { DaysPreset } from "./schedule";
-import { moment } from "./standing";
 
 /** The times of day, a pill each. A time is read as it is left ("9" is 09:00, "9pm" 21:00); the arrows move it by a quarter of an hour. */
 export function Times(props: { id: string; value: string; onInput: (v: string) => void; invalid?: boolean; describedby?: string }): JSX.Element {
@@ -127,12 +126,11 @@ export function Interval(props: { id: string; value: string; onInput: (v: string
   );
 }
 
-/** What the schedule comes to, as it is set: the next runs, how many a day, the zone where it is not this device's. */
-export function Preview(props: { draft: Draft; zone?: string; setLimit: (n: string) => void }): JSX.Element {
-  const next = () => nextRuns(props.draft, Date.now(), props.zone);
+/** What the schedule comes to, as it is set: the next runs and how many a day. `zone`: the one set times are read in, named beside them. */
+export function Preview(props: { draft: Draft; zone: string; setLimit: (n: string) => void }): JSX.Element {
+  const next = () => nextSaid(props.draft, props.zone);
   const over = () => overLimit(props.draft);
   const a = () => runsADay(props.draft);
-  const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return (
     <Show when={next().length}>
       <div class="rt-prev">
@@ -140,7 +138,7 @@ export function Preview(props: { draft: Draft; zone?: string; setLimit: (n: stri
           <div>
             <dt>Next runs</dt>
             <dd class="rt-prev-n num">
-              <For each={next()}>{(at) => <span>{iso(moment(at, Date.now(), props.zone))}</span>}</For>
+              <For each={next()}>{(at) => <span>{iso(at)}</span>}</For>
             </dd>
           </div>
           {/* Past the limit, the line under these says how many a day, beside the limit. */}
@@ -151,12 +149,6 @@ export function Preview(props: { draft: Draft; zone?: string; setLimit: (n: stri
                 <dd class="num">{n()}</dd>
               </div>
             )}
-          </Show>
-          <Show when={props.zone && props.zone !== here}>
-            <div>
-              <dt>Time zone</dt>
-              <dd>{props.zone!.replace(/_/g, " ")}</dd>
-            </div>
           </Show>
         </dl>
         <Show when={over()}>

@@ -841,10 +841,10 @@ pub struct Scheduler {
     me: Weak<Scheduler>,
 }
 
-/// A wall-clock time's day and month in a time zone (UTC when it is not
-/// one): `2026-12-10` and `2026-12`.
+/// A wall-clock time's day and month in a time zone (`auto`: this
+/// machine's; UTC when it is not one): `2026-12-10` and `2026-12`.
 fn periods(at: Millis, timezone: &str) -> (String, String) {
-    let tz: chrono_tz::Tz = timezone.parse().unwrap_or(chrono_tz::UTC);
+    let tz: chrono_tz::Tz = pill_proto::settings::resolved_timezone(timezone).parse().unwrap_or(chrono_tz::UTC);
     let when = chrono::DateTime::from_timestamp_millis(at).unwrap_or_default().with_timezone(&tz);
     (when.format("%Y-%m-%d").to_string(), when.format("%Y-%m").to_string())
 }
@@ -4550,6 +4550,32 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(s.status()["providers"][0]["minutes_today"], 10.0, "{tz}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A workspace on `auto` counts its minutes by the day it is where the
+    /// hub is, not by UTC's.
+    #[test]
+    fn periods_on_auto_are_this_machines_days() {
+        const CHILD: &str = "PILL_TEST_PERIODS_ON_AUTO";
+        // 2026-12-31 12:00 UTC: already the next year in Kiritimati (+14).
+        let at = 1_798_718_400_000;
+        assert_eq!(periods(at, "UTC"), ("2026-12-31".into(), "2026-12".into()));
+        if std::env::var_os(CHILD).is_some() {
+            for auto in ["auto", "AUTO", ""] {
+                assert_eq!(periods(at, auto), ("2027-01-01".into(), "2027-01".into()), "`{auto}`");
+            }
+            return;
+        }
+        // In a process of its own: `TZ` is read from the environment, which
+        // the other tests here share.
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "placement::tests::periods_on_auto_are_this_machines_days", "--nocapture"])
+            .env(CHILD, "1")
+            .env("TZ", "Pacific/Kiritimati")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]

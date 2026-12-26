@@ -38,7 +38,7 @@ export class EphemeralHub {
       XDG_STATE_HOME: join(home, ".local/state"),
     };
     const data = join(dir, "hub");
-    const made = JSON.parse(execFileSync(bin, ["init", "--workspace", "Bench workspace", "--owner", "Bench owner", "--data", data], { env: clean(isolated) }).toString());
+    const made = JSON.parse(execFileSync(bin, ["init", "--workspace", "Bench workspace", "--owner", "Bench owner", "--timezone=UTC", "--data", data], { env: clean(isolated) }).toString());
     if (!made.owner) throw new Error(`pill-hub init: ${JSON.stringify(made)}`);
     const child = spawn(bin, ["run"], {
       env: clean({

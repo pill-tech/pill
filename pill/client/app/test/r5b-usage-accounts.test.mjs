@@ -925,7 +925,7 @@ test("General and Models: naming threads auto-selects in words, the system's own
       // The row says so in a word.
       await app.until(`${naming}?.querySelector('.u-row-e .u-set-v')?.textContent === 'Auto'`, 15_000);
     }
-    // General: the time zone offers Auto-detect (System) first, and no job of the system's own is listed there.
+    // General: the time zone offers this device's zone, then Auto-detect (System), and no job of the system's own is listed there.
     await openPage(app, "general");
     const generalText = await app.run(`${PAGE}.textContent`);
     for (const gone of ["Judging actions", "Decisions", "Cleaning up", "Voice transcription"]) assert.ok(!generalText.includes(gone), `${gone} on General`);
@@ -934,7 +934,8 @@ test("General and Models: naming threads auto-selects in words, the system's own
     await app.run(`${tz}.click()`);
     const zones = `document.querySelector('[role=dialog] [role=radiogroup][aria-label="Time zone"]')`;
     await app.until(`!!${zones}?.querySelector('[role=radio]')`);
-    assert.equal(await app.run(`${zones}.querySelector('[role=radio] .us-row-n')?.textContent.trim()`), "Auto-detect (System)", "Auto-detect first");
+    assert.equal(await app.run(`${zones}.querySelector('[role=radio] .us-row-tag')?.textContent.trim()`), "This device", "this device's zone first");
+    assert.equal(await app.run(`${zones}.querySelectorAll('[role=radio] .us-row-n')[1]?.textContent.trim()`), "Auto-detect (System)", "then Auto-detect");
     await app.run(`document.querySelector('[role=dialog] button[aria-label=Close]').click()`);
     await app.until(`!${zones}`);
     // Models: the list holds rows alone; an installed harness's page says each machine's version, with no select (#25848).

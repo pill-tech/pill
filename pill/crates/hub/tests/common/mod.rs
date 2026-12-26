@@ -373,7 +373,7 @@ impl HubProcess {
     pub fn start(dir: &Path, env: &[(&str, &str)]) -> HubProcess {
         let data = dir.join("hub");
         let made = Self::program()
-            .args(["init", "--workspace", "A workspace", "--owner", "Its owner", "--data"])
+            .args(["init", "--workspace", "A workspace", "--owner", "Its owner", "--timezone=UTC", "--data"])
             .arg(&data)
             .output()
             .expect("the hub's program runs");

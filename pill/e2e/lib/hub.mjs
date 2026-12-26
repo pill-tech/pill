@@ -128,7 +128,7 @@ export async function startHub(sandbox, { bins, data = sandbox.hubData, bundledN
   const t0 = Date.now();
   let initOut = null;
   if (!existsSync(join(data, "owner"))) {
-    initOut = await cli(["init", "--workspace", workspace, "--owner", owner]);
+    initOut = await cli(["init", "--workspace", workspace, "--owner", owner, "--timezone=UTC"]);
     if (!initOut.ok) throw new Error(`pill-hub init: ${JSON.stringify(initOut)}`);
   }
   timings.initMs = Date.now() - t0;

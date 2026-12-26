@@ -27,11 +27,12 @@ test("a time zone picker shows the zone that applies: Auto-detect only once pick
   // Auto-detect only once picked on this device.
   assert.equal(Z.zoneShown({ auto: true, value: "", inUse: "UTC" }), Z.AUTO_ZONE);
   assert.equal(Z.zoneShown({ auto: true, value: "", inUse: "UTC", hubDefault: true }), Z.AUTO_ZONE);
-  const usage = Z.zoneOptions("", Z.hubZoneName("Asia/Dubai"));
-  assert.deepEqual(usage.slice(0, 2), [{ value: Z.AUTO_ZONE, name: "Auto-detect (System)" }, { value: "", name: "This hub's zone (Asia/Dubai)" }]);
-  assert.equal(Z.hubZoneName(undefined), "This hub's zone");
+  const usage = Z.zoneOptions("", "Asia/Dubai");
+  assert.deepEqual(usage.slice(0, 3).map((o) => o.value), [Z.zoneGroups("")[0].options[0].value, Z.AUTO_ZONE, ""], "this device's zone, Auto-detect, the hub's own");
+  assert.equal(usage[1].hint, "Follows this device");
+  assert.deepEqual([usage[2].name, usage[2].hint, usage[2].end], ["This hub", "Dubai", "GMT+4"]);
   const system = Z.zoneOptions("UTC");
-  assert.equal(system[0].value, Z.AUTO_ZONE);
+  assert.equal(system[1].value, Z.AUTO_ZONE);
   assert.ok(!system.some((o) => o.value === ""), "System offers no unset");
   // A zone the list lacks is kept in it, saved or in use, once; and the list is the same whatever is shown.
   assert.ok(Z.zoneOptions("Mars/Olympus").some((o) => o.value === "Mars/Olympus"));
@@ -112,7 +113,7 @@ test("Settings, Model prices: a used model with no price is asked for first, pri
     await goTo(app, GENERAL);
     const row = `[...document.querySelectorAll('.us-page button.us-row')].find((b) => b.querySelector('.us-row-n')?.textContent.trim() === 'Days begin in')`;
     const shown = `${row}?.querySelector('.us-row-v')?.textContent`;
-    await app.until(`!!${row} && !${row}.disabled && (${shown} ?? '').startsWith("This hub's zone")`, 20_000);
+    await app.until(`!!${row} && !${row}.disabled && (${shown} ?? '').startsWith("This hub")`, 20_000);
     const sheet = `document.querySelector('[role=dialog] [role=radiogroup][aria-label="Days begin in"]')`;
     const pickZone = async (name) => {
       await app.run(`${row}.click()`);
@@ -123,13 +124,13 @@ test("Settings, Model prices: a used model with no price is asked for first, pri
     };
     assert.equal(await app.run(`(${row}.click(), true)`), true);
     await app.until(`!!${sheet}`);
-    assert.match(await app.run(`[...${sheet}.querySelectorAll('[role=radio]')].find((r) => r.getAttribute('aria-checked') === 'true')?.textContent ?? ''`), /^This hub's zone/);
+    assert.match(await app.run(`[...${sheet}.querySelectorAll('[role=radio]')].find((r) => r.getAttribute('aria-checked') === 'true')?.textContent ?? ''`), /^This hub/);
     await app.run(`document.querySelector('[role=dialog] button[aria-label=Close]').click()`);
     await app.until(`!${sheet}`);
-    await pickZone("Europe/Paris");
-    await app.until(`${shown} === 'Europe/Paris'`, 15_000);
-    await pickZone("This hub's zone");
-    await app.until(`(${shown} ?? '').startsWith("This hub's zone")`, 15_000);
+    await pickZone("Paris");
+    await app.until(`/^Paris GMT\\+[12]$/.test(${shown} ?? '')`, 15_000);
+    await pickZone("This hub");
+    await app.until(`(${shown} ?? '').startsWith("This hub")`, 15_000);
   } finally {
     await app.close();
   }

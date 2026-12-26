@@ -1044,8 +1044,31 @@ html[data-u-at="phone"] .rt-threads .rmo {
 .rt-fsec > .rt-form {
   margin-top: 8px;
 }
-.rt-pick-l {
+.rt-pick-l,
+.rt-pick-h > label {
   font: var(--u-t-name);
+}
+/* A label and the fact its value is read by (the workspace's time zone, by the times): quiet, beside the name as a
+   section's note is (`.us-sec-note`); on the phone, as there, at the line's end and small. */
+.rt-pick-h {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+html[data-u-at="phone"] .rt-pick-h {
+  justify-content: space-between;
+}
+.rt-pick-a {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-u-at="phone"] .rt-pick-a {
+  font: var(--u-t-small);
 }
 .rt-ctl {
   display: grid;
@@ -1084,11 +1107,21 @@ html[data-u-at="phone"] .rt-segs > .u-seg > button {
     column-gap: 16px;
     align-items: start;
   }
-  .rt-form .rt-pick > :is(label, .rt-pick-l) {
+  .rt-form .rt-pick > :is(label, .rt-pick-l, .rt-pick-h) {
     padding-top: calc((var(--u-tap) - 20px) / 2);
   }
-  .rt-form .rt-pick > :not(label, .rt-pick-l) {
+  .rt-form .rt-pick > :not(label, .rt-pick-l, .rt-pick-h) {
     grid-column: 2;
+  }
+  /* A label's fact stands under it: the labels' column has no room for the two on one line. */
+  .rt-form .rt-pick-h {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .rt-form .rt-pick-a {
+    font: var(--u-t-small);
+    white-space: normal;
   }
   .rt-form .rt-prev {
     margin-inline-start: 148px;

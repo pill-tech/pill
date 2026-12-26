@@ -77,6 +77,7 @@ html[data-u-at="phone"] .us-page .popts.sub {
 /* In a confirm the sheet is the surface: what stops stands on its edges. Auto-settle's Amount and Unit the same, on the
    edges its title, its refusal and Save stand on. */
 html[data-u-at="phone"] .u-confirm .us-rows.us-stops,
+html[data-u-at="phone"] .u-sheet-b > .us-rows.us-checks,
 html[data-u-at="phone"] .us-sheet .us-rows {
   padding: 0;
   border-radius: 0;

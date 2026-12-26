@@ -163,8 +163,37 @@ fn stop(child: &mut Child) {
 }
 
 fn init(data: &Path) {
-    let (ok, out, err) = HubProcess::run_program(&["init", "--workspace", "A workspace", "--owner", "Its owner", "--data", data.to_str().unwrap()]);
+    let (ok, out, err) = HubProcess::run_program(&["init", "--workspace", "A workspace", "--owner", "Its owner", "--timezone=UTC", "--data", data.to_str().unwrap()]);
     assert!(ok, "init: {out}\n{err}");
+}
+
+/// A workspace a person makes reads its clock times where its hub is; one
+/// told a zone starts on it, and one the database lacks makes nothing.
+#[test]
+fn init_starts_on_this_machines_time_zone_unless_told_another() {
+    let scratch = Scratch::new("init-timezone");
+    use pill_record::SqliteStore;
+    let zone_of = |data: &Path| SqliteStore::open(data.join("record.db")).unwrap().all::<pill_proto::Workspace>().unwrap().remove(0).timezone;
+    let made = |name: &str, zone: Option<&str>| {
+        let data = scratch.dir.join(name);
+        let mut args = vec!["init", "--workspace", "A workspace", "--owner", "Its owner", "--data", data.to_str().unwrap()];
+        args.extend(zone.iter().flat_map(|zone| ["--timezone", zone]));
+        let (ok, out, err) = HubProcess::run_program(&args);
+        (ok, format!("{out}{err}"), data.clone())
+    };
+    let (ok, said, data) = made("left-out", None);
+    assert!(ok, "{said}");
+    assert_eq!(zone_of(&data), "auto");
+    let (ok, said, data) = made("told", Some("Asia/Dubai"));
+    assert!(ok, "{said}");
+    assert_eq!(zone_of(&data), "Asia/Dubai");
+    let (ok, said, data) = made("unknown", Some("Mars/Olympus"));
+    assert!(!ok && said.contains("Mars/Olympus"), "{said}");
+    assert!(!data.exists(), "nothing made: neither its folder nor a record.db");
+    // Into a folder there already, no record is left behind.
+    std::fs::create_dir_all(scratch.dir.join("there")).unwrap();
+    let (ok, _, data) = made("there", Some("Mars/Olympus"));
+    assert!(!ok && std::fs::read_dir(&data).unwrap().next().is_none(), "the folder is as it was");
 }
 
 fn port_open(port: u16) -> bool {

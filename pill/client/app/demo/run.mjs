@@ -224,7 +224,7 @@ const rows = (kind) => {
 
 // ------------------------------------------------------------------ the hub
 if (!existsSync(join(DATA, "owner"))) {
-  const init = JSON.parse(execFileSync(HUB, ["init", "--workspace", "pill.dev", "--owner", "Sam", "--data", DATA], { env: clean() }).toString());
+  const init = JSON.parse(execFileSync(HUB, ["init", "--workspace", "pill.dev", "--owner", "Sam", "--timezone=UTC", "--data", DATA], { env: clean() }).toString());
   console.log("made a workspace", JSON.stringify(init).slice(0, 200));
 }
 const addr = (name) => (existsSync(join(DATA, name)) ? readFileSync(join(DATA, name), "utf8").trim() : "");

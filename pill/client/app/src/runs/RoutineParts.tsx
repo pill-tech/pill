@@ -42,17 +42,35 @@ export function HealthLine(props: { health: Health; mark?: "icon" | "word"; deta
 
 /** The ids a control names its hint or refusal by. */
 export const hintId = (id: string) => `${id}-h`;
+/** The id a control names its label's quiet fact by. */
+export const asideId = (id: string) => `${id}-a`;
 
 /**
  * A labelled row of the form: the label over its control (a field and a picker run the column; a control of parts
  * keeps its own width), then its hint, or its refusal in the hint's place with the fault icon. The control itself sets
- * `aria-describedby={hintId(id)}` and `aria-invalid` (`invalid(error)`).
+ * `aria-describedby={hintId(id)}` and `aria-invalid` (`invalid(error)`). `aside`: a fact its value is read by, quiet at
+ * the label (the workspace's time zone, by a routine's times), named by `asideName` to a screen reader; empty, none.
  */
-export function PickRow(props: { id: string; label: string; hint?: string; error?: string; group?: boolean; children: JSX.Element; class?: string }): JSX.Element {
+export function PickRow(props: { id: string; label: string; aside?: string; asideName?: string; hint?: string; error?: string; group?: boolean; children: JSX.Element; class?: string }): JSX.Element {
   const said = () => props.error || props.hint || "";
   return (
     <div class={["u-field rt-pick", props.class ?? ""].filter(Boolean).join(" ")} data-state={props.error ? "error" : undefined} data-field={props.id} role={props.group ? "group" : undefined} aria-labelledby={props.group ? `${props.id}-l` : undefined}>
-      <Show when={props.group} fallback={<label for={props.id} id={`${props.id}-l`}>{props.label}</label>}>
+      <Show
+        when={props.group}
+        fallback={
+          <Show when={props.aside && props.asideName} fallback={<label for={props.id} id={`${props.id}-l`}>{props.label}</label>}>
+            <div class="rt-pick-h">
+              <label for={props.id} id={`${props.id}-l`}>
+                {props.label}
+              </label>
+              <span class="rt-pick-a" id={asideId(props.id)}>
+                <span class="u-sr">{props.asideName} </span>
+                {iso(props.aside)}
+              </span>
+            </div>
+          </Show>
+        }
+      >
         <span class="rt-pick-l" id={`${props.id}-l`}>
           {props.label}
         </span>
