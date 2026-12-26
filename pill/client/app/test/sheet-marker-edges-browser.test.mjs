@@ -479,23 +479,25 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
 
       await shots("edges-tapped");
 
-      // #55880 Minor 4: a Top and a Middle cell being edited keep no padding: no strip under the editor, as in a plain cell.
+      // A plain, a Top and a Middle cell being edited keep their padding, their size, and the line their words stood on.
       const key = (type, name, code, text) => app.send("Input.dispatchKeyEvent", { type, key: name, code: name, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, ...(text && type === "keyDown" ? { text } : {}) });
       const editing = {};
       for (const rc of ["3:0", "3:1", "3:2"]) {
         const c = await app.run(`(() => { const r = document.querySelector(${J(sel(rc))}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
         for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: c.x, y: c.y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
         await app.until(`document.querySelector(${J(sel(rc))})?.getAttribute("aria-selected") === "true"`, 10_000);
+        const rest = await app.run(`(() => { const e = document.querySelector(${J(sel(rc))}), r = e.getBoundingClientRect(); return { pad: getComputedStyle(e).padding, w: r.width, h: r.height }; })()`);
         for (const type of ["keyDown", "keyUp"]) await key(type, "Enter", 13, "\r");
         await app.until(`!!document.querySelector(${J(sel(rc) + " input.dlv-cell-input")})`, 10_000);
-        editing[rc] = await app.run(`(() => { const e = document.querySelector(${J(sel(rc))}), i = e.querySelector('input.dlv-cell-input'); return { pad: getComputedStyle(e).padding, strip: e.getBoundingClientRect().bottom - i.getBoundingClientRect().bottom }; })()`);
+        editing[rc] = await app.run(`(() => { const e = document.querySelector(${J(sel(rc))}), i = e.querySelector('input.dlv-cell-input'), v = e.querySelector('.dlv-cell-v'), r = e.getBoundingClientRect(); return { was: ${J(rest)}, pad: getComputedStyle(e).padding, w: r.width, h: r.height, off: i.getBoundingClientRect().top - v.getBoundingClientRect().top }; })()`);
         for (const type of ["keyDown", "keyUp"]) await key(type, "Escape", 27);
         await app.until(`!document.querySelector(${J(`${MAIN} input.dlv-cell-input`)})`, 10_000);
       }
       console.log(`  ${width} editing: ${J(editing)}`);
       for (const [rc, x] of Object.entries(editing)) {
-        assert.equal(x.pad, "0px", `Minor 4: ${rc} edited with no padding: ${J(editing)}`);
-        assert.ok(Math.abs(x.strip - editing["3:0"].strip) <= 0.1, `Minor 4: no strip under ${rc}'s editor that a plain cell has not: ${J(editing)}`);
+        assert.equal(x.pad, x.was.pad, `${rc} edited with the padding it had: ${J(editing)}`);
+        assert.ok(Math.abs(x.w - x.was.w) <= 0.05 && Math.abs(x.h - x.was.h) <= 0.05, `${rc} edited at the size it had: ${J(editing)}`);
+        assert.ok(Math.abs(x.off) <= 0.5, `${rc}'s editor on the line its words stood on: ${J(editing)}`);
       }
 
       // V1: a larger font (24px, a 31px line) in a row of its own height: centred still, the row no taller for the padding.

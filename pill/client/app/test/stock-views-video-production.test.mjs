@@ -319,7 +319,7 @@ for (const [slug, want] of Object.entries(VIEWS)) {
     assert.deepEqual([...html.matchAll(/pill\.contract\.call\(slot, "list"|pill\.contract\.call\(slot, "patch"/g)].length, 2);
     assert.doesNotMatch(html, /"(put|rename|set_state|mark_read|triage|move)"/);
     if (WRITES[slug]) assert.ok(html.includes(`writeRow("${WRITES[slug]}"`), "writes its own table"); else assert.doesNotMatch(html, /writeRow\("/);
-    // P2-8: phone inputs keep the kit's 16px (no font shorthand on a field). M1: the fault tone only on a fault word.
+    // P2-8: phone inputs keep the kit's type (no font shorthand on a field). M1: the fault tone only on a fault word.
     assert.doesNotMatch(html, /(textarea|input|select)[^{}]*\{[^}]*\bfont:/);
     if (slug === "delivery_matrix") assert.doesNotMatch(html, /\.dm-attn-k \{[^}]*--u-fault/, "Master m7 is no fault");
     // Phone: its own back bar and a foot of actions; the inspector never boxes its sections.

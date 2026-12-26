@@ -108,10 +108,8 @@
 .arn-in{flex:1 1 220px;min-width:0;font:var(--t-name)}
 .arn-w{flex-basis:100%;margin:0!important}
 /* The field in the size of the name it renames: a person's in a group is a row's (13px), a contact's own is the page's
-   title (18px, `.adh h2`). `!important` over app.css's coarse 16px, as in design/inline-rename.css, which says why. */
-@media (pointer:coarse){
-  .bd .arn>.arn-in{font:var(--t-name) !important}
-}
+   title (18px, `.adh h2`). */
+.bd .arn>.arn-in{font:var(--t-name)}
 /* One surface with a row's and a title's rename field (inline-rename.css): their tone, and their soft selection over the
    Assistant's own hard one (assistant.css, `.asx ::selection`). */
 .bd .arn>.arn-in{background:var(--control)}
@@ -124,7 +122,7 @@
 .bd .adh>div{text-align:start}
 .bd .adh .arn:not([data-editing]){flex-wrap:nowrap}
 .bd .adh .arn[data-editing]{align-items:flex-start}
-.bd .adh .arn>.arn-in{height:32px;padding-inline:8px;margin-inline-start:-8px;font:var(--t-title) !important;letter-spacing:-.01em}
+.bd .adh .arn>.arn-in{height:32px;padding-inline:8px;margin-inline-start:-8px;font:var(--t-title);letter-spacing:-.01em}
 
 /* The facts under a contact's name, and "Channels": one row a channel, ending in "Open chat" and a chevron. */
 .afacts{margin:0}

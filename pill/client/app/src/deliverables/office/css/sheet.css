@@ -35,9 +35,27 @@
 .dlv-sheet-tools .dlv-sheet-viewmenu{gap:2px;padding-inline:10px 6px}
 .dlv-sheet-viewmenu>.ic{color:var(--u-text-2)}
 .dlv-sheet-find-i{position:absolute;inset-inline-start:18px;top:50%;width:16px;height:16px;margin-top:-8px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2);pointer-events:none}
-.dlv-grid td.is-editing{padding:0;overflow:visible;outline:2px solid #3A6DB8;outline-offset:-2px;background:#FFFFFF}
-.dlv-cell-input{display:block;box-sizing:border-box;width:100%;min-width:120px;height:100%;min-height:20px;margin:0;padding:1px 6px;border:0;outline:0;background:#FFFFFF;color:#121311;font:inherit}
-.dlv-tab-input{width:14ch;min-height:var(--u-tap)}
+/* A cell being typed in: the words at rest stay in the cell, unseen, with the cell's own padding, so neither its column
+   nor its row moves as the editor opens, is typed in or closes, whatever is typed. The editor lies over them, out of the
+   flow: across the whole cell, one line tall, where the first line of the words stands (its place in the flow, which
+   the cell's own vertical alignment sets), in their type, side and direction. White paper and dark ink whatever the
+   cell's own fill and colour (its fill is an inline style). */
+.dlv-grid td.is-editing{overflow:visible;outline:2px solid #3A6DB8;outline-offset:-2px;background:#FFFFFF !important;cursor:text}
+.dlv-grid td.is-editing>.dlv-cell-v{visibility:hidden}
+.dlv-cell-input{position:absolute;inset-inline:0;box-sizing:border-box;width:100%;min-width:0;height:1lh;margin:0;padding-block:0;padding-left:inherit;padding-right:inherit;border:0;outline:0;background:transparent;color:#121311;font:inherit;letter-spacing:inherit;text-align:inherit;text-decoration:inherit}
+/* A cell with nothing in it holds no line: the editor's stands where one would, up from the foot unless aligned. A
+   cell's alignment is read off its inline style, which a browser writes back with a space after the colon. */
+.dlv-cell-input[data-blank]{margin-block-start:-1lh}
+.dlv-grid td:is([style*="vertical-align:middle"],[style*="vertical-align: middle"])>.dlv-cell-input[data-blank]{margin-block-start:-.5lh}
+.dlv-grid td:is([style*="vertical-align:top"],[style*="vertical-align: top"])>.dlv-cell-input[data-blank]{margin-block-start:0}
+/* A noted cell keeps its marker's corner (and its column its width) while its marker steps aside: that room is typed in. */
+.dlv-grid td.has-note:not(.is-num,[style*="text-align:center"],[style*="text-align: center"])>.dlv-cell-input{padding-inline-end:6px}
+.dlv-grid td.has-note.is-num>.dlv-cell-input{padding-left:6px}
+/* A sheet's name being typed: its tab, as it stood, the field over its words. The words typed are drawn unseen under the
+   field, so the tab is as wide as they are and the foot never changes height. */
+.dlv-sheet-foot .dlv-tab.dlv-tab-edit{position:relative;background-color:var(--dlv-on);color:var(--u-text);font:var(--u-t-name);cursor:text}
+.dlv-tab-edit>.dlv-tab-sizer{visibility:hidden;white-space:pre}
+.dlv-tab-edit>.dlv-tab-input{position:absolute;inset:0;box-sizing:border-box;width:100%;min-width:0;height:100%;min-height:0;margin:0;padding:0;border:0;border-radius:inherit;outline:0;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;text-align:center}
 /* Sheet tabs: a tab at rest is its name alone on the foot, the sheet in view pressed; Add sheet is the sprite's plus. */
 .dlv-sheet-foot .dlv-tab{background-color:transparent;color:var(--u-text-2)}
 @media (hover:hover){.dlv-sheet-foot .dlv-tab:hover:not(:disabled,[aria-selected=true]){background-color:var(--dlv-over);color:var(--u-text)}}

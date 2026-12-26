@@ -93,7 +93,14 @@
 .dlv-od-guide{position:absolute;z-index:3;pointer-events:none;background:#D9467A}
 .dlv-od-guide.is-v{top:0;bottom:0;width:1px;margin-left:-.5px}
 .dlv-od-guide.is-h{left:0;right:0;height:1px;margin-top:-.5px}
-.dlv-od-edit{position:absolute;z-index:2;box-sizing:border-box;max-height:100%;padding:6px 8px;border:0;border-radius:2px;outline:2px solid #3A6DB8;background:#FFFFFF;color:#121311;font:15px/1.4 var(--u-sans);resize:none;overflow:auto;box-shadow:0 2px 10px color-mix(in srgb,#000 20%,transparent)}
+/* A shape's text being typed: in the size, weight, face and side the slide draws it in, at the slide's own scale, where the
+   deck says them (`editBoxLook`, deckModel.ts); the interface's 15px where it does not. Dark ink on white paper always. Its
+   frame stays while it is typed in (design/no-focus-outline.css), where the picked shape's stood (`.dlv-od-sel`, 1px out,
+   that pixel white as the box is), and it is the shape's height at least, growing down with its words: a line more, or a
+   phone's 9px on a smaller line, is never typed out of sight. */
+.dlv-od-edit{position:absolute;z-index:2;box-sizing:border-box;max-height:100%;padding:var(--dlv-od-pad,6px 8px);border:0;border-radius:1px;outline:2px solid #3A6DB8;outline-offset:1px;background:#FFFFFF;color:#121311;font:15px/1.4 var(--u-sans);resize:none;field-sizing:content;overflow:auto;box-shadow:0 0 0 1px #FFFFFF}
+/* Over a screen's own 2px offset for what has the keys (`.scr :focus-visible`), as a note's marker (deliverables.css). */
+.dlv .dlv-od-edit:is(:focus,:focus-visible){outline-offset:1px}
 
 /* The inspector: a panel beside the slide, or a bar under it that scrolls sideways, never down. */
 .dlv-od-main[data-inspector=bar]{flex-direction:column}
@@ -217,7 +224,6 @@
 
 @media (pointer:coarse){
   .dlv-od-hit{min-width:44px;min-height:44px}
-  .dlv-od-notes-input{font-size:16px}
   /* A finger's reach on each handle, pushed outward so a small shape's body stays free to drag. */
   .dlv-od-handle::before{width:44px;height:44px}
   .dlv-od-handle[data-h=nw]::before{transform:translate(calc(-50% - 10px),calc(-50% - 10px))}
@@ -235,7 +241,7 @@
   .dlv-od-swatch{width:44px;height:44px}
   .dlv-od-swatch::before{width:26px;height:26px}
   .dlv-od-swatch.is-none::after{width:26px;margin-left:-13px}
-  .dlv-od-hex,.dlv-od-size{min-height:44px;font-size:16px}
+  .dlv-od-hex,.dlv-od-size{min-height:44px}
   /* The bar keeps one height whatever the picked shape offers (a locked one has fewer controls): the slide never shifts. */
   .dlv-od-panel.is-bar{min-height:61px}
 }

@@ -3,7 +3,7 @@
 // Devices, Pair a device, and General, whose rows end in Settings' `.us-row-e`) and on a row of every kind of control
 // mounted in `.scr .u-page`, at a kit row's end and a Settings row's end, in Dark and Light, on the desktop (1440, a
 // mouse) and the phone (390, a finger): each button, chip, select and field at a row's end has the ink its kind says
-// (primary; `.pri` and `.danger` their own), 13px type (16px for a finger's select and field) and weight 500, never
+// (primary; `.pri` and `.danger` their own), 13px type (a finger's select and field too) and weight 500, never
 // the end's muted 12px.
 
 import { test } from "node:test";
@@ -50,7 +50,7 @@ const MEASURE = (root) => `(() => {
       if (kind === 'chip' && el.getAttribute('aria-pressed') === 'true') want = null;
       if (kind === 'select' && el.parentElement?.hasAttribute('data-fault')) want = fault.color;
       if (kind === 'select' && el.disabled && el.parentElement?.hasAttribute('data-fixed')) want = muted.color;
-      const wantSize = field && (coarse || (phone && kind === 'input')) ? '16px' : ink.size;
+      const wantSize = ink.size;
       out.push({
         kind, words: (el.textContent || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 40), end: end.className,
         color: s.color, size: s.fontSize, weight: s.fontWeight,
@@ -150,7 +150,7 @@ for (const view of [
         if (by("danger").color === by("btn").color) bad.push(`${where}: danger does not say its own ink`);
         for (const k of ["btn", "quiet", "pri", "danger", "chip"]) if (by(k).size !== "13px") bad.push(`${where}: ${k} is ${by(k).size}, want 13px`);
         for (const k of ["select", "input"]) {
-          if (view.finger ? parseFloat(by(k).size) < 16 : by(k).size !== "13px") bad.push(`${where}: ${view.finger ? "a finger's" : "the desktop's"} ${k} is ${by(k).size}, want ${view.finger ? "16px or more (iOS zoom)" : "13px"}`);
+          if (by(k).size !== "13px") bad.push(`${where}: ${view.finger ? "a finger's" : "the desktop's"} ${k} is ${by(k).size}, want 13px`);
         }
         await app.run(`document.querySelector('[data-uux-rowend]')?.remove(), true`);
       }

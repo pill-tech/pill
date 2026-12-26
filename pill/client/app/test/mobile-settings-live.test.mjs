@@ -157,7 +157,7 @@ test("the page: desktop unchanged, the tablet's table, the phone's rows and its 
         const pick = await app.run(`(() => { const s = document.querySelector('#pl-def select'); if (!s) return null; const v = s.parentElement.querySelector(':scope > .sel-v'); const r = s.getBoundingClientRect(), cs = getComputedStyle(s), vs = getComputedStyle(v); return { font: cs.fontSize, h: Math.round(r.height), words: v.textContent, chosen: s.selectedOptions[0]?.textContent ?? '', shown: vs.display !== 'none', vFont: vs.fontSize, bg: cs.backgroundColor }; })()`);
         if (pick) {
           if (v.finger) {
-            assert.equal(pick.font, "16px", `${tag}: the select's own 16px (no zoom)`);
+            assert.equal(pick.font, "13px", `${tag}: the select in the interface's 13px, as the choice drawn over it`);
             assert.ok(pick.shown && pick.vFont === "13px" && pick.words === pick.chosen, `${tag}: the choice in 13px: ${J(pick)}`);
             assert.ok(pick.h >= 44, `${tag}: 44 to a finger: ${J(pick)}`);
           } else assert.equal(pick.shown, false, `${tag}: a mouse sees the select's own words`);
@@ -199,7 +199,7 @@ test("the page: desktop unchanged, the tablet's table, the phone's rows and its 
           const sels = await app.run(SELECTS);
           for (const s of sels) {
             if (v.finger) {
-              assert.equal(s.selFont, "16px", `${tag}: ${J(s)}`);
+              assert.equal(s.selFont, "13px", `${tag}: ${J(s)}`);
               assert.ok(s.shown && s.vFont === "13px" && s.words === s.chosen, `${tag}: the choice in 13px over the select: ${J(s)}`);
               assert.ok(s.h >= 44, `${tag}: ${J(s)}`);
             } else assert.equal(s.shown, false, `${tag}: ${J(s)}`);
@@ -260,7 +260,7 @@ test("the page: desktop unchanged, the tablet's table, the phone's rows and its 
             sels = await app.run(SELECTS);
             if (sels.length) break;
           }
-          for (const s of sels) assert.ok(s.selFont === "16px" && s.shown && s.vFont === "13px" && s.words === s.chosen, `${tag}: ${J(s)}`);
+          for (const s of sels) assert.ok(s.selFont === "13px" && s.shown && s.vFont === "13px" && s.words === s.chosen, `${tag}: ${J(s)}`);
           facts.push({ tag: `${tag} select`, selects: sels.length });
           await app.run(scrollTo(".us-page .sel.pd-sel"));
           await shot(app, `select-${tag}`);

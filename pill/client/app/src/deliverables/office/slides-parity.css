@@ -178,7 +178,7 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
   .dlv-sp-swatch.is-none::after{width:28px;margin-left:-14px}
   .dlv-tool.dlv-sp-weight{width:44px}
   .dlv-sp-font .dlv-sp-font-step,.dlv-sp-font .dlv-sp-font-menu{width:44px;min-width:44px}
-  .dlv-sp-font-input{width:4em;min-height:44px;border:6px solid transparent;background-clip:padding-box;font-size:16px}
+  .dlv-sp-font-input{width:4em;min-height:44px;border:6px solid transparent;background-clip:padding-box}
   .dlv-tool.dlv-sp-zoom{min-height:44px}
   .dlv-sp-show-btn{width:48px;height:48px}
 }
@@ -268,7 +268,7 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 }
 
 @media (pointer:coarse){
-  .dlv-sp-find .dlv-sp-find-input{min-height:44px;font-size:16px}
+  .dlv-sp-find .dlv-sp-find-input{min-height:44px}
   .dlv-sp-find-n{min-width:40px}
   /* Present's face is inside its clear edge there (deliverables.css), so its word keeps the room a mouse's has. */
   .dlv .dlv-office-deck .dlv-office-tools .dlv-tool.dlv-sp-present-btn{padding-inline:10px 14px}

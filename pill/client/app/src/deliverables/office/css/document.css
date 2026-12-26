@@ -145,8 +145,16 @@
 .dlv-office-tablewrap{position:relative;max-width:100%;overflow-x:auto;overflow-y:hidden}
 .dlv-office-doc .dlv-doc-table td{min-width:48px}
 .dlv-office-doc .dlv-doc-table td.is-editable{cursor:text}
-.dlv-office-doc .dlv-doc-table td.is-editing{padding:0}
-.dlv-office-cell-edit{display:block;width:100%;box-sizing:border-box;min-height:28px;padding:4px 8px;border:0;outline:0;text-align:-webkit-match-parent;text-align:match-parent;background:var(--doc-edit);color:inherit;font:inherit}
+/* A cell with nothing in it stands a line tall, as Word draws it: a row of them never collapses to its padding. */
+.dlv-office-doc .dlv-doc-table td:empty::before,.dlv-office-cell-hold:empty::before{content:"\200B"}
+/* A cell being typed in: its words stay in it, unseen, with its own padding, so neither its column nor its row moves as
+   the box opens or closes. The box lies over them, out of the flow: across the cell, one line tall, on their first line
+   (its place in the flow), in the table's own font (set from the file) and at the edge they stand at (`match-parent`: a
+   figure alone in a right-to-left cell reads left to right at the right). One crisp frame in the caret's blue round the
+   cell, so Tab from cell to cell reads as the caret moving. */
+.dlv-office-doc .dlv-doc-table td.is-editing{position:relative;background:var(--doc-edit);box-shadow:inset 0 0 0 2px var(--doc-cell-at)}
+.dlv-office-cell-hold{visibility:hidden}
+.dlv-office-cell-edit{position:absolute;inset-inline:0;box-sizing:border-box;width:100%;min-width:0;height:1lh;margin:0;padding-block:0;padding-inline:inherit;border:0;outline:0;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;text-align:-webkit-match-parent;text-align:match-parent}
 
 /* Narrow: the page fills the width with a phone's margins. */
 @container (max-width: 599px){
@@ -163,12 +171,6 @@
   .dlv-office-tools .dlv-office-viewswitch .dlv-tool{border-radius:var(--u-r-pill)}
   .dlv-office-tools .dlv-office-viewswitch .dlv-tool{min-height:44px}
   .dlv-office-outline-item{min-height:44px}
-  /* No finger's floor on its height: the tap has landed on the cell already, and the row would grow under it. */
-  .dlv-office-doc .dlv-office-cell-edit{font-size:inherit !important}
-  /* The size its words are drawn at, over the app's every-field 16px under a finger (design/app.css): they never grow,
-     nor wrap anew, as they are tapped. The page allows no zoom of its own (index.html `maximum-scale=1`), so a smaller
-     field brings none on focus; a file opened over another screen does allow it (`DeliverableOverlay`, `allowZoom`). */
-  .dlv-office-doc textarea.dlv-office-edit{font-size:var(--dlv-edit-size,inherit) !important}
 }
 
 /* A table (Iter 2C): the cell the caret is in (its row and column tools act on it) a hairline in the caret's blue; a
@@ -219,7 +221,7 @@
 }
 @media (pointer:coarse){
   .dlv-docfind .dlv-tool.is-icon{width:44px;min-width:44px;min-height:44px}
-  .dlv-docfind .dlv-docfind-input{min-height:44px;font-size:16px}
+  .dlv-docfind .dlv-docfind-input{min-height:44px}
   .dlv-docfind .dlv-docfind-act{min-height:44px;padding:0 12px}
 }
 
@@ -245,8 +247,3 @@
    text colour and inks in its ground: near-white on this white paper in Dark, and the words' colours lost in both. Two
    classes, so it outweighs that rule wherever this sheet lands among the others. */
 .dlv .dlv-office-doc ::selection{background:var(--doc-select);color:currentColor}
-
-/* A table cell open for typing (Iter 3B): one crisp frame in the caret's blue, drawn on its box (a frame on the cell
-   is painted under the box's own ground, unseen), so Tab from cell to cell reads as the caret moving. The box takes
-   the table's font (set from the file). */
-.dlv-office-doc .dlv-doc-table .dlv-office-cell-edit{box-shadow:inset 0 0 0 2px var(--doc-cell-at)}

@@ -965,7 +965,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                         </button>
                       }
                     >
-                      <span class="dla-grid-h dla-grid-h-edit" role="columnheader" style={colStyle(c)} aria-colindex={c + 2}>
+                      <span class="dla-grid-h dla-grid-h-edit" role="columnheader" style={colStyle(c)} aria-colindex={c + 2} data-num={numeric()[c] ? "" : undefined}>
                         <textarea
                           ref={(el) => (headInput = el)}
                           class="dla-grid-in"

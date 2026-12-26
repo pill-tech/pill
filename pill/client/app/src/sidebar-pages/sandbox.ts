@@ -211,7 +211,7 @@ export function assemble(o: AssembleOpts): string {
     `<meta http-equiv="Content-Security-Policy" content="${CSP_INLINE_ONLY}">` +
     `<meta http-equiv="x-dns-prefetch-control" content="off">` +
     `<meta name="referrer" content="no-referrer">` +
-    `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">` +
+    `<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">` +
     `<title>${title}</title>` +
     (o.fontCss ? `<style id="pill-fonts">${o.fontCss}</style>` : "") +
     `<style id="pill-kit">${o.kitCss}</style>` +

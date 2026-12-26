@@ -97,7 +97,7 @@ try {
     if (c.overflow > 0) problems.push(`runs ${c.overflow}px past the screen`);
     if (device.touch && !c.coarse) problems.push("not a coarse pointer");
     if (device.touch && c.small.length) problems.push(`under 44px: ${J(c.small)}`);
-    if (device.touch && c.editorFont && c.editorFont !== "16px") problems.push(`editor font ${c.editorFont}`);
+    if (device.touch && c.editorFont && c.editorFont !== "15px") problems.push(`editor font ${c.editorFont}`);
     if (c.removeStacked) problems.push("Remove's icon and word are not on one line");
     if (problems.length) failed++;
     manifest.push({ file, ...c, problems });

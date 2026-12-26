@@ -287,7 +287,7 @@ test("Pre-approve sheet: one rail, the sheet scrolls its body, groups by a rule,
   assert.match(ACSS, /\.apd \[data-f=line\] \.aseg>\[data-l\]>\.asegl\{grid-area:1\/1\}/);
   assert.match(ACSS, /\n\.apd \[data-f=line\] \[data-slot=segmented-control\]\.aseg\{flex-wrap:wrap\}\n\.apd \[data-f=line\] \.aseg>:is\(button,\[data-slot=segmented-control-item\]\)\{flex:1 1 auto\}\n/, "channels wrap and fill their rows, never cut");
   assert.match(ACSS, /\nhtml\[data-u-at="phone"\] \.apd \[data-f=line\] \.aseg>:is\(button,\[data-slot=segmented-control-item\]\)\{flex:1 1 auto\}\n/, "over the phone's equal parts");
-  // Under a finger (16px fields) the handle and Name stack, so the example is never cut at an iPad's width.
+  // Under a finger the handle and Name stack, so the example is never cut at an iPad's width.
   assert.match(ACSS, /@media \(pointer:coarse\)\{(?:\n {2}[^\n]*)*\n {2}\.apd \.apf>\.atwo\{grid-template-columns:minmax\(0,1fr\)\}(?:\n {2}[^\n]*)*\n\}/);
   // On a desktop a part shrinks to the row, so a name longer than the sheet ends in an ellipsis too.
   assert.match(ACSS, /\n\.apd \.aseg>:is\(button,\[data-slot=segmented-control-item\]\)\{[^}]*min-width:0[;}]/, "a desktop part shrinks to the row");

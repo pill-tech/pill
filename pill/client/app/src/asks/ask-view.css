@@ -336,8 +336,6 @@ html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,
 .akp-req.is-line>.akp-req-f>textarea{min-height:40px}
 .akp-req.is-line>.akp-req-acts{justify-content:flex-end}
 html[data-u-at="phone"] .akp-req-acts>.btn{flex:1 1 0}
-/* 16px under a finger and on a phone, so Safari never zooms the page as the field takes the caret. */
-html[data-u-at="phone"] .akp-req>.akp-req-f>textarea{font-size:16px}
 /* A title line with a link drawn as its markdown (`titleMd`, as the sheet's `.mbi-tw`): the head's own type, its link the
    kit's, wrapping in the title's own room beside the chip and More. */
 /* Under the title's class, over the words' own (`.pz-w`, as specific and later in the sheet): their grid would keep the
@@ -391,7 +389,6 @@ html[data-u-at="phone"] .akn-actions .btn{min-height:44px}
    answers and the notice's actions are a finger's size, as every other control the surface draws there. */
 @media (pointer:coarse){
   :is(.akn-actions,.akp-answers,.akp-fail) .btn{min-height:44px;min-width:44px}
-  .akp-req>.akp-req-f>textarea{font-size:16px}
   .akp-req.is-line>.akp-req-f>textarea{min-height:44px}
   .akn-ways .u-ib{width:44px;height:44px}
 }

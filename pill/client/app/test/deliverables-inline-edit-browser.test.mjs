@@ -618,7 +618,7 @@ describe("[Deliverables Inline Editing] CSV/TSV, Markdown and code edit and send
     const sizes = await page.run(`({ tools: __qa(".dla-tools-end .dla-tool").map((b) => Math.round(b.getBoundingClientRect().height)), bar: Math.round(__q(".dla-cellbar-in").getBoundingClientRect().height), font: getComputedStyle(__q(".dla-cellbar-in")).fontSize, tap: getComputedStyle(__q(".dla-tools-end .dla-tool")).webkitTapHighlightColor })`);
     assert.ok(sizes.tools.every((x) => x >= 44), J(sizes));
     assert.ok(sizes.bar >= 44, J(sizes));
-    assert.equal(sizes.font, "16px", "no zoom on focus");
+    assert.equal(sizes.font, "13px", "the code face's own size, never blown up to 16px");
     assert.equal(sizes.tap, "rgba(0, 0, 0, 0)");
     await page.until(`__q(".dlv-foot .dlv-tray-foot .dlv-btn.is-primary")?.getAttribute("aria-label") === "Send updates to thread"`, 6_000);
     // JSON: the cell bar reads the whole value, read-only; no edit tools, no Save.

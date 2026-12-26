@@ -86,6 +86,8 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
 .dlv-grid td.is-noted:is(:focus,:focus-visible){outline:2px solid #121311 !important}
 /* A cell whose entry its list rule refused keeps its red mark while focused (PO-2B). */
 .dlv-grid td.is-invalid:is(:focus,:focus-visible){outline:2px solid #B42318 !important;outline-offset:-2px !important}
+/* A slide's text box while it is typed in (deck.css), as a sheet's open cell keeps its frame. */
+.dlv-od-edit:is(:focus,:focus-visible){outline:2px solid #3A6DB8 !important}
 .dlv-marker.is-draft:is(:focus,:focus-visible){outline:1.5px solid #121311 !important}
 .dlv-marker.is-selected:is(:focus,:focus-visible){outline:2px solid #3A6DB8 !important}
 /* A picture in a Markdown document whose note is picked keeps its ring when the overlay closed hands it the focus. */

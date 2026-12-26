@@ -914,7 +914,7 @@ export function LCount(props: { name: string; value: number; min: number; max: n
           else if (e.key === "ArrowDown") (e.preventDefault(), set(props.value - 1));
         }}
       />
-      {/* Under a finger the box keeps iOS's 16px; at rest its number is drawn here in the interface's 13px. */}
+      {/* Under a finger, at rest, its number is drawn here, centred between the buttons. */}
       <span class="us-step-v" aria-hidden="true">
         {String(props.value)}
       </span>

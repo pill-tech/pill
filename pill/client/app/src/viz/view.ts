@@ -242,7 +242,7 @@ export function viewPage(spec: ViewSpec, state: unknown, token: string, dark: bo
   const bar = `html{scrollbar-width:thin;scrollbar-color:${withAlpha(activePalette()[dark ? "dark" : "light"].text, 0.22)} transparent}`;
   const base = `:root{color-scheme:${dark ? "dark" : "light"};font:14px/1.5 system-ui,sans-serif;color:${ink};background:transparent}html,body{overscroll-behavior-y:auto}${bar}body{margin:0${whole ? "" : ";padding:12px"}}${NO_RING}`;
   // `data-mode` on the root, as the app's own: a page that styles `html[data-mode=light]` follows Light and Dark.
-  const head = `<!doctype html><html data-mode="${dark ? "dark" : "light"}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${base}</style><script>${bridge}</script>`;
+  const head = `<!doctype html><html data-mode="${dark ? "dark" : "light"}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style>${base}</style><script>${bridge}</script>`;
   // A whole document goes on after the open head, its own doctype taken off: the parser folds its `<html>` and `<head>`
   // into these (the attributes already here kept), so the policy and the bridge are always first and nothing is
   // nested in a body.

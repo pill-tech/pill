@@ -9,7 +9,7 @@
 //   DOCS_EDIT_FONT_DIST=<a built app>       (another build's look: before and after; nothing is held against it)
 //
 // Exits 1 when a picture of this build shows the box in Georgia, at a size other than the drawn words' (on a desktop),
-// below 16px (under a finger), or cutting its words off.
+// at another size than its words, or cutting its words off.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -75,8 +75,7 @@ try {
         console.log(`SHOT ${name} ${J({ drawn, box })}`);
         held(name, !isGeorgia(box.family), `the box is set in Georgia (${box.family})`);
         held(name, box.family === drawn?.family, `the box's font (${box.family}) is not the drawn words' (${drawn?.family})`);
-        if (device.touch) held(name, parseFloat(box.size) >= 16, `under a finger the box is ${box.size}, below 16px`);
-        else held(name, box.size === drawn?.size, `the box's size (${box.size}) is not the drawn words' (${drawn?.size})`);
+        held(name, box.size === drawn?.size, `the box's size (${box.size}) is not the drawn words' (${drawn?.size})`);
         held(name, box.height >= box.scroll - 1, `the box cuts its words off (${box.height} for ${box.scroll})`);
 
         // On the desktop in Light, also the 20pt line's box open: the line stands as tall open as drawn (Review 1 P2-2).

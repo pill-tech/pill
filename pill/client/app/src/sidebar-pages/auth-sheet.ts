@@ -290,7 +290,6 @@ html[data-u-at="phone"] .pa-sheet .pa-id{margin-right:12px}
 .pa-sheet .pa-error{color:var(--u-text);font:var(--u-t-ui)}
 .pa-sheet .pa-error:empty{display:none}
 .pa-sheet .u-input.pa-secret{font:var(--u-t-code);-webkit-text-security:disc}
-html[data-u-at="phone"] .pa-sheet .u-input.pa-secret{font:400 16px/22px var(--u-mono)}
 @media (pointer: coarse){.pa-sheet .u-btn{height:44px}.pa-sheet .u-input:not(textarea){height:44px}.pa-sheet .pa-link{padding:12px 0}}
 `;
 

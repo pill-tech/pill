@@ -715,7 +715,7 @@ test("Minors: words in toasts, member-scoped sample edits, the paste box at the 
     assert.doesNotMatch(html, /Promise\.all\(writes|Promise\.all\(changes/, `${slug}: no batch of writes at once`);
     assert.match(html, /\{ scope: "member" \}/, `${slug}: sample edits are the member's`);
   }
-  assert.doesNotMatch(PKGS.search_map.html, /\.sm-paste textarea \{[^}]*\d+px\/\d+px/, "P2-6: the paste box keeps the kit's 16px on a phone");
+  assert.doesNotMatch(PKGS.search_map.html, /\.sm-paste textarea \{[^}]*\d+px\/\d+px/, "P2-6: the paste box keeps the kit's type on a phone");
   assert.doesNotMatch(PKGS.creative_matrix.html, /\.cm-slot\[aria-pressed="true"\] \{[^}]*outline/, "selection is a tone step");
   assert.match(PKGS.publishing_calendar.html, /\.pc-chip \{[^}]*border-radius: var\(--u-r-pill\)[^}]*white-space: nowrap/, "calendar events are one-line pills");
   const v = await mount("search_map");

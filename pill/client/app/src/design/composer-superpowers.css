@@ -57,10 +57,9 @@ html[data-u-at="phone"] .pm-sheet.u-sheet-in{height:86dvh}
 .pm-sp{flex:1 1 auto}
 @media (pointer:coarse){
   .pm-a .u-btn{min-height:44px;min-width:44px}
-  .u-sheet .pm-t{font:16px/1.5 var(--pd-mono)}
 }
 .phn .pm-a .u-btn{min-height:44px;min-width:44px}
-.phn .u-sheet .pm-t{padding-inline:8px;font:16px/1.5 var(--pd-mono)}
+.phn .u-sheet .pm-t{padding-inline:8px}
 /* A phone's actions on one row: Remove (its icon), Expand inline, Save. Close, the scrim and a pull down cancel. */
 .phn .pm-a{gap:8px}
 .phn .pm-a>:is(.pm-sp,.pm-no){display:none}
@@ -153,8 +152,6 @@ html[data-u-at="phone"] .snp-sheet.u-sheet-in:has(.snp-search){height:min(640px,
   .snp-x{padding-inline-end:4px}
   .snp-search{margin-bottom:0}
   .snp-search .u-search-x.u-search-x::after{inset:-4px}
-  .snp-b{font-size:16px}
-  .snp-slugf::before,.snp-slugf .u-input.u-input{font-size:16px}
   /* A tablet's buttons are drawn 36 tall in the 44 that takes the press, as its fields and Settings' buttons are; the
      room round them is measured from what is drawn. */
   html[data-u-at="desk"] .snp-sheet .u-btn{box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
@@ -174,8 +171,7 @@ html[data-u-at="phone"] .snp-sheet.u-sheet-in:has(.snp-search){height:min(640px,
 .phn .snp-f>.u-btn{flex:1 1 0;background:var(--u-step)}
 .phn .snp-form{grid-template-columns:minmax(0,1fr)}
 .phn .snp-slugf{--snp-in:16px}
-.phn .snp-slugf::before{font-size:16px}
-.phn .snp-b{min-height:132px;max-height:min(240px,32vh);padding-inline:8px;font-size:16px}
+.phn .snp-b{min-height:132px;max-height:min(240px,32vh);padding-inline:8px}
 .phn .snp-a{padding-inline-start:8px}
 /* A phone's way back is the title's arrow, as its paste editor's is Close. */
 .phn .snp-cancel{display:none}
@@ -229,11 +225,9 @@ html[data-u-kb] .snp-sheet .snp-none{min-height:0;padding-block:16px}
 .vpk-x{display:flex;order:1;align-items:center;justify-content:center;gap:12px;min-height:64px;padding:0 16px;color:var(--text-2);font:var(--t-ui)}
 @media (pointer:coarse){
   .vpk-f{height:44px}
-  .vpk-f>input{font-size:16px}
   .vpk-x .u-btn{min-height:44px}
 }
 .phn .vpk-f{height:44px}
-.phn .vpk-f>input{font-size:16px}
 
 /* An entry of the vault in the words, being written and sent: a pill, its kind's mark and what it is called. */
 .ech[data-vault]{padding-inline:8px 10px;border-radius:var(--u-r-pill,999px)}

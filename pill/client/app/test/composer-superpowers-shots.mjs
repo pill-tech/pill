@@ -6,7 +6,7 @@
 // discussion, on a desktop (1440 by 900), an iPad on its side
 // (1194 by 834, a finger) and upright (834 by 1194, a finger) and a phone (390 by 844, a finger), in Dark and in Light.
 // Each picture is checked as it is shot: nothing runs past the screen sideways, under a finger every control drawn is a
-// 44px target, and an editor's words are 16px under a finger (iOS never zooms into them). A failed check is named in
+// 44px target, and an editor's words keep their own size under a finger. A failed check is named in
 // manifest.json and the script exits 1 once every picture is taken.
 //
 //   CHROME=… node test/composer-superpowers-shots.mjs <folder> [states]
@@ -297,8 +297,8 @@ async function shootAll(app, devices) {
     if (device.touch && c.chipX44.length) problems.push(`a paste chip's x under 44px to a finger: ${J(c.chipX44)}`);
     if (state === "paste-modal" && !c.pasteFont) problems.push("no paste editor");
     if (c.pasteFamily && !/mono/i.test(c.pasteFamily)) problems.push(`the paste editor not in the code face: ${c.pasteFamily}`);
-    if (device.touch && c.pasteFont && c.pasteFont !== "16px") problems.push(`paste editor font ${c.pasteFont}`);
-    if (device.touch && c.snippetFont && c.snippetFont !== "16px") problems.push(`snippet editor font ${c.snippetFont}`);
+    if (device.touch && c.pasteFont && c.pasteFont !== "13px") problems.push(`paste editor font ${c.pasteFont}`);
+    if (device.touch && c.snippetFont && c.snippetFont !== "15px") problems.push(`snippet editor font ${c.snippetFont}`);
     if (state.startsWith("slash") && !c.popover) problems.push("no / list");
     if (state === "slash-home" && !c.slashTitles.includes("Switch model & effort")) problems.push(`Home's / list has no Switch model & effort: ${J(c.slashTitles)}`);
     if (state === "slash-new" && (!c.slashTitles.includes("Settle idle threads") || c.slashTitles.includes("Pin thread"))) problems.push(`a new discussion's / list: ${J(c.slashTitles)}`);

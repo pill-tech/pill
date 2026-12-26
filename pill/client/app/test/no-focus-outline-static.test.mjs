@@ -238,11 +238,15 @@ test("state outlines stay: none is named in no-focus-outline.css, and the ones o
     assert.ok(own, `deliverables.css draws ${sel}`);
     assert.equal(kept[`${sel}:is(:focus,:focus-visible)`], own, `${sel} keeps its outline focused`);
   }
+  // A slide's text box is only ever drawn with the focus in it: its frame is that cell's, kept the same way.
+  const deck = /\.dlv-od-edit\{[^}]*?(outline:[^;}]+)/.exec(noComments(source("deliverables/office/css/deck.css")))?.[1];
+  assert.ok(deck, "deck.css draws the text box's frame");
+  assert.equal(kept[".dlv-od-edit:is(:focus,:focus-visible)"], deck, "and it stays while it is typed in");
 });
 
 test("High Contrast alone shows the keyboard's place: `:focus-visible` only, in the system's colours, never on what only holds the focus", () => {
   // The state outlines put back while focused, High Contrast or not: a state's, not the keyboard's.
-  const STATE = /^\.(dlv-grid|dlv-marker|dla-md-body|pgr-vs)\b/;
+  const STATE = /^\.(dlv-grid|dlv-marker|dlv-od-edit|dla-md-body|pgr-vs)\b/;
   for (const sheet of [OFF, "sidebar-pages/kit.css"]) {
     const all = declarations(source(sheet)).filter((d) => /^outline/.test(d.prop) && d.sels.some((s) => FOCUS.test(s) && !STATE.test(s)));
     const drawn = all.filter((d) => d.prop !== "outline-offset" && !zero(d.value));
@@ -281,7 +285,7 @@ test("the inline rename's field is a tone-stepped capsule with no line round it,
   assert.doesNotMatch(css, /outline/, "no outline in inline-rename.css");
   assert.doesNotMatch(css, /box-shadow/, "nor a ring drawn as a shadow");
   assert.match(css, /li\.trw>\.row-rn\{[^}]*border:0;border-radius:var\(--row-r\);background:var\(--control\)/);
-  assert.match(css, /#th-title>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\) 0;padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "its room round the words taken back by its margin, nothing moved");
+  assert.match(css, /#th-title>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\);padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "its room round the words taken back by its margin, nothing moved");
   assert.match(css, /\.th-title-btn:hover::before\{[^}]*inset:-3px -8px;[^}]*background:var\(--control-g\)/);
   // Forced colors draw every ground in one colour: there it is marked by a border inside the same box, 1.5px of padding given back.
   assert.match(css, /@media \(forced-colors: active\)\{\s*\.bd \.app \.col li\.trw>\.row-rn\{border:1\.5px solid CanvasText;padding-inline:calc\(var\(--rn\) - 1\.5px\)\}\s*\.bd \.thh #th-title>\.th-title-in\{border:1\.5px solid CanvasText;padding:1\.5px calc\(var\(--rn\) - 1\.5px\)\}\s*\}/);
@@ -295,7 +299,7 @@ test("the inline rename's field is a tone-stepped capsule with no line round it,
   assert.ok(own.length > 0, "split-pane.css says the second pane's title rules");
   assert.doesNotMatch(own, /outline/, "no outline on the second pane's title");
   assert.doesNotMatch(own, /box-shadow/, "nor a ring drawn as a shadow");
-  assert.match(split, /#th-title-split>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\) 0;padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "the second pane's field is the same capsule");
+  assert.match(split, /#th-title-split>\.th-title-in\{--rn:8px;[^}]*height:32px;margin-block:-3px;margin-inline:calc\(var\(--rn\) \* -1\);padding:3px var\(--rn\);border:0;border-radius:var\(--u-r-pill,999px\);background:var\(--control\)/, "the second pane's field is the same capsule");
   assert.match(split, /#th-title-split>\.th-title-btn:hover::before\{[^}]*inset:-3px -8px;[^}]*border-radius:var\(--u-r-window,16px\);[^}]*background:var\(--control-g\)/);
   assert.doesNotMatch(split, /#th-title-split>\.th-title-btn\{[^}]*border-radius/, "its button draws no corner");
   assert.match(split, /@media \(forced-colors: active\)\{\s*\.bd \.thh #th-title-split>\.th-title-in\{border:1\.5px solid CanvasText;padding:1\.5px calc\(var\(--rn\) - 1\.5px\)\}\s*\}/);

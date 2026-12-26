@@ -1,7 +1,7 @@
 // A form field filled at a finger's foot (Iter 3A, `itm_01MA668Y1KC3N0SWT8YXF839F3`). A PDF's field is often 10 to 14
-// points tall: drawn on a phone that is a box a few pixels high, and iOS zooms the page into any field set under 16px.
-// So under a finger, a text or choice field too short for 16px words opens this sheet instead (`fillsInSheet`): docked
-// at the PDF's foot over the keys, its name, the same field at 16px, the form's Prev and Next (reading order,
+// points tall: drawn on a phone that is a box a few pixels high, too small to press or to read.
+// So under a finger, a text or choice field that short opens this sheet instead (`fillsInSheet`): docked
+// at the PDF's foot over the keys, its name, the same field 44px tall, the form's Prev and Next (reading order,
 // `formSteps`) and Done. The field on the page stays its document's own box, and marked while it is being filled.
 //
 // The sheet is opened inside the tap on the field (`PdfPageOverlay`'s `openSheet`: drawn with `flush`, focused in the

@@ -1,7 +1,7 @@
 // Settings' counts, searches and fields in proportion (waves/active #26945, itm_01MA59VER0SYFA4QN213KPSX9P), as the
 // stylesheets and the parts say it: under a finger and on the phone each paints a 36px pill inside a 44px box (a
 // clear 4px border above and below, the fill kept off it, as #19458's buttons), a count's −, number and + each a 44 square side by
-// side; the number drawn at rest in the interface's 13px over a box that keeps iOS's 16px (app.css, untouched); the
+// side; the number drawn at rest over its box, both in the interface's 13px; the
 // placeholders in 13px; the warm bases' search no wider than Settings' own; the disabled pager press outlined by an
 // inset hairline, never a border's side arcs. The page's own readings are input-counter-sizing-live.test.mjs.
 
@@ -52,8 +52,8 @@ const NO_OVERHANG = (css, sel) => {
   assert.doesNotMatch(css, new RegExp(`${esc} \\{[^}]*\\bborder: 4px solid transparent`), `${sel}: no side border`);
 };
 
-test("app.css's iOS zoom guard stays as it was: every field 16px under a finger", () => {
-  assert.match(app, /@media \(pointer:coarse\)\{\n  :is\(input:not\(\[type=checkbox\],\[type=radio\],\[type=range\],\[type=color\],\[type=file\]\),textarea,select,\[contenteditable=true\]\)\{font-size:16px !important\}\n\}/);
+test("no field is given a 16px floor under a finger", () => {
+  assert.doesNotMatch(app, /font-size:\s*16px\s*!important/);
 });
 
 test("LCount (.us-step): a mouse's count as wide as what it holds, 14px glyphs, no drawing over it", () => {
@@ -88,7 +88,7 @@ test("LCount under a finger: 36 painted in 44, presses into the clear border, th
   assert.match(v, /position: absolute;\s*inset: 0 44px;\s*display: grid;\s*place-items: center;/, "over the number's slot: between the two 44 presses (as `.nst-v`)");
   assert.match(v, /font: var\(--u-t-ui\);\s*font-variant-numeric: tabular-nums;[\s\S]*pointer-events: none;/);
   assert.match(c, /\.us-step > \.us-step-n:focus \+ \.us-step-v \{\s*display: none;/);
-  assert.ok(!/font-size/.test(c), "the box's own size is app.css's 16px, never set here");
+  assert.ok(!/font-size/.test(c), "the box keeps the size it has under a mouse");
   // The phone takes the same pill under any pointer.
   assert.match(s2, new RegExp(`html\\[data-u-at="phone"\\] \\.us-step \\{\\s*${PILL.source}`));
 });
@@ -182,7 +182,7 @@ test("the kit's search and one-line fields: 36 in 44 under a finger, placeholder
   assert.match(unified, new RegExp(`html\\[data-u-at="phone"\\] ${S} \\{\\s*box-sizing: border-box;\\s*height: 44px;\\s*border-block: 4px solid transparent;`));
   assert.match(unified, new RegExp(`\\n${S} > \\.u-search-in::placeholder \\{\\s*font: var\\(--u-t-ui\\);\\s*\\}`));
   assert.doesNotMatch(unified, /\n\s*\.u-search \{\s*box-sizing: border-box;\s*height: 44px;/, "no unscoped 36-in-44 search");
-  // A one-line kit field's placeholder at 13px only where its words are 16px (a finger, the phone): a mouse's fields keep
+  // A one-line kit field's placeholder at 13px under a finger and on the phone: a mouse's fields keep
   // their own. A code field, New project's name (its title's size) and a field inside a pill of its own (Assistant's
   // Fresh after: it sizes to its placeholder) keep theirs.
   const ph = String.raw`input\.u-input:not\(\.mono, \.np-name, \.lnnum > \.u-input\)::placeholder \{\s*font: var\(--u-t-ui\);\s*\}`;

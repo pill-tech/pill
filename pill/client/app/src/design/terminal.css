@@ -851,9 +851,6 @@ html[data-u-kb] .tm-find[data-foot] {
   border-radius: var(--u-r-pill);
   background: var(--u-control-g);
 }
-.tm-find[data-foot] .tm-find-i {
-  font-size: 16px;
-}
 .tm-find[data-foot] .tm-find-n {
   margin-inline-end: 0;
 }

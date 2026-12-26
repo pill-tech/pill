@@ -279,9 +279,6 @@ html[data-u-at="phone"] .uw-attach :is(.fld, .btn) {
   height: 44px;
   min-height: 44px;
 }
-html[data-u-at="phone"] .uw-attach .fld input {
-  font-size: 16px;
-}
 html[data-u-at="phone"] .uw-attach .btn {
   padding-inline: 16px;
 }
@@ -515,7 +512,6 @@ html[data-u-at="phone"] .uw-in-b::before {
 }
 html[data-u-at="phone"] .uw-field .u-input {
   min-height: 44px;
-  font-size: 16px;
 }
 .uw-fault,
 .uw-wait,

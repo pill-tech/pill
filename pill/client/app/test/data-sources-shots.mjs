@@ -4,7 +4,7 @@
 // refusing the list) at Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844, finger), in Dark (ink)
 // and Light (paper). Drawn by the lab (test/data-sources-lab.mjs: the real sheet and the app's stylesheets, the hub
 // stood in by its fixture page). Each frame is also measured: no sideways scroll, no slot within 8px of the sheet's
-// sides, every control at least 44px tall (a segmented control's parts 38px, as layout-lint holds them) and every field typed in at least 16px on a finger, no status dot and no sentence.
+// sides, every control at least 44px tall (a segmented control's parts 38px, as layout-lint holds them) and every field typed in the interface's own 13px on a finger, no status dot and no sentence.
 // The findings go to `audit.json` beside the shots; any is a failure (exit 1).
 //
 //   CHROME=/path/to/chrome node test/data-sources-shots.mjs --out /tmp/data-sources-shots [--modes ink,paper]
@@ -127,10 +127,10 @@ for (const finger of [false, true]) {
               const floor = c.closest("[role=radiogroup], [class*=seg]") ? 38 : 44;
               if (r.width && r.height < floor) out.push("target under " + floor + "px: " + (c.getAttribute("aria-label") || c.textContent.trim()).slice(0, 40) + " " + Math.round(r.height));
             }
-            // A field typed in keeps 16px (a phone zooms into a smaller one); a switch's own radio is no field.
+            // A field typed in keeps the interface's type; a switch's own radio is no field.
             for (const i of sheet.querySelectorAll("input:not([type=radio]):not([type=checkbox]):not([type=hidden]), select, textarea")) {
               const px = parseFloat(getComputedStyle(i).fontSize);
-              if (px < 16) out.push("input under 16px: " + px);
+              if (px >= 16) out.push("input blown up to: " + px);
             }
           }
           if (sheet.querySelector("[class*=dot]")) out.push("a status dot");

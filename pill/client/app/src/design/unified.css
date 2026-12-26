@@ -1523,7 +1523,7 @@ html[data-u-at="phone"] {
   outline: 0;
 }
 /* A field's ink and type at two classes, as the button's: over the field reset, never a row end's muted 12px. `.mono`
-   and the phone's 16px come after it and stay theirs. */
+   comes after it and keeps the code face. */
 .u-input.u-input {
   color: var(--u-text);
   font: var(--u-t-ui);
@@ -1551,11 +1551,10 @@ html[data-u-at="phone"] textarea.u-input {
   color: var(--u-text-2);
   opacity: 1;
 }
-/* A one-line field's placeholder in the interface's 13px wherever its own words are 16px (the phone's, iOS's zoom
-   guard under a finger), as on the desktop (#26945); a mouse's fields keep their own. A code field keeps the code face,
+/* A one-line field's placeholder in the interface's type under a finger and on the phone, as on the desktop (#26945); a
+   mouse's fields keep their own. A code field keeps the code face,
    New project's name its title size (it reads as the project's title beside its icon), and a field drawn inside a
-   pill of its own (Assistant's Fresh after, `.lnnum`) is as wide as its placeholder, so a smaller one would take it
-   under a finger's 44: assistant.css says its 13px, where the field reaches over its pill. A text area keeps its own. */
+   pill of its own (Assistant's Fresh after, `.lnnum`) its own type and even figures. A text area keeps its own. */
 @media (pointer: coarse) {
   input.u-input:not(.mono, .np-name, .lnnum > .u-input)::placeholder {
     font: var(--u-t-ui);
@@ -1639,13 +1638,9 @@ html[data-u-at="phone"] input.u-input:not(.mono, .np-name, .lnnum > .u-input)::p
 html[data-u-at="phone"] {
   .u-input {
     padding: 0 16px;
-    font: 500 16px/22px var(--u-sans);
   }
   textarea.u-input {
     padding: 12px 16px;
-  }
-  .u-input.mono {
-    font: 400 16px/22px var(--u-mono);
   }
 }
 /* High Contrast: a field keeps an edge, inside its fill as the button's. By the tokens too: the fields that say their own
@@ -2420,10 +2415,6 @@ html[data-u-at="phone"] {
   .u-search:has(.u-search-x) {
     padding-inline-end: 4px;
   }
-  /* Typed into: never under 16px, or iOS zooms. */
-  .u-search-in {
-    font: 500 16px/22px var(--u-sans);
-  }
   .u-search-x {
     width: 36px;
     height: 36px;
@@ -2437,7 +2428,7 @@ html[data-u-at="phone"] {
 }
 /* #26945: under a finger and on the phone a Settings search (its sidebar's and root's, an area's, a sheet's) paints a
    36px pill inside the 44 that takes the tap, as a Settings button does (#19458): a clear 4px border above and below,
-   the fill kept off it, the field itself the whole 44 tall. Its words typed keep iOS's 16px; its placeholder reads in
+   the fill kept off it, the field itself the whole 44 tall. Its words and its placeholder read in
    the interface's 13px, as on the desktop. Files' filter, Move to's find and the Deliverables search sit beside
    their own 44px pills and keep theirs. */
 .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-in::placeholder {
@@ -2672,6 +2663,7 @@ html[data-mode="paper"] .u-toasts {
   }
 }
 .u-toast-item[data-morph] {
+  /* impeccable-disable-next-line bounce-easing -- --u-toast-spring is a plain ease-out, cubic-bezier(0.22, 1, 0.36, 1): it never overshoots */
   animation: u-toast-morph 280ms var(--u-toast-spring);
 }
 .u-toast-card {

@@ -129,7 +129,7 @@ test("the wiring: AskView hands the pin its part, AskPin asks first, the bar and
   assert.ok(rc.indexOf('hold(props.ask, id(), { note: "" });') < rc.indexOf("flush();"));
   assert.match(rc, /surface\?\.querySelector<HTMLTextAreaElement>\("\.anote:not\(\.akp-req-f\) > textarea"\)/, "that part's comment, never the composer of a pinned file");
   const css = read("asks/ask-view.css");
-  assert.match(css, /\.akp-req>\.akp-req-f>textarea\{font-size:16px\}/, "16px under a finger: no zoom on focus");
+  assert.doesNotMatch(css, /\.akp-req>\.akp-req-f>textarea\{font-size/, "the field keeps its own type under a finger");
   assert.ok(!/\.akp-req\.is-line\{flex-direction:row/.test(css), "the field over its buttons in a foot too, at every width");
   assert.match(css, /\.akp-req\.is-line>\.akp-req-acts\{justify-content:flex-end\}/);
   assert.ok(!read("design/asks-focus.css").includes("akp-req"), "asks-focus.css untouched");
@@ -549,8 +549,8 @@ for (const [width, height] of [
           if (finger) {
             const t = await app.run(`[...${scope}.querySelectorAll('.akp-req-acts > .btn, .akb .acts > .btn')].filter((b) => b.getClientRects().length).map((b) => { const r = b.getBoundingClientRect(); return Math.min(r.width, r.height); })`);
             assert.ok(t.length >= 2 && t.every((v) => v >= 44), `${tag} ${what}: every target thumb-sized: ${J(t)}`);
-            const fs = await app.run(`(() => { const f = ${scope}.querySelector('.akp-req textarea'); return f ? parseFloat(getComputedStyle(f).fontSize) : 16; })()`);
-            assert.ok(fs >= 16, `${tag} ${what}: 16px in the field under a finger (${fs})`);
+            const fs = await app.run(`(() => { const f = ${scope}.querySelector('.akp-req textarea'); return f ? parseFloat(getComputedStyle(f).fontSize) : 13; })()`);
+            assert.ok(fs < 16, `${tag} ${what}: the field in its own type under a finger, never blown up to 16px (${fs})`);
           }
         };
         const s = await seedPinnedSignOff(app.hub, tag);

@@ -49,10 +49,10 @@ test("the OS accent is reset to Pill's tokens", () => {
 
 test("density follows the frame and the pointer, never the width; columns reflow by container", () => {
   assert.ok(!/@media[^{]*(?:min|max)-width/.test(KIT), "no width media queries");
-  assert.match(KIT, /html\[data-frame="phone"\] \{ --u-row: 52px; --u-tap: 44px; --u-fs: 15px; --u-fs-input: 16px; \}/);
-  assert.match(KIT, /html\[data-pointer="coarse"\] \{ --u-tap: 44px; --u-fs-input: 16px; \}/);
+  assert.match(KIT, /html\[data-frame="phone"\] \{ --u-row: 52px; --u-tap: 44px; --u-fs: 15px; --u-fs-input: 15px; \}/);
+  assert.match(KIT, /html\[data-pointer="coarse"\] \{ --u-tap: 44px; \}/);
   assert.match(KIT, /@container u-page \(max-width: 560px\)/);
-  assert.match(KIT, /\.u-input, \.u-select, textarea\.u-input \{[^}]*font: 400 var\(--u-fs-input\)/, "fields take the 16px on a phone");
+  assert.match(KIT, /\.u-input, \.u-select, textarea\.u-input \{[^}]*font: 400 var\(--u-fs-input\)/, "fields take the frame's own type");
   assert.match(KIT, /\ninput, select, textarea \{ font-size: var\(--u-fs-input\); \}/, "and so do bare, unclassed controls");
 });
 
@@ -93,7 +93,7 @@ test("tokens: the canonical 22 (wiki v2) all in the kit; every pushed one in eac
   assert.equal(desk["--u-row"], "36px");
   assert.equal(desk["--u-tap"], "32px");
   assert.equal(phone["--u-row"], "52px");
-  assert.equal(phone["--u-fs-input"], "16px");
+  assert.equal(phone["--u-fs-input"], "15px");
   assert.equal(phone["--u-safe-b"], "34px");
   assert.equal(phone["--u-kb"], "0px");
   assert.equal(phone["--u-ground"], "#F4F4F1");

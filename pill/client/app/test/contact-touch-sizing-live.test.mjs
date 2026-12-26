@@ -85,13 +85,13 @@ function beside(bad, what, m, least) {
     if ((p.wide ?? 44) < 44) bad.push(`${what} "${p.says}": its field is ${p.wide}px wide, under 44`);
   }
 }
-/** The page's own buttons, those `named` among them; its fields' placeholders 13px over 16px typed words. */
+/** The page's own buttons, those `named` among them; its fields' placeholders and typed words both the interface's 13px, so the first letter typed stands where the word did. */
 function buttons(bad, what, m, named) {
   for (const w of named) if (!m.btns.some((b) => b.says.startsWith(w))) bad.push(`${what}: no "${w}"`);
   for (const b of m.btns) painted(bad, `${what} "${b.says}"`, b);
   const tops = [...new Set(m.btns.filter((b) => b.group).map((b) => b.top))];
   for (let i = 1; i < tops.length; i++) if (Math.abs(tops[i] - tops[i - 1] - 44) > 0.5) bad.push(`${what}: wrapped rows ${tops[i] - tops[i - 1]}px apart, not 44`);
-  for (const h of m.hints) if (h.hint !== "13px" || h.typed !== "16px" || !h.even) bad.push(`${what} "${h.says}": placeholder ${h.hint} over ${h.typed}${h.even ? "" : ", its figures uneven"}`);
+  for (const h of m.hints) if (h.hint !== "13px" || h.typed !== "13px" || !h.even) bad.push(`${what} "${h.says}": placeholder ${h.hint} over ${h.typed}${h.even ? "" : ", its figures uneven"}`);
 }
 /** The phone's page-wide buttons, `least` of them: 40px in the 44 box. */
 function wide(bad, what, m, least) {

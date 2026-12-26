@@ -506,7 +506,7 @@ describe("Iter 3A: smooth ink, nibs, the form's sheet, the rail's outline (no pa
     assert.match(css, /@media \(hover:hover\)\{\n {2}\.pdfe-overlay\[data-tool="redact"\] \.pdfe-redact:not\(\[data-draft\]\):hover\{fill:#000;stroke:#000\}/);
     assert.match(css, /\.pdfe-tool,\.pdfe-chip,\.pdfe-mini\{[^}]*border-radius:var\(--u-r-pill\)/, "the rail's tabs are chips: pills");
     assert.doesNotMatch(css, /\.pdfe-rail-tabs [^{]*\{[^}]*border-radius:/, "with no corner of their own");
-    assert.match(css, /\.dla \.pdfe-fsheet-input\{[^}]*font-size:16px/);
+    assert.match(css, /\n\.dla \.pdfe-fsheet-input\{[^}]*height:44px;[^}]*font:var\(--u-t-ui\);/, "the sheet's field: a finger's height, the interface's type");
     // P1-1: a text or choice field stands over every box's reach.
     assert.match(css, /\.dla \.pdfe-check\{position:absolute;z-index:0;/);
     assert.match(css, /\n\.dla \.pdfe-overlay\[data-tool="form"\] \.pdfe-field:not\(\.pdfe-check > \*\)\{z-index:1\}/);

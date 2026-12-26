@@ -373,7 +373,7 @@ test("in Chrome, a phone held upright (390×844) under a finger: Find takes the 
       assert.equal(p.top, true, at(`Find takes the top bar (${J(p)})`));
       assert.equal(p.slots, 0, at(`the bar's own slots give way (${J(p)})`));
       assert.ok(p.input >= 170, at(`a generous field (${J(p)})`));
-      assert.equal(p.inputFont, "16px", at(`a field a phone never zooms into (${J(p)})`));
+      assert.equal(p.inputFont, "13px", at(`the interface's own type (${J(p)})`));
       assert.equal(p.count, null, at(`no count before anything is typed (${J(p)})`));
       assert.ok(p.taps.every((x) => x >= 44), at(`every press is 44px (${J(p.taps)})`));
       assert.equal(p.overflowX, false, at(`nothing past the screen's edge (${J(p)})`));

@@ -3543,6 +3543,12 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                         return !!t && t.block === b.block_index && t.row === r && t.col === c;
                       };
                       const look = createMemo(() => textDirection(bidiAt(r, c), on() ? cellDraft() : cell().text, columns()[c] ?? numbersRtl()));
+                      // The cell's words as the page draws them: at rest, and unseen under its open box.
+                      const words = () => (
+                        <Show when={look().isolate} fallback={cell().text}>
+                          <bdi dir="ltr">{cell().text}</bdi>
+                        </Show>
+                      );
                       return (
                         <td
                           dir={look().dir}
@@ -3550,9 +3556,14 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                           class={{ "is-editable": editable() && !kept() && !cell().readOnly, "is-cut": editable() && !kept() && cell().readOnly, "is-at": at() && !on(), "is-editing": on() }}
                           aria-readonly={editable() && cell().readOnly ? "true" : undefined}
                           title={editable() && !kept() && cell().readOnly ? KEPT_WORDS : undefined}
+                          onMouseDown={(e) => {
+                            // A press on the cell round its box keeps the caret in it, never commits it.
+                            if (on() && !(e.target as Element).closest(".dlv-office-cell-edit")) e.preventDefault();
+                          }}
                           onClick={() => void pressCell(b.block_index, r, c)}
                         >
-                          <Show when={on()} fallback={<Show when={look().isolate} fallback={cell().text}><bdi dir="ltr">{cell().text}</bdi></Show>}>
+                          <Show when={on()} fallback={words()}>
+                            {/* Under it, unseen, the cell's words as they are drawn hold its column's width and its row's height. */}
                             <input
                               ref={mountCell}
                               class="dlv-office-cell-edit"
@@ -3603,6 +3614,9 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                                 if (now && now.block === b.block_index && now.row === r && now.col === c) commitCell();
                               }}
                             />
+                            <span class="dlv-office-cell-hold" aria-hidden="true">
+                              {words()}
+                            </span>
                           </Show>
                         </td>
                       );

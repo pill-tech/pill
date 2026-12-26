@@ -205,14 +205,12 @@ html[data-u-at="phone"] .u-set-voice .u-set-vimp > .u-set-mode > .u-seg {
 .nec-f.vcb-rec{min-height:44px}
 .nec-vcw{margin:0}
 
-/* Under a finger, and on a phone: every control a 44px target, and the words 16px so iOS never zooms on focus. */
+/* Under a finger, and on a phone: every control a 44px target, the words as they are. */
 @media (pointer:coarse){
   .nec-a>.btn{height:44px;min-width:44px}
-  .nec-t{font-size:16px}
   .nec-a .vb button{min-width:44px;min-height:44px}
 }
 .phn .nec-a>.btn{height:44px;min-width:44px}
-.phn .nec-t{font-size:16px}
 
 /* --------------------------------------------- what a selection offers */
 .slm{position:fixed;z-index:40;transform:translateY(-100%);max-width:min(440px,calc(100vw - 24px))}
@@ -247,8 +245,6 @@ html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + 8px);tr
 .slr .fld :is(input,textarea){width:100%}
 .slr{align-items:flex-end}
 .slr .fld textarea{display:block;box-sizing:border-box;min-height:40px;max-height:120px;margin:0;padding:8px 12px;color:var(--text);resize:none;white-space:pre-wrap;overflow-wrap:break-word;overflow-x:hidden;overflow-y:auto;font:var(--t-ui);line-height:1.4;field-sizing:content}
-@media (pointer:coarse){.slr .fld textarea{font-size:16px}}
-.phn .slr .fld textarea{font-size:16px}
 /* Cleanup's "Short under" row: the count's stepper and its unit, "words", quiet beside it, as one end control that
    never wraps or shrinks. */
 .u-set-voice .u-set-short-ctrl {

@@ -313,7 +313,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
                   }
                 }}
               />
-              {/* Under a finger the field keeps iOS's 16px; at rest its number is drawn here in the interface's 13px. */}
+              {/* Under a finger, at rest, its number is drawn here, centred between the buttons. */}
               <span class="nst-v" aria-hidden="true">
                 {shown() === null ? "" : countText(shown()!)}
               </span>

@@ -209,7 +209,7 @@
 .akv .ak{display:grid;gap:2px;min-width:0}
 .akv .ak .aq{text-wrap:balance}
 .akv .av{display:flex;align-items:center;gap:8px;flex:none;max-width:100%;min-width:0;color:var(--text-2)}
-/* a choice too wide to sit beside its words (a finger's 16px select, a long option) goes under them, from the same
+/* a choice too wide to sit beside its words (a long option) goes under them, from the same
    start edge, never past the detail's edge; a switch or a plain value stays beside its words. `:where(.akv>*)` stands
    before the `:has()` so that only a row of this list is asked it, never every div of the app (css-has-perf.test.mjs) */
 .akv>div:where(.akv>*):has(>.av>.asel){flex-wrap:wrap;row-gap:6px}
@@ -411,8 +411,8 @@ html[data-u-at="phone"] .apd :is(.btn,.ainp,.sel.pd-sel.asel>select,.awir .amng)
   .apd [data-slot=segmented-control].aseg,.apd .aacc>div:first-child{display:flex;justify-self:stretch;width:100%}
   .apd .aseg>:is(button,[data-slot=segmented-control-item]){flex:1 1 0;min-width:0;height:auto;min-height:44px;padding:0 6px;overflow:hidden}
   .apd :is(.btn,.ainp,.sel.pd-sel.asel>select,.awir .amng){height:44px;min-height:44px}
-  /* Under a finger every field is 16px (app.css), so the handle and Name take a row each, as on a phone: half the
-     sheet's row leaves "+1 202 555 0100 or Apple ID" cut at 834. */
+  /* Under a finger the handle and Name take a row each, as on a phone: half the sheet's row leaves little past
+     "+1 202 555 0100 or Apple ID" at 834. */
   .apd .apf>.atwo{grid-template-columns:minmax(0,1fr)}
 }
 /* Pre-approve's Channel: two lines can share a word ("iMessage", "iMessage (Sendblue)"), so no name is ever cut to
@@ -557,13 +557,17 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 /* Fresh after: one pill, the minutes in it and "min" after them once there are some; no spin buttons. */
 .lnnum{display:inline-flex;align-items:center;gap:4px;height:var(--u-tap,32px);padding:0 12px;border-radius:999px;background:var(--step);color:var(--text);box-sizing:border-box}
 .lnnum:focus-within{outline:2px solid var(--text);outline-offset:1px}
-/* Scoped under .asx (0,3,0) so the phone's html[data-u-at=phone] .u-input (0,2,1) never puts its padding back; its 16px
-   font still applies, so iOS never zooms. Only the pill draws the focus ring: the field's own kit ring is off. */
-.asx .lnnum .u-input{width:auto;min-width:2ch;max-width:72px;field-sizing:content;height:100%;padding:0;border:0;border-radius:0;background:transparent;text-align:end;font-variant-numeric:tabular-nums;outline:none;-moz-appearance:textfield;appearance:textfield}
+/* Scoped under .asx (0,3,0) so the phone's html[data-u-at=phone] .u-input (0,2,1) never puts its padding back. Only the
+   pill draws the focus ring: the field's own kit ring is off. The field reaches over the pill's own padding, and under
+   "min", by a padding its margin takes back: all of the pill is typed into (a finger's 44 across, however short the
+   number) while the pill stays as wide as what it says. */
+.asx .lnnum .u-input{box-sizing:content-box;width:auto;min-width:2ch;max-width:72px;field-sizing:content;height:100%;margin-inline:-12px;padding:0 12px;border:0;border-radius:0;background:transparent;text-align:end;font-variant-numeric:tabular-nums;outline:none;-moz-appearance:textfield;appearance:textfield}
 .asx .lnnum .u-input:is(:focus,:focus-visible){outline:none}
 .asx .lnnum .u-input::-webkit-inner-spin-button,.asx .lnnum .u-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .asx .lnnum .u-input::placeholder{color:var(--text-2);opacity:1}
 .asx.aphn .lnnum{height:44px}
+.asx .lnnum:has(>.aq) .u-input{margin-inline-end:-36px;padding-inline-end:36px}
+.lnnum>.aq{pointer-events:none}
 /* High Contrast: the edge a field has there (unified.css) is the pill's, never a square round its minutes. */
 @media (forced-colors: active) {
   .lnnum {
@@ -582,20 +586,16 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
    pre-approval's Match, a group's name, Add your contact's address), but a name renamed in place, in its title's size, and
    the Pre-approve sheet's (`.apd`, drawn inside the page), 44px as its own Where it runs is.
    `:not(.lnlink)` also keeps this over a row button's own fill, whose shorthand would take the clip back. The minutes'
-   field reaches over its pill, clear edge and sides, so it takes the whole 44 both ways however short its words. */
+   field reaches over its pill's clear edge too (over its sides it does already), so it takes the whole 44 both ways. */
 @media (pointer:coarse){
   .asx :is(.lnsty .chip.styc,.lnv>.u-btn.quiet:not(.lnlink),.lnnum,.styv>.fld,.ainp:not(textarea,.arn-in,.apd *)){box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
-  .asx .lnnum .u-input{height:44px;min-width:44px;max-width:96px;margin:-4px -12px;padding-inline:12px}
+  .asx .lnnum .u-input{height:44px;margin-block:-4px}
   /* The pages' buttons too, as Settings' are (settings2.css): Undo, Add as you, Conversation, Reply once, an expiry.
      `:root` and the `:not()` weigh it with `.asx .btn.ghost:hover`, whose shorthand would take the clip back. Not the
      Pre-approve sheet's nor a sheet's foot (theirs, settings2.css), a row's plain link, nor the channel setup's. */
   :root .asx :is(.btn,.u-btn):not(.u-mp-chip,.u-mp-place,.lnlink,.apd *,.u-sheet-f>*,.asetup *){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
   /* Set expiry's rows, wrapped: 8px apart as its buttons are side by side, by their clear edges alone. */
   .asx .aacts[role=group]:not(.arm){row-gap:0}
-  /* A field's placeholder is the interface's 13px, as Settings' are, its typed words 16px still (iOS zooms on less): not
-     a name's being renamed, in its title's size. A mouse's is 13px already. The figures stay the field's
-     own, all one width, which `font` alone would undo. */
-  .asx :is(.ainp:not(textarea,.arn-in,.apd *),.lnnum .u-input)::placeholder{font:var(--t-ui);font-variant-numeric:inherit}
 }
 /* The phone's buttons as wide as the page (a request's foot, the first time's Set up a channel) paint 40, as a sheet's
    foot does. */

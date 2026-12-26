@@ -527,8 +527,8 @@ test("#17891 P2-1: step 1's lists are keyed by service name and provider id, so 
   assert.doesNotMatch(choose, /<For each=\{(services\(\)|svc\(\)\.entries)\}>/, "never by object: servicesOf builds new ones on every read");
 });
 
-test("M3 (#14434): the attach form's phone fields are 16px by a value the page defines, never a token it does not", () => {
-  assert.match(CSS, /html\[data-u-at="phone"\] \.uw-attach \.fld input \{\s*font-size: 16px;\s*\}/);
+test("M3 (#14434): the attach form's phone fields keep their own type, and name no token the page does not define", () => {
+  assert.doesNotMatch(CSS, /\.uw-attach \.fld input \{[^}]*font-size/);
   assert.doesNotMatch(CSS, /--u-fs-input/);
 });
 

@@ -926,7 +926,7 @@ describe("3B: the editor's source and CSS", () => {
     for (const m of mine.matchAll(/([^{}]*):focus(?!-visible)[^{]*\{/g)) assert.fail(`a focus ring off :focus-visible: ${m[0]}`);
     assert.match(mine, /\.dlv-sp-find\{[^}]*border-radius:var\(--u-r-window\)/);
     assert.match(mine, /\.dlv-sp-find \.dlv-sp-find-input\{[^}]*border-radius:var\(--u-r-pill\);background:var\(--dlv-well\)/);
-    assert.match(mine, /@media \(pointer:coarse\)\{[\s\S]*\.dlv-sp-find \.dlv-sp-find-input\{min-height:44px;font-size:16px\}/);
+    assert.match(mine, /@media \(pointer:coarse\)\{[\s\S]*\.dlv-sp-find \.dlv-sp-find-input\{min-height:44px\}/);
     assert.match(mine, /\.dlv-od-hit\.is-picked\.is-movable\{touch-action:none\}/);
     // Step 4 M1: a picked shape keeps its keyboard focus ring.
     assert.match(mine, /\.dlv-od-hit\.is-picked:not\(:focus-visible\)\{outline:0\}/);

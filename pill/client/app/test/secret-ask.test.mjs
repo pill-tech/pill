@@ -785,14 +785,14 @@ test("the legacy notice is gone, and the part takes its place", () => {
   assert.match(src("main.tsx"), /import "\.\/design\/secret\.css";/);
 });
 
-test("secret.css: tokens alone, nothing animates, targets of 44 for a finger, 16px type on the phone", () => {
+test("secret.css: tokens alone, nothing animates, targets of 44 for a finger, the field's own type on the phone", () => {
   const css = src("design/secret.css");
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i, "no colour of its own");
   assert.doesNotMatch(css, /transition|animation|@keyframes/, "nothing animates");
   // The kit's tokens, this file's own, and the page's gutter (`--phx`, as the page's own bar uses it).
   for (const m of css.matchAll(/var\((--[a-z0-9-]+)/g)) assert.ok(m[1].startsWith("--u-") || m[1].startsWith("--um-secret-") || m[1] === "--phx", `token ${m[1]}`);
   assert.match(css, /@media \(pointer: coarse\)[\s\S]*min-height: 44px/);
-  assert.match(css, /html\[data-u-at="phone"\] \.um-secret-box \.um-secret-in\.u-input \{\s*font-size: 16px;/);
+  assert.doesNotMatch(css, /font-size: 16px/, "the field keeps its own type on the phone");
   // P2-4 + the visual audit: sticky only as the page's one bar, and never on the phone (it would cover the field).
   assert.match(css, /\.bd \.akv \.um-secret-stick > \.um-secret-bar \{\s*position: sticky;/);
   assert.match(css, /\.bd \.phn \.akv \.um-secret-stick > \.um-secret-bar \{\s*position: static;/);

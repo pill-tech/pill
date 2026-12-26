@@ -118,7 +118,9 @@ if [ ! -d "$PW_DIR/node_modules/playwright" ] || [ ! -f "$PW_DIR/.browsers-ok" ]
   step "playwright@$PW_VERSION webkit + chromium"
   mkdir -p "$PW_DIR"
   (cd "$PW_DIR" && { [ -f package.json ] || npm init -y >/dev/null; } && npm i --no-audit --no-fund "playwright@$PW_VERSION" >"$LOGS/pw-npm.log" 2>&1) || fail pw-npm "$LOGS/pw-npm.log"
-  (cd "$PW_DIR" && sudo -n env "PATH=$PATH" npx playwright install-deps webkit chromium >"$LOGS/pw-deps.log" 2>&1) || fail pw-deps "$LOGS/pw-deps.log"
+  # The system libraries need root: by sudo, or as it is where the sandbox runs as root and may have no sudo.
+  as_root=(); [ "$(id -u)" = 0 ] || as_root=(sudo -n)
+  (cd "$PW_DIR" && ${as_root[@]+"${as_root[@]}"} env "PATH=$PATH" npx playwright install-deps webkit chromium >"$LOGS/pw-deps.log" 2>&1) || fail pw-deps "$LOGS/pw-deps.log"
   (cd "$PW_DIR" && npx playwright install webkit chromium >"$LOGS/pw-install.log" 2>&1) || fail pw-install "$LOGS/pw-install.log"
   touch "$PW_DIR/.browsers-ok"
 fi

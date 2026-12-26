@@ -386,6 +386,10 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 /* The field is a one-line textarea (a value's line ends are kept), flush in its cell: the cell's ring is the only frame. */
 .dla-grid-in{box-sizing:border-box;display:block;width:100%;height:100%;min-width:0;margin:0;padding:4px 8px;border:0;border-radius:0;background:transparent;color:var(--u-text);font:inherit;line-height:20px;white-space:pre;overflow:hidden;resize:none;outline:none;box-shadow:none}
 .dla-grid-in:is(:focus,:focus-visible){outline:none;box-shadow:none}
+/* A column's name on the head's middle line, as its button has it (`--u-tap` tall: 32px, 44px under a finger). */
+.dla-grid-h-edit>.dla-grid-in{padding-block:calc((var(--u-tap) - 20px)/2)}
+/* A number is typed where it stands: against its column's end edge, its header's name with it. */
+:is(.dla-grid-c,.dla-grid-h)[data-num]>.dla-grid-in{text-align:right}
 /* The row numbers stay over a cell being typed, and a column scrolled almost out of view leaves no sliver beside them. */
 .dla-grid-row>.dla-grid-num{z-index:2}
 .dla-grid[data-scrolled-x] .dla-grid-row>.dla-grid-num,.dla-grid[data-scrolled-x] .dla-grid-head>.dla-grid-num{box-shadow:4px 0 0 var(--u-panel)}
@@ -760,18 +764,15 @@ html[data-mode="paper"] .dla-zoom-over{--dlv-over:color-mix(in srgb,var(--u-text
   }
 }
 /* Under a finger: the cell bar and a cell being typed are a finger's size, a press shows at once with no flash of the
-   browser's own, and a double tap never zooms. A field's words are 16px, so focusing one never zooms the page; the line
-   numbers follow the editor's size so each stays level with its line. A cell being typed keeps its row's height (its
-   field fills the cell, never a 44px box over the rows around it). */
+   browser's own, and a double tap never zooms. The words keep the size they are read at: only the cell bar's box grows. A
+   cell being typed keeps its row's height (its field fills the cell, never a 44px box over the rows around it). */
 .dla[data-placement="mobile"] :is(.dla-cellbar-at,.dla-cellbar-in){min-height:44px}
 .dla[data-placement="mobile"] .dla-cellbar-in{--_h:44px}
 @media (pointer:coarse){
   .dla :is(.dla-grid-c,.dla-grid-h,.dla-cellbar-in,.dla-ed-text,.dla-tool){-webkit-tap-highlight-color:transparent;touch-action:manipulation}
   .dla .dla-tool:active:not(:disabled){background-color:var(--u-control)}
   .dla :is(.dla-cellbar-at,.dla-cellbar-in){min-height:44px}
-  .dla .dla-cellbar-in{--_h:44px;padding:11px 14px;font-size:16px;line-height:22px}
-  .dla .dla-grid-in{font-size:16px}
-  .dla .dla-ed :is(.dla-ed-text,.dla-ed-gutter pre){font-size:16px;line-height:24px}
+  .dla .dla-cellbar-in{--_h:44px;padding:12px 14px}
 }
 .dla .dla-grid :is(.dla-grid-c,.dla-grid-h) .dla-grid-in{min-height:0;min-width:0;height:100%}
 @media (prefers-reduced-motion:reduce){.dla *{transition:none!important;animation:none!important}}

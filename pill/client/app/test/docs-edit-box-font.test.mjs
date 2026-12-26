@@ -174,13 +174,19 @@ test("the box reads the paragraph's font and size after `font: inherit`, falling
   assert.match(css, /\.dlv-office-doc \.dlv-para\{min-height:1\.6em/, "the paragraph keeps its own floor");
 });
 
-test("under a finger the box keeps the size its words are drawn at, over the app's every-field 16px", () => {
+test("under a finger the box keeps the size its words are drawn at: no 16px floor", () => {
   const coarse = [...css.matchAll(/@media \(pointer:coarse\)\{([\s\S]*?)\n\}/g)].map((m) => m[1]).join("\n");
-  // Over design/app.css's `:is(…, textarea, …){font-size:16px !important}` (specificity 0,1,1): important, and more specific.
-  assert.match(coarse, /\.dlv-office-doc textarea\.dlv-office-edit\{font-size:var\(--dlv-edit-size,inherit\) !important\}/);
+  assert.doesNotMatch(coarse, /\.dlv-office-(?:cell-)?edit\{[^}]*(?:font|min-height)/, "neither the paragraph's box nor a cell's grows under a finger");
   // A field under 16px brings iOS's zoom on focus only where the page may zoom: it may not.
   assert.match(readFileSync(new URL("../index.html", import.meta.url), "utf8"), /<meta name="viewport" content="[^"]*maximum-scale=1[,"]/);
   assert.doesNotMatch(coarse, /\.dlv-office-edit\{[^}]*font-family/, "the paragraph's font is kept under a finger");
+});
+
+test("the box's line is the paragraph's own at least, at its own spacing", () => {
+  const src = read("DocumentEditor.tsx");
+  // A small font's line never shorter than the page's (11pt on a phone's 16px): read off the paragraph as drawn.
+  assert.match(src, /const line = parseFloat\(getComputedStyle\(drawn\)\.lineHeight\);\s*if \(line > parseFloat\(getComputedStyle\(ta\)\.lineHeight\)\) ta\.style\.lineHeight = `\$\{line\}px`;/);
+  assert.match(/\.dlv-office-edit\{([^}]*)\}/.exec(css)?.[1] ?? "", /line-height:inherit;/);
 });
 
 test("the view gives the box its look as an object, and grows it again when that look changes", () => {

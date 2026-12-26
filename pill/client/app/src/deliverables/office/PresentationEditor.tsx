@@ -119,6 +119,8 @@ import {
   showGesture,
   textBoxAtOps,
   zoomStep,
+  editBoxLook,
+  pxPerPt,
   zoomWidthPx,
   zoomWord,
   deckRtl,
@@ -4170,8 +4172,9 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                       <textarea
                         class="dlv-od-edit"
                         dir="auto"
+                        rows={1}
                         aria-label="Text"
-                        style={{ left: `${h().box.left}%`, top: `${h().box.top}%`, width: `${h().box.width}%`, "min-height": `${h().box.height}%` }}
+                        style={{ left: `${h().box.left}%`, top: `${h().box.top}%`, width: `${h().box.width}%`, "min-height": `${h().box.height}%`, ...editBoxLook(look(), pxPerPt(slidePx().w, size())) }}
                         value={draft()}
                         onInput={(e) => {
                           draftNow = e.currentTarget.value;

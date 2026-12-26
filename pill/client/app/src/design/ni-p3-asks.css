@@ -766,10 +766,6 @@ button.nip-file:hover {
     height: 44px;
     min-height: 44px;
   }
-  /* 16px and over: iOS never zooms the page into the field. */
-  .nip-cred-in {
-    font-size: 16px;
-  }
 }
 
 /* ── the outward draft: an email, or an invitation (NI-W5) ────────────────────────────────────────────────────────
@@ -1231,19 +1227,9 @@ button.nip-file:hover {
     position: absolute;
     inset: calc((24px - 44px) / 2);
   }
-  /* Its own size, over the 16px every field takes under a finger (app.css): already more than iOS zooms on, and the
-     size it is read at once it is sent. */
+  /* Every field keeps the type it is read at once it is sent (app.css): nothing moves as it is typed in, nor sent. */
   .nip-od textarea.od-title {
     min-height: 44px;
-    font: var(--u-t-title) !important;
-  }
-  /* The size a field is typed in under a finger (iOS zooms on less), read and settled too: nothing moves as it is sent. */
-  .nip-od :is(.od-body, .od-add) {
-    font-size: 16px;
-  }
-  /* Until something is typed it is one more line of the list, and reads at the list's size. */
-  .nip-od .od-add::placeholder {
-    font: var(--u-t-ui);
   }
 }
 

@@ -81,11 +81,11 @@ for (const v of VIEWS) {
           }
         }
         if (r.name === "snooze" && v.finger) {
-          // Typed into, the box's own 16px digits show and the drawing steps aside; left, it is drawn again.
+          // Typed into, the box's own digits show and the drawing steps aside; left, it is drawn again.
           const focus = await app.run(`(() => { const n = document.querySelector('.us-page .us-step > .us-step-n'); n.focus(); const v = n.nextElementSibling; const out = { overlay: getComputedStyle(v).display, fill: getComputedStyle(n).webkitTextFillColor, font: getComputedStyle(n).fontSize }; n.blur(); out.after = getComputedStyle(v).display; return out; })()`);
           assert.equal(focus.overlay, "none", J(focus));
           assert.doesNotMatch(focus.fill, /rgba\(0, 0, 0, 0\)/, J(focus));
-          assert.equal(focus.font, "16px", "iOS's zoom guard, app.css");
+          assert.equal(focus.font, "13px", "in the type they were drawn in");
           assert.equal(focus.after, "grid", J(focus));
         }
       }

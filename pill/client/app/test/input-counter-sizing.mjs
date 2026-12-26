@@ -241,7 +241,7 @@ export function faults(m, { finger, view }) {
       if (s.targets.some((t) => t.w < 43.5 || t.h < 43.5)) bad(`${tag}: −, the number and + are each 44 at least`, s.targets);
       if (!s.inside) bad(`${tag}: its targets inside its 44`, s.targets);
       if (s.endGap !== null && Math.abs(s.endGap) > 1) bad(`${tag}: its painted pill ends on the column's edge`, s.endGap);
-      if (s.inputFont < 16) bad(`${tag}: the box keeps iOS's 16px`, s.inputFont);
+      if (s.inputFont !== 13) bad(`${tag}: the box in the interface's 13px`, s.inputFont);
       if (!s.overlay) bad(`${tag}: its number drawn at rest over the box`, null);
       else {
         if (s.overlay.font !== 13) bad(`${tag}: drawn in the interface's 13px`, s.overlay.font);
@@ -271,7 +271,7 @@ export function faults(m, { finger, view }) {
       // its ::after on the padding box, read below.
       if (s.after ? !TRANSPARENT.test(s.after.own) : s.clip !== "padding-box") bad(`${tag}: its fill kept off the clear border`, s.after ?? s.clip);
       if (s.inputH < 43.5) bad(`${tag}: the field itself takes the whole 44`, s.inputH);
-      if (s.inputFont < 16) bad(`${tag}: the field keeps iOS's 16px`, s.inputFont);
+      if (s.inputFont !== 13) bad(`${tag}: the field in the interface's 13px`, s.inputFont);
       if (s.after && (!near(s.after.h, 36) || s.after.radius !== "18px")) bad(`${tag}: the sticky field's step a 36px pill, true 18 round`, s.after);
     } else if (!near(s.h, 32)) bad(`${tag}: a mouse's search is 32 tall`, s.h);
     if (s.placeholder && s.placeholder !== 13) bad(`${tag}: its placeholder in the interface's 13px`, s.placeholder);
@@ -283,7 +283,7 @@ export function faults(m, { finger, view }) {
     if (finger) {
       if (!near(f.h, 44) || !near(f.paintedH, 36)) bad(`${tag}: 36 painted inside its 44`, { h: f.h, painted: f.paintedH });
       if (f.inputH < 43.5) bad(`${tag}: the field itself takes the whole 44`, f.inputH);
-      if (f.inputFont < 16) bad(`${tag}: keeps iOS's 16px`, f.inputFont);
+      if (f.inputFont !== 13) bad(`${tag}: in the interface's 13px`, f.inputFont);
     }
     // A code field's placeholder in the code face (M2); a kit field's at 13 where its words are 16 (a finger), a mouse's
     // in its own words' size; an older pill's (`.fld`) at 13 always.

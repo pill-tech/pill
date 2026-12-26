@@ -130,7 +130,7 @@ for (const [slug, want] of Object.entries(VIEWS)) {
     assert.match(style, /\.u-filterbar-q > \.u-input \{[^}]*border-color: transparent;[^}]*background: var\(--u-panel\)/, "search is a flat tone step, never an outlined box");
     assert.match(html, /font-variant-numeric:\s*tabular-nums/, "tabular numerals");
     assert.match(html, /\.eo\[data-narrow\][^{]*\{[^}]*min-height:\s*44px/, "44px targets on a phone");
-    assert.match(html, /\.u-filterbar-q \.u-input \{[^}]*font-size:\s*16px/, "16px search input on a phone (no zoom)");
+    assert.doesNotMatch(html, /\.u-input \{[^}]*font-size:\s*16px/, "a phone's fields keep the kit's type");
     const doc = html.replace(/<style>[\s\S]*?<\/style>|<script>[\s\S]*?<\/script>/g, "").replace(/<[^>]*>/g, "");
     assert.doesNotMatch(doc, /[^\s<>]/, "everything drawn comes from the script: no static prose");
   });

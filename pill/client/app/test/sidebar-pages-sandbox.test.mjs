@@ -86,7 +86,7 @@ test("the document: both policies first, then kit, tokens and the bootstrap, the
   assert.equal((doc.match(/<!doctype/gi) ?? []).length, 1);
   assert.ok(doc.includes(`<script nonce="${N}">pill.ready()</script>`));
   assert.match(doc, /--u-safe-b:34px/);
-  assert.match(doc, /--u-fs-input:16px/, "a phone's fields are 16px: iOS does not zoom");
+  assert.match(doc, /--u-fs-input:15px/, "a phone's fields are its frame's own type");
   assert.match(doc, /--u-ground:#F4F4F1/, "light tokens");
   assert.ok(doc.includes(`"token":"${T}"`), "the token is only in the bootstrap");
   assert.ok(doc.includes('"scrollY":120'));

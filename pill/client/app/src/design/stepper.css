@@ -36,8 +36,8 @@
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b{width:44px;height:44px}
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{box-sizing:border-box;width:calc(5ch + 4px);height:44px;min-width:44px;padding:0}
   @supports (field-sizing:content){:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{width:auto;max-width:7ch}}
-  /* iOS zooms into a field under 16px, so the box keeps app.css's 16px; at rest its number (or "No limit") is drawn in
-     the interface's 13px over it, as a choice's `.sel-v` is (#19458). Typed into, the box's own digits and caret show. */
+  /* At rest its number (or "No limit") is drawn over it, as a choice's `.sel-v` is (#19458). Typed into, the box's own
+     digits and caret show, in the same type. */
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input:not(:focus){-webkit-text-fill-color:transparent}
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input:not(:focus)::placeholder{color:transparent}
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-v{position:absolute;inset:0 44px;display:grid;place-items:center;color:var(--text);font:var(--t-ui);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}

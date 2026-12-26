@@ -285,7 +285,7 @@ test("a View is told the palette, the accent's wash and the text size; at the de
   const t = V.tokensFor({ ...s, palette: g, accent: P.accentOn("teal", g.dark, "dark"), scale: 1.25 });
   assert.deepEqual([t["--u-ground"], t["--u-ok"], t["--u-select"], t["--u-fs"], t["--u-fs-input"]], ["#282828", g.dark.added, "rgb(100 176 175 / 0.24)", "16.5px", "16.5px"]);
   for (const v of Object.values(t)) assert.ok(V.safeValue(v), v);
-  assert.equal(V.tokensFor({ ...s, frame: "phone", pointer: "coarse", scale: 0.85 })["--u-fs-input"], "16px");
+  assert.equal(V.tokensFor({ ...s, frame: "phone", pointer: "coarse", scale: 0.85 })["--u-fs-input"], "13px", "a field its frame's own size, with no 16px floor under a finger");
 });
 
 test("code: Pill Default's theme object itself; a hued palette's keywords in its key, its properties in its name", async () => {

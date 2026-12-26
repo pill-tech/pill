@@ -552,7 +552,6 @@ input.aki-in {
 @media (pointer: coarse) {
   .aki-in {
     min-height: 44px;
-    font-size: max(16px, 1em);
   }
   .aki-area {
     min-height: 72px;

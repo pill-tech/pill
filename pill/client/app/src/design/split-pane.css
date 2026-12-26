@@ -84,19 +84,18 @@
   .bd .thh #th-title-split>.th-title-btn:hover{isolation:isolate}
   .bd .thh #th-title-split>.th-title-btn:hover::before{content:"";position:absolute;inset:-3px -8px;z-index:-1;border-radius:var(--u-r-window,16px);background:var(--control-g);pointer-events:none}
 }
-.bd .thh #th-title-split>.th-title-in{--rn:8px;display:block;flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;height:32px;margin-block:-3px;margin-inline:calc(var(--rn) * -1) 0;padding:3px var(--rn);border:0;border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);font:inherit;letter-spacing:inherit;caret-color:var(--text);-webkit-appearance:none;appearance:none}
+.bd .thh #th-title-split>.th-title-in{--rn:8px;display:block;flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;height:32px;margin-block:-3px;margin-inline:calc(var(--rn) * -1);padding:3px var(--rn);border:0;border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);font:inherit;letter-spacing:inherit;caret-color:var(--text);-webkit-appearance:none;appearance:none}
 @supports (field-sizing:content){
   .bd .thh #th-title-split>.th-title-in{field-sizing:content;flex:0 1 auto;min-width:min(100%,120px)}
 }
 .bd .thh #th-title-split>.th-title-in::placeholder{color:var(--text-2);opacity:1}
 .bd .thh #th-title-split>.th-title-in::selection{background:color-mix(in srgb,var(--text) 28%,transparent);color:var(--text)}
-/* Its field in the title's own size, over app.css's coarse 16px (design/inline-rename.css says why). */
 @media (pointer:coarse){
   .bd .thh #th-title-split>.th-title-btn{display:flex;align-items:flex-start;flex:1 1 auto;box-sizing:border-box;min-height:44px;padding-block:9px;padding-block:calc((44px - 1lh) / 2)}
   .bd .thh #th-title-split:not(:has(~ .sub>.lk)){margin-bottom:-9px;margin-bottom:calc((1lh - 44px) / 2)}
   .bd .thh #th-title-split:not(:has(~ .sub>.lk)):has(>.th-title-in)+.sub{visibility:hidden}
   .bd .thh .who>#th-title-split:has(~ .sub>.lk){margin-bottom:6px}
-  .bd .thh #th-title-split>.th-title-in{height:44px;margin-block:0;padding-block:0;font-size:inherit !important}
+  .bd .thh #th-title-split>.th-title-in{height:44px;margin-block:0;padding-block:0}
 }
 @media (hover:hover) and (pointer:coarse){
   .bd .thh #th-title-split>.th-title-btn:hover::before{inset-block:6px}

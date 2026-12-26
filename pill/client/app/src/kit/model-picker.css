@@ -785,9 +785,6 @@ html[data-u-at="phone"] .u-mp-find {
   gap: 12px;
   padding: 0 16px;
 }
-html[data-u-at="phone"] .u-mp-q {
-  font: 500 16px/22px var(--u-sans);
-}
 html[data-u-at="phone"] .u-mp-strip {
   padding: 0 4px 0 16px;
 }

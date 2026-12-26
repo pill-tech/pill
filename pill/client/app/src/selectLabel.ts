@@ -1,5 +1,5 @@
 // The words a native select shows for its value (Select.tsx): a finger's frame draws them in the interface's 13px type
-// over the select, whose own 16px words (iOS never zooms into a 16px field) are not painted (#19458).
+// over the select, whose own words are not painted (#19458).
 
 export interface LabelledOption {
   value: string;

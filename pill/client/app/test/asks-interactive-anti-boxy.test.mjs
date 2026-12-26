@@ -234,9 +234,11 @@ test("a model chip's words start where its button's do: 12 in, said again for th
   assert.deepEqual(says, ["12px 8px", "12px 8px"]);
 });
 
-test("an empty comment is one line under a finger: its placeholder keeps the interface's size where its words are 16px", () => {
+test("an empty comment is one line under a finger: 44px tall, its words and its placeholder in the interface's type", () => {
   const fixes = readFileSync(resolve(SRC, "design/asks-fixes.css"), "utf8");
-  assert.match(fixes, /@media \(pointer:coarse\)\{[^\n]*\.anote>textarea::placeholder\{font:var\(--u-t-ui\)\}\}/);
+  assert.match(fixes, /@media \(pointer:coarse\)\{\.anote>textarea\{min-height:44px;padding-block:12px\}\}/);
+  assert.match(fixes, /\n\.anote>textarea\{[^}]*font:var\(--u-t-ui\);/);
+  assert.doesNotMatch(fixes, /\.anote>textarea(?:::placeholder)?\{[^}]*font-size/);
   // On the phone's card it fits only with its buttons side by side, their 44px targets kept.
   assert.match(fixes, /\n\.phn \.anote\{gap:0;padding-inline:12px 4px\}\n/);
 });

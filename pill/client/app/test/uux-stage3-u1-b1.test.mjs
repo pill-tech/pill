@@ -193,10 +193,10 @@ test("Settings 3: a find opens its page and brings its row into view a moment", 
 
 // ------------------------------------------------------------ U5-A residuals
 
-test("U5-A R1: the count's field keeps the kit's 16px on the phone; the file ends without a blank line", () => {
+test("U5-A R1: the count's field keeps the kit's type on the phone; the file ends without a blank line", () => {
   const phone = css.match(/html\[data-u-at="phone"\] \.us-step > \.us-step-n \{([^}]*)\}/);
   assert.ok(phone, "the phone's own rule");
-  assert.ok(!/font\s*:/.test(phone[1]), "no font on the phone: the kit's 16px wins (no iOS zoom)");
+  assert.ok(!/font\s*:/.test(phone[1]), "no font on the phone: the kit's own type wins");
   assert.match(phone[1], /width: calc\(5ch \+ 4px\);\s*min-width: 44px;\s*height: 44px;\s*margin-block: -4px;\s*padding: 0;/, "a finger's 44, the box reaching over the pill's clear border (#26945)");
   assert.match(css, /@supports \(field-sizing: content\) \{\s*html\[data-u-at="phone"\] \.us-step > \.us-step-n \{\s*width: auto;\s*max-width: 7ch;/, "as wide as what it holds: room for five digits (a job count of 10000)");
   assert.ok(!/\.us-step > \.us-step-n,\s*html/.test(css), "the two selectors are apart");

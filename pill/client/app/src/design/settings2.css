@@ -593,8 +593,8 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) 
       max-width: 7ch;
     }
   }
-  /* iOS zooms into a field under 16px, so the box keeps app.css's 16px. At rest its digits are drawn in the
-     interface's 13px over it (as a choice's `.sel-v`, #19458); typed into, the box's own digits and caret show. */
+  /* At rest its digits are drawn over it (as a choice's `.sel-v`, #19458), centred between the buttons; typed into, the
+     box's own digits and caret show, in the same type. */
   .us-step > .us-step-n:not(:focus) {
     -webkit-text-fill-color: transparent;
   }
@@ -635,7 +635,7 @@ html[data-u-at="phone"] .us-step > .u-ib {
 html[data-u-at="phone"] .us-step > .u-ib:is(:hover, :active):not(:disabled) {
   background-clip: content-box;
 }
-/* The phone keeps the kit's 16px for a field typed into (iOS zooms on less): only the box is the count's. */
+/* The phone keeps the kit's type for a field typed into: only the box is the count's. */
 html[data-u-at="phone"] .us-step > .us-step-n {
   box-sizing: border-box;
   width: calc(5ch + 4px);
@@ -1330,10 +1330,10 @@ html[data-u-at="phone"] .us-page .vt-sec[data-sec-action="head"]>.us-row.us-add{
 
 /* ── Field proportions (waves/active #26945): the buttons' 36-in-44 for the fields beside them. Under a finger a
    Settings page's one-line fields (a kit field, `.u-input`; an older pill, `.fld`: a search, a place's max, a name)
-   were 44px slabs round 16px words, heavier than every button and choice on the page. Each now paints a 36px pill
+   were 44px slabs, heavier than every button and choice on the page. Each now paints a 36px pill
    inside the same 44px box that takes the tap, as a button does: a clear 4px border above and below, the fill kept
-   off it; the field inside an older pill is the whole 44 still. Its typed words stay 16px (app.css: iOS zooms on
-   less); its placeholder reads in the interface's 13px. A text area, LCount's number and a kit field drawn inside a
+   off it; the field inside an older pill is the whole 44 still. Its words and its placeholder read in the interface's
+   13px. A text area, LCount's number and a kit field drawn inside a
    pill of its own (Assistant's Fresh after, `.lnnum`: the pill is the target) keep their own, and so do New project's
    name (one height with its icon, its placeholder the title's: new-project.css) and a code field's placeholder (the
    code face, `.fld.cd`). ───────── */

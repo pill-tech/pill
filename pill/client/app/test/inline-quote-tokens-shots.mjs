@@ -191,7 +191,7 @@ for (const [device, width, height] of [
         await wait(400);
         await shot(app, `${tag}-2-quote-open`);
         // The note editor in it: the passage, the comment, Voice · Remove … Cancel · Save; flat (no hairline); under a
-        // finger every control 44px and the field 16px, and nothing focused (no keyboard raised by a tap on a quote).
+        // finger every control 44px and the field its own 15px, and nothing focused (no keyboard raised by a tap on a quote).
         const pop = await app.run(`(() => {
           const p = document.querySelector('.icq-pop');
           const r = p.getBoundingClientRect();
@@ -202,7 +202,7 @@ for (const [device, width, height] of [
           return { comment: t.value, buttons: ['Remove', 'Cancel', 'Save'].filter((w) => [...p.querySelectorAll('button')].some((b) => b.textContent.trim() === w)), mic: !!p.querySelector('.vb button'), quote: p.querySelector('.nec .ctq')?.textContent.slice(0, 20) ?? '', border: cs.borderTopWidth, radius: cs.borderTopLeftRadius, font: getComputedStyle(t).fontSize, focused: document.activeElement === t, small, inside: r.left >= 7.5 && r.right <= vw - 7.5 && r.top >= 0 };
         })()`);
         const coarse = device !== "desktop";
-        check(tag, "quote opened", pop, pop.comment === "Still true after the retry change?" && pop.buttons.length === 3 && pop.mic && pop.quote.length > 0 && pop.border === "0px" && pop.radius === "16px" && pop.inside && (coarse ? pop.small.length === 0 && pop.font === "16px" && !pop.focused : pop.focused));
+        check(tag, "quote opened", pop, pop.comment === "Still true after the retry change?" && pop.buttons.length === 3 && pop.mic && pop.quote.length > 0 && pop.border === "0px" && pop.radius === "16px" && pop.inside && (coarse ? pop.small.length === 0 && pop.font === "15px" && !pop.focused : pop.focused));
         await app.run(`document.querySelector('.icq-pop .nec textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
         await app.until(`!document.querySelector('.icq-pop')`, 5_000);
 

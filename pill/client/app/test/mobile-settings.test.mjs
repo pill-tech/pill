@@ -83,8 +83,8 @@ function rule(css, selector, scope = "") {
   );
 }
 
-test("iOS never zooms into a select: every field under a finger is still 16px, and no rule of this wave sets a select's type", () => {
-  assert.match(APP_CSS, /@media \(pointer:coarse\)\{ ?:is\(input:not\(\[type=checkbox\],\[type=radio\],\[type=range\],\[type=color\],\[type=file\]\),textarea,select,\[contenteditable=true\]\)\{font-size:16px !important\}/);
+test("no field is given a 16px floor under a finger, and no rule of this wave sets a select's type", () => {
+  assert.doesNotMatch(APP_CSS, /font-size:\s*16px\s*!important/, "a field keeps its own type (index.html's maximum-scale=1 is what stops iOS's zoom)");
   const polish = POLISH.slice(POLISH.indexOf(".sel.pd-sel.pd-sel>.sel-v{display:none}"), POLISH.indexOf(".acx .acx-mh>.q:empty"));
   const places = PLACES.slice(PLACES.indexOf('html[data-u-at="phone"] .plc2 .pdef>.pdefr{min-height:var(--u-row)'));
   assert.ok(polish.length > 200 && places.length > 200, "the wave's blocks");

@@ -114,6 +114,12 @@ test('4. Fresh after is one pill, with no spin buttons and never "Never min"', (
   // As wide as what it holds ("15", or "Never"), never a fixed 56px with the minutes far from "min" (Minor 6).
   for (const d of ["width:auto", "min-width:2ch", "max-width:72px", "field-sizing:content"]) assert.ok(field.includes(d), d);
   assert.doesNotMatch(field, /width:56px/);
+  // All of the pill is the field, by room its margin takes back: a finger has its 44 however short the number, and the
+  // pill is never wider than what it says (a 44px field stood "45" off to one side of it).
+  for (const d of ["box-sizing:content-box", "margin-inline:-12px", "padding:0 12px"]) assert.ok(field.includes(d), d);
+  assert.equal(rule(sheet, ".asx .lnnum:has(>.aq) .u-input"), "margin-inline-end:-36px;padding-inline-end:36px");
+  assert.equal(rule(sheet, ".lnnum>.aq"), "pointer-events:none", "a press on min is the field's");
+  assert.doesNotMatch(sheet, /\.lnnum \.u-input\{min-width:44px/);
   assert.match(rule(sheet, ".asx .lnnum .u-input::-webkit-inner-spin-button,.asx .lnnum .u-input::-webkit-outer-spin-button"), /-webkit-appearance:none;margin:0/);
   assert.match(rule(sheet, ".asx.aphn .lnnum"), /height:44px/);
   const row = page.slice(page.indexOf('<LRow name="Fresh after"'), page.indexOf('title="Setup"'));

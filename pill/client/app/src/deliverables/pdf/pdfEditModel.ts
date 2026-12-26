@@ -377,7 +377,7 @@ export function annotationGroups(rows: readonly PdfAnnotRow[]): { page: number; 
 
 // ------------------------------------------------------------------------------------------------ form
 
-/** Under this many CSS pixels tall a text or choice field can't hold a finger's 16px words: it is filled in a sheet. */
+/** Under this many CSS pixels tall a text or choice field is too small for a finger to press and read: it is filled in a sheet. */
 export const FIELD_SHEET_BELOW_PX = 24;
 /** Whether a field drawn `heightPx` tall is filled in the sheet (a finger's screen) or in place (a pointer, or tall). */
 export const fillsInSheet = (heightPx: number, coarse: boolean) => coarse && heightPx < FIELD_SHEET_BELOW_PX;

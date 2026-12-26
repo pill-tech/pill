@@ -102,9 +102,9 @@
 /* under a finger (spec 3.4: a primary coarse pointer, as on an iPad; a touch laptop's mouse keeps the desktop measure,
    as `--u-tap` does in unified.css): the pill takes the kit's tap measure, as every other control does */
 @media (pointer:coarse){.sel.pd-sel.pd-sel>select,.plc .pdefs .sel.pd-sel.pd-sel>select{height:44px}}
-/* Mobile selectors (waves/active #19458, Part A): under a finger iOS needs a select's own words at 16px or it zooms
-   into the field (app.css), which drew a 16px choice in a puffy 44px pill beside Settings' 13px words. There the
-   native select stays where it is (every page's widths, grounds and min-widths stand), its 16px words unpainted, and
+/* Mobile selectors (waves/active #19458, Part A): under a finger a choice was drawn in a puffy 44px pill beside Settings'
+   13px words. There the
+   native select stays where it is (every page's widths, grounds and min-widths stand), its own words unpainted, and
    Select.tsx's `.sel-v` draws the choice over it in the interface's 13px type: a 36px pill painted inside the 44px
    box that takes the tap (a clear 4px border above and below, as tablet-touch.css's chips; 18 across and 22 down, so
    the painted corners are true circles), on the phone and on a tablet alike (LChoice's pill too, but on the phone). The select keeps its `color` (the fault ink, ruling 47); `.sel-v` says the
@@ -136,8 +136,8 @@
   /* The pill's own box, the assistant's selects (`.asel`) too, but the one that fills its row as a field: Where it runs
      in the Pre-approve sheet (`.awcmp`; in `:where()`, so the exception weighs as one class, as other sheets' ties
      with these rules count on). */
-  /* The pill as wide as its 13px words (#26944), never the select's: the 16px words iOS needs (and WebKit's longest
-     option) once sized it, a gap of 40-100px before the chevron and a picker wider than its card. The select and its
+  /* The pill as wide as its 13px words (#26944), never the select's: WebKit's longest
+     option once sized it, a gap of 40-100px before the chevron and a picker wider than its card. The select and its
      words share one cell; the select's own width is contained, so the words say how wide, while every page's own
      width and min-width on the select still stand, and the select fills the cell to take the tap. Both are needed:
      `contain:inline-size` alone is ignored by WebKit's menu list (RenderMenuList) unless the select is

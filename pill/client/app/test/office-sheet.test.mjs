@@ -485,7 +485,7 @@ test("Step 4b P2-C (#43660): Escape after the pause saved puts back what the cel
 test("Step 4b P2-D: a list-validated cell is never staged mid-word by the pause; Escape writes back the cell's own text", () => {
   const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
   assert.match(src, /const l = untrack\(rule\);\s*if \(l && l\.r === at\.r && l\.c === at\.c\) return null;/);
-  assert.match(src, /if \(at\?\.restore !== undefined && stagedWhileOpen\) void commitAt\(at\.r, at\.c, at\.restore\);/);
+  assert.match(src, /if \(at\?\.restore !== undefined && stagedWhileOpen\) \{\s*const mine = untrack\(kept\);\s*void commitAt\(at\.r, at\.c, at\.restore\)\.then\(/);
   assert.match(src, /if \(cd\.open\) stagedWhileOpen = true;/);
   assert.match(src, /function cancelInline\(\) \{\s*draftStage\.cancel\(\);/);
 });
@@ -1438,6 +1438,8 @@ const refillOf = await (async () => {
       const untrack = (f) => f();
       // A note's jump waiting for its row (#55923): not what is tested here.
       const rowsDrawn = () => {};
+      // Nor the cell kept as it was drawn while it is typed in (inline-edit-no-jump.test.mjs).
+      const rowsLanded = () => {};
       let listening = false;
       ${cut("async function refreshSheet(", "\n  }\n")}
       return () => {
@@ -1462,7 +1464,7 @@ describe("a sheet still being parsed when first read fills in as the engine repo
     };
     const s = { active: 0, client, rows: ["r1"], filters: new Map(), latest: { sheet: 1 }, reads, heard };
     const listen = refillOf({
-      proj: { client: () => s.client },
+      proj: { client: () => s.client, opened: () => null },
       active: () => s.active,
       rowsMost: () => 200,
       setRows: (rows) => (s.rows = rows),

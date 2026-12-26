@@ -2,7 +2,7 @@
    prefix .um-int-, on the kit's tokens (unified.css) and the Settings ledger's own classes (settings2.css: .us-*).
    Colour, type and radius come from the tokens; every gap is one of 4, 8, 12, 16, 24, 28, 32. Nothing here draws a
    status dot, a brand mark, a mid-dot or a second raised surface: a state is a word. Targets are 32px with a fine
-   pointer and 44px with a finger; a field's type is 16px on the phone, so the page does not zoom; nothing scrolls
+   pointer and 44px with a finger; nothing scrolls
    sideways at 390. The page's column is the ledger's own (.us-col, the lab's .u-col). */
 
 
@@ -1224,16 +1224,12 @@ html[data-u-at="phone"] .um-int-setup .um-secret-box {
   flex: 1 1 auto;
 }
 
-/* Any finger: 44px targets for the controls this sheet adds (its choices are the kit's, a finger's already); 16px in the
-   fields on a phone (no zoom). */
+/* Any finger: 44px targets for the controls this sheet adds (its choices are the kit's, a finger's already). */
 @media (pointer: coarse) {
   .um-int-sheet .u-sheet-f > .u-btn,
   .um-int-setup .us-row .u-btn {
     min-height: 44px;
   }
-}
-html[data-u-at="phone"] .um-int-sheet :is(input, textarea, select) {
-  font-size: 16px;
 }
 
 /* Every integration sheet's body (the access, routine and wallet sheets'): the foot is its own row, and the body keeps
@@ -1999,7 +1995,7 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
   min-width: 0;
 }
 
-/* ── any finger: 44px targets; the phone: 16px fields ─────────────────────────────────────────────────────── */
+/* ── any finger: 44px targets ─────────────────────────────────────────────────────────────────────────────── */
 @media (pointer: coarse) {
   /* The search's Clear: a 44px target around its mark, the field's height kept. */
   html[data-u-at] .um-int-top .u-search-x {
@@ -2045,9 +2041,6 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
   .um-int-rqp :is(.akv-bk, .ask-src) {
     min-height: 44px;
   }
-}
-html[data-u-at="phone"] :is(.um-int-setup, .um-int-add, .um-int-top) :is(input, textarea, select) {
-  font-size: 16px;
 }
 :is(.um-int-setup, .um-int-add, .um-int-found, .um-int-browse, .um-int-conn) {
   min-width: 0;

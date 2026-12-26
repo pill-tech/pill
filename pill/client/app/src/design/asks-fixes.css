@@ -89,9 +89,8 @@
 /* Nor on a short screen (a phone on its side, 844x390, wider than the phone's layout): with its comment open the sticky
    bar grew taller than the thread's scroller and covered the script whole. In the flow it covers nothing. */
 @media (max-height:560px){.bd .ask-scp .akb{position:static;border-radius:var(--u-r-panel)}}
-/* Under a finger its words are 16px (app.css, so iOS never zooms); its placeholder stays the interface's 13, as the kit's
-   one-line fields' (unified.css): at 16 it took two lines on a phone, and the empty comment stood half as tall again. */
-@media (pointer:coarse){.anote>textarea{min-height:44px;padding-block:12px}.anote>textarea::placeholder{font:var(--u-t-ui)}}
+/* Under a finger it is the finger's 44px tall; its words, typed or not, stay the interface's 13 (app.css). */
+@media (pointer:coarse){.anote>textarea{min-height:44px;padding-block:12px}}
 .phn .anote>textarea{min-height:44px;padding-block:12px}
 /* On the phone its three 44px buttons stand side by side with no room between them, and its words start 12 in, as a model
    chip's do: on a 390px phone's card the placeholder (167px) has 170, where it had 156 and took a second line. */

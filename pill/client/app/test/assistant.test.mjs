@@ -2154,7 +2154,7 @@ function partsFit(m, what) {
   assert.ok(m.seg.r <= m.bodyRight + 0.5, `${what}: the control inside the sheet's rail (${m.seg.r} > ${m.bodyRight})`);
   assert.ok(m.bodyOver <= 0 && m.pageOver <= 0, `${what}: nothing sideways (body ${m.bodyOver}, page ${m.pageOver})`);
 }
-/** The handle field's placeholder as drawn, in the field's own type (a touch screen's 16px): its width and the room. */
+/** The handle field's placeholder as drawn, in the field's own type: its width and the room. */
 const PLACEHOLDER_FIT = `(() => {
   const i = document.querySelector('.apd input[name=handle]'), cs = getComputedStyle(i), s = document.createElement('span');
   for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch', 'letterSpacing', 'fontFeatureSettings', 'fontVariationSettings']) s.style[k] = cs[k];
@@ -2237,10 +2237,10 @@ test("Pre-approve to a finger, iPad to a narrow phone: no channel's name cut to 
         if (width >= 390) assert.equal(rowsOf(four).length, 1, `${mode} ${width}: four channels share one row`);
         rowsFill(four, `${mode} ${width} four channels`);
         assert.ok(four.parts.every((p) => p.part.b - p.part.t >= 44 - 0.5), `${mode} ${width}: 44px parts`);
-        // iMessage's handle: the example whole in the field, at a touch screen's 16px.
+        // iMessage's handle: the example whole in the field, in its own type under a finger.
         const fit = await app.run(PLACEHOLDER_FIT);
         assert.equal(fit.placeholder, "+1 202 555 0100 or Apple ID");
-        assert.equal(fit.fontSize, "16px", `${mode} ${width}: a finger's field is 16px`);
+        assert.equal(fit.fontSize, "13px", `${mode} ${width}: a finger's field keeps the interface's type`);
         assert.ok(fit.need <= fit.room, `${mode} ${width}: the example fits its field (${fit.need} > ${fit.room})`);
         // Choosing a part never moves a part: each holds its name's room at the chosen weight.
         await app.run(`document.querySelectorAll('.apd .aseg[aria-labelledby=ap-ll] > [data-slot=segmented-control-item]')[2].click()`);

@@ -2274,6 +2274,7 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
       refusalText: (ref) => ref.message,
       setDraft: () => undefined,
       setInline: () => undefined,
+      setKept: () => undefined,
       setInvalid: () => undefined,
       endCellFx: () => undefined,
       gridKeepsFocus: () => false,

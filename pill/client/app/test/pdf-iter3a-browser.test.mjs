@@ -943,7 +943,7 @@ describe("Iter 3A PDF Acrobat parity in Chrome (a mouse)", { skip: RUN }, () => 
 });
 
 describe("Iter 3A PDF form under a finger (a phone)", { skip: RUN }, () => {
-  test("a small field opens the foot's sheet in the tap: focused at 16px, Prev and Next, Done; Escape keeps the field", async () => {
+  test("a small field opens the foot's sheet in the tap: focused, Prev and Next, Done; Escape keeps the field", async () => {
     const h = await harness(COARSE_FLAGS);
     const { page } = h;
     try {
@@ -972,7 +972,7 @@ describe("Iter 3A PDF form under a finger (a phone)", { skip: RUN }, () => {
       await page.until(`document.querySelectorAll('.pdfe-overlay [data-field="plan"] input')[0].checked`);
       assert.equal(await page.run(`document.querySelector('[data-field="agree"] input').checked`), true, "the checkbox stays as it was");
 
-      // The name: tapped, the sheet is up with its field focused, at 16px. A step staged just before (Premium, still on its
+      // The name: tapped, the sheet is up with its field focused. A step staged just before (Premium, still on its
       // way to the engine) never writes the field's old value back over what is typed.
       const premium = await page.run(`(() => { const r = document.querySelectorAll('.pdfe-overlay [data-field="plan"]')[1].getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
       await page.click(premium);
@@ -985,7 +985,7 @@ describe("Iter 3A PDF form under a finger (a phone)", { skip: RUN }, () => {
       })()`);
       assert.equal(sheet.name, "Name");
       assert.equal(sheet.count, "1 / 3");
-      assert.equal(sheet.font, "16px", "iOS never zooms the page into it");
+      assert.equal(sheet.font, "13px", "in the interface's own type");
       assert.ok(sheet.ih >= 43.5);
       assert.ok(sheet.left >= -0.5 && sheet.right <= sheet.vw + 0.5 && sheet.bottom <= sheet.vh + 0.5, `inside the screen: ${J(sheet)}`);
       assert.equal(sheet.editing, true, "the field on the page is marked while it is filled");

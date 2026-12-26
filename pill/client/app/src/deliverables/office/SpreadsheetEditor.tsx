@@ -50,7 +50,7 @@ import type { OfficeEditorProps } from "./officeEditor";
 import { OFFICE_FONT_CHOICES } from "./officeFonts";
 import { addSheetOps, cellInputOps, cellStyleOps, hexColor, nextSheetName, renameSheetOps, sheetNameProblem } from "./officeOps";
 import type { CellStyle, OfficePatch } from "./officeTypes";
-import { GRID_COLS_MOST, cellIndex, cellInput, cellStyle, gridExtent, gridFit, isBold, sheetMarkers, sheetOutline, standsLeft, standsRight, styleText, type EngineCell, type EngineRow } from "./sheetModel";
+import { GRID_COLS_MOST, cellIndex, cellInput, cellStyle, gridExtent, gridFit, isBold, keptIn, sheetMarkers, sheetOutline, standsLeft, standsRight, styleText, type EngineCell, type EngineRow } from "./sheetModel";
 import {
   BORDER_PRESETS,
   SHEET_FONT_SIZES,
@@ -519,10 +519,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const name = untrack(sheets).find((s) => s.index === index)?.name;
     if (name) setActiveName(name);
     await c.call("xlsx.load", index);
+    const from = untrack(proj.opened);
     const block = await c.call("xlsx.block", index, 0, untrack(rowsMost) - 1);
     if (token !== latest.sheet || proj.client() !== c) return false;
     setRows(block.rows as unknown as EngineRow[]);
     rowsDrawn(index);
+    rowsLanded(from, block.complete);
     props.onOutlineChange?.(sheetOutline(untrack(sheets), index));
     return true;
   }
@@ -532,10 +534,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const c = proj.client();
     if (!c || index !== untrack(active)) return;
     const token = ++latest.sheet;
+    const from = untrack(proj.opened);
     const block = await c.call("xlsx.block", index, 0, untrack(rowsMost) - 1);
     if (token !== latest.sheet || proj.client() !== c) return;
     setRows(block.rows as unknown as EngineRow[]);
     rowsDrawn(index);
+    rowsLanded(from, block.complete);
   }
 
   /** Opens bytes in the engine and draws the sheet in view; false when a newer open overtook it. */
@@ -604,6 +608,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       void (async () => {
         if (!(await draw(view.bytes, turn))) return;
         if (!wantsProjection(view)) {
+          viewOpened(view.bytes, view.bytes);
           // An editable workbook with formulas: IronCalc starts now, so the first edit never waits for its module.
           if (!props.compact && untrack(props.api.canEdit)) bridge.warm(view);
           return;
@@ -611,6 +616,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         // A view that will not be edited here (a card, Compare, an old revision) ends its worker once drawn.
         const fresh = await bridge.project(view, { release: props.compact || !untrack(props.api.canEdit) });
         if (fresh && turn === latest.view) await draw(fresh.bytes, turn);
+        if (turn === latest.view) viewOpened(view.bytes, fresh?.bytes ?? view.bytes);
       })().catch(fail);
     },
   );
@@ -626,6 +632,47 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   // ------------------------------------------------------------------------------------------------- the grid
 
   const cells = createMemo(() => cellIndex(rows()));
+  /**
+   * The cell being typed in, as it was drawn when its editor opened, and drawn so until it closes. A pause saves the
+   * words typed so far into the cell (`draftStage`): drawn with them, its column would grow and its words change sides
+   * under the keys. After Escape it is kept until what the cell held is drawn again (`letKeptGo`), so the words saved
+   * meanwhile never show.
+   */
+  const [kept, setKept] = createSignal<{ sheet: number; r: number; c: number; cell: EngineCell | undefined } | null>(null, { ownedWrite: true });
+  /** Escape's text is written back: the kept cell goes once the rows holding it are drawn. */
+  let keptDue = false;
+  /** The view last opened in the engine, and the bytes opened for it (with its formulas' results, where it has any). */
+  let openedView: { view: Uint8Array; bytes: Uint8Array } | null = null;
+  /** The bytes the rows drawn were read from, all of them in. */
+  let rowsFrom: Uint8Array | null = null;
+  function keepDrawn(r: number, c: number) {
+    keptDue = false;
+    const index = untrack(active);
+    const k = untrack(kept);
+    // Opened again before it was let go: what is drawn is what was kept.
+    if (k && k.sheet === index && k.r === r && k.c === c) return;
+    setKept({ sheet: index, r, c, cell: untrack(() => cellAt(r, c)) });
+  }
+  function letKeptGo() {
+    // The view opened is not its rows drawn: `loadSheet` gives way to a newer read of them, still on its way.
+    if (!keptDue || openedView?.view !== untrack(props.api.view).bytes || rowsFrom !== openedView.bytes) return;
+    keptDue = false;
+    setKept(null);
+  }
+  function viewOpened(view: Uint8Array, bytes: Uint8Array) {
+    openedView = { view, bytes };
+    letKeptGo();
+  }
+  function rowsLanded(from: Uint8Array | null, complete: boolean) {
+    rowsFrom = complete ? from : null;
+    letKeptGo();
+  }
+  /** A row's cells as they are drawn: as the engine gives them, but the kept one. */
+  const cellsOf = (r: number) => {
+    const row = cells().get(r);
+    const k = kept();
+    return k && k.r === r && k.sheet === active() ? keptIn(row, k.c, k.cell) : row;
+  };
   // Edge to edge (Iter 1.6): the grid draws at least as many default columns and rows as fill its scroller at the zoom
   // in force, so the paper meets the canvas's right and bottom edges; empty cells past the data are cells like any other.
   const [gridEl, setGridEl] = createSignal<HTMLTableElement | null>(null, { ownedWrite: true });
@@ -1034,6 +1081,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     }
     opening = null;
     stagedWhileOpen = false;
+    keepDrawn(r, c);
     cd.start(r, c, first);
     askAgain();
     drawDraft();
@@ -1045,7 +1093,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     endCellFx();
     const done = cd.close();
     drawDraft();
-    return done ? commitAt(done.r, done.c, done.text) : Promise.resolve(false);
+    if (!done) return Promise.resolve(false);
+    setKept(null);
+    return commitAt(done.r, done.c, done.text);
   }
 
   /**
@@ -1068,7 +1118,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     drawDraft();
     // The pause had saved newer words: the cell is written back to what it held when editing began (Step 4b P2-C). Only
     // when a pause did save while this editor was open: never a value read for another cell.
-    if (at?.restore !== undefined && stagedWhileOpen) void commitAt(at.r, at.c, at.restore);
+    if (at?.restore !== undefined && stagedWhileOpen) {
+      const mine = untrack(kept);
+      void commitAt(at.r, at.c, at.restore).then((ok) => {
+        // Opened again meanwhile, or another cell was: kept for that editor now.
+        if (cd.open || untrack(kept) !== mine) return;
+        if (!ok) return void setKept(null);
+        keptDue = true;
+        letKeptGo();
+      });
+    } else if (at) setKept(null);
     stagedWhileOpen = false;
     if (at) focusGridCell(at.r, at.c);
   }
@@ -4357,7 +4416,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     },
                     { equals: sameMarks },
                   );
-                  const rowCells = createMemo(() => cells().get(r), { equals: sameRowCells });
+                  const rowCells = createMemo(() => cellsOf(r), { equals: sameRowCells });
                   return (
                     <tr data-r={r}>
                       <th
@@ -4404,7 +4463,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 aria-selected={inSel() ? "true" : "false"}
                                 aria-invalid={badHere() ? "true" : undefined}
                                 aria-haspopup={listHere() ? "menu" : undefined}
-                                class={{ "is-num": standsRight(cell(), cell() ? styles()[cell()![2]] : undefined), "has-note": here().length > 0, "is-noted": here().some((n) => n.id === props.selectedNoteId), "is-editing": editingHere(), "has-list": listHere(), "has-list-rule": here().length > 0 && notedLists().has(`${r}:${c}`) && !sheetSizes()?.cols.has(c), "is-left": here().length > 0 && standsLeft(cell(), cell() ? styles()[cell()![2]] : undefined), "has-fill": cornerHere(), "is-fill-preview": previewHere(), "dlv-ss-fill-preview": previewHere(), "is-invalid": badHere() }}
+                                class={{ "is-num": standsRight(cell(), cell() ? styles()[cell()![2]] : undefined), "has-note": here().length > 0, "is-noted": here().some((n) => n.id === props.selectedNoteId), "is-editing": editingHere(), "has-list": marks().l === c, "has-list-rule": here().length > 0 && notedLists().has(`${r}:${c}`) && !sheetSizes()?.cols.has(c), "is-left": here().length > 0 && standsLeft(cell(), cell() ? styles()[cell()![2]] : undefined), "has-fill": cornerHere(), "is-fill-preview": previewHere(), "dlv-ss-fill-preview": previewHere(), "is-invalid": badHere() }}
                                 data-clip={clipEdges(r, c)}
                                 style={styleText(cellStyle(cell() ? styles()[cell()![2]] : undefined))}
                                 onMouseDown={(e) => {
@@ -4412,7 +4471,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                   if (fillDrag) return;
                                   // A formula being typed takes the cell as a reference (Iter 3B) instead of committing.
                                   if (e.button === 0 && !editingHere() && pickRef(r, c, e)) return;
-                                  if (e.button !== 0 || editingHere()) return;
+                                  if (editingHere()) {
+                                    // A press on the cell round the editor keeps the caret in it, never commits it.
+                                    if (!(e.target as Element).closest(".dlv-cell-input,.dlv-ss-hint")) e.preventDefault();
+                                    return;
+                                  }
+                                  if (e.button !== 0) return;
                                   // No browser text selection across the cells (a Shift+click drew one), and none left from
                                   // before (Chromium would paste into it); the cell takes the focus itself, unscrolled, so
                                   // the grid's keys still work.
@@ -4441,16 +4505,14 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 }}
                                 onDblClick={() => startInline(r, c)}
                               >
-                                <Show
-                                  when={editingHere()}
-                                  fallback={
-                                    <span class={alignOf(cell() ? styles()[cell()![2]] : undefined) ? "dlv-cell-v is-aligned" : "dlv-cell-v"} dir={cell() && cell()![3] !== 1 ? "auto" : undefined}>
-                                      {cell()?.[1] ?? ""}
-                                    </span>
-                                  }
-                                >
+                                {/* The words stay in the cell while it is edited, unseen (sheet.css): they hold its column's
+                                    width and its row's height, and say where the editor's line stands over them. */}
+                                <Show when={editingHere()}>
                                   <input
                                     class="dlv-cell-input"
+                                    size={1}
+                                    data-blank={cell()?.[1] ? undefined : ""}
+                                    dir={cell() && cell()![3] !== 1 ? "auto" : undefined}
                                     aria-label={`Edit ${a1Of(r, c)}`}
                                     value={draft()}
                                     ref={(el) => queueMicrotask(() => focusEditor(el, r, c))}
@@ -4495,6 +4557,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                     }}
                                   />
                                 </Show>
+                                <span class={alignOf(cell() ? styles()[cell()![2]] : undefined) ? "dlv-cell-v is-aligned" : "dlv-cell-v"} dir={cell() && cell()![3] !== 1 ? "auto" : undefined}>
+                                  {cell()?.[1] ?? ""}
+                                </span>
                                 <Show when={editingHere() && fxWhere() === "cell" && hints().length > 0}>{hintList()}</Show>
                                 <Show when={here().length > 0 && !editingHere()}>{markerButton(here())}</Show>
                                 <Show when={listHere()}>
@@ -4630,33 +4695,38 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       </button>
                     }
                   >
-                    <input
-                      class="dlv-input dlv-tab-input"
-                      aria-label="Sheet name"
-                      value={renaming()?.text ?? s.name}
-                      maxlength={31}
-                      ref={(el) =>
-                        queueMicrotask(() => {
-                          el.focus();
-                          el.select();
-                        })
-                      }
-                      onInput={(e) => {
-                        const r = renaming();
-                        if (r) setRenaming({ ...r, text: e.currentTarget.value });
-                      }}
-                      onBlur={() => commitRename()}
-                      onKeyDown={(e) => {
-                        if (e.isComposing || e.keyCode === 229) return;
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          commitRename();
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          setRenaming(null);
+                    <span class="dlv-tab dlv-tab-edit">
+                      <span class="dlv-tab-sizer" aria-hidden="true">
+                        {renaming()?.text ?? s.name}
+                      </span>
+                      <input
+                        class="dlv-tab-input"
+                        aria-label="Sheet name"
+                        value={renaming()?.text ?? s.name}
+                        maxlength={31}
+                        ref={(el) =>
+                          queueMicrotask(() => {
+                            el.focus();
+                            el.select();
+                          })
                         }
-                      }}
-                    />
+                        onInput={(e) => {
+                          const r = renaming();
+                          if (r) setRenaming({ ...r, text: e.currentTarget.value });
+                        }}
+                        onBlur={() => commitRename()}
+                        onKeyDown={(e) => {
+                          if (e.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitRename();
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setRenaming(null);
+                          }
+                        }}
+                      />
+                    </span>
                   </Show>
                 )}
               </For>

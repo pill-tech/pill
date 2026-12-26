@@ -39,7 +39,7 @@
    something is typed), the previous and next match, the options. The bottom bar is the Replace row over the keys while
    the file can be edited. Every control is a pill and every field a capsule one flat tone step (--u-panel) off the
    bar's ground, with no outline at all: the caret says where the keys are (design/no-focus-outline.css). Every press is 44px; the fields'
-   words are 16px, so a phone never zooms into them. The
+   words are the interface's own size. The
    editors' own card looks (`.dlv-docfind`, `.dlv-ss-find`, `.dlv-sp-find`, which these parts also carry) are taken off
    here, a step more specific than theirs. Portal's own wrapper, where there is one, is no box of its own. */
 .dlv-bar-find>:not(.dlv-mfind,.dlv-find),.dlv-bottom-find>:not(.dlv-mfind){display:contents}
@@ -47,7 +47,7 @@
 .dlv-mfind.dlv-mfind-top{gap:0;min-height:44px;padding:0}
 .dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-btn{flex:none;width:44px;min-width:44px;height:44px;min-height:44px;padding:0;border-radius:var(--u-r-pill)}
 .dlv-mfind.dlv-mfind-top .dlv-mfind-field{display:flex;align-items:center;flex:1 1 auto;box-sizing:border-box;min-width:0;min-height:40px;margin:0 2px;padding-block:0;padding-inline:14px 12px;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);cursor:text}
-.dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-input{flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;height:38px;min-height:38px;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;outline:0;color:var(--u-text);font:var(--u-t-ui);font-size:16px}
+.dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-input{flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;height:38px;min-height:38px;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;outline:0;color:var(--u-text);font:var(--u-t-ui)}
 .dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-n{flex:none;min-width:0;margin-block:0;margin-inline:8px 0;padding:0;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-n:empty{display:none}
 /* The count reads in its own order (`2 / 8`) on a page that runs right to left, never `8 / 2`. */
@@ -59,13 +59,12 @@
 .dlv-mfind-check{display:inline-grid;place-items:center;flex:none;width:16px;height:16px;color:var(--u-text)}
 .dlv-mfind-check:not([data-checked]) .ic{visibility:hidden}
 .dlv-mfind.dlv-mfind-foot{gap:6px;min-height:50px;padding:4px 10px}
-.dlv-mfind.dlv-mfind-foot .dlv-input.dlv-mfind-by{flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;min-height:44px;margin:0;padding:0 14px;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);box-shadow:none;outline:0;color:var(--u-text);font:var(--u-t-ui);font-size:16px}
+.dlv-mfind.dlv-mfind-foot .dlv-input.dlv-mfind-by{flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;min-height:44px;margin:0;padding:0 14px;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);box-shadow:none;outline:0;color:var(--u-text);font:var(--u-t-ui)}
 .dlv-mfind.dlv-mfind-foot .dlv-btn.dlv-mfind-act{flex:none;min-height:44px;padding:0 16px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);box-shadow:none}
 .dlv-mfind.dlv-mfind-foot .dlv-docfind-kept{flex:none;padding:0 2px}
 /* An empty field's word is the app's (unified.css `.u-input`): the second colour, never the browser's grey (3.7:1 on the
-   panel), in the interface's 13px, as Replace and All beside it, and 1px up on their line: a browser stands it on the
-   line of the 16px that is typed there. */
-.dlv-mfind .dlv-input::placeholder{color:var(--u-text-2);font:var(--u-t-ui);opacity:1;transform:translateY(-1px)}
+   panel), in the type that is typed there, so the first letter typed stands where the word did. */
+.dlv-mfind .dlv-input::placeholder{color:var(--u-text-2);opacity:1}
 /* Replace and All, pressed or with the keys on them: the step a pointer shows, on the face alone (in Light the deeper one,
    as every control's that has a face at rest). */
 html[data-mode="paper"] .dlv .dlv-mfind .dlv-mfind-act{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
@@ -75,7 +74,7 @@ html[data-mode="paper"] .dlv .dlv-mfind .dlv-mfind-act{--dlv-over:color-mix(in s
    and a press on its whole height is the field's. */
 .dlv-mfind-in{display:contents}
 .dlv-mfind.dlv-mfind-top .dlv-tool.dlv-mfind-more{display:none}
-.dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top :is(.dlv-mfind-field,.dlv-input.dlv-mfind-by){flex:1 1 0;box-sizing:border-box;width:auto;min-width:0;height:44px;min-height:44px;margin:0;padding-block:0;padding-inline:12px;border:6px solid transparent;border-radius:var(--u-r-pill);background-color:var(--u-panel);background-clip:padding-box;color:var(--u-text);font:var(--u-t-ui);font-size:16px}
+.dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top :is(.dlv-mfind-field,.dlv-input.dlv-mfind-by){flex:1 1 0;box-sizing:border-box;width:auto;min-width:0;height:44px;min-height:44px;margin:0;padding-block:0;padding-inline:12px;border:6px solid transparent;border-radius:var(--u-r-pill);background-color:var(--u-panel);background-clip:padding-box;color:var(--u-text);font:var(--u-t-ui)}
 .dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top .dlv-mfind-field .dlv-mfind-input{height:32px;min-height:0}
 /* Two fields side by side: the one the keys are in stands a step up, so which of them is typed in is seen at once. */
 .dlv[data-short-wide=true] .dlv-mfind.dlv-mfind-top :is(.dlv-mfind-field,.dlv-input.dlv-mfind-by):focus-within{background-color:color-mix(in srgb,var(--u-text) 6%,var(--u-panel))}

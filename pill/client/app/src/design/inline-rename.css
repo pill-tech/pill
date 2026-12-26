@@ -18,17 +18,15 @@
 .bd .app .col li.trw[data-editing]>.ra.ra.ra.ra{display:none}
 .bd .app.phn .col li.trw>.row-rn{width:calc(100% - 16px);height:44px;margin-inline:8px}
 .bd .app.phn .col .tfl-body li.trw>.row-rn{width:100%;margin-inline:0}
-/* A finger's field keeps the row's own type: app.css sets every field to 16px under a coarse pointer (iOS zooms into a
-   smaller one on focus), which grew a 13px row's words as it opened. Here that zoom cannot happen (index.html's
-   viewport says `maximum-scale=1`), so the row's `--t-ui` wins, `!important` over app.css's own. */
+/* A finger's field: its target's height, the row's own type. */
 @media (pointer:coarse){
-  .bd .app .col li.trw>.row-rn{height:44px;font:var(--t-ui) !important}
+  .bd .app .col li.trw>.row-rn{height:44px}
 }
 /* And in the row's own weight, which says how much of the thread is read (mobile-composer-fixes.css): the name neither
-   thickens nor thins as its field opens. `!important` over the touch rule's whole `font` above. */
-.bd .app .col li.trw:is([data-reading=read],:not([data-reading]))>.row-rn{font-weight:400 !important}
-.bd .app .col li.trw[data-reading=running-new]>.row-rn{font-weight:600 !important}
-.bd .app .col li.trw[data-reading=new]>.row-rn{font-weight:700 !important}
+   thickens nor thins as its field opens. */
+.bd .app .col li.trw:is([data-reading=read],:not([data-reading]))>.row-rn{font-weight:400}
+.bd .app .col li.trw[data-reading=running-new]>.row-rn{font-weight:600}
+.bd .app .col li.trw[data-reading=new]>.row-rn{font-weight:700}
 
 /* A rename the hub refused, under the list it was made in, on the rows' words. */
 .bd .app .col .rn-why{margin:4px var(--side-e) 0;color:var(--fault);font:var(--t-ui);overflow-wrap:anywhere}
@@ -51,11 +49,11 @@
 }
 /* The field in the title's place: the title's type and line, on a capsule 32px high, a control's height. It reaches 3px
    over and under the line, clear of the status line below, and `--rn` past each end of it: 8px, half the pane's 16px
-   gutter, so it stands clear of the pane's edge too. The negative margin takes that room back, so the words and the
-   header stay exactly where they were (no-focus-outline.css: never an outline). It is as wide as its words and grows as
-   they are typed, up to the row; where a field cannot size to its words (`field-sizing`, Safari 26.2 on) it takes the
-   row. */
-.bd .thh #th-title>.th-title-in{--rn:8px;display:block;flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;height:32px;margin-block:-3px;margin-inline:calc(var(--rn) * -1) 0;padding:3px var(--rn);border:0;border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);font:inherit;letter-spacing:inherit;caret-color:var(--text);-webkit-appearance:none;appearance:none}
+   gutter, so it stands clear of the pane's edge too. The negative margin takes that room back at both ends, so the words
+   (a name that fills its row, on a phone, with no room past it) and the header stay exactly where they were
+   (no-focus-outline.css: never an outline). It is as wide as its words and grows as they are typed, up to the row; where
+   a field cannot size to its words (`field-sizing`, Safari 26.2 on) it takes the row. */
+.bd .thh #th-title>.th-title-in{--rn:8px;display:block;flex:1 1 auto;box-sizing:border-box;width:auto;min-width:0;height:32px;margin-block:-3px;margin-inline:calc(var(--rn) * -1);padding:3px var(--rn);border:0;border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);font:inherit;letter-spacing:inherit;caret-color:var(--text);-webkit-appearance:none;appearance:none}
 @supports (field-sizing:content){
   .bd .thh #th-title>.th-title-in{field-sizing:content;flex:0 1 auto;min-width:min(100%,120px)}
 }
@@ -77,14 +75,12 @@
 .bd .app.phn .thh #th-title>.th-title-in{height:44px;margin-block:0;padding-block:0}
 /* A sub-agent's run's title is no button: only its first line's place, on that same middle line. */
 .bd .app.phn .thh #th-run-title>.th-title-btn{padding-top:9px;padding-top:calc((44px - 1lh) / 2)}
-/* The title's own size too (`--t-title`, 18px), never app.css's coarse 16px: no focus zoom past index.html's
-   `maximum-scale=1`. */
 @media (pointer:coarse){
   .bd .thh #th-title>.th-title-btn{display:flex;align-items:flex-start;flex:1 1 auto;box-sizing:border-box;min-height:44px;padding-block:9px;padding-block:calc((44px - 1lh) / 2)}
   .bd .thh #th-title:not(:has(~ .sub>.lk)){margin-bottom:-9px;margin-bottom:calc((1lh - 44px) / 2)}
   .bd .thh #th-title:not(:has(~ .sub>.lk)):has(>.th-title-in)+.sub{visibility:hidden}
   .bd .thh .who>#th-title:has(~ .sub>.lk){margin-bottom:6px}
-  .bd .thh #th-title>.th-title-in{height:44px;margin-block:0;padding-block:0;font-size:inherit !important}
+  .bd .thh #th-title>.th-title-in{height:44px;margin-block:0;padding-block:0}
   .bd .thh #th-run-title>.th-title-btn{padding-top:9px;padding-top:calc((44px - 1lh) / 2)}
 }
 /* A hovering pointer on those frames (an iPad's trackpad, a narrow window's mouse): the ground hugs the words, 3px over

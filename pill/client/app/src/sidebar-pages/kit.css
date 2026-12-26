@@ -42,8 +42,8 @@ html[data-mode="light"] {
   --_cut-hov-f: 4%; --_fault-hov: color-mix(in srgb, var(--u-fault) 80%, var(--u-text));
   color-scheme: light;
 }
-html[data-frame="phone"] { --u-row: 52px; --u-tap: 44px; --u-fs: 15px; --u-fs-input: 16px; }
-html[data-pointer="coarse"] { --u-tap: 44px; --u-fs-input: 16px; }
+html[data-frame="phone"] { --u-row: 52px; --u-tap: 44px; --u-fs: 15px; --u-fs-input: 15px; }
+html[data-pointer="coarse"] { --u-tap: 44px; }
 html[data-pointer="coarse"][data-frame="desk"] { --u-row: 44px; }
 
 /* Base: one vertical scroll container (the document), the ground edge to edge. */
@@ -59,7 +59,7 @@ h2, h3, h4, p, ul, ol, figure { margin: 0; }
 h1 { font: inherit; margin: 0; } /* the host bar owns the Page's title; lint refuses <h1> */
 img, svg, canvas { display: block; max-width: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; }
-/* Every form control, classed or not, is 16px or more on a phone or a touch screen: iOS zooms into anything smaller. */
+/* Every form control, classed or not, is the frame's own type: the app's viewport never scales, so iOS never zooms in. */
 input, select, textarea { font-size: var(--u-fs-input); }
 [hidden] { display: none !important; }
 

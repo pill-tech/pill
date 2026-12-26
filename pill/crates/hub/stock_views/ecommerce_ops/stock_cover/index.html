@@ -210,9 +210,9 @@ body:has(.eo[data-narrow][data-detail]) { display: grid; grid-template-columns: 
   .eo-attn-w > .eo-sep { display: none; }
   .eo-attn-a { margin: 0 0 0 -12px; }
 }
-/* A phone: no side inset, larger words, a thumb's targets and no zoom into a field. */
+/* A phone: no side inset, larger words, a thumb's targets. */
 html[data-frame="phone"] .u-page.eo { --eo-in: 0px; }
-.eo[data-narrow] .u-filterbar-q .u-input { min-height: 44px; font-size: 16px; }
+.eo[data-narrow] .u-filterbar-q .u-input { min-height: 44px; }
 .eo[data-narrow] .eo-sort, .eo[data-narrow] .u-filterbar-clear, .eo[data-narrow] .eo-attn-a > .u-btn { min-height: 44px; }
 html[data-frame="phone"] .eo-tool .u-filterbar-tabs { justify-content: space-between; gap: 8px; font-size: 14px; }
 html[data-frame="phone"] .eo-tool .u-filterbar-tab { gap: 4px; }
@@ -287,7 +287,6 @@ html[data-frame="phone"] .eo-figs .eo-tok { font-size: 12.5px; }
 .sc-rcv-e[data-edited] { font-weight: 600; }
 .sc-add { align-self: flex-start; margin: -4px 0 -6px -12px; }
 .eo[data-narrow] .sc-rcv-e .u-btn, .eo[data-narrow] .sc-qty, .eo[data-narrow] .sc-qty > .u-input, .eo[data-narrow] .sc-add { min-height: 44px; }
-.eo[data-narrow] .sc-qty > .u-input { font-size: 16px; }
 html[data-frame="phone"] .sc-rcv > li { grid-template-columns: minmax(0, 1fr); padding: 12px 0 14px; }
 html[data-frame="phone"] .sc-rcv-e > * { flex: 1 1 0; justify-content: space-between; }
 html[data-frame="phone"] .sc-qty > .u-input { flex: 1 1 auto; width: 0; padding-inline-start: 14px; text-align: start; }

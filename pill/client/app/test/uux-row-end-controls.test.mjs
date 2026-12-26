@@ -6,7 +6,7 @@
 // words and read as disabled; `.pri` and `.danger` said their own ink again but kept the 12px.
 //
 // unified.css now says the ink and type once more at two classes: `.u-btn.u-btn` and `.u-input.u-input` (0,2,0), before
-// the variants that say their own (`.pri`, `.quiet`, `.danger`, `.mono`, the phone's 16px field), and
+// the variants that say their own (`.pri`, `.quiet`, `.danger`, `.mono`, a code field's face), and
 // `:is(.u-row-e, .us-row-e) .chip` (0,2,0); a pressed pill's digits stay tabular at `.u-btn.u-press` (0,2,0), after
 // them. Read from the stylesheets alone, with no page: this file runs where no browser is (the CI's browser-free set).
 // The same rules measured on Settings' own pages are `uux-row-end-controls-live.test.mjs`.
@@ -203,7 +203,7 @@ test("a pressed pill keeps its tabular digits: .u-btn.u-press (0,2,0) after .u-b
   assert.match(read("settings/Form.tsx"), /"u-btn u-press"/);
 });
 
-test(".u-input.u-input says the field's ink and type at (0,2,0); .mono and the phone's 16px come after it and stay theirs", () => {
+test(".u-input.u-input says the field's ink and type at (0,2,0); .mono comes after it and stays its own; the phone's field keeps that type", () => {
   const base = ruleAt(unified, ".u-input");
   const twice = ruleAt(unified, ".u-input.u-input");
   assert.ok(base >= 0 && twice > base);
@@ -212,13 +212,9 @@ test(".u-input.u-input says the field's ink and type at (0,2,0); .mono and the p
   const mono = ruleAt(unified, ".u-input.mono");
   assert.ok(mono > twice, ".u-input.mono comes after it and wins at the same weight");
   assert.equal(decls(bodyAt(unified, mono)).font, "var(--u-t-code)");
-  // The phone's field: `html[data-u-at="phone"] { .u-input { … 16px … } }`, which weighs (0,2,1).
-  const phone = unified.search(/html\[data-u-at="phone"\] \{\s*\.u-input \{\s*padding: 0 16px;\s*font: 500 16px\/22px var\(--u-sans\);/);
-  assert.ok(phone > twice, "the phone's 16px field comes after it");
-  assert.ok(outranks(specificity('html[data-u-at="phone"] .u-input'), specificity(".u-input.u-input")) > 0);
-  // And a finger's field is 16px whatever a rule says (iOS zooms into a smaller one): app.css, !important, on a coarse
-  // pointer.
-  assert.ok(declares(app, FINGER_FIELDS, { "font-size": "16px !important" }, /^@media \(pointer:\s*coarse\)$/), "app.css: a finger's field is 16px !important");
+  // The phone's field takes a wider inset and no type of its own; nor does a finger's (app.css).
+  assert.match(unified, /html\[data-u-at="phone"\] \{\s*\.u-input \{\s*padding: 0 16px;\s*\}/);
+  assert.ok(!declares(app, FINGER_FIELDS, { "font-size": "16px !important" }, /^@media \(pointer:\s*coarse\)$/), "app.css: no 16px floor under a finger");
 });
 
 test("a chip at a row's end takes the button's ink and type at (0,2,0), under a pressed chip's and with its icon its own", () => {

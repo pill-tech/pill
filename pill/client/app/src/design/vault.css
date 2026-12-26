@@ -113,11 +113,6 @@ textarea.vf-in.u-input {
 @media (pointer: coarse) {
   .vf-in.u-input {
     height: 48px;
-    font-size: 16px; /* no zoom on focus (iOS) */
-  }
-  .vf-in.mono {
-    font-size: 16px;
-    letter-spacing: 0;
   }
   .vf-eye.u-ib {
     width: 44px;
@@ -490,10 +485,6 @@ textarea.vf-in.u-input {
 @media (pointer: coarse) {
   .vf-acts > .u-btn {
     min-height: 44px;
-  }
-  /* A code field's placeholder at the size of the others' beside it (unified.css): what is typed stays 16px. */
-  .vf-page .vf-in.mono::placeholder {
-    font: var(--u-t-code);
   }
 }
 
@@ -1504,7 +1495,6 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
   color: var(--u-text);
   font: var(--u-t-ui);
 }
-/* What is typed is 16px on a phone, so that it is not zoomed into; what stands there before is the page's own size. */
 .vt-tf-in::placeholder,
 .vt-add-f .vf-in:not(.mono)::placeholder {
   color: var(--u-text-2);
@@ -1568,9 +1558,6 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
     width: 44px;
     height: 44px;
   }
-}
-html[data-u-at="phone"] .vt-tf-in {
-  font-size: 16px;
 }
 
 /* What is rarely needed, folded under a row that says what it comes to. */

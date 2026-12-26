@@ -401,7 +401,7 @@ test("2. the channel opens, ready reaches the app, and a theme push changes toke
   console.log(`  before ${JSON.stringify(before)}\n  after  ${JSON.stringify(now)}  loads=${s.loads}`);
   assert.equal(now.frame, "phone");
   assert.equal(now.kb, "300px");
-  assert.equal(now.inputPx, "16px", "a bare input is 16px on a phone (no iOS zoom)");
+  assert.equal(now.inputPx, "15px", "a bare input is the phone frame's own type");
   assert.equal(now.mark, "first document", "the same document: no reload");
   assert.equal(s.loads, 2, "the push loaded nothing");
   assert.equal(s.alive, true);

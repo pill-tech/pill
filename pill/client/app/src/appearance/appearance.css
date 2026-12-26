@@ -266,13 +266,6 @@ html[data-u-density] .bd .msgs > :is(.me, .ag, .frm):not(:first-child) {
   margin-top: calc(var(--u-gap-turn) - 12px);
 }
 
-/* What is typed in the composer is read: its own size, and never under 16px under a finger (iOS zooms into less). */
-@media (pointer: coarse) {
-  :is(.comp, .cmp) :is(textarea, .rte, .ed) {
-    font-size: max(16px, var(--u-fr-15, 15px)) !important;
-  }
-}
-
 /* ── The reading width, on a desktop and an iPad ───────────────────────────────────────────────────────────────── */
 
 html[data-u-width="narrow"] {

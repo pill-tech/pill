@@ -11,8 +11,8 @@
 //   - Words selected on the page (a size on all of a paragraph leaves them so, never selected again by the test): one
 //     real click into them opens the box on that first click, its caret at the click; a real press on a button in the
 //     page, and on a note's own marker (which selects its note), leaves them selected.
-//   - Under a finger (a tablet upright, 834×1194, and a phone, 390×844): the box keeps the paragraph's font
-//     and the size its words are drawn at.
+//   - Under a finger (a tablet upright, 834×1194, and a phone, 390×844): the box keeps the paragraph's font and its
+//     size, the 11pt body as well as a 20pt line, and the paragraph its height.
 //
 //   CHROME=… node --test test/docs-edit-box-font-browser.test.mjs
 //

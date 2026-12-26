@@ -189,6 +189,22 @@ export function cellIndex(rows: readonly EngineRow[]): Map<number, Map<number, E
   return out;
 }
 
+/**
+ * A row's cells with the one at `c` drawn as it `was` when its editor opened: its words and their kind (so its column's
+ * width, its row's height and the side it stands on), in the look it has now. The same row while nothing has changed.
+ */
+export function keptIn(row: ReadonlyMap<number, EngineCell> | undefined, c: number, was: EngineCell | undefined): ReadonlyMap<number, EngineCell> | undefined {
+  const now = row?.get(c);
+  if (now === was) return row;
+  const out = new Map(row ?? []);
+  if (was) {
+    const as: EngineCell = [...was];
+    if (now) as[2] = now[2];
+    out.set(c, as);
+  } else out.delete(c);
+  return out;
+}
+
 /** Note markers on one sheet: `"r:c"` → the notes anchored at that cell (top-left of their range). */
 export function sheetMarkers<N extends DeliverableNoteRecord>(notes: readonly N[], sheetName: string, viewing?: DeliverableRevisionId): Map<string, N[]> {
   const out = new Map<string, N[]>();

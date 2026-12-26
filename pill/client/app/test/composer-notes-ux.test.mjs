@@ -292,7 +292,7 @@ test("browser: quotes in the words, a quote's comment in its popover, a file's n
       await app.until(`!!document.querySelector('.icq-pop .nec textarea')`);
       await sleep(200);
       assert.equal(await app.run(`!!document.activeElement?.closest('#msg, .icq-pop textarea')`), false, "no field focused: no keyboard raised by a tap on a quote");
-      assert.equal(await app.run(`getComputedStyle(document.querySelector('.icq-pop .nec textarea')).fontSize`), "16px", "no zoom on focus");
+      assert.equal(await app.run(`getComputedStyle(document.querySelector('.icq-pop .nec textarea')).fontSize`), "15px", "the note's own reading type");
       assert.deepEqual(await app.run(SMALL), [], `quote's popover at ${d.width}`);
       assert.ok((await app.run(OVERFLOW)) <= 0, `nothing past the screen at ${d.width}`);
       await app.run(`${btnText(".icq-pop .nec", "Cancel")}.click()`);

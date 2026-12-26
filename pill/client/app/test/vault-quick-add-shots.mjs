@@ -236,7 +236,7 @@ try {
     if (c.overflow > 0) problems.push(`runs ${c.overflow}px past the screen`);
     if (device.touch && !c.coarse) problems.push("not a coarse pointer");
     if (device.touch && c.small.length) problems.push(`under 44px: ${J(c.small)}`);
-    if (device.touch && c.fieldFont && c.fieldFont !== "16px") problems.push(`the picker's field is ${c.fieldFont}: iOS zooms in`);
+    if (c.fieldFont && c.fieldFont !== "13px") problems.push(`the picker's field is ${c.fieldFont}, not the interface's own type`);
     if (c.square.length) problems.push(`not pills: ${J(c.square)}`);
     if (c.lined.length) problems.push(`drawn with a line: ${J(c.lined)}`);
     if (c.cut.length || c.segOver > 0) problems.push(`words cut: ${J(c.cut)} ${c.segOver}`);

@@ -66,12 +66,12 @@ const CSS = source("deliverables/deliverables.css");
 
 test("N1: a noted text cell's marker steps in past its list button; the cell keeps its room", () => {
   assert.equal(ruleOf(CSS, ".dlv-grid td:not(.is-num).has-list>.dlv-marker.dlv-marker"), "inset-inline-end:24px", "1px + 20px + 3px, as a number's right to left");
-  assert.equal(ruleOf(CSS, ".dlv-grid td:not(.is-num).has-note.has-list:not(.is-editing)"), "padding-inline-end:51px");
+  assert.equal(ruleOf(CSS, ".dlv-grid td:not(.is-num).has-note.has-list"), "padding-inline-end:51px");
   const coarse = coarseBlock(CSS, ".dlv-marker::after{");
   // A finger's: the marker's whole touch area kept clear of the words, never only its badge (#35138 Note 1): from the
   // midpoint 22.5px in, 44 across.
-  assert.match(coarse, /\n {2}\.dlv-grid td:not\(\.is-num\)\.has-note\.has-list:not\(\.is-editing\),\.dlv-grid td:not\(\.is-num\)\.has-note\.has-list-rule:not\(\.is-editing\)\{padding-inline-end:67px\}/, "22.5 + 44, rounded up");
-  assert.match(coarse, /\n {2}:where\(\[dir=rtl\]\) \.dlv-grid td\.is-num\.has-note\.has-list:not\(\.is-editing\),\.dlv-grid td\.is-num\.has-note\.has-list\[dir=rtl\]:not\(\.is-editing\),:where\(\[dir=rtl\]\) \.dlv-grid td\.is-num\.has-note\.has-list-rule:not\(\.is-editing\),\.dlv-grid td\.is-num\.has-note\.has-list-rule\[dir=rtl\]:not\(\.is-editing\)\{padding-left:67px\}/, "a number's right to left, the same");
+  assert.match(coarse, /\n {2}\.dlv-grid td:not\(\.is-num\)\.has-note\.has-list,\.dlv-grid td:not\(\.is-num\)\.has-note\.has-list-rule\{padding-inline-end:67px\}/, "22.5 + 44, rounded up");
+  assert.match(coarse, /\n {2}:where\(\[dir=rtl\]\) \.dlv-grid td\.is-num\.has-note\.has-list,\.dlv-grid td\.is-num\.has-note\.has-list\[dir=rtl\],:where\(\[dir=rtl\]\) \.dlv-grid td\.is-num\.has-note\.has-list-rule,\.dlv-grid td\.is-num\.has-note\.has-list-rule\[dir=rtl\]\{padding-left:67px\}/, "a number's right to left, the same");
   // The list button stays where sheet-po2b.css draws it: 1px in, 20px wide.
   assert.match(ruleOf(source("deliverables/office/css/sheet-po2b.css"), ".dlv-list-btn") ?? "", /inset-inline-end:1px;[\s\S]*inline-size:20px;/);
 });
@@ -81,10 +81,10 @@ test("N1 (#46857 Minor 1): a noted cell with a list rule keeps the button's room
   // rest (`has-list-rule`): the same declarations, in the same rule, so the two never drift apart.
   const pairs = [
     [".dlv-grid td:not(.is-num).has-list>.dlv-marker.dlv-marker", ".dlv-grid td:not(.is-num).has-list-rule>.dlv-marker.dlv-marker"],
-    [".dlv-grid td:not(.is-num).has-note.has-list:not(.is-editing)", ".dlv-grid td:not(.is-num).has-note.has-list-rule:not(.is-editing)"],
+    [".dlv-grid td:not(.is-num).has-note.has-list", ".dlv-grid td:not(.is-num).has-note.has-list-rule"],
     [":where([dir=rtl]) .dlv-grid td.is-num.has-list>.dlv-marker.dlv-marker", ":where([dir=rtl]) .dlv-grid td.is-num.has-list-rule>.dlv-marker.dlv-marker"],
     [".dlv-grid td.is-num.has-list[dir=rtl]>.dlv-marker.dlv-marker", ".dlv-grid td.is-num.has-list-rule[dir=rtl]>.dlv-marker.dlv-marker"],
-    [":where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list:not(.is-editing)", ":where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule:not(.is-editing)"],
+    [":where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list", ":where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule"],
   ];
   for (const [sel, rest] of pairs) {
     assert.ok(ruleOf(CSS, sel) !== null, sel);
@@ -92,13 +92,13 @@ test("N1 (#46857 Minor 1): a noted cell with a list rule keeps the button's room
   }
   // A number left to right keeps its digits in line with the unnoted numbers under it at rest: no end room for it. The
   // 18px its button takes there (24 less the cell's 6) stands on its marker's side until then: the same room in all.
-  assert.equal(ruleOf(CSS, ".dlv-grid td.is-num.has-note.has-list-rule:not(.is-editing)"), null);
-  const atRest = ".has-note.has-list-rule:where(:not(.has-list)):not(.is-editing)";
+  assert.equal(ruleOf(CSS, ".dlv-grid td.is-num.has-note.has-list-rule"), null);
+  const atRest = ".has-note.has-list-rule:where(:not(.has-list))";
   assert.equal(ruleOf(CSS, `.dlv-grid td.is-num${atRest}`), "padding-left:48px", "30 + 18");
   const coarse = coarseBlock(CSS, ".dlv-marker::after{");
   const own = coarse.indexOf(`\n  .dlv-grid td.is-num${atRest}{padding-left:57px}`), colA = coarse.indexOf(`\n  .dlv-grid :where(tbody th)+td.is-num${atRest}{padding-left:62px}`);
   assert.ok(own >= 0 && colA > own, "a finger's: 39 + 18, column A's 44 + 18");
-  assert.ok(coarse.indexOf(":where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule:not(.is-editing)") > colA, "right to left, its 67 (the same weight) over them");
+  assert.ok(coarse.indexOf(":where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule") > colA, "right to left, its 67 (the same weight) over them");
   assert.ok(coarse.includes(".dlv-grid td:not(.is-num).has-list-rule>.dlv-marker::after,"), "a finger's: the marker's area from the midpoint in, at rest too");
   // The editor draws it on a noted cell whose rule it read for the sheet in view, never on a sheet with no notes.
   const src = source("deliverables/office/SpreadsheetEditor.tsx");
@@ -108,26 +108,29 @@ test("N1 (#46857 Minor 1): a noted cell with a list rule keeps the button's room
   assert.match(src, /const keys = typable\(\) && proj\.client\(\) \? \[\.\.\.markers\(\)\.keys\(\)\]\.sort\(\)\.join\(","\) : "";\n\s+return keys \? `\$\{proj\.version\(\)\}\|\$\{active\(\)\}\|\$\{keys\}` : "";/, "no notes or no engine, no ask");
   assert.doesNotMatch(src, /sheetLoads/i);
   assert.match(src, /if \(token !== latest\.notedLists \|\| proj\.client\(\) !== cl\) return;/, "an older load's answer dropped");
-  // The button itself is still drawn only on the selected cell.
-  assert.match(src, /"has-list": listHere\(\)/);
+  // The button itself is still drawn only on the selected cell, and not while it is typed in; its room stays then, so the
+  // column does not move as the editor opens.
+  assert.match(src, /const listHere = \(\) => marks\(\)\.l === c && !editingHere\(\);/);
+  assert.match(src, /<Show when=\{listHere\(\)\}>/);
+  assert.match(src, /"has-list": marks\(\)\.l === c,/);
 });
 
 test("R1 (#46857 Minor 3): right to left, a cell aligned left keeps its marker at the right corner, clear of its words", () => {
   const L = ':is(.is-left,[style*="text-align:left"],[style*="text-align: left"])';
   assert.equal(ruleOf(CSS, `:where([dir=rtl]) .dlv-grid td:not(.is-num)${L}>.dlv-marker.dlv-marker`), "inset-inline:auto;right:3px");
   assert.equal(ruleOf(CSS, `.dlv-grid td[dir=rtl]:not(.is-num)${L}>.dlv-marker.dlv-marker`), "inset-inline:auto;right:3px");
-  assert.equal(ruleOf(CSS, `:where([dir=rtl]) .dlv-grid td:not(.is-num)${L}.has-note:not(.is-editing)`), "padding-left:6px;padding-right:30px");
-  assert.equal(ruleOf(CSS, `:where([dir=rtl]) .dlv-grid td:not(.is-num)${L}.has-note.has-list:not(.is-editing)`), "padding-left:24px", "the list button keeps its own corner");
+  assert.equal(ruleOf(CSS, `:where([dir=rtl]) .dlv-grid td:not(.is-num)${L}.has-note`), "padding-left:6px;padding-right:30px");
+  assert.equal(ruleOf(CSS, `:where([dir=rtl]) .dlv-grid td:not(.is-num)${L}.has-note.has-list`), "padding-left:24px", "the list button keeps its own corner");
   // At rest, the button's 18px on the marker's side: the words level with their unnoted neighbours', the same room in all.
-  const atRest = ".has-note.has-list-rule:where(:not(.has-list)):not(.is-editing)";
+  const atRest = ".has-note.has-list-rule:where(:not(.has-list))";
   for (const sel of [`:where([dir=rtl]) .dlv-grid td:not(.is-num)${L}${atRest}`, `.dlv-grid td[dir=rtl]:not(.is-num)${L}${atRest}`]) assert.equal(ruleOf(CSS, sel), "padding-left:6px;padding-right:48px", sel);
   // After the list cell's rules it overrides (the same weight).
   const flat = noComments(CSS);
   assert.ok(flat.indexOf(`:where([dir=rtl]) .dlv-grid td:not(.is-num)${L}>.dlv-marker.dlv-marker`) > flat.indexOf(".dlv-grid td:not(.is-num).has-list>.dlv-marker.dlv-marker"));
   const coarse = coarseBlock(CSS, ".dlv-marker::after{");
-  assert.ok(coarse.includes(`:where([dir=rtl]) .dlv-grid td:not(.is-num)${L}.has-note:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num)${L}.has-note:not(.is-editing){padding-right:39px}`), "a finger's: 3 + 14 + 22");
+  assert.ok(coarse.includes(`:where([dir=rtl]) .dlv-grid td:not(.is-num)${L}.has-note,.dlv-grid td[dir=rtl]:not(.is-num)${L}.has-note{padding-right:39px}`), "a finger's: 3 + 14 + 22");
   assert.ok(coarse.includes(`:where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num)${L}>.dlv-marker::after{inset:50% -3px auto auto;transform:translateY(-50%)}`), "column A's: from the cell's own right edge, beside the row head");
-  assert.ok(coarse.includes(`:where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num)${L}.has-note:not(.is-editing){padding-right:44px}`));
+  assert.ok(coarse.includes(`:where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num)${L}.has-note{padding-right:44px}`));
   assert.ok(coarse.includes(`.dlv-grid td[dir=rtl]:not(.is-num)${L}${atRest}{padding-right:57px}`), "39 + 18");
   assert.ok(coarse.includes(`:where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num)${L}${atRest}{padding-right:62px}`), "44 + 18");
 });
@@ -165,9 +168,12 @@ test("V1 (#46857 Minor 4): a cell's words stand at its bottom unless its format 
   for (const a of ["flex-end", "flex-start", undefined]) assert.equal(sheet.cellStyle({ alignItems: a, whiteSpace: "pre-wrap" })["--cell-foot"], "1px", `wrapped, ${a}`);
   assert.equal(sheet.cellStyle({ alignItems: "flex-end", whiteSpace: "nowrap" })["--cell-foot"], undefined);
   assert.ok(source("deliverables/office/SpreadsheetEditor.tsx").includes('tr[data-r="${r}"]>*{${sizeStyle(undefined, h)}--cell-foot:1px}`'));
-  // Never an inline padding, which would beat the 0 of a cell being edited: a strip under its editor (#55880 Minor 4).
+  // Never an inline padding, which would beat a row's own height's 1px (`sizeCss`).
   for (const css of [{ alignItems: "flex-start" }, { alignItems: "center" }, { whiteSpace: "pre-wrap" }]) assert.doesNotMatch(sheet.styleText(sheet.cellStyle(css)), /padding/);
-  assert.match(ruleOf(source("deliverables/office/css/sheet.css"), ".dlv-grid td.is-editing") ?? "", /^padding:0;/);
+  // A cell being edited keeps the padding it has at rest, so neither its column nor its row moves; its editor lies over
+  // the words, out of the flow (itm_01MAJC7TCGEV6HH7WQBFRSDVWY).
+  assert.doesNotMatch(ruleOf(source("deliverables/office/css/sheet.css"), ".dlv-grid td.is-editing") ?? "padding", /padding/);
+  assert.match(ruleOf(source("deliverables/office/css/sheet.css"), ".dlv-cell-input") ?? "", /^position:absolute;/);
   assert.equal(model.valignOfFile({}), "bottom");
   assert.equal(model.CLEAR_FORMAT.vertical, "bottom");
   // An alignment in the engine's own case is written as CSS matches it (the right-to-left rules read it).
@@ -198,11 +204,11 @@ test("M2: column A's number under a finger: its marker's touch area starts at th
   assert.ok(rtl > ltr, "right to left, the row head stands at the other side: the centred area again");
   // Its digits start past the area (44px), a centred one's past its own (39px): never a press on the words for the
   // marker (#35138 Note 1). Right to left, centred again.
-  assert.match(coarse, /\n {2}\.dlv-grid td\.has-note:not\(\.is-editing\)\{padding-inline-end:39px\}/, "3 + 14 + 22");
-  assert.match(coarse, /\n {2}\.dlv-grid td\.is-num\.has-note:not\(\.is-editing\)\{padding-left:39px\}/);
-  const col = coarse.indexOf("\n  .dlv-grid tbody th+td.is-num.has-note:not(.is-editing){padding-left:44px}");
-  const colRtl = coarse.indexOf("\n  :where([dir=rtl]) .dlv-grid tbody th+td.is-num.has-note:not(.is-editing){padding-left:39px}");
-  assert.ok(col > coarse.indexOf("\n  .dlv-grid td.is-num.has-note:not(.is-editing){padding-left:39px}") && colRtl > col, "column A's 44px over a number's 39, right to left's 39 over it");
+  assert.match(coarse, /\n {2}\.dlv-grid td\.has-note\{padding-inline-end:39px\}/, "3 + 14 + 22");
+  assert.match(coarse, /\n {2}\.dlv-grid td\.is-num\.has-note\{padding-left:39px\}/);
+  const col = coarse.indexOf("\n  .dlv-grid tbody th+td.is-num.has-note{padding-left:44px}");
+  const colRtl = coarse.indexOf("\n  :where([dir=rtl]) .dlv-grid tbody th+td.is-num.has-note{padding-left:39px}");
+  assert.ok(col > coarse.indexOf("\n  .dlv-grid td.is-num.has-note{padding-left:39px}") && colRtl > col, "column A's 44px over a number's 39, right to left's 39 over it");
   // The row head still lies over a marker (z-index 3 over 2): the area stays clear of it instead.
   assert.match(coarse, /\.dlv-grid th,\.dlv-grid tbody th\{z-index:3\}/);
 });

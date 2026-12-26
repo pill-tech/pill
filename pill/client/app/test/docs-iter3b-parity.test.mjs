@@ -572,7 +572,7 @@ describe("Iter 3B · the view, read as source", () => {
     // A finger's 44px under a coarse pointer; a soft panel with pills in it.
     const coarse = css.slice(css.indexOf("@media (pointer:coarse){\n  .dlv-docfind"));
     assert.match(coarse, /\.dlv-docfind \.dlv-tool\.is-icon\{width:44px;min-width:44px;min-height:44px\}/);
-    assert.match(coarse, /\.dlv-docfind \.dlv-docfind-input\{min-height:44px;font-size:16px\}/);
+    assert.match(coarse, /\.dlv-docfind \.dlv-docfind-input\{min-height:44px\}/);
     const ours = css.slice(css.indexOf("Find and replace (Iter 3B)"));
     assert.match(ours, /\.dlv-docfind\{[^}]*border-radius:var\(--u-r-window\)/);
     for (const m of ours.matchAll(/([^{}]*):focus(?!-visible)[^{]*\{/g)) assert.fail(`a focus ring off :focus-visible: ${m[0]}`);
@@ -590,9 +590,12 @@ describe("Iter 3B · the view, read as source", () => {
     for (const m of css.matchAll(/([^{}]*:focus[^{]*)\{([^}]*)\}/g)) assert.doesNotMatch(m[2], /box-shadow/, m[1]);
     // The words found keep their own ink (Dark or Light, the paper is white): no colour set on the soft mark.
     assert.equal(rule("::highlight(dlv-docfind)"), "background-color:#FCE8B2");
-    // One frame for a cell being typed in, on its box; one ground for it.
-    assert.equal(rule(".dlv-office-doc .dlv-doc-table td.is-editing"), "padding:0");
-    assert.match(rule(".dlv-office-cell-edit"), /background:var\(--doc-edit\);/, "the paragraph box's own ground");
+    // One frame for a cell being typed in and one ground, the cell's own; its padding stays, so it never moves, and the
+    // box lies over its words out of the flow.
+    assert.equal(rule(".dlv-office-doc .dlv-doc-table td.is-editing"), "position:relative;background:var(--doc-edit);box-shadow:inset 0 0 0 2px var(--doc-cell-at)");
+    assert.match(css, /--doc-edit:#EDF2FA;/, "the paragraph box's own ground");
+    assert.match(rule(".dlv-office-cell-edit"), /^position:absolute;inset-inline:0;[^}]*height:1lh;/);
+    assert.equal(rule(".dlv-office-cell-hold"), "visibility:hidden");
     assert.doesNotMatch(css, /#F7F9FD/i);
     assert.match(src, /<IconTool icon="i-upc" label=\{DOCS_WORDS\.prevMatch\}/);
     assert.match(src, /<IconTool icon="i-down" label=\{DOCS_WORDS\.nextMatch\}/);

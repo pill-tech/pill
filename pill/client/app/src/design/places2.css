@@ -417,7 +417,7 @@ html[data-u-at="phone"] .plc2 .pdef .pdefs .ptk select{height:44px}
 
 /* Mobile selectors (waves/active #19458, Part B): on the phone Where new runs start is one ledger row, as a Settings
    choice is (LChoice's `.us-pick`): the choice in the interface's words on the ground at the row's start, its chevron at
-   the row's end, the native select the whole row under the finger (its 16px words unpainted, r5c-polish.css). Why a
+   the row's end, the native select the whole row under the finger (its words unpainted, r5c-polish.css). Why a
    target can't take a run stays under the row. The desktop keeps its pill. */
 html[data-u-at="phone"] .plc2 .pdef>.pdefr{min-height:var(--u-row);padding:0}
 html[data-u-at="phone"] .plc2 .pdef .pdefs .sel.pd-sel.pd-sel.pd-sel>select{height:44px;border-block-width:0;border-radius:0;background:transparent;padding-inline:0 28px}

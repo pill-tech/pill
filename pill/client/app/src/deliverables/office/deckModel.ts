@@ -3,7 +3,8 @@
 // each shape on the canvas takes (moving, resizing, styling, deleting), the geometry of a drag or a resize by one of
 // eight handles, the snap guides, the filmstrip's titles and where a dragged slide drops. Tested with no page.
 
-import { EMU_PER_INCH, hexColor, imageFitEmu, isRtlText, shapeById, shapeColor, shapeStyleOps, shapeTextOps, type EmuBounds } from "./officeOps";
+import { fontStackCss } from "./docModel";
+import { EMU_PER_INCH, EMU_PER_PT, hexColor, imageFitEmu, isRtlText, shapeById, shapeColor, shapeStyleOps, shapeTextOps, type EmuBounds } from "./officeOps";
 import type { FieldSpan, OfficePatch, ParagraphAlignment, RunFormat, ShapePreset, ShapeSelector, ShapeStyle, ShapeSummary, SlideSummary, ZOrder } from "./officeTypes";
 
 /** A slide's size when the deck does not say (16:9, in EMUs). */
@@ -524,6 +525,35 @@ export interface ShapeLook {
 
 /** DrawingML's paragraph alignments (`<a:pPr algn>`), as the editor names them; any other (`dist`, `thaiDist`) is none. */
 const DRAWN_ALIGN: Readonly<Record<string, ParagraphAlignment>> = { l: "left", ctr: "center", r: "right", just: "justify" };
+
+/** The smallest a shape's words are typed in, in CSS pixels: a slide drawn on a phone sets a 14pt line at 5px. */
+export const EDIT_LEAST_PX = 9;
+
+/** How many CSS pixels a point is on a slide drawn `widthPx` wide: 0 before it is measured. */
+export function pxPerPt(widthPx: number, size: SlideSize): number {
+  return widthPx > 0 && size.w > 0 ? widthPx / (size.w / EMU_PER_PT) : 0;
+}
+
+/**
+ * The inline text box's own look, so the words being typed stand as the slide draws them: the size at the slide's scale
+ * (`scale` CSS pixels a point), the weight, slant, face and side the shape's look says, and PowerPoint's own text insets
+ * (0.1in, 0.05in). Only what is known: a size the deck leaves to its theme keeps the sheet's own (deck.css).
+ */
+export function editBoxLook(look: ShapeLook, scale: number): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (look.size_pt && look.size_pt > 0 && scale > 0) {
+    out["font-size"] = `${Math.round(Math.max(EDIT_LEAST_PX, look.size_pt * scale) * 100) / 100}px`;
+    out["line-height"] = "1.2";
+    out["--dlv-od-pad"] = `${Math.round(3.6 * scale * 100) / 100}px ${Math.round(7.2 * scale * 100) / 100}px`;
+  }
+  if (look.bold) out["font-weight"] = "700";
+  if (look.italic) out["font-style"] = "italic";
+  if (look.underline) out["text-decoration"] = "underline";
+  if (look.alignment) out["text-align"] = look.alignment;
+  const face = fontStackCss(look.font_family);
+  if (face) out["font-family"] = face;
+  return out;
+}
 
 type ReadBack = Pick<ShapeSummary, "fill" | "line_color" | "line_width_emu" | "alignment" | "font_family" | "font_size_pt" | "font_color" | "bold" | "italic" | "underline">;
 

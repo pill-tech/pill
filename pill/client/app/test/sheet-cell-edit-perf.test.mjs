@@ -36,7 +36,7 @@ test("each drawn row folds the grid's state to its own marks, kept while they ar
   const rows = rowsBody();
   assert.match(rows, /const marks = createMemo\(\s*\(\): RowMarks => \{/, "a row's marks are one memo");
   assert.match(rows, /\{ equals: sameMarks \}/, "kept while they are the same");
-  assert.match(rows, /const rowCells = createMemo\(\(\) => cells\(\)\.get\(r\), \{ equals: sameRowCells \}\);/, "a row's cells kept while the engine draws them the same");
+  assert.match(rows, /const rowCells = createMemo\(\(\) => cellsOf\(r\), \{ equals: sameRowCells \}\);/, "a row's cells kept while the engine draws them the same");
   for (const read of ["range()", "focusCell()", "inline()", "rule()", "fillCorner()", "invalid()", "fillPreview()"]) assert.ok(rows.slice(0, rows.indexOf("return (")).includes(read), `the row's marks read ${read}`);
 });
 

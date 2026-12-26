@@ -37,9 +37,9 @@ test("2: a note marker outranks `.scr button`, white on #121311; a noted cell ke
   assert.match(source("design/board9c.css"), /\.scr button\{font-family:inherit;color:inherit;cursor:pointer\}/, "the rule this outranks");
   assert.match(marker, /top:2px;inset-inline-end:2px;/, "the end corner, either way the text runs (as the cell's padding)");
   assert.doesNotMatch(marker, /(^|;)right:/);
-  assert.match(ruleOf(css, ".dlv-grid td.has-note:not(.is-editing)") ?? "", /padding-inline-end:30px/, "room for a three-digit number");
+  assert.match(ruleOf(css, ".dlv-grid td.has-note") ?? "", /padding-inline-end:30px/, "room for a three-digit number");
   // A finger's 28px marker: the corner kept for it grows with it.
-  assert.match(noComments(css), /@media \(pointer:coarse\)\{[\s\S]*?\.dlv-marker\.dlv-marker\{min-width:28px;[\s\S]*?\.dlv-grid td\.has-note:not\(\.is-editing\)\{padding-inline-end:39px\}/);
+  assert.match(noComments(css), /@media \(pointer:coarse\)\{[\s\S]*?\.dlv-marker\.dlv-marker\{min-width:28px;[\s\S]*?\.dlv-grid td\.has-note\{padding-inline-end:39px\}/);
   // The draft's hollow marker keeps its own ink over the doubled class (later, the same 0,2,0), and a selected draft
   // takes the selected ring: is-draft and is-selected weigh the same, is-selected comes after (Review 1 P2-1).
   const draft = ruleOf(css, ".dlv-marker.is-draft"), selected = ruleOf(css, ".dlv-marker.is-selected");
@@ -64,15 +64,15 @@ test("2: a note marker outranks `.scr button`, white on #121311; a noted cell ke
   // finger's keeps 4px inside its 28px.
   assert.equal(ruleOf(css, ".dlv-grid td>.dlv-marker.dlv-marker"), "top:calc(50% - 9px);inset-inline-end:3px;padding:0 3px");
   assert.match(noComments(css), /@media \(pointer:coarse\)\{[\s\S]*?\.dlv-grid td>\.dlv-marker\.dlv-marker\{top:calc\(50% - 14px\);padding:0 4px\}/);
-  assert.equal(ruleOf(css, ".dlv-grid td.is-num.has-note:not(.is-editing)"), "padding-inline-end:6px;padding-left:30px");
-  assert.match(noComments(css), /@media \(pointer:coarse\)\{[\s\S]*?\n {2}\.dlv-grid td\.is-num\.has-note:not\(\.is-editing\)\{padding-left:39px\}/);
+  assert.equal(ruleOf(css, ".dlv-grid td.is-num.has-note"), "padding-inline-end:6px;padding-left:30px");
+  assert.match(noComments(css), /@media \(pointer:coarse\)\{[\s\S]*?\n {2}\.dlv-grid td\.is-num\.has-note\{padding-left:39px\}/);
   // A noted number with a list rule keeps the list button's 24px at its end, as an unnoted one does (P2-1), and right
   // to left its marker steps in past the button at the left (M4).
-  assert.equal(ruleOf(css, ".dlv-grid td.is-num.has-note.has-list:not(.is-editing)"), "padding-inline-end:24px");
+  assert.equal(ruleOf(css, ".dlv-grid td.is-num.has-note.has-list"), "padding-inline-end:24px");
   assert.match(noComments(source("deliverables/office/css/sheet-po2b.css")), /\.dlv-grid td\.has-list\{padding-inline-end:24px\}/, "the list button's corner");
   assert.equal(ruleOf(css, ".dlv-grid td.is-num.has-list[dir=rtl]>.dlv-marker.dlv-marker"), "left:24px");
   assert.equal(ruleOf(css, ":where([dir=rtl]) .dlv-grid td.is-num.has-list>.dlv-marker.dlv-marker"), "left:24px");
-  assert.equal(ruleOf(css, ".dlv-grid td.is-num.has-note.has-list[dir=rtl]:not(.is-editing)"), "padding-left:51px");
+  assert.equal(ruleOf(css, ".dlv-grid td.is-num.has-note.has-list[dir=rtl]"), "padding-left:51px");
   // Never `:dir()` on marker/grid rules: the build lowers it to language lists that never match a `dir` attribute (job_01MA8DKFGAEGH9FRF8E8SE8F3S).
   assert.doesNotMatch(noComments(css), /\.dlv-(?:grid|marker)[^{]*:dir\(/);
 });

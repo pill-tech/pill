@@ -141,7 +141,7 @@ export function AtOnceStepper(props: AtOnceStepperProps): JSX.Element {
           <Ic i="i-minus" class="ic s" />
         </NumberInputDecrement>
         <NumberInputControl class="num" aria-label={`${props.label}: threads at once`} placeholder={empty()} />
-        {/* Under a finger the field keeps iOS's 16px; at rest what it holds is drawn here in the interface's 13px. */}
+        {/* Under a finger, at rest, what it holds is drawn here, centred between the buttons. */}
         <span class="nst-v" aria-hidden="true" data-empty={shown() === null ? "" : undefined}>
           {atRest()}
         </span>

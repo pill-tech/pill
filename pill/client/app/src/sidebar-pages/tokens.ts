@@ -99,8 +99,8 @@ export function tokensFor(s: ThemeState): Record<string, string> {
     "--u-row": phone ? "52px" : coarse ? "44px" : "36px",
     "--u-tap": phone || coarse ? "44px" : "32px",
     "--u-fs": `${fontPx(phone ? 15 : 13, scale)}px`,
-    // 16px or more stops iOS zooming into a field on focus.
-    "--u-fs-input": `${fontPx(phone || coarse ? 16 : 13, scale)}px`,
+    // The frame's own size: the app's viewport never scales (index.html), so iOS never zooms into a field on focus.
+    "--u-fs-input": `${fontPx(phone ? 15 : 13, scale)}px`,
   };
 }
 

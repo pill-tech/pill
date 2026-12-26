@@ -1126,17 +1126,78 @@ export function startViewport(): () => void {
 }
 
 let zoomable = false;
+/** The page is held at its own size while a field is typed in, though the file open may be pinched (`guardFieldZoom`). */
+let held = false;
+let unguard: (() => void) | null = null;
 const FIXED = "maximum-scale=1, user-scalable=no";
+const SCALABLE = "maximum-scale=5, user-scalable=yes";
+/** What is typed in: a field iOS would zoom the page into on focus, were the page free to scale. */
+const TYPED = "input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=button]),textarea,select,[contenteditable]:not([contenteditable=false])";
+/** How long after a tap or a key the page stays held for a field one of them opens (a cell's editor, a note's box). */
+const HOLD_MS = 700;
+
+/** The viewport as `zoomable` and `held` have it, written only when it changes. */
+function drawScale(): void {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (!meta) return;
+  const rest = meta.content.replace(/,?\s*maximum-scale=[^,]*/g, "").replace(/,?\s*user-scalable=[^,]*/g, "");
+  const next = `${rest}, ${zoomable && !held ? SCALABLE : FIXED}`;
+  if (meta.content !== next) meta.content = next;
+}
+
+/**
+ * While a file that may be pinched is open: iOS zooms the page into a field under 16px as it takes focus, wherever the
+ * page may scale, and fields keep their own type (design/app.css). It reads the viewport as the focus lands, before the
+ * page hears of it, so the page is held from what comes first: a press on a field, a tap let go, a key. It is let go once
+ * no field has the focus. A page already pinched closer is left as it is, never thrown back to its own size.
+ */
+function guardFieldZoom(): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const typing = () => !!document.activeElement?.matches(TYPED);
+  const pinched = () => (window.visualViewport?.scale ?? 1) > 1.01;
+  const settle = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (typing()) return;
+      held = false;
+      drawScale();
+    }, HOLD_MS);
+  };
+  const hold = () => {
+    if (!held && pinched()) return;
+    held = true;
+    drawScale();
+    settle();
+  };
+  const onDown = (e: Event) => {
+    if ((e.target as Element | null)?.closest?.(TYPED)) hold();
+  };
+  const o = { capture: true, passive: true } as const;
+  document.addEventListener("pointerdown", onDown, o);
+  document.addEventListener("pointerup", hold, o);
+  document.addEventListener("keydown", hold, o);
+  document.addEventListener("focusin", onDown, o);
+  document.addEventListener("focusout", settle, o);
+  return () => {
+    clearTimeout(timer);
+    document.removeEventListener("pointerdown", onDown, o);
+    document.removeEventListener("pointerup", hold, o);
+    document.removeEventListener("keydown", hold, o);
+    document.removeEventListener("focusin", onDown, o);
+    document.removeEventListener("focusout", settle, o);
+    held = false;
+  };
+}
+
 /**
  * A picture or a PDF open in Review can be pinched closer; nothing else in the app zooms. Off again, the page is put
  * back at its own size.
  */
 export function allowZoom(on: boolean): void {
   zoomable = on;
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-  if (!meta) return;
-  const rest = meta.content.replace(/,?\s*maximum-scale=[^,]*/g, "").replace(/,?\s*user-scalable=[^,]*/g, "");
-  meta.content = on ? `${rest}, maximum-scale=5, user-scalable=yes` : `${rest}, ${FIXED}`;
+  unguard?.();
+  unguard = on && typeof document.addEventListener === "function" ? guardFieldZoom() : null;
+  drawScale();
   if (!on) later();
 }
 

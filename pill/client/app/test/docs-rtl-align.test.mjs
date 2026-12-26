@@ -46,7 +46,7 @@ test("the page resets the screen's physical alignment to `start`, and nothing in
   assert.doesNotMatch(css, /(?:margin|padding|border)-(?:left|right)\s*:/, "indents, bars and rules on the start side, never a physical one");
   assert.doesNotMatch(css, /[;{\s](?:left|right)\s*:/, "nor a marker's place");
   assert.match(css, /\.dlv-office-doc \.dlv-doc-table-more\{position:sticky;inset-inline:0;/, "held at both edges: the scroller runs as its table, it as the app");
-  assert.doesNotMatch(css, /\.is-editing\{[^}]*0 0 0 2px/, "an open paragraph is a soft tone, never a ring");
+  assert.doesNotMatch(css, /\.dlv-para\.is-editing\{[^}]*0 0 0 2px/, "an open paragraph is a soft tone, never a ring");
   assert.match(css, /\.dlv-office-edit\{[^}]*\btext-align:-webkit-match-parent;text-align:match-parent\b/, "an open box's words stand where the paragraph's do");
   assert.match(css, /\.dlv-office-cell-edit\{[^}]*\btext-align:-webkit-match-parent;text-align:match-parent\b/);
 });

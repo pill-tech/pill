@@ -958,7 +958,7 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                   const x = valueOf(f);
                   return Array.isArray(x) ? (x[0] ?? "") : String(x ?? "");
                 };
-                // Under a finger, a field too short for 16px words (iOS zooms the page into anything smaller) is filled
+                // Under a finger, a field too short to press and to read is filled
                 // in the foot's sheet: the field here shows its value and opens the sheet, never a box its words spill out of.
                 const inSheet = () => fillsInSheet((w.rect[3] - w.rect[1]) * c.scale(), coarse());
                 /** What the field shows: a choice's own words, else its text. */

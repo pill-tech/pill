@@ -15,11 +15,10 @@ body{position:fixed;inset:0;top:var(--vv-top,0px);width:100%;height:auto}
    it, up and out of place. `clip` cuts the same edge and is no scroll box at all; where it is not known, `hidden`
    stays. Only the regions meant to scroll (`.col`, `.main`, a window's `.db`) do. */
 body{overflow:clip}
-/* iOS zooms into any field under 16px that takes focus: on a touch screen, every field is 16px. Over the boards'
-   own sizes, which name the field's whole `font`. */
-@media (pointer:coarse){
-  :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file]),textarea,select,[contenteditable=true]){font-size:16px !important}
-}
+/* A field keeps its own type under a finger: no 16px floor. iOS and iPadOS zoom into a field under 16px on focus only where
+   the page may scale, and index.html's viewport says `maximum-scale=1` (shell/viewport.ts puts it back for a field typed
+   in while a file is open and may be pinched). A floor here grew a 13px cell's words as it opened, on an iPad with a
+   trackpad too. What grows under a finger is what it presses, never the words (unified.css). */
 html[data-mode=paper],html[data-mode=paper] body{background:#F4F4F1;color-scheme:light}
 .scr[data-mode=ink]{color-scheme:dark}
 .scr[data-mode=paper]{color-scheme:light}

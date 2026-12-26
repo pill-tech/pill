@@ -1178,28 +1178,26 @@ test("a long title wraps with no grip beside it; a keyboard's focus with no ring
 
 // ------------------------------------------------------------------------------------------------ a finger's type
 
-// app.css sets every field to 16px under a coarse pointer (iOS zooms into a smaller one on focus), which an iPad matches
-// even with a trackpad: a 13px row's words grew to 16px as its rename opened, an 18px title's shrank. The rename fields
-// keep their own type there; index.html's `maximum-scale=1` is what keeps iOS from zooming into them.
+// An iPad matches a coarse pointer even with a trackpad. No sheet sets a field's type there, so a rename keeps the type of
+// the name it renames (a 13px row's, an 18px title's); index.html's `maximum-scale=1` is what keeps iOS from zooming.
 const DESIGN = resolve(dirname(fileURLToPath(import.meta.url)), "../src/design");
-const sheet = (f) => readFileSync(resolve(DESIGN, f), "utf8");
+const sheet = (f) => readFileSync(resolve(DESIGN, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 /** Every `@media (pointer:coarse){…}` block's rules in a sheet, joined. */
 const coarseOf = (src) => [...src.matchAll(/@media \(pointer:coarse\)\{((?:[^{}]|\{[^{}]*\})*)\}/g)].map((m) => m[1]).join("\n");
 /** A rule's declarations by its exact selector, in a block. */
 const ruleOf = (block, sel) => [...block.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].trim() === sel).map((m) => m[2]).join(";");
 
-test("a finger's rename fields keep their own type over app.css's coarse 16px, and iOS is kept from zooming", () => {
-  const app = coarseOf(sheet("app.css"));
-  assert.match(app, /font-size:16px !important/, "app.css still raises other fields to 16px under a finger");
+test("a finger's rename fields keep their own type, and iOS is kept from zooming", () => {
+  assert.doesNotMatch(sheet("app.css"), /font-size:16px !important/, "app.css raises no field to 16px under a finger");
   const rename = coarseOf(sheet("inline-rename.css"));
   const row = ruleOf(rename, ".bd .app .col li.trw>.row-rn");
   assert.match(row, /height:44px/);
-  assert.match(row, /font:var\(--t-ui\) !important/, "the row's field keeps the row's type");
-  assert.match(ruleOf(rename, ".bd .thh #th-title>.th-title-in"), /font-size:inherit !important/, "the title's field keeps the title's size");
-  assert.match(ruleOf(coarseOf(sheet("split-pane.css")), ".bd .thh #th-title-split>.th-title-in"), /font-size:inherit !important/, "the second pane's title field too");
-  assert.match(ruleOf(coarseOf(sheet("r5a-assistant.css")), ".bd .arn>.arn-in"), /font:var\(--t-name\) !important/, "the name of a person in a group keeps its row's type too");
+  assert.doesNotMatch(row, /font/, "the row's field keeps the row's type");
+  assert.doesNotMatch(ruleOf(rename, ".bd .thh #th-title>.th-title-in"), /font/, "the title's field keeps the title's size");
+  assert.doesNotMatch(ruleOf(coarseOf(sheet("split-pane.css")), ".bd .thh #th-title-split>.th-title-in"), /font/, "the second pane's title field too");
+  assert.match(ruleOf(sheet("r5a-assistant.css"), ".bd .arn>.arn-in"), /font:var\(--t-name\)/, "the name of a person in a group keeps its row's type too");
   const contact = ruleOf(sheet("r5a-assistant.css"), ".bd .adh .arn>.arn-in");
-  assert.match(contact, /font:var\(--t-title\) !important/, "and a contact's own name its page's title's");
+  assert.match(contact, /font:var\(--t-title\)/, "and a contact's own name its page's title's");
   assert.match(ruleOf(coarseOf(sheet("r5a-assistant.css")), ".asx .arn>.arn-in"), /min-height:44px/, "a finger's height in the Assistant's two panes too, not its stacked page alone");
   // Its capsule's room on the start edge is taken back, so the name stays where the heading had it (RTL too).
   const room = contact.match(/padding-inline:(\d+)px/)?.[1];
@@ -1213,7 +1211,7 @@ test("a finger's rename fields keep their own type over app.css's coarse 16px, a
 });
 
 // The row's field draws its name in the row's own weight, the one that says how much of the thread is read
-// (mobile-composer-fixes.css). inline-rename.css says each weight again over the touch rule's whole `font`; Running's 500
+// (mobile-composer-fixes.css). inline-rename.css says each weight again over its field's whole `font`; Running's 500
 // is `--t-ui`'s own and needs no rule. A weight changed in one sheet and not the other fails here.
 test("a row's field keeps the row's weight in every reading state: inline-rename.css and mobile-composer-fixes.css agree", () => {
   const weights = (css, tail) => Object.fromEntries([...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(new RegExp(String.raw`li\.trw(?::is\(\[data-reading=read\],:not\(\[data-reading\]\)\)|\[data-reading=([a-z-]+)\])>${tail}\{[^}]*?font-weight:(\d+)`, "g"))].map((m) => [m[1] ?? "read", Number(m[2])]));

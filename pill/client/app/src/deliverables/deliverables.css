@@ -332,7 +332,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    row shows them at its foot as Excel does. Only for one line with room to spare: `--cell-foot` says the plain 1px
    instead for a cell aligned top or middle (so Top lifts and Middle centres) or wrapped (`cellStyle`), and for a row
    with a height of its own (`sizeCss`, SpreadsheetEditor.tsx), so neither grows for it (#55880 P2-2). A variable, never
-   an inline padding: a cell being edited keeps its 0 (sheet.css). Every cell of the grid takes this rule, and an Enter
+   an inline padding, so the rows with a height of their own may say theirs. Every cell of the grid takes this rule, and an Enter
    styles and lays them out again: no `lh` here, nor a selector that reads each cell's style (#52189). */
 .dlv-grid td{vertical-align:bottom;padding-bottom:var(--cell-foot,clamp(1px,11.5px - .65em,2.5px))}
 /* A press, a Shift+click or a drag over the cells (the fill handle's too) never draws the browser's own text selection
@@ -385,23 +385,23 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 /* A sheet cell's marker keeps 3px a side round its count (#film2 :435): a 3-digit count clears the right-aligned words
    beside it in a fixed 76px column, LTR and RTL; a 1-digit one stays an 18px circle (its min-width). */
 .dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 9px);inset-inline-end:3px;padding:0 3px}
-.dlv-grid td.has-note:not(.is-editing){padding-inline-end:30px}
+.dlv-grid td.has-note{padding-inline-end:30px}
 /* A number stands right-aligned on its column's edge, noted or not: its marker rides the cell's left corner and the
    cell keeps that corner instead, so a noted 42000 lines up with the 25000 under it (Film 2 Layer 3 craft). Physical
    left, as a number's right alignment is physical: right to left, the number still ends at the right. A list cell keeps
    its list button's 24px at the end (sheet-po2b.css), noted or not, so its digits stay clear of the button and in line
    with the unnoted list cells under it. */
 .dlv-grid td.is-num>.dlv-marker.dlv-marker{inset-inline:auto;left:3px}
-.dlv-grid td.is-num.has-note:not(.is-editing){padding-inline-end:6px;padding-left:30px}
-.dlv-grid td.is-num.has-note.has-list:not(.is-editing){padding-inline-end:24px}
+.dlv-grid td.is-num.has-note{padding-inline-end:6px;padding-left:30px}
+.dlv-grid td.is-num.has-note.has-list{padding-inline-end:24px}
 /* At rest, a noted number with a list rule (`has-list-rule`, below) keeps the 18px its button will take at the end on its
    marker's side instead: the digits stay in line with the unnoted numbers under them, and the press that shows the
    button moves the room across, never the column's width. */
-.dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:48px}
+.dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)){padding-left:48px}
 /* Right to left, a list cell's button rides the left corner: the marker steps in past it (1px + 20px + 3px). By the
    `dir` attribute, on the cell or above it: the build lowers `:dir()` to language lists that never match it. */
 :where([dir=rtl]) .dlv-grid td.is-num.has-list>.dlv-marker.dlv-marker,.dlv-grid td.is-num.has-list[dir=rtl]>.dlv-marker.dlv-marker,:where([dir=rtl]) .dlv-grid td.is-num.has-list-rule>.dlv-marker.dlv-marker,.dlv-grid td.is-num.has-list-rule[dir=rtl]>.dlv-marker.dlv-marker{left:24px}
-:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list:not(.is-editing),.dlv-grid td.is-num.has-note.has-list[dir=rtl]:not(.is-editing),:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule:not(.is-editing),.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]:not(.is-editing){padding-left:51px}
+:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list,.dlv-grid td.is-num.has-note.has-list[dir=rtl],:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule,.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]{padding-left:51px}
 /* A text cell's list button rides its end corner, as a number's does right to left: its marker steps in past it the
    same way (1px + 20px + 3px), never under or over the button, and the cell keeps the marker's room in from it (N1).
    A noted cell with a list rule (`has-list-rule`, SpreadsheetEditor.tsx) keeps that room and its marker's place at
@@ -409,7 +409,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    column, nor moves the columns beside it or the marker (#46857 Minor 1). Only in a column that sizes itself to its
    cells: one with a width of its own never moves, so its cells keep that room for their words. */
 .dlv-grid td:not(.is-num).has-list>.dlv-marker.dlv-marker,.dlv-grid td:not(.is-num).has-list-rule>.dlv-marker.dlv-marker{inset-inline-end:24px}
-.dlv-grid td:not(.is-num).has-note.has-list:not(.is-editing),.dlv-grid td:not(.is-num).has-note.has-list-rule:not(.is-editing){padding-inline-end:51px}
+.dlv-grid td:not(.is-num).has-note.has-list,.dlv-grid td:not(.is-num).has-note.has-list-rule{padding-inline-end:51px}
 /* Right to left, a cell aligned left (its own format: physical, as a number's right) has its words at the left edge,
    where the end corner is: its marker rides the right corner instead, and the cell keeps that corner, so the words
    never stand under the marker nor indented from their unnoted neighbours (#46857 Minor 3). So do English words with no
@@ -417,9 +417,9 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    corner (the left): the two take opposite corners, and at rest its room is kept on the marker's side, as a number's
    is. `cellStyle` writes the alignment in lower case. */
 :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker.dlv-marker,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker.dlv-marker{inset-inline:auto;right:3px}
-:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-left:6px;padding-right:30px}
-:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list:not(.is-editing){padding-left:24px}
-:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:6px;padding-right:48px}
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note{padding-left:6px;padding-right:30px}
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list{padding-left:24px}
+:where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)){padding-left:6px;padding-right:48px}
 .dlv-para .dlv-marker{position:static;margin-inline-start:6px;vertical-align:super}
 /* A slide's own notes stand on the stage, not on the paper: their numbers take the theme's ink, or in Dark the disc is the
    colour behind it. */
@@ -934,18 +934,18 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
      on the words selects the cell, never the note. Centred on a 28px badge 3px in: 3 + 14 + 22 = 39. Beside a list
      button (a text cell's, a number's right to left): its area from the midpoint 22.5px in, 44 across, so 67. Column
      A's number: its area from the cell's own edge, so 44 (below, with its touch area). */
-  .dlv-grid td.has-note:not(.is-editing){padding-inline-end:39px}
-  .dlv-grid td.is-num.has-note:not(.is-editing){padding-left:39px}
+  .dlv-grid td.has-note{padding-inline-end:39px}
+  .dlv-grid td.is-num.has-note{padding-left:39px}
   /* A number's list button's 18px kept on its marker's side at rest: 39 + 18, and column A's 44 + 18. Before the right to
      left rule under them, of the same weight, whose 67 already holds both. */
-  .dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:57px}
-  .dlv-grid :where(tbody th)+td.is-num.has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-left:62px}
-  :where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list:not(.is-editing),.dlv-grid td.is-num.has-note.has-list[dir=rtl]:not(.is-editing),:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule:not(.is-editing),.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]:not(.is-editing){padding-left:67px}
-  .dlv-grid td:not(.is-num).has-note.has-list:not(.is-editing),.dlv-grid td:not(.is-num).has-note.has-list-rule:not(.is-editing){padding-inline-end:67px}
+  .dlv-grid td.is-num.has-note.has-list-rule:where(:not(.has-list)){padding-left:57px}
+  .dlv-grid :where(tbody th)+td.is-num.has-note.has-list-rule:where(:not(.has-list)){padding-left:62px}
+  :where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list,.dlv-grid td.is-num.has-note.has-list[dir=rtl],:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list-rule,.dlv-grid td.is-num.has-note.has-list-rule[dir=rtl]{padding-left:67px}
+  .dlv-grid td:not(.is-num).has-note.has-list,.dlv-grid td:not(.is-num).has-note.has-list-rule{padding-inline-end:67px}
   /* Right to left, words at the left edge: their marker's whole area kept clear of them at the right corner (39), and at
      rest a list button's 18px with it (57). */
-  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-right:39px}
-  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-right:57px}
+  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note{padding-right:39px}
+  :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)),.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)){padding-right:57px}
   .dlv-grid td>.dlv-marker.dlv-marker{top:calc(50% - 14px);padding:0 4px}
   /* A marker's badge stays 28px; a finger's press on it is 44 by 44 (#29450): its touch area reaches past the cell's
      edge, so a noted cell lets it out, and the cell's text clips in its own box (.dlv-cell-v) instead. */
@@ -968,8 +968,8 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
   :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after{inset:50% auto auto 50%;transform:translate(-50%,-50%)}
   :where([dir=rtl]) .dlv-grid td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list .dlv-list-btn::after,.dlv-grid td[dir=rtl]:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list .dlv-list-btn::after{inset:50% auto auto 50%;inline-size:44px;transform:translate(-50%,-50%)}
   :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"])>.dlv-marker::after{inset:50% -3px auto auto;transform:translateY(-50%)}
-  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note:not(.is-editing){padding-right:44px}
-  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)):not(.is-editing){padding-right:62px}
+  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note{padding-right:44px}
+  :where([dir=rtl]) .dlv-grid tbody th+td:not(.is-num):is(.is-left,[style*="text-align:left"],[style*="text-align: left"]).has-note.has-list-rule:where(:not(.has-list)){padding-right:62px}
   /* Column A's number: its marker's touch area starts at the cell's own left edge, never under the sticky row head
      beside it, which lies over it (M2). Right to left, the row head stands at the other side. */
   .dlv-grid tbody th+td.is-num>.dlv-marker::after{left:-3px;transform:translateY(-50%)}
@@ -977,14 +977,13 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
   /* Its digits start past that area: 44px (#35138 Note 1). Right to left, centred again: 39. Column A's number with a
      list rule in a column under 77px: its marker's area and the button's still meet over the gap between their faces
      (up to 6px of it in a 71px cell), the marker's on top; both faces stay their own (locked, #35138 Note 1). */
-  .dlv-grid tbody th+td.is-num.has-note:not(.is-editing){padding-left:44px}
-  :where([dir=rtl]) .dlv-grid tbody th+td.is-num.has-note:not(.is-editing){padding-left:39px}
+  .dlv-grid tbody th+td.is-num.has-note{padding-left:44px}
+  :where([dir=rtl]) .dlv-grid tbody th+td.is-num.has-note{padding-left:39px}
   /* Over the next cells, under the sheet's own sticky heads (a row scrolled under them never shows its marker over
      them), and all of it inside the grid: the Notes sheet still lies over the whole grid. */
   .dlv-grid-wrap{isolation:isolate}
   .dlv-grid th,.dlv-grid tbody th{z-index:3}
   .dlv-grid .dlv-corner{z-index:4}
-  .dlv-input,.dlv textarea,.dlv input{font-size:16px}
   /* A finger's clear: the same cross, with more of the field's end to press. */
   :is(.dlv input[type=search],.dlv-filter-search)::-webkit-search-cancel-button{width:32px;height:32px;margin:0 -6px 0 2px;-webkit-mask-size:18px;mask-size:18px}
   .dlv-grid td{height:36px}
@@ -1387,10 +1386,10 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
    count inside it, the previous and next match. The field's face is 32px in the bar's height, a press on all of it. */
 .dlv-bar-find>.dlv-find{flex:1 1 auto;gap:0}
 .dlv-find-well{display:flex;flex:1 1 auto;align-items:center;box-sizing:border-box;min-width:0;height:44px;padding-inline:12px;border:6px solid transparent;border-radius:var(--u-r-pill);background-color:var(--u-panel);background-clip:padding-box;cursor:text}
-.dlv-find-well>.dlv-input.dlv-find-input{flex:1 1 auto;width:auto;min-width:0;height:32px;min-height:0;padding:0;border-radius:0;background:transparent;font-size:16px}
+.dlv-find-well>.dlv-input.dlv-find-input{flex:1 1 auto;width:auto;min-width:0;height:32px;min-height:0;padding:0;border-radius:0;background:transparent}
 .dlv-find-well>.dlv-readout{margin-inline-start:8px;unicode-bidi:plaintext}
 .dlv-find-well>.dlv-readout:empty{display:none}
-.dlv-find-well>.dlv-find-input::placeholder{color:var(--u-text-2);font:var(--u-t-ui);opacity:1;transform:translateY(-1px)}
+.dlv-find-well>.dlv-find-input::placeholder{color:var(--u-text-2);opacity:1}
 .dlv-find-well:focus-within{background-color:color-mix(in srgb,var(--u-text) 6%,var(--u-panel))}
 /* All's face ends 14px from the edge, where Present's under it and Send's at the foot do. */
 .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:4px 8px}
@@ -1408,7 +1407,7 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   .dlv[data-short-wide=true] .dla .dla-tools{min-height:44px;padding-block:0}
   /* The Find a workbook keeps at its strip's end, folded into the bar with it: its glyph 10px inside the face. */
   .dlv-bar-slot [data-strip] .dlv-sheet-find .dlv-input{padding-block:0;border:6px solid transparent;background-clip:padding-box}
-  .dlv-bar-slot [data-strip] .dlv-sheet-find .dlv-input::placeholder{color:var(--u-text-2);font:var(--u-t-ui);opacity:1;transform:translateY(-1px)}
+  .dlv-bar-slot [data-strip] .dlv-sheet-find .dlv-input::placeholder{color:var(--u-text-2);opacity:1}
   .dlv-bar-slot [data-strip] .dlv-sheet-find>.dlv-sheet-find-i{inset-inline-start:24px;margin-top:-9px}
   .dlv[data-short-wide=true] .dla .dla-tools>.dla-stepper:first-child{margin-inline-start:6px}
 }

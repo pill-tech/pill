@@ -154,7 +154,7 @@
 .dla .pdfe-check:has(>:focus-visible)::before{content:"";position:absolute;inset:-4px;border-radius:4px;background-color:color-mix(in srgb,var(--pdfe-focus) 24%,transparent)}
 @media (pointer:coarse){.dla .pdfe-check::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px))}}
 .dla[data-placement="mobile"] .pdfe-check::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px))}
-/* A field too short for a finger's 16px words: its value, as the field shows it, and a tap fills it in the foot's sheet. */
+/* A field too short for a finger to press and read: its value, as the field shows it, and a tap fills it in the foot's sheet. */
 .dla .pdfe-field-tap{display:block;overflow:hidden;text-align:start;text-overflow:ellipsis;white-space:nowrap;cursor:text}
 .dla .pdfe-field-tap:focus:not(:focus-visible){outline:none;background:color-mix(in srgb,#e8f0ff 72%,transparent)}
 .dla .pdfe-field[data-editing]{outline:2px solid var(--pdfe-focus);outline-offset:0;background:#fff}
@@ -456,8 +456,8 @@ html[data-mode="paper"] .pdfe-thumb[data-chosen]{--dlv-on:color-mix(in srgb,var(
 }
 
 /* ---------------------------------------------------------------- a field filled at the foot */
-/* A finger on a field too small for 16px words: the field at the PDF's foot, over the keys, as Pill's sheets rise (grab
-   bar, a pull down closes it): its name and the form's Prev and Next, then the field at 16px and Done. One flat soft
+/* A finger on a field too short to press and read: the field at the PDF's foot, over the keys, as Pill's sheets rise (grab
+   bar, a pull down closes it): its name and the form's Prev and Next, then the field at 44px and Done. One flat soft
    square in the surface's chrome, Dark or Light; never over the page's whole width on a tablet. */
 .pdfe-fsheet{position:absolute;z-index:30;left:0;right:0;bottom:0;box-sizing:border-box;display:grid;gap:10px;width:min(560px,100%);margin:0 auto;padding:10px 16px max(14px,var(--u-safe-b,0px));border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;background-color:var(--u-panel);color:var(--u-text);box-shadow:0 -8px 28px rgba(0,0,0,.10);overscroll-behavior:contain;-webkit-user-select:none;user-select:none;transition:transform 200ms var(--u-ease-out,ease)}
 .pdfe-fsheet .pdfe-grab{display:block;width:32px;height:3.5px;margin:0 auto;border-radius:2px;background:color-mix(in srgb,var(--u-text) 20%,transparent);touch-action:none}
@@ -467,7 +467,7 @@ html[data-mode="paper"] .pdfe-thumb[data-chosen]{--dlv-on:color-mix(in srgb,var(
 .pdfe-fsheet-steps .pdfe-chip{padding:0;width:var(--u-tap,32px)}
 .pdfe-fsheet-pick{display:flex;flex:1;min-width:0}
 .pdfe-fsheet-row{display:flex;align-items:flex-start;gap:8px}
-.dla .pdfe-fsheet-input{flex:1;min-width:0;box-sizing:border-box;height:44px;margin:0;padding:0 16px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-ground);color:var(--u-text);font:var(--u-t-ui);font-size:16px;-webkit-user-select:text;user-select:text}
+.dla .pdfe-fsheet-input{flex:1;min-width:0;box-sizing:border-box;height:44px;margin:0;padding:0 16px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-ground);color:var(--u-text);font:var(--u-t-ui);-webkit-user-select:text;user-select:text}
 .dla textarea.pdfe-fsheet-input{height:auto;min-height:88px;padding:10px 12px;resize:none}
 .dla .pdfe-fsheet-input:is(:focus,:focus-visible){outline:none}
 .dla .pdfe-fsheet-input[aria-invalid=true]{color:var(--u-fault)}
