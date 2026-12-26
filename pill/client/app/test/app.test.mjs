@@ -504,7 +504,12 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     await app.run(`document.querySelector('.main .mhs [role=switch]').click()`);
     // Read once at least two projects' running rows have come (they arrive one feed at a time).
     const everywhere = await app.until(`(() => { const r = [...document.querySelectorAll('.main .qe.rn .qr')].map((a) => a.textContent); return new Set(r).size >= 2 && r; })()`, 20_000);
-    assert.ok(everywhere.every((t) => [", in Cobalt", ", in Harbor launch", ", in Security report", ", in Field notes", ", in Home"].includes(t)), JSON.stringify(everywhere));
+    // Any project's thread may be the one running: each new project's own "Project setup" turn waits for This Mac's room
+    // with the rest, Platform backlog's too. So the names are the hub's, never a list kept here.
+    const projectNames = rows(app.hub, "project").map((p) => p.name);
+    assert.ok(projectNames.length >= 2 && projectNames.every(Boolean) && projectNames.includes("Cobalt"), JSON.stringify(projectNames));
+    const places = new Set([...projectNames, "Home"].map((name) => `, in ${name}`));
+    assert.ok(everywhere.every((t) => places.has(t)), JSON.stringify({ everywhere, projectNames }));
     assert.ok(new Set(everywhere).size >= 2, JSON.stringify(everywhere));
     await app.run(`document.querySelector('.main .mhs [role=switch]').click()`);
 
