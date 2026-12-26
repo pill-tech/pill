@@ -204,7 +204,9 @@ test("K15, K18, K20: a menu choice's second line, what floats closes on an addre
   const menu = read("kit/Menu.tsx");
   assert.match(menu, /<small class="u-menu-s">\{it\(\)\.sub\}<\/small>/);
   // Rows by position: items computed again keep each row (the focused one is never destroyed under the keyboard).
-  assert.match(menu, /<For each=\{props\.items\} keyed=\{false\}>/);
+  assert.match(menu, /<For each=\{props\.items \?\? \[\]\} keyed=\{false\}>/);
+  assert.match(menu, /<For each=\{props\.groups \?\? \[\]\} keyed=\{false\}>/);
+  assert.match(menu, /<For each=\{g\(\)\.items\} keyed=\{false\}>/);
   assert.match(rules(".u-menu-s"), /font: var\(--u-t-small\);/);
   for (const file of ["kit/Sheet.tsx", "kit/Menu.tsx", "kit/ModelPicker.tsx"]) assert.match(read(file), /onAddressChange\(/, `${file} closes on an address change`);
   const frame = read("kit/frame.ts");

@@ -1,5 +1,14 @@
-// Two parts of the Terminal's screen that are about order alone: which pane's tools are whose, and the question before a
-// close. Pure.
+// Parts of the Terminal's screen that are about order alone: which pane's tools are whose, the question before a close,
+// and how long a word waits for what it names. Pure.
+
+/** Once `work` is done, however it ends, or after `ms`, whichever is first: for what is better with it and never held up by it. */
+export function doneWithin(work: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((done) => {
+    const end = setTimeout(done, ms);
+    const over = () => (clearTimeout(end), done());
+    work.then(over, over);
+  });
+}
 
 /** What each pane lends the screen (find, paste, clear). One that leaves takes back only its own, never its successor's. */
 export function createSlots<T extends object>() {

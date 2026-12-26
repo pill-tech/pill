@@ -14,9 +14,14 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { isEverywhere, reachOf } from "@pill/sync";
 import { useModel } from "../model";
-import { link, read, send, useRows, useRowsLoaded } from "../sync";
+import { link, read, send, the, useRows, useRowsLoaded } from "../sync";
+import { go as goApp } from "../route";
+import { terminalOffered } from "../terminal/offered";
+import { awayWords, sandboxTerminal } from "../terminal/sandboxes";
+import { nameSandboxes } from "../terminal/sessions";
 import { sandboxRunsThreads } from "../thread/execLocation";
 import { RUNS_FAIL } from "./placesWords";
+import { isInternalName, sandboxDisplayName } from "./sandboxNames";
 import { Select } from "../Select";
 import { Ic, ago, cap as roleCap, str } from "../ui";
 import { toast } from "../kit/Toast";
@@ -123,26 +128,7 @@ export const agoWords = (at: unknown, now?: number): string => {
   return !a ? "" : a === "now" ? "Just now" : `${a} ago`;
 };
 
-/** An id or a name made of one (`thr_…`, `pill-thr_…`, `job_…`, `pill-job-…`, `sbx_…`, `bx_…`), or a numbered stand-in: never shown. */
-const INTERNAL = /^(?:pill-)?(?:thr|job|sbx|bx|prj|plc|nod)_[0-9A-HJKMNP-TV-Z]{10,}$|^pill-job-\S+$/i;
-export const isInternalName = (v: unknown): boolean => {
-  const t = str(v).trim();
-  return !t || INTERNAL.test(t) || /^Sandbox \d+$/i.test(t);
-};
-
-/**
- * What a person reads a sandbox by: a thread's by its title, a job's by its command, else its own name (a provider's
- * friendly one, never an id), else `fallback` ("Sandbox 3" in a list, by its place).
- */
-export function sandboxDisplayName(s: Row, fallback: string): string {
-  const own = isInternalName(s.name) ? "" : str(s.name).trim();
-  const title = str(s.thread_title).trim();
-  const job = str(s.job_name).trim();
-  const kind = str(s.kind);
-  if (kind === "thread") return title || own || "Untitled thread";
-  if (kind === "job") return job || own || title || fallback;
-  return title || job || own || fallback;
-}
+export { isInternalName, sandboxDisplayName };
 
 /** A write sent to the hub, answered as the ledger's rows take it: `true`, else the refusal's words. */
 export async function wrote(name: string, args: Row, fallback: string): Promise<Wrote> {
@@ -168,6 +154,19 @@ export function stableRows() {
       kept.set(r.key, { sig, row: r });
       return r;
     });
+}
+
+/** The words of the sandboxes whose link is away (`awayWords`), on a hub that offers the Terminal; elsewhere nothing is asked. */
+const readAway = (items: Row[]): Promise<Map<string, string>> => (terminalOffered() ? awayWords(items, the()) : Promise.resolve(new Map()));
+
+/** How a sandbox stands for a terminal where the Terminal is offered: its link to open one by, or a word; null, neither. */
+const terminalOf = (s: Row, away: ReadonlyMap<string, string>) => (terminalOffered() ? sandboxTerminal(s, away) : null);
+
+/** A new terminal in a sandbox, by its link's own id; its tab and its Opening say the name it is read by here. */
+function openTerminal(node: string, name: string): void {
+  nameSandboxes({ [node]: name });
+  leaveSettings();
+  goApp({ project: null, screen: { kind: "terminal", node } });
 }
 
 /** One list of a provider's (its active sandboxes, or its warm bases): searched, filtered and paged on the hub. */
@@ -256,7 +255,11 @@ function SandboxList(props: {
   const moreOf = (s: Row, name: string): LMoreProps | undefined => {
     if (props.list !== "live" || !phone()) return undefined;
     const state = str(s.state);
+    // Only one a terminal opens in now; why another's does not is said on its page.
+    const node = terminalOf(s, new Map())?.node;
     const items = [
+      // Its value is the link itself: a row whose link changed is another row to `stable`, never an old press.
+      ...(node ? [{ value: `terminal:${node}`, label: "Open in Terminal" }] : []),
       ...(s.can_wake === true && state === "sleeping" ? [{ value: "wake", label: "Wake" }] : []),
       ...(F().stop_action && state !== "sleeping" ? [{ value: "stop", label: "Stop", danger: true }] : []),
     ];
@@ -266,6 +269,7 @@ function SandboxList(props: {
       items,
       disabled: rowBusy(),
       onSelect: (v) => {
+        if (v.startsWith("terminal:")) return openTerminal(v.slice("terminal:".length), name);
         if (v === "wake") return void rowAct(s, name, "wake");
         if (stopAsks(s, resumes())) return void setStopping({ s, name });
         void rowAct(s, name, "stop");
@@ -286,8 +290,8 @@ function SandboxList(props: {
           key: str(s.id),
           // A provider's sandbox that says nothing of what it runs: neither a thread's nor a job's, said as a dash.
           cells: [name, kind || "—", state, ...size],
-          line: [kind, state].filter(Boolean).join(", ") || undefined,
-          value: size.filter(Boolean).join(", ") || undefined,
+          line: [kind, state].filter(Boolean).join(" \u00b7 ") || undefined,
+          value: size.filter(Boolean).join(" \u00b7 ") || undefined,
           onOpen: props.onOpen ? () => props.onOpen!(s, name) : undefined,
           more: moreOf(s, name),
         };
@@ -2279,6 +2283,7 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
   const key = () => `${str(p().id)}/${props.id}`;
   const [row, setRow] = createSignal<Row | null>(seen.get(key()) ?? null, { ownedWrite: true });
   const [gone, setGone] = createSignal(false, { ownedWrite: true });
+  const [away, setAway] = createSignal<ReadonlyMap<string, string>>(new Map(), { ownedWrite: true });
   const [pending, setPending] = createSignal<"" | "wake" | "stop" | "destroy">("", { ownedWrite: true });
   const [asking, setAsking] = createSignal<"" | "stop" | "destroy">("");
   const [why, setWhy] = createSignal("", { ownedWrite: true });
@@ -2291,6 +2296,9 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
       const a = await read<Row>("sandboxes.list", { provider: str(p().id), list: "live", q: props.id, page: 1, per_page: 50 });
       if (mine !== n || !alive) return;
       const s = ((a.items as Row[] | undefined) ?? []).find((x) => str(x.id) === props.id);
+      const words = await readAway(s ? [s] : []);
+      if (mine !== n || !alive) return;
+      setAway(words);
       if (s) (seenSandbox(str(p().id), s, sandboxDisplayName(s, "")), setRow({ ...s, label: str(row()?.label) }), setGone(false));
       else setGone(true);
     } catch {
@@ -2312,6 +2320,7 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
   const kind = () => KIND_WORDS[str(s().kind)] ?? "";
   const job = () => str(s().job_name);
   const resumes = () => providerResumes(p());
+  const term = () => (gone() || pending() ? null : terminalOf(s(), away()));
   const act = async (what: "wake" | "stop" | "destroy") => {
     const was = name();
     setAsking("");
@@ -2369,6 +2378,14 @@ function SandboxPage(props: { provider: Row; id: string; go: GoTo }): JSX.Elemen
                 </Show>
               }
             />
+            {/* It leads to the Terminal as a machine's own row does (Places); with nothing to open, a word for why. */}
+            <Show when={term()}>
+              {(t) => (
+                <Show when={t().node} fallback={<LRow name="Terminal" value={t().word} />}>
+                  {(node) => <LRow name="Terminal" value="Ready" onOpen={() => openTerminal(node(), name())} />}
+                </Show>
+              )}
+            </Show>
             <Show when={kind()}>
               <LRow name="Type" value={kind()} />
             </Show>

@@ -320,8 +320,10 @@ test("Cloud sandboxes: thread and job sandboxes, Wake, Stop, Destroy, warm bases
     await openProvider("Mock Cloud", cloud.id);
     const phoneRows = `[...document.querySelectorAll('.us-page section.us-sec[data-sec-name="Active"] .us-rows > li button.us-row')]`;
     await app.until(`${phoneRows}.length >= 2`, 20_000);
-    // The phone's rows say what each is and how it stands in words, never with a mid-dot or a raw id.
-    assert.doesNotMatch(await app.run(`document.querySelector('.us-page section.us-sec[data-sec-name="Active"]').textContent`), IDS);
+    // The phone's rows say what each is and how it stands as facts a mid-dot parts (design-system-and-ux §1), never a raw id.
+    const phoneText = await app.run(`document.querySelector('.us-page section.us-sec[data-sec-name="Active"]').textContent`);
+    assert.doesNotMatch(phoneText.replaceAll(" \u00b7 ", " "), IDS);
+    assert.match(phoneText, /Thread \u00b7 Sleeping/);
     const onProvider = await taps();
     for (const want of ["Build the landing page", "Remove Mock Cloud"]) assert.ok(onProvider.some((t) => t.what.includes(want)), `${want} is measured: ${J(onProvider)}`);
     assert.deepEqual(onProvider.filter((t) => t.h < 44), [], "every tap is at least 44px on a phone");

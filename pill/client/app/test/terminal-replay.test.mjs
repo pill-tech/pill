@@ -100,6 +100,21 @@ test("live, the node answers: xterm.js sends nothing but its focus report; a cop
   assert.equal(sent.length, 1);
 });
 
+test("what was missed while the line was away (M2) copies nothing and answers nothing; what comes once it is watched again does", async () => {
+  const { t, sent, copies, replay } = wired();
+  const drawn = () => new Promise((done) => replay.end((mark) => t.write("", mark), done));
+  await drawn();
+  // As a pane does: `resubscribing`, what was missed, `resubscribed`, and what is said next, all given at once.
+  replay.begin();
+  t.write(`${Object.values(QUERIES).join("")}\x1b]52;c;b2xk\x07missed`);
+  const live = drawn();
+  await live;
+  t.write("\x1b]52;c;bmV3\x07");
+  await write(t, "");
+  assert.deepEqual(copies, ["new"]);
+  assert.deepEqual(sent, []);
+});
+
 test("a key typed while output is drawn again still goes", async () => {
   const { t, sent } = wired();
   t.write("x".repeat(5000) + QUERIES.DA1);

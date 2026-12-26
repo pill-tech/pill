@@ -152,9 +152,10 @@
   font: var(--u-t-ui);
   cursor: pointer;
 }
-/* Its words: the machine, then what runs there and where, quieter; a gap between them, no mark. In a tab
-   and in the bar the machine is held to 16 letters or so (12 on a phone), since terminals of one machine are told
-   apart by what follows its name; then the folder gives way. In the sheet each has its whole row. */
+/* Its words: the machine, then after a gap what runs there and where, quieter, a dot between those two. The machine is
+   held to `--tm-name-max`, since terminals of one machine are told apart by what follows its name: 16 letters or so in
+   a row of tabs, 32 while there are two at most, 24 in a tablet's bar and 12 in a phone's; then the folder gives way.
+   In the sheet each has its whole row. */
 .tm-words {
   display: inline-flex;
   gap: 8px;
@@ -168,6 +169,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tm-words > span:first-child {
+  max-width: var(--tm-name-max, 16ch);
+}
 .tm-words > span + span {
   color: var(--u-text-2);
 }
@@ -175,12 +179,30 @@
 .tm-words > span:nth-child(3) {
   flex: 0 1 auto;
   max-width: none;
+  margin-inline-start: -2px;
+}
+.tm-words > span:nth-child(3)::before {
+  content: "\00b7";
+  margin-inline-end: 6px;
+}
+/* By the tabs' count, never by shrinking: a name is whole or cut, as the words after it are. */
+.tm-tabs-l:not(:has(> .tm-tab:nth-child(3))) > .tm-tab {
+  --tm-name-max: 32ch;
+  max-width: 440px;
+}
+.tm-host:not([data-phone]) .tm-sess {
+  --tm-name-max: 24ch;
 }
 .tm-host[data-phone] .tm-sess .tm-words > span:first-child:not(:last-child) {
   max-width: 12ch;
 }
 .tm-sheet .tm-words > span:first-child {
-  max-width: 50%;
+  flex: 0 1 auto;
+  max-width: none;
+}
+.tm-sheet .tm-words > span:nth-child(3) {
+  flex: none;
+  max-width: 40%;
 }
 .tm-tab-busy.u-ic {
   width: 12px;
@@ -590,6 +612,28 @@
 .tm-body > .u-empty .tm-pill:hover {
   background: color-mix(in srgb, var(--u-control-g) 92%, var(--u-text));
 }
+/* Where one can start, a group to a kind (machines, cloud nodes, cloud sandboxes), its name small over its pills. */
+.tm-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  min-width: 0;
+}
+.tm-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+.tm-group-h {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* The picker's button and what hears it reached for. */
+.tm-new-w {
+  display: inline-flex;
+  flex: none;
+}
 .tm-starts {
   display: flex;
   flex-wrap: wrap;
@@ -597,6 +641,7 @@
   max-width: 560px;
 }
 .tm-start {
+  gap: 8px;
   max-width: 100%;
 }
 .tm-start .one {
@@ -605,14 +650,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* What tells it from another, and what stands in the way, are read whole: a long title gives way to them. */
 .tm-start-q {
   flex: none;
+  max-width: min(32ch, 42vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--u-text-2);
   font: var(--u-t-small);
-}
-/* Something stands in the way there: its name steps back, what it is stays beside it. */
-.tm-start[data-note] {
-  color: var(--u-text-2);
 }
 
 /* ── A finger: the session pill in the bar, the touch keys at the foot ───────────────────────────────────────── */
@@ -715,6 +761,10 @@ html[data-u-kb] .tm-keys {
 }
 .tm-host[data-phone] .tm-view {
   border-radius: var(--u-r-panel);
+}
+/* With none open, its words start where Back above them does. */
+.tm-host[data-phone] .tm-body > .u-empty {
+  margin-inline: 8px;
 }
 .tm-host[data-phone] .tm-x {
   margin: 8px 4px 6px 10px;
@@ -869,7 +919,7 @@ html[data-u-kb] .tm-find[data-foot] {
 .tm-sheet-b {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 44px;

@@ -308,6 +308,26 @@ const keysOf = (found, rule) => found.filter((f) => f.rule === rule).map((f) => 
 // The tests in a page need a Chrome; without one they skip, and the ratchet's own tests above still run.
 const BROWSER = { skip: !process.env.CHROME && "CHROME is not set: the path to a headless Chrome or chrome-headless-shell" };
 
+test("the copy floor: a mid-dot parts two facts where one may, and is a finding anywhere else", BROWSER, async () => {
+  const p = await page();
+  const floor = async (html) => {
+    await p.measure(html);
+    return p.run(COPY_FLOOR);
+  };
+  try {
+    const row = (line, value) => `<div class="sbxl"><ul class="us-rows"><li><span class="us-row-s">${line}</span><span class="us-row-v">${value}</span></li></ul></div>`;
+    assert.deepEqual(await floor(`<span class="tm-start-q">Cobalt \u00b7 Mock Cloud</span><div class="u-menu-gp"><small class="u-menu-s">Cobalt \u00b7 Mock Cloud</small></div>${row("Thread \u00b7 Running \u00b7 Disconnected", "0% \u00b7 0.1 / 8 GB")}`), []);
+    // The same classes somewhere else, a row's name, and words of no such place.
+    for (const html of [`<small class="u-menu-s">a \u00b7 b</small>`, `<ul class="us-rows"><li><span class="us-row-s">a \u00b7 b</span></li></ul>`, `<div class="sbxl"><ul class="us-rows"><li><b>a \u00b7 b</b></li></ul></div>`, `<p>a \u00b7 b</p>`]) assert.deepEqual(await floor(html), ["a mid-dot: a \u00b7 b"], html);
+    // Where one may: never at an end, twice over, or without its spaces.
+    for (const words of ["\u00b7 b", "a \u00b7", "a \u00b7 \u00b7 b", "a\u00b7b"]) assert.equal((await floor(`<span class="tm-start-q">${words}</span>`)).length, 1, words);
+    // And only the mid-dot is let by.
+    assert.deepEqual(await floor(`<span class="tm-start-q">Held by x \u00b7 b</span>`), ["Held by: Held by x b"]);
+  } finally {
+    await p.close();
+  }
+});
+
 test("the self-test probe: every UUX rule catches its fault and leaves its exempt controls alone", BROWSER, async () => {
   const p = await page();
   try {

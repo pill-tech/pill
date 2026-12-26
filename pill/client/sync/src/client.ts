@@ -1225,7 +1225,9 @@ export class Pill {
    * The events of the terminals this client watches, as they come: never kept. On `lagged` a listener resets its
    * screen at once (the terminal's output is sent again from the start of its node's window a little after, the wait
    * growing while it keeps lagging); output that was still on its way from before is not passed on. Besides the hub's
-   * events, this client says `resubscribed` (watched again on its own) and `gone` (it can't be: watched no longer).
+   * events, this client says `resubscribing` as it asks to watch one again on its own (output from then until it is
+   * watched is what was missed, not what is said now), `resubscribed` once it is, and `gone` (it can't be: watched no
+   * longer).
    * An event of a kind this client does not know is `unknown`.
    */
   onTerminalEvent(fn: (event: TerminalEvent) => void): () => void {
@@ -1264,6 +1266,8 @@ export class Pill {
   /** How long to wait before a lagged (or failed) terminal is asked for again: doubling, with jitter, up to 5 s, and from the start once it was well for a while. */
   private nextRetry(watched: TerminalWatched): number {
     if (watched.healthyAt > 0 && Date.now() - watched.healthyAt > TERMINAL_LAG_CALM_MS) watched.retryMs = TERMINAL_LAG_RETRY_FIRST_MS;
+    // Well no longer, until it is subscribed again: left as it was, every later wait would start from the first.
+    watched.healthyAt = 0;
     const wait = Math.min(TERMINAL_LAG_RETRY_MOST_MS, watched.retryMs * (0.75 + Math.random() * 0.5));
     watched.retryMs = Math.min(TERMINAL_LAG_RETRY_MOST_MS, watched.retryMs * 2);
     return Math.round(wait);
@@ -1276,6 +1280,8 @@ export class Pill {
     const again = () => {
       delete watched.timer;
       if (this.terminalsWatched.get(terminalKey(watched.node, watched.terminalId)) !== watched) return;
+      // Ahead of the ask: what it lacks comes before the answer.
+      this.tellTerminal(watched, { kind: "resubscribing" });
       this.subscribeWatched(watched, watched.resetting ? undefined : watched.lastSeq, true).catch(() => {});
     };
     if (after > 0) {
@@ -2109,11 +2115,12 @@ function pageAuthAt(opts: { page?: string; scope?: PageAuthScope }): { page?: st
 }
 
 /**
- * What this client itself says of a terminal it watches: watched again on its own after the line, its node or a lag
+ * What this client itself says of a terminal it watches: asked for again on its own after the line, its node or a lag
+ * (`resubscribing`: output until the next word of it was said before), watched again
  * (`resubscribed`, with how it stands), or not any more because it can't be (`gone`: closed, not the owner's, its node
  * too old; input still waiting for it is refused).
  */
-export type TerminalLocalEvent = { kind: "resubscribed"; session: TerminalSessionInfo } | { kind: "gone"; reason: string };
+export type TerminalLocalEvent = { kind: "resubscribing" } | { kind: "resubscribed"; session: TerminalSessionInfo } | { kind: "gone"; reason: string };
 
 /** One event of a terminal this client watches (`terminal_event`, or this client's own), as `onTerminalEvent` is told it. */
 export type TerminalEvent = { node: string; terminal_id: string; event: TerminalEventKind | TerminalLocalEvent };

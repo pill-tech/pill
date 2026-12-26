@@ -9,7 +9,9 @@
 // - the registry (N2): one subscribe per terminal however many screens hold it, a later screen given what was kept,
 //   the last to let go unsubscribing after the grace, a lag resetting what is kept; a refusal never kept;
 // - how a pane stands after each event, what a slow list may change, whose tools a pane's are, the question before a
-//   close.
+//   close, how long a refusal waits for a sandbox's name;
+// - cloud sandboxes: which a terminal can be opened in, by the link's own id alone, and what is said of one whose link is
+//   away.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -20,14 +22,16 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src/terminal");
 // The modules name each other with no extension, as the app's bundler reads them.
-registerHooks({ resolve: (name, at, next) => next(/^\.\.?\/(?:appearance\/)?[\w-]+$/.test(name) && /\/src\/(?:terminal|appearance)\//.test(at.parentURL ?? "") ? `${name}.ts` : name, at) });
+registerHooks({ resolve: (name, at, next) => next(/^\.\.?\/[\w/-]+$/.test(name) && /\/src\/(?:terminal|appearance)\//.test(at.parentURL ?? "") ? `${name}.ts` : name, at) });
 const load = (name) => import(pathToFileURL(resolve(SRC, name)).href);
 const { cleanPaste, stripHostReplies, typedOnly } = await load("hostReplies.ts");
 const { copiedBy, takeCopies } = await load("clipboard.ts");
 const { Replay } = await load("replay.ts");
-const { GONE, isGone, wordOf } = await load("reasons.ts");
-const { Watch, paneAfter, paneOf: paneFor, paneRefused } = await load("pane.ts");
-const { createCloser, createSlots } = await load("screen.ts");
+const { OWED_FIRST_MS, OWED_FOR_MS, OWED_MOST_MS, createOwed } = await load("owed.ts");
+const { GONE, isAway, isGone, wordOf } = await load("reasons.ts");
+const { DISCONNECTED, LostSandboxes, awayWords, nodesAway, readSandboxes, sandboxStand, sandboxTerminal } = await load("sandboxes.ts");
+const { Watch, exitOf, paneAfter, paneOf: paneFor, paneRefused } = await load("pane.ts");
+const { createCloser, createSlots, doneWithin } = await load("screen.ts");
 const { SessionList } = await load("sessionList.ts");
 const { INPUT_BYTES_MOST, ViewerInput, inputPieces, sizeToSend, textBytes, toBase64, fromBase64, withModifiers, arrowKey } = await load("input.ts");
 const { termColors, termGround, contrast, TEXT_COLORS, fontStep } = await load("theme.ts");
@@ -120,6 +124,11 @@ test("reasons: each is drawn as a token, by the words Wave 1 refuses with; one w
   assert.equal(wordOf(said("TERMINAL_NOT_FOUND"), ""), "Closed");
   assert.equal(wordOf(said("TERMINAL_MACHINE_OFFLINE"), ""), "Offline");
   assert.equal(wordOf(said("TERMINAL_DID_NOT_ANSWER"), ""), "No answer");
+  const files = readFileSync(resolve(SRC, "../../../../crates/hub/src/files.rs"), "utf8");
+  const hub = (name) => files.match(new RegExp(`pub const ${name}: &str = "([^"]*)"`))[1];
+  assert.equal(wordOf(hub("MACHINE_DID_NOT_ANSWER"), ""), "No answer");
+  assert.equal(wordOf(hub("MACHINE_WENT_AWAY"), ""), "Offline");
+  for (const r of ["offline", "the line dropped"]) assert.equal(wordOf(r, r), "Offline", "this device's own line");
   assert.equal(wordOf("/nowhere is not a folder", "/nowhere is not a folder"), "/nowhere is not a folder");
 });
 
@@ -180,11 +189,35 @@ test("a pane is told gone once at most, whichever word comes first, and never on
 
 test("a pane: one closed on another device, or that ended while the line was away, reads as ended here too", () => {
   const live = paneFor({ exited: false });
-  assert.deepEqual(paneAfter(live, { kind: "status", busy: false, exited: true }).exited, { code: 0 });
+  const closed = paneAfter(live, { kind: "status", busy: false, exited: true });
+  assert.deepEqual(closed.exited, { code: null });
+  assert.deepEqual(exitOf(closed.exited), { word: "Closed", icon: "i-term", clean: true }, "no exit code was heard: never Exited 0");
+  assert.deepEqual(paneAfter(closed, { kind: "exit", seq: 4, exit_code: 2 }).exited, { code: 2 }, "said to have ended, then how");
+  assert.deepEqual([exitOf({ code: 0 }), exitOf({ code: 2 }), exitOf({ code: 130, signal: "INT" })].map((x) => [x.word, x.clean]), [["Exited 0", true], ["Exited 2", false], ["Signal INT", false]]);
   assert.deepEqual(paneAfter(live, { kind: "resubscribed", session: { exited: true, exit_code: 3 } }).exited, { code: 3 });
   const ended = paneAfter(live, { kind: "exit", seq: 4, exit_code: 130, signal: "INT" });
   assert.deepEqual(paneAfter(ended, { kind: "status", busy: false, exited: true }).exited, { code: 130, signal: "INT" }, "how it ended is kept");
   assert.equal(paneAfter(live, { kind: "status", busy: true, exited: false }), live);
+});
+
+test("a refusal waits for its sandbox's name: no longer than the list takes, nor than its limit, and a list that fails ends the wait", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ended = async (work, ms) => {
+    let over = false;
+    void doneWithin(work, ms).then(() => (over = true));
+    return async (after) => {
+      t.mock.timers.tick(after);
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      return over;
+    };
+  };
+  // A provider that never answers.
+  const slow = await ended(new Promise(() => {}), 1_500);
+  assert.equal(await slow(1_499), false);
+  assert.equal(await slow(1), true);
+  // One that answers, or fails: at once.
+  assert.equal(await (await ended(Promise.resolve(), 1_500))(0), true);
+  assert.equal(await (await ended(Promise.reject(new Error("no")), 1_500))(0), true);
 });
 
 test("a pane's tools: one that leaves takes back only its own, in whichever order it and the next come", () => {
@@ -305,6 +338,215 @@ test("the list: a machine it says nothing of keeps its terminals once, as one th
   list.listed([both[1], S("n2", "c", 3)], new Set(), list.asking());
   list.listed([both[1]], new Set(), list.asking());
   assert.deepEqual(ids(), ["b"]);
+});
+
+test("the list (N1): a machine it names was heard from, though this device still has it as away: what it no longer names goes", () => {
+  const S = (node, id, at) => ({ node, id, created_at: at, busy: false, exited: false });
+  let said = [];
+  const list = new SessionList((l) => (said = l));
+  const ids = () => said.map((t) => t.id);
+  list.listed([S("n1", "a", 1), S("n1", "b", 2)], new Set(), list.asking());
+  // This device's word that n1 is offline is older than the list, which has n1's own answer: b was closed there.
+  list.listed([S("n1", "a", 1)], new Set(["n1"]), list.asking());
+  assert.deepEqual(ids(), ["a"]);
+  // Named by none, it is away: kept.
+  list.listed([], new Set(["n1"]), list.asking());
+  list.listed([], new Set(["n1"]), list.asking());
+  assert.deepEqual(ids(), ["a"]);
+});
+
+test("the list (M4): one that ended while this device had it stays however many lists leave it out, until it is closed here", () => {
+  const S = (id, at, more = {}) => ({ node: "n1", id, created_at: at, busy: false, exited: false, ...more });
+  let said = [];
+  const list = new SessionList((l) => (said = l));
+  const ids = () => said.map((t) => t.id);
+  list.listed([S("live", 1), S("ends", 2), S("other", 3, { exited: true })], new Set(), list.asking());
+  // Closed on another device: said here as its status, and its machine has it no longer.
+  list.patch("n1", "ends", { exited: true, busy: false });
+  for (let i = 0; i < 4; i++) list.listed([S("live", 1)], new Set(), list.asking());
+  assert.deepEqual(ids(), ["live", "ends"], "the one that ended here is still read; one never shown here goes with the list");
+  assert.equal(said[1].exited, true);
+  list.drop("n1", "ends");
+  list.listed([S("live", 1)], new Set(), list.asking());
+  assert.deepEqual(ids(), ["live"]);
+});
+
+test("a close (N2): what says a machine is away, from the hub or this device's own line, and what is a refusal", () => {
+  const files = readFileSync(resolve(SRC, "../../../../crates/hub/src/files.rs"), "utf8");
+  const proto = readFileSync(resolve(SRC, "../../../../crates/proto/src/terminal.rs"), "utf8");
+  const word = (text, name) => text.match(new RegExp(`pub const ${name}: &str = "([^"]*)"`))[1];
+  for (const r of [word(files, "MACHINE_WENT_AWAY"), word(files, "MACHINE_DID_NOT_ANSWER"), word(proto, "TERMINAL_MACHINE_OFFLINE"), word(proto, "TERMINAL_DID_NOT_ANSWER"), "offline", "the line dropped"]) assert.equal(isAway(r), true, r);
+  for (const r of [...GONE, word(proto, "TERMINAL_REMOTE_OFF")]) assert.equal(isAway(r), false, r);
+});
+
+const NODE = "nod_01JD0000000000000000000001";
+const OTHER = "nod_01JD0000000000000000000002";
+/** A thread's sandbox as the hub's `sandboxes.list` says it to the owner. */
+const BOX = (more = {}) => ({ id: "sb-1", kind: "thread", state: "running", thread_title: "Build the site", node_id: NODE, terminal_pty: true, can_wake: false, ...more });
+
+test("a sandbox: a terminal opens in one that runs, has a link and takes terminals; every other says why, or nothing", () => {
+  assert.equal(sandboxStand(BOX()), "open");
+  // Falling asleep (W2.1 M1), or starting: its link may take terminals a moment longer.
+  for (const state of ["sleeping", "starting", undefined]) assert.equal(sandboxStand(BOX({ state })), null, String(state));
+  // No link said: a job's, a provider's own, any to a member who is not the owner, and every one of an older hub.
+  for (const none of [undefined, null, "", 7]) assert.equal(sandboxStand(BOX({ node_id: none })), null, String(none));
+  assert.equal(sandboxStand(BOX({ node_id: undefined, terminal_pty: false })), null, "a job's says nothing: never Disconnected");
+  assert.equal(sandboxStand(BOX({ terminal_pty: "true" })), "away", "only the hub's own true");
+  // Runs, its link down (W2.1 M2).
+  assert.equal(sandboxStand(BOX({ terminal_pty: false })), "away");
+
+  const words = new Map([[NODE, DISCONNECTED]]);
+  assert.deepEqual(sandboxTerminal(BOX(), new Map()), { node: NODE });
+  assert.deepEqual(sandboxTerminal(BOX({ terminal_pty: false }), words), { word: "Disconnected" });
+  assert.deepEqual(sandboxTerminal(BOX({ terminal_pty: false }), new Map()), { word: "Disconnected" }, "not asked about yet: never offered on a guess");
+  assert.deepEqual(sandboxTerminal(BOX({ terminal_pty: false }), new Map([[NODE, ""]])), { node: NODE }, "back since it was listed");
+  assert.equal(sandboxTerminal(BOX({ state: "sleeping", can_wake: true, terminal_pty: false }), words), null);
+});
+
+test("a sandbox whose link is away: a link that is down told from an older build by the hub's own refusal, asked of those alone", async () => {
+  const proto = readFileSync(resolve(SRC, "../../../../crates/proto/src/terminal.rs"), "utf8");
+  const said = (name) => proto.match(new RegExp(`pub const ${name}: &str = "([^"]*)"`))[1];
+  const BACK = "nod_01JD0000000000000000000003";
+  const asked = [];
+  const hub = {
+    terminalList: async (node) => {
+      asked.push(node);
+      if (node === BACK) return { sessions: [], notes: [] };
+      throw new Error(said(node === NODE ? "TERMINAL_MACHINE_OFFLINE" : "TERMINAL_NODE_TOO_OLD"));
+    },
+  };
+  const away = (node_id) => BOX({ node_id, terminal_pty: false });
+  const words = await awayWords([away(NODE), away(OTHER), away(BACK), BOX({ node_id: "nod_open" }), BOX({ node_id: "nod_asleep", state: "sleeping" }), BOX({ node_id: undefined, terminal_pty: false })], hub);
+  assert.deepEqual(asked, [NODE, OTHER, BACK]);
+  assert.deepEqual([...words], [[NODE, "Disconnected"], [OTHER, "Update needed"], [BACK, ""]].sort((a, b) => [...words.keys()].indexOf(a[0]) - [...words.keys()].indexOf(b[0])));
+  for (const w of words.values()) assert.ok(w.split(" ").length <= 2 && !/[.']/.test(w), `a token: ${w}`);
+});
+
+test("a sandbox a list left out: away only where its link is down, told from one with no terminal left", async () => {
+  const hub = {
+    terminalList: async (node) => {
+      if (node === NODE) throw new Error("This machine is offline");
+      if (node === OTHER) throw new Error("Only the workspace's owner opens terminals");
+      return { sessions: [], notes: [] };
+    },
+  };
+  assert.deepEqual(await nodesAway([NODE, OTHER, "nod_none_open"], hub), [NODE]);
+});
+
+test("the sandboxes read: each by its link's id, two of one name both there, pages read while running ones last", async () => {
+  const asks = [];
+  const pages = [
+    { pages: 3, providers: [{ id: "sbx_a", name: "boat.dev" }, { id: "sbx_b", name: "Modal" }], items: [BOX({ project: "prj_1", provider: "sbx_a" }), BOX({ id: "sb-2", node_id: OTHER, provider: "sbx_b" }), BOX({ id: "job", kind: "job", node_id: undefined, terminal_pty: false })] },
+    { pages: 3, providers: [{ id: "sbx_a", name: "boat.dev" }], items: [BOX({ id: "sb-3", node_id: "nod_away", terminal_pty: false, thread_title: "", name: "pill-thr_01M9YYKF0000000000000000AB" }), BOX({ id: "sb-4", node_id: "nod_asleep", state: "sleeping" })] },
+  ];
+  const got = await readSandboxes(async (args) => (asks.push(args), pages[args.page - 1]), (id) => (id === "prj_1" ? "Atlas" : ""));
+  assert.deepEqual(asks.map((a) => [a.list, a.page, a.per_page, a.provider]), [["live", 1, 50, undefined], ["live", 2, 50, undefined]], "none read past the last that runs");
+  assert.deepEqual([...got.nodes], [NODE, OTHER, "nod_away", "nod_asleep"], "every link named, asleep too");
+  assert.equal(got.whole, false, "a page was left unread");
+  assert.deepEqual(got.sandboxes, [
+    { node: NODE, name: "Build the site", open: true, facts: ["Atlas", "boat.dev"] },
+    { node: OTHER, name: "Build the site", open: true, facts: ["Modal"] },
+    { node: "nod_away", name: "Untitled thread", open: false, facts: [] },
+  ]);
+  await assert.rejects(readSandboxes(async () => { throw new Error("offline"); }, () => ""), /offline/);
+});
+
+test("the sandboxes read whole: to the last page, and never called whole where a provider failed or a list was cut", async () => {
+  const page = (more) => ({ pages: 2, items: [BOX({ state: "sleeping" })], ...more });
+  const read = (more) => readSandboxes(async () => page(more), () => "", true);
+  assert.equal((await read({})).whole, true);
+  assert.equal((await read({ capped: true })).whole, false);
+  assert.equal((await read({ providers: [{ id: "a" }, { id: "b", error: "down" }] })).whole, false);
+  assert.equal((await readSandboxes(async () => page({}), () => "")).whole, false, "not asked for whole");
+});
+
+test("a sandbox not reached (M1): kept while the sandboxes' list has it, asleep too; let go of once a whole read since then has not", () => {
+  const lost = new LostSandboxes();
+  lost.read(50, new Set());
+  assert.deepEqual(lost.sort([NODE], 100), { away: [NODE], ask: true }, "a read from before it went says nothing of it");
+  assert.equal(lost.any, true);
+  lost.read(110, new Set([NODE]));
+  assert.deepEqual(lost.sort([NODE], 120), { away: [NODE], ask: false });
+  lost.read(130, new Set([OTHER]));
+  assert.deepEqual(lost.sort([NODE], 140), { away: [], ask: false }, "destroyed: Reconnecting no longer");
+  assert.deepEqual(lost.sort([], 150), { away: [], ask: false });
+  assert.deepEqual(lost.sort([NODE], 160), { away: [NODE], ask: true }, "reached meanwhile, and away again");
+  // Its live tab then goes as any machine's no list speaks of; one that ended here stays, and is asked about no more.
+  const list = new SessionList(() => {});
+  const S = (id) => ({ node: NODE, id, created_at: 1, busy: false, exited: false });
+  list.listed([S("live"), S("read")], new Set(), list.asking());
+  list.patch(NODE, "read", { exited: true });
+  assert.deepEqual(list.nodes(), [NODE]);
+  for (let i = 0; i < 2; i++) list.listed([], new Set(), list.asking());
+  assert.deepEqual(list.now.map((t) => t.id), ["read"]);
+  assert.deepEqual(list.nodes(), []);
+});
+
+/** `createOwed` on a clock the test moves. */
+function owing(answer) {
+  let at = 0;
+  let timer = null;
+  const asked = [];
+  const owed = createOwed({
+    close: async (t) => {
+      asked.push([at, t.id]);
+      const why = answer(t);
+      if (why) throw new Error(why);
+    },
+    now: () => at,
+    later: (fn, ms) => {
+      const mine = (timer = { fn, at: at + ms });
+      return () => void (timer === mine && (timer = null));
+    },
+  });
+  const run = async (ms) => {
+    for (const end = at + ms; timer && timer.at <= end; ) {
+      const { fn, at: due } = timer;
+      at = due;
+      timer = null;
+      fn();
+      await sleep(0);
+    }
+    at += 0;
+  };
+  return { owed, asked, run, waits: () => !!timer };
+}
+
+test("a tab closed while its machine is away (P2-2): closed there once it is back, on a clock of its own that stops with the last", async () => {
+  let away = true;
+  const o = owing(() => (away ? "This machine is offline" : ""));
+  o.owed.add({ node: "n", id: "a" });
+  await o.run(OWED_FIRST_MS * 3);
+  assert.deepEqual(o.asked.map(([at]) => at), [OWED_FIRST_MS, OWED_FIRST_MS * 3], "asked later each time");
+  await o.run(OWED_MOST_MS * 5);
+  const last = o.asked.map(([at]) => at);
+  assert.ok(last.slice(3).every((at, i) => at - last[i + 2] === OWED_MOST_MS), `at most ${OWED_MOST_MS} apart: ${last}`);
+  assert.equal(o.owed.has({ node: "n", id: "a" }), true);
+  away = false;
+  await o.run(OWED_MOST_MS);
+  assert.equal(o.owed.size(), 0, "closed there");
+  assert.equal(o.waits(), false, "nothing owed, no clock");
+});
+
+test("pending closes are cleared (M2): closed there already, refused for good, closed another way, or never back", async () => {
+  for (const why of ["Terminal not found", "Only the workspace's owner opens terminals"]) {
+    const o = owing(() => why);
+    o.owed.add({ node: "n", id: "a" });
+    await o.run(OWED_FIRST_MS);
+    assert.deepEqual([o.owed.size(), o.waits()], [0, false], why);
+  }
+  const named = owing(() => "");
+  named.owed.add({ node: "n", id: "a" });
+  await named.owed.back({ node: "n", id: "a" });
+  await named.owed.back({ node: "n", id: "a" });
+  assert.equal(named.asked.length, 1, "a list names it: closed at once, once");
+  const o = owing(() => "This machine is offline");
+  o.owed.add({ node: "n", id: "a" });
+  o.owed.done({ node: "n", id: "a" });
+  assert.deepEqual([o.owed.size(), o.waits()], [0, false]);
+  o.owed.add({ node: "n", id: "gone" });
+  await o.run(OWED_FOR_MS + OWED_MOST_MS * 2);
+  assert.deepEqual([o.owed.size(), o.waits()], [0, false], "a machine that never comes back is not asked for ever");
 });
 
 test("input: numbered from 1, never 0, strictly up; a new viewer numbers from 1 again under a new id", () => {
@@ -541,6 +783,98 @@ test("registry: refused with no screen left, it is not kept, nor asked for again
   assert.deepEqual(c.asked.at(-1), ["unsubscribe", "n", "t"]);
   assert.equal(reg.hold("n", "t", () => {}).first, true);
   reg.drop("n", "t");
+});
+
+test("registry (M2): watched again after the line or its machine was away, what comes until then was missed, for a screen that comes meanwhile too", () => {
+  const c = fakeClient();
+  const reg = createRegistry(c);
+  const seen = [];
+  reg.hold("n", "t", (e) => seen.push(e.kind));
+  c.say("n", "t", { kind: "resubscribing" });
+  c.say("n", "t", { kind: "data", seq: 1, data_b64: "YQ==" });
+  assert.equal(reg.hold("n", "t", () => {}).resuming, true);
+  c.say("n", "t", { kind: "resubscribed", session: {} });
+  assert.deepEqual(seen, ["resubscribing", "data", "resubscribed"], "each screen is told where it starts and ends");
+  assert.equal(reg.hold("n", "t", () => {}).resuming, false);
+  reg.drop("n", "t");
+});
+
+test("registry (M4): one that ended on a screen keeps its output, tab to tab and once its machine has let go of it, until it is dropped", async () => {
+  for (const end of [{ kind: "exit", seq: 2, exit_code: 3 }, { kind: "status", busy: false, exited: true }]) {
+    const c = fakeClient();
+    const reg = createRegistry(c, { graceMs: 5 });
+    const seen = [];
+    const a = reg.hold("n", "t", (e) => seen.push(e.kind));
+    c.say("n", "t", { kind: "data", seq: 1, data_b64: "YQ==" });
+    c.say("n", "t", end);
+    c.say("n", "t", { kind: "gone", reason: "Terminal not found" });
+    assert.ok(!seen.includes("gone"), "no news to who reads it");
+    a.release();
+    await sleep(20);
+    const again = [];
+    reg.hold("n", "t", (e) => again.push(e.kind));
+    assert.equal(again[0], "data", `${end.kind}: read again`);
+    assert.equal(c.asked.filter(([k]) => k === "subscribe").length, 1, "nothing left to ask its machine");
+    assert.equal(c.asked.filter(([k]) => k === "unsubscribe").length, 1, "and it is watched no longer");
+    reg.drop("n", "t");
+    assert.equal(reg.refs("n", "t"), 0);
+    assert.equal(c.listeners.size, 0);
+  }
+  // One that ends with no screen left on it is let go of as any other is.
+  const c = fakeClient();
+  const reg = createRegistry(c, { graceMs: 5 });
+  reg.hold("n", "t", () => {}).release();
+  c.say("n", "t", { kind: "exit", seq: 1, exit_code: 0 });
+  await sleep(20);
+  assert.deepEqual(c.asked.at(-1), ["unsubscribe", "n", "t"]);
+});
+
+test("registry (P2-1): an ended one is unsubscribed after its exit, never ahead of its first answer; its screens are told it is over", async () => {
+  const c = refusingClient();
+  const reg = createRegistry(c, { graceMs: 1000 });
+  const seen = [];
+  reg.hold("n", "t", (e) => seen.push(e.kind));
+  c.say("n", "t", { kind: "data", seq: 1, data_b64: "YQ==" });
+  c.say("n", "t", { kind: "exit", seq: 2, exit_code: 3 });
+  assert.ok(!c.asked.some(([k]) => k === "unsubscribe"), "its subscribe is not answered yet");
+  c.asks[0].yes({ id: "t", exited: true, exit_code: 3 });
+  await sleep(5);
+  assert.deepEqual(c.asked.at(-1), ["unsubscribe", "n", "t"]);
+  assert.deepEqual(seen, ["data", "exit", "over"]);
+  // Put on screen again: whole, and never waiting for a word that will not come.
+  const again = [];
+  const h = reg.hold("n", "t", (e) => again.push(e.kind));
+  assert.deepEqual([h.resuming, h.catchingUp, h.waiting], [false, false, false]);
+  assert.deepEqual(again, ["data", "exit"]);
+  assert.deepEqual([(await h.ready).exited, (await h.ready).exit_code], [true, 3]);
+  reg.drop("n", "t");
+});
+
+test("registry (P2-1): said to have ended with no exit yet, what is a moment behind is still taken; it ends while being watched again too", async () => {
+  const c = fakeClient();
+  const reg = createRegistry(c, { graceMs: 30 });
+  const seen = [];
+  const h = reg.hold("n", "t", (e) => seen.push(e.kind));
+  await h.ready;
+  c.say("n", "t", { kind: "resubscribing" });
+  c.say("n", "t", { kind: "status", busy: false, exited: true });
+  await sleep(50);
+  assert.ok(!seen.includes("over"), "its window is on its way");
+  c.say("n", "t", { kind: "resubscribed", session: { exited: true } });
+  c.say("n", "t", { kind: "data", seq: 1, data_b64: "YQ==" });
+  c.say("n", "t", { kind: "exit", seq: 2, exit_code: 0 });
+  assert.deepEqual(seen, ["resubscribing", "status", "resubscribed", "data", "exit", "over"]);
+  assert.equal(reg.hold("n", "t", () => {}).resuming, false);
+  // Closed on its machine as it was asked for again: no exit ever comes, and a screen put back is not left waiting.
+  const d = fakeClient();
+  const other = createRegistry(d, { graceMs: 5 });
+  const told = [];
+  await other.hold("n", "t", (e) => told.push(e.kind)).ready;
+  d.say("n", "t", { kind: "status", busy: false, exited: true });
+  d.say("n", "t", { kind: "resubscribing" });
+  d.say("n", "t", { kind: "gone", reason: "Terminal not found" });
+  assert.deepEqual(told, ["status", "resubscribing", "over"]);
+  assert.equal(other.hold("n", "t", () => {}).resuming, false);
 });
 
 test("registry: what is kept is given again to a screen that lost its place", () => {

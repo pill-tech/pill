@@ -512,6 +512,10 @@ html[data-u-at="phone"] {
   .u-bar:has(> .u-bar-back) .u-bar-t {
     font: var(--u-t-bar);
   }
+  /* Centred, it is as wide as its words, however long: held to its room, where it is cut. */
+  .u-bar-who > .u-bar-t {
+    max-width: 100%;
+  }
   /* A root screen: no Back, and its name starts on the page's edge in the title's voice. */
   .u-bar:not(:has(> .u-bar-back)) {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -1992,6 +1996,9 @@ html[data-u-at="phone"] dialog.u-sheet[data-out][data-settled] > .u-sheet-in {
 .u-menu-gp {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+}
+.u-menu-gp + .u-menu-gp {
+  margin-top: 4px;
 }
 .u-menu .u-menu-g,
 .u-menu-rows .u-menu-g {

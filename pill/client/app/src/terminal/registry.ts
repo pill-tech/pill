@@ -10,6 +10,11 @@
 // answers as `resubscribed`: its screens stay, and a screen that comes meanwhile waits for that, never handed the old
 // refusal.
 //
+// One that ended while a screen had it is kept whole until it is closed here (`drop`), and watched no longer: closed on
+// another device, or let go of by its machine, there is nothing left to subscribe to, and its output is still read here,
+// tab to tab. It is unsubscribed once all it said has come: its `exit` is its last event; one said to have ended with no
+// exit (closed elsewhere, or its exit a moment behind) is given `graceMs` for it. Its screens are told `over` then.
+//
 // Pure: the client is passed in (`TerminalClient`), so a test stands one in.
 
 import type { TerminalEvent, TerminalSessionInfo } from "@pill/sync";
@@ -27,7 +32,9 @@ export const GRACE_MS = 1500;
 /** The most output kept for a screen that comes later: as much as a node's window, base64 counted. */
 export const KEPT_B64_MOST = 1_400_000;
 
-type Listener = (event: TerminalEvent["event"]) => void;
+/** What a screen is told: the terminal's events, and `over`: ended, all it said given, and watched no longer. */
+export type HeldEvent = TerminalEvent["event"] | { kind: "over" };
+type Listener = (event: HeldEvent) => void;
 
 interface Entry {
   node: string;
@@ -45,6 +52,17 @@ interface Entry {
   settle?: { yes: (t: TerminalSessionInfo) => void; no: (err: Error) => void };
   /** Not yet watched again after a lag (`lagged` until `resubscribed`). */
   catchingUp: boolean;
+  /** Being watched again by the client (`resubscribing` until `resubscribed`): output that comes is what was missed. */
+  resuming: boolean;
+  /** It ended while a screen had it: kept to read, whatever becomes of it on its machine, until it is closed here. */
+  ended: boolean;
+  /** All an ended one said has come (its exit, or no exit in `graceMs`). */
+  whole: boolean;
+  /** Its first subscribe has been answered: an unsubscribe ahead of that would have it refused. */
+  answered: boolean;
+  /** Ended and unsubscribed: only what is kept is left. */
+  over: boolean;
+  ending?: ReturnType<typeof setTimeout>;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -59,6 +77,8 @@ export interface Hold {
   catchingUp: boolean;
   /** Whether it was refused for now when this screen took it: Reconnecting until `resubscribed`. */
   waiting: boolean;
+  /** Whether it was being watched again when this screen took it: what comes was said before, until `resubscribed`. */
+  resuming: boolean;
   /** What is kept, given to this screen once more (it lost its place in it). */
   again(): void;
   /** Lets go of it: the last screen to do so unsubscribes, `GRACE_MS` later. */
@@ -93,6 +113,8 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
         e.keptB64 += k.data_b64.length;
         while (e.keptB64 > keptMost && e.kept.length > 1) e.keptB64 -= e.kept.shift()!.data_b64?.length ?? 0;
       } else if (k.kind === "exit") {
+        e.ended ||= e.refs > 0;
+        e.whole = true;
         e.kept.push({ seq: k.seq, exit: { exit_code: k.exit_code, ...(k.signal ? { signal: k.signal } : {}) } });
       } else if (k.kind === "lagged") {
         // Its screens reset; its node's whole window comes again, from the start.
@@ -100,13 +122,22 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
         e.keptB64 = 0;
         e.lastSeq = 0;
         e.catchingUp = true;
+      } else if (k.kind === "status") {
+        e.ended ||= k.exited && e.refs > 0;
+      } else if (k.kind === "resubscribing") {
+        e.resuming = true;
       } else if (k.kind === "resubscribed") {
         e.catchingUp = false;
+        e.resuming = false;
+        e.ended ||= k.session.exited && e.refs > 0;
         if (e.settle) e.settle.yes(k.session);
         else e.ready = Promise.resolve(k.session);
         delete e.settle;
       }
+      // Gone from its machine once it ended: no news to whoever reads it.
+      if (k.kind === "gone" && e.ended) return ((e.whole = true), finish(e));
       for (const fn of [...e.listeners]) fn(k);
+      if (e.ended) return finish(e);
       if (k.kind === "gone") {
         e.settle?.no(new Error(k.reason));
         delete e.settle;
@@ -115,8 +146,34 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
     });
   };
 
+  /** An ended one let go of on its machine, once all it said has come; what is kept stays, to read. */
+  const finish = (e: Entry) => {
+    if (e.over || !e.answered || entries.get(keyOf(e.node, e.id)) !== e) return;
+    if (!e.whole) {
+      // Its window is on its way again: `resubscribed` comes back here.
+      if (e.catchingUp || e.resuming || e.ending !== undefined) return;
+      e.ending = setTimeout(() => {
+        delete e.ending;
+        if (e.catchingUp || e.resuming) return;
+        e.whole = true;
+        finish(e);
+      }, grace);
+      return;
+    }
+    if (e.ending !== undefined) (clearTimeout(e.ending), delete e.ending);
+    if (e.timer !== undefined) (clearTimeout(e.timer), delete e.timer);
+    e.over = true;
+    e.catchingUp = false;
+    e.resuming = false;
+    const exit = e.kept.at(-1)?.exit;
+    e.ready = Promise.resolve({ id: e.id, node: e.node, exited: true, ...(exit ? { exit_code: exit.exit_code } : {}) } as TerminalSessionInfo);
+    void client.terminalUnsubscribe({ node: e.node, terminalId: e.id }).catch(() => undefined);
+    for (const fn of [...e.listeners]) fn({ kind: "over" });
+  };
+
   const stop = (e: Entry) => {
     entries.delete(keyOf(e.node, e.id));
+    if (e.ending !== undefined) clearTimeout(e.ending);
     if (e.timer !== undefined) clearTimeout(e.timer);
     if (entries.size === 0 && off) (off(), (off = null));
   };
@@ -153,33 +210,48 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
         give(e, onEvent);
       } else {
         // Listened to before it is subscribed: the window comes as events ahead of the subscribe's answer.
-        const made: Entry = { node, id, refs: 0, listeners: new Set(), kept: [], keptB64: 0, lastSeq: 0, catchingUp: false, ready: Promise.resolve(null as unknown as TerminalSessionInfo) };
+        const made: Entry = { node, id, refs: 0, listeners: new Set(), kept: [], keptB64: 0, lastSeq: 0, catchingUp: false, resuming: false, ended: false, whole: false, answered: false, over: false, ready: Promise.resolve(null as unknown as TerminalSessionInfo) };
         entries.set(key, made);
         const asked = client.terminalSubscribe({ node, terminalId: id });
         made.ready = asked;
         // Watched again before it could answer (`resubscribed` came first): its late refusal is no word on now.
-        asked.catch((err: unknown) => made.ready === asked && refused(made, reasonOf(err)));
+        asked.then(
+          (t) => {
+            made.answered = true;
+            made.ended ||= !!t?.exited && made.refs > 0;
+            if (made.ended) finish(made);
+          },
+          (err: unknown) => {
+            made.answered = true;
+            if (made.ended && made.whole) finish(made);
+            else if (made.ready === asked) refused(made, reasonOf(err));
+          },
+        );
         e = made;
       }
       const entry = e;
       entry.refs++;
       entry.listeners.add(onEvent);
+      // It ended while no screen had it, a moment ago: this one reads it to its end.
+      if (entry.whole && !entry.ended) ((entry.ended = true), finish(entry));
       let let_go = false;
       return {
         ready: entry.ready,
         first,
         catchingUp: entry.catchingUp,
         waiting: !!entry.settle,
+        resuming: entry.resuming,
         again: () => give(entry, onEvent),
         release() {
           if (let_go) return;
           let_go = true;
           entry.listeners.delete(onEvent);
           entry.refs--;
-          if (entry.refs > 0 || entries.get(key) !== entry) return;
+          if (entry.refs > 0 || entry.over || entries.get(key) !== entry) return;
           entry.timer = setTimeout(() => {
             delete entry.timer;
-            if (entry.refs > 0 || entries.get(key) !== entry) return;
+            // An ended one whose window is not here whole (its machine is away) too: the next screen asks for it afresh.
+            if (entry.refs > 0 || entry.over || entries.get(key) !== entry) return;
             stop(entry);
             void client.terminalUnsubscribe({ node, terminalId: id }).catch(() => undefined);
           }, grace);

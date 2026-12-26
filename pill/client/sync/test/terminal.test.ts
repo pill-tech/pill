@@ -184,6 +184,30 @@ test("P2-2: watched again on its own, a terminal says so, and input typed meanwh
   assert.equal(gets(sent).length, count, "a terminal gone was asked for again");
 });
 
+test("W2.1b M2: listeners are told it is asked for again ahead of what was missed, and that it is watched after it", async () => {
+  const { pill, sent, deliver, seen } = await watching();
+  const missed = () => {
+    deliver(event("pty-1", { kind: "data", seq: seen.length + 1, data_b64: "aGk=" }));
+    deliver({ op: "reply", req: lastAsk(sent).req, value: session });
+    return tick();
+  };
+  // Its node went and came back.
+  deliver(event("pty-1", { kind: "node_state", online: false }));
+  deliver(event("pty-1", { kind: "node_state", online: true }));
+  await missed();
+  assert.deepEqual(seen.map((e) => e.event.kind), ["node_state", "node_state", "resubscribing", "data", "resubscribed"]);
+  // The line itself did: no word of the terminal from the hub at all.
+  seen.length = 0;
+  deliver({ op: "status", status: { ...pill.status, line: "dialling" } });
+  deliver(open(pill));
+  await missed();
+  assert.deepEqual(seen.map((e) => e.event.kind), ["resubscribing", "data", "resubscribed"]);
+  // A hub can't say it: the word is this client's own.
+  seen.length = 0;
+  deliver({ op: "terminal_event", frame: { node: NODE, terminal_id: "pty-1", event: { kind: "resubscribing" } as unknown as TerminalEventKind } });
+  assert.deepEqual(seen.map((e) => e.event.kind), ["unknown"]);
+});
+
 test("P2-4: after a lag, output still on its way is not passed on; the whole window asked for afresh is, and tracked", async () => {
   const { sent, deliver, seen } = await watching();
   deliver(event("pty-1", { kind: "data", seq: 4, data_b64: "aGk=" }));
@@ -233,6 +257,44 @@ test("P2-5: a terminal that keeps lagging is asked for again later each time, an
   assert.equal(asksOf(), 3, "a terminal let go of was asked for again");
 });
 
+test("W2.1b P2-1: one that was well for long is asked for later each time as it fails, up to 5 s, never from the first again; one let go of is not asked for", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  const { pill, sent, deliver } = recorded();
+  deliver(open(pill));
+  const asksOf = () => gets(sent).filter((m) => m.ask.what === "terminal_subscribe").length;
+  const subscribed = pill.terminalSubscribe({ node: NODE, terminalId: "pty-1" });
+  deliver({ op: "reply", req: lastAsk(sent).req, value: session });
+  await subscribed;
+  // Well for ten minutes, then its node away as the line opens again: refused for the next minute.
+  t.mock.timers.tick(600_000);
+  deliver({ op: "status", status: { ...pill.status, line: "dialling" } });
+  deliver(open(pill));
+  let answered = asksOf() - 1;
+  const from = asksOf();
+  const refuse = async () => {
+    if (asksOf() === answered) return;
+    answered = asksOf();
+    deliver({ op: "reply", req: lastAsk(sent).req, failed: "This machine is offline" });
+    await settle();
+  };
+  for (let ms = 0; ms < 60_000; ms += 50) {
+    await refuse();
+    t.mock.timers.tick(50);
+  }
+  const asked = asksOf() - from;
+  assert.ok(asked >= 10 && asked <= 25, `${asked} in a minute`);
+  // Let go of (one that ended): the line opening again asks for nothing.
+  void pill.terminalUnsubscribe({ node: NODE, terminalId: "pty-1" });
+  const before = asksOf();
+  deliver({ op: "status", status: { ...pill.status, line: "dialling" } });
+  deliver(open(pill));
+  t.mock.timers.tick(60_000);
+  assert.equal(asksOf(), before);
+});
+
 test("a terminal refused as its node is offline is asked for again until the node is back, with no word of it from the hub", async () => {
   const { pill, sent, deliver } = recorded();
   deliver(open(pill));
@@ -259,7 +321,7 @@ test("a terminal refused as its node is offline is asked for again until the nod
   // Back.
   deliver({ op: "reply", req: lastAsk(sent).req, value: session });
   await tick();
-  assert.deepEqual(seen.map((e) => e.event), [{ kind: "resubscribed", session }]);
+  assert.deepEqual(seen.map((e) => e.event), [{ kind: "resubscribing" }, { kind: "resubscribing" }, { kind: "resubscribed", session }]);
   assert.deepEqual(inputs(sent), [1]);
   deliver({ op: "reply", req: lastAsk(sent).req, value: null });
   await typed;

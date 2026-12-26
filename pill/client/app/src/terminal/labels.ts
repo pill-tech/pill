@@ -1,5 +1,6 @@
 // A terminal's words, as tokens: its machine, the program it runs, the folder it is in. Drawn
-// side by side with a gap between them, never a mark; said in one line with commas (`MacBook Pro, zsh, work`).
+// side by side, the machine set off by a gap and the rest by a dot (`terminal.css`); said in one line with commas
+// (`MacBook Pro, zsh, work`).
 // Pure, with no imports, so a test reads it alone.
 
 import type { TerminalSessionInfo } from "@pill/sync";
