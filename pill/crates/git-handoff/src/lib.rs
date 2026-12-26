@@ -179,8 +179,13 @@ pub struct Git {
     own: Option<PathBuf>,
     /// The folder it is kept to ([`Git::within`]).
     within: Option<PathBuf>,
+    /// It only reads there, and nothing else ([`Git::reading_within`]).
+    reading: bool,
     /// A folder of ours it may write as well as those ([`Git::writing`]).
     writing: Option<PathBuf>,
+    /// The objects a repository of ours borrows for one bundle, held open
+    /// ([`Git::bundle_detached`]): all it reads beside `writing`.
+    borrows: Option<Arc<pill_git_confine::Folder>>,
 }
 
 /// Set on every run in a [`Joined`] repository: nothing of anyone's run,
@@ -532,9 +537,8 @@ struct Worktree {
 /// up the list itself.
 const CHECKPOINT_DIRTY_WAIT: Duration = Duration::from_secs(3);
 
-/// The folder a detached commit is bundled from
-/// ([`Git::bundle_detached`]), beside the bundle: one a node that stopped
-/// midway left is swept with the bundles there.
+/// The folder a bundle is made in ([`Git::export`]), beside where it goes: one
+/// a node that stopped midway left is swept with the bundles there.
 pub const DETACHED_SCRATCH_PREFIX: &str = "detached-gh-";
 
 /// What a receiver said of its repository.
@@ -1089,6 +1093,18 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Whether a checkout's `complaint` says it was kept from a file: that git
+/// could not make, write or remove one, or was not let. (git says it in these
+/// words, in the C locale.) Not that a folder was left, as a submodule's no
+/// longer tracked is, nor that a config file of the member's cannot be read:
+/// where the line begins so, as a file may be named by any of these words.
+fn kept_from(complaint: &str) -> bool {
+    const SAYS: [&str; 11] = ["unable to create", "unable to unlink", "unable to open", "unable to write", "unable to stat just-written", "cannot create", "cannot unlink", "already exists, no checkout", "Permission denied", "Operation not permitted", "Read-only file system"];
+    const BUT: [&str; 2] = ["unable to rmdir", "unable to access"];
+    let is_but = |line: &str| ["error: ", "warning: ", "fatal: "].iter().filter_map(|kind| line.strip_prefix(kind)).any(|said| BUT.iter().any(|but| said.starts_with(but)));
+    complaint.lines().any(|line| SAYS.iter().any(|says| line.contains(says)) && !is_but(line))
+}
+
 /// A folder removed with everything in it when dropped.
 struct Scratch(PathBuf);
 
@@ -1311,7 +1327,7 @@ pub fn local_origin_path(url: &str, repo_root: &Path) -> Option<PathBuf> {
 
 impl Git {
     pub fn new(bin: impl Into<PathBuf>) -> Git {
-        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, writing: None }
+        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, borrows: None }
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Git {
@@ -1363,6 +1379,15 @@ impl Git {
     pub fn within(mut self, own: &Path) -> Git {
         self.within = Some(own.to_path_buf());
         self
+    }
+
+    /// [`Git::within`] for a git that only reads there, and whose words are
+    /// passed on (a branch published, what a repository holds): it reads in
+    /// `own` and the repository `own` is of alone, so none of another
+    /// repository's is said to be this one's, whatever a link put in a
+    /// folder's place leads to by then. It writes in none of them.
+    pub fn reading_within(self, own: &Path) -> Git {
+        Git { reading: true, ..self.within(own) }
     }
 
     /// The same git, which may write in `at` too, a folder of ours.
@@ -1432,6 +1457,7 @@ impl Git {
         let held = match cwd {
             Some(dir) if !isolated => Some(
                 match &self.within {
+                    Some(within) if self.reading => pill_git_confine::hold_reading(&self.bin, within, dir, args),
                     Some(within) => pill_git_confine::hold_within(&self.bin, within, dir, args),
                     None => pill_git_confine::hold(&self.bin, dir, args),
                 }
@@ -1441,13 +1467,14 @@ impl Git {
         };
         // Kept to its folders by the system too: git goes to them by their
         // paths, which may be links elsewhere once it does.
-        let mut command = match held.as_ref().and_then(|held| held.writes()) {
-            Some(folders) => {
-                // (What is made here holds each open itself, until git is started.)
-                let ours = self.writing.as_deref().map(|at| pill_git_confine::Folder::open(at).map_err(|e| format!("git {what}: {}: {e}", at.display()))).transpose()?;
-                walls::writing_only(&self.bin, &folders.iter().chain(&ours).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?
-            }
-            None => Command::new(&self.bin),
+        // (What is made here holds each open itself, until git is started.)
+        let ours = || self.writing.as_deref().map(|at| pill_git_confine::Folder::open(at).map_err(|e| format!("git {what}: {}: {e}", at.display()))).transpose();
+        let borrowed = self.borrows.as_deref().filter(|_| isolated).map(std::slice::from_ref);
+        let reads = held.as_ref().and_then(|held| held.reads()).or(borrowed);
+        let mut command = match (held.as_ref().and_then(|held| held.writes()), reads) {
+            (writes, Some(reads)) => walls::reading_only(&self.bin, &reads.iter().collect::<Vec<_>>(), &writes.into_iter().flatten().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
+            (Some(writes), None) => walls::writing_only(&self.bin, &writes.iter().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
+            (None, None) => Command::new(&self.bin),
         };
         command.args(held.as_ref().map_or(args, |held| &held.args));
         if isolated {
@@ -1753,6 +1780,9 @@ impl Git {
 
     /// The commits of a repository's shallow boundary.
     pub fn shallow_roots(&self, root: &Path) -> Result<Vec<String>, String> {
+        if self.within.is_some() {
+            return Ok(shallow_lines(&String::from_utf8_lossy(&self.shallow_bytes(root)?.unwrap_or_default())));
+        }
         let file = self.shallow_file(root)?;
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,
@@ -1760,6 +1790,22 @@ impl Git {
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
         Ok(shallow_lines(&text))
+    }
+
+    /// What a repository's `shallow` holds, if it has one, read in the folder
+    /// it is in, held open: never another repository's, where a link put in
+    /// its place leads.
+    fn shallow_bytes(&self, root: &Path) -> Result<Option<Vec<u8>>, String> {
+        Git::shallow_in(&pill_git_confine::common_folder(root, self.within.as_deref())?)
+    }
+
+    /// [`Git::shallow_bytes`] of the common folder held open.
+    fn shallow_in(folder: &pill_git_confine::Folder) -> Result<Option<Vec<u8>>, String> {
+        match folder.read(OsStr::new("shallow"), SHALLOW_MOST) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", folder.path().join("shallow").display())),
+        }
     }
 
     /// The repository's own Git folder `dir` is in (`rev-parse
@@ -1807,6 +1853,23 @@ impl Git {
         Ok(!self.git_ok(root, &["status", "--porcelain", "--untracked-files=no"])?.text().trim().is_empty())
     }
 
+    /// Whether a checkout that ended well, saying `complaint`, left the
+    /// working tree at `root` other than it was to make it: git said it could
+    /// not write or remove a file ([`kept_from`]; one left behind is tracked no
+    /// more, and no change), or a file is missing, or no file.
+    ///
+    /// One that only reads as changed is no fault of the checkout: so does a
+    /// file whose line endings its repository's attributes would have
+    /// otherwise, however well it was checked out. Submodules are not looked
+    /// at: a checkout leaves each as it was.
+    fn left_undone(&self, root: &Path, complaint: &str) -> Result<bool, String> {
+        if kept_from(complaint) {
+            return Ok(true);
+        }
+        let status = self.git_ok(root, &["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])?.text();
+        Ok(status.lines().any(|line| !line.starts_with(" M")))
+    }
+
     // ------------------------------------------------------------- export
 
     /// Bundles a branch's commits since its base into `req.out`, and says
@@ -1849,26 +1912,24 @@ impl Git {
             return Err(format!("`{branch}` has no commits past its base ({base_ref} at {}): commit first", &base_commit[..12]));
         }
         let _ = std::fs::remove_file(req.out);
-        let out = req.out.to_string_lossy().into_owned();
+        // Written in a folder of its own, all of ours git may write (and read)
+        // for it: beside it are the bundles of others.
+        let room = Scratch(req.out.parent().ok_or("a bundle is written in a folder")?.join(unique_name(DETACHED_SCRATCH_PREFIX)));
+        private_dir(&room.0)?;
+        let bundle = room.0.join("bundle");
         // No reachability bitmap (see `BUNDLE_NO_BITMAPS`): a publisher
         // checkout repacked with one would otherwise bundle a pack a
         // receiver holding the base alone cannot index or connect.
         let made = match req.commit {
-            Some(commit) => self.bundle_detached(root, &branch, commit, &base_commit, req.out),
-            None => self.git(root, &["-c", BUNDLE_NO_BITMAPS, "bundle", "create", &out, &format!("refs/heads/{branch}"), &format!("^{base_commit}")]),
+            Some(commit) => self.bundle_detached(root, &branch, commit, &base_commit, &room.0, &bundle),
+            None => self.writing(&room.0)?.git(root, &["-c", BUNDLE_NO_BITMAPS, "bundle", "create", &bundle.to_string_lossy(), &format!("refs/heads/{branch}"), &format!("^{base_commit}")]),
         };
-        let made = match made {
-            Ok(made) if made.ok => made,
-            Ok(made) => {
-                let _ = std::fs::remove_file(req.out);
-                return Err(format!("git bundle create failed: {}", said(&made.stderr)));
-            }
-            Err(why) => {
-                let _ = std::fs::remove_file(req.out);
-                return Err(why);
-            }
-        };
-        drop(made);
+        let made = made?;
+        if !made.ok {
+            return Err(format!("git bundle create failed: {}", said(&made.stderr)));
+        }
+        std::fs::rename(&bundle, req.out).map_err(|e| format!("the bundle: {e}"))?;
+        drop(room);
         let bytes = std::fs::metadata(req.out).map(|m| m.len()).map_err(|e| format!("the bundle: {e}"))?;
         if bytes > req.max_bytes {
             let _ = std::fs::remove_file(req.out);
@@ -1887,38 +1948,44 @@ impl Git {
             commit_count: count,
             subjects,
             files_changed,
-            dirty: !req.skip_dirty && self.dirty(root).unwrap_or(false),
+            // (One that cannot be told is not said to be clean.)
+            dirty: !req.skip_dirty && self.dirty(root).unwrap_or(true),
             is_shallow: repo.is_shallow,
             bundle_bytes: bytes,
             bundle_sha256,
         })
     }
 
-    /// Bundles `commit` as `refs/heads/<branch>` past `base` into `out`,
-    /// from a bare repository made for it beside `out` that borrows the
-    /// objects at `root` (and its shallow boundary) and holds that one ref:
-    /// nothing is written in the repository itself.
-    fn bundle_detached(&self, root: &Path, branch: &str, commit: &str, base: &str, out: &Path) -> Result<Ran, String> {
-        let common = self.common_dir(root)?.or_else(|| self.git_common_dir(root)).ok_or("the repository's Git folder was not found")?;
-        let objects = common.join("objects");
-        let borrowed = objects.to_str().filter(|path| !path.contains('\n')).ok_or("the repository's objects are in a folder Git cannot borrow from")?;
-        let bare = out.parent().ok_or("a bundle is written in a folder")?.join(unique_name(DETACHED_SCRATCH_PREFIX));
-        let _made = Scratch(bare.clone());
+    /// Bundles `commit` as `refs/heads/<branch>` past `base` into `out`, from
+    /// a bare repository made for it in `room` (a folder of ours, `out` in it)
+    /// that borrows the objects at `root` (and its shallow boundary) and holds
+    /// that one ref: nothing is written in the repository itself.
+    fn bundle_detached(&self, root: &Path, branch: &str, commit: &str, base: &str, room: &Path, out: &Path) -> Result<Ran, String> {
+        // (Both of the one repository.)
+        let common = pill_git_confine::common_folder(root, self.within.as_deref())?;
+        let objects = common.inner(OsStr::new("objects")).map_err(|e| format!("the repository's objects: {e}"))?;
+        let borrowed = objects.path().to_str().filter(|path| !path.contains('\n')).ok_or("the repository's objects are in a folder Git cannot borrow from")?.to_owned();
+        let bare = room.join("bare");
         private_dir(&bare)?;
+        // (It is ours, and in no thread's folder.)
+        let ours = Git { within: None, reading: false, ..self.clone() };
         // (A newer git, 2.55 for one, runs the user's `reference-transaction`
         // hook for the `HEAD` it makes.)
-        self.git_ok(&bare, &["-c", "core.hooksPath=/dev/null", "init", "--quiet", "--bare", "--template="])?;
+        ours.git_ok(&bare, &["-c", "core.hooksPath=/dev/null", "init", "--quiet", "--bare", "--template="])?;
         std::fs::create_dir_all(bare.join("objects/info")).map_err(|e| format!("{}: {e}", bare.display()))?;
         write_private(&bare.join("objects/info/alternates"), format!("{borrowed}\n").as_bytes(), 0o600)?;
-        let shallow = self.shallow_file(root)?;
-        if shallow.is_file() {
-            std::fs::copy(&shallow, bare.join("shallow")).map_err(|e| format!("{}: {e}", shallow.display()))?;
+        if let Some(shallow) = Git::shallow_in(&common)? {
+            write_private(&bare.join("shallow"), &shallow, 0o600)?;
         }
         let name = format!("refs/heads/{branch}");
+        // git goes to those objects by their path: kept, where it is to be, to
+        // the folder they are in now.
+        let ours = Git { borrows: self.reading.then(|| Arc::new(objects)), ..ours.writing(room)? };
         // By no one's config but its own, which is ours: none of the user's
         // hooks (`reference-transaction`) for it. (It borrows objects, which a
         // repository of someone else's may not.)
-        let own = |args: &[&str]| self.run(Some(&bare), &os(&[&["-c", NO_MULTI_PACK_INDEX], args].concat()), Input::Null, Output::Capture, &[], true);
+        let env = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null")].map(|(var, value)| (OsString::from(var), OsString::from(value)));
+        let own = |args: &[&str]| ours.run(Some(&bare), &os(&[&["-c", NO_MULTI_PACK_INDEX], args].concat()), Input::Null, Output::Capture, &env, true);
         let made = own(&["-c", NO_HOOKS, "update-ref", &name, commit])?;
         if !made.ok {
             return Err(format!("git update-ref failed: {}", said(&made.stderr)));
@@ -2206,7 +2273,8 @@ impl Git {
     /// Whether the working tree at `path` has changes not committed, by
     /// `until`. False for one outside `own` once every link is followed,
     /// not there, or no longer of the repository whose Git folder is
-    /// `common`: none is looked in.
+    /// `common`: none is looked in. One git cannot tell in that time is not
+    /// said to be clean.
     fn dirty_inside(&self, path: &Path, own: &Path, common: &Path, until: Instant) -> bool {
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -2215,7 +2283,7 @@ impl Git {
         let Some(real) = path.canonicalize().ok().filter(|real| real.starts_with(own) && real.is_dir()) else { return false };
         let git = self.clone().with_wait(left);
         let of = git.common_dir(&real).ok().flatten().or_else(|| git.git_common_dir(&real)).and_then(|dir| dir.canonicalize().ok());
-        of.as_deref() == Some(common) && git.dirty(&real).unwrap_or(false)
+        of.as_deref() == Some(common) && git.dirty(&real).unwrap_or_else(|_| Instant::now() < until)
     }
 
     /// Where a branch is measured from: the merge base with `base` when
@@ -2451,6 +2519,13 @@ impl Git {
             };
             if !ran.ok {
                 return Err(format!("the handoff was fetched onto `{}` but could not be checked out: {}", req.target_ref, said(&ran.stderr)));
+            }
+            // git ends as if all went well where the system kept it from a
+            // file: a link put in a folder's place led out of those it writes.
+            let untold = |why: String| format!("the handoff was fetched onto `{}` and checked out, but whether all of it was could not be told: {why}", req.target_ref);
+            if self.within.is_some() && self.left_undone(root, &ran.stderr).map_err(untold)? {
+                let why = if ran.stderr.trim().is_empty() { "files are missing".to_owned() } else { said(&ran.stderr) };
+                return Err(format!("the handoff was fetched onto `{}`, but its checkout is incomplete (`git status` says what is missing or changed): {why}", req.target_ref));
             }
             checked_out = true;
         }
@@ -5425,6 +5500,57 @@ mod tests {
         assert_eq!(std::fs::read_to_string(outside.join(".git/shallow")).unwrap(), format!("{theirs}\n"));
         for dir in [own.join("aside"), outside] {
             assert!(!dir.join(".git/shallow.lock").exists());
+        }
+    }
+
+    /// A shallow boundary is read in the folder held open, and never where a
+    /// link in its place leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_shallow_boundary_is_read_in_the_folder_held_open() {
+        let tmp = Scratch(std::env::temp_dir().join(unique_name("pill-gh-boundary-read-")));
+        std::fs::create_dir_all(tmp.0.join("own")).unwrap();
+        let root = tmp.0.canonicalize().unwrap();
+        let (own, repo, outside) = (root.join("own"), root.join("own/repo"), root.join("outside"));
+        let [ours, theirs] = ["a", "b"].map(|c| c.repeat(40));
+        for (dir, sha) in [(&repo, &ours), (&outside, &theirs)] {
+            std::fs::create_dir(dir).unwrap();
+            Git::default().init(dir).unwrap();
+            std::fs::write(dir.join(".git/shallow"), format!("{sha}\n")).unwrap();
+        }
+        let git = Git::default().reading_within(&own);
+        assert_eq!(git.shallow_roots(&repo).unwrap(), std::slice::from_ref(&ours));
+        let held = pill_git_confine::common_folder(&repo, Some(&own)).unwrap();
+        std::fs::rename(&repo, own.join("aside")).unwrap();
+        std::os::unix::fs::symlink(&outside, &repo).unwrap();
+        assert_eq!(Git::shallow_in(&held).unwrap().unwrap(), format!("{ours}\n").into_bytes());
+        assert!(git.shallow_bytes(&repo).is_err() && git.shallow_roots(&repo).is_err(), "a link there already");
+        // One that is a link itself is not gone through; none is none.
+        let file = own.join("aside/.git/shallow");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(Git::shallow_in(&held).unwrap(), None);
+        std::os::unix::fs::symlink(outside.join(".git/shallow"), &file).unwrap();
+        assert!(Git::shallow_in(&held).is_err());
+    }
+
+    #[test]
+    fn a_checkouts_complaints_are_told_apart() {
+        for kept in [
+            "error: unable to create file sub/x: Permission denied",
+            "warning: unable to unlink 'sub/f': Permission denied",
+            "warning: unable to unlink 'sub/f': Operation not permitted",
+            "error: unable to write file sub/x",
+            "error: unable to create symlink sub/l: Read-only file system",
+            "warning: something else\nerror: unable to open 'x'",
+            // In a folder of such a name.
+            "warning: unable to unlink 'unable to access/f': Permission denied",
+            "error: unable to create file unable to rmdir/f: Permission denied",
+            "warning: unable to unlink 'warning: unable to access/f': Permission denied",
+        ] {
+            assert!(kept_from(kept), "{kept}");
+        }
+        for fine in ["", "\n", "warning: unable to rmdir 'b': Directory not empty", "warning: unable to rmdir 'b': Permission denied", "warning: unable to access '/home/a/.config/git/attributes': Permission denied", "warning: in the working copy of 'x', CRLF will be replaced by LF"] {
+            assert!(!kept_from(fine), "{fine}");
         }
     }
 

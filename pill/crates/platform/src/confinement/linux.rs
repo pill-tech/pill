@@ -926,6 +926,34 @@ pub fn writer_plan(folders: &[BorrowedFd<'_>], abi: i64) -> Result<Plan, String>
     Ok(Plan { fs, net: 0, scoped: 0, size: 8, rules, connect: Vec::new() })
 }
 
+/// [`writer_plan`] for a program that is kept in what it reads too: nothing
+/// but beneath `reads` and `writes`, each the folder its descriptor holds;
+/// `paths`, those that are there; its own process's `/proc` entry; and the
+/// few devices every program uses. What is there and how large it is it may
+/// still ask of any path (Landlock holds no `stat`), and it runs any program
+/// it may read.
+pub fn reader_plan(reads: &[BorrowedFd<'_>], paths: &[PathBuf], writes: &[BorrowedFd<'_>], abi: i64) -> Result<Plan, String> {
+    if abi < 1 {
+        return Err("this machine's kernel cannot hold what a program reads (Linux 5.13 or later, with landlock among its security modules)".into());
+    }
+    let fs = handled_fs(abi) & !(EXECUTE | IOCTL_DEV);
+    let mut rules = Vec::new();
+    for path in DEVICES.iter().map(Path::new).filter(|path| path.exists()) {
+        rules.push(rule(path, READ_FILE | WRITE_FILE, fs)?);
+    }
+    for path in paths.iter().filter(|path| path.exists()) {
+        rules.push(rule(path, READ_DATA, fs)?);
+    }
+    for (folder, access) in reads.iter().map(|folder| (folder, READ_DATA)).chain(writes.iter().map(|folder| (folder, WRITE_NO_EXEC))) {
+        let folder = folder.try_clone_to_owned().map_err(|e| format!("a folder could not be held open: {e}"))?;
+        rules.push(Rule { at: At::Held(folder), access: access & fs });
+    }
+    // Opened in the child, so it is the child's own.
+    rules.push(Rule { at: At::Path(c"/proc/self".into()), access: READ_DATA & fs });
+    // (The first field alone: every ABI takes it so.)
+    Ok(Plan { fs, net: 0, scoped: 0, size: 8, rules, connect: Vec::new() })
+}
+
 /// A program held to `grants` for its files and to one TCP port for its
 /// network, its proxy's (`port`), on a kernel that speaks `abi` (at least 1):
 /// nothing bound, no abstract socket or signal outside it (ABI 6), and
@@ -1049,6 +1077,45 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(root.join("out/kept")).unwrap(), "kept\n");
         assert_eq!(std::fs::read_dir(root.join("out")).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A child kept in what it reads: the folders held open and the paths
+    /// named, whatever a link leads to; and it writes where it is to alone.
+    #[test]
+    fn a_reader_reads_beneath_the_folders_held_open_and_nowhere_else() {
+        if abi() < 1 {
+            eprintln!("SKIPPED: no Landlock in this kernel");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("pill-reader-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for name in ["own", "room", "out"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("kept"), "kept\n").unwrap();
+        }
+        std::fs::write(root.join("named"), "kept\n").unwrap();
+        let (own, room) = (std::fs::File::open(root.join("own")).unwrap(), std::fs::File::open(root.join("room")).unwrap());
+        std::fs::rename(root.join("own"), root.join("aside")).unwrap();
+        std::os::unix::fs::symlink(root.join("out"), root.join("own")).unwrap();
+        std::os::unix::fs::symlink(root.join("out/kept"), root.join("aside/link")).unwrap();
+        let paths: Vec<PathBuf> = ["/bin", "/usr/bin", "/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ld.so.cache", "/nowhere"].iter().map(PathBuf::from).chain([root.join("named")]).collect();
+        let run = |script: &str| {
+            let plan = reader_plan(&[own.as_fd()], &paths, &[room.as_fd()], abi()).unwrap();
+            let mut command = std::process::Command::new("/bin/sh");
+            command.arg("-c").arg(script).current_dir(&root).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            // SAFETY: `apply` makes system calls alone, on data made before.
+            unsafe { command.pre_exec(move || apply(&plan)) };
+            command.status().unwrap().success()
+        };
+        assert!(run("cat aside/kept room/kept named && ls aside && head -c 1 /dev/zero"), "what it is given is read");
+        assert!(run("echo x > room/file && cat room/file"), "and written, where it is to write");
+        for read in ["cat own/kept", "cat out/kept", "cat aside/link", "ls out", "ls own/"] {
+            assert!(!run(read), "{read}");
+        }
+        for written in ["echo x > aside/file", "echo x > out/file", "echo x > named", "rm aside/kept"] {
+            assert!(!run(written), "{written}");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

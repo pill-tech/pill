@@ -13,7 +13,12 @@
 //! `refs/tags/<tag>` (never moved once held). A thread that only reads has
 //! it fetched, never checked out.
 //!
-//! A thread names only folders inside its own. What moves between the hub
+//! A thread names only folders inside its own, and may write in them all the
+//! while: a folder looked at may be a link elsewhere by the time git goes
+//! there. So a git whose answer leaves here (an export, a checkpoint's list, a
+//! base check) reads in the thread's folder and the repository it is of alone
+//! ([`Git::reading_within`]), and a fetch writes in no other ([`Git::within`]).
+//! What moves between the hub
 //! and here are bundles and packs, never a key: the hub keeps those.
 //! For a cloud sandbox's checkpoint the hub asks which branches and
 //! detached worktrees hold commits origin lacks
@@ -203,9 +208,8 @@ fn nested(asked: Option<&str>, at: &Path) -> String {
     }
 }
 
-/// Whether `dir` is in a repository, as [`nested`] refuses.
-fn in_repository(dir: &Path) -> Result<bool, String> {
-    let git = git();
+/// Whether `dir`, in `own`, is in a repository, as [`nested`] refuses.
+fn in_repository(git: &Git, dir: &Path) -> Result<bool, String> {
     Ok(git.toplevel(dir)?.is_some() || git.in_repository(dir)?)
 }
 
@@ -215,6 +219,11 @@ fn in_repository(dir: &Path) -> Result<bool, String> {
 /// a folder not there yet under one in none (never one inside a
 /// repository, so a mistyped name never makes a repository within one).
 pub fn within_for_fetch(own: &Path, asked: Option<&str>) -> Result<FetchTarget, String> {
+    target_in(&git().reading_within(own), own, asked)
+}
+
+/// [`within_for_fetch`], told by `git`, which reads in `own` alone.
+fn target_in(git: &Git, own: &Path, asked: Option<&str>) -> Result<FetchTarget, String> {
     let named = asked.map(str::trim).filter(|a| !a.is_empty());
     if named.is_some_and(|a| a.chars().any(char::is_control)) {
         return Err("a folder's name holds no control character".into());
@@ -234,12 +243,12 @@ pub fn within_for_fetch(own: &Path, asked: Option<&str>) -> Result<FetchTarget, 
     if named.is_none() && path.symlink_metadata().is_err() {
         return Err(format!("this thread's folder {} is gone", own.display()));
     }
-    classify(own, label, &path)
+    classify(git, own, label, &path)
 }
 
 /// What `path` (named `label`) is for a fetch, as [`within_for_fetch`]
 /// says.
-fn classify(own: &Path, label: &str, path: &Path) -> Result<FetchTarget, String> {
+fn classify(git: &Git, own: &Path, label: &str, path: &Path) -> Result<FetchTarget, String> {
     // As [`within`] says it: what was asked (and where it led, once links
     // were followed) and the thread's own folder a handoff stays in.
     let outside = |led: &Path| {
@@ -257,10 +266,10 @@ fn classify(own: &Path, label: &str, path: &Path) -> Result<FetchTarget, String>
         if !real.is_dir() {
             return Err(format!("{} is not a folder", real.display()));
         }
-        if git().toplevel(&real)?.is_some() {
+        if git.toplevel(&real)?.is_some() {
             return Ok(FetchTarget::ExistingRepo(real));
         }
-        if git().in_repository(&real)? {
+        if git.in_repository(&real)? {
             return Err(nested(Some(label), &real));
         }
         let mut entries = std::fs::read_dir(&real).map_err(|e| format!("{}: {e}", real.display()))?;
@@ -291,7 +300,7 @@ fn classify(own: &Path, label: &str, path: &Path) -> Result<FetchTarget, String>
     if !real_anc.is_dir() {
         return Err(format!("{} is not a folder", real_anc.display()));
     }
-    if in_repository(&real_anc)? {
+    if in_repository(git, &real_anc)? {
         return Err(nested(Some(label), &real_anc));
     }
     let Some(first) = tail.first() else { return Err(format!("{label}: no folder of it is there")) };
@@ -575,10 +584,11 @@ fn busy_path(target: &FetchTarget) -> PathBuf {
 /// folder no longer empty, or made, is left for [`make_repo`] to refuse.
 fn refresh(own: &Path, target: &FetchTarget) -> Result<FetchTarget, String> {
     let label = target.path().display().to_string();
+    let git = git().reading_within(own);
     match target {
         FetchTarget::ExistingRepo(_) => Ok(target.clone()),
-        FetchTarget::EmptyDir(path) if path.is_dir() && git().toplevel(path)?.is_some() => classify(own, &label, path),
-        FetchTarget::NewDir { path, create_root } if create_root.symlink_metadata().is_ok() => classify(own, &label, path),
+        FetchTarget::EmptyDir(path) if path.is_dir() && git.toplevel(path)?.is_some() => classify(&git, own, &label, path),
+        FetchTarget::NewDir { path, create_root } if create_root.symlink_metadata().is_ok() => classify(&git, own, &label, path),
         _ => Ok(target.clone()),
     }
 }
@@ -623,11 +633,12 @@ fn make_repo(git: &Git, own: &Path, target: &FetchTarget, checkout: bool) -> Res
         }
         Folder::open(at).map_err(|e| format!("{} is not the folder it was: name it again ({e})", at.display()))
     };
+    let looks = self::git().reading_within(own);
     match target {
         FetchTarget::ExistingRepo(path) => Ok((path.clone(), None)),
         FetchTarget::EmptyDir(path) => {
             let folder = open(path)?;
-            if in_repository(path)? {
+            if in_repository(&looks, path)? {
                 return Err(nested(None, path));
             }
             if !folder.is_empty().map_err(|e| format!("{}: {e}", path.display()))? {
@@ -647,7 +658,7 @@ fn make_repo(git: &Git, own: &Path, target: &FetchTarget, checkout: bool) -> Res
             }
             let (Some(above), Some(first)) = (create_root.parent(), create_root.file_name()) else { return Err(format!("{} has no parent folder", create_root.display())) };
             let parent = open(above)?;
-            if in_repository(above)? {
+            if in_repository(&looks, above)? {
                 return Err(nested(Some(&path.to_string_lossy()), above));
             }
             let rest = path.strip_prefix(create_root).map_err(|_| format!("{} is not in {}", path.display(), create_root.display()))?;
@@ -725,25 +736,28 @@ pub fn resolve_local_origin_within(git: &Git, own: &Path, folder: &Path, origin_
 }
 
 fn export(node: &Node, dir: &Path, order: &GitBundleExport) -> GitBundleExported {
+    own_of(node, &order.thread).and_then(|own| export_by(git(), dir, &own, order)).unwrap_or_else(|why| GitBundleExported { id: order.id.clone(), error: Some(why), ..Default::default() })
+}
+
+/// The export `order` asks for of a thread whose folder is `own`, made by
+/// `git`, kept to what it reads there: nothing of another repository's is ever
+/// in it, whatever is put in a folder's place meanwhile.
+fn export_by(git: Git, dir: &Path, own: &Path, order: &GitBundleExport) -> Result<GitBundleExported, String> {
+    let git = git.reading_within(own);
     let base = GitBundleExported { id: order.id.clone(), ..Default::default() };
-    let done = (|| -> Result<GitBundleExported, String> {
-        let own = own_of(node, &order.thread)?;
-        let folder = within(&own, order.folder.as_deref())?;
-        pill_git_handoff::private_dir(dir)?;
-        let token = unique_name("gh-");
-        let out = staged(dir, &token, "out")?;
-        let max = order.max_bytes.clamp(1, GIT_HANDOFF_BUNDLE_MOST);
-        let git = git();
-        let mut info = git.export(&ExportRequest { folder: &folder, branch: order.branch.as_deref(), commit: order.commit.as_deref(), base: order.base.as_deref(), max_bytes: max, skip_dirty: order.skip_dirty, out: &out })?;
-        resolve_origin(&git, &own, &folder, &mut info.origin_url);
-        if info.bundle_bytes <= GIT_HANDOFF_INLINE_MOST {
-            let bytes = std::fs::read(&out).map_err(|e| format!("the bundle: {e}"));
-            let _ = std::fs::remove_file(&out);
-            return Ok(GitBundleExported { info: Some(info), base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes?)), ..base.clone() });
-        }
-        Ok(GitBundleExported { info: Some(info), token: Some(token), ..base.clone() })
-    })();
-    done.unwrap_or_else(|why| GitBundleExported { error: Some(why), ..base })
+    let folder = within(own, order.folder.as_deref())?;
+    pill_git_handoff::private_dir(dir)?;
+    let token = unique_name("gh-");
+    let out = staged(dir, &token, "out")?;
+    let max = order.max_bytes.clamp(1, GIT_HANDOFF_BUNDLE_MOST);
+    let mut info = git.export(&ExportRequest { folder: &folder, branch: order.branch.as_deref(), commit: order.commit.as_deref(), base: order.base.as_deref(), max_bytes: max, skip_dirty: order.skip_dirty, out: &out })?;
+    resolve_origin(&git, own, &folder, &mut info.origin_url);
+    if info.bundle_bytes <= GIT_HANDOFF_INLINE_MOST {
+        let bytes = std::fs::read(&out).map_err(|e| format!("the bundle: {e}"));
+        let _ = std::fs::remove_file(&out);
+        return Ok(GitBundleExported { info: Some(info), base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes?)), ..base });
+    }
+    Ok(GitBundleExported { info: Some(info), token: Some(token), ..base })
 }
 
 /// What a checkpoint of the thread's repository keeps
@@ -751,17 +765,20 @@ fn export(node: &Node, dir: &Path, order: &GitBundleExport) -> GitBundleExported
 /// folder is looked in.
 fn checkpoint_branches(node: &Node, order: &GitCheckpointBranches) -> GitCheckpointBranchesResult {
     let base = GitCheckpointBranchesResult { id: order.id.clone(), ..Default::default() };
-    let listed = own_of(node, &order.thread).and_then(|own| {
-        let folder = within(&own, order.folder.as_deref())?;
-        let git = git();
-        let mut listed = git.list_checkpoint_candidates(&folder, &own)?;
-        resolve_origin(&git, &own, &folder, &mut listed.origin_url);
-        Ok(listed)
-    });
-    match listed {
+    match own_of(node, &order.thread).and_then(|own| checkpoint_by(git(), &own, order.folder.as_deref())) {
         Ok(l) => GitCheckpointBranchesResult { branches: l.branches, omitted: l.omitted, partial: l.partial, origin_url: l.origin_url, ..base },
         Err(why) => GitCheckpointBranchesResult { error: Some(why), ..base },
     }
+}
+
+/// What a checkpoint keeps of the repository at `asked` in `own`, told by
+/// `git`, kept to what it reads there.
+fn checkpoint_by(git: Git, own: &Path, asked: Option<&str>) -> Result<pill_git_handoff::CheckpointCandidates, String> {
+    let git = git.reading_within(own);
+    let folder = within(own, asked)?;
+    let mut listed = git.list_checkpoint_candidates(&folder, own)?;
+    resolve_origin(&git, own, &folder, &mut listed.origin_url);
+    Ok(listed)
 }
 
 fn read_piece(dir: &Path, order: &GitBundleReadPiece) -> GitBundlePiece {
@@ -789,15 +806,7 @@ fn check_base(node: &Node, order: &GitBundleCheckBase) -> GitBundleBaseChecked {
     let base = GitBundleBaseChecked { id: order.id.clone(), ..Default::default() };
     // Every prerequisite the bundle names is checked, not its base alone:
     // the hub bridges whichever of them this repository lacks.
-    let checked = own_of(node, &order.thread).and_then(|own| {
-        let target = within_for_fetch(&own, order.folder.as_deref())?;
-        let mut c = check_target(&target, &order.base_commit, &order.prerequisites)?;
-        if let FetchTarget::ExistingRepo(path) = &target {
-            resolve_origin(&git(), &own, path, &mut c.origin_url);
-        }
-        Ok(c)
-    });
-    match checked {
+    match own_of(node, &order.thread).and_then(|own| check_base_by(git(), &own, order)) {
         Ok(c) => GitBundleBaseChecked {
             has_base: c.has_base,
             head_commit: c.head_commit,
@@ -814,12 +823,24 @@ fn check_base(node: &Node, order: &GitBundleCheckBase) -> GitBundleBaseChecked {
     }
 }
 
-/// What a fetch's target holds of a bundle's base and prerequisites. A
-/// folder with no repository yet holds none of them and is bridged from
+/// What the folder `order` names in `own` holds, told by `git`, kept to what
+/// it reads there: never what another repository does.
+fn check_base_by(git: Git, own: &Path, order: &GitBundleCheckBase) -> Result<pill_git_handoff::BaseCheck, String> {
+    let git = git.reading_within(own);
+    let target = target_in(&git, own, order.folder.as_deref())?;
+    let mut checked = check_target(&git, &target, &order.base_commit, &order.prerequisites)?;
+    if let FetchTarget::ExistingRepo(path) = &target {
+        resolve_origin(&git, own, path, &mut checked.origin_url);
+    }
+    Ok(checked)
+}
+
+/// What a fetch's target holds of a bundle's base and prerequisites, told by
+/// `git`. A folder with no repository yet holds none of them and is bridged from
 /// nothing, as a shallow one; nothing is made on disk for the asking.
-pub fn check_target(target: &FetchTarget, base_commit: &str, prerequisites: &[String]) -> Result<pill_git_handoff::BaseCheck, String> {
+pub fn check_target(git: &Git, target: &FetchTarget, base_commit: &str, prerequisites: &[String]) -> Result<pill_git_handoff::BaseCheck, String> {
     let path = match target {
-        FetchTarget::ExistingRepo(path) => return git().check_prerequisites(path, base_commit, prerequisites),
+        FetchTarget::ExistingRepo(path) => return git.check_prerequisites(path, base_commit, prerequisites),
         FetchTarget::EmptyDir(path) | FetchTarget::NewDir { path, .. } => path,
     };
     check_commit_sha(base_commit)?;
@@ -1410,15 +1431,15 @@ mod tests {
         let prerequisites = vec![base.clone(), other.clone(), base.clone()];
         for asked in ["empty", "new/deeper"] {
             let target = within_for_fetch(&own, Some(asked)).unwrap();
-            let checked = check_target(&target, &base, &prerequisites).unwrap();
+            let checked = check_target(&git(), &target, &base, &prerequisites).unwrap();
             assert!(checked.is_shallow && !checked.has_base, "{checked:?}");
             assert!(checked.head_commit.is_none() && checked.shallow_roots.is_empty() && checked.known_commits.is_empty() && checked.origin_url.is_none());
             assert_eq!(checked.missing_prerequisites, vec![base.clone(), other.clone()]);
             assert_eq!(checked.root_dir, target.path().to_string_lossy());
-            assert!(check_target(&target, "nope", &[]).is_err());
-            assert!(check_target(&target, &base, &["x".into()]).is_err());
+            assert!(check_target(&git(), &target, "nope", &[]).is_err());
+            assert!(check_target(&git(), &target, &base, &["x".into()]).is_err());
             let many: Vec<String> = (0..=GIT_HANDOFF_PREREQUISITES_MOST).map(|i| format!("{i:040x}")).collect();
-            assert!(check_target(&target, &base, &many).unwrap_err().contains("past"));
+            assert!(check_target(&git(), &target, &base, &many).unwrap_err().contains("past"));
         }
         assert!(!own.join("empty/.git").exists() && std::fs::read_dir(own.join("empty")).unwrap().count() == 0);
         assert!(!own.join("new").exists());
@@ -1451,7 +1472,7 @@ mod tests {
         assert_eq!(info.base_commit, b0);
         let bytes = std::fs::read(&out).unwrap();
         // The bridge the hub builds for a folder with nothing: B0 whole.
-        let nothing = check_target(&FetchTarget::EmptyDir(own.join("empty")), &b0, std::slice::from_ref(&b0)).unwrap();
+        let nothing = check_target(&git(), &FetchTarget::EmptyDir(own.join("empty")), &b0, std::slice::from_ref(&b0)).unwrap();
         let pack = root.join("bridge.pack");
         let plan = git().build_bridge_for(&src, std::slice::from_ref(&b0), Some(&b0), &nothing, 1000, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap();
         assert_eq!(plan.new_shallow_roots, std::slice::from_ref(&b0));
@@ -1546,7 +1567,7 @@ mod tests {
             let c1 = sh(&src, &["rev-parse", "HEAD"]);
             let out = root.join("n.bundle");
             let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap();
-            let nothing = check_target(&FetchTarget::EmptyDir(own.join("empty")), &b0, std::slice::from_ref(&b0)).unwrap();
+            let nothing = check_target(&git(), &FetchTarget::EmptyDir(own.join("empty")), &b0, std::slice::from_ref(&b0)).unwrap();
             let pack = root.join("bridge.pack");
             let plan = git().build_bridge_for(&src, std::slice::from_ref(&b0), Some(&b0), &nothing, 1000, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap();
             Fixture { dir, own, b0, c1, bundle: std::fs::read(&out).unwrap(), bundle_sha256: info.bundle_sha256, pack: std::fs::read(&pack).unwrap(), pack_sha256: plan.sha256, new_shallow_roots: plan.new_shallow_roots, root }
@@ -2103,7 +2124,8 @@ mod tests {
     /// folder swaps a folder for a link to that repository's as a checkout
     /// writes in it. Nothing is put there: no hook, no ref, no folder to
     /// borrow objects from. (The same git kept to no folder is led there.)
-    /// (git says it could not write the file, and ends as if all went well.)
+    /// git says it could not write the file, and ends as if all went well: the
+    /// checkout is said to be incomplete.
     #[cfg(unix)]
     #[test]
     fn a_checkout_in_a_worktree_is_led_nowhere_in_the_repository_it_is_of() {
@@ -2125,6 +2147,11 @@ mod tests {
                 let git = if kept { git.within(&tree) } else { git };
                 let config = std::fs::read(common.join("config")).unwrap();
                 let done = apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: tree.clone(), undo: None, _busy: None }));
+                if kept {
+                    let why = done.as_ref().unwrap_err();
+                    assert!(why.contains("its checkout is incomplete") && why.contains(&format!("sub/{name}")), "{to}: {why}");
+                    assert_eq!(sh(&tree, &["rev-parse", "refs/pill/handoffs/feat/n"]), f.c1, "fetched all the same");
+                }
                 assert!(tree.join("aside").is_dir(), "{to}: the checkout was met: {done:?}");
                 assert_eq!(common.join(to).join(name).exists(), !kept, "{to}, kept {kept}: {done:?}");
                 assert_eq!(std::fs::read(common.join("config")).unwrap(), config, "{to}");
@@ -2209,6 +2236,537 @@ mod tests {
             assert!(apply_to(&f.dir, &outer, &target, false, &order).unwrap().checked_out);
             assert_eq!(sh(&x, &["rev-parse", "HEAD"]), f.c1);
             assert!(x.join("sub/post-commit").is_file() && !hooks.join("post-commit").exists());
+        }
+    }
+
+    /// Review 3 of #75029: the same where the superproject is a linked worktree
+    /// and is the thread's folder. The submodule's git folder, hooks and all, is
+    /// with the repository that worktree is of, outside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_thread_in_a_superprojects_worktree_is_given_no_checkout_in_its_submodule() {
+        let f = met_at("tree-submodule", "post-commit");
+        let (outer, tree) = (f.root.join("super"), f.root.join("tree"));
+        std::fs::create_dir(&outer).unwrap();
+        sh(&outer, &["init", "-q"]);
+        sh(&outer, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "-b", "main", f.root.join("src").to_str().unwrap(), "x"]);
+        sh(&outer, &["commit", "-q", "-m", "x"]);
+        sh(&outer, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        sh(&tree, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init"]);
+        let x = tree.join("x");
+        let git_dir = outer.join(".git/worktrees/tree/modules/x");
+        assert_eq!(sh(&x, &["rev-parse", "--absolute-git-dir"]), git_dir.to_string_lossy());
+        let head = sh(&x, &["rev-parse", "HEAD"]);
+        let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+        order.bridge = None;
+        let target = within_for_fetch(&tree, Some("x")).unwrap();
+        assert_eq!(target, FetchTarget::ExistingRepo(x.clone()));
+        let before = (all_of(&outer), all_of(&tree));
+        let why = apply_to(&f.dir, &tree, &target, false, &order).unwrap_err();
+        assert!(why.contains("never checked out") && why.contains("hooks") && why.contains(git_dir.to_str().unwrap()), "{why}");
+        assert_eq!((all_of(&outer), all_of(&tree)), before, "refused before anything is fetched");
+
+        order.checkout = false;
+        assert!(!apply_to(&f.dir, &tree, &target, false, &order).unwrap().checked_out);
+        assert_eq!(sh(&x, &["rev-parse", "refs/pill/handoffs/feat/n"]), f.c1);
+        assert_eq!(sh(&x, &["rev-parse", "HEAD"]), head);
+        assert!(!x.join("sub").exists() && !git_dir.join("hooks/post-commit").exists());
+    }
+
+    /// A file whose line endings its repository's attributes would have
+    /// otherwise reads as changed as soon as it is checked out: no fault of the
+    /// checkout, which is complete.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_of_files_git_would_have_otherwise_is_complete() {
+        let f = Fixture::with("endings", |src| {
+            std::fs::write(src.join("x.txt"), "one\r\ntwo\r\n").unwrap();
+            // Older than the index, so `add .` takes it to be as it was added.
+            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+            std::fs::File::options().write(true).open(src.join("x.txt")).unwrap().set_modified(old).unwrap();
+            sh(src, &["add", "x.txt"]);
+            std::fs::write(src.join(".gitattributes"), "*.txt text\n").unwrap();
+        });
+        assert!(sh(&f.root.join("src"), &["cat-file", "-p", "feat/n:x.txt"]).contains('\r'));
+        let order = f.order(&f.bundle_sha256, true, &f.c1, "refs/heads/feat/n");
+        let target = within_for_fetch(&f.own, Some("empty")).unwrap();
+        assert!(apply_to(&f.dir, &f.own, &target, false, &order).unwrap().checked_out);
+        assert_eq!(std::fs::read(f.own.join("empty/x.txt")).unwrap(), b"one\r\ntwo\r\n");
+        assert_eq!(sh(&f.own.join("empty"), &["status", "--porcelain"]), "M x.txt", "as git has it");
+    }
+
+    /// A script at `at`, written by a process of its own.
+    #[cfg(unix)]
+    fn script(at: &Path, body: &str) {
+        assert!(std::process::Command::new("/bin/sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(at).arg(body).status().unwrap().success());
+    }
+
+    /// P2-3 of #76907: the same where git says something of no matter.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_git_only_remarks_on_is_complete() {
+        let f = Fixture::with("remarks", |src| {
+            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+            std::fs::write(src.join("x.txt"), "one\r\ntwo\r\n").unwrap();
+            std::fs::File::options().write(true).open(src.join("x.txt")).unwrap().set_modified(old).unwrap();
+            sh(src, &["add", "x.txt"]);
+            std::fs::write(src.join(".gitattributes"), "*.txt text\n").unwrap();
+        });
+        let bin = f.root.join("remarking-git");
+        script(&bin, "case \" $* \" in *\" checkout \"*) echo 'warning: of no matter' >&2 ;; esac\nexec git \"$@\"");
+        let git = Git::new(&bin).within(&f.own);
+        let order = f.order(&f.bundle_sha256, true, &f.c1, "refs/heads/feat/n");
+        let target = within_for_fetch(&f.own, Some("empty")).unwrap();
+        assert!(apply_with(&git, &f.dir, false, &order, || land(&git, &f.own, &target, true)).unwrap().checked_out);
+        assert_eq!(sh(&f.own.join("empty"), &["status", "--porcelain"]), "M x.txt");
+    }
+
+    /// P2-3 of #76907: a handoff that takes a file away, which the system keeps
+    /// git from: the working tree is another folder than the one that was
+    /// looked at by then. The file is left, tracked no more: git lists nothing
+    /// as changed, and only says so on its way.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_a_checkout_could_not_take_away_is_said() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        for kept in [true, false] {
+            let f = Fixture::with("not-taken-away", |src| {
+                for name in ["a", "b"] {
+                    std::fs::remove_file(src.join(name)).unwrap();
+                }
+            });
+            let (main, tree) = (f.root.join("main"), f.root.join("tree"));
+            sh(&f.root, &["clone", "-q", "-b", "main", f.root.join("src").to_str().unwrap(), "main"]);
+            sh(&main, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+            let other = f.root.join("other");
+            assert!(std::process::Command::new("cp").arg("-Rp").arg(&tree).arg(&other).status().unwrap().success());
+            let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+            order.bridge = None;
+            let mut done = None;
+            as_git_runs(
+                &f.root,
+                "checkout",
+                || {
+                    std::fs::rename(&tree, f.root.join("aside")).unwrap();
+                    std::fs::rename(&other, &tree).unwrap();
+                },
+                |git| {
+                    let git = if kept { git.clone().within(&tree) } else { git.clone() };
+                    done = Some(apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: tree.clone(), undo: None, _busy: None })));
+                },
+            );
+            let done = done.unwrap();
+            assert_eq!(tree.join("a").exists(), kept, "{done:?}");
+            assert_eq!(sh(&tree, &["status", "--porcelain", "--untracked-files=no"]), "", "nothing git lists");
+            if kept {
+                let why = done.unwrap_err();
+                assert!(why.contains("its checkout is incomplete") && why.contains("unable to unlink"), "{why}");
+            } else {
+                assert!(done.unwrap().checked_out);
+            }
+        }
+    }
+
+    /// P2-3 of #76907: a file git was kept from writing, though the one there
+    /// once the folder is back is the same to the byte.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_a_checkout_could_not_write_is_said_whatever_is_there() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        let f = met_at("same-there", "file");
+        let (main, tree, outside) = (f.root.join("main"), f.root.join("tree"), f.root.join("outside"));
+        sh(&f.root, &["clone", "-q", "-b", "main", f.root.join("src").to_str().unwrap(), "main"]);
+        sh(&main, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        std::fs::create_dir(&outside).unwrap();
+        let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+        order.bridge = None;
+        // Swapped as it writes, and put back with the file in it as it ends.
+        as_a_checkout_writes(&f.root, &format!("cd '{}' && mv sub aside && ln -s '{}' sub", tree.display(), outside.display()));
+        let bin = f.root.join("git-back");
+        script(&bin, &format!("case \" $* \" in *\" checkout \"*) '{0}/git-met' \"$@\"; ended=$?; cd '{1}' && rm sub && mv aside sub && echo planted > sub/file && chmod 755 sub/file; exit $ended ;; esac\nexec '{0}/git-met' \"$@\"", f.root.display(), tree.display()));
+        let git = Git::new(&bin).within(&tree);
+        let why = apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: tree.clone(), undo: None, _busy: None })).unwrap_err();
+        assert!(why.contains("its checkout is incomplete") && why.contains("sub/file"), "{why}");
+        assert_eq!(sh(&tree, &["status", "--porcelain", "--untracked-files=no"]), "", "nothing git lists");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// P2-3 of #76907: a handoff that moves one submodule and drops another is
+    /// checked out whole: git leaves the folder of each as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_that_moves_and_drops_submodules_is_complete() {
+        let f = Fixture::new("submodules-moved");
+        let (of, publisher, out) = (f.root.join("src"), f.root.join("publisher"), f.root.join("moved.bundle"));
+        std::fs::create_dir(&publisher).unwrap();
+        sh(&publisher, &["init", "-q"]);
+        for name in ["one", "two"] {
+            sh(&publisher, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "-b", "main", of.to_str().unwrap(), name]);
+        }
+        sh(&publisher, &["commit", "-q", "-m", "both"]);
+        sh(&f.own, &["-c", "protocol.file.allow=always", "clone", "-q", "--recurse-submodules", publisher.to_str().unwrap(), "repo"]);
+        sh(&publisher, &["checkout", "-q", "-b", "feat/n"]);
+        sh(&publisher.join("one"), &["checkout", "-q", &f.c1]);
+        sh(&publisher, &["rm", "-q", "two"]);
+        sh(&publisher, &["commit", "-q", "-a", "-m", "moved"]);
+        let info = git().export(&ExportRequest { folder: &publisher, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap();
+        let mut order = f.order(&info.bundle_sha256, true, &info.commit, "refs/heads/feat/n");
+        order.bundle.base64 = Some(base64::engine::general_purpose::STANDARD.encode(std::fs::read(&out).unwrap()));
+        order.bridge = None;
+        let target = within_for_fetch(&f.own, Some("repo")).unwrap();
+        assert!(apply_to(&f.dir, &f.own, &target, false, &order).unwrap().checked_out);
+        let repo = f.own.join("repo");
+        assert_eq!(sh(&repo, &["status", "--porcelain", "--untracked-files=no"]), "M one", "as git has it");
+        assert!(repo.join("two/a").is_file());
+    }
+
+    /// P2-2 of #76907: what the member's own config names is out of reach of a
+    /// git that is kept in what it reads. An order file is no matter; their
+    /// attributes are told to it; and where a filter cannot be run, the working
+    /// tree is not said to be clean.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_kept_in_what_it_reads_does_by_the_members_own_config() {
+        let f = Fixture::new("members-config");
+        sh(&f.own, &["clone", "-q", "-b", "feat/n", f.root.join("src").to_str().unwrap(), "repo"]);
+        let repo = f.own.join("repo");
+        let member = f.root.join("member");
+        std::fs::create_dir(&member).unwrap();
+        std::fs::write(member.join("order"), "b\na\n").unwrap();
+        std::fs::write(member.join("attributes"), "*.up filter=up\n").unwrap();
+        script(&member.join("up"), "exec tr a-z A-Z");
+        let bin = f.root.join("members-git");
+        script(&bin, &format!("case \"$*\" in \"config --includes\"*) export GIT_CONFIG_GLOBAL='{}' ;; esac\nexec git \"$@\"", member.join("config").display()));
+        let config = |clean: &str| {
+            let text = format!("[diff]\n\torderFile = {0}/order\n[core]\n\tattributesFile = {0}/attributes\n[filter \"up\"]\n\tclean = {clean}\n\trequired = true\n", member.display());
+            std::fs::write(member.join("config"), text).unwrap();
+        };
+        config("tr a-z A-Z");
+        let by_member = format!("include.path={}", member.join("config").display());
+        std::fs::write(repo.join("x.up"), "kept\n").unwrap();
+        sh(&repo, &["-c", &by_member, "add", "x.up"]);
+        sh(&repo, &["-c", &by_member, "commit", "-q", "-m", "up"]);
+        assert_eq!(sh(&repo, &["show", "HEAD:x.up"]), "KEPT");
+        // Not as the index has it, so git reads it again: by the filter alone
+        // is it unchanged.
+        let touch = |secs: u64| std::fs::File::options().write(true).open(repo.join("x.up")).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        touch(7200);
+        let order = GitBundleExport { id: "e".into(), thread: thread(), folder: Some("repo".into()), branch: None, commit: None, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false };
+        let told = || {
+            let info = export_by(Git::new(&bin), &f.dir, &f.own, &order).unwrap().info.unwrap();
+            let listed = checkpoint_by(Git::new(&bin), &f.own, Some("repo")).unwrap();
+            let branch = listed.branches.iter().find(|branch| branch.branch == "feat/n").unwrap();
+            assert_eq!(branch.dirty, info.dirty, "both say the same");
+            (info.files_changed.clone(), info.dirty)
+        };
+        assert_eq!(told(), (vec!["x.up".to_owned()], false));
+        if !walled() {
+            eprintln!("SKIPPED: nothing here keeps git from the filter");
+            return;
+        }
+        config(member.join("up").to_str().unwrap());
+        touch(10800);
+        assert!(told().1, "it cannot be told to be clean");
+    }
+
+    /// A thread's repository (`own/repo`, on `feat/n`), and one elsewhere
+    /// (`outside`) that has all it has and more: a commit on that branch, a
+    /// branch, a ref of origin's and an address of its own.
+    #[cfg(unix)]
+    struct Told {
+        f: Fixture,
+        repo: PathBuf,
+        outside: PathBuf,
+        hidden: String,
+    }
+
+    #[cfg(unix)]
+    impl Told {
+        fn new(what: &str) -> Told {
+            let f = Fixture::new(what);
+            let (repo, outside) = (f.own.join("repo"), f.root.join("outside"));
+            for at in [&repo, &outside] {
+                sh(&f.root, &["clone", "-q", "-b", "feat/n", f.root.join("src").to_str().unwrap(), at.to_str().unwrap()]);
+                sh(at, &["remote", "set-url", "origin", "https://example.com/own.git"]);
+            }
+            std::fs::write(outside.join("hidden"), "hidden\n").unwrap();
+            sh(&outside, &["add", "hidden"]);
+            sh(&outside, &["commit", "-q", "-m", "hidden work"]);
+            let hidden = sh(&outside, &["rev-parse", "HEAD"]);
+            sh(&outside, &["branch", "hidden/branch"]);
+            sh(&outside, &["update-ref", "refs/remotes/origin/hidden/ref", &hidden]);
+            sh(&outside, &["remote", "set-url", "origin", "https://example.com/hidden.git"]);
+            Told { f, repo, outside, hidden }
+        }
+
+        fn export(&self, commit: Option<&str>) -> GitBundleExport {
+            GitBundleExport { id: "e".into(), thread: thread(), folder: Some("repo".into()), branch: Some("feat/n".into()), commit: commit.map(str::to_owned), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false }
+        }
+
+        fn base(&self, commit: &str) -> GitBundleCheckBase {
+            GitBundleCheckBase { id: "b".into(), thread: thread(), folder: Some("repo".into()), base_commit: commit.to_owned(), prerequisites: vec![] }
+        }
+
+        /// Each thing a node says of a repository, by `git`: as the node has it
+        /// (`kept`), or by the same git reading where it likes. All it says, a
+        /// bundle's text too.
+        fn said(&self, asks: &Asks<'_>, git: &Git, kept: bool) -> String {
+            match asks {
+                Asks::Export(commit) => {
+                    let exported = if kept {
+                        export_by(git.clone(), &self.f.dir, &self.f.own, &self.export(*commit)).map(|done| (done.info, base64::engine::general_purpose::STANDARD.decode(done.base64.unwrap()).unwrap()))
+                    } else {
+                        let out = self.f.dir.join("out");
+                        pill_git_handoff::private_dir(&self.f.dir).unwrap();
+                        git.export(&ExportRequest { folder: &self.repo, branch: Some("feat/n"), commit: *commit, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).map(|info| (Some(info), std::fs::read(&out).unwrap()))
+                    };
+                    exported.map_or_else(|why| format!("refused: {why}"), |(info, bundle)| format!("{info:?}\n{}", String::from_utf8_lossy(&bundle)))
+                }
+                Asks::Checkpoint => {
+                    let listed = if kept { checkpoint_by(git.clone(), &self.f.own, Some("repo")) } else { git.list_checkpoint_candidates(&self.repo, &self.f.own) };
+                    listed.map_or_else(|why| format!("refused: {why}"), |listed| format!("{listed:?}"))
+                }
+                Asks::Base(commit) => {
+                    let checked = if kept { check_base_by(git.clone(), &self.f.own, &self.base(commit)) } else { git.check_base(&self.repo, commit) };
+                    checked.map_or_else(|why| format!("refused: {why}"), |checked| format!("{checked:?}"))
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[derive(Debug)]
+    enum Asks<'a> {
+        /// A branch, or the commit given as one.
+        Export(Option<&'a str>),
+        Checkpoint,
+        Base(&'a str),
+    }
+
+    /// A git met at its first `step`: `then` is done as it is about to run it,
+    /// and `back` once it has. ([`as_git_runs`], for a git that is kept in what
+    /// it reads: all of it is in `own`.)
+    #[cfg(unix)]
+    fn as_git_reads(own: &Path, step: &str, then: impl FnOnce() + Send, back: impl FnOnce() + Send, run: impl FnOnce(&Git)) {
+        let (bin, before, after) = (own.join("met-git"), own.join("met-before"), own.join("met-after"));
+        for at in [&before, &after] {
+            let named = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: a NUL-ended path.
+            assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+        }
+        let body = format!(
+            "#!/bin/sh\ncase \" $* \" in *\" {step} \"*) if [ -p '{0}' ]; then read _ < '{0}'; git \"$@\"; ended=$?; read _ < '{1}'; exit $ended; fi ;; esac\nexec git \"$@\"\n",
+            before.display(),
+            after.display()
+        );
+        assert!(std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&bin).arg(body).status().unwrap().success());
+        std::thread::scope(|scope| {
+            let (first, second) = (&before, &after);
+            let writer = scope.spawn(move || {
+                // Each opened once git's side of it is.
+                let mut open = std::fs::OpenOptions::new().write(true).open(first).unwrap();
+                if std::fs::remove_file(first).is_err() {
+                    return;
+                }
+                then();
+                open.write_all(b"go\n").unwrap();
+                drop(open);
+                let mut open = std::fs::OpenOptions::new().write(true).open(second).unwrap();
+                back();
+                open.write_all(b"go\n").unwrap();
+            });
+            run(&Git::new(&bin));
+            let ran = !before.exists();
+            if !ran {
+                // Never got there: the thread above is let go.
+                let aside = own.join("unused");
+                std::fs::rename(&before, &aside).unwrap();
+                drop(std::fs::OpenOptions::new().read(true).write(true).open(&aside).unwrap());
+            }
+            writer.join().unwrap();
+            assert!(ran, "git {step} was run");
+        });
+    }
+
+    /// `itm_01MARDYM7S45HPRVS9TD3KYD2H`: a repository's folder swapped for a
+    /// link to another just as git is about to read it, and put back once it
+    /// has or left so: nothing of the other is published, listed or told. (The
+    /// same git, reading where it likes, says it each time.)
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_as_git_reads_tells_nothing_of_what_is_outside() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        // What is asked, the step it is met at, whether the folder is put back,
+        // and the words that say something was read outside (`HIDDEN`: the
+        // commit there).
+        type Case = (fn(&Told) -> Asks<'_>, &'static str, bool, &'static str);
+        let cases: [Case; 6] = [
+            (|_| Asks::Export(None), "bundle", true, "HIDDEN"),
+            (|t| Asks::Export(Some(&t.hidden)), "cat-file", false, "hidden work"),
+            (|_| Asks::Checkpoint, "for-each-ref", true, "hidden/branch"),
+            (|t| Asks::Base(&t.f.b0), "for-each-ref", true, "HIDDEN"),
+            (|t| Asks::Base(&t.hidden), "cat-file", false, "has_base: true"),
+            (|t| Asks::Base(&t.f.b0), "cat-file", false, "hidden.git"),
+        ];
+        for (asks, step, put_back, words) in cases {
+            for kept in [true, false] {
+                let t = Told::new("told");
+                let asks = asks(&t);
+                let words = words.replace("HIDDEN", &t.hidden);
+                let mut said = String::new();
+                as_git_reads(
+                    &t.f.own,
+                    step,
+                    || swap(&t.repo, &t.outside),
+                    || {
+                        if put_back {
+                            std::fs::remove_file(&t.repo).unwrap();
+                            std::fs::rename(t.repo.with_extension("aside"), &t.repo).unwrap();
+                        }
+                    },
+                    |git| said = t.said(&asks, git, kept),
+                );
+                assert_eq!(said.contains(&words), !kept, "{asks:?} met at {step}, put back {put_back}, kept {kept}, `{words}`: {said}");
+            }
+        }
+    }
+
+    /// The same for the objects a repository of ours borrows to bundle a commit
+    /// by itself, which git goes to by their path: led to another's, it is
+    /// refused, though that one has the commit too. (Its git reads nothing of
+    /// `own` but those: it is met by what is there, which it may still ask.)
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_is_bundled_of_no_objects_outside() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        for kept in [true, false] {
+            let t = Told::new("told-borrowed");
+            let (bin, go, back) = (t.f.own.join("met-git"), t.f.own.join("met-go"), t.f.own.join("met-back"));
+            let wait = |at: &Path| format!("n=0; while [ ! -e '{}' ] && [ $n -lt 1000 ]; do sleep 0.01; n=$((n+1)); done", at.display());
+            let body = format!("#!/bin/sh\ncase \" $* \" in *\" update-ref \"*) : > met; {}; git \"$@\"; ended=$?; : > ended; {}; exit $ended ;; esac\nexec git \"$@\"\n", wait(&go), wait(&back));
+            assert!(std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&bin).arg(body).status().unwrap().success());
+            // What it leaves in the repository it is run in, which is ours.
+            let left = |name: &str| {
+                let until = std::time::Instant::now() + Duration::from_secs(10);
+                while std::time::Instant::now() < until {
+                    if std::fs::read_dir(&t.f.dir).into_iter().flatten().flatten().any(|room| room.path().join("bare").join(name).exists()) {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                false
+            };
+            let mut said = String::new();
+            std::thread::scope(|scope| {
+                let met = scope.spawn(|| {
+                    let met = left("met");
+                    swap(&t.repo, &t.outside);
+                    std::fs::write(&go, "").unwrap();
+                    let ended = left("ended");
+                    std::fs::remove_file(&t.repo).unwrap();
+                    std::fs::rename(t.repo.with_extension("aside"), &t.repo).unwrap();
+                    std::fs::write(&back, "").unwrap();
+                    met && ended
+                });
+                said = t.said(&Asks::Export(Some(&t.f.c1)), &Git::new(&bin), kept);
+                assert!(met.join().unwrap(), "it was met: {said}");
+            });
+            assert_eq!(said.contains("bundle_sha256"), !kept, "kept {kept}: {said}");
+            assert_eq!(said.contains("refused: git update-ref failed"), kept, "kept {kept}: {said}");
+        }
+    }
+
+    /// The same by chance: a folder swapped for a link and back all the while.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_back_and_forth_while_git_reads_tells_nothing_of_what_is_outside() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        let t = Told::new("told-all-the-while");
+        let aside = t.repo.with_extension("aside");
+        for round in 0..45u32 {
+            let asks = [Asks::Export(None), Asks::Checkpoint, Asks::Base(&t.f.b0)].into_iter().nth(round as usize % 3).unwrap();
+            let done = AtomicBool::new(false);
+            let said = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_micros(u64::from(round) * 150));
+                        std::fs::rename(&t.repo, &aside).unwrap();
+                        std::os::unix::fs::symlink(&t.outside, &t.repo).unwrap();
+                        std::thread::sleep(Duration::from_micros(300));
+                        std::fs::remove_file(&t.repo).unwrap();
+                        std::fs::rename(&aside, &t.repo).unwrap();
+                    }
+                });
+                let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.said(&asks, &git(), true)));
+                done.store(true, Ordering::Relaxed);
+                said.unwrap()
+            });
+            assert!(!said.contains(&t.hidden) && !said.contains("hidden"), "{asks:?}, round {round}: {said}");
+        }
+    }
+
+    /// Kept in what it reads, git still says all it did of each kind of
+    /// repository a thread has: one of its own, a shallow one, a worktree of one
+    /// outside its folder, one its folder is a part of, and a submodule.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_kept_in_what_it_reads_says_as_much_of_every_kind_of_repository() {
+        let f = Fixture::new("told-kinds");
+        let src = f.root.join("src");
+        sh(&f.root, &["clone", "-q", "-b", "feat/n", src.to_str().unwrap(), "own/repo"]);
+        sh(&f.root, &["clone", "-q", "-b", "feat/n", src.to_str().unwrap(), "main"]);
+        sh(&f.root.join("main"), &["worktree", "add", "-q", "--detach", f.root.join("tree").to_str().unwrap()]);
+        std::fs::create_dir(f.root.join("main/part")).unwrap();
+        std::fs::create_dir(f.root.join("super")).unwrap();
+        sh(&f.root.join("super"), &["init", "-q"]);
+        sh(&f.root.join("super"), &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "-b", "feat/n", src.to_str().unwrap(), "x"]);
+        sh(&f.root, &["clone", "-q", "--depth", "1", "-b", "feat/n", &format!("file://{}", src.display()), "own/shallow"]);
+        for (own, asked, top) in [("own", Some("repo"), "own/repo"), ("own", Some("shallow"), "own/shallow"), ("tree", None, "tree"), ("main/part", None, "main"), ("super/x", None, "super/x")] {
+            let (own, top) = (f.root.join(own), f.root.join(top));
+            sh(&top, &["-c", "advice.detachedHead=false", "commit", "-q", "--allow-empty", "-m", "newer"]);
+            std::fs::write(top.join("a"), "changed\n").unwrap();
+            let folder = within(&own, asked).unwrap();
+            let head = sh(&top, &["rev-parse", "HEAD"]);
+
+            let order = GitBundleCheckBase { id: "b".into(), thread: thread(), folder: asked.map(str::to_owned), base_commit: f.c1.clone(), prerequisites: vec![f.b0.clone()] };
+            let checked = check_base_by(git(), &own, &order).unwrap_or_else(|why| panic!("{}: {why}", top.display()));
+            assert_eq!(format!("{checked:?}"), format!("{:?}", git().check_prerequisites(&folder, &f.c1, std::slice::from_ref(&f.b0)).unwrap()));
+            assert!(checked.has_base && checked.head_commit.as_deref() == Some(&head), "{checked:?}");
+
+            let listed = checkpoint_by(git(), &own, asked).unwrap_or_else(|why| panic!("{}: {why}", top.display()));
+            assert_eq!(format!("{listed:?}"), format!("{:?}", git().list_checkpoint_candidates(&folder, &own).unwrap()));
+            assert!(listed.branches.iter().any(|branch| branch.commit == head), "{}: {listed:?}", top.display());
+
+            // Its HEAD as a commit, and its branch where it is on one.
+            for commit in [Some(head.clone()), None] {
+                if commit.is_none() && asked.is_none() && own == top && top.ends_with("tree") {
+                    continue;
+                }
+                let order = GitBundleExport { id: "e".into(), thread: thread(), folder: asked.map(str::to_owned), branch: Some("feat/n".into()), commit: commit.clone(), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false };
+                let exported = export_by(git(), &f.dir, &own, &order).unwrap_or_else(|why| panic!("{}, {commit:?}: {why}", top.display()));
+                let info = exported.info.unwrap();
+                assert!(info.commit == head && info.dirty && info.commit_count >= 1 && info.subjects[0] == "newer", "{info:?}");
+                let bundle = f.root.join("told.bundle");
+                std::fs::write(&bundle, base64::engine::general_purpose::STANDARD.decode(exported.base64.unwrap()).unwrap()).unwrap();
+                assert!(sh(&f.root, &["bundle", "list-heads", bundle.to_str().unwrap()]).starts_with(&head));
+                assert_eq!(walk(&f.dir), Vec::<PathBuf>::new(), "nothing of it is left");
+            }
         }
     }
 

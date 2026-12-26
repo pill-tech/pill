@@ -43,6 +43,9 @@
 //! leads to, and it is told which folders git may write ([`Held::writes`]),
 //! held open, to have the system keep git to them. git goes to its working
 //! tree by its path, which may be a link by then; no look at it closes that.
+//! One that only reads there, and passes on what it read ([`hold_reading`]),
+//! is told which it may read as well ([`Held::reads`]): another repository's
+//! commits, by a link put in the way, would be passed on as this one's.
 //!
 //! Submodules: `git status` and `git diff` start another git *in* each one,
 //! which reads that one's own config. [`hold`] adds the options that keep
@@ -89,6 +92,9 @@ const DEPTH_MOST: usize = 64;
 /// folder, each by its own index. (Said here, not looked for in the file: it
 /// may be written after a look at it.)
 ///
+/// `orderFile`: only the order files are listed in, by a file git ends for the
+/// want of, where it may not read it ([`hold_reading`]).
+///
 /// `lfs`: should the member's own Git LFS look for a file all the same
 /// ([`Confined::env`] tells it not to), it asks no server `.lfsconfig` names.
 const FIXED: &str = "\
@@ -99,6 +105,7 @@ const FIXED: &str = "\
 \tmultiPackIndex = false
 [diff]
 \tsubmodule = short
+\torderFile = /dev/null
 [submodule]
 \trecurse = false
 [fetch]
@@ -649,8 +656,19 @@ type Settings = Vec<(String, Option<String>)>;
 /// The settings a config file holds (`key`, `value`), its includes left
 /// unread. git parses it, given its bytes: it opens nothing itself.
 fn settings(git: &Path, at: &Path, file: &Path) -> Result<Settings, String> {
+    settings_of(git, at, file, small_file(file, CONFIG_MOST))
+}
+
+/// [`settings`] of the file `name` in a folder held open: never another
+/// repository's, where a link put in that folder's place leads.
+fn settings_in(git: &Path, at: &Path, folder: &Folder, name: &str) -> Result<Settings, String> {
+    settings_of(git, at, &folder.path().join(name), folder.read(OsStr::new(name), CONFIG_MOST))
+}
+
+/// The settings in `read`, the bytes of `file`.
+fn settings_of(git: &Path, at: &Path, file: &Path, read: std::io::Result<Vec<u8>>) -> Result<Settings, String> {
     let said = |e: &dyn std::fmt::Display| format!("the repository's config could not be read ({}): {e}", file.display());
-    let bytes = match small_file(file, CONFIG_MOST) {
+    let bytes = match read {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(said(&e)),
@@ -669,8 +687,13 @@ fn settings(git: &Path, at: &Path, file: &Path) -> Result<Settings, String> {
     if !out.status.success() {
         return Err(said(&String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let entries = out.stdout.split(|b| *b == 0).filter(|entry| !entry.is_empty());
-    Ok(entries
+    Ok(listed_settings(&out.stdout))
+}
+
+/// What `git config --null --list` lists.
+fn listed_settings(listed: &[u8]) -> Settings {
+    let entries = listed.split(|b| *b == 0).filter(|entry| !entry.is_empty());
+    entries
         .map(|entry| {
             let entry = String::from_utf8_lossy(entry);
             match entry.split_once('\n') {
@@ -678,7 +701,112 @@ fn settings(git: &Path, at: &Path, file: &Path) -> Result<Settings, String> {
                 None => (entry.into_owned(), None),
             }
         })
-        .collect())
+        .collect()
+}
+
+/// The commands that read a repository's objects and refs alone, and are
+/// told nothing by the member's own config.
+const BY_NO_CONFIG: &[&str] = &["bundle", "cat-file", "for-each-ref", "merge-base", "rev-list", "rev-parse", "symbolic-ref", "worktree"];
+
+/// The settings of the member's own config a run that only reads is not told:
+/// it reaches no network, and any of these may hold a password or a token.
+const NOT_TOLD: [&str; 5] = ["http.", "url.", "credential.", "sendemail.", "imap."];
+
+/// The member's own config (the system's too) in one file's words, for a git
+/// that may not read where theirs is, nor what it includes: that may be
+/// anywhere. `outer` is ours, `own` the common folder in it, in which there is
+/// no config yet.
+///
+/// git lists it, for the repository whose `git_dir` is held open, as an
+/// `[includeIf]` may ask which folder that is (`gitdir:`) or which branch is
+/// checked out (`onbranch:`). git goes to `HEAD` for the last by its path,
+/// which may lead to another repository's by then. So where any is there, git
+/// is asked again in a repository of ours that has this one's `HEAD`, read in
+/// the folder held open, and that answer is taken: `gitdir:` is of none then.
+fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path) -> Result<String, String> {
+    let said = |e: &dyn std::fmt::Display| format!("your own git config could not be read: {e}");
+    let list = |git_dir: &Path, common: Option<&Path>| -> Result<Settings, String> {
+        let mut command = Command::new(git);
+        quiet(&mut command);
+        for (var, _) in scrubbed() {
+            command.env_remove(var);
+        }
+        command.args(["config", "--includes", "--null", "--list"]).current_dir(outer).env("GIT_DIR", plain(git_dir)).env("GIT_TERMINAL_PROMPT", "0");
+        if let Some(common) = common {
+            command.env("GIT_COMMON_DIR", plain(common));
+        }
+        // (`HEAD` may be a pipe by now, waited on for ever.)
+        let out = ended_within(&mut command, LISTED_WAIT).map_err(|e| said(&e))?;
+        if !out.status.success() {
+            return Err(said(&String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(listed_settings(&out.stdout))
+    };
+    let head = match git_dir.read(OsStr::new("HEAD"), 64 << 10) {
+        Ok(head) => head,
+        // An old `HEAD`, a link to its branch: said to be on none.
+        Err(_) if git_dir.path().join("HEAD").symlink_metadata().is_ok_and(|meta| meta.is_symlink()) => b"ref: refs/none\n".to_vec(),
+        Err(e) => return Err(not_told(&git_dir.path().join("HEAD"), &e)),
+    };
+    let mut listed = list(git_dir.path(), Some(own))?;
+    // (Each is listed whether or not it holds.)
+    if listed.iter().any(|(key, _)| key.starts_with("includeif.onbranch:")) {
+        let ours = outer.join("told");
+        let made = ["objects", "refs"].iter().try_for_each(|name| std::fs::create_dir_all(ours.join(name))).and_then(|()| std::fs::write(ours.join("HEAD"), head));
+        made.map_err(|e| said(&e))?;
+        listed = list(&ours, None)?;
+    }
+    let attributes = member_attributes(git, &listed, outer, member_folder())?;
+    let told = |key: &str| !key.starts_with("include.") && !key.starts_with("includeif.") && key != "core.attributesfile" && !NOT_TOLD.iter().any(|section| key.starts_with(section));
+    let mut text: String = listed.iter().filter(|(key, _)| told(key)).filter_map(|(key, value)| written(key, value.as_deref().unwrap_or("true"))).collect();
+    // (What is ignored is not asked for, by a run that only reads.)
+    for (key, at) in [("core.attributesFile", attributes.to_string_lossy()), ("core.excludesFile", "/dev/null".into())] {
+        text.push_str(&written(key, &at).unwrap_or_default());
+    }
+    Ok(text)
+}
+
+/// Where git looks for the member's own files when none is named.
+fn member_folder() -> Option<PathBuf> {
+    let named = |var: &str| std::env::var_os(var).filter(|at| !at.is_empty()).map(PathBuf::from);
+    named("XDG_CONFIG_HOME").or_else(|| named("HOME").map(|home| home.join(".config"))).map(|at| at.join("git"))
+}
+
+/// The member's own attributes (which files a filter is for), copied to
+/// `outer` for a git that may not read them where they are: the file their
+/// config (`listed`) names, else the one in `folder`. Where the copy is;
+/// `/dev/null` where there is none. One named by no full path is of the
+/// working tree, and left for git to read there.
+fn member_attributes(git: &Path, listed: &Settings, outer: &Path, folder: Option<PathBuf>) -> Result<PathBuf, String> {
+    // git's own limit, past which it reads none.
+    const MOST: u64 = 100 << 20;
+    let failed = |e: &dyn std::fmt::Display| format!("your own git attributes could not be read: {e}");
+    let from = match setting(listed, "core.attributesfile") {
+        None => folder.map(|folder| folder.join("attributes")),
+        Some(named) => {
+            // (`~/`, say, as git takes it.)
+            let file = outer.join("attributes-named");
+            std::fs::write(&file, written("core.attributesFile", named).unwrap_or_default()).map_err(|e| failed(&e))?;
+            let mut command = config_command(git, outer);
+            command.arg("--file").arg(plain(&file)).args(["--path", "--get", "core.attributesFile"]);
+            let out = ended_within(&mut command, LISTED_WAIT).map_err(|e| failed(&e))?;
+            Some(path_in(&out.stdout, Path::new(""))).filter(|at| !at.as_os_str().is_empty())
+        }
+    };
+    if let Some(from) = from {
+        if !from.is_absolute() {
+            return Ok(from);
+        }
+        // (Never a pipe, or a device.)
+        if std::fs::metadata(&from).is_ok_and(|meta| meta.is_file() && meta.len() <= MOST) {
+            if let Ok(bytes) = std::fs::read(&from) {
+                let copy = outer.join("attributes");
+                std::fs::write(&copy, bytes).map_err(|e| failed(&e))?;
+                return Ok(plain(&copy));
+            }
+        }
+    }
+    Ok(PathBuf::from("/dev/null"))
 }
 
 /// The last value of `key`, as git takes it.
@@ -971,6 +1099,9 @@ struct Confined {
     config: String,
     /// Where a worktree is to be made.
     adds: Option<PathBuf>,
+    /// It only reads: the member's own config is the file `.gitconfig` in
+    /// `outer`.
+    reading: bool,
     /// The repository's common folder, held open since it was found: what is
     /// brought there once git has ended goes there, not where a link put in
     /// its place leads.
@@ -980,9 +1111,10 @@ struct Confined {
 impl Confined {
     /// For a run in `dir`, by the git at `git` (which reads the settings
     /// that are carried over). None when it is in no repository.
-    fn open(git: &Path, dir: &Path, asks: Asks<'_>, adds: Option<PathBuf>, within: Option<&Path>, checks_out: bool) -> Result<Option<Confined>, String> {
+    fn open(git: &Path, dir: &Path, asks: Asks<'_>, adds: Option<PathBuf>, keep: Option<Keep<'_>>, command: &str) -> Result<Option<Confined>, String> {
         let Some(repo) = find_repo(dir)? else { return Ok(None) };
-        kept_within(&repo, within)?;
+        kept_within(&repo, keep.map(|keep| keep.within))?;
+        let reading = keep.is_some_and(|keep| keep.reading);
         let common = Folder::open(&repo.common_dir).map_err(|e| not_told(&repo.common_dir, &e))?;
         contained(&repo)?;
         let outer = Private::make()?;
@@ -993,11 +1125,14 @@ impl Confined {
         if own.starts_with(repo.work_tree.as_deref().unwrap_or(&repo.git_dir)) || own.starts_with(&repo.common_dir) {
             return Err(format!("git is not run in {}: this machine's temporary folder is inside it", dir.display()));
         }
-        let read = settings(git, &outer.0, &repo.common_dir.join("config"))?;
+        // (By the folder held open: what it says, `origin`'s address say, is
+        // passed on.)
+        let read = settings_in(git, &outer.0, &common, "config")?;
         if let Some(kept) = setting(&read, "extensions.refstorage").filter(|kept| *kept != "files") {
             return Err(refs_elsewhere(&repo.common_dir, kept));
         }
         let linked = repo.git_dir != repo.common_dir;
+        let git_dir = if linked { Folder::open(&repo.git_dir) } else { common.try_clone() }.map_err(|e| not_told(&repo.git_dir, &e))?;
         // Its word on where its working tree is may be any folder of this
         // machine. (A linked worktree's is never asked, by git either.)
         if let (Some(work_tree), false) = (&repo.work_tree, linked) {
@@ -1008,18 +1143,18 @@ impl Confined {
                 return Err(format!("{} says its working tree is elsewhere ({said})", work_tree.display()));
             }
         }
-        let of_worktree = if is_true(setting(&read, "extensions.worktreeconfig")) { settings(git, &outer.0, &repo.git_dir.join("config.worktree"))? } else { Vec::new() };
+        let of_worktree = if is_true(setting(&read, "extensions.worktreeconfig")) { settings_in(git, &outer.0, &git_dir, "config.worktree")? } else { Vec::new() };
         let failed = |name: &str, e: std::io::Error| format!("git's own folder could not be made ({name}): {e}");
         let bare = repo.work_tree.is_none() || (linked && is_true(setting(&read, "core.bare")));
         let mut config = own_config(&read, &of_worktree, bare, asks, &own);
         // Git LFS makes its folders in the common folder, though it is to
         // leave every file a pointer, and a checkout that is kept to a folder
-        // may not write there ([`Confined::writes`]). Nothing it keeps in ours
-        // is missed: an `add`, whose content it is to keep, is not told so.
-        if within.is_some() && checks_out {
+        // may not write there ([`Confined::writes`]), nor may a `status` (which
+        // has it clean files) or any run that only reads. Nothing it keeps in
+        // ours is missed: an `add`, whose content it is to keep, is not told so.
+        if reading || (keep.is_some() && ["checkout", "status"].contains(&command)) {
             config.push_str(&written("lfs.storage", &plain(&outer.0.join("lfs")).to_string_lossy()).unwrap_or_default());
         }
-        std::fs::write(own.join("config"), &config).map_err(|e| failed("config", e))?;
         if adds.is_some() {
             match std::fs::create_dir(repo.common_dir.join("worktrees")) {
                 Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(failed("worktrees", e)),
@@ -1035,8 +1170,13 @@ impl Confined {
         for name in ["HEAD"].iter().chain(FILES) {
             link(&repo.common_dir.join(name), &own.join(name), false).map_err(|e| failed(name, e))?;
         }
+        if reading {
+            let member = if BY_NO_CONFIG.contains(&command) { String::new() } else { member_config(git, &git_dir, &outer.0, &own)? };
+            std::fs::write(outer.0.join(".gitconfig"), member).map_err(|e| failed(".gitconfig", e))?;
+        }
+        std::fs::write(own.join("config"), &config).map_err(|e| failed("config", e))?;
         let copied = if cfg!(windows) { FILES.iter().map(|name| (*name, std::fs::read(own.join(name)).ok())).collect() } else { Vec::new() };
-        Ok(Some(Confined { git: git.to_path_buf(), repo, outer, own, copied, config, adds, common }))
+        Ok(Some(Confined { git: git.to_path_buf(), repo, outer, own, copied, config, adds, reading, common }))
     }
 
     /// Refuses a repository in this one's working tree whose refs git may open
@@ -1179,6 +1319,14 @@ impl Confined {
             // in `.access`: CVE-2026-105803).
             ("GIT_LFS_SKIP_SMUDGE", Some("1".into())),
         ]);
+        if self.reading {
+            env.extend([("GIT_CONFIG_NOSYSTEM", Some("1".into())), ("GIT_CONFIG_SYSTEM", None), ("GIT_CONFIG_GLOBAL", Some(plain(&self.outer.0.join(".gitconfig")).into()))]);
+            // A git before 2.32 knows the last by no name: it goes by the home
+            // folder. (Every Mac's is later.)
+            if cfg!(not(target_os = "macos")) {
+                env.extend([("HOME", Some(plain(&self.outer.0).into())), ("XDG_CONFIG_HOME", Some(plain(&self.outer.0.join("none")).into()))]);
+            }
+        }
         env
     }
 
@@ -1229,8 +1377,13 @@ impl Confined {
     /// would, and is given a folder of ours: [`Confined::open`].) Where the
     /// two folders are one, that one is in `within`, or the checkout is
     /// refused ([`checkout_kept`]).
+    ///
+    /// One that only reads, and a `status`, writes in our own folder alone.
     fn writes(&self, command: &str, within: &Path) -> Result<Vec<Folder>, String> {
         let open = |at: &Path| Folder::open(at).map_err(|e| not_told(at, &e));
+        if self.reading || command == "status" {
+            return Ok(vec![open(&self.outer.0)?]);
+        }
         let common = || self.common.try_clone().map_err(|e| not_told(&self.repo.common_dir, &e));
         let is_common = self.repo.git_dir == self.repo.common_dir;
         let mut writes = vec![open(&self.outer.0)?, if is_common { common()? } else { open(&self.repo.git_dir)? }];
@@ -1245,6 +1398,24 @@ impl Confined {
             writes.push(open(work_tree)?);
         }
         Ok(writes)
+    }
+
+    /// The folders a run that only reads may read in, each held open: `within`,
+    /// ours, and what is not in `within` of the repository found, as it was
+    /// checked to be one `within` is of or a checkout of ([`find_repo`],
+    /// [`kept_within`]).
+    fn reads(&self, within: &Path) -> Result<Vec<Folder>, String> {
+        let open = |at: &Path| Folder::open(at).map_err(|e| not_told(at, &e));
+        let mut reads = vec![open(within)?, open(&self.outer.0)?];
+        if !self.repo.common_dir.starts_with(within) {
+            reads.push(self.common.try_clone().map_err(|e| not_told(&self.repo.common_dir, &e))?);
+        }
+        for at in std::iter::once(&self.repo.git_dir).chain(&self.repo.work_tree) {
+            if !at.starts_with(within) && *at != self.repo.common_dir {
+                reads.push(open(at)?);
+            }
+        }
+        Ok(reads)
     }
 
     /// A branch renamed or removed, or one that follows a remote's: git says
@@ -1871,7 +2042,7 @@ fn making<S: AsRef<OsStr>>(dir: &Path, args: &[S], at: usize, within: Option<&Pa
     // runs nothing `.lfsconfig` names ([`Confined::env`]).
     env.push(("GIT_LFS_SKIP_SMUDGE", Some("1".into())));
     env.extend(MADE_WITH.iter().map(|(var, value)| (*var, value.map(OsString::from))));
-    Ok(Held { args: own, env, confined: None, made, says_where: false, finished: AtomicBool::new(false), writes })
+    Ok(Held { args: own, env, confined: None, made, says_where: false, finished: AtomicBool::new(false), writes, reads: None })
 }
 
 /// `args` with the options that keep git from what a submodule's config and
@@ -1993,6 +2164,16 @@ pub struct Held {
     says_where: bool,
     finished: AtomicBool,
     writes: Option<Vec<Folder>>,
+    reads: Option<Vec<Folder>>,
+}
+
+/// What a run is kept to.
+#[derive(Debug, Clone, Copy)]
+struct Keep<'a> {
+    /// The folder, a path as it really is.
+    within: &'a Path,
+    /// It only reads there, and no more than that.
+    reading: bool,
 }
 
 /// `args` (git's own options, a command and its arguments) for the git at
@@ -2014,7 +2195,20 @@ pub fn hold<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S]) -> Result<Held,
 /// in the folders of [`Held::writes`] alone. An `init` makes nothing but the
 /// repository, in `dir` as it is by its own path.
 pub fn hold_within<S: AsRef<OsStr>>(git: &Path, within: &Path, dir: &Path, args: &[S]) -> Result<Held, String> {
-    held_in(git, dir, args, &[], None, Some(within))
+    held_in(git, dir, args, &[], None, Some(Keep { within, reading: false }))
+}
+
+/// [`hold_within`] for a run that only reads, and whose caller passes on what
+/// it says: git is to read in the folders of [`Held::reads`] alone, beside the
+/// system's own, and to write in none of the repository's.
+///
+/// The member's own config and attributes are told to git in files of ours:
+/// all but what has to do with a network ([`NOT_TOLD`]), and `gitdir:`
+/// conditions where there are `onbranch:` ones ([`member_config`]). What else a
+/// setting names is not there for git to read: a filter whose program is in the
+/// member's home folder fails, and with it a `status` that needs it.
+pub fn hold_reading<S: AsRef<OsStr>>(git: &Path, within: &Path, dir: &Path, args: &[S]) -> Result<Held, String> {
+    held_in(git, dir, args, &[], None, Some(Keep { within, reading: true }))
 }
 
 /// [`hold`] for a run the caller gives variables of its own (`env`, set after
@@ -2026,15 +2220,18 @@ pub fn hold_with<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(Os
     held_in(git, dir, args, env, stdin, None)
 }
 
-fn held_in<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString, OsString)], stdin: Option<&[u8]>, within: Option<&Path>) -> Result<Held, String> {
+fn held_in<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString, OsString)], stdin: Option<&[u8]>, keep: Option<Keep<'_>>) -> Result<Held, String> {
     let word = |at: usize| args.get(at).and_then(|arg| arg.as_ref().to_str());
     let at = command_at(args).unwrap_or(args.len());
     let command = word(at).unwrap_or_default();
-    let held = |args: Vec<OsString>, env, confined, writes| Held { writes, args, env, confined, made: None, says_where: ["rev-parse", "worktree"].contains(&command), finished: AtomicBool::new(false) };
+    let held = |args: Vec<OsString>, env, confined, writes, reads| Held { writes, reads, args, env, confined, made: None, says_where: ["rev-parse", "worktree"].contains(&command), finished: AtomicBool::new(false) };
     // (These two make a repository, by the member's own config: but one git
     // can then be run in, [`refs_elsewhere`].)
     if ["init", "clone"].contains(&command) {
-        return making(dir, args, at, within);
+        if keep.is_some_and(|keep| keep.reading) {
+            return Err(not_with(&format!("{command}, where it only reads,")));
+        }
+        return making(dir, args, at, keep.map(|keep| keep.within));
     }
     let args = &guarded(args, at)?[..];
     let word = |at: usize| args.get(at).and_then(|arg| arg.to_str());
@@ -2062,17 +2259,26 @@ fn held_in<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S], env: &[(OsString
     });
     let literal = stdin.filter(|_| env.iter().any(|(var, value)| var == "GIT_LITERAL_PATHSPECS" && value == "1"));
     let looks = Looks::of(command, args.get(at + 1..).unwrap_or_default(), literal);
-    Ok(match Confined::open(git, dir, asks, adds.flatten(), within, command == "checkout")? {
+    Ok(match Confined::open(git, dir, asks, adds.flatten(), keep, command)? {
         Some(confined) => {
             confined.nested(&looks, env)?;
-            let writes = within.map(|within| confined.writes(command, within)).transpose()?;
-            held(args.to_vec(), confined.env(), Some(confined), writes)
+            let writes = keep.map(|keep| confined.writes(command, keep.within)).transpose()?;
+            let reads = keep.filter(|keep| keep.reading).map(|keep| confined.reads(keep.within)).transpose()?;
+            held(args.to_vec(), confined.env(), Some(confined), writes, reads)
         }
         // In none: said by git, which finds none made since either.
         None => {
             let mut env = scrubbed();
             env.push(("GIT_DIR", Some("/dev/null/none".into())));
-            held(args.to_vec(), env, None, within.map(|_| Vec::new()))
+            let mut reads = None;
+            if let Some(keep) = keep.filter(|keep| keep.reading) {
+                env.extend([("GIT_CONFIG_NOSYSTEM", Some("1".into())), ("GIT_CONFIG_SYSTEM", None), ("GIT_CONFIG_GLOBAL", Some("/dev/null".into()))]);
+                if cfg!(not(target_os = "macos")) {
+                    env.extend([("HOME", Some("/dev/null/none".into())), ("XDG_CONFIG_HOME", Some("/dev/null/none".into()))]);
+                }
+                reads = Some(vec![Folder::open(keep.within).map_err(|e| not_told(keep.within, &e))?]);
+            }
+            held(args.to_vec(), env, None, keep.map(|_| Vec::new()), reads)
         }
     })
 }
@@ -2083,6 +2289,13 @@ impl Held {
     /// be a link elsewhere by the time it does. Of [`hold_within`] alone.
     pub fn writes(&self) -> Option<&[Folder]> {
         self.writes.as_deref()
+    }
+
+    /// The folders this run of git reads in, held open as [`Held::writes`]
+    /// are, for the caller to have the system keep it to them, those it writes
+    /// in and what it needs of the system's. Of [`hold_reading`] alone.
+    pub fn reads(&self) -> Option<&[Folder]> {
+        self.reads.as_deref()
     }
 
     /// Gives `command` its arguments and variables.
