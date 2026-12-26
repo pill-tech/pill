@@ -55,17 +55,19 @@ const KEYWORDS = ['keyword', 'keyword.directive', 'keyword.important', 'at_keywo
 const TAGS = ['tag', 'tag.component', 'tag.css', 'tag.jsx', 'tag_name'];
 
 function zed(type, p, hued = false) {
-  const syntax = {};
-  for (const [role, keys] of Object.entries(ROLES)) for (const k of keys) syntax[k] = { color: p[role] };
-  for (const k of BOLD) syntax[k] = { color: p.fg, font_weight: 600 };
+  // A Map, made an object at the end: `constructor` is one of the names, and the desktop app freezes `Object.prototype`
+  // (tauri.conf.json `freezePrototype`), where assigning it on a plain object throws.
+  const syntax = new Map();
+  for (const [role, keys] of Object.entries(ROLES)) for (const k of keys) syntax.set(k, { color: p[role] });
+  for (const k of BOLD) syntax.set(k, { color: p.fg, font_weight: 600 });
   if (hued) {
-    for (const k of ROLES.key) if (!TAGS.includes(k)) syntax[k] = { color: p.name };
-    for (const k of KEYWORDS) syntax[k] = { color: p.key, font_weight: 400 };
+    for (const k of ROLES.key) if (!TAGS.includes(k)) syntax.set(k, { color: p.name });
+    for (const k of KEYWORDS) syntax.set(k, { color: p.key, font_weight: 400 });
   }
-  for (const k of ['comment', 'comment.doc', 'markup.italic', 'emphasis']) syntax[k] = { ...(syntax[k] || { color: p.fg }), font_style: 'italic' };
-  syntax['diff.plus'] = { color: p.added };
-  syntax['diff.minus'] = { color: p.deleted };
-  syntax['diff.delta'] = { color: p.modified };
+  for (const k of ['comment', 'comment.doc', 'markup.italic', 'emphasis']) syntax.set(k, { ...(syntax.get(k) || { color: p.fg }), font_style: 'italic' });
+  syntax.set('diff.plus', { color: p.added });
+  syntax.set('diff.minus', { color: p.deleted });
+  syntax.set('diff.delta', { color: p.modified });
   return {
     name: type === 'dark' ? 'pill.dev Dark' : 'pill.dev Light',
     appearance: type,
@@ -74,7 +76,7 @@ function zed(type, p, hued = false) {
       'editor.active_line.background': p.hover, players: [{ cursor: p.fg, selection: p.line }],
       created: p.added, deleted: p.deleted, modified: p.modified, renamed: p.renamed,
       error: p.deleted, warning: p.renamed, info: p.modified, hint: p.muted,
-      syntax,
+      syntax: Object.fromEntries(syntax),
     },
   };
 }

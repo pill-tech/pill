@@ -139,6 +139,7 @@ import { loadWords } from "./md/Words";
 import { openSystem } from "./settings/Settings";
 import { offerChunkReload, setMinAway, showUpdate, watchResume } from "./shell/Update";
 import { freshReload } from "./shell/freshReload";
+import { isChunkLoadError } from "./shell/chunkLoadError";
 import { showUpdating } from "./shell/Updating";
 import { assumeRunning, autoWhatsNew, closeWhatsNew, openWhatsNew, seenNow, seenSent } from "./shell/WhatsNew";
 import { unsaved } from "./shell/unsaved";
@@ -194,10 +195,12 @@ watchResume();
  * opened before it asks for chunks that are gone, and gets the app's index.html instead. The page loads again, once:
  * a second failure within a minute is left to fail, so a chunk that is really broken never reloads in a loop. Only
  * when a reload loses nothing and lands somewhere: words typed and not kept, a hold (`unsaved.ts`), commands not yet
- * answered, or no network, and the import fails as it is and "Update ready" offers the reload instead.
+ * answered, or no network, and the import fails as it is and "Update ready" offers the reload instead. A chunk that came
+ * and threw as it was evaluated is not this: a reload would bring the same one, so its error is left to whoever asked.
  */
 const RELOADED = "pill.chunk-reload";
 window.addEventListener("vite:preloadError", (e) => {
+  if (!isChunkLoadError(e.payload)) return;
   const last = Number(sessionStorage.getItem(RELOADED) ?? 0);
   if (Date.now() - last < 60_000) return;
   if (unsaved() || (status()?.waiting ?? 0) > 0 || !navigator.onLine) {

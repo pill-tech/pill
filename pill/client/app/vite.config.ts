@@ -242,8 +242,33 @@ export const SYNC_ALIAS = [
   { find: /^@pill\/sync$/, replacement: fileURLToPath(new URL("../sync/src/index.ts", import.meta.url)) },
 ];
 
+/** `r.toString=i;`, as a minifier writes it: a name `Object.prototype` holds, assigned as a statement of its own. */
+const HELD_NAME = /(?<=[;{}])([\w$]+)\.(constructor|toString|toLocaleString|valueOf|hasOwnProperty|isPrototypeOf|propertyIsEnumerable)=([\w$]+)(?=[;}])/g;
+
+/** `code` with each such assignment made a property of the object's own, which a frozen `Object.prototype` allows. */
+export const ownNames = (code: string): string => code.replace(HELD_NAME, 'Object.defineProperty($1,"$2",{value:$3,writable:!0,enumerable:!0,configurable:!0})');
+
+/**
+ * xterm.js and its WebGL addon assign `toString` on a plain object as they load (their `KeyCodeUtils`). The desktop app
+ * freezes `Object.prototype` (pill/desktop/tauri.conf.json `freezePrototype`), where that throws and the Terminal never
+ * opens. `test/freeze-prototype-chunks.test.mjs` loads every chunk so.
+ */
+function frozenPrototype(): Plugin {
+  return {
+    name: "pill-frozen-prototype",
+    apply: "build",
+    transform: {
+      filter: { id: /[\\/]node_modules[\\/]@xterm[\\/].+\.m?js$/ },
+      handler(code) {
+        const next = ownNames(code);
+        return next === code ? null : { code: next, map: null };
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [solid(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
+  plugins: [solid(), frozenPrototype(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
   define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION) },
   resolve: { alias: SYNC_ALIAS },
   optimizeDeps: { exclude: ["@ui-sdk/core"] },
