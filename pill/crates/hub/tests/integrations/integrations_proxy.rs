@@ -225,6 +225,8 @@ struct World {
     studio: StandIn,
     laptop_id: String,
     studio_id: String,
+    /// What the studio dials in with again ([`World::studio_dials`]).
+    studio_key: String,
     thread: ThreadId,
     calls: usize,
     /// The project the thread runs in and its role there (the project's
@@ -320,7 +322,15 @@ impl World {
         laptop.send(&NodeFrame::Entry(mark_piece(&thread, 1, started()))).await;
         let t = thread.clone();
         laptop.until("the start, acknowledged", |frame| acked(frame, &t, 1)).await;
-        World { _scratch: scratch, hub, client, laptop, studio, laptop_id, studio_id, thread, calls: 0, project }
+        World { _scratch: scratch, hub, client, laptop, studio, laptop_id, studio_id, studio_key, thread, calls: 0, project }
+    }
+
+    /// The studio's next connection, its last one ended.
+    async fn studio_dials(address: &str, id: &str, key: &str, features: &[&str]) -> StandIn {
+        match StandIn::hello_full(address, id, key, None, false, features).await {
+            Greeted::Welcomed(stand, _) => stand,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        }
     }
 
     /// The owner connects `integration` on `host` and gives it to Personal
@@ -393,7 +403,7 @@ impl World {
     /// The studio runs what it is ordered and answers `stdout`.
     async fn studio_runs(&mut self, stdout: &str) -> IntegrationOrder {
         let order = tokio::time::timeout(QUICK, self.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
-        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
         self.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
         order
     }
@@ -407,7 +417,7 @@ impl World {
             let answered = tokio::time::timeout(Duration::from_secs(5), self.laptop.until("the call's result", |frame| result_of(frame, call))).await;
             panic!("the studio was never asked for {call}: {answered:?}");
         };
-        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
         self.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
         order
     }
@@ -644,7 +654,7 @@ async fn a_proxied_github_call_that_spawns_git_is_told_the_way_that_works() {
     // way that works beside it.
     let stderr = "failed to run git: fork/exec /usr/bin/git: operation not permitted\n";
     let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["repo", "sync"] })).await;
-    let ran = IntegrationRunOutput { exit_code: Some(1), stdout: String::new(), stdout_base64: None, stderr: stderr.into(), truncated: false, duration_ms: 9, live_view_url: None };
+    let ran = IntegrationRunOutput { exit_code: Some(1), stdout: String::new(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: stderr.into(), truncated: false, duration_ms: 9, live_view_url: None };
     let order = w.studio_answers(IntegrationResult::Ran(ran)).await;
     assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.argv == words(&["repo", "sync"])), "{:?}", order.op);
     let result = w.result(&call).await;
@@ -656,7 +666,7 @@ async fn a_proxied_github_call_that_spawns_git_is_told_the_way_that_works() {
 
     // Any other failure is said as it was, with nothing beside it.
     let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["repo", "view", "o/r"] })).await;
-    let ran = IntegrationRunOutput { exit_code: Some(1), stdout: String::new(), stdout_base64: None, stderr: "GraphQL: Could not resolve to a Repository\n".into(), truncated: false, duration_ms: 9, live_view_url: None };
+    let ran = IntegrationRunOutput { exit_code: Some(1), stdout: String::new(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: "GraphQL: Could not resolve to a Repository\n".into(), truncated: false, duration_ms: 9, live_view_url: None };
     w.studio_answers(IntegrationResult::Ran(ran)).await;
     let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
     assert!(answer.get("hint").is_none(), "{answer}");
@@ -675,7 +685,7 @@ async fn a_local_github_pr_create_reaches_its_own_machine() {
     let order = tokio::time::timeout(QUICK, w.laptop.until("the laptop's order", order_of)).await.expect("the laptop is asked");
     assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if !run.proxied && run.argv == words(&asked)), "{:?}", order.op);
     let stderr = "failed to run git: fork/exec /usr/bin/git: operation not permitted\n";
-    let ran = IntegrationRunOutput { exit_code: Some(1), stdout: String::new(), stdout_base64: None, stderr: stderr.into(), truncated: false, duration_ms: 9, live_view_url: None };
+    let ran = IntegrationRunOutput { exit_code: Some(1), stdout: String::new(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: stderr.into(), truncated: false, duration_ms: 9, live_view_url: None };
     w.laptop.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
     let result = w.result(&call).await;
     assert_eq!(result.error, None, "{result:?}");
@@ -3063,7 +3073,7 @@ async fn stripe_link_is_checked_by_its_json_held_to_its_levels_signed_out_and_wi
     w.studio_answers(IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
     assert!(asked.await.unwrap().is_ok());
     let asked = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "profile_id": "work", "step": "logout" }));
-    let failed = IntegrationRunOutput { exit_code: Some(1), stdout: String::new(), stdout_base64: None, stderr: "network down".into(), truncated: false, duration_ms: 3, live_view_url: None };
+    let failed = IntegrationRunOutput { exit_code: Some(1), stdout: String::new(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: "network down".into(), truncated: false, duration_ms: 3, live_view_url: None };
     w.studio_answers(IntegrationResult::Ran(failed)).await;
     assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"].as_bool(), Some(false));
     let row = w.client.get("row", json!({ "kind": "integration_profile", "id": work }))["row"].clone();
@@ -4127,7 +4137,7 @@ async fn stripe_link_names_its_account_follows_a_spend_request_and_shows_the_own
     let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
     assert_eq!(run.argv, words(&["spend-request", "retrieve", "lsrq_001", "--format", "json"]));
     assert!(run.blocked_flags.iter().any(|rule| rule.flag == "--include"), "never a card: {:?}", run.blocked_flags);
-    let approved = IntegrationRunOutput { exit_code: Some(0), stdout: json!([{ "id": "lsrq_001", "status": "approved", "amount": 2500, "currency": "usd" }]).to_string(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+    let approved = IntegrationRunOutput { exit_code: Some(0), stdout: json!([{ "id": "lsrq_001", "status": "approved", "amount": 2500, "currency": "usd" }]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(approved) })).await;
     let id = ask.clone();
     let client = &mut w.client;
@@ -4564,7 +4574,7 @@ fn connected_while_stopped(hub: &HubProcess, integration: &str, node: &str) {
 /// `stderr` and ended with `exit`.
 async fn studio_ran(w: &mut World, stdout: &str, stderr: &str, exit: i32) -> IntegrationOrder {
     let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
-    let ran = IntegrationRunOutput { exit_code: Some(exit), stdout: stdout.into(), stdout_base64: None, stderr: stderr.into(), truncated: false, duration_ms: 12, live_view_url: None };
+    let ran = IntegrationRunOutput { exit_code: Some(exit), stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: stderr.into(), truncated: false, duration_ms: 12, live_view_url: None };
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
     order
 }
@@ -4771,7 +4781,7 @@ async fn web_deploys_are_kept_promoted_on_the_hubs_yes_and_rolled_back_on_their_
         tokio::task::spawn_blocking(move || client.cmd("integration.web_deploy_rollback", json!({ "deliverable": deliverable })))
     };
     let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
-    let stopped = IntegrationRunOutput { exit_code: None, stdout: String::new(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
+    let stopped = IntegrationRunOutput { exit_code: None, stdout: String::new(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(stopped) })).await;
     let refused = rolling.await.unwrap().unwrap_err().to_string();
     assert!(refused.contains("may have run"), "{refused}");
@@ -4951,15 +4961,21 @@ struct Served {
 /// the hub drops is dropped. Until a commit that ends it (committed,
 /// stale) or a drop.
 async fn laptop_serves(w: &mut World, commit: Commit) -> Served {
+    stand_in_saves(&mut w.laptop, &w.thread, commit, None).await
+}
+
+/// [`laptop_serves`] on the laptop alone, refusing the chunk after the
+/// first `full_after` of them where given.
+async fn stand_in_saves(laptop: &mut StandIn, thread: &ThreadId, commit: Commit, full_after: Option<usize>) -> Served {
     use base64::Engine as _;
     use pill_proto::node_files::{FileCommitOutcome, FileStageReply, FileVersion};
-    use pill_proto::wire::{FileCommitResult, FileStageResult, FileStagesAborted};
+    use pill_proto::wire::{FileCommitResult, FileStageResult, FileStagesAborted, FileWriteErrorKind, FileWriteFailure};
     use sha2::Digest as _;
     let mut served = Served { kept: Vec::new(), chunks: 0, commit: None, aborted: false };
     loop {
         let frame = tokio::time::timeout(
             QUICK,
-            w.laptop.until("a stage, the commit or a drop", |f| match f {
+            laptop.until("a stage, the commit or a drop", |f| match f {
                 HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileAbortStages(_) => Some(f.clone()),
                 _ => None,
             }),
@@ -4968,8 +4984,13 @@ async fn laptop_serves(w: &mut World, commit: Commit) -> Served {
         .expect("the laptop is asked to save");
         match frame {
             HubFrame::FileStage(stage) => {
-                assert!(matches!(&stage.authority, pill_proto::wire::WriteAuthority::Scoped { thread: Some(t), .. } if *t == w.thread), "{:?}", stage.authority);
+                assert!(matches!(&stage.authority, pill_proto::wire::WriteAuthority::Scoped { thread: Some(t), .. } if t == thread), "{:?}", stage.authority);
                 assert_eq!(stage.args.offset, served.kept.len() as u64);
+                if full_after == Some(served.chunks) {
+                    let full = FileWriteFailure { kind: FileWriteErrorKind::Refused, message: "no space left on the laptop".into(), ..FileWriteFailure::default() };
+                    laptop.send(&NodeFrame::FileStageResult(FileStageResult { id: stage.id.clone(), reply: None, error: Some(full) })).await;
+                    continue;
+                }
                 let piece = base64::engine::general_purpose::STANDARD.decode(&stage.args.base64).unwrap();
                 assert!(piece.len() <= 1 << 20, "a chunk holds at most 1 MiB");
                 served.kept.extend_from_slice(&piece);
@@ -4979,7 +5000,7 @@ async fn laptop_serves(w: &mut World, commit: Commit) -> Served {
                     assert_eq!(stage.args.sha256, sha, "the whole file's hash, checked at the last");
                 }
                 let reply = FileStageReply { token: "0123456789abcdef0123456789abcdef".into(), received: served.kept.len() as u64, sha256: sha };
-                w.laptop.send(&NodeFrame::FileStageResult(FileStageResult { id: stage.id.clone(), reply: Some(reply), error: None })).await;
+                laptop.send(&NodeFrame::FileStageResult(FileStageResult { id: stage.id.clone(), reply: Some(reply), error: None })).await;
             }
             HubFrame::FileCommit(order) => {
                 let sha: String = sha2::Sha256::digest(&served.kept).iter().map(|b| format!("{b:02x}")).collect();
@@ -4988,7 +5009,7 @@ async fn laptop_serves(w: &mut World, commit: Commit) -> Served {
                     Commit::Conflict => FileCommitOutcome::Conflict { current: FileVersion { sha256: "ab".repeat(32), size: 3, mtime_ns: 2, exists: true } },
                     Commit::Stale => FileCommitOutcome::StaleLease { current_epoch: order.lease_epoch + 1 },
                 };
-                w.laptop.send(&NodeFrame::FileCommitResult(FileCommitResult { id: order.id.clone(), outcome: Some(outcome), error: None })).await;
+                laptop.send(&NodeFrame::FileCommitResult(FileCommitResult { id: order.id.clone(), outcome: Some(outcome), error: None })).await;
                 served.commit = Some(order);
                 if commit != Commit::Conflict {
                     return served;
@@ -4996,7 +5017,7 @@ async fn laptop_serves(w: &mut World, commit: Commit) -> Served {
             }
             HubFrame::FileAbortStages(abort) => {
                 assert_eq!(abort.token.as_deref(), Some("0123456789abcdef0123456789abcdef"), "that stage alone");
-                w.laptop.send(&NodeFrame::FileStagesAborted(FileStagesAborted { id: abort.id.clone(), aborted: 1, error: None })).await;
+                laptop.send(&NodeFrame::FileStagesAborted(FileStagesAborted { id: abort.id.clone(), aborted: 1, error: None })).await;
                 served.aborted = true;
                 return served;
             }
@@ -5063,7 +5084,7 @@ async fn an_output_file_lands_whole_in_the_threads_own_folder_and_never_inline()
     let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
     let IntegrationOp::Exec { raw_stdout, max_output_bytes, .. } = &order.op else { panic!("{:?}", order.op) };
     assert!(*raw_stdout && *max_output_bytes == 8 * 1024 * 1024, "{:?}", order.op);
-    let ran = IntegrationRunOutput { exit_code: Some(0), stdout: String::new(), stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)), stderr: "warn\n".into(), truncated: false, duration_ms: 12, live_view_url: None };
+    let ran = IntegrationRunOutput { exit_code: Some(0), stdout: String::new(), stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)), stdout_spool: None, stdout_spool_error: None, stderr: "warn\n".into(), truncated: false, duration_ms: 12, live_view_url: None };
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
     let (kept, chunks, commit) = laptop_saves(&mut w).await;
     assert_eq!(kept, bytes, "every byte, as given");
@@ -5309,6 +5330,289 @@ async fn an_output_file_not_written_after_its_run_says_how_the_run_ended() {
     assert!(served.commit.is_none() && served.aborted && served.chunks == 1, "staged, dropped, never committed");
     let why = w.result(&call).await.error.expect("not written");
     assert!(why.starts_with("gh ran (exit 9) but `output_file` was not written: ") && why.contains("only reads"), "{why}");
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// The token the studio keeps a large output under.
+const KEPT_TOKEN: &str = "00112233445566778899aabbccddeeff";
+
+/// The studio's next order, a run for a file, answered as one whose output
+/// it keeps: `spool` as it says it, beside `inline` where given.
+async fn studio_keeps(w: &mut World, spool: pill_proto::integrations_exec::OutputSpool, inline: Option<&str>) -> IntegrationOrder {
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+    assert!(matches!(&order.op, IntegrationOp::Exec { raw_stdout: true, .. }), "{:?}", order.op);
+    let ran = IntegrationRunOutput { exit_code: Some(0), stdout_base64: inline.map(str::to_owned), stdout_spool: Some(spool), stderr: "said\n".into(), duration_ms: 7, ..IntegrationRunOutput::default() };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+    order
+}
+
+/// The studio gives back `bytes` a piece at a time, each read as `cut`
+/// leaves it, until the hub has it let go of them: with the last piece
+/// where `whole`, else by an order of its own. What it was asked for, as
+/// (offset, length, release).
+async fn studio_streams(studio: &mut StandIn, bytes: &[u8], whole: bool, cut: impl Fn(u64, Vec<u8>) -> Vec<u8>) -> Vec<(u64, u64, bool)> {
+    use base64::Engine as _;
+    let mut asked = Vec::new();
+    loop {
+        let order = tokio::time::timeout(QUICK, studio.until("a piece asked for", order_of)).await.expect("the studio is asked");
+        let IntegrationOp::ReadOutputPiece { token, offset, length, release } = &order.op else { panic!("{:?}", order.op) };
+        assert_eq!(token, KEPT_TOKEN);
+        asked.push((*offset, *length, *release));
+        let let_go = *release && *length == 0;
+        let piece = if let_go { Vec::new() } else { cut(*offset, bytes[*offset as usize..(*offset + *length) as usize].to_vec()) };
+        let size = if let_go { 0 } else { bytes.len() as u64 };
+        let result = IntegrationResult::OutputPiece { offset: *offset, size, base64: base64::engine::general_purpose::STANDARD.encode(piece) };
+        studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        if let_go || (whole && *release) {
+            return asked;
+        }
+    }
+}
+
+fn sha256_of(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn streaming_features() -> [&'static str; 6] {
+    use pill_proto::integrations_exec::{INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE};
+    [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE]
+}
+
+/// `itm_01MAR51101N9H278CDNZ8XX8B2`: an output past 8 MiB (75 s of 48 kHz
+/// PCM as base64, in JSON) is asked for whole, up to 64 MiB, read from the
+/// studio 1 MiB at a time and staged so on the laptop, let go of with its
+/// last piece, and said back by its path, size and hash: never its bytes
+/// nor its token. One no larger than an answer holds still comes in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_output_file_is_streamed_whole_and_never_inline() {
+    use base64::Engine as _;
+    use pill_proto::integrations_exec::OutputSpool;
+    let mut w = World::open("integrations-output-file-stream", &streaming_features(), Runs::LaptopSaves).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+
+    let pcm: Vec<u8> = (0..75 * 96_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let bytes = json!({ "audio_base64": base64::engine::general_purpose::STANDARD.encode(&pcm), "alignment": { "characters": ["h", "i"], "character_start_times_seconds": [0.0, 74.9] } }).to_string().into_bytes();
+    assert!(bytes.len() > 9 * 1024 * 1024, "past what one answer holds");
+    let sha = sha256_of(&bytes);
+    let resolved = "/work/runner/out/guide.json";
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["run", "download", "42"], "output_file": "out/guide.json" })).await;
+    laptop_stats(&mut w, resolved, None).await;
+    let order = studio_keeps(&mut w, OutputSpool { token: KEPT_TOKEN.into(), bytes: bytes.len() as u64, sha256: sha.clone() }, None).await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { max_output_bytes, .. } if *max_output_bytes == 64 * 1024 * 1024), "{:?}", order.op);
+    let (asked, served) = tokio::join!(studio_streams(&mut w.studio, &bytes, true, |_, piece| piece), stand_in_saves(&mut w.laptop, &w.thread, Commit::Committed, None));
+    let whole = bytes.len() as u64;
+    let want: Vec<(u64, u64, bool)> = (0..whole.div_ceil(1 << 20)).map(|n| (n << 20, (whole - (n << 20)).min(1 << 20), (n + 1) << 20 >= whole)).collect();
+    assert_eq!(asked, want, "each piece once, in turn, let go of with the last alone");
+    assert!(served.kept == bytes, "every byte, as given");
+    assert_eq!(served.chunks, want.len());
+    let result = w.result(&call).await;
+    assert_eq!(result.error, None, "{result:?}");
+    let answer: Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!(answer, json!({ "integration": "github", "profile": "work", "exit_code": 0, "output_file": resolved, "bytes": bytes.len(), "sha256": sha, "stderr": "said\n", "truncated": false, "duration_ms": 7 }));
+    for said in [serde_json::to_string(&w.client.events()).unwrap(), w.hub.log_text()] {
+        assert!(!said.contains(KEPT_TOKEN), "its token is never said");
+    }
+
+    // Asked for more than 8 MiB by name: that much; and one an answer
+    // holds comes in it, with nothing more asked of the studio.
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["run", "download", "43"], "output_file": "out/small.bin", "output_kb": 16_384 })).await;
+    laptop_stats(&mut w, "/work/runner/out/small.bin", None).await;
+    let order = studio_gives_bytes(&mut w, |_| true, b"\x00small", 0).await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { max_output_bytes, .. } if *max_output_bytes == 16 * 1024 * 1024), "{:?}", order.op);
+    assert_eq!(laptop_saves(&mut w).await.0, b"\x00small");
+    assert_eq!(w.result(&call).await.error, None);
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A studio that gives back bytes but none past its answer runs as before
+/// with 8 MiB; asked for more by name, it is told to update, before the
+/// file is looked at or anything runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_output_file_is_refused_before_anything_runs_on_a_studio_from_before() {
+    use pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE;
+    let older = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE];
+    let mut w = World::open("integrations-output-file-stream-older", &older, Runs::LaptopSaves).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let why = w.refused(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"], "output_file": "out.bin", "output_kb": 16_384 })).await;
+    assert!(why.contains("from before large integration output files (over 8 MiB)"), "{why}");
+    laptop_saves_nothing_more(&mut w).await;
+    studio_never_asked(&mut w).await;
+    for args in [json!({ "integration": "github", "args": ["pr", "list"], "output_file": "out.bin" }), json!({ "integration": "github", "args": ["pr", "list"], "output_file": "out.bin", "output_kb": 8_192 })] {
+        let call = w.call(EXEC_TOOL, args).await;
+        laptop_stats(&mut w, "/work/runner/out.bin", None).await;
+        let order = studio_gives_bytes(&mut w, |_| true, b"ok", 0).await;
+        assert!(matches!(&order.op, IntegrationOp::Exec { max_output_bytes, .. } if *max_output_bytes == 8 * 1024 * 1024), "{:?}", order.op);
+        assert_eq!(laptop_saves(&mut w).await.0, b"ok");
+        assert_eq!(w.result(&call).await.error, None);
+    }
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A large output that cannot be written whole is written not at all: its
+/// stage is dropped on the laptop, the studio is told to let go of it, and
+/// the caller how the run ended. Its hash another's, a piece cut short, the
+/// laptop full, the file changed meanwhile, or a studio that says what
+/// cannot be so (nothing then read or staged).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_output_file_not_whole_is_dropped_on_both_machines() {
+    use pill_proto::integrations_exec::OutputSpool;
+    let mut w = World::open("integrations-output-file-stream-fails", &streaming_features(), Runs::LaptopSaves).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let bytes: Vec<u8> = (0..(2 * 1024 * 1024 + 99u32)).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let args = json!({ "integration": "github", "args": ["run", "download", "42"], "output_file": "out/a.bin", "output_kb": 9_216 });
+    let good = OutputSpool { token: KEPT_TOKEN.into(), bytes: bytes.len() as u64, sha256: sha256_of(&bytes) };
+    let let_go = (0, 0, true);
+    let unwritten = |why: Option<String>, said: &str| {
+        let why = why.expect("not written");
+        assert!(why.starts_with("gh ran (exit 0) but `output_file` was not written: ") && why.contains(said) && !why.contains(KEPT_TOKEN), "{why}");
+    };
+
+    // (its hash, a piece cut short, chunks the laptop takes, pieces read, what is said)
+    let another = "ab".repeat(32);
+    for (sha, short, full_after, read, said) in [(another.as_str(), false, None, 3, "not the one the machine kept"), (good.sha256.as_str(), true, None, 2, "only part"), (good.sha256.as_str(), false, Some(1), 2, "no space left on the laptop")] {
+        let call = w.call(EXEC_TOOL, args.clone()).await;
+        laptop_stats(&mut w, "/work/runner/out/a.bin", None).await;
+        studio_keeps(&mut w, OutputSpool { sha256: sha.into(), ..good.clone() }, None).await;
+        let cut = |offset: u64, mut piece: Vec<u8>| {
+            if short && offset > 0 {
+                piece.pop();
+            }
+            piece
+        };
+        let (asked, served) = tokio::join!(studio_streams(&mut w.studio, &bytes, false, cut), stand_in_saves(&mut w.laptop, &w.thread, Commit::Committed, full_after));
+        assert_eq!((asked.len(), asked.last()), (read + 1, Some(&let_go)), "{said}: {asked:?}");
+        assert!(served.aborted && served.commit.is_none(), "{said}");
+        assert!(served.chunks < 3, "{said}: its last piece is never staged");
+        unwritten(w.result(&call).await.error, said);
+    }
+
+    // More than a piece holds, refused by its length: never decoded.
+    let call = w.call(EXEC_TOOL, args.clone()).await;
+    laptop_stats(&mut w, "/work/runner/out/a.bin", None).await;
+    studio_keeps(&mut w, good.clone(), None).await;
+    let asked = studio_streams(&mut w.studio, &bytes, false, |_, mut piece| {
+        piece.extend([0; 3]);
+        piece
+    })
+    .await;
+    assert_eq!(asked, [(0, 1 << 20, false), let_go]);
+    unwritten(w.result(&call).await.error, "more than was asked");
+
+    // The file changed while it ran: read whole and let go of already, its
+    // stage alone dropped.
+    let call = w.call(EXEC_TOOL, args.clone()).await;
+    laptop_stats(&mut w, "/work/runner/out/a.bin", None).await;
+    studio_keeps(&mut w, good.clone(), None).await;
+    let (asked, served) = tokio::join!(studio_streams(&mut w.studio, &bytes, true, |_, piece| piece), stand_in_saves(&mut w.laptop, &w.thread, Commit::Conflict, None));
+    assert!(asked.len() == 3 && served.commit.is_some() && served.aborted);
+    unwritten(w.result(&call).await.error, "changed while the program ran");
+
+    // What the studio says cannot be so: more than was asked for, nothing,
+    // no hash, or its output twice over. Let go of, none of it read.
+    for (spool, inline, said) in [
+        (OutputSpool { bytes: 9 * 1024 * 1024 + 1, ..good.clone() }, None, "more than"),
+        (OutputSpool { bytes: 0, ..good.clone() }, None, "nothing that can be read"),
+        (OutputSpool { sha256: good.sha256.to_uppercase(), ..good.clone() }, None, "nothing that can be read"),
+        (good.clone(), Some("AP8="), "twice over"),
+    ] {
+        let call = w.call(EXEC_TOOL, args.clone()).await;
+        laptop_stats(&mut w, "/work/runner/out/a.bin", None).await;
+        studio_keeps(&mut w, spool, inline).await;
+        assert_eq!(studio_streams(&mut w.studio, &bytes, false, |_, piece| piece).await, [let_go], "{said}");
+        unwritten(w.result(&call).await.error, said);
+        laptop_saves_nothing_more(&mut w).await;
+    }
+    // A name that is no token is never sent back.
+    let call = w.call(EXEC_TOOL, args.clone()).await;
+    laptop_stats(&mut w, "/work/runner/out/a.bin", None).await;
+    studio_keeps(&mut w, OutputSpool { token: "../secrets".into(), ..good }, None).await;
+    unwritten(w.result(&call).await.error, "nothing that can be read");
+    studio_never_asked(&mut w).await;
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A studio whose connection drops part way through a large output is asked
+/// for that piece once more when it is back, and the file lands whole. One
+/// that drops on the same piece again costs the output: the laptop's stage
+/// is dropped, and the caller told how the run ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_output_file_outlives_one_dropped_connection() {
+    use base64::Engine as _;
+    use pill_proto::integrations_exec::OutputSpool;
+    let features = streaming_features();
+    let mut w = World::open("integrations-output-file-stream-drop", &features, Runs::LaptopSaves).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let bytes: Vec<u8> = (0..(3 * 1024 * 1024 + 99u32)).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let spool = OutputSpool { token: KEPT_TOKEN.into(), bytes: bytes.len() as u64, sha256: sha256_of(&bytes) };
+    let (address, id, key) = (w.hub.address(), w.studio_id.clone(), w.studio_key.clone());
+    for drops in [1, 2] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["run", "download", "42"], "output_file": "out/a.bin" })).await;
+        laptop_stats(&mut w, "/work/runner/out/a.bin", None).await;
+        studio_keeps(&mut w, spool.clone(), None).await;
+        let World { studio, laptop, thread, .. } = &mut w;
+        let streams = async {
+            let (mut asked, mut dropped) = (Vec::new(), 0);
+            loop {
+                let order = tokio::time::timeout(QUICK, studio.until("a piece asked for", order_of)).await.expect("the studio is asked");
+                let IntegrationOp::ReadOutputPiece { offset, length, release, .. } = order.op else { panic!("{:?}", order.op) };
+                asked.push((offset >> 20, release));
+                // Gone before it answers the second piece.
+                if offset == 1 << 20 && dropped < drops {
+                    dropped += 1;
+                    let back = World::studio_dials(&address, &id, &key, &features).await;
+                    std::mem::replace(studio, back).close().await;
+                    if dropped == 2 {
+                        return asked;
+                    }
+                    continue;
+                }
+                let piece = &bytes[offset as usize..(offset + length) as usize];
+                let result = IntegrationResult::OutputPiece { offset, size: bytes.len() as u64, base64: base64::engine::general_purpose::STANDARD.encode(piece) };
+                studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+                if release {
+                    return asked;
+                }
+            }
+        };
+        let (asked, served) = tokio::join!(streams, stand_in_saves(laptop, thread, Commit::Committed, None));
+        if drops == 1 {
+            assert_eq!(asked, [(0, false), (1, false), (1, false), (2, false), (3, true)], "that piece alone, once more");
+            assert!(served.kept == bytes && served.commit.is_some() && !served.aborted);
+            let result = w.result(&call).await;
+            assert_eq!(result.error, None, "{result:?}");
+            let answer: Value = serde_json::from_str(&result.content).unwrap();
+            assert_eq!((answer["bytes"].as_u64(), answer["sha256"].as_str()), (Some(bytes.len() as u64), Some(spool.sha256.as_str())), "{answer}");
+        } else {
+            assert_eq!(asked, [(0, false), (1, false), (1, false)], "never a third time");
+            assert!(served.aborted && served.commit.is_none() && served.chunks == 1);
+            let why = w.result(&call).await.error.expect("not written");
+            assert!(why.starts_with("gh ran (exit 0) but `output_file` was not written: "), "{why}");
+        }
+    }
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// A run whose large output its machine could not keep ran all the same:
+/// said with how it ended and why, nothing staged, nothing asked for again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_output_its_machine_lost_is_said_with_how_the_run_ended() {
+    let mut w = World::open("integrations-output-file-lost", &streaming_features(), Runs::LaptopSaves).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["run", "download", "42"], "output_file": "out/a.bin" })).await;
+    laptop_stats(&mut w, "/work/runner/out/a.bin", None).await;
+    let lost = IntegrationRunOutput { exit_code: Some(3), stdout_spool_error: Some("the disk is full".into()), ..IntegrationRunOutput::default() };
+    w.studio_answers(IntegrationResult::Ran(lost)).await;
+    let why = w.result(&call).await.error.expect("not written");
+    assert_eq!(why, "gh ran (exit 3) but `output_file` was not written: its output was not kept on the machine it ran on: the disk is full");
+    laptop_saves_nothing_more(&mut w).await;
+    studio_never_asked(&mut w).await;
     let _ = (&w.hub, &w.laptop_id);
 }
 

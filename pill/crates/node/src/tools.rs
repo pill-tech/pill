@@ -1844,11 +1844,15 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
 
 /// How long the hub may take over an `integration_exec`: its `timeout_s`
 /// (120 s when not said), held to 1 s to 600 s as the hub holds it, and
-/// the hub's own wait for the machine that runs it past that.
+/// the hub's own wait for the machine that runs it past that. Its output
+/// written to a file (`output_file`, up to 64 MiB) goes through the hub a
+/// piece at a time once the program has ended: [`SAVE_TO_FOLDER_WAIT`] more.
 fn integration_within(arguments: &Value) -> Duration {
     use pill_proto::integrations_exec::{EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS};
     let ms = arguments.get("timeout_s").and_then(Value::as_u64).map_or(EXEC_TIMEOUT_DEFAULT_MS, |secs| secs.saturating_mul(1_000).clamp(1_000, EXEC_TIMEOUT_MOST_MS));
-    Duration::from_millis(ms) + Duration::from_secs(15)
+    // Absent or `null` is none, as the hub reads it.
+    let saves = if arguments.get("output_file").is_some_and(|path| !path.is_null()) { SAVE_TO_FOLDER_WAIT } else { Duration::ZERO };
+    Duration::from_millis(ms) + Duration::from_secs(15) + saves
 }
 
 /// The least a `channel_send` is waited for: [`CHANNEL_SEND_WAIT`], and
@@ -3102,6 +3106,31 @@ mod tests {
             assert_eq!(wait_for(tool, &json!({}), settings), SAVE_TO_FOLDER_WAIT + LONG_POLL_GRACE, "{tool} waits as long as a save may take");
             assert_eq!(wait_for(TOOL_RUN, &json!({ "name": tool, "args": {} }), settings), SAVE_TO_FOLDER_WAIT + LONG_POLL_GRACE, "{tool} through tool_run");
         }
+    }
+
+    /// An integration's run whose output goes to a file is waited for as
+    /// long as the file may take to land once it has ended, by its own name
+    /// or through `tool_run`; any other as long as it always was.
+    #[test]
+    fn an_integrations_output_file_is_waited_for_past_its_run() {
+        let settings = Duration::from_millis(DEFAULT_WAIT_MS);
+        let secs = Duration::from_secs;
+        for (args, held) in [
+            (json!({}), 120 + 15),
+            (json!({ "output_file": null }), 120 + 15),
+            (json!({ "timeout_s": 600 }), 600 + 15),
+            (json!({ "output_file": "out/guide.json" }), 120 + 15 + 600),
+            (json!({ "output_file": "out/guide.json", "timeout_s": 600 }), 600 + 15 + 600),
+            (json!({ "output_file": "out/guide.json", "timeout_s": 9_999 }), 600 + 15 + 600),
+        ] {
+            assert_eq!(integration_within(&args), secs(held), "{args}");
+            let within = secs(held) + LONG_POLL_GRACE;
+            assert_eq!(wait_for("integration_exec", &args, settings), within, "{args}");
+            assert_eq!(wait_for(TOOL_RUN, &json!({ "name": "integration_exec", "args": args }), settings), within, "{args} through tool_run");
+        }
+        assert_eq!(wait_for("integration_exec", &json!({ "output_file": "x" }), secs(3_000)), secs(3_000), "a longer setting still wins");
+        // Under what the engine gives any tool ([`RECALL_ASK_WAIT`]).
+        assert!(integration_within(&json!({ "output_file": "x", "timeout_s": 600 })) + LONG_POLL_GRACE < RECALL_ASK_WAIT);
     }
 
     /// Native MCP pictures: a hub's answer with `images` reaches the

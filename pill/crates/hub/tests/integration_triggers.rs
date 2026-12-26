@@ -208,7 +208,7 @@ async fn order(node: &mut StandIn) -> IntegrationOrder {
 }
 
 async fn ran(node: &mut StandIn, order: &IntegrationOrder, exit_code: i32, stdout: &str, stderr: &str) {
-    let out = IntegrationRunOutput { exit_code: Some(exit_code), stdout: stdout.into(), stdout_base64: None, stderr: stderr.into(), truncated: false, duration_ms: 30, live_view_url: None };
+    let out = IntegrationRunOutput { exit_code: Some(exit_code), stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: stderr.into(), truncated: false, duration_ms: 30, live_view_url: None };
     node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(out) })).await;
 }
 

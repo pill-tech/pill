@@ -376,6 +376,8 @@ impl Runner {
                 exit_code: Some(0),
                 stdout: "Signed out of Telegram on this machine. To end the session, open Settings, Devices in Telegram.\n".into(),
                 stdout_base64: None,
+                stdout_spool: None,
+                stdout_spool_error: None,
                 stderr: String::new(),
                 truncated: false,
                 duration_ms: 0,

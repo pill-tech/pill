@@ -2477,7 +2477,7 @@ mod tests {
     const BEGUN: &str = "> Successfully created new deployment of web at https://vercel.com/pill-tech/web/N2\n";
 
     fn run(exit_code: Option<i32>, stdout: &str, stderr: &str) -> IntegrationRunOutput {
-        IntegrationRunOutput { exit_code, stdout: stdout.into(), stdout_base64: None, stderr: stderr.into(), truncated: false, duration_ms: 1, live_view_url: None }
+        IntegrationRunOutput { exit_code, stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: stderr.into(), truncated: false, duration_ms: 1, live_view_url: None }
     }
 
     #[test]

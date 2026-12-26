@@ -600,7 +600,7 @@ async fn on_a_studio(w: &mut World) -> (ThreadId, Ran) {
             let HubFrame::Integration(order) = frame else { continue };
             let IntegrationOp::Exec { run, .. } = &order.op else { continue };
             told.lock().unwrap().push(format!("{} {}", run.integration_id, run.argv.join(" ")));
-            let done = IntegrationRunOutput { exit_code: Some(0), stdout: "done".into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 5, live_view_url: None };
+            let done = IntegrationRunOutput { exit_code: Some(0), stdout: "done".into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 5, live_view_url: None };
             studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(done) })).await;
         }
     });

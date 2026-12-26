@@ -57,7 +57,7 @@ use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
     arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec,
-    IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
+    IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
     TelegramAuthRun, TELEGRAM_API_HASH_ENV, TELEGRAM_API_ID_ENV, TELEGRAM_SESSION_STRING_ENV,
@@ -169,6 +169,16 @@ pub const CATALOG_NARROW_MOST: usize = 3;
 pub const SUGGEST_MOST: usize = 5;
 /// How long past a run's own timeout the hub waits for its machine.
 pub const ANSWER_GRACE: Duration = Duration::from_secs(15);
+/// How long a machine has to give back one piece of a large output.
+const PIECE_WAIT: Duration = Duration::from_secs(30);
+/// How long a machine that went away part way through one has to come back
+/// before the output is given up on.
+const PIECE_RECONNECT_WAIT: Duration = Duration::from_secs(15);
+/// How long it has to let go of one given up on, which it does by itself in
+/// a few minutes.
+const RELEASE_WAIT: Duration = Duration::from_secs(5);
+const _: () = assert!(EXEC_OUTPUT_FILE_MOST as u64 <= crate::file_save::SAVE_FILE_MOST, "an output file is at most what the hub saves");
+const _: () = assert!(EXEC_OUTPUT_PIECE_MOST <= pill_proto::node_files::STAGE_CHUNK_MOST, "a piece read is staged as one chunk");
 /// How much longer a run's answer is waited for where its machine looks up a
 /// cloud browser's live view after it: 3 s for the session's daemon to say
 /// its browser, 4 s for Browser Use to list them, and 1 s over.
@@ -2338,9 +2348,9 @@ fn base_specs() -> Vec<ToolSpec> {
                     "profile": text("Slug or name; optional with one."),
                     "args": args,
                     "timeout_s": { "type": "integer", "description": "1 to 600, default 120." },
-                    "output_kb": { "type": "integer", "description": "Per stream: 1 to 1024, default 64; stdout: up to and by default 8192 with output_file." },
+                    "output_kb": { "type": "integer", "description": "Per stream: 1 to 1024, default 64; stdout: up to and by default 65536 with output_file." },
                     "stdin": text("UTF-8 stdin, up to 512 KiB (`--body-file -`)."),
-                    "output_file": text("Write raw stdout (up to 8 MiB) to this file in the thread's folder; its parent must exist."),
+                    "output_file": text("Write raw stdout (up to 64 MiB) to this file in the thread's folder; its parent must exist."),
                     // As short as `job_start`'s: every thread is sent it. Its
                     // fields are checked as it is read (`vault_lease::lease_ask`).
                     "secret_lease": { "type": "object", "description": "Approved, once: `{ask, lease_id, env?}`." },
@@ -2617,32 +2627,175 @@ pub fn exec_output_file(args: &Value) -> Result<Option<String>, String> {
     }
 }
 
-/// `integration_exec`'s `output_kb` in bytes: per stream, 1 to 1024 KiB,
-/// 64 KiB when not asked; with `output_file`, its standard output's alone,
-/// up to [`EXEC_OUTPUT_FILE_MOST`], all of it when not asked.
-pub fn exec_max_output_bytes(args: &Value, to_file: bool) -> usize {
-    let asked = args.get("output_kb").and_then(Value::as_u64).map(|kb| usize::try_from(kb.saturating_mul(1024)).unwrap_or(usize::MAX));
-    match (asked, to_file) {
-        (Some(bytes), false) => bytes.clamp(1024, EXEC_OUTPUT_ASKED_MOST),
-        (None, false) => EXEC_OUTPUT_DEFAULT,
-        (Some(bytes), true) => bytes.clamp(1024, EXEC_OUTPUT_FILE_MOST),
-        (None, true) => EXEC_OUTPUT_FILE_DEFAULT,
+/// `integration_exec`'s `output_kb` in bytes, where asked.
+fn asked_output_bytes(args: &Value) -> Option<usize> {
+    args.get("output_kb").and_then(Value::as_u64).map(|kb| usize::try_from(kb.saturating_mul(1024)).unwrap_or(usize::MAX))
+}
+
+/// How much of each stream comes back inline: `output_kb`, 1 to 1024 KiB,
+/// 64 KiB when not asked.
+pub fn exec_max_output_bytes(args: &Value) -> usize {
+    asked_output_bytes(args).map_or(EXEC_OUTPUT_DEFAULT, |bytes| bytes.clamp(1024, EXEC_OUTPUT_ASKED_MOST))
+}
+
+/// How much standard output goes to an `output_file`: `output_kb`, up to
+/// [`EXEC_OUTPUT_FILE_MOST`], all of it when not asked. From a machine that
+/// gives back none past its answer (`streams` false), up to
+/// [`EXEC_OUTPUT_FILE_INLINE_MOST`]: none where more was asked for, which it
+/// would cut.
+pub fn exec_output_file_bytes(args: &Value, streams: bool) -> Option<usize> {
+    match asked_output_bytes(args).map(|bytes| bytes.clamp(1024, EXEC_OUTPUT_FILE_MOST)) {
+        Some(bytes) => (streams || bytes <= EXEC_OUTPUT_FILE_INLINE_MOST).then_some(bytes),
+        None if streams => Some(EXEC_OUTPUT_FILE_DEFAULT),
+        None => Some(EXEC_OUTPUT_FILE_INLINE_MOST),
     }
 }
 
-/// The bytes a run with `raw_stdout` gave back for its `output_file`:
-/// none, too many or not base64 fails closed, nothing written.
-fn output_file_bytes(out: &pill_proto::integrations_exec::IntegrationRunOutput) -> Result<Vec<u8>, String> {
+/// The bytes a run with `raw_stdout` gave back in its answer for its
+/// `output_file`: none, more than an answer holds or than was asked
+/// (`most`), or not base64 fails closed, nothing written.
+fn output_file_bytes(out: &pill_proto::integrations_exec::IntegrationRunOutput, most: usize) -> Result<Vec<u8>, String> {
     use base64::Engine as _;
+    let most = most.min(EXEC_OUTPUT_FILE_INLINE_MOST);
     let Some(encoded) = out.stdout_base64.as_deref() else { return Err("the machine gave back no bytes for `output_file`: update pill.dev on it, then retry".into()) };
-    if encoded.len() > EXEC_OUTPUT_FILE_MOST.div_ceil(3) * 4 {
+    if encoded.len() > most.div_ceil(3) * 4 {
         return Err("the machine gave back more than `output_file` holds".into());
     }
     let raw = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "the machine gave back bytes that are not base64: `output_file` was not written".to_owned())?;
-    if raw.len() > EXEC_OUTPUT_FILE_MOST {
+    if raw.len() > most {
         return Err("the machine gave back more than `output_file` holds".into());
     }
     Ok(raw)
+}
+
+/// A run's output past what its answer holds, kept on the machine it ran on
+/// ([`OutputSpool`]) for the hub to write to its `output_file` a piece at a
+/// time: never held whole here, its token never said.
+struct KeptOutput<'a> {
+    files: &'a crate::files::Files,
+    host: &'a NodeId,
+    spool: OutputSpool,
+}
+
+impl KeptOutput<'_> {
+    /// Written to `lease`'s file, whole or not at all: its size and SHA-256.
+    /// `most`: what the run was asked for. `seen` is given its first
+    /// [`EXEC_OUTPUT_MOST`] bytes, for what follows the run. Given up on, its
+    /// stage is dropped where it lands and the output where it is kept.
+    async fn write(&self, way: &WayIn, thread: &ThreadId, lease: &crate::file_write::OutputFileLease, most: usize, seen: Option<&mut Vec<u8>>) -> Result<(u64, String), String> {
+        let (mut stage, mut released) = (None, false);
+        let staged = match self.check(most) {
+            Ok(()) => self.stage(lease, &mut stage, &mut released, seen).await,
+            Err(why) => Err(why),
+        };
+        match (staged, stage) {
+            (Ok(()), Some(stage)) => {
+                self.files.writes().commit_output_file_stage(way, thread, lease, &stage).await?;
+                Ok((self.spool.bytes, self.spool.sha256.clone()))
+            }
+            (staged, stage) => {
+                let drop_stage = async {
+                    if let Some(stage) = &stage {
+                        self.files.writes().abort_output_file_stage(lease, stage).await;
+                    }
+                };
+                let release = async {
+                    if !released {
+                        self.release().await;
+                    }
+                };
+                tokio::join!(drop_stage, release);
+                Err(staged.err().unwrap_or_else(|| "nothing was staged".into()))
+            }
+        }
+    }
+
+    /// Whether what the machine says of it can be so.
+    fn check(&self, most: usize) -> Result<(), String> {
+        let OutputSpool { token, bytes, sha256 } = &self.spool;
+        if !output_spool_token_check(token) || *bytes == 0 || sha256.len() != 64 || !sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err("the machine said nothing that can be read of a large output".into());
+        }
+        if *bytes > most.min(EXEC_OUTPUT_FILE_MOST) as u64 {
+            return Err("the machine gave back more than `output_file` holds".into());
+        }
+        Ok(())
+    }
+
+    /// Every piece read and staged in turn. The last is staged only once all
+    /// of them are what the machine said they were; `released` once they
+    /// are, the machine having let go of it as it gave the last.
+    async fn stage(&self, lease: &crate::file_write::OutputFileLease, stage: &mut Option<String>, released: &mut bool, mut seen: Option<&mut Vec<u8>>) -> Result<(), String> {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let size = self.spool.bytes;
+        let mut hash = sha2::Sha256::new();
+        let mut offset = 0;
+        while offset < size {
+            let want = EXEC_OUTPUT_PIECE_MOST.min(size - offset);
+            let last = offset + want == size;
+            let encoded = match self.piece(offset, want, last).await? {
+                IntegrationResult::OutputPiece { offset: at, size: whole, base64 } if at == offset && whole == size => base64,
+                IntegrationResult::Refused { reason } => return Err(reason),
+                _ => return Err("the machine gave back something else than the rest of its output".into()),
+            };
+            // Held to its size before it is decoded.
+            if encoded.len() as u64 > want.div_ceil(3) * 4 {
+                return Err("the machine gave back more than was asked of its output".into());
+            }
+            let piece = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "the machine gave back bytes that are not base64".to_owned())?;
+            if piece.len() as u64 != want {
+                return Err("the machine gave back only part of its output".into());
+            }
+            hash.update(&piece);
+            if let Some(seen) = seen.as_deref_mut() {
+                let room = EXEC_OUTPUT_MOST.saturating_sub(seen.len());
+                seen.extend_from_slice(&piece[..piece.len().min(room)]);
+            }
+            let sha256 = last.then(|| hex(&hash.finalize_reset()));
+            if let Some(found) = &sha256 {
+                if *found != self.spool.sha256 {
+                    return Err("the output read back is not the one the machine kept".into());
+                }
+                *released = true;
+            }
+            *stage = Some(self.files.writes().stage_output_chunk(lease, stage.as_deref(), offset, &piece, last, sha256.as_deref()).await?);
+            offset += want;
+        }
+        Ok(())
+    }
+
+    /// One piece read. One before the last changes nothing there, so where
+    /// its machine went away or did not answer it is asked for once more, the
+    /// machine back within [`PIECE_RECONNECT_WAIT`]: a dropped connection
+    /// costs no paid output. The last, let go of as it is given, is asked
+    /// for once alone.
+    async fn piece(&self, offset: u64, length: u64, last: bool) -> Result<IntegrationResult, String> {
+        let op = IntegrationOp::ReadOutputPiece { token: self.spool.token.clone(), offset, length, release: last };
+        if last {
+            return self.files.integration(self.host, op, PIECE_WAIT).await;
+        }
+        match self.files.integration_read(self.host, op.clone(), PIECE_WAIT).await {
+            Err(err) if err.is_transport() => {}
+            answered => return answered.map_err(|err| err.into_message()),
+        }
+        let back = async {
+            while self.files.integration_ready(self.host, &op).is_err() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        let _ = tokio::time::timeout(PIECE_RECONNECT_WAIT, back).await;
+        self.files.integration_read(self.host, op, PIECE_WAIT).await.map_err(|err| err.into_message())
+    }
+
+    /// Has the machine let go of it now, best effort: it does by itself in a
+    /// few minutes.
+    async fn release(&self) {
+        if output_spool_token_check(&self.spool.token) {
+            let op = IntegrationOp::ReadOutputPiece { token: self.spool.token.clone(), offset: 0, length: 0, release: true };
+            let _ = self.files.integration(self.host, op, RELEASE_WAIT).await;
+        }
+    }
 }
 
 /// What is said of a run whose `output_file` could not be written: that it
@@ -2658,7 +2811,11 @@ fn output_file_unwritten(program: &str, exit_code: Option<i32>, why: &str) -> St
 /// `bytes`' SHA-256, lowercase hex.
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
-    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    hex(&sha2::Sha256::digest(bytes))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Who a run is planned for: what [`exec_inner`] holds it to beside the
@@ -2820,7 +2977,6 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // Its standard output written to a file in the thread's own folder,
     // never inline: the path checked before anything else is looked at.
     let output_file = exec_output_file(args)?;
-    let max_output_bytes = exec_max_output_bytes(args, output_file.is_some());
     // Its own standard input: never logged, never kept, never in an error.
     let stdin = exec_stdin(args)?;
     // An approved Inbox secret lease (NI-W4), checked for its shape now and
@@ -2928,18 +3084,22 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     if hosting.is_none() {
         return Err(format!("the machine that keeps {} is no longer paired: the owner picks another in Settings, Integrations", entry.name()));
     }
-    // `output_file`: the host gives back bytes, and the file is the
-    // thread's to write where it lands (its version read, its lease
-    // minted), all before the program runs: nothing runs when any fails.
-    let output_lease = match &output_file {
+    // `output_file`: the host gives back bytes, as many as are asked for,
+    // and the file is the thread's to write where it lands (its version
+    // read, its lease minted), all before the program runs: nothing runs
+    // when any fails.
+    let (output_lease, max_output_bytes) = match &output_file {
         Some(path) => {
             let files = way.files().ok_or("the hub is still starting: retry")?;
             if !files.runs_integration_exec_output_file(&host) {
                 return Err(format!("{} runs a pill.dev from before integration output files: update pill.dev on that machine, then retry", files.name_of(&host)));
             }
-            Some(files.writes().output_file_lease(way, thread, path).await?)
+            let Some(most) = exec_output_file_bytes(args, files.streams_integration_exec_output_file(&host)) else {
+                return Err(crate::files::large_output_refused(&files.name_of(&host)));
+            };
+            (Some(files.writes().output_file_lease(way, thread, path).await?), most)
         }
-        None => None,
+        None => (None, exec_max_output_bytes(args)),
     };
     // A sign-in the hub keeps for the program (`oauth_pkce`): renewed and
     // handed to the machine before the call, never after it fails.
@@ -3019,8 +3179,10 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // guard keeps its outcome unknown.
     let result = files.integration(&host, op, Duration::from_millis(timeout_ms) + grace).await?;
     oauth_pkce::missed(way, &host, &result);
-    if let IntegrationResult::Refused { .. } = &result {
-        // The machine refused it before it ran.
+    if matches!(&result, IntegrationResult::Refused { reason } if !refused_after_start(reason)) {
+        // The machine refused it before it ran. One refused once its
+        // program had started (it ran out of time, its output could not be
+        // given back) may have gone through: its outcome stays unknown.
         preflight::mark(&mut preflight, preflight::Ended::NotSent);
     }
     match result {
@@ -3033,21 +3195,50 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             // cloud browser supervised) runs even when the file could not
             // be written; only then is that said, with how the run ended.
             let mut unwritten: Option<String> = None;
+            // Taken out here, so nothing that follows ever sees its token.
+            let spool = out.stdout_spool.take();
+            // Why its machine lost a large output, where it did.
+            let lost = out.stdout_spool_error.take();
             // A web deploy is read and kept only where the hub offers it (NI-W1).
             let web_deploys = web_deploy::is_provider(&integration) && way.offers_feature(web_deploy::FEATURE);
             let mut answer = match &output_lease {
                 Some(lease) => {
-                    let raw = output_file_bytes(&out);
                     // A view of the bytes for the hooks alone, never said
                     // back, and made only for those that read it.
                     let needs_hook_stdout = integration == stripe_link::INTEGRATION || integration == sessions::AGENT_BROWSER || (web_deploys && web_deploy::reads_output(&integration, &argv)) || preflight.is_some();
-                    if let (true, Ok(raw)) = (needs_hook_stdout, &raw) {
-                        out.stdout = String::from_utf8_lossy(raw).into_owned();
-                    }
-                    out.stdout_base64 = None;
-                    let written = match &raw {
-                        Ok(raw) => files.writes().write_output_file(way, thread, lease, raw).await.map(|()| (raw.len(), sha256_hex(raw))),
-                        Err(why) => Err(why.clone()),
+                    let inline = out.stdout_base64.is_some();
+                    let written = match spool {
+                        // Past what its answer holds: read from its machine
+                        // and written a piece at a time.
+                        Some(spool) => {
+                            let kept = KeptOutput { files, host: &host, spool };
+                            if inline {
+                                out.stdout_base64 = None;
+                                kept.release().await;
+                                Err("the machine gave back its output twice over".to_owned())
+                            } else {
+                                let mut seen = Vec::new();
+                                let written = Box::pin(kept.write(way, thread, lease, max_output_bytes, needs_hook_stdout.then_some(&mut seen))).await;
+                                out.stdout = String::from_utf8_lossy(&seen).into_owned();
+                                written
+                            }
+                        }
+                        // It ran, and nothing it printed is left to write.
+                        None if lost.is_some() => {
+                            out.stdout_base64 = None;
+                            Err(format!("its output was not kept on the machine it ran on: {}", lost.unwrap_or_default()))
+                        }
+                        None => {
+                            let raw = output_file_bytes(&out, max_output_bytes);
+                            if let (true, Ok(raw)) = (needs_hook_stdout, &raw) {
+                                out.stdout = String::from_utf8_lossy(raw).into_owned();
+                            }
+                            out.stdout_base64 = None;
+                            match &raw {
+                                Ok(raw) => files.writes().write_output_file(way, thread, lease, raw).await.map(|()| (raw.len() as u64, sha256_hex(raw))),
+                                Err(why) => Err(why.clone()),
+                            }
+                        }
                     };
                     match written {
                         Ok((bytes, sha256)) => json!({
@@ -3164,6 +3355,7 @@ fn kind(result: &IntegrationResult) -> &'static str {
         IntegrationResult::VaultUnlocked { .. } => "a vault opened",
         IntegrationResult::VaultItem { .. } => "a vault item",
         IntegrationResult::VaultLocked => "a vault locked",
+        IntegrationResult::OutputPiece { .. } => "a piece of an output",
         IntegrationResult::OwnerStepStarted { .. } => "a sign-in session started",
         IntegrationResult::OwnerStepEvents { .. } => "a sign-in session's output",
         IntegrationResult::OwnerStepCancelled { .. } => "a sign-in session called off",
@@ -12701,7 +12893,8 @@ mod tests {
 
     /// `integration_exec`'s `output_file` (`itm_01MAA7K4ER9VY41THFZS92WX0G`):
     /// none when absent or null; a path in the thread's own folder checked
-    /// before anything runs; with one, standard output up to 8 MiB.
+    /// before anything runs; with one, standard output up to 64 MiB, or
+    /// 8 MiB from a machine that gives back none past its answer.
     #[test]
     fn an_output_file_is_checked_before_anything_runs() {
         assert_eq!(exec_output_file(&json!({})), Ok(None));
@@ -12736,37 +12929,44 @@ mod tests {
         }
         let long = "a".repeat(4_097);
         assert!(exec_output_file(&json!({ "output_file": long })).unwrap_err().contains("4096"));
-        // Its caps: inline as ever; to a file, up to 8 MiB, all of it unasked.
-        assert_eq!(exec_max_output_bytes(&json!({}), false), EXEC_OUTPUT_DEFAULT);
-        assert_eq!(exec_max_output_bytes(&json!({ "output_kb": 4096 }), false), EXEC_OUTPUT_ASKED_MOST);
-        assert_eq!(exec_max_output_bytes(&json!({}), true), EXEC_OUTPUT_FILE_MOST);
-        assert_eq!(exec_max_output_bytes(&json!({ "output_kb": 8192 }), true), 8 * 1024 * 1024);
-        assert_eq!(exec_max_output_bytes(&json!({ "output_kb": 99_999 }), true), EXEC_OUTPUT_FILE_MOST);
-        assert_eq!(exec_max_output_bytes(&json!({ "output_kb": 0 }), true), 1024);
-        assert_eq!(exec_max_output_bytes(&json!({ "output_kb": 16 }), true), 16 * 1024);
-        assert_eq!(EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_MOST);
+        // Its caps: inline as ever; to a file, up to 64 MiB, all of it unasked.
+        assert_eq!(exec_max_output_bytes(&json!({})), EXEC_OUTPUT_DEFAULT);
+        assert_eq!(exec_max_output_bytes(&json!({ "output_kb": 4096 })), EXEC_OUTPUT_ASKED_MOST);
+        assert_eq!(exec_output_file_bytes(&json!({}), true), Some(64 * 1024 * 1024));
+        assert_eq!(exec_output_file_bytes(&json!({ "output_kb": 16_384 }), true), Some(16 * 1024 * 1024));
+        assert_eq!(exec_output_file_bytes(&json!({ "output_kb": 99_999 }), true), Some(EXEC_OUTPUT_FILE_MOST));
+        assert_eq!(exec_output_file_bytes(&json!({ "output_kb": u64::MAX }), true), Some(EXEC_OUTPUT_FILE_MOST));
+        // A machine from before large ones: as it was, and no more asked.
+        assert_eq!(exec_output_file_bytes(&json!({}), false), Some(8 * 1024 * 1024));
+        assert_eq!(exec_output_file_bytes(&json!({ "output_kb": 8192 }), false), Some(8 * 1024 * 1024));
+        assert_eq!(exec_output_file_bytes(&json!({ "output_kb": 8193 }), false), None);
+        for streams in [true, false] {
+            assert_eq!(exec_output_file_bytes(&json!({ "output_kb": 0 }), streams), Some(1024));
+            assert_eq!(exec_output_file_bytes(&json!({ "output_kb": 16 }), streams), Some(16 * 1024));
+        }
         let schema = specs().into_iter().find(|spec| spec.name == EXEC_TOOL).expect("integration_exec").input;
-        assert!(schema.to_string().contains("output_file") && schema.to_string().contains("8192 with output_file"), "{schema}");
+        assert!(schema.to_string().contains("output_file") && schema.to_string().contains("65536 with output_file"), "{schema}");
     }
 
     /// The bytes a raw run gave back: decoded whole, binary and all; none,
-    /// not base64 or more than 8 MiB fails closed, nothing written. Its
-    /// SHA-256 is lowercase hex.
+    /// not base64, or more than an answer holds or than was asked for fails
+    /// closed, nothing written. Its SHA-256 is lowercase hex.
     #[test]
     fn an_output_files_bytes_fail_closed_when_the_machine_gives_none() {
         use base64::Engine as _;
         use pill_proto::integrations_exec::IntegrationRunOutput;
         let bytes: Vec<u8> = vec![0x00, 0xff, 0xfe, b'\n', 0x80];
         let out = IntegrationRunOutput { exit_code: Some(1), stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)), ..IntegrationRunOutput::default() };
-        assert_eq!(output_file_bytes(&out), Ok(bytes));
+        assert_eq!(output_file_bytes(&out, EXEC_OUTPUT_FILE_MOST), Ok(bytes));
+        assert!(output_file_bytes(&out, 4).unwrap_err().contains("more than"), "past what was asked");
         let none = IntegrationRunOutput { stdout: "text".into(), ..IntegrationRunOutput::default() };
-        assert!(output_file_bytes(&none).unwrap_err().contains("no bytes"));
+        assert!(output_file_bytes(&none, EXEC_OUTPUT_FILE_MOST).unwrap_err().contains("no bytes"));
         let garbled = IntegrationRunOutput { stdout_base64: Some("!!not base64!!".into()), ..IntegrationRunOutput::default() };
-        assert!(output_file_bytes(&garbled).unwrap_err().contains("not base64"));
-        let over = IntegrationRunOutput { stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(vec![0u8; EXEC_OUTPUT_FILE_MOST + 1])), ..IntegrationRunOutput::default() };
-        assert!(output_file_bytes(&over).unwrap_err().contains("more than"));
-        let most = IntegrationRunOutput { stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(vec![7u8; EXEC_OUTPUT_FILE_MOST])), ..IntegrationRunOutput::default() };
-        assert_eq!(output_file_bytes(&most).map(|raw| raw.len()), Ok(EXEC_OUTPUT_FILE_MOST));
+        assert!(output_file_bytes(&garbled, EXEC_OUTPUT_FILE_MOST).unwrap_err().contains("not base64"));
+        let over = IntegrationRunOutput { stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(vec![0u8; EXEC_OUTPUT_FILE_INLINE_MOST + 1])), ..IntegrationRunOutput::default() };
+        assert!(output_file_bytes(&over, EXEC_OUTPUT_FILE_MOST).unwrap_err().contains("more than"));
+        let most = IntegrationRunOutput { stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(vec![7u8; EXEC_OUTPUT_FILE_INLINE_MOST])), ..IntegrationRunOutput::default() };
+        assert_eq!(output_file_bytes(&most, EXEC_OUTPUT_FILE_MOST).map(|raw| raw.len()), Ok(EXEC_OUTPUT_FILE_INLINE_MOST));
         assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }

@@ -349,7 +349,7 @@ async fn a_rollback_a_restart_cut_short_is_settled_and_a_threads_own_record_is_l
 /// What a Vercel preview deploy prints, as `integration_exec` hands it on.
 async fn ran_a_preview(h: &Hubbed) -> serde_json::Map<String, Value> {
     let argv = ["deploy".to_owned()];
-    let out = IntegrationRunOutput { exit_code: Some(0), stdout: "https://pill-site-d1.vercel.app\n".into(), stdout_base64: None, stderr: "Inspect: https://vercel.com/pill-tech/pill-site/D1 [2s]\nPreview: https://pill-site-d1.vercel.app [40s]\n".into(), truncated: false, duration_ms: 12, live_view_url: None };
+    let out = IntegrationRunOutput { exit_code: Some(0), stdout: "https://pill-site-d1.vercel.app\n".into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: "Inspect: https://vercel.com/pill-tech/pill-site/D1 [2s]\nPreview: https://pill-site-d1.vercel.app [40s]\n".into(), truncated: false, duration_ms: 12, live_view_url: None };
     web_deploy::after_exec(&h.hub.way, &h.thread, None, "vercel", &argv, &out).await
 }
 

@@ -1,0 +1,238 @@
+//! A run's standard output past what one answer holds
+//! ([`EXEC_OUTPUT_FILE_INLINE_MOST`]), kept for the hub to read a piece at a
+//! time into the calling thread's `output_file`.
+//!
+//! - **Scrubbed first.** Only what [`super::finished_raw`] gave is written:
+//!   no byte of a secret, a link or a card reaches the file.
+//! - **Private.** `<data>/integrations/outputs/<token>`: `0600`, in a `0700`
+//!   folder no run is granted, its name 128 random bits, checked before it
+//!   is ever joined to a path ([`output_spool_token_check`]); never a link.
+//! - **Bounded.** At most [`OUTPUT_SPOOLS_MOST`] files of
+//!   [`OUTPUT_SPOOLS_TOTAL_BYTES_MOST`] in all, each kept
+//!   [`OUTPUT_SPOOL_TTL`] at most: the hub has one removed as it reads the
+//!   last piece or gives up, what it never came back for is removed once its
+//!   time is up, and a crash's are swept at start
+//!   ([`sweep_orphaned_outputs`]).
+
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::Engine as _;
+use pill_proto::integrations_exec::{output_spool_token_check, IntegrationResult, OutputSpool, EXEC_OUTPUT_PIECE_MOST};
+use sha2::Digest as _;
+
+use super::{private_dir, private_dir_there, DIR, OUTPUTS};
+
+/// How long an output is kept for the hub to read.
+pub(super) const OUTPUT_SPOOL_TTL: Duration = Duration::from_secs(10 * 60);
+/// How many are kept at once.
+pub(super) const OUTPUT_SPOOLS_MOST: usize = 16;
+/// How many bytes they hold together.
+pub(super) const OUTPUT_SPOOLS_TOTAL_BYTES_MOST: u64 = 256 * 1024 * 1024;
+
+/// What is said of an output that is not there: read already, past its
+/// time, or never here.
+const GONE: &str = "that output is no longer kept on this machine";
+
+/// Taken while room is found and claimed for one more output, so runs that
+/// end together never pass the bounds between them.
+static ROOM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Keeps `bytes`, scrubbed already, and says how the hub reads them. Refused,
+/// with nothing left behind, where there is no room or the disk fails.
+/// Blocking: never on an async worker.
+pub(super) fn keep(data: &Path, bytes: &[u8]) -> Result<OutputSpool, String> {
+    let root = data.join(DIR);
+    let dir = root.join(OUTPUTS);
+    private_dir(&root)?;
+    private_dir(&dir)?;
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|err| format!("no random bytes to name it by: {err}"))?;
+    let token = hex(&random);
+    let path = dir.join(&token);
+    let size = bytes.len() as u64;
+    let failed = |err: std::io::Error| {
+        let _ = std::fs::remove_file(&path);
+        format!("it could not be written: {err}")
+    };
+    let mut file = {
+        let _turn = ROOM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (files, held) = prune(&dir);
+        if files >= OUTPUT_SPOOLS_MOST || held.saturating_add(size) > OUTPUT_SPOOLS_TOTAL_BYTES_MOST {
+            return Err(format!("this machine already keeps {files} large outputs ({held} bytes) waiting to be read: retry in a few minutes"));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(&path).map_err(|err| format!("it could not be written: {err}"))?;
+        // Its whole size, counted from here by the next to look for room.
+        if let Err(err) = file.set_len(size) {
+            drop(file);
+            return Err(failed(err));
+        }
+        file
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    written.map_err(failed)?;
+    Ok(OutputSpool { token, bytes: size, sha256: hex(&sha2::Sha256::digest(bytes)) })
+}
+
+/// A piece of a kept output, or, with `release` and no `length`, the output
+/// removed, there or not ([`IntegrationOp::ReadOutputPiece`]). Blocking.
+///
+/// [`IntegrationOp::ReadOutputPiece`]: pill_proto::integrations_exec::IntegrationOp::ReadOutputPiece
+pub(super) fn piece(data: &Path, token: &str, offset: u64, length: u64, release: bool) -> Result<IntegrationResult, String> {
+    if !output_spool_token_check(token) {
+        return Err("that names no output kept on this machine".into());
+    }
+    let dir = folder(data).map_err(|_| "this machine's folder of kept outputs is not a folder of its own".to_owned())?;
+    if release && length == 0 {
+        if let Some(dir) = dir {
+            forget(&dir.join(token))?;
+        }
+        return Ok(IntegrationResult::OutputPiece { offset: 0, size: 0, base64: String::new() });
+    }
+    let Some(dir) = dir else { return Err(GONE.into()) };
+    let path = dir.join(token);
+    prune(&dir);
+    if !plain_file(&path)? {
+        return Err(GONE.into());
+    }
+    let unread = |err: std::io::Error| format!("that output could not be read: {err}");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(&path).map_err(unread)?;
+    let meta = file.metadata().map_err(unread)?;
+    if !meta.is_file() {
+        return Err(GONE.into());
+    }
+    // Its time came up since they were looked through.
+    if expired(&meta) {
+        drop(file);
+        forget(&path)?;
+        return Err(GONE.into());
+    }
+    let size = meta.len();
+    if offset > size {
+        drop(file);
+        if release {
+            forget(&path)?;
+        }
+        return Err(format!("that output holds {size} bytes: nothing starts at {offset}"));
+    }
+    let want = length.min(EXEC_OUTPUT_PIECE_MOST).min(size - offset);
+    let mut bytes = vec![0u8; want as usize];
+    file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut bytes)).map_err(unread)?;
+    drop(file);
+    if release {
+        forget(&path)?;
+    }
+    Ok(IntegrationResult::OutputPiece { offset, size, base64: base64::engine::general_purpose::STANDARD.encode(&bytes) })
+}
+
+/// Outputs past their time removed once this one's is up, for a hub that
+/// never came back for it.
+pub(super) fn expire_later(data: &Path) {
+    let data = data.to_path_buf();
+    tokio::spawn(async move {
+        tokio::time::sleep(OUTPUT_SPOOL_TTL + Duration::from_secs(1)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(Some(dir)) = folder(&data) {
+                prune(&dir);
+            }
+        })
+        .await;
+    });
+}
+
+/// Removes every output a crash left in `<data>/integrations/outputs`: run
+/// at the node's start, before any could be waited for. Never follows a
+/// link: one is unlinked, and a folder that is one is left as it is. Never
+/// fatal: what cannot be removed is logged and left. Says how many were
+/// removed.
+pub fn sweep_orphaned_outputs(data: &Path) -> usize {
+    let Ok(Some(dir)) = folder(data) else { return 0 };
+    let mut removed = 0;
+    for path in entries(&dir) {
+        let gone = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+            Ok(_) => std::fs::remove_file(&path),
+            Err(err) => Err(err),
+        };
+        match gone {
+            Ok(()) => removed += 1,
+            Err(err) => tracing::warn!("a run's output left behind could not be removed: {err}"),
+        }
+    }
+    removed
+}
+
+/// The folder outputs are kept in, where there is one: refused where it, or
+/// the integrations folder above it, is a link or no folder.
+fn folder(data: &Path) -> Result<Option<PathBuf>, String> {
+    let root = data.join(DIR);
+    let dir = root.join(OUTPUTS);
+    Ok((private_dir_there(&root)? && private_dir_there(&dir)?).then_some(dir))
+}
+
+/// Removes the outputs past their time, and says how many are left and how
+/// many bytes they hold. Only plain files, never what a link names.
+fn prune(dir: &Path) -> (usize, u64) {
+    let (mut files, mut held) = (0usize, 0u64);
+    for path in entries(dir) {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if !meta.is_file() || (expired(&meta) && std::fs::remove_file(&path).is_ok()) {
+            continue;
+        }
+        files += 1;
+        held = held.saturating_add(meta.len());
+    }
+    (files, held)
+}
+
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|entries| entries.flatten().map(|entry| entry.path()).collect()).unwrap_or_default()
+}
+
+/// Whether a file was written longer ago than [`OUTPUT_SPOOL_TTL`]. One
+/// from the future (the clock was set back) is not.
+fn expired(meta: &std::fs::Metadata) -> bool {
+    meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > OUTPUT_SPOOL_TTL)
+}
+
+/// Whether a plain file is at `path`: none is `false`, anything else there
+/// (a link, a folder) is refused.
+fn plain_file(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err("that output is not a file of this machine's own".into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("that output could not be looked at: {err}")),
+    }
+}
+
+/// Removes one output; one gone already is no failure.
+fn forget(path: &Path) -> Result<(), String> {
+    if !plain_file(path)? {
+        return Ok(());
+    }
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!("that output could not be removed: {err}")),
+        _ => Ok(()),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}

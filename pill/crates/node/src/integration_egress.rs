@@ -1639,7 +1639,7 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
             && !kept.iter().any(|w| w.starts_with(dir))
             && !homes.iter().any(|home| home.starts_with(dir) || dir.parent() == Some(home.as_path()))
             && !datas.iter().any(|data| data.starts_with(dir))
-            && ![crate::integrations::PROFILES, crate::integrations::RUNS, crate::integrations::SECRETS, crate::integrations::HOST_PROOF].iter().any(|guarded| datas.iter().any(|data| dir.starts_with(data.join(crate::integrations::DIR).join(guarded))))
+            && ![crate::integrations::PROFILES, crate::integrations::RUNS, crate::integrations::SECRETS, crate::integrations::OUTPUTS, crate::integrations::HOST_PROOF].iter().any(|guarded| datas.iter().any(|data| dir.starts_with(data.join(crate::integrations::DIR).join(guarded))))
     };
     let mut dirs: Vec<PathBuf> = Vec::new();
     // Pill's own `pill-printenv` is its one file, whatever Pill itself was
@@ -1701,9 +1701,9 @@ fn is_env(_file: &Path, _path: &OsString) -> std::io::Result<bool> {
 /// helper ([`exec_helper_check`] on its real name: `node` linked to a
 /// shell is refused) and not the same file as `env` ([`is_env`]: a
 /// multicall program hard-linked under a helper's name), never in a folder
-/// the run writes, a temporary one or `guarded` (pill's profiles, secrets
-/// and runs). Any that is not refuses the run (fail closed); each once, as
-/// named.
+/// the run writes, a temporary one or `guarded` (pill's profiles, secrets,
+/// runs and outputs). Any that is not refuses the run (fail closed); each
+/// once, as named.
 ///
 /// Pill's own `pill-printenv` is `secret_env_helper`, the one beside
 /// `pill-node` ([`crate::integrations::pill_printenv_bin`]), and never one

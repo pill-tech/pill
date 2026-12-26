@@ -5516,7 +5516,7 @@ async fn a_sandbox_auto_chained_or_inherited_thread_uses_integrations_from_its_s
         let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{what}: {:?}", order.op) };
         assert!(run.proxied, "{what}: a sandbox is never the studio");
         assert!(!run.allowed_hosts.is_empty() && run.allowed_hosts.iter().all(|h| h.contains("github") || h == "*.blob.core.windows.net"), "{what}: the manifest's hosts alone: {:?}", run.allowed_hosts);
-        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "#7 Add the proxy\n".into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "#7 Add the proxy\n".into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 12, live_view_url: None };
         studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
         let result = conn.until("the run's result", |f| match f {
             HubFrame::ToolResult(result) if result.call == call => Some(result.clone()),

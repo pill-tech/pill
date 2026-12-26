@@ -2,7 +2,8 @@
 //! deliverable patched (`deliverable_patch` writing back through
 //! `HubByteSource`), and an integration run's standard output written to
 //! its thread's own folder (`integration_exec`'s `output_file`,
-//! [`Writes::output_file_lease`], [`Writes::write_output_file`]: over a
+//! [`Writes::output_file_lease`], [`Writes::write_output_file`], or a large
+//! one a piece at a time, [`Writes::stage_output_chunk`]: over a
 //! cloud sandbox's link too, never through [`Writes::granted`]). Each save
 //! reaches the node as the hub's `file.stage`/`file.commit` orders. No
 //! request of the member's app comes here. Pill Office's own save does not:
@@ -1152,8 +1153,30 @@ impl Writes<'_> {
     /// committed only over the version read before the run. Its path
     /// checked against the wiki's watched paths once it lands.
     pub async fn write_output_file(&self, way: &crate::way_in::WayIn, thread: &ThreadId, target: &OutputFileLease, bytes: &[u8]) -> Result<(), String> {
+        let staged = self.stage_bytes(&target.lease, bytes).await.map_err(|err| err.message)?;
+        self.commit_output_file_stage(way, thread, target, &staged.token).await
+    }
+
+    /// One chunk of an `output_file` written as it is read, as
+    /// [`Writes::stage_chunk`] stages it: the save's token. The caller drops
+    /// a stage it gives up ([`Writes::abort_output_file_stage`]) and puts a
+    /// whole one in place ([`Writes::commit_output_file_stage`]).
+    pub(crate) async fn stage_output_chunk(&self, target: &OutputFileLease, token: Option<&str>, offset: u64, bytes: &[u8], last: bool, sha256: Option<&str>) -> Result<String, String> {
+        let reply = self.stage_chunk(&target.lease, token, offset, bytes, last, sha256).await.map_err(|err| err.message)?;
+        Ok(reply.token)
+    }
+
+    /// An `output_file` given up part way: that stage dropped on its
+    /// machine.
+    pub(crate) async fn abort_output_file_stage(&self, target: &OutputFileLease, token: &str) {
+        self.abort_quietly(&target.lease, token).await;
+    }
+
+    /// A whole staged `output_file` put in place, however it was staged:
+    /// where the thread may still write there, over the version read before
+    /// the run alone; else its stage is dropped.
+    pub(crate) async fn commit_output_file_stage(&self, way: &crate::way_in::WayIn, thread: &ThreadId, target: &OutputFileLease, token: &str) -> Result<(), String> {
         let lease = &target.lease;
-        let staged = self.stage_bytes(lease, bytes).await.map_err(|err| err.message)?;
         let still = match lease.live() {
             Ok(()) => self.output_destination(way, thread).await,
             Err(err) => Err(err.message),
@@ -1161,17 +1184,17 @@ impl Writes<'_> {
         let authority = match still {
             Ok(now) if now == target.destination => now.authority,
             Ok(_) => {
-                self.abort_quietly(lease, &staged.token).await;
+                self.abort_quietly(lease, token).await;
                 return Err("this thread's folder changed while it ran: `output_file` was not written".into());
             }
             Err(why) => {
-                self.abort_quietly(lease, &staged.token).await;
+                self.abort_quietly(lease, token).await;
                 return Err(why);
             }
         };
         let args = FileCommitArgs {
             path: lease.path.clone(),
-            token: staged.token.clone(),
+            token: token.to_owned(),
             expected_version: Some(lease.version.clone()),
             lease_epoch: lease.epoch,
             note: Some("integration_exec output_file".into()),
@@ -1179,7 +1202,7 @@ impl Writes<'_> {
             ..FileCommitArgs::default()
         };
         if let Err(why) = args.check() {
-            self.abort_quietly(lease, &staged.token).await;
+            self.abort_quietly(lease, token).await;
             return Err(why);
         }
         let id = self.files.order_id("file-commit");
@@ -1199,12 +1222,12 @@ impl Writes<'_> {
                 Ok(())
             }
             Ok(FileCommitOutcome::Conflict { .. }) => {
-                self.abort_quietly(lease, &staged.token).await;
+                self.abort_quietly(lease, token).await;
                 Err(format!("{} changed while the program ran: `output_file` was not written", lease.path))
             }
             Ok(FileCommitOutcome::StaleLease { .. }) => Err(format!("{} was written by another save while the program ran: `output_file` was not written", lease.path)),
             Err(why) => {
-                self.abort_quietly(lease, &staged.token).await;
+                self.abort_quietly(lease, token).await;
                 Err(why)
             }
         }

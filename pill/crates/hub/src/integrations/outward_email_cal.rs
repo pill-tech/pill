@@ -46,6 +46,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use pill_proto::integrations_exec::refused_after_start;
 use pill_proto::{Actor, AnswerValue, Ask, AskId, Command, Deliverable, DeliverableRevision, Millis, OutwardAction, OutwardActionId, OutwardActionStatus, OutwardAttachment, OutwardDraftChannel, Output, PartSpec, ThreadId};
 use serde_json::{json, Map, Value};
 
@@ -1297,7 +1298,7 @@ where
         // the program had started (it ran out of time, or its end was lost).
         Ok(answer) if answer.get("refused").is_some() => {
             let why = one_line(answer["refused"].as_str().unwrap_or("the machine refused it"), 240);
-            Err(if may_have_run(&why) { format!("{UNCONFIRMED}{why}") } else { why })
+            Err(if refused_after_start(&why) { format!("{UNCONFIRMED}{why}") } else { why })
         }
         Ok(answer) if answer.get("exit_code").and_then(Value::as_i64) == Some(0) => {
             let stdout = answer.get("stdout").cloned().unwrap_or(Value::Null);
@@ -1337,14 +1338,6 @@ where
             None => format!("not sent: {why}. The member's yes was spent on this attempt; ask again to retry"),
         }),
     }
-}
-
-/// Whether a machine's refusal says its program had started: one past its
-/// time was stopped midway, one whose end was lost may have finished, one
-/// whose input broke off had read some of it. It may have sent, so it is
-/// never said not to have.
-fn may_have_run(why: &str) -> bool {
-    why.contains(" timed out after ") || why.contains("could not be waited for") || why.contains("`stdin` could not be written")
 }
 
 /// Whether `named` names the profile `id` of `integration`.
@@ -3004,8 +2997,8 @@ mod tests {
 
     #[test]
     fn a_stopped_run_is_never_said_not_to_have_sent() {
-        assert!(may_have_run("himalaya timed out after 90s") && may_have_run("himalaya could not be waited for: x") && may_have_run("himalaya's `stdin` could not be written: broken pipe"));
-        assert!(!may_have_run("himalaya could not start: no such file") && !may_have_run("not signed in"));
+        assert!(refused_after_start("himalaya timed out after 90s") && refused_after_start("himalaya could not be waited for: x") && refused_after_start("himalaya's `stdin` could not be written: broken pipe"));
+        assert!(!refused_after_start("himalaya could not start: no such file") && !refused_after_start("not signed in"));
         assert!(spec().description.chars().count() <= crate::tools::TOOL_DESCRIPTION_CHARS);
     }
 

@@ -390,7 +390,7 @@ impl Runner {
                 told = " The service could not be told; the sign-in was forgotten here.";
             }
         }
-        IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: format!("Signed out.{told}\n"), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 0, live_view_url: None })
+        IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: format!("Signed out.{told}\n"), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 0, live_view_url: None })
     }
 }
 

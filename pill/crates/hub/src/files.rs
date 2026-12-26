@@ -158,6 +158,12 @@ fn away(name: &str) -> String {
     format!("{name}{IS_AWAY}")
 }
 
+/// What a run asked for more output than its machine, one from before
+/// large outputs, gives back is told: before anything is sent there.
+pub(crate) fn large_output_refused(name: &str) -> String {
+    format!("{name} runs a pill.dev from before large integration output files (over 8 MiB): update pill.dev on that machine, then retry")
+}
+
 /// How a file too large to read is said ([`Files::thread_file`]), from its
 /// first piece or as it grew while read.
 fn over_most(size: u64, most: u64) -> String {
@@ -358,6 +364,9 @@ pub struct Files {
     /// for `output_file`
     /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE`]).
     integration_exec_output_file: Mutex<HashMap<NodeId, bool>>,
+    /// Which of them give back one past 8 MiB, a piece at a time
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`]).
+    integration_exec_output_file_stream: Mutex<HashMap<NodeId, bool>>,
     /// Which cloud sandboxes' links said they save files
     /// ([`pill_proto::wire::FILE_WRITE_FEATURE`]): for `output_file` alone,
     /// written in the sandbox's own folder. Kept apart from
@@ -549,6 +558,7 @@ impl Files {
             integration_owner_step_input: Mutex::new(HashMap::new()),
             integration_exec_stdin: Mutex::new(HashMap::new()),
             integration_exec_output_file: Mutex::new(HashMap::new()),
+            integration_exec_output_file_stream: Mutex::new(HashMap::new()),
             sandbox_file_write: Mutex::new(HashMap::new()),
             integration_owner_step_terminal: Mutex::new(HashMap::new()),
             integration_owner_step_terminal_enter: Mutex::new(HashMap::new()),
@@ -1039,6 +1049,8 @@ impl Files {
         self.integration_exec_stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), exec_stdin);
         let exec_output_file = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE);
         self.integration_exec_output_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), exec_output_file);
+        let exec_output_file_stream = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE);
+        self.integration_exec_output_file_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), exec_output_file_stream);
         // A sandbox's link saves files in its own folder for `output_file`
         // alone: never through `self.write`, which stays as it is above.
         let sandbox_saves = sandbox && features.iter().any(|feature| feature == pill_proto::wire::FILE_WRITE_FEATURE);
@@ -1144,6 +1156,7 @@ impl Files {
         drop_from(&self.integration_owner_step_input, node);
         drop_from(&self.integration_exec_stdin, node);
         drop_from(&self.integration_exec_output_file, node);
+        drop_from(&self.integration_exec_output_file_stream, node);
         drop_from(&self.sandbox_file_write, node);
         drop_from(&self.integration_owner_step_terminal, node);
         drop_from(&self.integration_owner_step_terminal_enter, node);
@@ -1215,6 +1228,7 @@ impl Files {
             || has(&self.integration_owner_step_input, node)
             || has(&self.integration_exec_stdin, node)
             || has(&self.integration_exec_output_file, node)
+            || has(&self.integration_exec_output_file_stream, node)
             || has(&self.sandbox_file_write, node)
             || has(&self.integration_owner_step_terminal, node)
             || has(&self.integration_owner_step_terminal_enter, node)
@@ -4035,6 +4049,13 @@ impl Files {
         self.integration_exec_output_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it gives back an
+    /// `output_file`'s bytes past 8 MiB, a piece at a time
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`]).
+    pub fn streams_integration_exec_output_file(&self, node: &NodeId) -> bool {
+        self.integration_exec_output_file_stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// Whether `node`, a cloud sandbox's link, said at its last welcome that
     /// it saves files ([`pill_proto::wire::FILE_WRITE_FEATURE`]): where a
     /// thread in that sandbox writes its `output_file`. Never true of an
@@ -4168,7 +4189,18 @@ impl Files {
     /// machine away, gone or silent ([`IntegrationCallError::Transport`],
     /// nothing the call itself did), or anything else (a machine from
     /// before, a refusal, an unexpected answer).
-    pub(crate) async fn integration_checked(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+    pub(crate) async fn integration_checked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+        self.integration_asked(node, op, wait, false).await
+    }
+
+    /// As [`Files::integration_checked`], bound to the connection it goes on
+    /// ([`Files::ask_on_connection`]): for a read that may be asked again
+    /// once its machine is back (a piece of a kept output), never for a run.
+    pub(crate) async fn integration_read(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+        self.integration_asked(node, op, wait, true).await
+    }
+
+    async fn integration_asked(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, on_connection: bool) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         if !self.outbox.connected(node) {
             return Err(IntegrationCallError::Transport(away(&self.name_of(node))));
         }
@@ -4186,7 +4218,7 @@ impl Files {
         }
         let id = self.order_id("integration");
         let order = HubFrame::Integration(pill_proto::integrations_exec::IntegrationOrder { id: id.clone(), op });
-        match self.ask_within(node, id, order, wait).await.map_err(IntegrationCallError::Transport)? {
+        match self.ask_waiting(node, id, order, wait, on_connection).await.map_err(IntegrationCallError::Transport)? {
             NodeFrame::IntegrationAnswer(answer) => Ok(answer.result),
             _ => Err(IntegrationCallError::Other("the machine answered something else".into())),
         }
@@ -4255,6 +4287,11 @@ impl Files {
         // place of the bytes `output_file` writes.
         if op.needs_exec_output_file_feature() && !self.runs_integration_exec_output_file(node) {
             return Err(format!("{} runs a pill.dev from before integration output files: update pill.dev on that machine, then retry", self.name_of(node)));
+        }
+        // An older node would cut a large output at 8 MiB, and keeps none
+        // to be read a piece at a time.
+        if op.needs_exec_output_file_stream_feature() && !self.streams_integration_exec_output_file(node) {
+            return Err(large_output_refused(&self.name_of(node)));
         }
         // An older node would run a sign-in that opens its window only at a
         // terminal on pipes, where it fails at once.
@@ -7666,6 +7703,51 @@ mod waiting_tests {
         // Forgotten with the node: a link that dials again says it again.
         files.forget_node(&node);
         assert!(!files.runs_integration_exec_output_file(&node) && !files.sandbox_saves_files(&node));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// More than 8 MiB of a run's output, or a piece of one kept, is asked
+    /// only of a machine that says it gives it back so
+    /// (`integration_exec_output_file_stream`): one that gives back bytes
+    /// alone still runs with 8 MiB, and is told to update for more, with
+    /// nothing sent.
+    #[tokio::test]
+    async fn a_large_output_is_asked_only_of_a_machine_that_streams_it() {
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationRunSpec, EXEC_OUTPUT_FILE_INLINE_MOST, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE};
+        let dir = std::env::temp_dir().join(format!("pill-files-exec-output-stream-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+        let node: NodeId = pill_proto::IdGen::new().id(1);
+        let row: pill_proto::Node = serde_json::from_value(serde_json::json!({ "id": node, "name": "studio", "public_key": "", "rev": pill_proto::Revision::ZERO, "created_rev": pill_proto::Revision::ZERO })).unwrap();
+        keys.mirror(&[row], &[]);
+        let outbox = Outbox::default();
+        let files = Files::new(outbox.clone(), Arc::new(keys));
+        let (line, mut sent) = outbox.line();
+        files.note_agent_managed(&node, None);
+        outbox.put(&node, 1, line);
+        let run = IntegrationRunSpec { integration_id: "github".into(), profile: "default".into(), program: "gh".into(), argv: vec!["api".into(), "user".into()], ..IntegrationRunSpec::default() };
+        let raw = |max_output_bytes: usize| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1_000, max_output_bytes, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let piece = IntegrationOp::ReadOutputPiece { token: "a".repeat(32), offset: 0, length: 1, release: false };
+
+        let older = [INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_EXEC_OUTPUT_FILE_FEATURE.to_owned()];
+        files.note_features(&node, &older, false);
+        assert!(files.runs_integration_exec_output_file(&node) && !files.streams_integration_exec_output_file(&node));
+        assert_eq!(files.integration_gates(&node, &raw(EXEC_OUTPUT_FILE_INLINE_MOST)), Ok(()));
+        for op in [raw(EXEC_OUTPUT_FILE_INLINE_MOST + 1), piece.clone()] {
+            let why = files.integration(&node, op, Duration::from_secs(5)).await.expect_err("never sent to a machine from before");
+            assert_eq!(why, "studio runs a pill.dev from before large integration output files (over 8 MiB): update pill.dev on that machine, then retry");
+        }
+        assert!(sent.try_recv().is_err(), "nothing went to the machine");
+
+        let newer = [INTEGRATION_EXEC_FEATURE.to_owned(), INTEGRATION_EXEC_OUTPUT_FILE_FEATURE.to_owned(), INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE.to_owned()];
+        files.note_features(&node, &newer, false);
+        assert!(files.streams_integration_exec_output_file(&node));
+        for op in [raw(EXEC_OUTPUT_FILE_INLINE_MOST + 1), piece] {
+            assert_eq!(files.integration_gates(&node, &op), Ok(()));
+        }
+        files.forget_node(&node);
+        assert!(!files.streams_integration_exec_output_file(&node));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

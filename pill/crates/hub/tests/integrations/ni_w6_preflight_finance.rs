@@ -692,7 +692,7 @@ async fn a_bigcapital_run_through_integration_exec_goes_once_on_its_fitting_yes(
         let order = tokio::time::timeout(std::time::Duration::from_secs(20), laptop.until("the journal's order", order_of)).await.expect("ordered");
         let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
         assert_eq!(run.argv, journal.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
-        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "{\"id\": 812, \"journal_number\": \"MJ-12\"}".into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "{\"id\": 812, \"journal_number\": \"MJ-12\"}".into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
         laptop.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
     };
     let ((content, error), ()) = tokio::join!(calling, answering);
@@ -708,6 +708,103 @@ async fn a_bigcapital_run_through_integration_exec_goes_once_on_its_fitting_yes(
     let (_, again) = exec(journal.clone()).await;
     assert!(again.expect("refused").contains("already used"));
     assert!(no_order(&mut laptop).await);
+}
+
+/// `itm_01MAR51101N9H278CDNZ8XX8B2` (Review 1 P2-2): a held run its machine
+/// refuses is said not sent only where its program never started. One
+/// stopped at its time, or whose output could not be given back, may have
+/// gone through: its outcome is unknown, never "Not sent". One that ran to
+/// its end but whose output its machine could not keep for `output_file` is
+/// followed as any run is, and the caller told how it ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_run_is_said_not_sent_only_where_it_never_started() {
+    use pill_proto::integrations_exec::{INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE, RAN_NOT_TEXT, RAN_UNSCRUBBED};
+    use pill_proto::node_files::{FileStatReply, FileVersion};
+    use pill_proto::wire::{FileStatResult, FILE_WRITE_FEATURE};
+    const KEY: &str = "the-key-of-the-laptop";
+    let within = std::time::Duration::from_secs(20);
+    let mut w = world("ni-w6-refused").await;
+    let node: NodeId = IdGen::new().id(T0);
+    w.member.done("node.pair", json!({ "id": node, "name": "the laptop", "public_key": pill_hub::keys::digest(KEY) }));
+    let features = [
+        INTEGRATION_EXEC_FEATURE,
+        INTEGRATION_SANDBOX_FEATURE,
+        INTEGRATION_EGRESS_CONFINEMENT_FEATURE,
+        INTEGRATION_PROFILES_V2_FEATURE,
+        INTEGRATION_EXEC_OUTPUT_FILE_FEATURE,
+        INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE,
+        FILE_WRITE_FEATURE,
+    ];
+    let mut laptop = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), node.as_str(), KEY, None, false, &features).await {
+        Greeted::Welcomed(stand_in, _) => stand_in,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    common::said_connected(&w.hub, &node).await;
+    let made = w.member.created("thread.create", json!({ "title": "Books", "harness": "a-harness", "target": format!("node:{node}") }));
+    let runner = ThreadId::parse(&made).unwrap();
+    common::connected_before(&w.hub, "bigcapital", node.as_str()).await;
+    let books = w.member.created("integration.profile_add", json!({ "integration_id": "bigcapital", "name": "Books", "slug": "books", "capability_tier": "standard", "fields": { "server": "https://books.example.com" } }));
+    signed_in(&w.hub, &books).await;
+    w.member.done("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "bigcapital", "all_profiles": true, "max_capability_tier": "standard" }));
+    let journal = ["journals", "create", "--date", "2026-12-01", "--entry", "12:250.00:", "--entry", "45::250.00", "--publish"];
+
+    let refused = |reason: String| IntegrationResult::Refused { reason };
+    let lost = IntegrationRunOutput { exit_code: Some(0), stdout_spool_error: Some("the disk is full".into()), ..IntegrationRunOutput::default() };
+    // (what the machine answers, whether to a file, how its action ends)
+    let ends = [
+        (refused("bigcapital could not start: no such file".into()), false, OutwardActionStatus::Cancelled, "Not sent: "),
+        (refused("bigcapital timed out after 20s".into()), false, OutwardActionStatus::Open, "Outcome unknown, "),
+        (refused(RAN_NOT_TEXT.into()), true, OutwardActionStatus::Open, "Outcome unknown, "),
+        (refused(format!("{RAN_UNSCRUBBED}: none of it is given back")), true, OutwardActionStatus::Open, "Outcome unknown, "),
+        (IntegrationResult::Ran(lost), true, OutwardActionStatus::Resolved, "Post the December accrual journal"),
+    ];
+    for (n, (answer, to_file, status, summary)) in ends.into_iter().enumerate() {
+        // Its outward action recorded with the yes, so how it ends is read
+        // on that one.
+        let mut part = journal_part(25_000);
+        part["outward_kind"] = json!("payment");
+        let raised = w
+            .send(Actor::Thread { thread: runner.clone() }, "ask.raise", json!({ "thread": runner, "title": format!("Post accrual {n}?"), "context": CONTEXT, "blocking": false, "parts": [part] }))
+            .await
+            .expect("raised");
+        let Output::Raised { ask } = raised.output else { panic!("{:?}", raised.output) };
+        w.send(w.as_member(), "ask.answer", json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" }, "through": "web" })).await.expect("answered");
+        let oac = stamped(&w.ask(&ask.id).await).expect("its outward action");
+
+        let mut args = json!({ "integration": "bigcapital", "args": journal, "timeout_s": 20 });
+        if to_file {
+            args["output_file"] = json!("out/journal.json");
+        }
+        let id = format!("ni-w6-refused-{n}");
+        let calling = Box::pin(w.hub.tools.call_as_thread(&runner, &id, pill_hub::integrations::EXEC_TOOL, args));
+        let answering = async {
+            if to_file {
+                let stat = tokio::time::timeout(within, laptop.until("the file's version", |f| if let HubFrame::FileStat(order) = f { Some(order.clone()) } else { None })).await.expect("asked");
+                let reply = FileStatReply { path: "/work/books/out/journal.json".into(), version: FileVersion::absent(), writable: true, media_type: None, lease_epoch: None };
+                laptop.send(&NodeFrame::FileStatResult(FileStatResult { id: stat.id.clone(), reply: Some(reply), error: None })).await;
+            }
+            let order = tokio::time::timeout(within, laptop.until("the journal's order", order_of)).await.expect("ordered");
+            laptop.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: answer.clone() })).await;
+        };
+        let ((_, error), ()) = tokio::join!(calling, answering);
+        let error = error.expect("said to the caller");
+        match &answer {
+            IntegrationResult::Refused { reason } => assert!(error.contains(reason.as_str()), "{error}"),
+            _ => assert!(error.contains("ran (exit 0) but `output_file` was not written: ") && error.contains("the disk is full"), "{error}"),
+        }
+        // Brought up to date once the call is over.
+        let deadline = tokio::time::Instant::now() + within;
+        let row = loop {
+            let row = w.outward(&oac).await;
+            if row.summary.starts_with(summary) && row.status == status {
+                break row;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{n} ({error}): {:?} {}", row.status, row.summary);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert!(row.status == OutwardActionStatus::Cancelled || !row.summary.contains("Not sent"), "{}", row.summary);
+        assert!(w.ask(&ask.id).await.parts[0].answer.as_ref().unwrap().used.is_some());
+    }
 }
 
 /// A fake DocuSign whose every read takes ten minutes of the clock.

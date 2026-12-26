@@ -1297,11 +1297,20 @@ pub const INTEGRATION_EXEC_STDIN_FEATURE: &str = "integration_exec_stdin";
 /// [`IntegrationOp::Exec`] with `raw_stdout` set by giving back its
 /// standard output as bytes, scrubbed byte for byte of every secret's form
 /// and binary-safe ([`IntegrationRunOutput::stdout_base64`]), up to
-/// [`EXEC_OUTPUT_FILE_MOST`], so the hub writes them to a file in the
+/// [`EXEC_OUTPUT_FILE_INLINE_MOST`], so the hub writes them to a file in the
 /// calling thread's own folder (`integration_exec`'s `output_file`). A node
 /// without it is never sent one: an older node would drop `raw_stdout` and
 /// give back lossy text.
 pub const INTEGRATION_EXEC_OUTPUT_FILE_FEATURE: &str = "integration_exec_output_file";
+
+/// `integration_exec_output_file_stream`: the node gives back a run's
+/// standard output past [`EXEC_OUTPUT_FILE_INLINE_MOST`], up to
+/// [`EXEC_OUTPUT_FILE_MOST`], by keeping it, already scrubbed, in a private
+/// file of its own ([`IntegrationRunOutput::stdout_spool`]) that the hub
+/// reads a piece at a time ([`IntegrationOp::ReadOutputPiece`]). A node
+/// without it is never asked for more than the inline most, nor for a
+/// piece: an older node would cut the output at 8 MiB.
+pub const INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE: &str = "integration_exec_output_file_stream";
 
 /// The most entries a run's secret config file holds.
 pub const SECRET_CONFIG_ENTRIES_MOST: usize = 32;
@@ -1347,10 +1356,18 @@ pub const EXEC_STDIN_MOST: usize = 512 * 1024;
 /// The most of each of stdout and stderr that ever comes back.
 pub const EXEC_OUTPUT_MOST: usize = 4 * 1024 * 1024;
 /// The most standard output a run written to a file (`output_file`,
-/// [`IntegrationOp::Exec`]'s `raw_stdout`) gives back: 8 MiB, whose base64
-/// (about 10.7 MiB) beside at most [`EXEC_OUTPUT_DEFAULT`] of standard
-/// error stays under a node line's 16 MiB frame.
-pub const EXEC_OUTPUT_FILE_MOST: usize = 8 * 1024 * 1024;
+/// [`IntegrationOp::Exec`]'s `raw_stdout`) gives back in its own answer
+/// ([`IntegrationRunOutput::stdout_base64`]): 8 MiB, whose base64 (about
+/// 10.7 MiB) beside at most [`EXEC_OUTPUT_DEFAULT`] of standard error stays
+/// under a node line's 16 MiB frame. More is read a piece at a time
+/// ([`IntegrationRunOutput::stdout_spool`]).
+pub const EXEC_OUTPUT_FILE_INLINE_MOST: usize = 8 * 1024 * 1024;
+/// The most it gives back at all: 64 MiB, as much as a file the hub saves
+/// or a deliverable holds.
+pub const EXEC_OUTPUT_FILE_MOST: usize = 64 * 1024 * 1024;
+/// The most one [`IntegrationOp::ReadOutputPiece`] gives back: one chunk of
+/// a staged save ([`crate::node_files::STAGE_CHUNK_MOST`]).
+pub const EXEC_OUTPUT_PIECE_MOST: u64 = 1 << 20;
 /// A run written to a file, its size not asked: all it may give.
 pub const EXEC_OUTPUT_FILE_DEFAULT: usize = EXEC_OUTPUT_FILE_MOST;
 /// The most arguments a caller may pass.
@@ -2618,10 +2635,13 @@ pub enum IntegrationOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stdin: Option<String>,
         /// Its standard output given back as bytes
-        /// ([`IntegrationRunOutput::stdout_base64`], up to
+        /// ([`IntegrationRunOutput::stdout_base64`], or past
+        /// [`EXEC_OUTPUT_FILE_INLINE_MOST`]
+        /// [`IntegrationRunOutput::stdout_spool`], up to
         /// [`EXEC_OUTPUT_FILE_MOST`]), scrubbed byte for byte, never as
         /// lossy text: for the hub to write to a file. Only to a node with
-        /// [`INTEGRATION_EXEC_OUTPUT_FILE_FEATURE`].
+        /// [`INTEGRATION_EXEC_OUTPUT_FILE_FEATURE`]; asked for more than the
+        /// inline most, with [`INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         raw_stdout: bool,
         /// Values an approved secret lease lent this one run, by variable:
@@ -2957,6 +2977,22 @@ pub enum IntegrationOp {
     /// `bw lock` run). Answered [`IntegrationResult::VaultLocked`]. Only to
     /// a node with [`INTEGRATION_VAULT_LEASE_FEATURE`].
     VaultLock { run: IntegrationRunSpec, vault_kind: VaultKind },
+    /// A piece of a run's output kept on the node
+    /// ([`IntegrationRunOutput::stdout_spool`]): at most
+    /// [`EXEC_OUTPUT_PIECE_MOST`] bytes from `offset`, answered
+    /// [`IntegrationResult::OutputPiece`]. `release`: the file is removed
+    /// once read, or, with a `length` of 0, removed at once, there or not.
+    /// The hub's alone; only to a node with
+    /// [`INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`].
+    ReadOutputPiece {
+        token: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default)]
+        length: u64,
+        #[serde(default)]
+        release: bool,
+    },
     /// An op from a newer hub: answered refused.
     #[serde(other)]
     Unknown,
@@ -3134,6 +3170,18 @@ impl IntegrationOp {
     /// a file, which an older node would give back as lossy text.
     pub fn needs_exec_output_file_feature(&self) -> bool {
         matches!(self, Self::Exec { raw_stdout: true, .. })
+    }
+
+    /// Whether only a node with
+    /// [`INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`] may be sent it: a run
+    /// for a file asked for more than its own answer holds, or a piece of
+    /// one's output.
+    pub fn needs_exec_output_file_stream_feature(&self) -> bool {
+        match self {
+            Self::ReadOutputPiece { .. } => true,
+            Self::Exec { raw_stdout: true, max_output_bytes, .. } => *max_output_bytes > EXEC_OUTPUT_FILE_INLINE_MOST,
+            _ => false,
+        }
     }
 
     /// Whether only a node with [`INTEGRATION_MCP_JSON_PROBE_FEATURE`] may
@@ -3590,6 +3638,43 @@ pub struct IntegrationOrder {
 
 // ----------------------------------------------------------------- answers
 
+/// A run's standard output kept on its node, past what its answer holds
+/// ([`EXEC_OUTPUT_FILE_INLINE_MOST`]): scrubbed before it was written, in a
+/// private file the hub reads by `token` ([`IntegrationOp::ReadOutputPiece`])
+/// and has removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputSpool {
+    /// The file's one-time name ([`output_spool_token_check`]).
+    pub token: String,
+    /// Its size.
+    pub bytes: u64,
+    /// Its SHA-256, lowercase hex.
+    pub sha256: String,
+}
+
+/// Whether `token` names a kept output ([`OutputSpool::token`]): exactly 32
+/// lowercase hex characters, so it is never a path. Checked on both sides.
+pub fn output_spool_token_check(token: &str) -> bool {
+    token.len() == 32 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// How a refusal starts whose program ran to its end, but whose output
+/// could not be scrubbed, so none of it is given back.
+pub const RAN_UNSCRUBBED: &str = "the program ran, but its output could not be scrubbed";
+/// What a run that redacts its output is refused with when what it printed
+/// for a file is no text: it ran, and none of it is given back.
+pub const RAN_NOT_TEXT: &str = "this integration redacts its output and cannot write non-UTF-8 binary bytes to `output_file`";
+
+/// Whether a node's refusal of a run ([`IntegrationResult::Refused`]) says
+/// its program had started: one past its time was stopped midway, one whose
+/// end was lost may have finished, one whose input broke off had read some
+/// of it, one whose output could not be given back ran to its end. What it
+/// does may be done, so it is never said not to be. Told by the node's
+/// words, an older node's too: a test there holds them to these.
+pub fn refused_after_start(why: &str) -> bool {
+    [" timed out after ", "could not be waited for", "`stdin` could not be written", RAN_UNSCRUBBED, RAN_NOT_TEXT].iter().any(|said| why.contains(said))
+}
+
 /// What one run gave back, its secrets scrubbed on the node.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrationRunOutput {
@@ -3601,9 +3686,19 @@ pub struct IntegrationRunOutput {
     /// A run with `raw_stdout` ([`IntegrationOp::Exec`]): its standard
     /// output as standard base64 of the bytes it wrote, every secret's form
     /// scrubbed ([`scrub_bytes_with_forms`]), `stdout` then empty. None for
-    /// any other run.
+    /// any other run, and for one whose output is past
+    /// [`EXEC_OUTPUT_FILE_INLINE_MOST`] (`stdout_spool`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdout_base64: Option<String>,
+    /// Such a run's output, kept on the node to be read a piece at a time:
+    /// never beside `stdout_base64`, and never told a caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_spool: Option<OutputSpool>,
+    /// Why such an output is not kept, in words (no room, a disk that
+    /// failed): the run went as the rest of this says, its output is lost.
+    /// Neither `stdout_base64` nor `stdout_spool` is then given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_spool_error: Option<String>,
     #[serde(default)]
     pub stderr: String,
     /// stdout or stderr was longer than asked and was cut.
@@ -3893,6 +3988,10 @@ pub enum IntegrationResult {
     VaultItem { value: SecretString },
     /// A vault locked ([`IntegrationOp::VaultLock`]).
     VaultLocked,
+    /// A piece of a run's kept output ([`IntegrationOp::ReadOutputPiece`]):
+    /// where it starts, the whole file's size, and its bytes as standard
+    /// base64. All empty for one only released.
+    OutputPiece { offset: u64, size: u64, base64: String },
     /// Not run: why, in words.
     Refused { reason: String },
     /// A result from a newer node.
@@ -12819,9 +12918,11 @@ mod tests {
         assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), raw);
         assert!(raw.needs_exec_output_file_feature() && !raw.needs_exec_stdin_feature());
         assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_EXEC_OUTPUT_FILE_FEATURE));
-        assert_eq!(EXEC_OUTPUT_FILE_MOST, 8 * 1024 * 1024);
-        assert_eq!(EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_MOST);
-        const { assert!(EXEC_OUTPUT_FILE_MOST > EXEC_OUTPUT_MOST) };
+        assert_eq!(EXEC_OUTPUT_FILE_INLINE_MOST, 8 * 1024 * 1024);
+        assert_eq!(EXEC_OUTPUT_FILE_MOST, 64 * 1024 * 1024);
+        assert_eq!(EXEC_OUTPUT_FILE_DEFAULT, 64 * 1024 * 1024);
+        assert_eq!(EXEC_OUTPUT_PIECE_MOST, 1024 * 1024);
+        const { assert!(EXEC_OUTPUT_FILE_INLINE_MOST > EXEC_OUTPUT_MOST) };
         // Its answer: base64 beside an empty `stdout`; none for any other.
         let out = IntegrationRunOutput { exit_code: Some(0), stdout_base64: Some("AP8=".into()), ..IntegrationRunOutput::default() };
         let wire = serde_json::to_value(&out).unwrap();
@@ -12830,6 +12931,72 @@ mod tests {
         let older: IntegrationRunOutput = serde_json::from_value(serde_json::json!({ "exit_code": 0, "stdout": "ok", "stderr": "" })).unwrap();
         assert_eq!((older.stdout.as_str(), older.stdout_base64), ("ok", None));
         assert!(serde_json::to_value(IntegrationRunOutput::default()).unwrap().get("stdout_base64").is_none());
+    }
+
+    /// A run's output past what its answer holds
+    /// (`itm_01MAR51101N9H278CDNZ8XX8B2`): kept on its node under a token,
+    /// read a piece at a time; only a node that says so is asked for more
+    /// than 8 MiB or for a piece, and an answer without one says nothing.
+    #[test]
+    fn an_output_past_its_answer_is_read_a_piece_at_a_time() {
+        let exec = |raw_stdout: bool, max_output_bytes: usize| IntegrationOp::Exec { run: IntegrationRunSpec::default(), timeout_ms: 1, max_output_bytes, stdin: None, raw_stdout, ephemeral_secrets: BTreeMap::new() };
+        assert!(!exec(true, EXEC_OUTPUT_FILE_INLINE_MOST).needs_exec_output_file_stream_feature());
+        assert!(exec(true, EXEC_OUTPUT_FILE_INLINE_MOST + 1).needs_exec_output_file_stream_feature());
+        assert!(exec(true, EXEC_OUTPUT_FILE_MOST).needs_exec_output_file_stream_feature());
+        assert!(!exec(false, EXEC_OUTPUT_FILE_MOST).needs_exec_output_file_stream_feature(), "text is held to its own cap");
+        let token = "0123456789abcdef0123456789abcdef".to_owned();
+        let piece = IntegrationOp::ReadOutputPiece { token: token.clone(), offset: 1 << 20, length: 7, release: true };
+        assert!(piece.needs_exec_output_file_stream_feature() && !piece.needs_exec_output_file_feature());
+        let wire = serde_json::to_value(&piece).unwrap();
+        assert_eq!(wire, serde_json::json!({ "op": "read_output_piece", "token": token, "offset": 1 << 20, "length": 7, "release": true }));
+        assert_eq!(serde_json::from_value::<IntegrationOp>(wire).unwrap(), piece);
+        let bare: IntegrationOp = serde_json::from_value(serde_json::json!({ "op": "read_output_piece", "token": token })).unwrap();
+        assert_eq!(bare, IntegrationOp::ReadOutputPiece { token: token.clone(), offset: 0, length: 0, release: false });
+
+        let given = IntegrationResult::OutputPiece { offset: 3, size: 9, base64: "AP8=".into() };
+        let wire = serde_json::to_value(&given).unwrap();
+        assert_eq!(wire, serde_json::json!({ "kind": "output_piece", "offset": 3, "size": 9, "base64": "AP8=" }));
+        assert_eq!(serde_json::from_value::<IntegrationResult>(wire).unwrap(), given);
+
+        let out = IntegrationRunOutput { stdout_spool: Some(OutputSpool { token: token.clone(), bytes: 10, sha256: "ab".repeat(32) }), ..IntegrationRunOutput::default() };
+        let wire = serde_json::to_value(&out).unwrap();
+        assert_eq!(wire["stdout_spool"], serde_json::json!({ "token": token, "bytes": 10, "sha256": "ab".repeat(32) }));
+        assert!(wire.get("stdout_base64").is_none());
+        assert_eq!(serde_json::from_value::<IntegrationRunOutput>(wire).unwrap(), out);
+        assert!(serde_json::to_value(IntegrationRunOutput::default()).unwrap().get("stdout_spool").is_none());
+        let older: IntegrationRunOutput = serde_json::from_value(serde_json::json!({ "exit_code": 0, "stdout": "ok" })).unwrap();
+        assert_eq!((older.stdout_spool, older.stdout_spool_error), (None, None));
+
+        // One not kept says why, and only then.
+        let lost = IntegrationRunOutput { exit_code: Some(0), stdout_spool_error: Some("no room".into()), ..IntegrationRunOutput::default() };
+        let wire = serde_json::to_value(&lost).unwrap();
+        assert_eq!(wire["stdout_spool_error"], "no room");
+        assert_eq!(serde_json::from_value::<IntegrationRunOutput>(wire).unwrap(), lost);
+        assert!(serde_json::to_value(IntegrationRunOutput::default()).unwrap().get("stdout_spool_error").is_none());
+    }
+
+    /// A refusal is told from one made before the program started by its
+    /// words alone: every way a run is refused once it has.
+    #[test]
+    fn a_refusal_after_the_program_started_is_told_from_one_before() {
+        let scrubbed = format!("{RAN_UNSCRUBBED}: none of it is given back");
+        for after in ["stripe timed out after 20s", "stripe could not be waited for: x", "stripe's `stdin` could not be written: broken pipe", scrubbed.as_str(), RAN_NOT_TEXT] {
+            assert!(refused_after_start(after), "{after}");
+        }
+        for before in ["stripe could not start: no such file", "not signed in", "`stdin` is 600000 bytes: at most 512 KiB", "stripe runs at a terminal here: its output cannot be written to `output_file`", ""] {
+            assert!(!refused_after_start(before), "{before}");
+        }
+    }
+
+    /// A kept output's token is 32 lowercase hex characters and nothing
+    /// else: never a path.
+    #[test]
+    fn a_kept_outputs_token_is_never_a_path() {
+        assert!(output_spool_token_check("0123456789abcdef0123456789abcdef"));
+        let long = "a".repeat(33);
+        for bad in ["", "..", "../x", "0123456789abcdef0123456789abcde", long.as_str(), "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef/123456789abcdef", "../3456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdeg", "0123456789abcdef0123456789abcd\u{e9}"] {
+            assert!(!output_spool_token_check(bad), "{bad:?}");
+        }
     }
 
     /// Bytes that may be no UTF-8 are scrubbed byte for byte: every form of

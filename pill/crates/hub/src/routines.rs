@@ -4448,7 +4448,7 @@ mod tests {
     #[test]
     fn a_cut_gate_call_blames_only_a_stream_at_the_cap() {
         let ran = |stdout: String, stderr: String, truncated: bool| {
-            IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(0), stdout, stdout_base64: None, stderr, truncated, duration_ms: 1, live_view_url: None })
+            IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(0), stdout, stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr, truncated, duration_ms: 1, live_view_url: None })
         };
         assert_eq!(poll_output(ran("ok".into(), "warn".into(), false)), Ok("ok".to_owned()), "not cut: what it printed");
         let big = "x".repeat(ROUTINE_PAYLOAD_MAX);
@@ -4485,7 +4485,7 @@ mod tests {
         assert_eq!(failed, PollFailed { why: format!("its integration call did not run: {older}"), infra: false });
         let refused = poll_result(Ok(IntegrationResult::Refused { reason: "not granted".into() })).unwrap_err();
         assert_eq!(refused, PollFailed { why: "its integration call was refused: not granted".into(), infra: false });
-        let exit = IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(2), stdout: String::new(), stdout_base64: None, stderr: "bad flag".into(), truncated: false, duration_ms: 1, live_view_url: None });
+        let exit = IntegrationResult::Ran(pill_proto::integrations_exec::IntegrationRunOutput { exit_code: Some(2), stdout: String::new(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: "bad flag".into(), truncated: false, duration_ms: 1, live_view_url: None });
         let failed = poll_result(Ok(exit)).unwrap_err();
         assert_eq!(failed, PollFailed { why: "its integration call exited with code 2: bad flag".into(), infra: false });
         assert!(IntegrationCallError::Transport("x".into()).is_transport() && !IntegrationCallError::Other("x".into()).is_transport());

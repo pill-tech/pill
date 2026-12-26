@@ -229,6 +229,11 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// ([`crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE`]). A
 /// node without it is never sent one: an older node would give back lossy
 /// text.
+/// `integration_exec_output_file_stream`: the node gives back up to 64 MiB
+/// of it, keeping what is past 8 MiB in a private file the hub reads a
+/// piece at a time
+/// ([`crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE`]).
+/// A node without it is asked for 8 MiB at most, and never for a piece.
 /// `integration_appdrop`: the node reads an AppDrop build offline and
 /// uploads it with a one-time token on its driver's stdin alone, to
 /// `https://appdrop.app` alone
@@ -331,6 +336,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     OS_PERMISSION_ALERT_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_STDIN_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE,
+    crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE,
     HUB_COMPACT_FEATURE,
     crate::integrations_exec::INTEGRATION_APPDROP_FEATURE,
     REMOTE_JOB_FEATURE,
@@ -9287,6 +9293,16 @@ mod tests {
         use crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE;
         assert_eq!(INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, "integration_exec_output_file");
         assert!(WIRE_FEATURES.contains(&INTEGRATION_EXEC_OUTPUT_FILE_FEATURE) && known_features().contains(&INTEGRATION_EXEC_OUTPUT_FILE_FEATURE));
+    }
+
+    /// A node says it gives back a run's output past 8 MiB a piece at a time
+    /// (`itm_01MAR51101N9H278CDNZ8XX8B2`), so the hub asks an older one for
+    /// no more than that.
+    #[test]
+    fn a_node_says_it_gives_back_a_large_output_in_pieces() {
+        use crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE;
+        assert_eq!(INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE, "integration_exec_output_file_stream");
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE) && known_features().contains(&INTEGRATION_EXEC_OUTPUT_FILE_STREAM_FEATURE));
     }
 
     /// AWS IAM Identity Center (`itm_01M9ZZE2QN5EVTEHCRPE7KBVWX`): a node

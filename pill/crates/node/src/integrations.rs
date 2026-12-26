@@ -62,6 +62,9 @@
 //!   never logged.
 //! - **Runs left behind** by a crash (`runs/*`) are swept at start
 //!   ([`sweep_orphaned_runs`]), never following a link.
+//! - **A large output** (`output_file`, past what one answer holds) is kept,
+//!   scrubbed, in a private file the hub reads a piece at a time and has
+//!   removed ([`output_spool`]).
 //!
 //! [`HubFrame::Integration`]: pill_proto::wire::HubFrame::Integration
 //! [`NodeFrame::IntegrationAnswer`]: pill_proto::wire::NodeFrame::IntegrationAnswer
@@ -76,7 +79,7 @@ use std::time::Duration;
 use pill_proto::integrations_exec::{
     baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
-    IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
+    IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
     PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
     cut_outside_patterns, partial_secret_tail_bytes, scrub_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
@@ -101,6 +104,8 @@ mod local_import;
 mod local_signin;
 mod mcp_probe;
 mod owner_step;
+mod output_spool;
+pub use output_spool::sweep_orphaned_outputs;
 pub(crate) use owner_step::callback_for;
 mod prereqs;
 mod telegram_auth;
@@ -166,6 +171,9 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// `<data>/integrations/installs/<plugin_id>/<version>` (Wave B), each
 /// linked into [`BIN`] by its program's name once it is in place.
 pub const INSTALLS: &str = "installs";
+/// Where runs' large standard outputs wait for the hub to read them, already
+/// scrubbed ([`output_spool`]). Granted to no run.
+pub const OUTPUTS: &str = "outputs";
 /// How many versions of an integration are kept past the one linked now
 /// ([`Runner::gc_old_installs`]): the newest one before it, to go back to
 /// at once and for a run that started from it to finish. Any version
@@ -216,7 +224,7 @@ async fn in_line(lock: &Arc<tokio::sync::Mutex<()>>, held: usize) {
 }
 
 /// Names an integration's id may not have: the integrations folder's own.
-const RESERVED_DIRS: &[&str] = &[BIN, PROFILES, RUNS, HOST_PROOF, SECRETS, INSTALLS, uber_guard::RUNTIME, wacli::BACKGROUND];
+const RESERVED_DIRS: &[&str] = &[BIN, PROFILES, RUNS, HOST_PROOF, SECRETS, INSTALLS, OUTPUTS, uber_guard::RUNTIME, wacli::BACKGROUND];
 /// The longest one secret's value kept for a profile (a service account's
 /// JSON is a few KiB).
 pub const SECRET_VALUE_MOST: usize = 64 * 1024;
@@ -276,7 +284,8 @@ const REFUSED: &[&str] = &[
 
 /// At the node's start, before any install or run: what integration runs
 /// and release installs a crash left behind is swept
-/// ([`sweep_orphaned_runs`], [`sweep_orphaned_installs`]), and a new host
+/// ([`sweep_orphaned_runs`], [`sweep_orphaned_installs`]), the large outputs
+/// no hub came back for too ([`sweep_orphaned_outputs`]), and a new host
 /// proof made ([`renew_host_proof`]). Never fatal: each is logged, never its
 /// proof.
 pub fn start(data: &Path) {
@@ -287,6 +296,10 @@ pub fn start(data: &Path) {
     let swept = sweep_orphaned_installs(data);
     if swept > 0 {
         tracing::info!(swept, "downloads and stagings of releases left behind were removed");
+    }
+    let swept = sweep_orphaned_outputs(data);
+    if swept > 0 {
+        tracing::info!(swept, "outputs of integration runs left behind were removed");
     }
     let swept = local_signin::sweep(data);
     if swept > 0 {
@@ -339,8 +352,9 @@ pub fn take(node: &Arc<Node>, order: IntegrationOrder) {
             }
         }
         // What ran and how it ended; never what it printed, nor a link. A
-        // live sign-in's polls, every few seconds, only when asked for.
-        if matches!(result, IntegrationResult::OwnerStepEvents { .. }) {
+        // live sign-in's polls, every few seconds, and a large output's
+        // pieces only when asked for.
+        if matches!(result, IntegrationResult::OwnerStepEvents { .. } | IntegrationResult::OutputPiece { .. }) {
             tracing::debug!(order = %order.id, result = kind_of(&result), "an integration order was answered");
         } else {
             tracing::info!(order = %order.id, result = kind_of(&result), "an integration order was answered");
@@ -387,6 +401,7 @@ fn kind_of(result: &IntegrationResult) -> &'static str {
         IntegrationResult::VaultUnlocked { .. } => "vault_unlocked",
         IntegrationResult::VaultItem { .. } => "vault_item",
         IntegrationResult::VaultLocked => "vault_locked",
+        IntegrationResult::OutputPiece { .. } => "output_piece",
         IntegrationResult::Refused { .. } => "refused",
         IntegrationResult::Unknown => "unknown",
     }
@@ -2097,6 +2112,14 @@ impl Runner {
             IntegrationOp::VaultUnlock { run, vault_kind, credential, ttl_secs, server } => vault_lease::unlock(self, &run, vault_kind, credential, ttl_secs, server.as_deref()).await,
             IntegrationOp::VaultFetchItem { run, vault_kind, item_name, item_ref } => vault_lease::fetch(self, &run, vault_kind, &item_name, item_ref.as_deref()).await,
             IntegrationOp::VaultLock { run, vault_kind } => vault_lease::lock(self, &run, vault_kind).await,
+            IntegrationOp::ReadOutputPiece { token, offset, length, release } => {
+                let data = self.data.clone();
+                match tokio::task::spawn_blocking(move || output_spool::piece(&data, &token, offset, length, release)).await {
+                    Ok(Ok(piece)) => piece,
+                    Ok(Err(why)) => refused(&why),
+                    Err(_) => refused("that output could not be read: its read was cut short"),
+                }
+            }
             IntegrationOp::Unknown => refused("this machine does not know that integration order: update its pill.dev"),
         }
     }
@@ -2928,14 +2951,14 @@ impl Runner {
             // (which sets no `HOME`) `USERPROFILE` too.
             let homes = confine_homes(std::env::var_os(ISOLATED_HOME.0), std::env::var_os("USERPROFILE"), cfg!(windows));
             let home = homes.first().cloned();
-            let guarded: Vec<PathBuf> = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS)].into_iter().chain(homes.iter().cloned()).collect::<Vec<_>>());
+            let guarded: Vec<PathBuf> = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS)].into_iter().chain(homes.iter().cloned()).collect::<Vec<_>>());
             // Its manifest's helper programs (`runtime.exec_helpers`),
             // checked again and found here as its program is: or none
             // of it runs.
-            // Never from pill's own profiles, runs or secrets; a helper
+            // Never from pill's own profiles, runs, secrets or outputs; a helper
             // installed in the person's home (`~/.nvm`) is found as a
             // program there is.
-            let own = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS)]);
+            let own = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), root.join(OUTPUTS)]);
             let helpers = crate::integration_egress::helpers_found(&run.exec_helpers, &self.bin(), &self.path, &write, &own, secret_env_helper)?;
             // Pill's own `pill-printenv` is read as one file: the folder it is
             // in holds Pill's own programs (`~/.pill/bin`,
@@ -3071,7 +3094,7 @@ impl Runner {
         }
         match ended {
             Ok(ended) if ended.timed_out => refused(&format!("{} timed out after {}s", run.program, wait.as_secs())),
-            Ok(ended) => IntegrationResult::Ran(IntegrationRunOutput { exit_code: ended.exit_code, stdout: ended.stdout, stdout_base64: None, stderr: ended.stderr, truncated: ended.truncated, duration_ms: ended.duration_ms, live_view_url: None }),
+            Ok(ended) => IntegrationResult::Ran(IntegrationRunOutput { exit_code: ended.exit_code, stdout: ended.stdout, stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: ended.stderr, truncated: ended.truncated, duration_ms: ended.duration_ms, live_view_url: None }),
             Err(why) => refused(&why),
         }
     }
@@ -3103,15 +3126,17 @@ impl Runner {
         let wait = Duration::from_millis(timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS));
         match bounded(&prepared, wait, PAIR_OUTPUT_MOST, false).await {
             Ok(ended) if ended.timed_out => refused(&format!("{} timed out after {}s", run.program, wait.as_secs())),
-            Ok(ended) => IntegrationResult::Ran(IntegrationRunOutput { exit_code: ended.exit_code, stdout: ended.stdout, stdout_base64: None, stderr: ended.stderr, truncated: ended.truncated, duration_ms: ended.duration_ms, live_view_url: None }),
+            Ok(ended) => IntegrationResult::Ran(IntegrationRunOutput { exit_code: ended.exit_code, stdout: ended.stdout, stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: ended.stderr, truncated: ended.truncated, duration_ms: ended.duration_ms, live_view_url: None }),
             Err(why) => refused(&scrub_with_forms(&why, &prepared.secret_forms)),
         }
     }
 
     /// One run for an agent. `raw_stdout` (`output_file`): its standard
     /// output read as bytes, up to [`EXEC_OUTPUT_FILE_MOST`], scrubbed byte
-    /// for byte and given back as base64 ([`finished_raw`]); its standard
-    /// error read as any run's, up to [`EXEC_OUTPUT_DEFAULT`].
+    /// for byte and given back as base64 ([`finished_raw`]), or, past
+    /// [`EXEC_OUTPUT_FILE_INLINE_MOST`], kept for the hub to read a piece at
+    /// a time ([`output_spool`]); its standard error read as any run's, up
+    /// to [`EXEC_OUTPUT_DEFAULT`].
     ///
     /// `leased` (`ephemeral_secrets`): values an approved secret lease lent
     /// this run, held to their bounds before anything is prepared
@@ -3179,8 +3204,31 @@ impl Runner {
             Ok(ended) => {
                 use base64::Engine as _;
                 let live_view_url = if ended.exit_code == Some(0) { browser_use_live::look_up(self, browser_use, run, &prepared).await } else { None };
-                let stdout_base64 = ended.stdout_raw.as_deref().map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
-                IntegrationResult::Ran(IntegrationRunOutput { exit_code: ended.exit_code, stdout: ended.stdout, stdout_base64, stderr: ended.stderr, truncated: ended.truncated, duration_ms: ended.duration_ms, live_view_url })
+                let mut stdout_spool_error = None;
+                let (stdout_base64, stdout_spool) = match ended.stdout_raw {
+                    Some(bytes) if bytes.len() > EXEC_OUTPUT_FILE_INLINE_MOST => {
+                        let data = self.data.clone();
+                        let kept = tokio::task::spawn_blocking(move || output_spool::keep(&data, &bytes)).await.unwrap_or_else(|_| Err("it was cut short as it was written".into()));
+                        match kept {
+                            Ok(spool) => {
+                                output_spool::expire_later(&self.data);
+                                (None, Some(spool))
+                            }
+                            // It ran all the same: answered as any run is,
+                            // with why its output is lost, so what follows a
+                            // run still does and a step not safe to repeat
+                            // is not run again blind.
+                            Err(why) => {
+                                // A caller elsewhere is never told where this
+                                // machine keeps its files.
+                                stdout_spool_error = Some(if run.proxied { self.redact(&why) } else { why });
+                                (None, None)
+                            }
+                        }
+                    }
+                    raw => (raw.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)), None),
+                };
+                IntegrationResult::Ran(IntegrationRunOutput { exit_code: ended.exit_code, stdout: ended.stdout, stdout_base64, stdout_spool, stdout_spool_error, stderr: ended.stderr, truncated: ended.truncated, duration_ms: ended.duration_ms, live_view_url })
             }
             Err(why) => refused(&why),
         }
@@ -6158,7 +6206,7 @@ fn finished_raw(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[Stri
     let scrubbed = scrub_bytes_with_forms(&bytes[..end], forms);
     let mut out = if as_text {
         let Ok(text) = std::str::from_utf8(&scrubbed) else {
-            return Err("this integration redacts its output and cannot write non-UTF-8 binary bytes to `output_file`".into());
+            return Err(RAN_NOT_TEXT.into());
         };
         let text = scrub_links(text, link);
         match redact {
@@ -6174,6 +6222,21 @@ fn finished_raw(bytes: &[u8], total: usize, eof: bool, cap: usize, forms: &[Stri
     let cut = total > bytes.len() || trimmed || out.len() > cap;
     out.truncate(cap);
     Ok((out, cut))
+}
+
+/// [`finished_raw`] for a prepared run's output, off the async workers where
+/// it is large ([`EXEC_OUTPUT_FILE_INLINE_MOST`]): megabytes looked through
+/// for every form of every secret would hold up the rest of the node. The
+/// forms copied for it are zeroed as it ends.
+async fn finished_raw_of(bytes: Vec<u8>, total: usize, eof: bool, cap: usize, prepared: &Prepared) -> Result<(Vec<u8>, bool), String> {
+    if bytes.len() <= EXEC_OUTPUT_FILE_INLINE_MOST {
+        return finished_raw(&bytes, total, eof, cap, &prepared.secret_forms, prepared.link.as_ref(), prepared.redact.as_ref());
+    }
+    let forms = zeroize::Zeroizing::new(prepared.secret_forms.clone());
+    let (link, redact) = (prepared.link.clone(), prepared.redact.clone());
+    tokio::task::spawn_blocking(move || finished_raw(&bytes, total, eof, cap, &forms, link.as_ref(), redact.as_ref()))
+        .await
+        .unwrap_or_else(|_| Err(format!("{RAN_UNSCRUBBED}: none of it is given back")))
 }
 
 /// How a run's standard output is read: as text ([`finished`]), or as
@@ -6460,7 +6523,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
             (stdout, None, cut)
         }
         Raw::Bytes(most) => {
-            let (bytes, cut) = finished_raw(&out, out_total, out_eof, most, &prepared.secret_forms, link, redact)?;
+            let (bytes, cut) = finished_raw_of(out, out_total, out_eof, most, prepared).await?;
             (String::new(), Some(bytes), cut)
         }
     };
@@ -6566,7 +6629,7 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
             (stdout, None, cut)
         }
         Raw::Bytes(most) => {
-            let (bytes, cut) = finished_raw(&out, out_total, out_eof, most, &prepared.secret_forms, link, redact)?;
+            let (bytes, cut) = finished_raw_of(out, out_total, out_eof, most, prepared).await?;
             (String::new(), Some(bytes), cut)
         }
     };
@@ -8326,9 +8389,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A raw run's caps: standard output up to [`EXEC_OUTPUT_FILE_MOST`]
-    /// however much is asked, standard error up to
-    /// [`EXEC_OUTPUT_DEFAULT`]; each past its cap is cut and said so.
+    /// A raw run's caps: standard output up to what was asked, given back
+    /// in its answer up to [`EXEC_OUTPUT_FILE_INLINE_MOST`] and never kept on
+    /// disk for it, standard error up to [`EXEC_OUTPUT_DEFAULT`]; each past
+    /// its cap is cut and said so.
     #[tokio::test]
     async fn a_raw_runs_output_is_held_to_its_caps() {
         use base64::Engine as _;
@@ -8336,31 +8400,307 @@ mod tests {
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\nhead -c \"$1\" /dev/zero\nhead -c \"$2\" /dev/zero | tr '\\000' e >&2\n");
         let exec = |argv: [&str; 2], max: usize| IntegrationOp::Exec { run: spec("ex-tool", &argv), timeout_ms: 30_000, max_output_bytes: max, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
         let decoded = |out: &IntegrationRunOutput| base64::engine::general_purpose::STANDARD.decode(out.stdout_base64.as_deref().unwrap()).unwrap();
-        let over = (EXEC_OUTPUT_FILE_MOST + 4096).to_string();
-        let out = match runner.answer(exec([&over, "10"], usize::MAX)).await {
+        let over = (EXEC_OUTPUT_FILE_INLINE_MOST + 4096).to_string();
+        let out = match runner.answer(exec([&over, "10"], EXEC_OUTPUT_FILE_INLINE_MOST)).await {
             IntegrationResult::Ran(out) => out,
             other => panic!("{other:?}"),
         };
         let bytes = decoded(&out);
-        assert!(bytes.len() == EXEC_OUTPUT_FILE_MOST && bytes.iter().all(|b| *b == 0) && out.truncated);
-        let exact = EXEC_OUTPUT_FILE_MOST.to_string();
+        assert!(bytes.len() == EXEC_OUTPUT_FILE_INLINE_MOST && bytes.iter().all(|b| *b == 0) && out.truncated);
+        let exact = EXEC_OUTPUT_FILE_INLINE_MOST.to_string();
         let out = match runner.answer(exec([&exact, "10"], EXEC_OUTPUT_FILE_MOST)).await {
             IntegrationResult::Ran(out) => out,
             other => panic!("{other:?}"),
         };
-        assert!(decoded(&out).len() == EXEC_OUTPUT_FILE_MOST && !out.truncated);
+        assert!(decoded(&out).len() == EXEC_OUTPUT_FILE_INLINE_MOST && !out.truncated);
         let err_over = (EXEC_OUTPUT_DEFAULT + 100).to_string();
         let out = match runner.answer(exec(["5", &err_over], EXEC_OUTPUT_FILE_MOST)).await {
             IntegrationResult::Ran(out) => out,
             other => panic!("{other:?}"),
         };
         assert!(decoded(&out).len() == 5 && out.stderr.len() == EXEC_OUTPUT_DEFAULT && out.truncated);
+        assert!(!runner.data.join(DIR).join(OUTPUTS).exists(), "what an answer holds is never kept on disk");
         // Asked for less: held to what was asked.
         let out = match runner.answer(exec(["5000", "0"], 1024)).await {
             IntegrationResult::Ran(out) => out,
             other => panic!("{other:?}"),
         };
         assert!(decoded(&out).len() == 1024 && out.truncated);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The outputs kept for the hub now, by name.
+    fn kept_outputs(runner: &Runner) -> Vec<String> {
+        std::fs::read_dir(runner.data.join(DIR).join(OUTPUTS)).map(|entries| entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()).unwrap_or_default()
+    }
+
+    /// One order for a kept output, its bytes read back out of the answer.
+    async fn output_piece(runner: &Runner, token: &str, offset: u64, length: u64, release: bool) -> Result<(u64, Vec<u8>), String> {
+        use base64::Engine as _;
+        match runner.answer(IntegrationOp::ReadOutputPiece { token: token.into(), offset, length, release }).await {
+            IntegrationResult::OutputPiece { offset: at, size, base64 } => {
+                assert_eq!(at, if release && length == 0 { 0 } else { offset });
+                Ok((size, base64::engine::general_purpose::STANDARD.decode(base64).unwrap()))
+            }
+            IntegrationResult::Refused { reason } => Err(reason),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `itm_01MAR51101N9H278CDNZ8XX8B2`: a raw run's output past what its
+    /// answer holds is scrubbed before a byte of it is written, kept
+    /// `0600` under a random name, read back whole a piece at a time, its
+    /// SHA-256 the one said, and gone with the last piece.
+    #[tokio::test]
+    async fn a_large_raw_output_is_kept_scrubbed_and_read_a_piece_at_a_time() {
+        use sha2::Digest as _;
+        let dir = scratch("rawspool");
+        let secret = "s3cr3t-v4lue-xyz";
+        // Binary, the secret at its start, across the inline most, across a
+        // piece's edge, twice touching, and at its end.
+        let mut payload: Vec<u8> = (0..10 * 1024 * 1024u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        for at in [0, (1 << 20) - 5, EXEC_OUTPUT_FILE_INLINE_MOST - 7, 9_000_000, 9_000_000 + secret.len(), payload.len() - secret.len()] {
+            payload[at..at + secret.len()].copy_from_slice(secret.as_bytes());
+        }
+        let file = dir.join("payload");
+        std::fs::write(&file, &payload).unwrap();
+        let runner = runner(&dir, "ex-tool", &format!("#!/bin/sh\ncat '{}'\nprintf 'warn %s\\n' \"$EX_TOKEN\" >&2\nexit 3\n", file.display()));
+        let profile = runner.profile_dir("example", "work").unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        let kept = kept_at(&runner, "example", "work");
+        std::fs::write(&kept, serde_json::json!({ "EX_TOKEN": secret }).to_string()).unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut run = spec("ex-tool", &[]);
+        run.secret_envs = vec!["EX_TOKEN".into()];
+        let out = match runner.answer(IntegrationOp::Exec { run, timeout_ms: 60_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() }).await {
+            IntegrationResult::Ran(out) => out,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((out.exit_code, out.stdout.as_str(), out.stdout_base64.as_deref(), out.truncated), (Some(3), "", None, false));
+        assert_eq!(out.stderr, format!("warn {REDACTED}\n"));
+        let spool = out.stdout_spool.expect("kept for the hub");
+        // Five runs of the secret, the two touching one of them.
+        let want = scrub_bytes_with_forms(&payload, &scrub_forms(&[secret.to_owned()]));
+        assert_eq!(want.len(), payload.len() - 6 * secret.len() + 5 * REDACTED.len());
+        assert_eq!(spool.bytes, want.len() as u64);
+        assert!(pill_proto::integrations_exec::output_spool_token_check(&spool.token));
+        assert_eq!(kept_outputs(&runner), [spool.token.as_str()]);
+        let outputs = runner.data.join(DIR).join(OUTPUTS);
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&outputs), mode(&outputs.join(&spool.token))), (0o700, 0o600));
+        assert!(std::fs::read(outputs.join(&spool.token)).unwrap() == want, "scrubbed on disk too");
+
+        let mut read = Vec::new();
+        while (read.len() as u64) < spool.bytes {
+            let offset = read.len() as u64;
+            let last = spool.bytes - offset <= 1 << 20;
+            // Asked for more than a piece: a piece at most.
+            let (size, bytes) = output_piece(&runner, &spool.token, offset, u64::MAX, last).await.unwrap();
+            assert_eq!((size, bytes.len() as u64), (spool.bytes, (spool.bytes - offset).min(1 << 20)));
+            read.extend(bytes);
+        }
+        assert!(read == want, "every other byte, as written");
+        assert_eq!(sha2::Sha256::digest(&read).iter().map(|b| format!("{b:02x}")).collect::<String>(), spool.sha256);
+        assert!(kept_outputs(&runner).is_empty(), "gone with its last piece");
+        assert!(output_piece(&runner, &spool.token, 0, 1, false).await.unwrap_err().contains("no longer kept"));
+        output_piece(&runner, &spool.token, 0, 0, true).await.expect("released twice is no failure");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A large raw output is held to what was asked and said cut, and to
+    /// [`EXEC_OUTPUT_FILE_MOST`] however much is.
+    #[tokio::test]
+    async fn a_large_raw_output_is_held_to_its_cap() {
+        let dir = scratch("rawspoolcap");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\nhead -c \"$1\" /dev/zero\n");
+        for (written, asked, kept) in [(11 << 20, 10 << 20, 10 << 20), (EXEC_OUTPUT_FILE_MOST + 1, usize::MAX, EXEC_OUTPUT_FILE_MOST)] {
+            let out = match runner.answer(IntegrationOp::Exec { run: spec("ex-tool", &[&written.to_string()]), timeout_ms: 60_000, max_output_bytes: asked, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() }).await {
+                IntegrationResult::Ran(out) => out,
+                other => panic!("{other:?}"),
+            };
+            let spool = out.stdout_spool.expect("kept for the hub");
+            assert!(out.truncated && spool.bytes == kept as u64, "{spool:?}");
+            output_piece(&runner, &spool.token, 0, 0, true).await.unwrap();
+        }
+        assert!(kept_outputs(&runner).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A large raw output there is no room for is lost, and said so beside
+    /// how the run ended: never as a refusal, which would read as a run that
+    /// never was. A caller elsewhere is not told where this machine keeps
+    /// its files.
+    #[tokio::test]
+    async fn a_run_whose_large_output_is_not_kept_still_says_how_it_ended() {
+        let dir = scratch("spoollost");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\nhead -c \"$1\" /dev/zero\nprintf 'sent\\n' >&2\nexit 4\n");
+        for _ in 0..output_spool::OUTPUT_SPOOLS_MOST {
+            output_spool::keep(&runner.data, b"x").unwrap();
+        }
+        let over = (EXEC_OUTPUT_FILE_INLINE_MOST + 1).to_string();
+        let exec = || IntegrationOp::Exec { run: spec("ex-tool", &[&over]), timeout_ms: 60_000, max_output_bytes: EXEC_OUTPUT_FILE_MOST, stdin: None, raw_stdout: true, ephemeral_secrets: Default::default() };
+        let lost = async || match runner.answer(exec()).await {
+            IntegrationResult::Ran(out) => {
+                assert_eq!((out.exit_code, out.stdout.as_str(), out.stderr.as_str()), (Some(4), "", "sent\n"));
+                assert_eq!((&out.stdout_base64, &out.stdout_spool), (&None, &None));
+                out.stdout_spool_error.expect("why it is lost")
+            }
+            other => panic!("{other:?}"),
+        };
+        let why = lost().await;
+        assert!(why.contains("already keeps 16 large outputs"), "{why}");
+        assert_eq!(kept_outputs(&runner).len(), output_spool::OUTPUT_SPOOLS_MOST, "nothing of it left behind");
+        // A folder that cannot be used says which on this machine.
+        let outputs = runner.data.join(DIR).join(OUTPUTS);
+        std::fs::remove_dir_all(&outputs).unwrap();
+        std::fs::write(&outputs, "not a folder").unwrap();
+        let why = lost().await;
+        assert!(why.contains(&*outputs.to_string_lossy()), "{why}");
+        assert!(!runner.redact(&why).contains(&*runner.data.to_string_lossy()), "taken out for a caller elsewhere");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The hub tells a run refused after its program started by the words
+    /// said here ([`pill_proto::integrations_exec::refused_after_start`]):
+    /// one out of time and one whose output is no text it may redact, never
+    /// one that did not start.
+    #[tokio::test]
+    async fn a_run_refused_after_it_started_says_so_in_words_the_hub_knows() {
+        use pill_proto::integrations_exec::refused_after_start;
+        let dir = scratch("refusedafter");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n[ \"$1\" = slow ] && sleep 5\nprintf '\\377\\376'\n");
+        let refused = async |run: IntegrationRunSpec, timeout_ms: u64, raw_stdout: bool| match runner.answer(IntegrationOp::Exec { run, timeout_ms, max_output_bytes: 1024, stdin: None, raw_stdout, ephemeral_secrets: Default::default() }).await {
+            IntegrationResult::Refused { reason } => reason,
+            other => panic!("{other:?}"),
+        };
+        let late = refused(spec("ex-tool", &["slow"]), 300, false).await;
+        assert!(refused_after_start(&late), "{late}");
+        let redacts = IntegrationRunSpec { output_redaction: Some(OutputRedactionRule { presets: vec![RedactionPreset::PaymentCard], patterns: vec![] }), ..spec("ex-tool", &[]) };
+        let binary = refused(redacts, 10_000, true).await;
+        assert!(binary == RAN_NOT_TEXT && refused_after_start(&binary), "{binary}");
+        let never = refused(spec("no-such-tool", &[]), 10_000, false).await;
+        assert!(!refused_after_start(&never), "{never}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Only a kept output's own name is read: never a path, a link or one
+    /// past its time, nor a piece that starts past its end.
+    #[tokio::test]
+    async fn a_kept_output_is_read_by_its_own_name_alone() {
+        let dir = scratch("spoolread");
+        let runner = Runner { data: dir.join("data"), path: OsString::new(), clipboard: Clipboard::Unavailable, mcp: None };
+        std::fs::create_dir_all(&runner.data).unwrap();
+        assert!(output_piece(&runner, &"a".repeat(32), 0, 1, false).await.unwrap_err().contains("no longer kept"), "no folder yet");
+        output_piece(&runner, &"a".repeat(32), 0, 0, true).await.expect("nothing to release");
+        let spool = output_spool::keep(&runner.data, b"0123456789").unwrap();
+        let outputs = runner.data.join(DIR).join(OUTPUTS);
+        std::fs::write(runner.data.join(DIR).join("x"), "beside").unwrap();
+        for bad in ["../x", "", &spool.token.to_uppercase(), &spool.token[..31], &format!("{}/", &spool.token[..31])] {
+            for (length, release) in [(1, false), (0, true)] {
+                assert!(output_piece(&runner, bad, 0, length, release).await.unwrap_err().contains("names no output"), "{bad:?}");
+            }
+        }
+        assert!(runner.data.join(DIR).join("x").exists());
+
+        assert_eq!(output_piece(&runner, &spool.token, 4, 3, false).await.unwrap(), (10, b"456".to_vec()));
+        assert_eq!(output_piece(&runner, &spool.token, 10, 3, false).await.unwrap(), (10, Vec::new()));
+        assert!(output_piece(&runner, &spool.token, 11, 1, false).await.unwrap_err().contains("nothing starts at 11"));
+        assert_eq!(kept_outputs(&runner).len(), 1, "a wrong read keeps it");
+        assert!(output_piece(&runner, &spool.token, 11, 1, true).await.is_err());
+        assert!(kept_outputs(&runner).is_empty(), "unless it was the last");
+
+        // A link is neither read nor unlinked, whatever it names.
+        let target = dir.join("precious");
+        std::fs::write(&target, "y").unwrap();
+        let link = "b".repeat(32);
+        std::os::unix::fs::symlink(&target, outputs.join(&link)).unwrap();
+        for (length, release) in [(1, false), (1, true), (0, true)] {
+            assert!(output_piece(&runner, &link, 0, length, release).await.unwrap_err().contains("not a file"));
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "y");
+        std::fs::remove_file(outputs.join(&link)).unwrap();
+
+        // Past its time: removed, never read.
+        let spool = output_spool::keep(&runner.data, b"late").unwrap();
+        let old = std::time::SystemTime::now() - output_spool::OUTPUT_SPOOL_TTL - Duration::from_secs(5);
+        std::fs::File::options().write(true).open(outputs.join(&spool.token)).unwrap().set_modified(old).unwrap();
+        assert!(output_piece(&runner, &spool.token, 0, 4, false).await.unwrap_err().contains("no longer kept"));
+        assert!(kept_outputs(&runner).is_empty());
+        // The folder itself a link: nothing in it is read.
+        std::fs::remove_dir(&outputs).unwrap();
+        let away = dir.join("away");
+        std::fs::create_dir(&away).unwrap();
+        std::fs::write(away.join(&link), "z").unwrap();
+        std::os::unix::fs::symlink(&away, &outputs).unwrap();
+        for (length, release) in [(1, false), (0, true)] {
+            assert!(output_piece(&runner, &link, 0, length, release).await.is_err());
+        }
+        assert!(output_spool::keep(&runner.data, b"x").is_err());
+        assert!(away.join(&link).exists());
+        // Nor where the integrations folder above it is one.
+        std::fs::remove_file(&outputs).unwrap();
+        let moved = dir.join("moved");
+        std::fs::rename(runner.data.join(DIR), &moved).unwrap();
+        std::fs::create_dir(moved.join(OUTPUTS)).unwrap();
+        std::fs::write(moved.join(OUTPUTS).join(&link), "z").unwrap();
+        std::os::unix::fs::symlink(&moved, runner.data.join(DIR)).unwrap();
+        for (length, release) in [(1, false), (0, true)] {
+            assert!(output_piece(&runner, &link, 0, length, release).await.unwrap_err().contains("not a folder of its own"));
+        }
+        assert_eq!(sweep_orphaned_outputs(&runner.data), 0);
+        assert!(moved.join(OUTPUTS).join(&link).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Kept outputs are bounded in number and in bytes: one past either is
+    /// refused with nothing left behind; those past their time make room.
+    #[test]
+    fn kept_outputs_are_bounded() {
+        let dir = scratch("spoolroom");
+        let data = dir.join("data");
+        let outputs = data.join(DIR).join(OUTPUTS);
+        std::fs::create_dir_all(&data).unwrap();
+        let count = || std::fs::read_dir(&outputs).unwrap().count();
+        for _ in 0..output_spool::OUTPUT_SPOOLS_MOST {
+            output_spool::keep(&data, b"x").unwrap();
+        }
+        assert!(output_spool::keep(&data, b"x").unwrap_err().contains("already keeps 16 large outputs"));
+        assert_eq!(count(), output_spool::OUTPUT_SPOOLS_MOST);
+        let old = std::time::SystemTime::now() - output_spool::OUTPUT_SPOOL_TTL - Duration::from_secs(5);
+        for entry in std::fs::read_dir(&outputs).unwrap() {
+            std::fs::File::options().write(true).open(entry.unwrap().path()).unwrap().set_modified(old).unwrap();
+        }
+        let first = output_spool::keep(&data, b"x").unwrap();
+        assert_eq!(count(), 1, "those past their time went");
+        // Bytes: a sparse file as large as all of them may be, less two.
+        std::fs::File::options().write(true).open(outputs.join(&first.token)).unwrap().set_len(output_spool::OUTPUT_SPOOLS_TOTAL_BYTES_MOST - 2).unwrap();
+        assert!(output_spool::keep(&data, b"xyz").is_err());
+        assert_eq!(count(), 1);
+        output_spool::keep(&data, b"xy").unwrap();
+        assert_eq!(count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn outputs_left_by_a_crash_are_swept_without_following_links() {
+        let dir = scratch("sweep-outputs");
+        let data = dir.join("data");
+        assert_eq!(sweep_orphaned_outputs(&data), 0, "no folder: nothing to do");
+        std::fs::create_dir_all(&data).unwrap();
+        output_spool::keep(&data, b"one").unwrap();
+        output_spool::keep(&data, b"two").unwrap();
+        let outputs = data.join(DIR).join(OUTPUTS);
+        let keep = dir.join("keep");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::write(keep.join("precious"), "y").unwrap();
+        std::os::unix::fs::symlink(&keep, outputs.join("c".repeat(32))).unwrap();
+        assert_eq!(sweep_orphaned_outputs(&data), 3);
+        assert_eq!(std::fs::read_dir(&outputs).unwrap().count(), 0);
+        assert!(keep.join("precious").exists(), "a link's target is never touched");
+        std::fs::remove_dir(&outputs).unwrap();
+        std::os::unix::fs::symlink(&keep, &outputs).unwrap();
+        assert_eq!(sweep_orphaned_outputs(&data), 0);
+        assert!(keep.join("precious").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

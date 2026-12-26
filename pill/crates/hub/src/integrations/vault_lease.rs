@@ -1299,7 +1299,7 @@ mod tests {
                         IntegrationOp::Exec { ephemeral_secrets, .. } => {
                             seen.ops.push("exec");
                             seen.ephemeral.extend(ephemeral_secrets.iter().map(|(k, v)| (k.clone(), v.expose().to_owned())));
-                            IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: "ok".into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None })
+                            IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: "ok".into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None })
                         }
                         // `bw status` and `bw config server`, the latter refused
                         // while signed in, as `bw` refuses it.
@@ -1309,7 +1309,7 @@ mod tests {
                                 Some("status") => (0, json!({ "serverUrl": seen.server, "status": "locked" }).to_string()),
                                 _ => (1, String::new()),
                             };
-                            IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(code), stdout, stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None })
+                            IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(code), stdout, stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None })
                         }
                         _ => IntegrationResult::Refused { reason: "not this test's".into() },
                     }

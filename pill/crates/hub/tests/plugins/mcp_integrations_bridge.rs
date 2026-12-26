@@ -359,7 +359,7 @@ async fn a_profile_signed_in_or_out_has_its_sessions_at_every_level_ended() {
     grant(&mut client, "microsoft-365", &ops, "standard");
     let ids = [integration_tier_server_id("microsoft-365", &work, pill_proto::CapabilityTier::ReadOnly), integration_server_id("microsoft-365", &work)];
     catalog(&mut studio, "both levels' servers", |c| ids.iter().all(|id| c.servers.iter().any(|s| s.id == *id))).await;
-    let exited = |code: i32| IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(code), stdout: String::new(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 3, live_view_url: None });
+    let exited = |code: i32| IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(code), stdout: String::new(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 3, live_view_url: None });
     let command = |name: &'static str, args: Value| {
         let mut client = hub.client();
         tokio::task::spawn_blocking(move || client.done(name, args))

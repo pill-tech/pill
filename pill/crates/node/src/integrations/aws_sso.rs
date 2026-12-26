@@ -621,7 +621,7 @@ impl Runner {
         if let Err(why) = self.write_secrets(&file, &kept) {
             return refused(&why);
         }
-        IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: format!("Signed out of AWS IAM Identity Center.{told}\n"), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 0, live_view_url: None })
+        IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: format!("Signed out of AWS IAM Identity Center.{told}\n"), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 0, live_view_url: None })
     }
 }
 

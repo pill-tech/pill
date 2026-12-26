@@ -1625,7 +1625,7 @@ mod tests {
 
     #[test]
     fn a_polls_ending_is_read_as_items_a_rate_limit_or_a_failure() {
-        let out = |code: Option<i32>, stdout: &str, stderr: &str, truncated: bool| IntegrationRunOutput { exit_code: code, stdout: stdout.into(), stdout_base64: None, stderr: stderr.into(), truncated, duration_ms: 1, live_view_url: None };
+        let out = |code: Option<i32>, stdout: &str, stderr: &str, truncated: bool| IntegrationRunOutput { exit_code: code, stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: stderr.into(), truncated, duration_ms: 1, live_view_url: None };
         let run = trigger_run("ex", &[], TriggerRunKind::Poll);
         assert_eq!(read_poll(&out(Some(0), "[{\"id\":1}]", "", false), &run).unwrap().len(), 1);
         assert_eq!(read_poll(&out(Some(0), "", "", false), &run).unwrap().len(), 0);
@@ -2234,7 +2234,7 @@ printf '\n  ]\n}\n'
 
     /// One poll that printed `stdout`, taken as `poll_once` takes it.
     fn polled(store: &TriggerStore, k: &TriggerKey, run: &IntegrationTriggerRun, stdout: &str) -> Vec<String> {
-        let out = IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None };
+        let out = IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None };
         let state = store.start(k, &state_epoch(run), 1).unwrap();
         take_state(store, k, run, read_state(&out, run).unwrap(), state.primed, 1).unwrap()
     }
@@ -2351,7 +2351,7 @@ printf '\n  ]\n}\n'
     #[test]
     fn what_is_no_state_fails_the_poll_and_changes_nothing() {
         let run = ride_run();
-        let read = |stdout: &str, run: &IntegrationTriggerRun| read_state(&IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None }, run);
+        let read = |stdout: &str, run: &IntegrationTriggerRun| read_state(&IntegrationRunOutput { exit_code: Some(0), stdout: stdout.into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 1, live_view_url: None }, run);
         for (stdout, why) in [
             (r#"{"ok": false, "error": {"code": "auth"}}"#, "has no `result`"),
             (r#"{"result": "gone"}"#, "neither a JSON object, null nor an array"),
@@ -2459,7 +2459,7 @@ printf '\n  ]\n}\n'
             ..ride_run()
         };
         let quiet = |store: &TriggerStore, k: &TriggerKey, run: &IntegrationTriggerRun| {
-            let out = IntegrationRunOutput { exit_code: Some(1), stdout: "\n".into(), stdout_base64: None, stderr: "No result found".into(), truncated: false, duration_ms: 1, live_view_url: None };
+            let out = IntegrationRunOutput { exit_code: Some(1), stdout: "\n".into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: "No result found".into(), truncated: false, duration_ms: 1, live_view_url: None };
             let state = store.start(k, &state_epoch(run), 1).unwrap();
             take_state(store, k, run, read_state(&out, run).unwrap(), state.primed, 1).unwrap()
         };
