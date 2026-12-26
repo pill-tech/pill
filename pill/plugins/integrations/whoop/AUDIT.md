@@ -47,16 +47,25 @@
   The member pastes their app's client ID and secret; the server runs the
   PKCE authorization itself on first use. `test_args` is the server's own
   `doctor` (credentials, token file, permissions).
-- **No `recovery.scored` trigger in the manifest.** A trigger runs the
-  integration's program with `command_args`, and `whoop-ai-mcp` is an MCP
-  server with no CLI read command, so a poll trigger cannot be written
-  honestly. The event is served by a scheduled routine calling the
-  `get_recovery_collection` tool with a filter script (docs: "Scheduled
-  polls and filter scripts"), which skips without waking an agent until a
-  new scored recovery appears. A manifest trigger is possible once the
-  host can poll an MCP tool, or with an upstream CLI read mode.
 - **`multi_profile: false`.** The token folder is under `HOME`, which
   profiles share; one WHOOP account per node.
+
+## Triggers
+
+Read on 2026-12-26 in the pinned package (its npm integrity as above), `dist/server.js`, `dist/tools` and `dist/api/types.d.ts`:
+
+| Trigger | Tool | Known by |
+|---|---|---|
+| `recovery.scored` | `get_recovery_collection` `limit` (25 at most) | `cycle_id` and `score_state` |
+| `sleep.scored` | `get_sleep_collection` `limit` | `id` and `score_state` |
+| `workouts.new` | `get_workout_collection` `limit` | `id` |
+
+- **Answer** (`structuredContent`): `{"records": [...], "next_token"}`, WHOOP's own fields. WHOOP's API description (https://api.prod.whoop.com/developer/doc/openapi.json) sorts all three newest first.
+- **Scored later.** A record can be there as `PENDING_SCORE` first. A recovery or a sleep is told again once it is `SCORED`; a routine that wants only that filters on `score_state`.
+- **A deleted record** leaves the page of 10, and the one that takes its place at the end may be passed on though it is old. Only where more leave than come in, and new ones come daily.
+- **Failures** come back as `isError: true`, and all three tools as `readOnlyHint: true`. `annotate_workout` and `log_race_result`, which aren't, are never polled.
+- **Health data.** An event carries the record whole, scores and heart rates among it, to the routine or thread that asked and to nobody else. Point one only at a project or a thread the member alone reads. Between polls the machine keeps the records' ids and states, no score.
+- **Pace.** Every 15 minutes: a few new records a day.
 
 ## Re-audit
 

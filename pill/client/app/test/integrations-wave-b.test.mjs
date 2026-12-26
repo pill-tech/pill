@@ -421,7 +421,8 @@ test("Linear, Sentry and Supabase sign in on their vendors' own servers: one pre
     assert.deepEqual([shipped.registration, shipped.redirect_uri], ["dcr", undefined], `${id}: the hub registers its own client, at its own callback`);
     assert.deepEqual([m.auth.fields ?? [], m.auth.secrets ?? [], m.auth.providers ?? []], [[], [], []], `${id}: no key, token or slug`);
     assert.equal(m.runtime.execution_locality, "hub_direct", id);
-    assert.deepEqual([m.triggers ?? [], m.binary_name], [[], undefined], `${id}: no program and no poll`);
+    assert.equal(m.binary_name, undefined, `${id}: no program`);
+    assert.deepEqual([...new Set((m.triggers ?? []).map((t) => t.kind))], id === "supabase" ? [] : ["mcp_poll"], `${id}: its triggers, if any, only poll a tool`);
     const e = C.toEntry(m);
     assert.deepEqual([e.auth, e.tier, e.runs.host], ["remote_mcp_oauth", "remote", host], id);
     assert.deepEqual(e.levels, ["read_only", "standard"], id);

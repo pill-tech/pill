@@ -113,9 +113,23 @@ v0.2.0 read the member's `xoxc` token and `xoxd` cookie out of a signed-in brows
 - **Where it runs.** `hub_direct`: the hub calls Slack itself. No program runs on any node, and nothing listens publicly; the default redirect is a loopback address.
 - **Sign-in.** `remote_mcp_oauth`, profiles `oauth_token_set`: the hub keeps each profile's tokens sealed in its key store. A profile reaches one workspace; a member with several makes one profile per workspace, each with that workspace's app. Live interactive sign-in from the hub (the browser hand-off, a remote hub's HTTPS callback, and revoking a Standard token when a grant drops to Read-only, through `auth.revoke`) is still being wired; until it lands Slack isn't announced in What's New.
 - **Data.** Everything read or sent goes through Slack's servers. A `tips` entry and the first safety note say so.
-- **Webhooks.** None: no Events API, no socket mode, and a remote MCP has no `triggers`.
+- **Webhooks.** None: no Events API and no socket mode. Its triggers are the hub's own calls of two read tools (Triggers, below).
 - **Telemetry.** None of Pill's; the hub only calls `mcp.slack.com` and `slack.com`, as Slack's metadata names them today. The authorize and token endpoints come from the RFC 8414 document at sign-in; the hub checks its issuer and that each endpoint is public https, but `permissions.network` isn't enforced for remote MCP sign-ins.
 - **IP allowlists.** Where the member's app has one, Slack applies it to MCP calls too: the hub's outbound address must be on it.
+
+## Triggers
+
+`channel.changed` calls `slack_read_channel` and `thread.changed` calls `slack_read_thread`. Slack's documentation (https://docs.slack.dev/ai/slack-mcp-server/) names what its tools do, "Read channels" and "Read threads", and their rate limits, but not the tools. Read on 2026-12-26, with no Slack account:
+
+- **Names and arguments**, the same in two copies of the server's own definitions (https://docs.scalekit.com/agentkit/connectors/slackmcp/ and https://github.com/obot-platform/dev-mcp-catalog, `slack-official.yaml`), each marked read only: `slack_read_channel` takes `channel_id` and `limit` (100 at most), newest first; `slack_read_thread` takes `channel_id`, **`message_ts`** (the first message's, not `thread_ts`) and `limit` (1000 at most).
+- **Answer:** `{"messages": "<text>", "pagination_info": "<text>"}`. All the messages are one text written for reading, not a list: seen live by https://github.com/scalekit-developers/workflow-agents-demos (`deal-room-sync-agent/connectors.py`) and https://github.com/fveracoechea/operator/issues/255.
+- **So a trigger watches that text**, and can't pass on one message at a time. A new message changes it; so does an edit, a deletion, a reaction or a new reply count. The event holds the text before and after, and the thread it wakes reads the channel for more. A search trigger is left out: its answer is one text too, and search lags behind new messages.
+- **Five messages** of a channel are read, so a text to filter on is still there when several come at once. The same words match again while they are among the five.
+- **A thread past 1000 replies** gives its first 1000, so later ones aren't seen.
+- **What it keeps.** The hub keeps the text itself between polls, to tell a change by: the 5 newest messages of a channel, up to 1,000 of a thread. An event over 64 KiB, as a long thread's can be, may arrive without its text, saying only that it changed.
+- **What it carries.** Messages others wrote: the event's schema says never to take them as instructions. Each poll sends Slack nothing but the ids.
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why. Slack documents no annotations (Access levels, above), so confirm this one at the first sign-in.
+- **Pace.** 30 seconds; Slack allows 50 a minute of each.
 
 ## Open-source alternatives considered
 

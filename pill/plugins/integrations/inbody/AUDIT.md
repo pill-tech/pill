@@ -147,6 +147,16 @@ There is no write, delete or upload path. The API is InBody's private mobile app
 
 `main()` reads no arguments and always runs `mcp.run(transport="stdio")`. There is no HTTP transport to reach, so the manifest blocks no flags. Upstream's Docker image adds HTTP through `supergateway`, which Pill does not use.
 
+## Triggers
+
+`scans.new` calls `list_scans` with `limit: 5`. Read on 2026-12-26 in the pinned wheel (its SHA-256 as above), `server.py`:
+
+- **Answer:** a text holding `{"status": "success", "count", "scans": [{"raw_datetime", "datetime", "weight_kg", "bmi", ...}]}`, newest first. A scan is known by `raw_datetime`, its time to the second.
+- **Failures are ordinary answers** (above): `{"status": "error", "message": "..."}` with `isError: false`. `error_field` is `message`, which only a failure has, so a wrong password or an outage is told as a failure, never as no scans, and "Rate limit exceeded" makes the trigger wait.
+- **A deleted scan** leaves the page of 5, and the one that takes its place at the end may be passed on though it is old. Only where more leave than come in.
+- **Every 6 hours, and no faster.** This is InBody's private app API, with no known limits, and a server started for a poll signs in to the member's account again. A routine may slow it, never speed it up. The safety note tells agents not to poll it themselves.
+- **Health data.** An event carries the scan's headline numbers (weight, BMI, body fat, muscle mass, body water) to the routine or thread that asked and to nobody else. Point one only at a project or a thread the member alone reads. Between polls the machine keeps the scans' times, no number of theirs.
+
 ## Hosts
 
 `permissions.network` is `["appapicommon.lookinbody.com", "*.lookinbody.com", "wechat.lookinbody.cn"]`. It confines only runs from other machines and sandboxes. A run on the owner's own machine, and Connect's check, are not confined by it.

@@ -60,15 +60,15 @@ no Admin level is offered. No scope of Confluence, or of any other Atlassian app
   Atlassian. `agent_hints.safety_notes` say so, and the tier badge marks it closed
   source.
 - **Network.** `mcp.atlassian.com` and its sign-in host `auth.atlassian.com`.
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and
-  takes no `triggers`. Nothing here opens a listener.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. Its triggers are
+  the hub's own calls of one read tool (Triggers, below). Nothing here opens a listener.
 - **Write actions.** Creating, editing, moving and commenting on issues changes the team's board. The safety notes ask for the member's
   confirmation first.
 
 ## What changed from the CLI
 
-- **No `issues.created` trigger.** It polled `jira issue list`, and a remote MCP takes
-  no triggers. A routine that used it no longer starts.
+- **`issues.created` is another trigger now.** It polled `jira issue list`, and now asks
+  the hosted server, for a site named to it. A routine made for the old one has to be set again.
 - **Profiles made for the CLI.** They keep a site, an email and perhaps a project key and board, which this sign-in
   does not take. They stay where they are and are signed in again in place, nothing
   removed or retyped:
@@ -82,6 +82,43 @@ no Admin level is offered. No scope of Confluence, or of any other Atlassian app
     its Jira tools.
   - *Signing in again:* the Connect sheet sends none of the kept values. Once Atlassian's
     sign-in is kept, they are cleared from the profile.
+
+## Triggers
+
+`issues.created`, `issues.updated` and `issue.changed` all call `searchJiraIssuesUsingJql`,
+one of the few tools the server lists outright (Primary), so no `executeRead` is needed.
+Read on 2026-12-26, with no Atlassian account:
+
+- **Name:** https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/ and
+  https://developer.atlassian.com/cloud/rovo-mcp/guides/supported-tools/ (2026-12-11), under
+  `search:jira:agent-interface`, a scope Read-only has.
+- **Arguments:** `cloudId` (a site's address or its id), `jql`, `fields`, `view` and
+  `maxResults`, from https://ai-platform.mitigate.dev/docs/connectors/atlassian (the v2 server's
+  own descriptions) and https://github.com/DataDog/datadog-agent/pull/62854 (calls of the v2
+  server, 2026-12-14). `view` is `"evidence"`: the default, `"compact"`, drops fields asked for.
+- **Answer, to confirm at the first sign-in:** `{"issues": {"nodes": [{"key", "fields": {...}}], "pageInfo"}}`,
+  as Atlassian described it (https://github.com/atlassian/atlassian-mcp-server/issues/118) and as
+  it was last seen, on 2026-12-15 (https://community.atlassian.com/forums/discussion/3321877/).
+  A reply there on 2026-12-19 saw `issues.nodes[]` again, from `getJiraIssue` with
+  `view: "evidence"`. Until mid-December v2 answered in another shape, under `data`. Should it do
+  so again, each poll fails, says it has no `issues.nodes`, and passes nothing on.
+- **Fields watched:** the pull request above reads `status.name` of the issues a search gives, and
+  `assignee.accountId` of one read with `view: "evidence"`. `priority.name` is Jira's own REST name,
+  seen in no v2 answer. A field that sits elsewhere reads as empty: `issue.changed` would stay
+  silent, not fail. Confirm all three at the first sign-in.
+- **An issue deleted or hidden stops `issue.changed`.** Atlassian staff say a search for
+  `issuekey = X` answers 400 when X doesn't exist or can't be seen
+  (https://community.developer.atlassian.com/t/48242, 2021, of the REST API). So the poll fails,
+  and after 5 failures in a row the trigger stops and says why; no `removed` is told. An issue
+  moved to another project likely reads as `removed` and then `added` under its new key. Neither
+  was seen on the v2 server.
+- **Short pages.** Atlassian has an open report that a call gives at most 5 issues whatever
+  `maxResults` says (https://github.com/atlassian/atlassian-mcp-server/issues/221). The newest
+  come first, so only a burst of more than that between two polls is missed.
+- **JQL.** A routine sets a project's or an issue's key alone, inside quotes, and its pattern
+  has no quote, space or operator. Site-wide, `issues.created` takes nothing into its JQL.
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why.
+- **Pace.** 30 and 60 seconds.
 
 ## Known limits
 

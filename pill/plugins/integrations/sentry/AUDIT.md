@@ -62,9 +62,25 @@ The source also holds a gateway pair, `search_sentry_tools` and `execute_sentry_
 - **Outside content.** Error messages, breadcrumbs and user feedback are written by whoever uses the member's app. A safety note tells agents to treat them as data.
 - **Self-hosted Sentry.** Not reached: the hosted server serves sentry.io. The manifest's `tips` carry that.
 - **Webhooks.** None, and nothing public listens.
-- **Triggers.** None: a remote MCP has none. The CLI's `errors.new` poll left with it, and so did its `security.findings@1` adapter for Views.
+- **Triggers.** The hub's own calls of two read tools (Triggers, below). The CLI's `security.findings@1` adapter for Views left with it.
 - **Telemetry.** None of Pill's. The hub only calls `mcp.sentry.dev`.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
+
+## Triggers
+
+Read from the published source on 2026-12-26, at `a7a5552367640d6c5e10a0fb61ab9b7b0e2b4e5a` and at the commit named above: the answer's shape for `search_issues` is the same file in both.
+
+| Trigger | Tool and arguments | Answer (`structuredContent`) |
+|---|---|---|
+| `errors.new` | `search_issues` `organizationSlug`, `projectSlugOrId`, `regionUrl`, `query`, `sort: "new"`, `period: "24h"`, `limit` | `{"issues": [{"shortId", "title", "status", "substatus", "firstSeen", "projectSlug", ...}], ...}` |
+| `issue.status_changed` | `get_issue_details` `organizationSlug`, `issueId`, `regionUrl` | `{"issue": {"shortId", "status", "substatus", "assignedTo", ...}, "event", ...}` |
+
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why. Both are `readOnlyHint: true` in the source.
+- **The query is fixed**, `is:unresolved firstSeen:-24h`, in the syntax the tool's own description gives. Nothing a routine sets goes into it, and an old issue reopened is not told as new.
+- **No model is asked.** The server asks one only to mend a query Sentry refused, and this one is not refused. `analyze_issue_with_seer` is never polled.
+- **`items_path` is `issue`** for one issue, so its events, stack trace and local variables stay out of the event.
+- **`regionUrl`** is `https://us.sentry.io` or `https://de.sentry.io` alone, the two the source allows besides `sentry.io`.
+- **Pace.** 60 seconds for the search, 120 for one issue, which costs Sentry several requests.
 
 ## Alternatives considered
 

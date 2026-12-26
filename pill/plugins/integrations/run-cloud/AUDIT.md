@@ -85,7 +85,23 @@ What the guard says is added to the call's result as one more text item, so the 
 - **Data leaves the workspace.** Every call, uploaded app, Xcode project source sent for a cloud build, and screenshot goes to Run Cloud. `tips` and `safety_notes` say so, and the badge marks it closed source.
 - **Network.** `mcp.run.cloud` (the MCP server) and `api.run.cloud` (its OAuth authorization server).
   - Uploads use a short-lived signed URL that the server returns. The example has agents `PUT` the file to that URL themselves, outside this integration's hub-direct traffic. The live `create_app_upload` description says to "run the returned curl command with the local path", and nothing enforces the example over it. An agent that uses the returned curl command instead should check it is a plain `PUT` of that one file to that signed URL, and nothing else.
-- **No program, no triggers, no listener.** A remote MCP runs nothing on a node and takes no `triggers` (schema rule).
+- **No program, no listener.** A remote MCP runs nothing on a node. Its triggers are the hub's own calls of three read tools (Triggers, below).
+
+## Triggers
+
+The live `tools/list` was read again on 2026-12-26, without a sign-in (47 tools, 16 of them `readOnlyHint: true`), and each answer below on a signed-in account, nothing started or changed:
+
+| Trigger | Tool and arguments | Answer |
+|---|---|---|
+| `xcode_build.status_changed` | `get_xcode_build` `buildId` | `{"build": {"buildId", "status", "stage", "failure", "app", ...}}` |
+| `xcode_builds.status_changed` | `list_xcode_builds` `limit` (50 at most) | `{"builds": [...]}`, newest first |
+| `simulators.status_changed` | `list_simulators` `includeEnded`, `platform` | `{"simulators": [{"simulatorId", "status", "platform", "expiresAt", "releasedAt", ...}]}`, newest first |
+
+- **A poll never keeps a simulator running.** Run Cloud closes a session after 5 minutes without activity and bills it until then. It doesn't say whether `get_simulator`, which names one, counts as activity, so no trigger calls it: one simulator is followed by filtering the list on `simulatorId`. `keep_simulator_alive` isn't marked `readOnlyHint: true`, and is never polled. The hub's own guard above sees none of these calls, so a trigger is no heartbeat there either.
+- **A build that ended first.** `xcode_build.status_changed` passes on a change alone, and its first poll only takes note: a build already finished when the subscription starts is never reported (one can fail within a minute). Its description says to check it once with `get_xcode_build` after subscribing.
+- **Each state once.** Builds and simulators are known by id and `status` together, so one that leaves the list is no event.
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why.
+- **Pace.** 20 seconds for one build, 60 for the lists.
 
 ## Re-audit
 

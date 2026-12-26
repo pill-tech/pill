@@ -130,6 +130,23 @@ Results:
    | only `CORE_LOADERS_FOR_DYNACONF=""` | none | 11 | 0 |
    | neither (positive control) | `settings.local.toml`'s | 10 (`talk_list_reactions` removed) | 0 |
 
+## Triggers
+
+Read on 2026-12-26 in the pinned wheels (their SHA-256 as above), `server/talk.py`, `models/talk.py` and `nextcloud_client`'s `talk.py`:
+
+| Trigger | Tool and arguments | Answer |
+|---|---|---|
+| `messages.new` | `talk_get_messages` `token`, `thread_id`, `limit` (200 at most) | `{"results": [{"id", "actorId", "messageType", "systemMessage", "message", "threadId", ...}], "count", ...}`, newest first |
+| `rooms.activity` | `talk_list_conversations` | `{"results": [{"token", "type", "lastActivity", "unreadMessages", ...}], "total"}` |
+
+- **Nothing is marked as read.** `talk_get_messages` always asks with `setReadMarker=0`, and never waits for new messages on the server (`lookIntoFuture=0`). `talk_mark_as_read` is a tool of its own, not `readOnlyHint: true`, and never polled.
+- **A room's token** is letters and digits alone, as the server itself holds it to (`_validate_token`), so none can name another path.
+- **Talk's own messages.** Talk writes an edit, a deletion, a reaction and a vote into the room as messages of its own, `systemMessage` saying which (`message_edited`, `message_deleted`, `reaction`, `poll_voted`; https://github.com/nextcloud/spreed, `docs/chat.md`). Each may be told by `messages.new`; a filter on an empty `systemMessage` leaves what people write.
+- **`rooms.activity` watches `lastActivity`**, not the unread count, which changes when the member reads.
+- **Failures** come back as `isError: true`. An unknown thread is one on Talk 23 and later; Talk 22 gives an empty page.
+- **Where it runs.** On the machine that keeps the profile, on the same arguments, blocked flags and environment as a thread's session.
+- **Pace.** 30 and 60 seconds.
+
 ## Known gaps
 
 - **Talk must be on.** Without the Talk app for the account, the setup check fails and says so ("lists no tool talk_list_conversations"). The second tip tells members.
@@ -140,7 +157,7 @@ Results:
 ## Checks
 
 - argv only: `runtime.command` is the bare program name, and nothing runs through a shell.
-- No webhooks: no triggers, no listener (stdio only, `--transport`/`--host`/`--port` blocked), `permissions.public_webhook` absent.
+- No webhooks: the triggers poll two read tools (above), no listener (stdio only, `--transport`/`--host`/`--port` blocked), `permissions.public_webhook` absent.
 - `permissions` is omitted, as for Nextcloud Files: the server address is the member's own, so there is no fixed host list.
 - No TLS downgrades: no `*_VERIFY_SSL`, `*_INSECURE` or CA-override variable is set.
 - No artificial fences: the safety notes ask for care on sends, new rooms and invites, and nothing else.

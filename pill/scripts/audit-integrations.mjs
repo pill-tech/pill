@@ -649,7 +649,8 @@ function appdropScrubbed(patterns, sample) {
 // A hosted server whose Read-only grant must never write: its documented
 // address, read_only and standard offered (read_only first), Read-only held
 // by `enforcement`, and, where scopes hold it, exactly `readOnlyScopes` at
-// Read-only with none of `writeScopes`.
+// Read-only with none of `writeScopes`. Its triggers, if any, only ever poll
+// one of its tools that reads (`mcp_poll`).
 function hostedReadOnly(m, err, name, url, enforcement, readOnlyScopes, writeScopes) {
   if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp') err(`${name} is its own hosted MCP: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp`);
   if (m.runtime?.remote_mcp_url !== url) err(`${name} runs at ${url}, the address its documentation names and its metadata's resource`);
@@ -661,7 +662,8 @@ function hostedReadOnly(m, err, name, url, enforcement, readOnlyScopes, writeSco
   const atReadOnly = Array.isArray(scopes) ? scopes : scopes?.read_only;
   if (readOnlyScopes && !deepEqual(atReadOnly, readOnlyScopes)) err(`${name}'s Read-only asks for ${JSON.stringify(readOnlyScopes)} alone: auth.remote_mcp_oauth.scopes.read_only`);
   for (const scope of writeScopes) if ((atReadOnly ?? []).includes(scope)) err(`${name}'s Read-only never asks for ${scope}`);
-  if (m.triggers?.length) err(`${name} has no triggers: nothing listens or polls`);
+  for (const t of m.triggers ?? []) if (t.kind !== 'mcp_poll') err(`${name} runs no program and takes no webhook: trigger ${t.id} is of kind mcp_poll, never ${t.kind}`);
+  for (const why of toolTriggerProblems(m)) err(`${name}: ${why}`);
 }
 
 // Recruiting and HR hosted servers (workable/AUDIT.md, deel/AUDIT.md):
@@ -2469,6 +2471,37 @@ function toolTriggerProblems(m) {
   return out;
 }
 
+// The tools a trigger of each may poll, as its AUDIT.md (Triggers) read them: by name, by argument and by the shape of
+// the answer. `holds` says what else that audit rests on. None (`tools: []`): why nothing there can be polled yet.
+const AUDITED_POLLS = {
+  'dev.pill.linear': { tools: ['list_issues', 'get_issue', 'list_comments'] },
+  'dev.pill.sentry': { tools: ['search_issues', 'get_issue_details'] },
+  'dev.pill.jira': { tools: ['searchJiraIssuesUsingJql'], holds: (t) => t.items_path === 'issues.nodes' || 'reads its issues at items_path "issues.nodes"' },
+  // One tool reads all of Stripe: only its event list is polled.
+  'dev.pill.stripe': { tools: ['stripe_api_read'], holds: (t) => t.tool_args?.stripe_api_operation_id === 'GetEvents' || 'reads the event list alone: tool_args.stripe_api_operation_id "GetEvents"' },
+  'dev.pill.todoist': { tools: ['find-activity'] },
+  // get_simulator names a simulator, which may count as using it: a poll must keep none running (and billed).
+  'dev.pill.run-cloud': { tools: ['get_xcode_build', 'list_xcode_builds', 'list_simulators'] },
+  // Slack answers with one text for all the messages, so there is no list of them to read.
+  'dev.pill.slack': { tools: ['slack_read_channel', 'slack_read_thread'], holds: (t) => (deepEqual(t.diff_fields, ['messages']) && !t.items_path) || 'watches the one text Slack answers with: diff_fields ["messages"], no items_path' },
+  'dev.pill.whoop': { tools: ['get_recovery_collection', 'get_sleep_collection', 'get_workout_collection'], holds: (t) => t.poll_interval_secs >= 900 || 'polls every 900 s at most: WHOOP scores a few things a day' },
+  // Its errors come back as ordinary answers, and it reads a private API whose limits nobody knows.
+  'dev.pill.inbody': { tools: ['list_scans'], holds: (t) => (t.error_field === 'message' && t.poll_interval_secs >= 21600) || 'says how a failure reads (error_field "message") and polls every 21600 s at most' },
+  'dev.pill.nextcloud-talk': { tools: ['talk_get_messages', 'talk_list_conversations'] },
+  'dev.pill.datadog': { tools: [], why: 'its tools answer in tagged tables, not JSON' },
+  'dev.pill.confluence': { tools: [], why: 'its search says when a page was edited only in words ("about 4 hours ago")' },
+};
+
+function auditedPollProblems(m) {
+  const audited = AUDITED_POLLS[m.id];
+  if (!audited) return [];
+  return (m.triggers ?? []).flatMap((t) => {
+    if (!audited.tools.includes(t.tool_name)) return [`trigger ${t.id} polls ${t.tool_name}, which AUDIT.md does not audit: ${audited.tools.join(', ') || `none can be polled yet, as ${audited.why}`}`];
+    const held = audited.holds?.(t) ?? true;
+    return held === true ? [] : [`trigger ${t.id} ${held}`];
+  });
+}
+
 /** How many of the manifests offer triggers, have none on purpose, or have not said, and which those are. */
 function triggerCoverage(list) {
   const by = { declared: [], none: [], unsaid: [] };
@@ -2537,6 +2570,7 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
   }
   for (const t of manifest.triggers ?? []) if (!['poll', 'stream', 'mcp_poll'].includes(t.kind)) err(`trigger ${t.id} is ${t.kind}: only poll, stream or mcp_poll (never a webhook)`);
   for (const why of toolTriggerProblems(manifest)) err(why);
+  for (const why of auditedPollProblems(manifest)) err(why);
   for (const why of triggersPolicyProblems(manifest)) err(why);
   if (manifest.permissions?.public_webhook === true) err('permissions.public_webhook is true');
   for (const why of remoteKeyProblems(manifest, audit)) err(why);
@@ -5052,7 +5086,7 @@ async function selfTest() {
       ['Standard writing webhooks', 'never webhooks, members or groups', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push('webhooks_write'); }],
       ['with an Admin level', 'capability_tiers', (m) => { m.runtime.capability_tiers.push('admin'); }],
       ['reaching another host', 'permissions.network', (m) => { m.permissions.network.push('example.com'); }],
-      ['with a trigger', 'no triggers', (m) => { m.triggers = [{ id: 'conversations.new' }]; }],
+      ['with a trigger that runs a command', 'never poll', (m) => { m.triggers = [{ kind: 'poll', id: 'conversations.new', command_args: ['x'] }]; }],
     ]) {
       const m = copy();
       weaken(m);
@@ -5500,6 +5534,42 @@ async function selfTest() {
       ok(errs(m).length === 0 && toolTriggerProblems(m).length === 0, `${folder}'s shipped triggers pass (${[...errs(m), ...toolTriggerProblems(m)].join('; ')})`);
       for (const t of m.triggers) mutate(t);
       ok(errs(m).some((why) => why.includes(words)), `${folder}'s rule catches it: ${words}`);
+    }
+    // Hosted servers held to Read-only: a trigger of theirs polls a tool that reads, and is nothing else.
+    const read = (folder) => JSON.parse(readFileSync(join(ROOT, folder, 'pill-plugin.json'), 'utf8'));
+    const policy = (m) => { const got = []; POLICIES[m.id](m, (why) => got.push(why)); return got; };
+    for (const folder of ['linear', 'sentry', 'stripe', 'todoist', 'datadog', 'posthog', 'neon', 'supabase']) {
+      ok(policy(read(folder)).length === 0, `${folder} passes as shipped (${policy(read(folder)).join('; ')})`);
+      const polled = { ...read(folder), triggers: [ask] };
+      ok(policy(polled).length === 0, `${folder} may poll a tool that reads (${policy(polled).join('; ')})`);
+      for (const [what, trigger, words] of [
+        ['a poll of a command', { ...poll, command_args: ['x'] }, 'never poll'],
+        ['a stream', { ...poll, kind: 'stream', command_args: ['x'] }, 'never stream'],
+        ['a webhook', { ...poll, kind: 'webhook' }, 'never webhook'],
+        ['a tool that writes', { ...ask, tool_name: 'create_item' }, 'changes something'],
+        ['a command beside the tool', { ...ask, command_args: ['x'] }, 'takes no command_args'],
+        ['a loose string within a text', { ...ask, tool_args: { q: 'from:{param:q}' } }, 'needs a pattern'],
+      ]) ok(policy({ ...read(folder), triggers: [trigger] }).some((why) => why.includes(words)), `${folder}: ${what} is caught`);
+    }
+    // Each polls only what its AUDIT.md read.
+    for (const [id, audited] of Object.entries(AUDITED_POLLS)) {
+      const m = read(id.slice('dev.pill.'.length));
+      ok(m.id === id && auditedPollProblems(m).length === 0, `${id}'s triggers poll what was audited (${auditedPollProblems(m).join('; ')})`);
+      ok(Boolean(m.triggers?.length) === Boolean(audited.tools.length), `${id} has triggers just where a tool was audited`);
+      ok(auditedPollProblems({ id, triggers: [ask] }).some((why) => why.includes('does not audit')), `${id}: another tool is caught`);
+    }
+    ok(auditedPollProblems({ id: 'dev.pill.run-cloud', triggers: [{ ...ask, tool_name: 'keep_simulator_alive' }, { ...ask, tool_name: 'get_simulator' }] }).length === 2, 'Run Cloud is never polled in a way that keeps a simulator');
+    for (const [folder, mutate, words] of [
+      ['stripe', (t) => { t.tool_args.stripe_api_operation_id = 'GetCustomers'; }, 'the event list alone'],
+      ['jira', (t) => { t.items_path = 'data'; }, 'issues.nodes'],
+      ['slack', (t) => { t.items_path = 'messages'; }, 'the one text'],
+      ['whoop', (t) => { t.poll_interval_secs = 60; }, 'every 900 s'],
+      ['inbody', (t) => { delete t.error_field; }, 'how a failure reads'],
+      ['inbody', (t) => { t.poll_interval_secs = 3600; }, 'every 21600 s'],
+    ]) {
+      const m = read(folder);
+      for (const t of m.triggers) mutate(t);
+      ok(auditedPollProblems(m).some((why) => why.includes(words)), `${folder}'s audit catches it: ${words}`);
     }
     const uber = JSON.parse(readFileSync(join(ROOT, 'uber', 'pill-plugin.json'), 'utf8'));
     const uberErrors = (m) => { const out = []; POLICIES['dev.pill.uber'](m, (why) => out.push(why)); return out; };

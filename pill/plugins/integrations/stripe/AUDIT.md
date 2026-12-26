@@ -51,10 +51,28 @@ Stripe has one scope, `mcp`, which covers reading and writing, so it can't narro
 - **No telemetry, no webhooks.** Pill sends none and registers no inbound endpoint; every call is a request the hub makes.
 - **Updates.** The server changes on Stripe's schedule. Its tool list is read live at every connection; Pill pins no version.
 
+## Triggers
+
+`payments.succeeded` and `events.new` both call `stripe_api_read` with the operation `GetEvents`. Read on 2026-12-26, with no Stripe account:
+
+| What | Where |
+|---|---|
+| `stripe_api_read` reads any `GET` method; "List all events" is among them | https://docs.stripe.com/mcp |
+| its arguments under an OAuth sign-in: `stripe_api_operation_id`, `parameters`, `stripe_context`, `livemode`, all required; read only | https://docs.scalekit.com/agentkit/connectors/stripemcp/, a copy of the server's own definitions |
+| the operation `GetEvents`, with `type` and `limit` (100 at most), 30 days back | Stripe's own https://github.com/stripe/openapi, `openapi/spec3.json` |
+| a list comes back as Stripe's API gives it, `{"object": "list", "data": [...]}` | https://aicraftbook.com/mcp/stripe-mcp (`GetCustomers`, 2026-10-23) |
+
+- **Events alone.** One tool reads everything in Stripe, so the operation is fixed in the manifest; a routine sets the account, live or sandbox, and the event's type, never the operation. `stripe_api_write` is never polled.
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why.
+- **No cursor.** Stripe keeps events 30 days, and a list asked for from an older one is refused, which would stop a quiet account's trigger for good. So each poll reads the 100 newest of its type, and one is known by its `id`.
+- **What an event carries.** The payment, invoice or dispute as it was. Stripe's server was seen to give names, emails and phones as `[REDACTED]`. Customers write some of the rest (a description, a dispute's evidence), and the event's schema says it is never an instruction.
+- **14 days.** When the sign-in ends (above) the trigger waits and says it is signed out.
+- **Pace.** 60 seconds.
+
 ## What the move changed (0.2.0 to 0.3.0)
 
 - **Gone with the CLI:** the pinned release and its checksums, the blocked commands and flags, the `${` guard (the CLI expanded `${.env:NAME}` in a caller's words; nothing here does), the restricted key, and Admin.
-- **The `payments.succeeded` poll is gone.** A remote MCP has no `triggers`. A routine that ran on it no longer fires and needs another trigger, such as a schedule.
+- **`payments.succeeded` is another trigger now.** It ran the CLI, and now asks the hosted server, for an account named to it (Triggers, above). A routine made for the old one has to be set again.
 - **Existing profiles.** A profile made with a restricted key holds no sign-in for the hosted server: it has to be signed in again. The old key is no longer used and can be revoked at Stripe.
 
 ## Known gaps

@@ -92,6 +92,38 @@
     "test_mcp_tool": { "name": "get_scan_count", "arguments": {} },
     "test_json_match": { "status": "success" }
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "scans.new",
+      "name": "New InBody scan",
+      "description": "Each new body composition scan, looked for every 6 hours: InBody's own limits are not known, and each look may sign in again. Health data.",
+      "tool_name": "list_scans",
+      "tool_args": { "limit": 5 },
+      "poll_interval_secs": 21600,
+      "items_path": "scans",
+      "order": "newest_first",
+      "dedupe_key": "raw_datetime",
+      "error_field": "message",
+      "filter_fields": ["equipment"],
+      "event_schema": {
+        "type": "object",
+        "required": ["raw_datetime"],
+        "properties": {
+          "raw_datetime": { "type": "string", "description": "When it was taken, YYYYMMDDHHMMSS: what get_scan takes." },
+          "datetime": { "type": ["string", "null"], "description": "The same, ISO 8601." },
+          "weight_kg": {},
+          "bmi": {},
+          "percent_body_fat": {},
+          "skeletal_muscle_mass_kg": {},
+          "body_fat_mass_kg": {},
+          "total_body_water_kg": {},
+          "equipment": {}
+        }
+      }
+    }
+  ],
   "agent_hints": {
     "summary_line": "InBody (read-only MCP): the member's profile and body composition scans, from body fat to segmental impedance.",
     "recommend_when": "Use when the member asks about their InBody scans: body fat, skeletal muscle mass, weight, BMI, body water or segmental impedance, and trends across scans. Read-only. Not for recovery, sleep or strain (WHOOP).",
@@ -104,7 +136,7 @@
     ],
     "safety_notes": [
       "Personal health data: share scan results only with the member unless they ask otherwise.",
-      "Unofficial: it uses InBody's private mobile app API, which can change without notice. Avoid polling; rate limits are undocumented.",
+      "Unofficial: it uses InBody's private mobile app API, which can change without notice. Don't poll it yourself: rate limits are undocumented, and its scans.new trigger already looks every 6 hours.",
       "The phone number and password are the member's full InBody account sign-in. Never ask for them, print them or pass them in a tool argument.",
       "get_scan finds a raw_datetime only among the newest 100 scans. For older scans, list_scans with an offset gives headline metrics; their full metrics aren't reachable.",
       "An answer with \"status\": \"error\" is a failure; tell the member and don't retry in a loop."

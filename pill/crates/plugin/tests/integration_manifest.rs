@@ -9338,7 +9338,8 @@ fn linear_sentry_and_supabase_sign_in_to_their_vendors_hosted_servers() {
         assert!(!runtime.capability_tiers.contains(&Admin), "{folder}");
         assert!(runtime.command.is_none() && m.binary_name.is_none(), "{folder}: no program");
         assert_eq!(m.upstream_repo.as_deref(), source, "{folder}: its server's source, where its vendor publishes it");
-        assert!(m.triggers.is_empty() && m.provides.is_empty() && m.adapters.is_empty(), "{folder}: no poll and no CLI adapter left");
+        only_polls_tools(folder, m, folder != "supabase");
+        assert!(m.provides.is_empty() && m.adapters.is_empty(), "{folder}: no CLI adapter left");
         assert_eq!(m.remote_mcp_url(None, &BTreeMap::new()).unwrap(), url, "{folder}");
         assert_eq!(m.permissions.network, strings(network), "{folder}: its server and its authorization server alone");
 
@@ -9429,6 +9430,18 @@ fn a_kept_profiles_ports_stay_and_a_secrets_name_never_does() {
 /// sits in Everyday & Personal but is a public places API under a key.)
 const PERSONAL: [&str; 11] = ["emails", "vdirsyncer", "wacli", "imessage", "slack", "whoop", "inbody", "uber", "bitwarden", "openbao", "stripe-link"];
 
+/// A hosted server's triggers, there being any just where `some`: each polls
+/// one of its tools (`mcp_poll`) and runs no command, so none is a CLI's left
+/// over, a stream or a webhook (`mcp_triggers_w2b.rs` holds what each polls).
+fn only_polls_tools(folder: &str, manifest: &IntegrationManifest, some: bool) {
+    assert_eq!(!manifest.triggers.is_empty(), some, "{folder}: triggers");
+    for trigger in &manifest.triggers {
+        assert_eq!(trigger.kind, TriggerKind::McpPoll, "{folder}: {}", trigger.id);
+        assert!(trigger.command_args.is_empty() && trigger.empty_exit.is_none() && trigger.tool_name.is_some(), "{folder}: {} calls a tool and runs nothing", trigger.id);
+    }
+    assert_eq!(raw_manifest(folder)["permissions"]["public_webhook"], Value::Null, "{folder}: no webhook");
+}
+
 /// CLIs under a pasted key until 0.3.0, their vendors' own hosted servers
 /// since (`waves/active` #57531): nothing runs on a machine, no key is kept,
 /// and each one's Read-only is held as its audit says. PostHog's came with
@@ -9454,7 +9467,8 @@ fn the_five_moved_to_hosted_servers_sign_in_with_oauth_and_run_nothing() {
         assert_eq!((runtime.mode, runtime.execution_locality), (integ::RuntimeMode::RemoteMcp, integ::ExecutionLocality::HubDirect), "{folder}");
         assert_eq!(raw_manifest(folder)["runtime"]["remote_mcp_url"], json!(url), "{folder}");
         assert_eq!(runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard], "{folder}");
-        assert!(manifest.binary_name.is_none() && runtime.command.is_none() && manifest.triggers.is_empty(), "{folder}: no program and no trigger");
+        assert!(manifest.binary_name.is_none() && runtime.command.is_none(), "{folder}: no program");
+        only_polls_tools(folder, manifest, matches!(folder, "stripe" | "todoist"));
         assert_eq!(manifest.auth.flow, Some(integ::AuthFlow::RemoteMcpOauth), "{folder}");
         assert!(manifest.secret_envs().is_empty() && manifest.auth.secrets.is_empty(), "{folder}: no key is asked for");
         assert!(manifest.permissions.network.iter().all(|host| !host.contains('*')), "{folder}: each host named whole");
@@ -10175,7 +10189,8 @@ fn jira_and_confluence_are_atlassians_hosted_server() {
         writes.as_array_mut().unwrap().push(json!(format!("write:{folder}:agent-interface")));
         assert_eq!(shipped_raw(folder)["auth"]["remote_mcp_oauth"]["scopes"], json!({ "read_only": reads, "standard": writes }), "{folder}: its own product's scopes, never to delete or manage");
 
-        assert!(manifest.binary_name.is_none() && manifest.upstream_repo.is_none() && runtime.command.is_none() && manifest.triggers.is_empty(), "{folder}: no CLI left");
+        assert!(manifest.binary_name.is_none() && manifest.upstream_repo.is_none() && runtime.command.is_none(), "{folder}: no CLI left");
+        only_polls_tools(folder, manifest, folder == "jira");
         assert!(runtime.blocked_flags.is_empty() && runtime.blocked_subcommands.is_empty() && runtime.tier_runtime.is_none(), "{folder}: no CLI left");
     }
 }

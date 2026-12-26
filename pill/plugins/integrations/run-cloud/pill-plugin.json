@@ -61,6 +61,120 @@
       "read_only_enforcement": "both"
     }
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "xcode_build.status_changed",
+      "name": "An Xcode build moving on or done",
+      "description": "One Xcode build, followed: its status (uploading, queued, running, succeeded, failed, cancelled) and stage. Passes on a change alone: a build already finished when the subscription starts is never reported, so check it once with get_xcode_build after subscribing.",
+      "tool_name": "get_xcode_build",
+      "tool_args": { "buildId": "{param:build}" },
+      "params": {
+        "build": {
+          "type": "string",
+          "description": "The buildId, as start_xcode_build gives it",
+          "required": true,
+          "pattern": "xcb_[A-Za-z0-9]{8,64}",
+          "max_len": 68
+        }
+      },
+      "poll_interval_secs": 20,
+      "items_path": "build",
+      "diff_fields": ["status", "stage"],
+      "filter_fields": ["changed_fields", "current.status", "previous.status", "current.stage"],
+      "event_schema": {
+        "type": "object",
+        "required": ["change", "previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "const": "changed" },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before: status, stage." },
+          "current": { "type": "object", "description": "The same fields now." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": "object",
+            "properties": {
+              "buildId": { "type": "string" },
+              "status": { "type": "string", "description": "uploading, queued, running, succeeded, failed or cancelled." },
+              "stage": { "type": ["string", "null"] },
+              "mode": { "type": "string" },
+              "app": {
+                "type": ["object", "null"],
+                "properties": { "name": { "type": "string" }, "version": { "type": "string" }, "build": { "type": "string" } },
+                "description": "Known once it is built."
+              },
+              "failure": { "type": ["object", "null"], "description": "Why it failed, at which stage, and a suggested fix." },
+              "createdAt": { "type": "string" },
+              "startedAt": { "type": ["string", "null"] },
+              "completedAt": { "type": ["string", "null"] }
+            },
+            "description": "The build."
+          }
+        }
+      }
+    },
+    {
+      "kind": "mcp_poll",
+      "id": "xcode_builds.status_changed",
+      "name": "Any Xcode build starting or done",
+      "description": "Each state a build of the organization is seen in, whoever started it: filter on `status` for `succeeded` or `failed`. Read from the 20 newest.",
+      "tool_name": "list_xcode_builds",
+      "tool_args": { "limit": 20 },
+      "poll_interval_secs": 60,
+      "items_path": "builds",
+      "order": "newest_first",
+      "dedupe_key": "buildId+status",
+      "filter_fields": ["status", "buildId", "app.name", "mode"],
+      "event_schema": {
+        "type": "object",
+        "required": ["buildId", "status"],
+        "properties": {
+          "buildId": { "type": "string" },
+          "status": { "type": "string", "description": "uploading, queued, running, succeeded, failed or cancelled." },
+          "stage": { "type": ["string", "null"] },
+          "mode": { "type": "string" },
+          "app": {
+            "type": ["object", "null"],
+            "properties": { "name": { "type": "string" }, "version": { "type": "string" }, "build": { "type": "string" } },
+            "description": "Known once it is built."
+          },
+          "failure": { "type": ["object", "null"], "description": "Why it failed, at which stage, and a suggested fix." },
+          "createdAt": { "type": "string" },
+          "startedAt": { "type": ["string", "null"] },
+          "completedAt": { "type": ["string", "null"] }
+        }
+      }
+    },
+    {
+      "kind": "mcp_poll",
+      "id": "simulators.status_changed",
+      "name": "A simulator starting or ending",
+      "description": "Each state a simulator or emulator of the organization is seen in, `released` once it ends. For one, filter on `simulatorId`. It reads the list alone, so it never keeps a simulator running.",
+      "tool_name": "list_simulators",
+      "tool_args": { "includeEnded": true, "platform": "{param:platform}" },
+      "params": { "platform": { "type": "string", "description": "ios or android alone", "pattern": "ios|android", "max_len": 7 } },
+      "poll_interval_secs": 60,
+      "items_path": "simulators",
+      "order": "newest_first",
+      "dedupe_key": "simulatorId+status",
+      "filter_fields": ["status", "simulatorId", "platform", "model"],
+      "event_schema": {
+        "type": "object",
+        "required": ["simulatorId", "status"],
+        "properties": {
+          "simulatorId": { "type": "string" },
+          "status": { "type": "string" },
+          "platform": { "enum": ["ios", "android"] },
+          "model": { "type": "string" },
+          "displayName": { "type": "string" },
+          "createdAt": { "type": "string" },
+          "expiresAt": { "type": "string" },
+          "releasedAt": { "type": ["string", "null"] },
+          "tags": { "type": "object" }
+        }
+      }
+    }
+  ],
   "agent_hints": {
     "summary_line": "Run Cloud: start iOS simulators and Android emulators, install apps, tap, type, screenshot and build Xcode projects.",
     "recommend_when": "Use for mobile app testing in the cloud: start iOS simulators or Android emulators, install builds, tap, type and screenshot screens, and build Xcode projects remotely. Not for testing web pages (Playwright).",

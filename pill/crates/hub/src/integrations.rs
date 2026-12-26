@@ -11394,7 +11394,7 @@ mod tests {
 
             assert!(matches!(plan_install(entry).unwrap().step, InstallStep::Remote), "{id}: nothing to install");
             assert_eq!(site_probe(entry, None), Ok(None), "{id}: no site's check");
-            assert!(entry.manifest.triggers.is_empty(), "{id}: a hosted server takes no triggers");
+            assert!(entry.manifest.triggers.iter().all(|t| t.kind == pill_plugin::integration::TriggerKind::McpPoll), "{id}: a hosted server's triggers only ever poll a tool");
         }
     }
 

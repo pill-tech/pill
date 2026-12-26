@@ -74,10 +74,20 @@ Datadog has one scope, `mcp_all`, which covers reading and writing, so it can't 
 - **No telemetry, no webhooks.** Pill sends none and registers no inbound endpoint; every call is a request the hub makes.
 - **Updates.** The server changes on Datadog's schedule. Its tool list is read live at every connection; Pill pins no version.
 
+## Triggers
+
+None yet. Read on 2026-12-26, with no Datadog account:
+
+- **The tools are there.** Datadog documents `search_datadog_events` (monitor alerts among them) and `search_datadog_monitors`, both in the default toolset (https://docs.datadoghq.com/mcp_server/tools/).
+- **Their answers can't be read.** A trigger needs JSON. A recorded `search_datadog_logs` answer is a `<METADATA>` block and then a table inside `<TSV_DATA>` tags, made for a model to read (https://zenn.dev/ryomiyake/articles/datadog-mcp-server-field-test, 2026-09), and Datadog's change log (https://github.com/datadog-labs/mcp-server) speaks of TSV and YAML answers too. None of an event or a monitor search in JSON was found.
+- **One argument is unknown.** Both tools require a `telemetry` object, and no source says what goes in it.
+
+To add them: sign in, read `tools/list` for `telemetry`, `readOnlyHint` and any `outputSchema`, and one answer of each tool.
+
 ## What the move changed (0.2.0 to 0.3.0)
 
 - **Gone with the CLI:** the pinned release and its checksums, the blocked commands and flags, both keys, and Admin.
-- **The `alerts.triggered` poll is gone.** A remote MCP has no `triggers`. A routine that ran on it no longer fires and needs another trigger, such as a schedule.
+- **The `alerts.triggered` poll is gone**, with nothing in its place yet (Triggers, above). A routine that ran on it no longer fires and needs another trigger, such as a schedule.
 - **US1-FED is no longer offered**; UK1 and AP2 are new.
 - **Existing profiles.** A profile made with an API key and an application key holds no sign-in for the hosted server: it has to be signed in again. The old key is no longer used and can be revoked at Datadog.
 

@@ -48,6 +48,17 @@ Held twice. A Read-only profile asks for `data:read` alone, which Todoist docume
 - **No telemetry, no webhooks.** Pill sends none and registers no inbound endpoint; every call is a request the hub makes.
 - **Updates.** The server changes on Todoist's schedule. Its tool list is read live at every connection; Pill pins no version.
 
+## Triggers
+
+`tasks.changed` calls `find-activity`, Todoist's activity log. Read on 2026-12-26 from the published source (https://github.com/todoist/todoist-mcp at `66f63139e2efaf5a36d42d0b281fe06a4e518fc9`, `src/tools/find-activity.ts`) and Todoist's API reference:
+
+- **Arguments:** `objectType` (`task`), `eventType`, `projectId`, `limit` (100 at most).
+- **Answer** (`structuredContent`): `{"events": [{"id", "objectId", "eventType", "eventDate", "parentProjectId", "initiatorId", "extraData"}], "hasMore", ...}`. Newest first, which the reference doesn't say and https://github.com/activepieces/activepieces/pull/17980 saw on a live account.
+- **The log, not the task list.** `find-tasks` gives a page of open tasks: past 100, and whenever one is completed, tasks would come and go from it with nothing done to them. The log has each change once, with its own `id`.
+- **What it logs:** a task added, completed, uncompleted, deleted or moved, and changes to its text, description, due date and assignee. No label or priority alone. How far back it goes depends on the member's plan, which a poll of the newest doesn't need.
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why. It is `readOnlyHint: true` in the source.
+- **Pace.** 60 seconds.
+
 ## What the move changed (0.2.0 to 0.3.0)
 
 - **Gone with the CLI:** the npm install, the blocked commands, the API token, and Admin.

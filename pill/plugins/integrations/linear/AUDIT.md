@@ -45,9 +45,28 @@ Before version 0.3.0 this built-in ran the community `schpet/linear-cli` with a 
 - **Where it runs.** `hub_direct`: the hub calls Linear itself. No program runs on any node, and nothing listens.
 - **Data.** Whatever an agent reads or writes goes through Linear's servers. The first safety note tells agents so, and the manifest's `tips` carry it for the member.
 - **Webhooks.** None: Linear's webhooks aren't used, and nothing public listens.
-- **Triggers.** None: a remote MCP has none. The CLI's `issues.created` poll left with it, and so did its `work.items@1` adapter for Views.
+- **Triggers.** The hub's own calls of three read tools (Triggers, below). The CLI's `work.items@1` adapter for Views left with it.
 - **Telemetry.** None of Pill's. The hub only calls `mcp.linear.app`.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
+
+## Triggers
+
+Linear's documentation doesn't list its tools, so names, arguments and answers were read on 2026-12-26 from copies of the live `tools/list` and from answers others recorded. No Linear account was used.
+
+| Trigger | Tool and arguments | Answer |
+|---|---|---|
+| `issues.created` | `list_issues` `orderBy: "createdAt"`, `createdAt: "-P1D"`, `limit`, `team`, `assignee` | `{"issues": [{"id": "ENG-1", "uuid", "title", "status", "statusType", "createdAt", "updatedAt", ...}], "hasNextPage"}`, newest first |
+| `issues.updated` | the same, `orderBy: "updatedAt"`, `updatedAt: "-P1D"` | the same |
+| `issue.changed` | `get_issue` `id` | one issue, not wrapped |
+| `issue.comment_added` | `list_comments` `issueId`, `orderBy`, `limit` | `{"comments": [{"id", "body", "createdAt", ...}]}` |
+
+- **Names and arguments:** https://docs.scalekit.com/agentkit/connectors/linearmcp/, a copy of the server's own definitions, each of the three marked read only.
+- **Answers:** https://aicraftbook.com/mcp/linear-mcp (server 1.0.2, 2026-10-23: `get_issue` and `list_comments`, as JSON in a text) and https://terraincognita.hashnode.dev/the-return-of-the-cli (2026-12-16: `list_issues`, one issue of it whole).
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why.
+- **The last day alone.** `createdAt` and `updatedAt` take a date or a duration back (`-P1D`), and give what is newer. Without them an old issue would come into the page as another left it, or as it was assigned to the person asked for, and be told as new. So `issues.created` never tells an old issue assigned to someone; `issues.updated` does. More than 50 in a day still leaves the older of them out of the page.
+- **Known by `id`**, the identifier (`ENG-1`), which every recorded answer has. An issue moved to another team gets a new one, so `issues.created` tells it again.
+- **A team or person Linear can't find** gives an empty list, not an error: the trigger then waits and says nothing. So `team` takes a key or an id alone, and `assignee` takes `me` or an id.
+- **Pace.** 30 and 60 seconds. 48 issues came to 48 KB, and an API key was seen to have 2,500 requests an hour. The allowance of an OAuth sign-in wasn't seen; told to wait, the trigger waits.
 
 ## Alternatives considered
 

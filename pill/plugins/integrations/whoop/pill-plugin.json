@@ -112,6 +112,109 @@
       "doctor"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "recovery.scored",
+      "name": "Recovery scored",
+      "description": "The recovery of each sleep, once as it waits for its score and once as it has it: filter on `score_state` for `SCORED`. WHOOP scores it after the member wakes. Health data.",
+      "tool_name": "get_recovery_collection",
+      "tool_args": { "limit": 10 },
+      "poll_interval_secs": 900,
+      "items_path": "records",
+      "order": "newest_first",
+      "dedupe_key": "cycle_id+score_state",
+      "filter_fields": ["score_state", "score.recovery_score"],
+      "event_schema": {
+        "type": "object",
+        "required": ["cycle_id", "score_state"],
+        "properties": {
+          "cycle_id": { "type": "integer" },
+          "sleep_id": { "type": "string" },
+          "user_id": { "type": "integer" },
+          "created_at": { "type": "string" },
+          "updated_at": { "type": "string" },
+          "score_state": { "enum": ["SCORED", "PENDING_SCORE", "UNSCORABLE"], "description": "Scores are there once it is SCORED." },
+          "score": {
+            "type": ["object", "null"],
+            "properties": {
+              "recovery_score": { "type": ["number", "null"], "description": "0 to 100." },
+              "resting_heart_rate": { "type": ["number", "null"] },
+              "hrv_rmssd_milli": { "type": ["number", "null"] },
+              "spo2_percentage": { "type": ["number", "null"] },
+              "skin_temp_celsius": { "type": ["number", "null"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "mcp_poll",
+      "id": "sleep.scored",
+      "name": "Sleep scored",
+      "description": "Each sleep and nap, once as it waits for its score and once as it has it: filter on `score_state` and `nap`. Health data.",
+      "tool_name": "get_sleep_collection",
+      "tool_args": { "limit": 10 },
+      "poll_interval_secs": 900,
+      "items_path": "records",
+      "order": "newest_first",
+      "dedupe_key": "id+score_state",
+      "filter_fields": ["score_state", "nap", "score.sleep_performance_percentage"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "score_state"],
+        "properties": {
+          "id": { "type": "string" },
+          "cycle_id": { "type": "integer" },
+          "user_id": { "type": "integer" },
+          "created_at": { "type": "string" },
+          "updated_at": { "type": "string" },
+          "score_state": { "enum": ["SCORED", "PENDING_SCORE", "UNSCORABLE"], "description": "Scores are there once it is SCORED." },
+          "start": { "type": "string" },
+          "end": { "type": "string" },
+          "nap": { "type": "boolean" },
+          "score": { "type": ["object", "null"], "properties": { "sleep_performance_percentage": { "type": ["number", "null"], "description": "0 to 100." } } }
+        }
+      }
+    },
+    {
+      "kind": "mcp_poll",
+      "id": "workouts.new",
+      "name": "New workout",
+      "description": "Each workout WHOOP records, once. Its scores may come later (`score_state`). Health data.",
+      "tool_name": "get_workout_collection",
+      "tool_args": { "limit": 10 },
+      "poll_interval_secs": 900,
+      "items_path": "records",
+      "order": "newest_first",
+      "dedupe_key": "id",
+      "filter_fields": ["sport_name", "score_state", "score.strain"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" },
+          "user_id": { "type": "integer" },
+          "created_at": { "type": "string" },
+          "updated_at": { "type": "string" },
+          "score_state": { "enum": ["SCORED", "PENDING_SCORE", "UNSCORABLE"], "description": "Scores are there once it is SCORED." },
+          "sport_name": { "type": "string" },
+          "start": { "type": "string" },
+          "end": { "type": "string" },
+          "score": {
+            "type": ["object", "null"],
+            "properties": {
+              "strain": { "type": ["number", "null"] },
+              "average_heart_rate": { "type": ["number", "null"] },
+              "max_heart_rate": { "type": ["number", "null"] },
+              "kilojoule": { "type": ["number", "null"] }
+            }
+          }
+        }
+      }
+    }
+  ],
   "agent_hints": {
     "summary_line": "WHOOP (read-only MCP): today's recovery, sleep, strain, HRV, workouts, trends and period comparisons.",
     "recommend_when": "Use for the member's WHOOP health data: today's recovery, sleep, strain, HRV and resting heart rate, workouts, trends and period comparisons; read-only. Not medical advice.",

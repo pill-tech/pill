@@ -59,8 +59,8 @@ offered. No scope of Jira, or of any other Atlassian app, is asked for.
   Atlassian. `agent_hints.safety_notes` say so, and the tier badge marks it closed
   source.
 - **Network.** `mcp.atlassian.com` and its sign-in host `auth.atlassian.com`.
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and
-  takes no `triggers`. Nothing here opens a listener.
+- **No program, no webhooks.** A remote MCP runs nothing on a node, and nothing polls
+  it yet (Triggers, below). Nothing here opens a listener.
 - **Write actions.** Creating and editing pages, and changing who can see them, reaches everyone who
   reads them; a few tools spend the organization's Rovo credits. The safety notes ask for the member's
   confirmation first.
@@ -82,6 +82,26 @@ offered. No scope of Jira, or of any other Atlassian app, is asked for.
     sign-in is kept, they are cleared from the profile.
 - **No local files.** The CLI's `export --dest` and `attachments --download` wrote
   files on the node; the hosted server returns links and text instead.
+
+## Triggers
+
+None yet. Read on 2026-12-26, with no Atlassian account:
+
+- **The tool is there.** `searchConfluence` takes `cloudId`, `cql`, `limit` and `cursor`, is
+  listed outright (Primary), and is under `search:confluence:agent-interface`, a scope Read-only has
+  (https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/,
+  https://github.com/DataDog/datadog-agent/pull/62854).
+- **An edit can't be told from the last one.** Atlassian's own notes say its results carry
+  `lastModified` only in words ("about 4 hours ago") and that `expand` is ignored
+  (https://github.com/atlassian/atlassian-mcp-server,
+  `skills/teamwork-graph-context/references/tool-reference.md`). The words change by themselves,
+  and no version comes with them.
+- **The tool that has exact dates**, `listConfluenceContentVersions`, is reached only through
+  `executeRead`, whose name says it runs what it is given, and a trigger calls no such tool.
+- **Where the results are** in the answer (the name of the list) is in no source found, so a
+  trigger for new pages, which would need no date, waits for that alone.
+
+To add them: sign in and read one answer of `searchConfluence`.
 
 ## Known limits
 
