@@ -12,6 +12,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
+import { CITE_BOX, CITE_DEVICES, THREE_LINES, citeFaults, keysDown, keysUp, openCiteBox, openCiteFromSystem, openOn, typeComment } from "./cite-popover-lib.mjs";
+import { stage } from "./dictation-inputs-lib.mjs";
+import { nativeApp } from "./selection-menu-lib.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -97,9 +100,17 @@ test("source: no blur trap, one shared editor (a quote's popover and a file's no
   assert.match(sm, /closest\("input, textarea"\)/, "a press in the field keeps its caret");
   assert.match(sm, /Math\.max\(EDGE, Math\.min\(p\.below \? p\.y : p\.foot \+ 8, window\.innerHeight - EDGE - CITE_TALLEST\)\)/, "the cite box below a tall selection is held whole on the screen (m1)");
   assert.match(SRC("thread/NoteEditCard.tsx"), /if \(closed\) return;\n\s*if \(words\(\) !== original && keepable\(words\(\)\)\) save\("flush"\);/, "a flush judges against what it opened with (P1-A, m4)");
+  assert.match(sm, /queueMicrotask\(\(\) => \{\n\s*if \(!field\) return;\n\s*growField\(field, CITE_FIELD_MOST\);\n\s*field\.focus\(\);/, "the cite's comment is measured as it opens");
+  assert.match(sm, /aria-label="Cancel" title="Cancel" disabled=\{voice\.on\(\)\} onClick=\{cancel\}/, "a way out for a finger, never from under a recording");
   const app = SRC("design/app.css");
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>:is\(\.qs,\.acs\)\{flex:0 1 auto;min-height:32px;overflow-y:auto;/);
   const css = SRC("design/dictation.css");
+  // Over board9c's scoped `.phn .fld{height:44px}`, which wins a tie; under the recording's `display:none` (0,4,0).
+  assert.match(css, /\n\.slr>\.fld,\.bd \.slr>\.fld\{[^}]*height:auto;/, "the cite's field grows on a phone");
+  // Never `left` from a variable not set (`auto`).
+  assert.match(css, /html\[data-u-kb\] \.slm\.cit\[data-cite-slot\]\{left:var\(--cite-l\) !important;/, "the composer's place only once measured");
+  assert.doesNotMatch(css, /\.slr[^{}]*\{[^}]*font-size:16px/, "no touch size of its own: the shell keeps iOS from zooming (viewport.ts guardFieldZoom)");
+  assert.match(css, /html\[data-u-kb\] \.th\[data-citing\]>:is\(\.desk,\.th-foot,\.cmp:not\(:has\(\.comp-rec,\.vcb-rec\)\)\)\{visibility:hidden\}/, "the thread's foot never shows past the cite box over the keys, a recording composer kept");
   assert.doesNotMatch(css, /\.cts[-{ .>:]/, "no rule of the tray is left");
   assert.doesNotMatch(css, /\.cte\{/, "a sent quote is drawn by inline-composer.css alone");
   assert.match(css, /@media \(pointer:coarse\)\{\n\s*\.nec-a>\.btn\{height:44px;min-width:44px\}/, "the editor's actions 44px under a finger");
@@ -462,6 +473,321 @@ test("browser (Step 4b): words kept by a pagehide while the editor stays open su
     await app.run(`${btnText(".acs .chn.is-editing .nec", "Cancel")}.click()`);
     await app.until(`!document.querySelector('.acs .chn.is-editing')`);
     assert.deepEqual((await app.run(notes)).slice().sort(), ["Note A, typed then hidden", "Note B"]);
+  } finally {
+    await app.close();
+  }
+});
+
+/** A press at a point: a finger's where the device has one, else the mouse's. */
+async function tapAt(app, at, touch) {
+  if (!touch) return pressAt(app, at);
+  await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
+  await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+const middle = (expr) => `(() => { const r = (${expr}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
+/** A blank corner of the transcript, clear of the cite box and of anything a tap would press. */
+const BLANK = `(() => { const r = document.querySelector('.msgs').getBoundingClientRect(); const b = document.querySelector('.slm').getBoundingClientRect(); for (let y = r.top + 6; y < Math.min(r.bottom, visualViewport.height) - 6; y += 12) for (const x of [r.left + 5, r.right - 24]) { if (x > b.left - 8 && x < b.right + 8 && y > b.top - 8 && y < b.bottom + 8) continue; const e = document.elementFromPoint(x, y); if (e?.closest('.msgs') && !e.closest('a, button, summary, p, li, input, textarea, [role=button]')) return { x, y }; } return null; })()`;
+const CITE = `document.querySelector('.slm.cit')`;
+/** Words on two lines or more that take another in a field `by` px narrower than it is now, short of where it scrolls. */
+const wrapsNarrower = (by) => `(() => {
+  const t = document.querySelector('.slm.cit textarea');
+  const tall = (words, w) => { const c = t.cloneNode(); c.style.cssText = 'field-sizing:fixed;overflow:hidden;min-height:0;height:0;width:' + w + 'px'; t.parentElement.append(c); c.value = words; const h = c.scrollHeight; c.remove(); return h; };
+  const w = t.getBoundingClientRect().width;
+  let words = 'The';
+  for (let i = 0; i < 40; i++) { words += ' gateway'; if (tall(words, w) > 60 && tall(words, w - ${by}) > tall(words, w) && tall(words, w - ${by}) <= 119) return words; }
+  return '';
+})()`;
+/** What of the thread's foot is seen. */
+const FOOT_SHOWN = `[...document.querySelectorAll('.th>:is(.desk,.th-foot,.cmp)')].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').map((e) => e.classList[0])`;
+
+for (const device of CITE_DEVICES)
+  test(`browser: the cite box holds a comment of several lines, whole on the screen, with a way out (${device.name})`, async (t) => {
+    const app = await openApp({ width: device.width, height: device.height, threads: 1, hover: !device.touch, signal: t.signal });
+    const { touch } = device;
+    const holds = async (what, lines = true) => assert.deepEqual(citeFaults(await app.run(CITE_BOX), { touch, lines }), [], `${device.name}: ${what}`);
+    try {
+      await openOn(app, device);
+      // One line as it opens, then three typed (one of them wrapping), then more than it grows to: it scrolls inside.
+      for (const block of ["center", "start", "end"]) {
+        await openCiteBox(app, block);
+        await holds(`empty, the words at the ${block}`, false);
+        await app.run(typeComment(THREE_LINES));
+        await holds(`three lines, the words at the ${block}`);
+        await app.run(typeComment(Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`).join("\n")));
+        await holds(`twelve lines, the words at the ${block}`);
+        const full = await app.run(CITE_BOX);
+        assert.ok(Math.abs(full.field.h - 120) <= 1 && full.more > 0, `grown to 120, then it scrolls: ${J(full.field)}`);
+
+        if (touch) {
+          // The keys up, then down again: the box on the keys, in the composer's place, whole both ways; Jump to latest
+          // never past its corner. (A tablet's pane may hold the thread to its end: no jump there to look for.)
+          const jump = `(() => { const d = document.querySelector('.th .desk-dn'); return d && getComputedStyle(d).visibility; })()`;
+          if (device.mobile) assert.equal(await app.run(jump), "visible", "scrolled up, Jump to latest is there");
+          await app.run(keysUp(device.height - device.keys));
+          await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+          await sleep(500);
+          await holds(`the keys up, the words at the ${block}`);
+          assert.notEqual(await app.run(jump), "visible", "Jump to latest steps aside over the keys");
+          assert.ok((await app.run(CITE_BOX)).slot, "it takes the composer's place");
+          await app.run(typeComment(THREE_LINES));
+          await holds(`three lines over the keys`);
+          // One line: the box is shorter than the composer behind it, and nothing of the thread's foot shows over it.
+          await app.run(typeComment(""));
+          await holds(`one line over the keys`, false);
+          assert.deepEqual(await app.run(FOOT_SHOWN), [], "nothing of the thread's foot shows past the box");
+          await app.run(typeComment(THREE_LINES));
+          await app.run(keysDown);
+          await app.run(`(document.querySelector('.slm.cit textarea').blur(), true)`);
+          await app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+          await sleep(500);
+          await holds(`the keys down again, the words at the ${block}`);
+          if (device.mobile) assert.equal(await app.run(jump), "visible", "and is back with the keys away");
+          else assert.ok(Math.abs((await app.run(CITE_BOX)).box.w - 400) <= 1, "its own width again");
+          assert.ok((await app.run(FOOT_SHOWN)).includes("cmp"), "the composer too");
+        }
+
+        // Its × lets it go, citing nothing.
+        await tapAt(app, await app.run(middle(`document.querySelector('.slm .slx')`)), touch);
+        await app.until(`!${CITE}`, 5_000);
+        assert.equal(await app.run(`document.querySelectorAll('#msg .ich[data-type=quote]').length`), 0, "Cancel cites nothing");
+        assert.equal(await app.run(`document.querySelector('.th').hasAttribute('data-citing')`), false);
+        await app.run(`(getSelection().removeAllRanges(), true)`);
+        await app.until(`!document.querySelector('.slm')`, 5_000);
+      }
+
+      // The pane's first words: the box stays in the pane, never over the sidebar beside it.
+      if (!device.mobile) {
+        await openCiteBox(app, "center", 4);
+        await holds("a word at the pane's edge", false);
+        const edge = await app.run(`({ pane: document.querySelector('.msgs').getBoundingClientRect().left, box: ${CITE}.getBoundingClientRect().left, right: ${CITE}.getBoundingClientRect().right })`);
+        assert.ok(edge.box >= edge.pane + 11 && edge.right <= device.width - 11, `clear of the sidebar: ${J(edge)}`);
+        await app.run(`(document.querySelector('.slm .slx').click(), getSelection().removeAllRanges(), true)`);
+        await app.until(`!document.querySelector('.slm')`, 5_000);
+      }
+
+      // The window turned under it: placed again, still whole.
+      if (touch) {
+        await openCiteBox(app, "end");
+        await app.run(typeComment(THREE_LINES));
+        await app.send("Emulation.setDeviceMetricsOverride", { width: device.height, height: device.width, deviceScaleFactor: 2, mobile: device.mobile });
+        await app.until(`innerWidth === ${device.height}`, 5_000);
+        await sleep(400);
+        await holds("turned");
+        if (device.mobile) {
+          // On its side with the keys up, 190px left: shorter than the box's whole height, so it is held to what is seen,
+          // Attach still there to press.
+          await app.run(keysUp(190));
+          await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+          await sleep(500);
+          const low = await app.run(CITE_BOX);
+          assert.ok(low.box.top >= 0 && low.box.bottom <= 190.5, `on its side over the keys: ${J(low.box)}`);
+          assert.ok(await app.run(`(() => { const b = document.querySelector('.slm [aria-label=Attach]'), r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`), "Attach can be pressed");
+          await app.run(keysDown);
+          await app.run(`(document.querySelector('.slm.cit textarea').blur(), true)`);
+          await app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+        }
+        // Turned back: a phone's box is narrower upright, so its words take one more line, none of it cut off.
+        const more = device.mobile ? await app.run(wrapsNarrower(30)) : THREE_LINES;
+        assert.ok(more, "words that wrap in a narrower box");
+        await app.run(typeComment(more));
+        const wide = await app.run(CITE_BOX);
+        await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 2, mobile: device.mobile });
+        await app.until(`innerWidth === ${device.width}`, 5_000);
+        await sleep(400);
+        await holds("turned back");
+        if (device.mobile) assert.ok((await app.run(CITE_BOX)).field.h > wide.field.h, "one line taller for its narrower box");
+        await app.run(`(document.querySelector('.slm .slx').click(), getSelection().removeAllRanges(), true)`);
+        await app.until(`!document.querySelector('.slm')`, 5_000);
+      }
+
+      // An iPad's keys going away take the box from the composer's width to its own: the words wrap onto more lines, and
+      // the field grows for them though no window resize is said and nothing is typed.
+      if (touch && !device.mobile) {
+        await openCiteBox(app);
+        await app.run(keysUp(device.height - device.keys));
+        await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+        await sleep(500);
+        const sentence = await app.run(wrapsNarrower((await app.run(CITE_BOX)).box.w - 400));
+        assert.ok(sentence, "words that take another line in the box's own width");
+        await app.run(typeComment(sentence));
+        await holds("a sentence over the keys");
+        const wide = await app.run(CITE_BOX);
+        await app.run(keysDown);
+        await app.run(`(document.querySelector('.slm.cit textarea').blur(), true)`);
+        await app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+        await sleep(500);
+        await holds("the same sentence with the keys away");
+        const own = await app.run(CITE_BOX);
+        assert.ok(own.box.w < wide.box.w && own.field.h > wide.field.h && own.field.h < 119, `narrower and taller, all of it shown: ${J({ wide: [wide.box.w, wide.field.h], own: [own.box.w, own.field.h] })}`);
+        await app.run(`(document.querySelector('.slm .slx').click(), getSelection().removeAllRanges(), true)`);
+        await app.until(`!document.querySelector('.slm')`, 5_000);
+      }
+
+      // A sidebar folded and brought back over the keys: on a wide pane the composer only moves, gliding, and the box goes
+      // with it, never left where it was nor over the sidebar.
+      if (device.name === "tablet-landscape") {
+        await openCiteBox(app);
+        await app.run(keysUp(device.height - device.keys));
+        await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+        await sleep(500);
+        await app.run(typeComment(THREE_LINES));
+        await holds("before the sidebar folds");
+        const was = await app.run(CITE_BOX);
+        const off = `document.querySelector('.app.r27').classList.contains('sb-off')`;
+        await app.run(`(document.querySelector('.sb-split').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })), true)`);
+        await app.until(off, 5_000);
+        await sleep(600);
+        await holds("the sidebar folded");
+        const folded = await app.run(CITE_BOX);
+        assert.ok(folded.keys && folded.slot && was.comp.left - folded.comp.left > 50 && Math.abs(folded.comp.w - was.comp.w) <= 1, `the composer moved, its width kept: ${J([was.comp, folded.comp])}`);
+        await app.run(`(document.querySelector('.sb-pull').click(), true)`);
+        await app.until(`!${off}`, 5_000);
+        await sleep(600);
+        await holds("the sidebar back");
+        assert.ok(Math.abs((await app.run(CITE_BOX)).box.left - was.box.left) <= 1, "back where it was");
+        await app.run(keysDown);
+        await app.run(`(document.querySelector('.slm .slx').click(), getSelection().removeAllRanges(), true)`);
+        await app.until(`!document.querySelector('.slm') && !document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+      }
+
+      // Under a recording a tap beside it takes nothing away and its × is not there.
+      await openCiteBox(app);
+      await app.run(typeComment("kept while it records"));
+      await stage(app, `document.querySelector('.slm .slr')`, "recording");
+      await app.until(`!!document.querySelector('.slm .slr .vcb')`, 5_000);
+      assert.equal(await app.run(`getComputedStyle(document.querySelector('.slm .slx')).visibility`), "hidden", "one Cancel while it records: the bar's");
+      assert.equal(await app.run(`document.querySelector('.slm .fld').getClientRects().length`), 0, "the field stands aside for the bar");
+      const blank = await app.run(BLANK);
+      assert.ok(blank, "a blank spot of the transcript to tap");
+      await tapAt(app, blank, touch);
+      await sleep(300);
+      assert.equal(await app.run(`document.querySelector('.slm textarea')?.value`), "kept while it records", "a tap beside a recording takes nothing");
+      await key(app, "Escape");
+      await app.until(`!!${CITE} && !document.querySelector('.slm .vcb')`, 5_000);
+      if (!touch) {
+        // Words selected with a drag that ends outside the box: still open.
+        const from = await app.run(middle(`document.querySelector('.slm textarea')`));
+        await app.send("Input.dispatchMouseEvent", { type: "mousePressed", ...from, button: "left", clickCount: 1 });
+        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...blank, button: "left" });
+        await app.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...blank, button: "left", clickCount: 1 });
+        await sleep(200);
+        assert.ok(await app.run(`!!${CITE}`), "a drag out of the field keeps it open");
+      }
+      const quotes = () => app.run(`document.querySelectorAll('#msg .ich[data-type=quote]').length`);
+      const value = () => app.run(`document.querySelector('.slm.cit textarea')?.value ?? null`);
+      // A comment begun is never lost to a tap beside it; Escape lets it go.
+      await tapAt(app, blank, touch);
+      await sleep(300);
+      assert.equal(await value(), "kept while it records", "a tap beside a comment begun keeps it, and its words");
+      await app.run(`(document.querySelector('.slm.cit textarea').focus(), true)`);
+      await key(app, "Escape");
+      await app.until(`!${CITE}`, 5_000);
+      assert.equal(await quotes(), 0, "Escape cites nothing");
+
+      // Empty, only a tap closes it.
+      await openCiteBox(app);
+      if (!touch) {
+        const mouse = (type, at, button, more = {}) => app.send("Input.dispatchMouseEvent", { type, ...at, button, clickCount: 1, ...more });
+        const far = await app.run(`(() => { const r = document.querySelector('.msgs').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.bottom - 40 }; })()`);
+        await mouse("mousePressed", blank, "left");
+        await mouse("mouseMoved", far, "left", { buttons: 1 });
+        await mouse("mouseReleased", far, "left");
+        await sleep(200);
+        assert.equal(await value(), "", "words selected in the thread, to copy into it, keep it open");
+        await mouse("mousePressed", blank, "left");
+        await sleep(600);
+        await mouse("mouseReleased", blank, "left");
+        await sleep(200);
+        assert.equal(await value(), "", "a press held keeps it open");
+        await mouse("mousePressed", blank, "right");
+        await mouse("mouseReleased", blank, "right");
+        await sleep(200);
+        assert.equal(await value(), "", "a right click keeps it open");
+        // A menu the right click opened goes with the page.
+        await openOn(app, device);
+        await openCiteBox(app);
+      }
+      await tapAt(app, blank, touch);
+      await app.until(`!${CITE}`, 5_000);
+      assert.equal(await quotes(), 0, "a tap beside it cites nothing");
+
+      if (touch) {
+        const cmp = `getComputedStyle(document.querySelector('.th>.cmp')).visibility`;
+        // The composer recording as a cite is written over the keys: it stays in sight, and the box keeps its own place.
+        await stage(app, `document.querySelector('.th>.cmp')`, "recording");
+        await app.until(`!!document.querySelector('.th>.cmp .comp-rec')`, 5_000);
+        await openCiteBox(app);
+        await app.run(keysUp(device.height - device.keys));
+        await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+        await sleep(500);
+        assert.equal(await app.run(cmp), "visible", "a composer that records stays");
+        await holds("beside a composer that records", false);
+        const own = await app.run(CITE_BOX);
+        assert.ok(!own.slot && Math.abs(own.box.w - Math.min(400, device.width - 24)) <= 1, `its own place and width: ${J(own.box)}`);
+        // Escape is the recording's: the composer steps aside, and the box takes its place.
+        await key(app, "Escape");
+        await app.until(`!document.querySelector('.th>.cmp .comp-rec') && document.querySelector('.slm.cit')?.hasAttribute('data-cite-slot')`, 5_000);
+        await sleep(200);
+        assert.equal(await app.run(cmp), "hidden", "the composer steps aside once it no longer records");
+
+        // Attached over the keys: the quote lands in the words, the composer back in sight.
+        await app.run(typeComment(THREE_LINES));
+        await holds("before it is attached");
+        await tapAt(app, await app.run(middle(`document.querySelector('.slm [aria-label=Attach]')`)), touch);
+        await app.until(`!document.querySelector('.slm') && document.querySelectorAll('#msg .ich[data-type=quote]').length === 1`, 5_000);
+        assert.equal(await app.run(`document.querySelector('.th').hasAttribute('data-citing')`), false, "no longer citing");
+        assert.equal(await app.run(cmp), "visible", "the composer is back");
+        assert.match(await app.run(`document.querySelector('#msg').value`), /Comment: Is this still true\?/, "with its comment");
+
+        // A file's comment being dictated over the composer's words: the composer stays for it as for its own.
+        await app.run(keysDown);
+        await app.run(`__pill.drafts.note(${J(app.world.threads[0])}, "Check this line", { path: "src/plan.ts", line: 12 }).then(() => true)`);
+        await app.until(`!!document.querySelector('.acs .chn .acb')`, 5_000);
+        await app.run(`(document.querySelector('.acs .chn .acb').click(), true)`);
+        await app.until(`!!document.querySelector('.acs .chn.is-editing .nec textarea')`, 5_000);
+        await stage(app, `document.querySelector('.acs .nec')`, "recording");
+        await app.until(`!!document.querySelector('.th>.cmp .nec-f.vcb-rec')`, 5_000);
+        await openCiteBox(app);
+        await app.run(keysUp(device.height - device.keys));
+        await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+        await sleep(500);
+        assert.equal(await app.run(cmp), "visible", "a composer whose file comment records stays");
+        assert.equal((await app.run(CITE_BOX)).slot, false, "and the box keeps its own place");
+        await key(app, "Escape");
+        await app.until(`!document.querySelector('.th>.cmp .vcb-rec') && document.querySelector('.slm.cit')?.hasAttribute('data-cite-slot')`, 5_000);
+        await sleep(200);
+        assert.equal(await app.run(cmp), "hidden", "and steps aside once it no longer does");
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+test("browser: Cite from the toolbar and from the system's own menu open the same box", async (t) => {
+  const device = CITE_DEVICES.find((d) => d.name === "phone");
+  const app = await openApp({ width: device.width, height: device.height, threads: 1, signal: t.signal });
+  /** The box as it opens and with three lines in it: its parts' sizes and looks, wherever it stands. */
+  const drawn = async (what) => {
+    const out = [];
+    for (const words of ["", THREE_LINES]) {
+      await app.run(typeComment(words));
+      const b = await app.run(CITE_BOX);
+      assert.deepEqual(citeFaults(b, { touch: true, lines: !!words }), [], `${what}: ${words ? "three lines" : "as it opens"}`);
+      out.push({ box: [b.box.w, b.box.h], field: [b.field.w, b.field.h], quote: b.quote.h, flat: b.flat, font: b.font, hint: b.hint, buttons: b.buttons.map((x) => [x.name, x.w, x.h]) });
+    }
+    return out;
+  };
+  try {
+    await openOn(app, device);
+    await openCiteBox(app);
+    const toolbar = await drawn("the toolbar");
+    for (const kind of ["ios", "android"]) {
+      const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: nativeApp(kind) });
+      await openOn(app, device);
+      await openCiteFromSystem(app);
+      assert.deepEqual(await drawn(`${kind}'s menu`), toolbar, `${kind}: the same box`);
+      await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    }
   } finally {
     await app.close();
   }

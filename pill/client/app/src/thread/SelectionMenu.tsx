@@ -14,9 +14,11 @@ import { send } from "../sync";
 import { Ic } from "../ui";
 import { VoiceButton } from "../dictation/VoiceButton";
 import { insertAt } from "../dictation/record";
-import { VoiceBar, VoiceNotice, useVoiceHost } from "../dictation/voiceHost";
+import { VoiceBar, VoiceNotice, dictatingIn, useVoiceHost } from "../dictation/voiceHost";
+import { BESIDE, OVERLAY } from "../dictation/escape";
 import { toast } from "../kit/Toast";
 import { excerptOf } from "../dictation/cite";
+import { LONG_PRESS, movedPast } from "../kit/contextMenuModel";
 import { termable } from "../dictation/vocab";
 import { joinNativeSelection, lastPressWasTouch, nativeSelectionMenu } from "./nativeSelectionMenu";
 import { EDGE, docked, placed, type Dock } from "./placed";
@@ -44,9 +46,9 @@ const CITE_MOST = 400;
 /** The tallest the cite's comment grows before it scrolls (`.slr textarea`'s `max-height`). */
 const CITE_FIELD_MOST = 120;
 
-/** The cite box at its tallest (a three-line quote over its comment grown to `CITE_FIELD_MOST`, and its padding):
- *  with less room than this above the words, it opens below them, never past the top of the screen. */
-const CITE_TALLEST = 220;
+/** The cite box at its tallest (a three-line quote over its comment grown to `CITE_FIELD_MOST`, what the mic said under
+ *  it, and its padding): with less room than this above the words, it opens below them, never past the top of the screen. */
+const CITE_TALLEST = 240;
 
 /** The thread or channel chat a selection's words are in, and the row at its foot the dock stands in for. */
 const hostOf = (root: HTMLElement) => root.closest<HTMLElement>(".th,.cctr");
@@ -92,6 +94,57 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   });
   /** The turn a term is being added for, while its answer is on its way. */
   let adding: number | undefined;
+  /** Goes up as the window changes size (turned, a split view dragged, Android's keys): the cite box is placed again. */
+  const [sized, setSized] = createSignal(0);
+  // While a cite is written the thread's foot (its composer, Jump to latest) steps aside for it over the keys
+  // (dictation.css). Said on the pane, not read with a `:has()` on the frame, which every streamed word would test again
+  // (css-has-perf.test.mjs).
+  createEffect(
+    () => !!citing(),
+    (on) => {
+      const pane = on ? props.within()?.closest<HTMLElement>(".th") : null;
+      if (!pane) return;
+      pane.dataset.citing = "";
+      return () => void delete pane.dataset.citing;
+    },
+  );
+  /** The thread's composer, whose place the cite box takes over the keys. */
+  const composer = () => props.within()?.closest(".th")?.querySelector<HTMLElement>(":scope > .cmp > .comp") ?? null;
+  // The comment measured again as its line gets another width: the keys coming or going (the box takes the composer's
+  // width over them, and iOS says no window resize), the window turned or narrowed. A height alone is the comment's own
+  // growing. In the next frame: a height set while its observer is told is a loop to the browser.
+  // And the box placed again as its pane or the composer is sized (a sidebar folded, a split dragged). The pane by its
+  // border: on a wide one the column in it keeps its 768px and only moves. What moves glides there from its old place
+  // (kit/motion.ts `glidePanes`), begun by the time this is told: read again as each glide ends, or is cut short.
+  createEffect(
+    () => !!citing(),
+    (on) => {
+      const line = on ? field?.parentElement : null;
+      if (!line || typeof ResizeObserver === "undefined") return;
+      let wide = 0;
+      let frame = 0;
+      const ro = new ResizeObserver(() => {
+        const w = line.getBoundingClientRect().width;
+        // Hidden under the bar while it records: measured as it is back.
+        if (!w || Math.abs(w - wide) < 0.5) return;
+        wide = w;
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => field && growField(field, CITE_FIELD_MOST));
+      });
+      ro.observe(line);
+      const pane = props.within();
+      const comp = composer();
+      let open = true;
+      const again = () => void (open && setSized((n) => n + 1));
+      const rooms = new ResizeObserver(() => {
+        again();
+        for (const el of [pane, comp?.parentElement]) for (const glide of el?.getAnimations?.() ?? []) glide.finished.then(again, again);
+      });
+      if (pane) rooms.observe(pane, { box: "border-box" });
+      if (comp) rooms.observe(comp);
+      return () => ((open = false), cancelAnimationFrame(frame), ro.disconnect(), rooms.disconnect());
+    },
+  );
   /** The toolbar kept on the screen at its own width, once drawn. */
   const fit = () =>
     requestAnimationFrame(() => {
@@ -133,14 +186,38 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   onSettled(() => {
     let t: ReturnType<typeof setTimeout> | undefined;
     const soon = () => (clearTimeout(t), (t = setTimeout(read, 120)));
+    /** A press on the page beside the menu: not in it, nor in what stands over the page (a toast, the mic's set-up, a menu). */
+    const beside = (at: EventTarget | null) => {
+      if (!(at instanceof Element) || box?.contains(at)) return false;
+      const over = at.closest(`${OVERLAY}, ${BESIDE}`);
+      return !over || (!!box && over.contains(box));
+    };
+    /** The one press going on, where and when it began, had it begun beside the box. */
+    let press: { id: number; x: number; y: number; at: number } | null = null;
+    const pressed = (e: PointerEvent) => void (press = e.isPrimary && e.button === 0 && beside(e.target) ? { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp } : null);
+    /** A tap beside the box: begun and ended there, on the spot and short. Never a drag (words selected to copy into the
+     *  comment, or in it), a right click, a second finger, or a press held for a message's menu. */
+    const tapped = (e: PointerEvent) => {
+      const p = press;
+      press = null;
+      return !!p && p.id === e.pointerId && e.button === 0 && !movedPast(e.clientX - p.x, e.clientY - p.y) && e.timeStamp - p.at < LONG_PRESS.COMMIT_MS && beside(e.target);
+    };
     const away = (e: PointerEvent) => {
       if (box?.contains(e.target as Node)) return;
-      if (citing()) return;
+      if (citing()) {
+        // A tap beside it lets an empty cite go; a comment begun goes by its × or Escape alone, and a recording by its
+        // bar. A scroll is no tap: the browser takes the pointer (`pointercancel`).
+        if (!tapped(e) || voice.on() || field?.value.trim()) return;
+        cancel();
+      }
       soon();
     };
+    const resized = () => setSized((n) => n + 1);
     const esc = (e: KeyboardEvent) => e.key === "Escape" && !voice.on() && picked() && !citing() && pick(null);
     document.addEventListener("selectionchange", soon);
+    document.addEventListener("pointerdown", pressed, true);
     document.addEventListener("pointerup", away);
+    window.addEventListener("resize", resized);
     document.addEventListener("keydown", esc);
     const leave = joinNativeSelection({
       within: () => props.within(),
@@ -158,7 +235,9 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       clearTimeout(t);
       leave();
       document.removeEventListener("selectionchange", soon);
+      document.removeEventListener("pointerdown", pressed, true);
       document.removeEventListener("pointerup", away);
+      window.removeEventListener("resize", resized);
       document.removeEventListener("keydown", esc);
     };
   });
@@ -207,7 +286,12 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   const cite = (p: Picked | null) => {
     if (!p) return;
     setCiting(p);
-    queueMicrotask(() => field?.focus());
+    // One line at first, as tall as the buttons beside it, measured as it is drawn: from the toolbar and the system's menu.
+    queueMicrotask(() => {
+      if (!field) return;
+      growField(field, CITE_FIELD_MOST);
+      field.focus();
+    });
   };
   const attach = () => {
     const p = citing();
@@ -253,6 +337,43 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     if (aloud) go();
     else done = setTimeout(go, 1200);
   };
+  /** The cite box's left: centred on the words within the pane they are read in, never over the sidebar beside it; a pane
+   *  narrower than the box (a phone, a split) gives it the window. */
+  const citeLeft = (p: Picked) => {
+    const pane = props.within()?.getBoundingClientRect();
+    const from = Math.max(0, pane?.left ?? 0);
+    const wide = Math.min(window.innerWidth, pane?.right ?? 0) - from;
+    return wide >= CITE_MOST + 2 * EDGE ? Math.round(from + placed(p.mid - from, CITE_MOST, wide)) : placed(p.mid, CITE_MOST, window.innerWidth);
+  };
+  /** The composer's own place, the cite box's over the keys (`data-cite-slot`, dictation.css): it stands in for the
+   *  composer it hides. None with no composer, or with one that stays in sight as it records, a file's comment over its
+   *  words included: the box keeps its own. */
+  const slot = () => {
+    sized();
+    const comp = citing() ? composer() : null;
+    if (!comp || dictatingIn(comp.parentElement)) return null;
+    const r = comp.getBoundingClientRect();
+    return r.width ? { "--cite-l": `${r.left}px`, "--cite-w": `${r.width}px` } : null;
+  };
+  /** Where the menu stands: the selection's middle and edge, the cite box held whole on the window as it is now, clear of
+   *  the status bar and of a bar of the keys' at its foot. */
+  const place = (p: Picked) => {
+    sized();
+    const most = `calc(100vw - ${2 * EDGE}px)`;
+    // The toolbar docked: in the place of the row at the pane's foot, or at the screen's foot with none.
+    if (dock(p)) return { left: `${p.dock.mid}px`, ...(p.dock.top === null ? { top: "auto" } : { top: `${p.dock.top}px`, bottom: "auto" }), "max-width": most };
+    if (!citing()) return { left: `${left() ?? placed(p.mid, 240, window.innerWidth)}px`, top: `${p.y}px`, "max-width": most };
+    const under = down(p);
+    const y = under ? citeTop(p) : Math.min(p.y, window.innerHeight - EDGE);
+    const highest = under ? EDGE : EDGE + CITE_TALLEST;
+    const lowest = under ? EDGE + CITE_TALLEST : EDGE;
+    return {
+      left: `${citeLeft(p)}px`,
+      top: `max(calc(${highest}px + var(--u-safe-t, 0px)), min(${y}px, calc(100dvh - var(--kb, 0px) - ${lowest}px)))`,
+      "max-width": most,
+      ...slot(),
+    };
+  };
   // Pressing a button keeps the selection it acts on.
   const keep = (e: PointerEvent) => !(e.target as Element).closest("input, textarea") && e.preventDefault();
   // Drawn outside what it reads (a thread's column sizes its own container and paints under the sidebar's rows): in the
@@ -270,7 +391,8 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
         <div
           class={{ slm: true, dn: down(p()), cit: !!citing(), "slm-dock": dock(p()) }}
           ref={(el) => (box = el)}
-          style={dock(p()) ? { left: `${p().dock.mid}px`, ...(p().dock.top === null ? { top: "auto" } : { top: `${p().dock.top}px`, bottom: "auto" }), "max-width": `calc(100vw - ${2 * EDGE}px)` } : { left: `${citing() ? placed(p().mid, CITE_MOST, window.innerWidth) : (left() ?? placed(p().mid, 240, window.innerWidth))}px`, top: `${citing() && down(p()) ? citeTop(p()) : p().y}px`, "max-width": `calc(100vw - ${2 * EDGE}px)` }}
+          data-cite-slot={slot() ? "" : undefined}
+          style={place(p())}
           onPointerDown={keep}
         >
           <Show
@@ -304,22 +426,30 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
                 e.preventDefault();
                 attach();
               }}
+              onKeyDown={(e) => {
+                // While it records, Escape is the recording's; the next one closes the popover, from its field or a button.
+                if (e.key === "Escape" && !e.isComposing && !voice.on()) (e.preventDefault(), e.stopPropagation(), cancel());
+              }}
             >
-              <q class="ctq">{excerptOf(p().text)}</q>
+              <div class="slq">
+                <q class="ctq">{excerptOf(p().text)}</q>
+                {/* While it records, the bar's own Cancel is the only one. */}
+                <button type="button" class="ib slx" aria-label="Cancel" title="Cancel" disabled={voice.on()} onClick={cancel}>
+                  <Ic i="i-x" class="ic s" />
+                </button>
+              </div>
               <div class={{ slr: true, "vcb-rec": voice.on() }} data-voice-phase={voice.on() ? voice.phase() : undefined}>
                 <label class="fld">
                   <span class="sr">Comment</span>
                   <textarea
                     ref={(el) => (field = el)}
-                    rows="2"
+                    rows="1"
                     placeholder="Comment"
                     autocomplete="off"
                     onInput={(e) => (growField(e.currentTarget, CITE_FIELD_MOST), voice.clearNotice())}
                     onKeyDown={(e) => {
-                      // While it records, Escape is the recording's; the next one closes the popover.
-                      if (e.key === "Escape" && !voice.on()) (e.preventDefault(), e.stopPropagation(), cancel());
                       // Enter attaches (Shift+Enter a new line), as the field was one line; under a finger, the ✓ does.
-                      else if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !e.altKey && (!touchOnly() || e.metaKey || e.ctrlKey)) (e.preventDefault(), attach());
+                      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !e.altKey && (!touchOnly() || e.metaKey || e.ctrlKey)) (e.preventDefault(), attach());
                     }}
                   />
                 </label>

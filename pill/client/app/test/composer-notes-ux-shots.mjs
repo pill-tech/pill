@@ -12,6 +12,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
+import { CITE_BOX, CITE_DEVICES, SHORT_LINES, THREE_LINES, citeFaults, openCiteBox, openOn, typeComment } from "./cite-popover-lib.mjs";
+import { stage } from "./dictation-inputs-lib.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -155,7 +157,7 @@ try {
   } else citeMissing = "no passage to select";
   await sleep(300);
   // The box must be open and on the screen as it is taken (a picture of the transcript alone proves nothing).
-  const box = await app.run(`(() => { const t = document.querySelector('.slm .slc textarea'); if (!t) return { shown: false, open: !!document.querySelector('.slm') }; const r = t.getBoundingClientRect(); const f = t.closest('.fld'), cs = getComputedStyle(f), q = document.querySelector('.slm .ctq').getBoundingClientRect(), fr = f.getBoundingClientRect(); return { shown: r.width > 0 && r.top >= 0 && r.bottom <= innerHeight, wraps: t.scrollWidth <= t.clientWidth && r.height > 44, top: Math.round(r.top), bottom: Math.round(r.bottom), h: innerHeight, drawn: cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && parseFloat(cs.borderTopWidth) >= 1, level: Math.abs(fr.left - q.left) <= 2, gap: Math.round(fr.top - q.bottom), inside: r.bottom <= fr.bottom + 1 && fr.bottom <= t.closest('.slc').getBoundingClientRect().bottom + 1, whole: (() => { const b = t.closest('.slc').getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })() }; })()`);
+  const box = await app.run(`(() => { const t = document.querySelector('.slm .slc textarea'); if (!t) return { shown: false, open: !!document.querySelector('.slm') }; const r = t.getBoundingClientRect(); const f = t.closest('.fld'), cs = getComputedStyle(f), q = document.querySelector('.slm .ctq').getBoundingClientRect(), fr = f.getBoundingClientRect(); return { shown: r.width > 0 && r.top >= 0 && r.bottom <= innerHeight, wraps: t.scrollWidth <= t.clientWidth && r.height > 44, top: Math.round(r.top), bottom: Math.round(r.bottom), h: innerHeight, drawn: cs.backgroundColor === 'rgba(0, 0, 0, 0)' && parseFloat(cs.borderTopWidth) === 0, level: Math.abs(fr.left - q.left) <= 2, gap: Math.round(fr.top - q.bottom), inside: r.bottom <= fr.bottom + 1 && fr.bottom <= t.closest('.slc').getBoundingClientRect().bottom + 1, whole: (() => { const b = t.closest('.slc').getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })() }; })()`);
   if (!box.shown) console.log(`cite box, not on the screen: ${J(box)}`);
   await shoot("cite-popover-multiline-dark.png", desktop, [...(citeMissing ? [citeMissing] : []), ...(box.shown ? [] : ["the cite box is not open on the screen"]), ...(!box.shown || box.wraps ? [] : ["the cite box's comment does not wrap and grow"]), ...(!box.shown || (box.drawn && box.level && box.gap >= 6 && box.inside && box.whole) ? [] : [`the cite box's field is not drawn level below its quote: ${J(box)}`])]);
   // Still open after the picture was taken (`shoot` waits before it takes it).
@@ -193,13 +195,59 @@ try {
   await app.until(`!location.hash.includes('/t/') && !!document.querySelector('#msg')`, 20_000);
   await app.run(`__pill.drafts.ref(${J(fresh)}, { kind: "thread", id: ${J(thread)}, title: "Client address in the dashboard" }).then(() => __pill.drafts.note(${J(fresh)}, "Check this line", { path: "src/plan.ts", line: 12 })).then(() => true)`);
   await app.run(`(() => { const t = document.querySelector('#msg'); t.value = 'Plan the handoff for this'; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
-  await app.until(`!!document.querySelector('.cmp button[aria-label=Send]:not([disabled])')`, 10_000).catch(() => {});
-  await app.run(`document.querySelector('.cmp button[aria-label=Send]')?.click(); true`);
+  await app.until(`!!document.querySelector('.cmp .sendc button.snd:not([disabled])')`, 10_000).catch(() => {});
+  await app.run(`document.querySelector('.cmp .sendc button.snd')?.click(); true`);
   const sent = await app.until(`(() => { const c = document.querySelector('.th .me .acs.sent li'); if (!c) return false; c.scrollIntoView({ block: 'center' }); return true; })()`, 20_000).then(() => true, () => false);
   const tall = await app.run(`[...document.querySelectorAll('.th .me .acs.sent li')].map((li) => Math.round(li.getBoundingClientRect().height)).filter((h) => h > 36)`);
   // Each still takes a finger's 44: a probe 21px above and below its middle lands on the chip's own button.
   const short = await app.run(`[...document.querySelectorAll('.th .me .acs.sent button.acb')].filter((b) => { const r = b.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2; return ![y - 21, y + 21].every((py) => { const h = document.elementFromPoint(x, py); return !!h && (h === b || b.contains(h)); }); }).map((b) => b.textContent.trim().slice(0, 30))`);
   await shoot("ipad-sent-chips-touch-dark.png", ipad, [...(sent ? [] : ["no sent message with chips"]), ...(tall.length ? [`sent chips grew to ${J(tall)}px`] : []), ...(short.length ? [`sent chips without a 44px tap: ${J(short)}`] : [])]);
+
+  // The cite box with a comment of three lines, Dark and Light, on each device, over the keys under a finger, and
+  // while it records on a phone. Each measured as it is shot (citeFaults).
+  for (const theme of ["dark", "light"])
+    for (const device of CITE_DEVICES) {
+      await openOn(app, device, theme);
+      await openCiteBox(app);
+      await app.run(typeComment(SHORT_LINES));
+      const faults = async () => citeFaults(await app.run(CITE_BOX), { touch: device.touch });
+      await sleep(300);
+      await shoot(`cite-${device.name}-${theme}.png`, device, await faults());
+      const keysUp = async () => {
+        await app.run(keyboardUp(device.height - device.keys));
+        const up = await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000).then(() => true, () => false);
+        await sleep(400);
+        await shoot(`cite-${device.name}-keys-${theme}.png`, device, [...(up ? [] : ["the keys never said up (no data-u-kb)"]), ...((await app.run(`document.querySelector('.slm.cit').hasAttribute('data-cite-slot')`)) ? [] : ["not in the composer's place"]), ...(await faults())]);
+      };
+      if (!device.mobile) {
+        if (device.touch) {
+          await keysUp();
+          await app.run(keyboardDown);
+          await app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+          await sleep(400);
+        }
+        // On the pane's first word, as it opens: beside the sidebar, never over it.
+        await app.run(`(document.querySelector('.slm .slx').click(), getSelection().removeAllRanges(), true)`);
+        await openCiteBox(app, "center", 4);
+        const over = await app.run(`document.querySelector('.slm.cit').getBoundingClientRect().left < document.querySelector('.msgs').getBoundingClientRect().left`);
+        await shoot(`cite-${device.name}-edge-${theme}.png`, device, [...(over ? ["the box stands over the sidebar"] : []), ...citeFaults(await app.run(CITE_BOX), { touch: device.touch, lines: false })]);
+        continue;
+      }
+      await keysUp();
+      // More than it grows to: scrolled to its last line, where the caret is as it is typed.
+      await app.run(typeComment(THREE_LINES));
+      await app.run(`(() => { const t = document.querySelector('.slm.cit textarea'); t.scrollTop = t.scrollHeight; return true; })()`);
+      await shoot(`cite-${device.name}-keys-long-${theme}.png`, device, await faults());
+      // As it opens, one line: shorter than the composer behind it, which steps aside.
+      await app.run(typeComment(""));
+      await shoot(`cite-${device.name}-keys-empty-${theme}.png`, device, citeFaults(await app.run(CITE_BOX), { touch: device.touch, lines: false }));
+      await app.run(keyboardDown);
+      // Its own mic recording: the bar in the comment's row, the quote kept, no second way out beside the bar's.
+      await stage(app, `document.querySelector('.slm .slr')`, "recording");
+      const bar = await app.until(`!!document.querySelector('.slm .slr .vcb')`, 5_000).then(() => true, () => false);
+      await sleep(900);
+      await shoot(`cite-${device.name}-recording-${theme}.png`, device, bar ? [] : ["no bar while it records"]);
+    }
 } finally {
   writeFileSync(join(out, "manifest.json"), J(manifest, null, 2));
   await app.close();

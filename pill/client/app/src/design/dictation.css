@@ -215,10 +215,20 @@ html[data-u-at="phone"] .u-set-voice .u-set-vimp > .u-set-mode > .u-seg {
 /* --------------------------------------------- what a selection offers */
 .slm{position:fixed;z-index:40;transform:translateY(-100%);max-width:min(440px,calc(100vw - 24px))}
 .slm.dn{transform:none}
-.slm.cit{width:min(400px,calc(100vw - 24px))}
+/* Never taller than what can be seen: the screen less the keys, the pan under them and the status bar. Short of its
+   whole height (a phone on its side with the keys up), the quote gives up its lines first, then the box scrolls. */
+.slm.cit{display:flex;flex-direction:column;width:min(400px,calc(100vw - 24px));max-height:calc(100dvh - var(--kb,0px) - var(--vv-top,0px) - var(--u-safe-t,0px) - 24px)}
 /* Writing the cite's comment with the keys up: the box stands on them (`--kb`, shell/viewport.ts), not at the
    selection it may be under, and slides there with the keyboard. */
 html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + 8px);transform:none}
+/* And there it takes the place of the composer it hides, at its left and as wide (SelectionMenu.tsx `slot`), never a
+   narrower box in a blank band. Only with a composer measured: unset, `left` would be `auto`, not the inline one. */
+html[data-u-kb] .slm.cit[data-cite-slot]{left:var(--cite-l) !important;width:var(--cite-w);max-width:none !important}
+/* There the thread's foot stands behind the box, and is the taller with a short comment: the composer's top edge and Jump
+   to latest would show past it. It steps aside while the cite is written (SelectionMenu.tsx `data-citing`), its room
+   kept, so the thread never moves; never a composer that records, its own words or a file's comment (`.vcb-rec`), whose
+   bar is the recording's only way out. */
+html[data-u-kb] .th[data-citing]>:is(.desk,.th-foot,.cmp:not(:has(.comp-rec,.vcb-rec))){visibility:hidden}
 .slb,.slc{display:flex;align-items:center;gap:4px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--panel,var(--surf));box-shadow:0 6px 24px rgb(0 0 0 / .12)}
 .slb .btn{display:inline-flex;align-items:center;gap:6px}
 .slb .q{padding:0 8px}
@@ -235,17 +245,32 @@ html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + 8px);tr
 /* The row it stands in for is hidden meanwhile (SelectionMenu.tsx sets `data-sel-dock`), keeping its room: nothing moves.
    A phone's composer at rest is one line, its empty words in it. */
 .th[data-sel-dock]>.cmp>.comp>.comp-bar,.th[data-sel-dock]>.cmp>.comp-rest>.comp-w,.cctr[data-sel-dock]>.ccfoot>*{visibility:hidden}
-.slc{flex-direction:column;align-items:stretch;gap:8px;width:100%;padding:10px}
-.slc .ctq{white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
-.slr{display:flex;align-items:center;gap:4px}
-.slr .fld{flex:1;min-width:0}
-/* The cite box's comment in a field of its own, as the note editor's: the field (.fld) is drawn, the words in it are
-   bare (forms.css), so its edge sits level with the quote above it. Not the board's one-line pill (board9c's `.fld`,
-   32px tall: the popover is drawn outside the thread), which would let the words run out below it. */
-.slr>.fld{display:block;box-sizing:border-box;height:auto;min-height:0;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--control,var(--step))}
-.slr .fld :is(input,textarea){width:100%}
-.slr{align-items:flex-end}
-.slr .fld textarea{display:block;box-sizing:border-box;min-height:40px;max-height:120px;margin:0;padding:8px 12px;color:var(--text);resize:none;white-space:pre-wrap;overflow-wrap:break-word;overflow-x:hidden;overflow-y:auto;font:var(--t-ui);line-height:1.4;field-sizing:content}
+/* The cite box is flat, as a quote's popover from the composer is (inline-composer.css `.icq-pop`): no outline, an
+   overlay's shadow, on the control tone, so it stands off the cards (--panel) it opens over as well as the page. */
+.slc{flex:0 1 auto;flex-direction:column;align-items:stretch;gap:8px;box-sizing:border-box;width:100%;min-height:0;padding:12px;border:0;border-radius:16px;background:var(--control,var(--surf));box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade);overflow-y:auto} /* taste-skill-ignore: an overlay, shadowed as a menu's pop is */
+/* The quote, quieter than the comment under it, and at its end the way out (a finger has no Escape). The × is a whole
+   target (--u-tap) let into the box's padding above, level with the quote's first line and in line with the ✓, its foot on
+   the field's top edge and never over it. */
+.slq{--in:calc((var(--u-tap,32px) - 28px)/2);display:flex;flex:0 1 auto;align-items:flex-start;gap:calc(8px - var(--in));min-height:28px}
+.slq>.ctq{flex:1;align-self:stretch;min-width:0;min-height:20px;margin-block:4px;color:var(--text-2);white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.slq>.slx{margin:calc(-1*var(--in)) 0;color:var(--text-2)}
+.slq>.slx:disabled{visibility:hidden}
+.slc :is(.slx,.slr>.ib,.vb>.ib){flex:none;width:var(--u-tap,32px);height:var(--u-tap,32px);min-height:0;border-radius:999px}
+/* The ✓ alone at full strength. */
+.slc .vb>.ib{color:var(--text-2)}
+/* One line of the comment is as tall as the row (40, 44 under a finger); the buttons stand level with its last line. */
+.slr{--slh:max(40px,var(--u-tap,32px));display:flex;flex:none;align-items:flex-end;gap:4px;min-height:var(--slh)}
+.slr>:is(.ib,.vb){margin-block-end:calc((var(--slh) - var(--u-tap,32px))/2)}
+/* The box is the comment's one container, as a composer is: the field (.fld) has no fill of its own, its words level with
+   the quote above them. It clips, so its corners are square: round ones would cut words scrolled past. Not the board's
+   one-line pill (board9c's `.fld`, 32px tall, and 44px on a phone, `.phn .fld`), which would let the words run out below
+   it: with `.bd`, over those scoped rules, which win a tie (wiki engineering/css-scope-cascade). No heavier: a
+   recording's row hides the field (dictation-wave.css). */
+.slr>.fld,.bd .slr>.fld{display:block;flex:1;box-sizing:border-box;min-width:0;height:auto;min-height:0;padding:0;border:0;border-radius:0;background:transparent;overflow:hidden}
+.slr>.fld>textarea{display:block;box-sizing:border-box;width:100%;min-height:var(--slh);max-height:120px;margin:0;padding-block:calc((var(--slh) - 24px)/2);padding-inline:0 8px;color:var(--text);resize:none;white-space:pre-wrap;overflow-wrap:break-word;overflow-x:hidden;overflow-y:auto;font:var(--t-read,var(--t-ui));line-height:24px;field-sizing:content}
+.slr>.fld>textarea::placeholder{color:var(--text-2);opacity:1}
+/* High Contrast draws no shadow and one ground: the box and its field keep an edge there (forms.css leaves the field's to it). */
+@media (forced-colors:active){.slc{border:1px solid CanvasText}.slr>.fld,.bd .slr>.fld{border:1px solid var(--u-rule);border-radius:12px;background:var(--control)}.slr>.fld>textarea{padding-inline:8px}}
 /* Cleanup's "Short under" row: the count's stepper and its unit, "words", quiet beside it, as one end control that
    never wraps or shrinks. */
 .u-set-voice .u-set-short-ctrl {
