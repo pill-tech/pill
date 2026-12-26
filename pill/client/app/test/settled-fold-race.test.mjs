@@ -2,7 +2,8 @@
 // open, with the thread in it. Two moments could close it: the hub's page read from its own copy just before the settle
 // reached it ("none": the fold closes and opens again as the row comes, shell/foldOpen.ts), and the page's answer
 // landing before its rows reached the list (the thread read as restored: `@pill/sync`'s engine tells the rows first,
-// its working-set.test.ts). Then: Settled left open as the column moves to another project reads that list's page too.
+// its working-set.test.ts). Then: Settled left open as the column moves to another project reads that list's page too,
+// also when it moved before the hub's first welcome, when nothing could be read yet.
 // Desktop, an iPad and a phone. Needs a headless Chrome (`CHROME`) and a built hub.
 
 import { test } from "node:test";
@@ -96,6 +97,72 @@ test("Settled left open as the column moves to another project reads that projec
     await app.until(IN_FOLD(`Done in ${a}`), 15_000);
     await new Promise((r) => setTimeout(r, 300));
     assert.deepEqual([await asked(a), await asked(b)], [1, 1], "once a list a line");
+  } finally {
+    await app.close();
+  }
+});
+
+test("Settled open before the first welcome: the project moved to has its first page read once the hub is there, once; closed, nothing is", { skip: !live && "CHROME is not set" }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, restartable: true, signal: t.signal });
+  try {
+    const made = (name, args) => cmd(app.hub, name, args).result.output.row.id;
+    const [a, b] = ["Early A", "Early B"].map((name) => made("project.create", { name }));
+    for (const project of [a, b]) {
+      made("thread.create", { project, title: `Open in ${project}`, harness: "claude-code" });
+      cmd(app.hub, "thread.archive", { thread: made("thread.create", { project, title: `Done in ${project}`, harness: "claude-code" }) });
+    }
+    const go = (project) => app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
+    const at = (project) => app.until(`document.querySelector('.col').textContent.includes(${J(`Open in ${project}`)})`, 15_000);
+    // Both lists read once, so this device's copy holds a settled thread of each to draw with no hub.
+    await go(a);
+    await at(a);
+    await app.until(`!!${HEAD}`, 15_000);
+    await app.run(`${HEAD}.click()`);
+    await app.until(IN_FOLD(`Done in ${a}`), 15_000);
+    await go(b);
+    await at(b);
+    await app.until(IN_FOLD(`Done in ${b}`), 15_000);
+    await new Promise((r) => setTimeout(r, 1500));
+
+    // The page loaded again while the hub is away: drawn from the copy, before any welcome.
+    const early = async (hold_ms) => {
+      const r = await fetch(`http://127.0.0.1:${app.port}/__demo/update`, { method: "POST", body: J({ hold_ms }) });
+      assert.ok(r.ok, `the hub goes away: ${r.status}`);
+      await app.send("Page.navigate", { url: "about:blank" });
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/` });
+      await app.until(`typeof __pill !== 'undefined' && (() => { try { return !!__pill.the(); } catch { return false; } })() && !!document.querySelector('.col')`, 15_000);
+      await app.run(`(() => { const t = __pill.the(); const ask = t.threadsPage.bind(t); window.__asked = []; t.threadsPage = (q) => { __asked.push([q.project ?? null, q.bucket ?? null].join()); return ask(q); }; return true; })()`);
+      await go(a);
+      await at(a);
+      await app.until(`${HEAD}?.getAttribute('aria-expanded') === 'false'`, 10_000);
+    };
+    const welcomed = () => app.run(`__pill.the().status.workingSetActive === true`);
+    const asked = (project) => app.run(`__asked.filter((k) => k === ${J(`${project},settled`)}).length`);
+
+    await early(20_000);
+    await app.run(`${HEAD}.click()`);
+    await app.until(`${HEAD}?.getAttribute('aria-expanded') === 'true'`, 5_000);
+    await go(b);
+    await at(b);
+    assert.equal(await welcomed(), false, "still before the first welcome");
+    assert.deepEqual([await asked(a), await asked(b)], [0, 0], "nothing can be read yet");
+    await app.until(`__pill.the().status.workingSetActive === true`, 60_000);
+    await app.until(`__asked.includes(${J(`${b},settled`)})`, 10_000);
+    await app.until(IN_FOLD(`Done in ${b}`), 15_000);
+    // A, then B again, once welcomed: each list once a line.
+    await go(a);
+    await app.until(`__asked.includes(${J(`${a},settled`)}) && ${IN_FOLD(`Done in ${a}`)}`, 15_000);
+    await go(b);
+    await app.until(IN_FOLD(`Done in ${b}`), 15_000);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual([await asked(a), await asked(b)], [1, 1], "once a list a line");
+
+    // Left closed, the welcome reads nothing of it.
+    await early(12_000);
+    assert.equal(await welcomed(), false, "before the first welcome again");
+    await app.until(`__pill.the().status.workingSetActive === true && __pill.the().status.caughtUp`, 60_000);
+    await new Promise((r) => setTimeout(r, 1000));
+    assert.deepEqual([await asked(a), await asked(b)], [0, 0], "closed: read on demand");
   } finally {
     await app.close();
   }

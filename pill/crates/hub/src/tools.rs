@@ -1612,7 +1612,7 @@ pub const DELIVERABLE_PIN_HINT: &str = "On an ask it shows inline for review; on
 /// for a worker, which posts none, its Hive's), the reply kept brief; a
 /// later version is pinned again on it. One asked for inline alone is
 /// pasted there and registered without a word about it.
-pub const DELIVERABLE_REGISTER_HINT: &str = "Then reply in 1-2 lines (never summarize or paste it); a notice (yours or your Hive's) brings it in `deliverables` (`deliverable_pin` re-pins). Asked for inline only, no files: paste inline, register quietly.";
+pub const DELIVERABLE_REGISTER_HINT: &str = "Then `notice_post` it in `deliverables` (a worker's Hive does; `deliverable_pin` re-pins) and reply in 1-2 lines (never summarize or paste it). Asked for inline only, no files: paste inline, register quietly.";
 
 /// What `notice_post` and `ask_raise` add for a thread: a notice or an
 /// ask is read by a person who is not in the loop, so it is said at their
@@ -4483,6 +4483,8 @@ const LEXICON: &[(&str, &[&str])] = &[
     ("versions", &["fleet_status", "harness_versions", "page_add_version"]),
     ("fleet", &["fleet_status"]),
     ("managed", &["agent_node_list", "agent_node"]),
+    ("self_managed", &["agent_node"]),
+    ("vps", &["agent_node"]),
     ("suggest", &["propose"]),
     ("save", &["commit", "save", "write"]),
     ("publish", &["publish", "upsert"]),
@@ -13338,6 +13340,8 @@ mod tests {
             ("board activity numbers", "board_stats"),
             ("publish a view", "sidebar_page_upsert"),
             ("cancel a background operation", "op_cancel"),
+            ("list self-managed servers", "agent_node_list"),
+            ("list vps machines", "agent_node_list"),
         ] {
             let asked = Query::new(query);
             let mut scored: Vec<(usize, &str)> = every.iter().map(|tool| (score_in(tool, &asked), tool.name.as_str())).collect();

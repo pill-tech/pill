@@ -5,14 +5,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
-import { demoAtRest, loadMorePages, openApp } from "./browser.mjs";
+import { cmd, demoAtRest, loadMorePages, openApp, rows } from "./browser.mjs";
 import { viewHtml } from "./views-seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -188,11 +187,8 @@ test("sameListSpec: the same list whatever the object, another list or none told
 
 // ------------------------------------------------------------- in a real page
 
-const HUB = resolve(here, "../../../target/release/pill-hub");
-const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, JSON.stringify(args), "--data", hub]).toString());
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 
 /** The id of the row a command made, as the demo's seed reads it. */
 const made = (out) => out?.result?.output?.row?.id ?? out?.output?.row?.id ?? out?.result?.row?.id ?? out?.row?.id ?? null;

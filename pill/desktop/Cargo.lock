@@ -2531,7 +2531,7 @@ dependencies = [
 
 [[package]]
 name = "pill-desktop"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "block2",
  "core-foundation",
@@ -2560,7 +2560,7 @@ dependencies = [
 
 [[package]]
 name = "pill-platform"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "pill-proto",
@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "pill-proto"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "memchr",
  "schemars 1.2.3",
@@ -2584,7 +2584,7 @@ dependencies = [
 
 [[package]]
 name = "pill-release"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

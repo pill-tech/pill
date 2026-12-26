@@ -117,7 +117,8 @@ test("a Back's words, a list's Back and the Inbox's open row are read from the s
     const s = source(rel);
     for (const w of words) assert.ok(s.includes(w), `${rel}: ${w}`);
   };
-  says("runs/Runs.tsx", "placeLabel(shownPreviousPlace() ?? listPlace(), liveNames)", "placeLabel(shownPreviousPlace() ?? projectHome(props.project), liveNames)");
+  says("runs/Runs.tsx", "placeLabel(shownPreviousPlace() ?? listPlace(), liveNames)");
+  says("runs/RoutineList.tsx", "placeLabel(shownPreviousPlace() ?? props.home, liveNames)");
   says("outcome/Outcome.tsx", "backLabelFor(shownPreviousPlace() ?? upPlace(), liveNames)", "backLabelFor(shownPreviousPlace() ?? listPlace(), liveNames)");
   says("assistant/Assistant.tsx", "backLabelFor(shownPreviousPlace() ?? listPlace(), liveNames)");
   says("agents/AgentDiscussions.tsx", "placeLabel(shownPreviousPlace() ?? up(), liveNames)");
@@ -164,10 +165,12 @@ test("a View's route.set writes the address only while it is still the View's ow
 
 test("a new routine's form is made in the project its Routines are shown in, never the place", () => {
   const runs = source("runs/Runs.tsx");
-  assert.match(runs, /<RoutineForm project=\{project\(\)\} done=\{\(\) => setMaking\(false\)\} \/>/);
+  assert.match(runs, /<RoutineForm project=\{project\(\)\} [^\n]*done=\{\(\) => setForming\(null\)\} \/>/);
   const form = body("runs/Runs.tsx", "function RoutineForm(");
-  assert.match(form, /^function RoutineForm\(props: \{ r\?: Row; project\?: string \| null; done: \(\) => void \}\)/);
-  assert.match(form, /const project = \(\) => \(r \? str\(\(\(r\.scope \?\? \{\}\) as Row\)\.project\) : props\.project === undefined \? place\(\)\.project : props\.project\) \|\| null;/);
+  assert.match(form, /^function RoutineForm\(props: \{ r\?: Row; from\?: Row; at\?: string; project\?: string \| null; done: \(\) => void \}\)/);
+  // A changed one's own project, or that of the one it is made as.
+  assert.match(form, /const base = r \?\? untrack\(\(\) => props\.from\);/);
+  assert.match(form, /const project = \(\) => \(base \? str\(\(\(base\.scope \?\? \{\}\) as Row\)\.project\) : props\.project === undefined \? place\(\)\.project : props\.project\) \|\| null;/);
   assert.equal(form.split("place()").length, 2, "place() read only as the fallback");
 });
 

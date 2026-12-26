@@ -7,7 +7,8 @@
 #   (its code and every build dependency run here) and hands dist/ on as an
 #   artifact.
 # - publish: the `app-pages` environment. As mirror.yml, its tooling and the
-#   maintainer keys come from the default branch: the tag's signature is
+#   maintainer keys come from the default branch, though the tag may be on the
+#   protected release/vX.Y.Z branch named as it is: the tag's signature is
 #   checked against them (a tag GitHub made on publishing a release started by
 #   hand has none: the release's manifest, signed on the YubiKey and checked
 #   by the default branch's pill-release, must then name the tag's commit),
@@ -149,18 +150,29 @@ jobs:
       - name: Tools
         run: bash trusted/pill/scripts/ci/apt-install.sh git gh jq python3
 
-      - name: The tag is on the default branch, and signed by a maintainer if signed at all
+      - name: The tag is on the default branch or its release branch, and signed by a maintainer if signed at all
         id: signed
         working-directory: trusted
         run: |
           set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::$TAG is not a release tag"; exit 1; }
           git fetch --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
           signers="$RUNNER_TEMP/maintainers_allowed_signers"
           cp pill/scripts/maintainers_allowed_signers "$signers"
           grep -qv '^\s*\(#\|$\)' "$signers" || { echo "::error::no maintainer key in pill/scripts/maintainers_allowed_signers on the default branch"; exit 1; }
-          git merge-base --is-ancestor "refs/tags/$TAG^{commit}" HEAD || { echo "::error::$TAG is not on the default branch"; exit 1; }
           tag_sha="$(git rev-parse "refs/tags/$TAG^{commit}")"
           [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$TAG is no commit"; exit 1; }
+          # On the default branch (HEAD here), or on the protected release
+          # branch named as the tag, which shares its history.
+          if ! git merge-base --is-ancestor "$tag_sha" HEAD; then
+            [[ "$(tr '[:upper:]' '[:lower:]' <<<"$TAG")" != *redpill* ]] || { echo "::error::$TAG is a Redpill build's, and not on the default branch"; exit 1; }
+            git fetch --no-tags origin "+refs/heads/release/$TAG:refs/remotes/origin/release/$TAG" \
+              || { echo "::error::$TAG is not on the default branch, and origin has no release/$TAG"; exit 1; }
+            git merge-base --is-ancestor "$tag_sha" "refs/remotes/origin/release/$TAG" \
+              || { echo "::error::$TAG is not on the default branch or release/$TAG"; exit 1; }
+            git merge-base HEAD "$tag_sha" >/dev/null \
+              || { echo "::error::release/$TAG shares no history with the default branch"; exit 1; }
+          fi
           # An unsigned tag is one GitHub made on publishing a release started
           # by hand (release.yml, mode release): it is taken only for a
           # manifest the YubiKey signed that names this very commit, checked

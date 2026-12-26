@@ -27,7 +27,7 @@ import {
 } from "@ui-sdk/solid/trigger-menu";
 import { mentionsIn, modelCandidates, projectCandidates, roleCandidates, withoutTag } from "./mentions";
 import type { Candidate, Mention } from "./mentions";
-import { attached, brief, go, phone, place, setAttached, setBrief } from "../route";
+import { brief, go, phone, place, setBrief } from "../route";
 import type { Brief } from "../route";
 import { HELD_AS_SECRET, editBackFor, leadFor, newThread, outgoing, sendWhenUploaded, takeEditBack, waitsBehind } from "./uploadSend";
 import type { OutgoingInput } from "./uploadSend";
@@ -38,11 +38,11 @@ import { routingRead, sourcesOn } from "../settings/sourcesOn";
 import type { CarriedFile } from "./turnInput";
 import { hasFeature } from "../features";
 import { useModel } from "../model";
-import { briefHead, dropKeptTail, keepAskTail, keepBriefTail, mayCarryBrief, stripBriefContext, withBrief, withKeptTail } from "./brief";
+import { plainNoticeChips } from "../attach/noticeRef";
+import { briefHead, dropKeptTail, keepBriefTail, mayCarryBrief, stripBriefContext, withBrief, withKeptTail } from "./brief";
 import { keptRows, peek } from "./threadRows";
 import { queuedParts, resigned } from "./spoken";
 import { BriefHeader } from "./BriefHeader";
-import { askContext } from "../asks/context";
 import { dictatedOf, draftMoves, draftOf, draftedThreads, keepDictated, keepDraft, newDraftKey, onDraftFlush } from "../drafts";
 import { Ic, Pg, ProjectIcon, cap, str } from "../ui";
 import { StaticAvatar } from "../board/RoleBotAvatar";
@@ -1094,14 +1094,9 @@ export function Composer(props: {
   };
   // In a project you always talk to the hive, so there is no model to pick; outside one, a thread picks its own.
   // An open thread whose row has not come yet goes by the route's project, so the picker does not flash in.
-  // An ask taken in to discuss (Discuss): only on the new thread of the place it was taken to.
-  const ask = useRow("ask", () => {
-    const a = attached();
-    return !props.thread && a && a.project === (props.project ?? null) ? a.ask : null;
-  });
-  // A brief or an ask carried in (kept in memory only, not in the draft): a reload by itself would lose it, so it waits.
+  // A brief carried in (kept in memory only, not in the draft): a reload by itself would lose it, so it waits.
   createEffect(
-    () => !!carried() || !!ask(),
+    () => !!carried(),
     (on) => (on ? holdReload() : undefined),
   );
   const inProject = () => (props.thread ? (props.row ? !!props.row.project : !!place().project) : !!props.project);
@@ -2034,10 +2029,10 @@ export function Composer(props: {
    */
   const sendLater = (
     how: "send" | "queue",
-    at: { spoken: boolean; citedNow: Citation[]; x: { notes: PendingNote[]; refs: PendingRef[] }; b: Brief | null; about: Row | null | undefined; pasted: SmartPaste[]; dictation?: DictationHandle | null },
+    at: { spoken: boolean; citedNow: Citation[]; x: { notes: PendingNote[]; refs: PendingRef[] }; b: Brief | null; pasted: SmartPaste[]; dictation?: DictationHandle | null },
   ) => {
     if (!field) return;
-    const { citedNow, x, b, about, pasted } = at;
+    const { citedNow, x, b, pasted } = at;
     const dictation = at.dictation ?? null;
     // Spoken words still being written down go signed as dictated once they come (`uploadSend.ts` splices them in).
     const spoken = at.spoken || !!dictation;
@@ -2102,8 +2097,7 @@ export function Composer(props: {
       const createArgs = (id: string) => ({
         id,
         project,
-        title: about ? str(about.title) : b ? b.title : "",
-        ...(about ? { ask: str(about.id) } : {}),
+        title: b ? b.title : "",
         ...model,
         ...(c.place ? { place: c.place } : {}),
         ...(c.target ? { target: c.target } : picked() && !c.place && discussionTarget() ? { anywhere: true } : {}),
@@ -2114,7 +2108,7 @@ export function Composer(props: {
       const here = () => mounted && draftKey() === key;
       dispatch = async (text, inline, gone) => {
         const words = compose(text);
-        const body = about ? [words, askContext(about)].filter(Boolean).join("\n\n") : b ? withBrief(words, b) : words;
+        const body = b ? withBrief(words, b) : words;
         // Sent behind a message that already made the thread: into it, never a second one. Opened once, by the first of
         // its messages the hub takes (`landed`).
         const makes = !lane.made();
@@ -2203,12 +2197,10 @@ export function Composer(props: {
       tagPicks: picks,
       dictated: at.spoken,
       brief: b,
-      about: about ? { ask: str(about.id), project: props.project ?? null } : null,
-      carriesMore: citedNow.length + x.notes.length + x.refs.length > 0 || !!b || !!about,
+      carriesMore: citedNow.length + x.notes.length + x.refs.length > 0 || !!b,
       dispatch,
     });
     if (placement === "bubble") props.onSent?.();
-    if (about) setAttached(null);
     if (b && brief() === b) setBrief(null);
     setWhySent("");
     setSetup(null);
@@ -2239,7 +2231,6 @@ export function Composer(props: {
       if (g.notes.length || g.refs.length) restoreAttached(g.key, g.notes, g.refs);
       if (g.cites.length) restoreCites(g.key, g.cites);
       if (g.brief) setBrief(g.brief);
-      if (g.about) setAttached(g.about);
       field.focus();
     },
   );
@@ -2304,9 +2295,8 @@ export function Composer(props: {
     // Read from the field's own chips (a name or a path may hold `]`, which no reading of the words gets back exactly).
     const inline: InlineCarried = field ? field.serialized() : carriedBy(typed);
     const inPlace = (inline.refs?.length ?? 0) + (inline.attachments?.length ?? 0) + (inline.files?.length ?? 0);
-    const about = props.thread ? null : ask();
     // Spoken words go signed (`dictation/signature.ts`): the signature at the end of the member's own words, before
-    // anything sent after them (a brief, an ask's context, the comments and references the hub lists after them).
+    // anything sent after them (a brief, the comments and references the hub lists after them).
     // A past message shown from the history (Up) is not the draft: never signed for the draft's mark.
     const spoken = dictated() && !browsing(hist);
     // A queued message's edit read before its brief is signed again there, never after the brief (`resigned`).
@@ -2322,7 +2312,7 @@ export function Composer(props: {
     // A new discussion's send already on its way to the hub: one at a time, deferred or not.
     if (!props.thread && inFlight) return;
     // Nothing it could run on: never a thread or a message that can only fail. An edit of a queued message sends none.
-    if (!editing() && (said0 || about || b || hasExtras() || uploading || take)) {
+    if (!editing() && (said0 || b || hasExtras() || uploading || take)) {
       if (!canRun(how)) {
         askForModel(how);
         return take ? false : undefined;
@@ -2334,17 +2324,17 @@ export function Composer(props: {
       if (!field) return;
       const dictation = take();
       if (!dictation) return false;
-      sendLater(how, { spoken, citedNow, x, b, about, pasted, dictation });
+      sendLater(how, { spoken, citedNow, x, b, pasted, dictation });
       return true;
     }
     if (!editing() && field && (uploading || (lane !== null && waitsBehind(lane)))) {
-      if (!said0 && !about && !b && !hasExtras() && !uploading) return;
-      return void sendLater(how, { spoken, citedNow, x, b, about, pasted });
+      if (!said0 && !b && !hasExtras() && !uploading) return;
+      return void sendLater(how, { spoken, citedNow, x, b, pasted });
     }
     // Sent now: a brief put back in this thread's draft (`keptThread`) goes with what of it is unseen, once
     // (`withKeptTail`); sent once its files are kept, `sendLater` adds it then.
     const words = editing() ? said0 : withKeptTail(props.thread, said0);
-    if (!words && !about && !b && !hasExtras()) return;
+    if (!words && !b && !hasExtras()) return;
     if (!props.thread) {
       if (inFlight) return;
       const p = the();
@@ -2356,7 +2346,7 @@ export function Composer(props: {
       // the draft where it is and no dead thread behind.
       // A model nobody picked (the one last used, shown and sent) is no such word: it may be set up no more.
       const named = Object.keys(createdOn(choice(), picked(), inProject())).length > 0;
-      const atOnce = !!(props.project || about || named || hub.setup().ready === true);
+      const atOnce = !!(props.project || named || hub.setup().ready === true);
       if (!atOnce && status()?.line !== "open") return void refuseAgain(UNREACHED);
       const id = p.newId("thr_");
       const key = draftKey();
@@ -2370,8 +2360,7 @@ export function Composer(props: {
       const created = p.send("thread.create", {
         id,
         project,
-        title: about ? str(about.title) : b ? b.title : "",
-        ...(about ? { ask: str(about.id) } : {}),
+        title: b ? b.title : "",
         ...model,
         // Not picked: the hub starts it where the project's discussions run, if that can take it.
         // Picked "Default" in a project whose discussions run elsewhere: where its tasks run instead.
@@ -2380,7 +2369,7 @@ export function Composer(props: {
       });
       // Refused, the thread is never made: nothing waits on its row.
       void created.answer.then((a) => void (!a.ok && forgetPendingCreate(id)), () => {});
-      const body = about ? [words, askContext(about)].filter(Boolean).join("\n\n") : b ? withBrief(words, b) : words;
+      const body = b ? withBrief(words, b) : words;
       // The tags as they are now, at Send: a late answer sends these, whatever the field holds by then.
       const tagged = mentions();
       const picks = tagPicks();
@@ -2418,7 +2407,7 @@ export function Composer(props: {
        * says it first.
        *
        * Whether the thread goes is settled first (`removeEmptyThread`): one kept, written in meanwhile (here or
-       * elsewhere), is where the member stays (`keptThread`), never taken back to the new discussion with the ask or
+       * elsewhere), is where the member stays (`keptThread`), never taken back to the new discussion with the
        * brief open again there to make a second thread.
        */
       let rolledBack = false;
@@ -2442,23 +2431,20 @@ export function Composer(props: {
         const at = place().screen;
         const back = at.kind === "thread" && at.id === id;
         if (back) go(from, { replace: true });
-        // The ask or the brief it carried comes back with it (Send let both go), once on the new discussion it was
-        // written in, and only while neither another ask nor another brief was opened there since. Set after `go()`:
-        // under Solid 2.0 a set is read back only once it settles, so `go()` would clear one set before it.
+        // The brief it carried comes back with it (Send let it go), once on the new discussion it was written in, and
+        // only while no other brief was opened there since. Set after `go()`: under Solid 2.0 a set is read back only
+        // once it settles, so `go()` would clear one set before it.
         const now = back ? from : place();
-        if (now.screen.kind === "new" && (now.project ?? null) === project && !attached() && !brief()) {
-          if (about) setAttached({ ask: str(about.id), project });
-          else if (b) setBrief(b);
-        }
+        if (now.screen.kind === "new" && (now.project ?? null) === project && b && !brief()) setBrief(b);
         say(why);
       };
       /**
        * The refused first message's thread was kept (`rollBack`): the screen stays where it is, and the message comes
        * back to that thread's own draft, only while it holds none (never over what the member is typing there): the
        * words, with the brief written after them as drawn, and the citations, comments, references and tags sent with
-       * them; what goes unseen (a brief's rest, the ask's context with its id) is kept apart (`keepBriefTail`,
-       * `keepAskTail`) to go with the next words sent from there; why is said there. A draft not empty takes the
-       * comments, references and citations alone, and why says the ask's context or the brief did not come back.
+       * them; what goes unseen (a brief's rest) is kept apart (`keepBriefTail`) to go with the next words sent from
+       * there; why is said there. A draft not empty takes the comments, references and citations alone, and why says
+       * the brief did not come back.
        */
       const keptThread = (why: string) => {
         const here = mounted && shownKey === id;
@@ -2480,8 +2466,7 @@ export function Composer(props: {
         if (citedNow.length) restoreCites(id, citedNow);
         // Kept once the draft holds the words, so its own loading never lets them go (`dropKeptTail`).
         if (empty && b) keepBriefTail(id, briefHead(b), tail);
-        else if (empty && about) keepAskTail(id, askContext(about));
-        const lost = empty ? "" : about ? "Ask context not restored" : b ? "Brief not restored" : "";
+        const lost = empty ? "" : b ? "Brief not restored" : "";
         const told = [why, lost].filter(Boolean).join(" · ");
         if (mounted && draftKey() === id) setWhySent(told);
         else noteSendError(id, told);
@@ -2508,7 +2493,6 @@ export function Composer(props: {
             .then((a) => (a.ok ? void created.answer.then((c) => void (c.ok && flushCarry()), () => {}) : refused(plainReason((a as { reason?: unknown }).reason, "Not sent"))))
             .catch((err) => console.error("new thread: its first message", err));
         }
-        if (about) setAttached(null);
         // Only the brief it carried: one opened since for another discussion stays.
         if (b && brief() === b) setBrief(null);
       };
@@ -2686,7 +2670,7 @@ export function Composer(props: {
       // One that may carry no brief (`mayCarryBrief`) was edited whole: nothing went unseen.
       const q = ((props.row?.queued as Row[] | undefined) ?? []).find((q) => str(q.id) === was);
       const tail = q && mayCarryBrief(q) ? stripBriefContext(str(q.text)).tail : "";
-      sendSaid("thread.queued_edit", { thread: props.thread, message: was, text: `${words}${tail}`, ...(readable ? { mentions: mentions() as unknown as Json } : {}) }, "Edit not saved");
+      sendSaid("thread.queued_edit", { thread: props.thread, message: was, text: plainNoticeChips(`${words}${tail}`), ...(readable ? { mentions: mentions() as unknown as Json } : {}) }, "Edit not saved");
     }
     else if (x.notes.length + x.refs.length + inPlace) {
       const key = draftKey();

@@ -12,6 +12,10 @@ import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
 
+// The setup guide as it was is drawn only on a hub that does not offer the rebuilt one (`onboarding/flow/on.ts`): the
+// demo's is told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-onboarding_flow" });
+
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);

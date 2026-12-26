@@ -2820,7 +2820,7 @@ async function placesSandboxJobs(app, vp, findings, shot) {
     let settingsSeen = false;
     for (let k = 0; k < count; k++) {
       if (k) await openSettings(app, "places/sandboxes", "Cloud sandboxes");
-      const name = await app.run(`(() => { const li = ${providers}[${k}]; const b = li?.querySelector('button.us-row, button'); b?.click(); return li?.querySelector('.us-row-n')?.textContent.trim() ?? null; })()`);
+      const name = await app.run(`(() => { const li = ${providers}[${k}]; const b = li?.querySelector('button.us-row'); b?.click(); return li?.querySelector('.us-row-n')?.textContent.trim() ?? null; })()`);
       if (!name || !(await app.until(`${usTitle} === ${JSON.stringify(name)} && /^\\d+ (?:of \\d+|running, unlimited)/.test(${SBX_NOTE})`, 10_000).then(() => true, () => false))) {
         findings.push({ view: `${view} > a provider [${vp} ${MODE}]`, rule: "missing-view", detail: `a provider's page did not open with its jobs line (${name})` });
         lines.push("");
@@ -3825,7 +3825,7 @@ async function viewsPages(app, project, vp, findings, shot) {
 }
 
 /**
- * A project's routines (U6-R2): one opened on its own page, its Change form and the New routine form, each a page of its
+ * A project's routines (U6-R2): one opened on its own page, its Edit form and the New routine form, each a page of its
  * own left by its Cancel. Each must be there; a routine that cannot be opened or changed is a missing view.
  */
 async function routineViews(app, project, vp, findings, shot) {
@@ -3844,12 +3844,12 @@ async function routineViews(app, project, vp, findings, shot) {
   n++;
   const RUNS = inProject(project, "/runs");
   await auditView(app, "Routines > open routine", vp, findings, shot && `${shot}-open`, { hash: RUNS, el: ".main .rt-pg" });
-  const edit = (await app.run(press(".main .rt-pg button", "Change"))) && (await app.until(`!!document.querySelector('.main .rt-formpg') && /^Change /.test(${title} ?? '')`, 10_000).then(() => true, () => false));
-  if (!edit) findings.push({ view: `Routines > Edit routine [${vp} ${MODE}]`, rule: "missing-view", detail: "the open routine has no Change" });
+  const edit = (await app.run(press(".main .rt-pg button", "Edit"))) && (await app.until(`!!document.querySelector('.main .rt-formpg') && /^Edit /.test(${title} ?? '')`, 10_000).then(() => true, () => false));
+  if (!edit) findings.push({ view: `Routines > Edit routine [${vp} ${MODE}]`, rule: "missing-view", detail: "the open routine has no Edit" });
   else {
     await sleep(250);
     n++;
-    await auditView(app, "Routines > Edit routine", vp, findings, shot && `${shot}-edit`, { hash: RUNS, el: ".main .rt-pane .u-bar-t", text: /^Change / });
+    await auditView(app, "Routines > Edit routine", vp, findings, shot && `${shot}-edit`, { hash: RUNS, el: ".main .rt-pane .u-bar-t", text: /^Edit / });
     await app.run(press(".main .rt-formpg button", "Cancel"));
     await sleep(200);
   }
@@ -4519,9 +4519,10 @@ async function main() {
     const findings = [];
     return report(findings, await waveBWalk(findings), { partial: true });
   }
-  // The demo's hub is told to offer Inbox History, a project's folders by machine and folder access by name
-  // (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access and Routines' new parts
+  // by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted by its address offers
+  // it or not, and is walked as it is.
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --permissions-only: the setup guide's Permissions step alone (permissionsWalk).
   if (args.includes("--permissions-only")) {
     const findings = [];
@@ -4532,7 +4533,10 @@ async function main() {
     const findings = [];
     return report(findings, await terminalWalk(findings), { partial: true });
   }
-  const app = externalUrl ? guarded(await connectExternal(externalUrl), 15_000) : guarded(await openApp({ hover: true }), 10_000);
+  // Its hub is told to leave the rebuilt setup guide out: the guide walked here (onboardingViews) is the one from before it.
+  const told = JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}");
+  const walked = { ...told, PILL_HUB_FEATURES: [told.PILL_HUB_FEATURES, "-onboarding_flow"].filter(Boolean).join(",") };
+  const app = externalUrl ? guarded(await connectExternal(externalUrl), 15_000) : guarded(await withHubEnv(walked, () => openApp({ hover: true })), 10_000);
   await stillCapsules(app);
   const findings = [];
   let checked = 0;

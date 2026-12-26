@@ -209,19 +209,57 @@ export function matchSpan(reply, quote) {
 
 const asBool = (v) => (typeof v === "boolean" ? v : typeof v === "string" ? /^(true|yes)$/i.test(v.trim()) : !!v);
 
+/** Where the object opening at `start` closes (the index past its `}`), braces inside strings left alone; -1 when it never does. */
+function objectEnd(s, start) {
+  let depth = 0;
+  let quoted = false;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
 /**
- * A model's answer, parsed into facts: the first JSON object in the text,
- * every fact coerced to its type, unknown keys dropped, missing ones at
- * their default, primitives outside PRIMITIVES dropped. Throws when the
- * text holds no JSON object.
+ * The first complete JSON object in a text that says a fact, whatever stands
+ * before or after it (a brace in prose, a comment, `{}` or an object of
+ * something else, a second answer); null when there is none. An object that
+ * never closes ends the search: a cut answer is none, never the smaller
+ * object inside it.
+ */
+function firstFacts(s) {
+  const opens = /\{(?=\s*["}])/g;
+  for (let m; (m = opens.exec(s)); ) {
+    const end = objectEnd(s, m.index);
+    if (end < 0) return null;
+    opens.lastIndex = end;
+    try {
+      const found = JSON.parse(s.slice(m.index, end));
+      if (FACT_NAMES.some((k) => Object.hasOwn(found, k))) return found;
+    } catch {
+      // Closed, but no JSON: the next one.
+    }
+  }
+  return null;
+}
+
+/**
+ * A model's answer, parsed into facts: the first JSON object in the text
+ * that says one, every fact coerced to its type, unknown keys dropped,
+ * missing ones at their default, primitives outside PRIMITIVES dropped.
+ * Throws when the text holds no such object.
  */
 export function parseFacts(text) {
   if (text && typeof text === "object") return normalizeFacts(text);
   const s = String(text ?? "");
-  const start = s.indexOf("{");
-  const end = s.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error(`extractor answer holds no JSON object: ${s.slice(0, 200)}`);
-  return normalizeFacts(JSON.parse(s.slice(start, end + 1)));
+  const facts = firstFacts(s);
+  if (!facts) throw new Error(`extractor answer holds no JSON object: ${s.slice(0, 200)}`);
+  return normalizeFacts(facts);
 }
 
 /** Facts coerced to their types (see parseFacts). */

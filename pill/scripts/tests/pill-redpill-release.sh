@@ -2740,6 +2740,22 @@ exits "a publish with a passing smoke run on its commit" 0 "${pub_env[@]}" --com
 says "  ... the gate before signing" "$log" "gh run list --repo pill-tech/pill --workflow harness-smoke.yml --commit $smoke_sha"
 check "  ... gate first, then sign" sh -c "[ \"\$(grep -n 'gh run list' '$log' | head -n1 | cut -d: -f1)\" -lt \"\$(grep -n 'pill-release sign' '$log' | head -n1 | cut -d: -f1)\" ]"
 says "  ... published" "$log" "PUBLISHED publish v0.1.1-redpill.2 --dist"
+# pill-release sign takes a full commit alone: a short one is made whole
+# first, or refused before anything runs.
+: >"$log"
+exits "a publish with a short --commit" 0 "${pub_env[@]}" --commit "$smoke_sha12"
+says "  ... the gate asked for the full one" "$log" "gh run list --repo pill-tech/pill --workflow harness-smoke.yml --commit $smoke_sha"
+holds "  ... signed with the full one" sh -c "grep '^pill-release sign ' '$log' | grep -qE -- '--commit $smoke_sha( |\$)'"
+unknown=0000000; [ "${smoke_sha#"$unknown"}" = "$smoke_sha" ] || unknown=1111111
+named=deadbee; [ "${smoke_sha#"$named"}" = "$smoke_sha" ] || named=beefdad
+git -C "$smokegit" branch "$named" "$smoke_sha"
+for c in "$unknown" "$named"; do
+  : >"$log"
+  exits "a short --commit that is no commit's ($c) is refused" 2 "${pub_env[@]}" --commit "$c"
+  says "  ... asking for the full one" "$tmp/err" "--commit $c: not the short hash of one commit in $smokegit; give the full commit (40 lowercase hex digits)"
+  holds "  ... before anything ran" test ! -s "$log"
+done
+git -C "$smokegit" branch -q -D "$named"
 : >"$log"
 exits "a publish of a --dist built from no commit (no +sha12) is refused" 1 "${pub_env[@]::${#pub_env[@]}-4}" --dist "$dist" --key "$key" --commit "$smoke_sha"
 says "  ... by the harness smoke gate" "$tmp/err" "--dist's tarballs are built as 0.1.1-redpill.2, not 0.1.1-redpill.2+$smoke_sha12"

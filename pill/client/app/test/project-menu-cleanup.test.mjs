@@ -1,5 +1,5 @@
-// The project's overflow menu in the sidebar (ProjectHead) keeps six items and no checkbox: Views left it (owner, 19 Dec
-// 2026: a project's Views stand in its sidebar once made, with `All views (N)` there for hidden or suggested ones), as
+// The project's overflow menu in the sidebar (ProjectHead) keeps eight items (Overview, the first, not on a phone, whose
+// list has it) and no checkbox: Views left it (owner, 19 Dec 2026: a project's Views stand in its sidebar once made, with `All views (N)` there for hidden or suggested ones), as
 // Decisions and Group discussions by outcome did (owner, 18 Dec 2026), and Icon, Wiki and Usage before. The icon is
 // edited in Project Settings, the Wiki is the sidebar's own row for a project, and Usage is Home's row (and the phone's
 // More sheet). The wiring is read as source, as the app's other unit tests read it. No page is opened.
@@ -30,17 +30,28 @@ test("ProjectHead is found, and its menu is read", () => {
   assert.ok(menu.startsWith("<MenuContent"), "its menu");
 });
 
-test("the menu holds exactly seven items, in order, with labels, and no checkbox", () => {
+test("the menu holds exactly eight items, in order, with labels, and no checkbox", () => {
   assert.deepEqual(
     items.map((i) => i.value),
-    ["agent-discussions", "deliverables", "queue", "settings", "board", "pause", "stop"],
+    ["overview", "agent-discussions", "deliverables", "queue", "settings", "board", "pause", "stop"],
   );
   assert.deepEqual(
     items.map((i) => i.label),
-    ["Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Pause", "Stop"],
+    ["Overview", "Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Pause", "Stop"],
   );
-  assert.equal((menu.match(/<MenuItem\b/g) ?? []).length, 7, "no other MenuItem");
+  assert.equal((menu.match(/<MenuItem\b/g) ?? []).length, 8, "no other MenuItem");
   assert.equal((menu.match(/<MenuCheckboxItem\b/g) ?? []).length, 0, "no checkbox");
+});
+
+test("Overview leads the project's menu and Home's, not on a phone, and opens the scope's own page as the rail does", () => {
+  const gated = /^<MenuContent[^>]*>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<Show when=\{!phone\(\)\}>\s*<MenuItem class="mi" value="overview">\s*Overview\s*<\/MenuItem>\s*<\/Show>/;
+  assert.match(menu, gated, "the project's: first, and only off a phone");
+  assert.match(head, /value === "overview"\) go\(\{ project: id\(\), screen: \{ kind: "none" \} \}\)/, "#/p/<id>");
+  const column = sidebar.slice(sidebar.indexOf("export function Column("));
+  const home = column.slice(column.indexOf('aria-label="Home menu"'), column.indexOf("<ProjectHead"));
+  assert.match(home.slice(home.indexOf("<MenuContent")), gated, "Home's: first, and only off a phone");
+  assert.match(column, /value === "overview"\) go\(\{ project: null, screen: \{ kind: "none" \} \}\)/, "#/");
+  assert.equal((sidebar.match(/value="overview"/g) ?? []).length, 2, "once in each");
 });
 
 test("only Pause carries the divider", () => {
@@ -105,7 +116,7 @@ test("the Terminal is in Home's menu, never a row of the list nor of the rail; a
   const rail = sidebar.slice(sidebar.indexOf("export function Rail("), sidebar.indexOf("export function Column("));
   const menu = column.slice(column.indexOf('aria-label="Home menu"'), column.indexOf("<ProjectHead"));
   assert.match(menu, /Deliverables\s*<\/MenuItem>[\s\S]*<Show when=\{terminalOffered\(\) && !phone\(\)\}>\s*<MenuItem class="mi" value="terminal">\s*Terminal\s*<\/MenuItem>\s*<\/Show>\s*<\/MenuContent>/, "after Deliverables, only where the hub offers it, and not on a phone");
-  assert.match(column, /onAction=\{\(value\) => \(value === "deliverables" \|\| value === "terminal"\) && go\(\{ project: null, screen: \{ kind: value \} \}\)\}/);
+  assert.match(column, /if \(value === "deliverables" \|\| value === "terminal"\) go\(\{ project: null, screen: \{ kind: value \} \}\);/);
   assert.doesNotMatch(sidebar, /<SideRow name="Terminal"/, "no row of the list");
   assert.deepEqual([...rail.matchAll(/<button type="button" class="hmi fxr" aria-label="([^"]+)"/g)].map((m) => m[1]), ["Files"], "nothing of it in the rail");
   assert.doesNotMatch(rail, /terminal/i);

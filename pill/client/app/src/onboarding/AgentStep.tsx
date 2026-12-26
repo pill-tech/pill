@@ -6,6 +6,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import type { JSX } from "@solidjs/web";
 import { copyText } from "../clipboard";
 import { announce } from "../shell/Announcer";
+import { onHubsComputer } from "../shell/link";
 import { harnessName, str } from "../ui";
 import { agentPrompt, shippedHarness } from "./data";
 import { checklist, namedByCopy } from "./state";
@@ -17,8 +18,6 @@ import { HarnessAuth } from "./HarnessesStep";
 import { PairRequests } from "./DevicesStep";
 
 const COPIED_MS = 1800;
-/** This screen's own computer, by the names a browser on it may use. */
-const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 export function AgentStep(props: { s: Setup }): JSX.Element {
   const s = props.s;
@@ -28,7 +27,7 @@ export function AgentStep(props: { s: Setup }): JSX.Element {
   // Every command names the hub's own CLI and folder, as the hub says them (`hub.status`'s `cli`).
   const prompt = createMemo(() => agentPrompt(want(), s.cli()));
   // The commands run on the hub's computer, which this screen may not be: a phone, another computer, a tailnet name.
-  const remote = () => narrow() || !LOCAL.has(location.hostname);
+  const remote = () => narrow() || !onHubsComputer();
   const [copied, setCopied] = createSignal<"" | "yes" | "no">("", { ownedWrite: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pre: HTMLPreElement | undefined;

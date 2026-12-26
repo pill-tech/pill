@@ -683,6 +683,8 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubSandboxDescribed(a) => places::sandbox_described(ctx, a),
         C::HubSandboxStatus(a) => run::sandbox_status(ctx, a),
         C::HubLeaseWait(a) => run::lease_wait(ctx, a),
+        C::HubTurnSandboxWait(a) => run::turn_sandbox_wait(ctx, a),
+        C::HubSandboxAdmit(a) => run::sandbox_admit(ctx, a),
         C::HubAntigravityBroker(a) => account::auth_may_move(ctx, |ctx| account::antigravity_broker(ctx, a)),
         C::HubLegacyAsksFirst(_) => setup::legacy_asks_first(ctx),
         C::HubLegacyJoinedAt(_) => setup::legacy_joined_at(ctx),

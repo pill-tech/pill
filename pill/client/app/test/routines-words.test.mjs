@@ -565,6 +565,7 @@ test("failingRuns: a run its machine failed neither counts, breaks the row, nor 
   assert.deepEqual(W.failingRuns([fail1, infra, fail2, ok]), { n: 2, since: fail2.started, error: fail1.error });
   assert.equal(W.failingRuns([ok, fail1]), null, "the newest went well");
   assert.equal(W.failingRuns([]), null);
+  assert.deepEqual(W.failingRuns([fail1, infra, fail2, ok], 1), { n: 1, since: fail1.started, error: fail1.error }, "the newest one alone");
   // A run still going is passed over, as before; the summary stands in for a missing error.
   const going = run({ id: "g1", ended: null, started: today(9, 40) });
   const quiet = run({ id: "q1", started: today(9, 25), result: "failed", error: null, summary: "Its script exited with code 2" });
@@ -722,6 +723,7 @@ test("the hub's 'gate' reads 'check' in the hub's own templates, and nowhere els
     ["Skipped: its gate found nothing to do", "Skipped: its check found nothing to do"],
     ["A test run: it would have run its gate first, a bash script of 84 bytes", "A test run: it would have run its check first, a bash script of 84 bytes"],
     ["it has no gate to run", "It has no check to run"],
+    ["a routine set off by events runs at most once in its debounce", "A routine set off by events runs at most once in the time it waits"],
     // `fail()` in hub/src/routines.rs, each built from `what(stage)` = "its gate".
     ["its gate never ran: Build box is offline", "Its check never ran: Build box is offline"],
     ["its gate waited too long to start", "Its check waited too long to start"],

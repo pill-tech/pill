@@ -148,7 +148,7 @@
 
 /* A command to copy, the token in it marked. */
 :is(.pdr,.plc) .pcm{display:flex;align-items:flex-start;gap:8px;min-width:0;padding:8px 6px 8px 14px;border-radius:10px;background:var(--ground)}
-:is(.pdr,.plc) .pcm>code{flex:1;display:grid;gap:2px;min-width:0;padding-top:4px;font:var(--t-code);overflow-wrap:anywhere}
+:is(.pdr,.plc) .pcm>code{flex:1;align-self:center;display:grid;gap:2px;min-width:0;padding-block:2px;font:var(--t-code);overflow-wrap:anywhere}
 :is(.pdr,.plc) .pcm .tok{font-weight:600;color:var(--text);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
 :is(.pdr,.plc) .pcm>.ib{color:var(--text-2)}
 
@@ -204,6 +204,16 @@
 :is(.pdr,.plc) .ppa>.ppaw{grid-column:2/-1;justify-self:end}
 :is(.pdr,.plc) .ptsu{display:grid;gap:8px;padding:12px 14px;border-radius:10px;background:var(--ctl,var(--control))}
 .pdr .pcn .ptsu{padding:0;background:none}
+/* What to do with the command, off its box (the box's own gap is between its folds, not what is in one). */
+:is(.pdr,.plc) .ptsu>.q+.pcm{margin-top:8px}
+/* Windows' High Contrast paints the box, and the command's in it, as the page: each takes a frame, its 1px out of its own
+   padding so nothing moves. Inside a Connection card the box still lies flat, and in the setup
+   guide's panel (onboarding.css). */
+@media (forced-colors:active){
+  :is(.pdr,.plc) .ptsu{border:1px solid CanvasText;padding:11px 13px}
+  :is(.pdr,.plc2) .pcn .ptsu{border:0;padding:0}
+  :is(.pdr,.plc) .ptsu .pcm{border:1px solid CanvasText;padding:7px 5px 7px 13px}
+}
 @keyframes drop{from{opacity:0;translate:0 -4px}}
 @media (prefers-reduced-motion:reduce){:is(.pdr,.plc) .ppa{animation:none}}
 

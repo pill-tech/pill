@@ -1,0 +1,317 @@
+/* The Appearance choices on the page (wiki design/appearance-and-theming). `apply.ts` and `public/boot-guard.js` write
+   attributes and three numbers on the root, and a palette's colors as one stylesheet of their own; everything they
+   change is here. With no choice made none of these attributes stands and the page is the other sheets' own.
+
+     data-u-look      a palette or an accent is drawn        data-u-sized     the text size is not 100%
+     data-u-theme     which palette                          data-u-density   compact | comfortable
+     data-u-accent    an accent is chosen                    data-u-width     narrow | wide | full
+     data-u-font…     the typefaces                          data-u-motion    full | reduced (the build's own pass)
+     data-u-swap      the one frame a palette or a mode changes in */
+
+/* ── The scale ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+:root {
+  /* 1 is 100%. What is read and code follow the text until they are given a size of their own. */
+  --u-scale: 1;
+  --u-read-scale: var(--u-scale);
+  --u-mono-scale: var(--u-scale);
+  /* Every size of type and line, by its px at 100% (`typeScale.ts`; the build writes them out here). */
+  @pill-type-scale;
+
+  /* What is read has a typeface of its own once one is chosen. */
+  --u-read-font: var(--u-sans);
+  /* The measure of a Wiki doc, a document and the Assistant; Settings, Files and Accounts keep --u-read. */
+  --u-read-col: var(--u-read);
+
+  /* What an accent takes beyond the primary fill. Without one, the text's own tones. */
+  --u-caret: var(--u-text);
+  --u-select: color-mix(in srgb, var(--u-text) 24%, transparent);
+  --u-current: var(--u-control-g);
+}
+
+/* ── Typefaces ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+html[data-u-font="system"] {
+  --u-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --pd-sans: var(--u-sans);
+}
+html[data-u-font="inter"] {
+  --u-sans: "Pill Inter", ui-sans-serif, system-ui, sans-serif;
+  --pd-sans: var(--u-sans);
+}
+html[data-u-font="atkinson"] {
+  --u-sans: "Pill Atkinson Hyperlegible Next", ui-sans-serif, system-ui, sans-serif;
+  --pd-sans: var(--u-sans);
+}
+html[data-u-font-read="instrument_sans"] {
+  --u-read-font: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+}
+html[data-u-font-read="system"] {
+  --u-read-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+html[data-u-font-read="inter"] {
+  --u-read-font: "Pill Inter", ui-sans-serif, system-ui, sans-serif;
+}
+html[data-u-font-read="atkinson"] {
+  --u-read-font: "Pill Atkinson Hyperlegible Next", ui-sans-serif, system-ui, sans-serif;
+}
+html[data-u-font-read="newsreader"] {
+  --u-read-font: "Pill Newsreader", ui-serif, Georgia, serif;
+}
+html[data-u-font-code="system_mono"] {
+  --u-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Roboto Mono", monospace;
+  --pd-mono: var(--u-mono);
+}
+html[data-u-font-code="ibm_plex_mono"] {
+  --u-mono: "Pill IBM Plex Mono", ui-monospace, monospace;
+  --pd-mono: var(--u-mono);
+}
+html[data-u-font-code="fira_code"] {
+  --u-mono: "Pill Fira Code", ui-monospace, monospace;
+  --pd-mono: var(--u-mono);
+}
+
+/* ── Colors: the boards' names follow the roles ────────────────────────────────────────────────────────────────── */
+
+/* Weighed over `.bd .scr.pd[data-mode=paper]` (design/app.css) and the boards' own scoped blocks. */
+html[data-u-look][data-u-look][data-u-look] .pd[data-mode] {
+  --ground: var(--u-ground);
+  --panel: var(--u-panel);
+  --control: var(--u-control);
+  --control-g: var(--u-control-g);
+  --text: var(--u-text);
+  --text-2: var(--u-text-2);
+  --line: var(--u-line);
+  /* A member's own words are never the accent's. */
+  --yours: var(--u-text);
+  --yours-text: var(--u-text);
+  --on-yours: var(--u-ground);
+  --button: var(--u-button);
+  --on-button: var(--u-on-button);
+  --fault: var(--u-fault);
+}
+/* The app's frame raises a control a step off the paper (design/app.css). */
+html[data-u-look][data-u-look][data-u-look] .scr.pd[data-mode] {
+  --control: var(--u-float);
+}
+html[data-u-theme][data-mode],
+html[data-u-theme][data-mode] body {
+  background: var(--u-ground);
+}
+/* A passing check, a job done, an answered part: the palette's own green. */
+html[data-u-theme][data-u-look][data-u-look] .pd[data-mode] {
+  --sw-on: var(--u-added);
+}
+html[data-u-theme] .u-toasts.u-toasts {
+  --u-toast-part-ok: var(--u-added);
+}
+/* The Assistant's incoming bubble and the In-app chat's tones, which name the fixed paper. */
+html[data-u-theme] {
+  --iac-up: var(--u-added);
+  --iac-down: var(--u-deleted);
+}
+html[data-u-theme][data-mode] {
+  --iac-in: var(--u-panel);
+  --iac-tap: var(--u-float);
+  --iac-quote: color-mix(in srgb, var(--u-text) 6%, transparent);
+}
+html[data-u-theme] .bd .s10k.s10k {
+  --cc-in: var(--u-panel);
+}
+/* The agent board's own steps (design/app.css): a surface, one raised on it, a row pointed at. Its names' ten hues are the
+   sheet's, moved until they read on this palette. */
+html[data-u-theme] .bd .s10m.s10m {
+  --ab-surface: var(--u-panel);
+  --ab-raised: var(--u-float);
+  --ab-hover: color-mix(in srgb, var(--u-panel) 60%, var(--u-ground));
+  --ab-float: 0 12px 32px var(--u-shade);
+}
+/* A callout's hue in a Wiki doc. */
+html[data-u-theme] :is(.wk, .wkr) {
+  --wk-fault: var(--u-fault);
+}
+html[data-u-theme] .wk {
+  --wk-note: var(--u-modified);
+  --wk-tip: var(--u-added);
+  --wk-imp: var(--u-key);
+  --wk-warn: var(--u-renamed);
+}
+/* Changed lines and code outside the highlighter's own sheet. The tints are the palette's: the library's mix turns grey
+   where a pastel green meets a blue panel. */
+html[data-u-theme] .bd .pz-d.pz-d {
+  --diffs-dark: var(--u-text);
+  --diffs-light: var(--u-text);
+  --diffs-dark-bg: var(--u-panel);
+  --diffs-light-bg: var(--u-panel);
+  --diffs-dark-addition-color: var(--u-added);
+  --diffs-light-addition-color: var(--u-added);
+  --diffs-dark-deletion-color: var(--u-deleted);
+  --diffs-light-deletion-color: var(--u-deleted);
+  --diffs-dark-modified-color: var(--u-modified);
+  --diffs-light-modified-color: var(--u-modified);
+  --diffs-bg-addition-override: var(--u-tint-added);
+  --diffs-bg-deletion-override: var(--u-tint-deleted);
+}
+/* The boot's sweep and its words (index.html), as the boot guard draws the page's own theme before the app runs. */
+html[data-u-theme][data-mode] .boot {
+  color: var(--u-text-2);
+}
+html[data-u-theme][data-mode] .boot i {
+  background: var(--u-line);
+}
+html[data-u-theme][data-mode] .boot i::after {
+  background: var(--u-text-2);
+}
+html[data-u-theme][data-mode] .boot button {
+  border-color: var(--u-line);
+}
+
+/* ── The accent ────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+/* The caret, wherever words are typed. Not in a field that hides its own, on a document's paper, nor in the In-app
+   chat, whose blue is its own. */
+html[data-u-accent] :is(input, textarea, [contenteditable="true"], [contenteditable="plaintext-only"]):not([data-covered], .iac *, .dlv-office-doc *, .dla-pdf-page *) {
+  caret-color: var(--u-caret) !important;
+}
+/* Selected words, on the app's own surfaces: a file's paper and a message in blue keep theirs. */
+html[data-u-accent] body :not(.iac *, .s10k .bu, .s10k .bu *, .dlv-office-doc, .dlv-office-doc *, .dla-pdf-page *, [data-covered])::selection {
+  background: var(--u-select) !important;
+  color: var(--u-text) !important;
+}
+/* The sidebar's open row. */
+html[data-u-accent] .bd .app .col li > .row[aria-current] {
+  background: var(--u-current);
+}
+html[data-u-accent] .bd .app .col li.trw > .row[aria-current] ~ .ra {
+  --row-tone: var(--u-current);
+}
+
+/* ── Sizes: rows, targets and the room between ─────────────────────────────────────────────────────────────────── */
+
+/* A large text wins over a small row: a row is its density's height, or its words' line and the room over and under
+   it. Under a finger nothing pressed is ever under 44px, Compact too. At the defaults these are unified.css's own. */
+html:is([data-u-sized], [data-u-density]) {
+  --_tap: 32px;
+  --_row: 32px;
+  --_row-2: 48px;
+  --_row-pad: 6px;
+  --u-tap: max(var(--_tap), calc(var(--u-ls-20) + 8px));
+  --u-row: max(var(--_row), calc(var(--u-ls-20) + 2 * var(--_row-pad)));
+  --u-row-2: max(var(--_row-2), calc(var(--u-ls-20) + var(--u-ls-16) + 2 * var(--_row-pad)));
+}
+html[data-u-density="compact"] {
+  --_tap: 28px;
+  --_row: 28px;
+  --_row-2: 44px;
+  --_row-pad: 4px;
+  --u-gutter: 12px;
+  --u-pad: 8px;
+  --u-gap-turn: 14px;
+  --u-gap-sec: 24px;
+}
+html[data-u-density="comfortable"] {
+  --_tap: 36px;
+  --_row: 38px;
+  --_row-2: 56px;
+  --_row-pad: 9px;
+  --u-gutter: 20px;
+  --u-pad: 16px;
+  --u-gap-turn: 28px;
+  --u-gap-sec: 40px;
+}
+@media (pointer: coarse) {
+  html[data-u-at="desk"]:is([data-u-sized], [data-u-density]) {
+    --_tap: 44px;
+    --_row: 44px;
+    --u-tap: max(var(--_tap), calc(var(--u-ls-20) + 8px));
+    --u-row: max(var(--_row), calc(var(--u-ls-20) + 2 * var(--_row-pad)));
+  }
+  html[data-u-at="desk"][data-u-density="compact"] {
+    --_row-2: 48px;
+    --u-gutter: 16px;
+    --u-pad: 12px;
+    --u-gap-turn: 16px;
+    --u-gap-sec: 28px;
+  }
+  html[data-u-at="desk"][data-u-density="comfortable"] {
+    --_tap: 48px;
+    --_row: 52px;
+    --_row-2: 60px;
+  }
+}
+html[data-u-at="phone"]:is([data-u-sized], [data-u-density]) {
+  --_tap: 44px;
+  --_row: 44px;
+  --_row-2: 56px;
+  --u-tap: max(var(--_tap), calc(var(--u-ls-20) + 8px));
+  --u-row: max(var(--_row), calc(var(--u-ls-20) + 2 * var(--_row-pad)));
+  --u-row-2: max(var(--_row-2), calc(var(--u-ls-20) + var(--u-ls-16) + 2 * var(--_row-pad)));
+}
+html[data-u-at="phone"][data-u-density="compact"] {
+  --_row-2: 52px;
+  --u-gutter: 16px;
+  --u-pad: 12px;
+  --u-gap-turn: 16px;
+}
+html[data-u-at="phone"][data-u-density="comfortable"] {
+  --_tap: 48px;
+  --_row: 52px;
+  --_row-2: 64px;
+  --u-gutter: 20px;
+  --u-gap-sec: 36px;
+}
+
+/* Between two turns: the grid's 12px, and the rest a turn's own margin (design/board9a.css). */
+html[data-u-density] .bd .msgs > :is(.me, .ag, .frm):not(:first-child) {
+  margin-top: calc(var(--u-gap-turn) - 12px);
+}
+
+/* What is typed in the composer is read: its own size, and never under 16px under a finger (iOS zooms into less). */
+@media (pointer: coarse) {
+  :is(.comp, .cmp) :is(textarea, .rte, .ed) {
+    font-size: max(16px, var(--u-fr-15, 15px)) !important;
+  }
+}
+
+/* ── The reading width, on a desktop and an iPad ───────────────────────────────────────────────────────────────── */
+
+html[data-u-width="narrow"] {
+  --u-th-col: 640px;
+  --u-read-col: 640px;
+  --u-me-most: min(88%, 520px);
+}
+html[data-u-width="wide"] {
+  --u-th-col: 960px;
+  --u-read-col: 960px;
+  --u-me-most: min(80%, 680px);
+}
+/* The pane, less the gutter the turn scrubber stands in: 56px, under a finger 64. */
+html[data-u-width="full"] {
+  --u-th-col: calc(100% - 112px);
+  --u-read-col: 100%;
+  --u-me-most: min(72%, 880px);
+}
+@media (pointer: coarse) {
+  html[data-u-width="full"] {
+    --u-th-col: calc(100% - 128px);
+  }
+}
+/* A pane narrower than the default column fills, as it always has: Full never makes it narrower than that. */
+html[data-u-width] .bd .app.r27:not(.phn) > .th {
+  --th-col: var(--u-th-col);
+}
+html[data-u-width="full"] .bd .app.r27:not(.phn) > .th {
+  --th-col: max(768px, var(--u-th-col));
+}
+html[data-u-width] .bd .app.r27:not(.phn) .msgs > .me {
+  max-width: var(--u-me-most);
+}
+
+/* ── One step, never a fade ────────────────────────────────────────────────────────────────────────────────────── */
+
+html[data-u-swap],
+html[data-u-swap] *,
+html[data-u-swap] *::before,
+html[data-u-swap] *::after {
+  transition: none !important;
+}

@@ -45,7 +45,7 @@
 .cua-part-h{margin:0;font:var(--u-t-name,600 13px/20px var(--u-sans));color:var(--u-text,var(--text))}
 .cua-part .u-facts{margin:0}
 .cua-part-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-width:0}
-/* The card's own way out (Discuss, Dismiss) at the row's end, each apart. */
+/* The card's own way out (Open thread, Dismiss) at the row's end, each apart. */
 .cua-part-acts>.ask-trail{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin-inline-start:auto}
 .cua-part-done{display:flex;align-items:center;gap:8px;margin:0;font:var(--u-t-ui,500 13px/20px var(--u-sans));color:var(--u-text,var(--text))}
 .cua-part-done>.ic{flex:none;color:var(--u-text-2,var(--text-2))}

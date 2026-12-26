@@ -438,7 +438,7 @@ test("Assistant 3: a group's People, named only where the hub takes member_names
   const member = fn(APPROVED, "function MemberName(");
   assert.match(member, /props\.known \? "Rename" : "Name"/);
   // One G44 check, the chat's (P2-5), and no People section that promises names the hub cannot give (P2-6).
-  assert.match(APPROVED, /import \{ isGroup, listedMembers, memberNamesOf, namesMembers, sendersOf \} from "\.\.\/chat\/parts";/);
+  assert.match(APPROVED, /import \{ isGroup, listedMembers, memberNamesOf, namesMembers, namesSender, sendersOf \} from "\.\.\/chat\/parts";/);
   assert.doesNotMatch(APPROVED, /const namesMembers =/);
   assert.doesNotMatch(APPROVED, /once they write/);
   assert.match(people, /<Show when=\{members\(\)\.length > 0\}>/, "left out with no one to list");
@@ -464,7 +464,7 @@ test("Assistant 3: lists and pages name a group as one, never by a member's numb
 
 test("P4b follow-up: on a phone, Paper's incoming bubble steps off the ground, and what stands on a card or a bubble steps off it", () => {
   // The phone's page is the ground itself (no panel under it), Paper's --bub-in elsewhere.
-  assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\{--bub-in:var\(--pd-paper\)\}$/m, "on the desktop's panel");
+  assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\{--bub-in:var\(--ground\)\}$/m, "on the desktop's panel");
   assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\.aphn\{--bub-in:var\(--control\)\}$/m, "on the phone's ground, a step past the outgoing bubble's --step");
   assert.match(ACSS, /^\.scr\[data-mode=paper\] \.asx\.aphn \.abub\.aatt :is\(\.btn,\.aph\)\{background-color:var\(--surf\)\}$/m, "Show photo and the picture on that bubble");
   // --surf is the panel on the desktop and the ground on the phone: the button steps off its card on both.

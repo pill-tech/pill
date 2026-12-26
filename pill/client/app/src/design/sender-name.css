@@ -1,0 +1,101 @@
+/* Someone a group's chat cannot name, named from the header over their messages (chat/SenderName.tsx), in the
+   Assistant's chat (.atmh) and the channel's (.s10k .by). Role tokens alone. Every part is a capsule told by its tone,
+   with no line round it; what the keyboard is on takes a step of tone (no-focus-outline.css: never a ring), only while a
+   keyboard moves the focus (`data-kbd`): focus handed back after a tap lights nothing.
+   Each class is said twice: the frame's own `.scr button{color:inherit}`, and its fields' alike, outweigh one. */
+
+/* At rest: the name where a name stands, and a pencil that says it can be given one. The ground a pointer brings up
+   reaches past the words at either end, and the margins take that room back: nothing moves. It is the line's own height,
+   clear of the bubble under it. */
+.sn-b.sn-b{position:relative;display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:calc(100% + 16px);margin:0 -8px;padding:0 8px;border:0;border-radius:var(--u-r-pill,999px);background:none;color:var(--text-2);font:inherit;text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.sn-b.sn-b>b{min-width:0;overflow:hidden;color:inherit;font:inherit;text-overflow:ellipsis;white-space:nowrap}
+.atmh .sn-b.sn-b>b.anon{color:inherit;font:var(--t-ui)}
+.sn-b.sn-b>.ic{flex:none;width:12px;height:12px}
+:root[data-kbd] .sn-b.sn-b:focus-visible{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text)}
+@media (hover:hover){.sn-b.sn-b:hover{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text)}}
+/* A finger always sees the pencil. A mouse sees it over the messages it is for, or with the keyboard on it: a chat of
+   bare handles would repeat it all the way down. */
+@media (hover:hover) and (pointer:fine){
+  .sn-b.sn-b>.ic{opacity:0}
+  .s10k .rn:hover .sn-b.sn-b>.ic,
+  .sn-b.sn-b:hover>.ic,
+  :root[data-kbd] .sn-b.sn-b:focus-visible>.ic{opacity:1}
+  /* The Assistant's chat: the time follows the name with no hole at rest, and the pencil stands in the time's place on
+     hover, its 12px and 4px taken from the time, so nothing moves. The time by `visibility`: at `opacity:0` it would
+     still lie over the button and take the pointer from it. */
+  .atmh>.sn-b.sn-b>.ic{margin-inline-start:-16px}
+  .atmh>.sn-b.sn-b:hover>.ic,
+  :root[data-kbd] .atmh>.sn-b.sn-b:focus-visible>.ic{margin-inline-start:0}
+  .atmh>.sn-b.sn-b:hover+time,
+  :root[data-kbd] .atmh>.sn-b.sn-b:focus-visible+time{margin-inline-start:-16px;visibility:hidden}
+}
+
+/* Pressed: the field in the name's place, Save and Cancel beside it, and why a name was refused under them. One width in
+   both chats. The field is a tone past the bubble under it, never another message; 5% is the most its placeholder reads
+   on (4.5:1 in Paper). `background-color`, never the shorthand, on the field and Save: it would undo the finger's
+   `background-clip` below. */
+.sn-e{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:4px 6px;flex:0 1 340px;min-width:0;width:100%;max-width:340px}
+.atmh:has(>.sn-e){width:100%;max-width:340px}
+.sn-in.sn-in{box-sizing:border-box;width:100%;min-width:0;height:32px;margin:0;padding:0 14px;border:0;border-radius:var(--u-r-pill,999px);background-color:color-mix(in srgb,var(--text) 5%,var(--control));color:var(--text);font:var(--t-name);caret-color:var(--text);-webkit-appearance:none;appearance:none}
+/* Empty, `dir=auto` reads left to right: its hint starts where the page's lines do. */
+.sn-in.sn-in{text-align:-webkit-match-parent;text-align:match-parent}
+.sn-in.sn-in::placeholder{color:var(--text-2);opacity:1;font:var(--t-ui)}
+.sn-s.sn-s,.sn-x.sn-x{display:inline-flex;align-items:center;justify-content:center;height:32px;margin:0;border:0;border-radius:var(--u-r-pill,999px);font:var(--t-ui);cursor:pointer}
+.sn-s.sn-s{padding:0 14px;background-color:var(--button);color:var(--on-button)}
+:root[data-kbd] .sn-s.sn-s:focus-visible{background-color:color-mix(in srgb,var(--button) 70%,var(--text-2))}
+/* Nothing typed: quiet, and still read. Being saved: Save as it was, dimmed, never a flash of grey. */
+.sn-s.sn-s:disabled{opacity:1;background-color:var(--control);color:var(--text-2);cursor:default}
+.sn-e[aria-busy=true]>.sn-s.sn-s:disabled{background-color:var(--button);color:var(--on-button);opacity:.6;cursor:progress}
+.sn-x.sn-x{width:32px;padding:0;background:none;color:var(--text-2)}
+.sn-x.sn-x>.ic{width:16px;height:16px}
+:root[data-kbd] .sn-x.sn-x:focus-visible{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text)}
+@media (hover:hover){.sn-x.sn-x:hover{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text)}}
+.sn-why{grid-column:1/-1;padding-inline-start:14px;padding-block-end:6px;color:var(--fault);font:var(--t-ui);overflow-wrap:anywhere;white-space:normal}
+
+/* The Assistant's chat: clear of the bubble under it. */
+.atmh>.sn-e{margin-block-end:4px}
+
+/* The channel's chat: on its bubbles' words' edge at rest; open, the field starts on the bubbles' own edge, so what is
+   typed stands where the name stood. */
+.s10k .rn>.by.by-sn{display:flex;overflow:visible}
+.s10k .rn>.by.by-sn:has(>.sn-e){width:100%;max-width:340px;margin-block-end:4px;padding-inline-start:0}
+
+/* The times step aside while someone is named. In the channel's chat a mouse's time comes with the focus too: not with the
+   focus a name just saved hands to its run, unless a keyboard is in use. A finger's times stand in the flow and stay. */
+.atmh:has(>.sn-e)>.num{display:none}
+@media (any-hover:hover){
+  .s10k .rn:has(>.by>.sn-e)>.chts,
+  :root:not([data-kbd]) .s10k .rn:focus-within:not(:hover)>.chts{opacity:0}
+}
+
+/* A mouse: the name is pressed 2px over and under its line too. The field takes some of the room over it, so what is
+   under it moves less as it opens. */
+@media (pointer:fine){
+  .sn-b.sn-b::after{content:"";position:absolute;inset:-2px 0}
+  .atmh>.sn-e{margin-block-start:-4px}
+  .s10k .rn>.by.by-sn:has(>.sn-e){margin-block-start:-8px}
+}
+
+/* A finger: 44px to press. At rest the room is taken over the name and into the bubble's own padding under it (above
+   the bubble, which is drawn later), so the lines keep their places. Open, the field and Save are drawn 36px high inside
+   their 44 (the Assistant's touch rule), and a name typed keeps its own size: app.css's 16px is for iOS's zoom, which
+   index.html's `maximum-scale=1` stops here. */
+@media (pointer:coarse){
+  .sn-b.sn-b::after{content:"";position:absolute;z-index:1;inset-inline:0;top:50%;height:44px;transform:translateY(-50%)}
+  .sn-e{row-gap:0}
+  .sn-in.sn-in,.sn-s.sn-s{box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+  .sn-in.sn-in{font:var(--t-name) !important}
+  .sn-x.sn-x{width:44px;height:44px}
+  .atmh>.sn-e,.s10k .rn>.by.by-sn:has(>.sn-e){margin-block-end:0}
+}
+html[data-u-at="phone"] .sn-b.sn-b::after{content:"";position:absolute;z-index:1;inset-inline:0;top:50%;height:44px;transform:translateY(-50%)}
+html[data-u-at="phone"] .sn-e{row-gap:0}
+html[data-u-at="phone"] :is(.sn-in.sn-in,.sn-s.sn-s){box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+html[data-u-at="phone"] .sn-in.sn-in{font:var(--t-name) !important}
+html[data-u-at="phone"] .sn-x.sn-x{width:44px;height:44px}
+html[data-u-at="phone"] :is(.atmh>.sn-e,.s10k .rn>.by.by-sn:has(>.sn-e)){margin-block-end:0}
+
+/* Forced colours draw every ground in one: there the field and its buttons are told by a border, a finger's too. */
+@media (forced-colors:active){
+  html .sn-in.sn-in.sn-in,html .sn-s.sn-s.sn-s{border:1px solid CanvasText}
+}

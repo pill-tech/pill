@@ -688,9 +688,10 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
       return listen(plugin, "resume", (d) => listener({ fromBackground: Boolean(d?.fromBackground ?? true) }));
     },
     appearance: {
-      async setMode(mode, followsSystem) {
+      async setMode(mode, followsSystem, ground) {
         if (mode !== "ink" && mode !== "paper") return;
-        await call("setAppearance", { mode, followsSystem: followsSystem === true });
+        // A shell from before `ground` reads the two it knows and leaves the rest.
+        await call("setAppearance", { mode, followsSystem: followsSystem === true, ...(ground && /^#[0-9a-f]{6}$/i.test(ground) ? { ground } : {}) });
       },
     },
   };

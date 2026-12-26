@@ -1988,7 +1988,7 @@ fn new_id() -> String {
     format!("ntf_{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
-pub mod plain;
+pub use pill_proto::plain_markdown as plain;
 
 #[cfg(test)]
 mod tests;

@@ -252,7 +252,7 @@ test("a new project's roles are made on the sources picked for them", async (t) 
 });
 
 for (const [guide, rebuilt] of [["the guide", false], ["the rebuilt guide", true]]) {
-  const features = `multi_source_harnesses${rebuilt ? ",onboarding_flow" : ""}`;
+  const features = `multi_source_harnesses${rebuilt ? "" : ",-onboarding_flow"}`;
 
   test(`${guide} puts pill-router beside OpenCode's own account, never in its place`, async (t) => {
     const at = await start(t, features);

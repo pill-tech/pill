@@ -65,7 +65,7 @@ import {
   useCatalog,
   useMachines,
 } from "./api";
-import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, needs, offeredLevels, defaultLevel, policyFor, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
+import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, needs, offeredLevels, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
 import { WayLine, WaysChoice, WaysList, quietWay, waysMode } from "./SetupFields";
 import { LinkScopes } from "./StripeLinkWallet";
 import { isLinkScoped } from "./stripeLink";
@@ -602,6 +602,25 @@ function Frame(props: FrameProps): JSX.Element {
   };
   const kind = (): AuthKind => kindOf(wayOf(provider()));
 
+  // ---------------------------------------------------------------- a kept level no longer offered (#64359)
+  /** The level a profile signed in again is kept at: one that names none reads as the hub's serde default (`Profile.tsx`). */
+  const keptLevel: Level | undefined = again ? (again.capability_tier ?? "standard") : undefined;
+  /**
+   * The level it must be raised to first, where every level offered now is over the one it is kept at. None where the
+   * raise was asked for before the sheet opened (`req.level`: the profile page's own confirm), so it is never asked twice.
+   */
+  const raiseTarget = again && !req.level ? raiseNeeded(e, keptLevel) : undefined;
+  const [raiseConfirmed, setRaiseConfirmed] = createSignal(false, { ownedWrite: true });
+  /**
+   * No raise is waited on: until then no kind is drawn, so nothing can sign in, install or write at a level the member
+   * has not agreed to. It turns on the member's word alone, never on the machines (as `standing`, the foot reads it).
+   */
+  const raiseSettled = () => !raiseTarget || raiseConfirmed();
+  /** The raise is what the sheet asks now: a machine that is gone, or a way no longer offered, is said first. */
+  const needsRaise = () => !raiseSettled() && !nowhere() && !gone() && !wayGone;
+  /** Why it asks, as the profile's page says it, and of whom: the sheet opens from the integration's page too. */
+  const raiseWhy = [`${levelWord(keptLevel)} is no longer offered. Agents cannot use `, again?.name ?? "", " until you raise it."] as const;
+
   // ---------------------------------------------------------------- what the sheet holds
   const [stage, setStage] = createSignal<Stage>("idle", { ownedWrite: true });
   const [why, setWhy] = createSignal("", { ownedWrite: true });
@@ -609,8 +628,8 @@ function Frame(props: FrameProps): JSX.Element {
   const [now, setNow] = createSignal(Date.now(), { ownedWrite: true });
   // A raise signs in at the level asked for (7.2); a second sign-in otherwise keeps its profile's; a new one starts at
   // the highest offered.
-  // A kept profile without a level reads as the hub's serde default (`standard`, as `Profile.tsx` reads it), never raised.
-  const [level, setLevel] = createSignal<Level | undefined>(startLevel(e, req.level ?? (again ? (again.capability_tier ?? "standard") : undefined)), { ownedWrite: true });
+  // One kept under every level offered stays at its own until the member agrees to the raise (`agreeRaise`).
+  const [level, setLevel] = createSignal<Level | undefined>(raiseTarget ? keptLevel : startLevel(e, req.level ?? keptLevel), { ownedWrite: true });
   const [values, setValues] = createSignal<Record<string, string>>(keptValues(e, again?.fields), { ownedWrite: true });
   /** Those the way in chosen now asks for: what a vendor's own server is sent, and all its kind is given. */
   const askedNow = (all: Readonly<Record<string, string>> = values()) => keptValues(e, all, wayOf(provider()));
@@ -629,7 +648,7 @@ function Frame(props: FrameProps): JSX.Element {
    * waits on its sandbox, a machine's own MCP server does not, and a machine that is gone never does.
    */
   const letsIn = () => entryLetsIn(e, host(), props.machines(), !!props.machines.loaded?.(), sandboxesIntegrations);
-  /** The owner's off that did not save (P2-5): why, and the step to try again; the sheet stays open until it does. */
+  /** The owner's off, or a raise agreed to here, that did not save (P2-5): the step to try again; the sheet stays open until it does. */
   const [proxyRetry, setProxyRetry] = createSignal<Made | null>(null, { ownedWrite: true });
   const proxyMeant = () => proxyOn() && letsIn();
   const [asking, setAsking] = createSignal(false, { ownedWrite: true });
@@ -1123,6 +1142,18 @@ function Frame(props: FrameProps): JSX.Element {
     // The account that answered is kept on the profile, a first sign-in's and one signed in again alike (the account
     // behind a refreshed token may be another, or named now where it was not before).
     if (id && m.account && (!again || m.account !== again.account_label)) await profileUpdate({ profile: id, account_label: m.account });
+    // A raise agreed to here is kept only now that its sign-in has answered. A hosted server's was raised by the hub as it
+    // signed in; any other way's is written here. One raised further meanwhile is never lowered.
+    if (again && raiseTarget && raiseConfirmed() && rankOf(profiles().find((p) => p.id === again.id)?.capability_tier ?? keptLevel) < rankOf(raiseTarget)) {
+      const a = await profileUpdate({ profile: again.id, capability_tier: raiseTarget });
+      if (!live(my)) return;
+      // Never closed as if raised: agents still could not use it.
+      if (!a.ok) {
+        setProxyRetry(m);
+        to("failed", words(a.reason, "The new level was not saved. Try again."));
+        return;
+      }
+    }
     // The new profile's first access (open point 4): from a thread, that thread's project at the level chosen.
     if (id && req.project && !again) {
       const place = { kind: "project" as const, project: req.project };
@@ -1226,8 +1257,12 @@ function Frame(props: FrameProps): JSX.Element {
   };
 
   // ---------------------------------------------------------------- "Can do"
-  /** The level and what it lets it do. A second sign-in keeps its profile's level, so it is said, not asked. */
-  function Can(p: { label?: string; lines?: (l: Level) => string[]; always?: boolean } = {}): JSX.Element {
+  /**
+   * The level and what it lets it do. A second sign-in keeps its profile's level, so it is said, not asked; one raised
+   * here says it too. `raise`: the question before that, on the same row (its value the kept level, then the new one),
+   * so agreeing changes what the row ends with and moves nothing.
+   */
+  function Can(p: { label?: string; lines?: (l: Level) => string[]; always?: boolean; raise?: boolean } = {}): JSX.Element {
     const levels = offeredLevels(e);
     const kid = `um-int-can-${++canSeq}`;
     const linesAt = (l: Level): string[] => {
@@ -1236,13 +1271,13 @@ function Frame(props: FrameProps): JSX.Element {
       return own.length ? own : [CAN[l]];
     };
     const lines = () => {
-      const l = level();
+      const l = p.raise ? raiseTarget : level();
       return l ? linesAt(l) : [];
     };
     /** One plain line of what the level does ("Reads and makes changes"): a ledger row, its choice on the end edge. */
     const inline = () => !p.label && oneLineEach(levels, linesAt);
     const choice = () => (
-      <Show when={levels.length > 1 && !again} fallback={<p class="um-int-v">{levelWord(level())}</p>}>
+      <Show when={levels.length > 1 && !again} fallback={p.raise ? <Rise /> : <p class="um-int-v">{levelWord(level())}</p>}>
         <Seg
           label={p.label ?? "Can do"}
           value={level() ?? levels[0]!}
@@ -1256,7 +1291,7 @@ function Frame(props: FrameProps): JSX.Element {
       </Show>
     );
     return (
-      <Show when={levels.length && (!again || p.always)}>
+      <Show when={levels.length && (!again || p.always || p.raise || raiseConfirmed())}>
         <Show
           when={inline()}
           fallback={
@@ -1265,7 +1300,7 @@ function Frame(props: FrameProps): JSX.Element {
                 {p.label ?? "Can do"}
               </span>
               {choice()}
-              <Scopes lines={lines()} label={`What ${lowLevelOf(level())} lets it do`} />
+              <Scopes lines={lines()} label={`What ${lowLevelOf(p.raise ? raiseTarget : level())} lets it do`} />
             </div>
           }
         >
@@ -1281,6 +1316,46 @@ function Frame(props: FrameProps): JSX.Element {
           </div>
         </Show>
       </Show>
+    );
+  }
+
+  // ---------------------------------------------------------------- the raise, asked before the sign-in (#64359)
+  /** When it was agreed to: the sign-in's own button then stands where Raise did (`btn`). */
+  let raisedAt = 0;
+  /** The member agrees to the raise: only now is the sheet at the new level, and only now is the kind drawn. */
+  const agreeRaise = () => {
+    if (raiseSettled()) return;
+    raisedAt = Date.now();
+    setLevel(raiseTarget);
+    setRaiseConfirmed(true);
+    say(`Can do: ${levelWord(raiseTarget)}`);
+    handOn();
+  };
+  /** The level now, and the one it goes to. */
+  function Rise(): JSX.Element {
+    return (
+      <p class="um-int-v um-int-rise">
+        <span>{levelWord(keptLevel)}</span>
+        <Ic i="i-go" />
+        <span class="u-sr">to</span>
+        <strong>{levelWord(raiseTarget)}</strong>
+      </p>
+    );
+  }
+  /**
+   * Why and whose, then what the level goes from and to with what that lets it do: laid out as the hosted sign-in that
+   * takes its place (a sentence, then Can do), so agreeing moves nothing. Its two answers are the foot's.
+   */
+  function Raise(): JSX.Element {
+    return (
+      <div class="um-int-group">
+        <p class="um-int-say um-int-now um-int-raise-why">
+          {raiseWhy[0]}
+          <strong>{raiseWhy[1]}</strong>
+          {raiseWhy[2]}
+        </p>
+        <Can raise />
+      </div>
     );
   }
 
@@ -1375,7 +1450,8 @@ function Frame(props: FrameProps): JSX.Element {
   );
 
   // ---------------------------------------------------------------- the parts of the column
-  const idle = () => stage() !== "working" && stage() !== "done";
+  /** Its form is on show: nothing waits, nothing is done, and no raise is asked. The way in and Runs on go with it. */
+  const idle = () => stage() !== "working" && stage() !== "done" && raiseSettled();
   const title = createMemo(() => titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles }));
   const listing = () => mode === "list" && !provider() && !again;
   const runsLabel = () => (e.tier === "remote" || kind() === "remote_mcp_oauth" ? "Sign-in kept on" : "Runs on");
@@ -1461,6 +1537,12 @@ function Frame(props: FrameProps): JSX.Element {
       handOn();
     },
   );
+
+  // The raise is said as it is asked, on open too: the focus starts on Close, past the words that say why. A memo, as an
+  // effect never compares: read straight off the machines, it would be said again at each beat of their health.
+  createEffect(createMemo(needsRaise), (asks) => {
+    if (asks) say(raiseWhy.join(""));
+  });
 
   // A machine picked for a sign-in not begun goes away mid-sheet (revoked): the pick goes with it, so Runs on falls back
   // to a machine still here, never a gone one to Move from for an integration not connected yet (N3). Once this sheet
@@ -1649,6 +1731,8 @@ function Frame(props: FrameProps): JSX.Element {
         aria-busy={a.busy ? "true" : undefined}
         aria-disabled={a.busy ? "true" : undefined}
         onClick={() => {
+          // The second half of a double press on Raise: what now stands there was not read yet, so it is not pressed.
+          if (Date.now() - raisedAt < DOUBLE_PRESS_MS) return;
           if (a.busy) return;
           a.on();
         }}
@@ -1714,6 +1798,17 @@ function Frame(props: FrameProps): JSX.Element {
         </>
       );
     }
+    // The kept level is not offered any more: the raise is agreed to before anything signs in.
+    if (!raiseSettled()) {
+      return (
+        <>
+          <Btn onClick={close}>Cancel</Btn>
+          <Btn kind="pri" onClick={agreeRaise}>
+            {`Raise to ${levelWord(raiseTarget)}`}
+          </Btn>
+        </>
+      );
+    }
     if (listing()) return <Btn onClick={close}>Cancel</Btn>;
     // The owner's off did not save: the connection is made, the write is tried again from where it stopped.
     const retry = proxyRetry();
@@ -1753,8 +1848,9 @@ function Frame(props: FrameProps): JSX.Element {
     );
   };
 
-  // The kind is drawn again from the start for each way: a secret typed for one is never carried to another.
-  const wayKey = () => (listing() ? [] : [`${provider()}|${kind()}`]);
+  // The kind is drawn again from the start for each way: a secret typed for one is never carried to another. None is
+  // drawn while a raise is waited on.
+  const wayKey = () => (listing() ? [] : [`${provider()}|${kind()}`]).filter(raiseSettled);
   // Once drawn, the fields stay drawn, hidden under nowhere's note: the last machine dropping for a moment never loses
   // what was typed (Review 1 #40777 Note A). A sheet opened with nowhere to keep it draws none until a machine comes.
   let fieldsDrawn = false;
@@ -1766,7 +1862,8 @@ function Frame(props: FrameProps): JSX.Element {
     return [...(w.fields ?? []), ...(w.secrets ?? [])].flatMap((d) => d.create_url ?? []);
   };
 
-  const guide = () => (listing() || stage() === "done" || gone() || wayGone ? "" : guideOnSheet(e, wayOf(provider()), { working: stage() === "working", before: !!again?.health_last_ok_at }));
+  /** What is drawn of how it is set up: nothing while a raise is waited on, which is the one thing asked then. */
+  const guide = () => (listing() || stage() === "done" || gone() || wayGone || !raiseSettled() ? "" : guideOnSheet(e, wayOf(provider()), { working: stage() === "working", before: !!again?.health_last_ok_at }));
 
   return (
     <SheetShell
@@ -1800,6 +1897,9 @@ function Frame(props: FrameProps): JSX.Element {
               <Show when={stage() === "done" && made()}>
                 <Named />
               </Show>
+              <Show when={needsRaise()}>
+                <Raise />
+              </Show>
               <Show when={gone()}>
                 <Note fault>{goneSays()}</Note>
               </Show>
@@ -1828,5 +1928,7 @@ function Frame(props: FrameProps): JSX.Element {
   );
 }
 
+/** Two presses this close are one double press, as a desktop counts them. */
+const DOUBLE_PRESS_MS = 500;
 let canSeq = 0;
 const lowLevelOf = (l: Level | undefined): string => levelWord(l).toLowerCase() || "it";

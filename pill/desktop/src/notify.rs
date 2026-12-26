@@ -271,6 +271,13 @@ impl ReplyBuffer {
         self.replies.retain(|r| now.saturating_sub(r.at) <= REPLY_KEPT_MS);
     }
 
+    /// Lets go of every reply, and refuses any typed from now on until the
+    /// page names its hub: the one they were for is no longer this window's.
+    pub fn forget(&mut self) {
+        self.replies.clear();
+        self.hub_id = Some(String::new());
+    }
+
     /// Whether a reply for `hub_id` is for a hub other than the one last
     /// named (a notification left from before pairing anew): `keep` refuses it.
     pub fn for_other_hub(&self, hub_id: &str) -> bool {
@@ -887,6 +894,18 @@ fn set_badge<R: Runtime>(app: &AppHandle<R>, count: u32) {
     }
 }
 
+/// Everything told of the Pill the window showed until now, taken back: its
+/// badge, its notifications, and the replies typed on them (`workspace`).
+/// Not on the main thread.
+pub fn forget_all<R: Runtime>(app: &AppHandle<R>) {
+    set_badge(app, 0);
+    if let Some(notifier) = app.try_state::<Notifier>() {
+        lock(&notifier.replies).forget();
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { os::dismiss_all(&app).await });
+}
+
 fn from_main<R: Runtime>(webview: &tauri::Webview<R>) -> Result<(), String> {
     if webview.label() == MAIN {
         Ok(())
@@ -1015,6 +1034,8 @@ mod os {
     }
 
     pub async fn dismiss<R: Runtime>(_app: &AppHandle<R>, _key: &str) {}
+
+    pub async fn dismiss_all<R: Runtime>(_app: &AppHandle<R>) {}
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src/terminal");
 // The modules name each other with no extension, as the app's bundler reads them.
-registerHooks({ resolve: (name, at, next) => next(/^\.\/[\w-]+$/.test(name) && at.parentURL?.includes("/src/terminal/") ? `${name}.ts` : name, at) });
+registerHooks({ resolve: (name, at, next) => next(/^\.\.?\/(?:appearance\/)?[\w-]+$/.test(name) && /\/src\/(?:terminal|appearance)\//.test(at.parentURL ?? "") ? `${name}.ts` : name, at) });
 const load = (name) => import(pathToFileURL(resolve(SRC, name)).href);
 const { cleanPaste, stripHostReplies, typedOnly } = await load("hostReplies.ts");
 const { copiedBy, takeCopies } = await load("clipboard.ts");

@@ -10,14 +10,14 @@ import { openApp } from "./browser.mjs";
 const J = JSON.stringify;
 
 /** Opens Cobalt's More menu and returns each row's label and height, and whether the menu lies inside the window. */
-async function projectMenu(app) {
+async function projectMenu(app, count) {
   const project = app.world.projects[0];
   await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
   await app.until(`document.querySelector('.pjn')?.textContent === 'Cobalt'`, 15_000);
   await app.run(`document.querySelector('.pj [data-slot=menu-trigger], .pj .ib').click()`);
-  // Seven items (Decisions and Group discussions by outcome left, 18 Dec 2026; Views left, 19 Dec 2026; Deliverables
-  // came, 22 Dec 2026): each a row.
-  await app.until(`document.querySelectorAll('[role=menu] .mi').length === 7`, 10_000);
+  // Eight items (Decisions and Group discussions by outcome left, 18 Dec 2026; Views left, 19 Dec 2026; Deliverables
+  // came, 22 Dec 2026; Overview, 25 Dec 2026), seven on a phone, whose list has Overview: each a row.
+  await app.until(`document.querySelectorAll('[role=menu] .mi').length === ${count}`, 10_000);
   return app.run(`(() => {
     const menu = document.querySelector('[role=menu]').getBoundingClientRect();
     return {
@@ -37,7 +37,7 @@ test("an iPad by touch: the project menu's rows are 44px, the menu inside the wi
   try {
     await byTouch(app);
     assert.equal(await app.run(`document.querySelector('.app.r27')?.classList.contains('phn')`), false, "the sidebar's frame, not a phone's");
-    const m = await projectMenu(app);
+    const m = await projectMenu(app, 8);
     assert.ok(m.rows.every((r) => r.h >= 44), J(m.rows));
     assert.equal(m.inside, true, J(m));
   } finally {
@@ -50,7 +50,7 @@ test("a phone by touch: the project menu's rows stay 44px", async (t) => {
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await byTouch(app);
-    const m = await projectMenu(app);
+    const m = await projectMenu(app, 7);
     assert.ok(m.rows.every((r) => r.h >= 44), J(m.rows));
     assert.equal(m.inside, true, J(m));
   } finally {
@@ -62,7 +62,7 @@ test("a desktop with a mouse: the project menu's rows keep their compact 32px", 
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     assert.equal(await app.run(`matchMedia('(any-hover: hover) and (pointer: fine)').matches`), true, "a mouse");
-    const m = await projectMenu(app);
+    const m = await projectMenu(app, 8);
     assert.ok(m.rows.every((r) => Math.abs(r.h - 32) < 0.5), J(m.rows));
     assert.equal(m.inside, true, J(m));
   } finally {

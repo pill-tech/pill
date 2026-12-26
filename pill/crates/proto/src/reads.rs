@@ -1658,7 +1658,7 @@ pub struct RecordRowsArgs {
     // The last page's `next_cursor` (no doc comment, as `view`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    /// One state (`all`: any); asks and notices default to `open`.
+    /// One state, no list (`all`: any); asks, notices: default `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
 }
@@ -2081,12 +2081,12 @@ pub const ENTITIES_RESOLVE_MOST: usize = 50;
 /// kind (a pasted id, a chip in a message), each as a chip shows it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EntitiesResolveArgs {
-    /// At most 50 ids: `prj_`, `out_`, `itm_`, `thr_`, `ask_`, `pag_`,
-    /// `rtn_`, `wk_` or `bpo_`.
+    /// At most 50 ids: `prj_`, `out_`, `itm_`, `thr_`, `ask_`, `ntc_`,
+    /// `pag_`, `rtn_`, `wk_` or `bpo_`.
     ///
     /// Each of a project (`prj_`), an outcome (`out_`), a task (`itm_`), a
-    /// thread (`thr_`), an ask (`ask_`), a page (`pag_`), a routine
-    /// (`rtn_`), a wiki page (`wk_`) or a board message (`bpo_`).
+    /// thread (`thr_`), an ask (`ask_`), a notice (`ntc_`), a page (`pag_`),
+    /// a routine (`rtn_`), a wiki page (`wk_`) or a board message (`bpo_`).
     pub ids: Vec<String>,
 }
 
@@ -2668,7 +2668,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "skill.get_file",
-            description: "Read one file of a skill the hub keeps, whole: pass `id` (skill id) and `path`; requires the skill's current audience to reach this thread. Returns its hash, size, executable bit and bytes (as `utf8` when text, else `base64`).",
+            description: "Read one file of a skill the hub keeps, whole: pass `id` (`skl_...`, never its name: `record_rows` `skills`) and `path`; requires the skill's current audience to reach this thread. Returns its hash, size, executable bit and bytes (as `utf8` when text, else `base64`).",
             args: schema_of::<crate::skills_mcp::SkillGetFileArgs>(),
         },
         ReadSpec {
@@ -2901,7 +2901,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "record.rows",
-            description: "Read record rows by `collection` (`items`, full item body with `id` + `view: \"full\"`; `asks`, `outcomes`, `notices`, `wakes`, `jobs`, `threads`, `projects`, `roles`, `rules`, `routines`, `channels`, ...) or `project`. For specific ids (`prj_`, `out_`, `itm_`, ...), managed servers, versions, or channel plugins, use `tool_find` for the dedicated tool. Sealed rows only from inside; no secrets.\n\nRead rows of the record by kind (`projects`, `outcomes`, open `items`, `asks`, `roles`, `playbooks`, `rules`, `routines`, `channels`, `contacts`, `devices`, `members`, `places`, `pages`, `notices`, `nodes`, `models`, `harnesses`, `connections`, `resources`, `holds`, `compartments`, `git_accounts`, `wakes`, `threads`, `skills`, `mcp_servers`, `decisions`, `workspace`, `health`, `sources`, `plugins`, `channel_rules`, `pr_links`, `jobs`, `runs`, `queue_entries`, `sign_ins`, `things`, `item_things`, `rule_uses`), optionally of one `project` or one `id`. A thread reads only the rows of the projects it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's) and of the threads it may see, the workspace's own (those of no project) only outside every sealed compartment, only what reaches it of channels, places, connections and Git accounts, and of a contact or a resource only the projects and holders it may see. No row holds a secret's value.",
+            description: "Read record rows by `collection` (`items`, full item body with `id` + `view: \"full\"`; `asks`, `outcomes`, `notices`, `wakes`, `jobs`, `threads`, `projects`, `roles`, `rules`, `routines`, `channels`, ...) or `project`. For specific ids (`prj_`, `out_`, `itm_`, ...), managed servers (`agent_node_list`), versions or channel plugins, `tool_find` the tool. Sealed rows only from inside; no secrets.\n\nRead rows of the record by kind (`projects`, `outcomes`, open `items`, `asks`, `roles`, `playbooks`, `rules`, `routines`, `channels`, `contacts`, `devices`, `members`, `places`, `pages`, `notices`, `nodes`, `models`, `harnesses`, `connections`, `resources`, `holds`, `compartments`, `git_accounts`, `wakes`, `threads`, `skills`, `mcp_servers`, `decisions`, `workspace`, `health`, `sources`, `plugins`, `channel_rules`, `pr_links`, `jobs`, `runs`, `queue_entries`, `sign_ins`, `things`, `item_things`, `rule_uses`), optionally of one `project` or one `id`. A thread reads only the rows of the projects it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's) and of the threads it may see, the workspace's own (those of no project) only outside every sealed compartment, only what reaches it of channels, places, connections and Git accounts, and of a contact or a resource only the projects and holders it may see. No row holds a secret's value.",
             args: schema_of::<RecordRowsArgs>(),
         },
         ReadSpec {
@@ -2996,7 +2996,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "entities.resolve",
-            description: "Resolve up to 50 ids of any kind (`prj_`, `out_`, `itm_`, `thr_`, `ask_`, `pag_`, `rtn_`, `wk_`, `bpo_`), closed ones too: each as `{kind, id, title, project, project_name, state}` under `entities`, plus a hover card's facts (a task's `task_status`, `holder`, `wait_summary`; a thread's `last_line`; `counts`). An id not there, or not the caller's to see, is left out, the same either way.\n\nResolve up to 50 ids of any kind at once (projects `prj_`, outcomes `out_`, tasks `itm_`, threads `thr_`, asks `ask_`, pages `pag_`, routines `rtn_`, wiki pages `wk_`, board messages `bpo_`), archived or closed ones too: each as `{kind, id, title, project, project_name, state}` under `entities`, by its id, with these besides, each left out when there is nothing to say. A task: `task_status` (`closed`, `dropped`, `later`, `stuck`, `waiting`, `in_progress`, `you` (only for the member who holds it; a task a member holds is `queued` to another member and `waiting` to anyone else (an agent, a routine, the hub)), `queued`), `holder`, `harness` and `claim_state` of the thread that claims it, `wait_summary`, `wait_at`, `outcome_id`, `outcome_title`, `behind`, `repo`, `closed_at`, `proof_summary`. A thread: `thread_kind` (`discussion`, `worker` or `thread`), `role_name`, `harness`, `model`, `last_at`, `running_since`, `last_line`, `needs_you`. An outcome: `counts` of its tasks and its parts' (`in_progress`, `queued`, `waiting`, `stuck`, `closed`, `dropped`), `parts`, `statement`. A project: `counts` (`outcomes_open`, `threads_running`, `asks_open`). An ask: `summary`, `created_at`, `answered_at`. A wiki page: `slug`, `summary`, `version`, `pinned`, `stale`, `needs_review`, `updated_at`. A page: `version`, `updated_at`. A routine: `schedule_summary`, `last_run_at`, `next_at`, `running`. A board message: `channel`, `seq`, `author`, `created_at`, `summary`, `replies`. An id that is not there, or that the caller may not see, is left out, the same either way: a thread sees only the rows of the projects and threads it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's), and of a board only what its grants let it read; nothing past its sight is named in these fields either (a task it cannot see that another waits on is `Another task`).",
+            description: "Resolve up to 50 ids of any kind (`prj_`, `out_`, `itm_`, `thr_`, `ask_`, `ntc_`, `pag_`, `rtn_`, `wk_`, `bpo_`), closed ones too: each as `{kind, id, title, project, project_name, state}` under `entities`, plus a hover card's facts (a task's `task_status`, `holder`, `wait_summary`; a thread's `last_line`; `counts`). An id not there, or not the caller's to see, is left out, the same either way.\n\nResolve up to 50 ids of any kind at once (projects `prj_`, outcomes `out_`, tasks `itm_`, threads `thr_`, asks `ask_`, notices `ntc_`, pages `pag_`, routines `rtn_`, wiki pages `wk_`, board messages `bpo_`), archived or closed ones too: each as `{kind, id, title, project, project_name, state}` under `entities`, by its id, with these besides, each left out when there is nothing to say. A task: `task_status` (`closed`, `dropped`, `later`, `stuck`, `waiting`, `in_progress`, `you` (only for the member who holds it; a task a member holds is `queued` to another member and `waiting` to anyone else (an agent, a routine, the hub)), `queued`), `holder`, `harness` and `claim_state` of the thread that claims it, `wait_summary`, `wait_at`, `outcome_id`, `outcome_title`, `behind`, `repo`, `closed_at`, `proof_summary`. A thread: `thread_kind` (`discussion`, `worker` or `thread`), `role_name`, `harness`, `model`, `last_at`, `running_since`, `last_line`, `needs_you`. An outcome: `counts` of its tasks and its parts' (`in_progress`, `queued`, `waiting`, `stuck`, `closed`, `dropped`), `parts`, `statement`. A project: `counts` (`outcomes_open`, `threads_running`, `asks_open`). An ask: `summary`, `created_at`, `answered_at`. A notice (its `title` its first line, its `state` `active` or `dismissed`): `author`, `thread_title`, `summary`, `created_at`, `deliverables_count`. A wiki page: `slug`, `summary`, `version`, `pinned`, `stale`, `needs_review`, `updated_at`. A page: `version`, `updated_at`. A routine: `schedule_summary`, `last_run_at`, `next_at`, `running`. A board message: `channel`, `seq`, `author`, `created_at`, `summary`, `replies`. An id that is not there, or that the caller may not see, is left out, the same either way: a thread sees only the rows of the projects and threads it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's), and of a board only what its grants let it read; nothing past its sight is named in these fields either (a task it cannot see that another waits on is `Another task`).",
             args: schema_of::<EntitiesResolveArgs>(),
         },
         ReadSpec {

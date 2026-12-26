@@ -314,7 +314,7 @@
   align-items: center;
   gap: 8px;
 }
-/* The card's own ways out (Discuss, Open thread, Dismiss) are one group: it moves to a line of its own whole, never
+/* The card's own ways out (Open thread, Dismiss) are one group: it moves to a line of its own whole, never
    one of them stranded at the far end while the next wraps. */
 .spa-acts > .ask-trail {
   flex: none;
@@ -351,7 +351,7 @@
   .slink-nick-in {
     min-height: 44px;
   }
-  /* Discuss, Open thread and Dismiss beside a spend: each a 44px target of its own, kept apart. */
+  /* Open thread and Dismiss beside a spend: each a 44px target of its own, kept apart. */
   .spa-acts > .ask-trail > *,
   .spa-acts > .lk,
   .spa-acts > a {

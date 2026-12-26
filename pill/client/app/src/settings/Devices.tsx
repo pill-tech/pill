@@ -15,9 +15,7 @@ import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { useModel } from "../model";
 import { qrSvg } from "../qr";
-import { asked, read, send, status, stopForSignOut, useRows, useRowsLoaded } from "../sync";
-import { clearAllDrafts } from "../drafts";
-import { clearAllFrecency } from "../search/frecency";
+import { asked, read, send, status, useRows, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { Why, uid, useAct } from "./Form";
 import { Cmd, clock, plural, since, useSecond } from "./Overlay";
@@ -36,22 +34,16 @@ import { toast } from "../kit/Toast";
 import { Select } from "../Select";
 import { Making } from "../kit/Making";
 import { getPlatform, isConnectOnly } from "../platform";
-import { offersSignOutHere, signOutHere } from "../shell/link";
-import { forgetPictures } from "../pictures";
+import { offersSignOutHere } from "../shell/link";
+import { selfDevice, signOutThisDevice } from "../shell/leave";
+import { desktopMode } from "../shell/workspace";
+import { DisconnectOther } from "../shell/DisconnectOther";
+import { ConnectedTo } from "./ConnectedTo";
 import "../design/r5b-ops.css";
 
 export type Via = "relay" | "tailscale" | "custom" | "local";
 
-/** The device this screen is: as the hub's welcome named it, else as kept with the hub's config when it paired by a link. */
-export function selfDevice(): string {
-  const welcomed = status()?.device;
-  if (welcomed) return welcomed;
-  try {
-    return str((JSON.parse(localStorage.getItem("pill.hub") ?? "{}") as Row).device);
-  } catch {
-    return "";
-  }
-}
+export { selfDevice };
 
 /** The button's words: what it does, for this device alone. */
 export const SIGN_OUT_HERE = "Disconnect & sign out this device";
@@ -60,7 +52,8 @@ export const SIGN_OUT_HERE = "Disconnect & sign out this device";
  * "Disconnect & sign out this device", behind a confirm: the hub asked to revoke this device (best effort), its push
  * registration and its kept hub and token let go of (`signOutHere`), and the page loaded again onto the sign-in page.
  * `us`: Settings' own row grammar (General's last thing, `LDanger`); else a device page's danger button. None in the
- * desktop app, which signs its window in again before each load.
+ * desktop app while Pill runs on its computer, which signs its window in again before each load; connected to another
+ * device, on this device's own page alone, as Settings' Disconnect.
  */
 export function SignOutHere(props: { us?: boolean }): JSX.Element {
   const [asking, setAsking] = createSignal(false);
@@ -68,20 +61,10 @@ export function SignOutHere(props: { us?: boolean }): JSX.Element {
   const run = () => {
     if (busy()) return;
     setBusy(true);
-    const device = selfDevice();
-    void signOutHere({
-      revoke: device ? () => send("device.revoke", { device }).answer : null,
-      device: getPlatform(),
-      // This hub's copy and outbox, the drafts, the pictures and the palette's Recent: a pairing after starts from
-      // nothing (`signOutHere`).
-      copy: stopForSignOut,
-      clearDrafts: clearAllDrafts,
-      clearCaches: forgetPictures,
-      clearFrecency: clearAllFrecency,
-    });
+    void signOutThisDevice();
   };
   return (
-    <Show when={offersSignOutHere(isConnectOnly(), location.origin, globalThis)}>
+    <Show when={offersSignOutHere(isConnectOnly(), location.origin, globalThis, !props.us)}>
       <Show
         when={props.us}
         fallback={
@@ -96,16 +79,18 @@ export function SignOutHere(props: { us?: boolean }): JSX.Element {
           <LDanger label={SIGN_OUT_HERE} onPress={() => setAsking(true)} />
         </div>
       </Show>
-      <Confirm
-        open={asking()}
-        title="Sign out this device?"
-        lead="It has to be paired again to sign in."
-        ok="Sign out"
-        danger
-        busy={busy()}
-        onCancel={() => !busy() && setAsking(false)}
-        onOk={run}
-      />
+      <Show when={desktopMode() !== "connected"} fallback={<DisconnectOther open={asking()} onClose={() => setAsking(false)} />}>
+        <Confirm
+          open={asking()}
+          title="Sign out this device?"
+          lead="It has to be paired again to sign in."
+          ok="Sign out"
+          danger
+          busy={busy()}
+          onCancel={() => !busy() && setAsking(false)}
+          onOk={run}
+        />
+      </Show>
     </Show>
   );
 }
@@ -840,7 +825,7 @@ export function devicesTitle(path: string[]): string {
   return deviceNames().find((d) => d.id === path[0])?.name || "Device";
 }
 
-/** What the search of Settings finds in the area, area-relative. */
+/** What the search of Settings finds in the area, area-relative. Its Connected to row is General's too, and found there. */
 export function devicesIndex(): Array<{ words: string; name: string; path: string[] }> {
   return [
     { name: "Pair a device", path: ["pair"], words: "pairing link code scan qr add phone tablet sign in tailscale relay pill.link" },
@@ -1001,6 +986,7 @@ function ThisDeviceSection(props: { go: SettingsGo }): JSX.Element {
   return (
     <Sec title="This device" id={uid("dt")} class="u-set-sec">
       <ul class="u-list">
+        <ConnectedTo kit />
         <li>
           <LRow
             name="Connections"

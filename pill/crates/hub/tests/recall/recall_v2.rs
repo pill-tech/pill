@@ -708,7 +708,7 @@ async fn a_tiered_threads_opening_says_to_run_unlisted_tools_and_keeps_memorys_i
     let opening = first.opening.as_ref().expect("the turn opens its thread");
     assert!(first.turn_rules.is_empty(), "{:?}", first.turn_rules);
     let rules = &opening.rules;
-    assert!(rules.iter().any(|rule| rule.contains("through `tool_run`, never by its own name")), "the tiered rule is said: {rules:?}");
+    assert!(rules.iter().any(|rule| rule.contains("`tool_run` it, never directly")), "the tiered rule is said: {rules:?}");
     let recall = rules.last().expect("rules");
     assert!(recall.starts_with("[Recall] Check Memory"), "Memory's instruction last: {rules:?}");
     assert!(!recall.contains("recall_ask") && recall.len() < RECALL_INSTRUCTION.len(), "the sentence naming the unlisted Memory tools is left out: {recall}");

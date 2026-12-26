@@ -202,6 +202,13 @@ export interface SenderLabel {
   handle: string;
   is_owner: boolean;
   source: SenderSource;
+  /** Nothing names them and their address is a provider's own id: the header can only say Someone. */
+  nameless: boolean;
+  /**
+   * Who a name given to them is saved for (`memberNameArgs`): the group's row's own way of writing them, else as they
+   * wrote. Only ever sent: its address may be a provider's own id, so it is never shown, on hover or to a screen reader.
+   */
+  target: GroupMember;
 }
 
 /**
@@ -209,21 +216,23 @@ export interface SenderLabel {
  * gave the line (so no one is taken for You or a known contact by calling themselves so). None for a message that
  * does not say who sent it. A provider's own id for them (Telegram's numeric `user_id`, WhatsApp's `user:…`) is never
  * in it: nothing else naming them, they are Someone, as the group's People has them (`memberShown`). Only `key` keeps
- * it, to tell two of them apart.
+ * it, to tell two of them apart, and `target`, to name them.
  */
 export function senderLabel(group: Bag | null | undefined, contacts: readonly Bag[], line: Bag | null | undefined, channel: string, sender: MessageSender): SenderLabel | null {
   const from = sender.via_from;
   if (!from || !senderKey(from)) return null;
   const who = resolveSender(group, contacts, line, channel, from, sender.sender_name);
   // The kind they wrote from, else the one the group's row keeps them by.
-  const kind = from.kind || membersOfRow(group).find((m) => m.channel === channel && sameHandle(m.address, from.address))?.kind;
+  const member = membersOfRow(group).find((m) => m.channel === channel && sameHandle(m.address, from.address));
+  const kind = from.kind || member?.kind;
   const opaque = opaqueAddress({ kind, address: from.address });
   const said = who.display_name || from.address;
   // A line that gives the id itself as their name names no one.
   const nameless = opaque && sameHandle(said, from.address);
   const name = nameless ? SOMEONE : said;
   const source = nameless ? "address" : who.source;
-  return { key: senderKey(from), name, shown: source === "provider" ? `~${name}` : name, handle: opaque ? "" : from.address, is_owner: who.is_owner, source };
+  const target: GroupMember = { channel, address: member?.address ?? from.address, ...(kind ? { kind } : {}) };
+  return { key: senderKey(from), name, shown: source === "provider" ? `~${name}` : name, handle: opaque ? "" : from.address, is_owner: who.is_owner, source, nameless, target };
 }
 
 /** What a screen reader hears after a name they gave themselves: unverified, and their handle where it may be shown. */

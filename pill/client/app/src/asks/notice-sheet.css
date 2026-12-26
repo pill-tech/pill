@@ -53,14 +53,85 @@
   flex: none;
   font-variant-numeric: tabular-nums;
 }
+/* Copy ID ends the who-and-when line: a quiet capsule that adds nothing to the line's own height. */
+.u-sheet.mbi-sheet .mbi-cp {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 0; /* a phone's 44 for every .ib (board9a.css) is drawn round it instead, below */
+  margin: -6px;
+  margin-inline-start: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.u-sheet.mbi-sheet .mbi-cp:hover {
+  background: var(--u-control);
+}
+.u-sheet.mbi-sheet .mbi-cp:is(:hover, [data-copied]) {
+  color: var(--u-text);
+}
 /* A title-only notice (`mbi-solo`): the who-and-when line is all its body holds, so its own gap under it and the body's
    room under its words go, and the actions stand on the line at the foot's own top padding (12px; the phone's 8px),
    about what the head leaves over it. Words or a comment under it bring the room back. */
 .u-sheet.mbi-sheet.mbi-solo .mbi-sm {
   margin-bottom: 0;
 }
+/* The body clips what it scrolls, Copy ID's 28px on a 16px line too: so it reaches 6px into the head's room over the line
+   and, on a title-only notice, 6 under it, 2 of them over the foot's own room. Nothing moves and nothing scrolls. */
+.u-sheet.mbi-sheet .u-sheet-b {
+  margin-top: -6px;
+  padding-top: 6px;
+}
 .u-sheet.mbi-sheet.mbi-solo .u-sheet-b {
-  padding-bottom: 4px;
+  margin-bottom: -2px;
+  padding-bottom: 6px;
+}
+/* A finger's 44 round it, where copy-id.css draws one round every Copy ID (its own media, its box taken over here: centred,
+   the body would cut its top and scroll for its foot). From the button's own top down, clear of Close over it: a 20px line,
+   4 over it and 20 under, which the words leave free; a title-only notice's actions stand those 20 below its line (8 of
+   the body's and the foot's 12; the phone's 12 and 8). */
+@media (any-hover: none), (pointer: coarse) {
+  .u-sheet.mbi-sheet .mbi-sm {
+    min-height: 20px;
+    margin-bottom: 20px;
+  }
+  /* Its middle under Close's, whose box is a finger's here. */
+  .u-sheet.mbi-sheet .mbi-cp {
+    margin-inline-end: 0;
+  }
+  html[data-u-at="phone"] .u-sheet.mbi-sheet .mbi-cp {
+    margin-inline-end: -4px;
+  }
+  .u-sheet.mbi-sheet .mbi-sm > .mbi-cp.cpi.ib::before {
+    content: "";
+    position: absolute;
+    inset: 0 -8px -16px;
+    width: auto;
+    height: auto;
+    transform: none;
+  }
+  .u-sheet.mbi-sheet .u-sheet-b {
+    margin-top: -4px;
+    padding-top: 4px;
+  }
+  .u-sheet.mbi-sheet.mbi-solo .u-sheet-b {
+    margin-bottom: -12px;
+    padding-bottom: 20px;
+  }
+  /* A phone's head leaves 4 under its title: the 4 stay below it here, so the line stands 8 under, 20 over the actions. */
+  html[data-u-at="phone"] .u-sheet.mbi-sheet .u-sheet-b {
+    margin-top: 0;
+  }
+  html[data-u-at="phone"] .u-sheet.mbi-sheet.mbi-solo .u-sheet-b {
+    margin-bottom: -8px;
+  }
 }
 .u-sheet.mbi-sheet .mbi-words {
   min-width: 0;

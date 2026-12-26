@@ -1,7 +1,7 @@
 // The first screen: what Pill is, done rather than told. What is typed is printed on one capsule; sent, every one of
 // them turns and has it. Nothing here reaches the hub.
 
-import { createSignal, onSettled } from "solid-js";
+import { Show, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { announce } from "../../shell/Announcer";
 import { hapticTick } from "../../platform/haptics";
@@ -15,7 +15,9 @@ import type { Take } from "./take";
 const MOST = 22;
 const FIRST = "We ship Fridays";
 
-export function Meet(props: { take: Take; first: boolean }): JSX.Element {
+/** `join`: connecting to another device's Pill is offered, in one quiet line. `again`: choosing which Pill, once more: its
+ *  two ways are what there is to do, in place of the setup's. */
+export function Meet(props: { take: Take; first: boolean; join?: boolean; again?: JSX.Element }): JSX.Element {
   const [text, setText] = createSignal("", { ownedWrite: true });
   /** What it shows by itself, the first time: over as soon as the member types or sends something of their own. */
   let shown: (() => void)[] = [];
@@ -52,7 +54,7 @@ export function Meet(props: { take: Take; first: boolean }): JSX.Element {
       }
       lede="Every agent in a project shares one mind, on your own machine."
       acts={
-        <>
+        <Show when={!props.again} fallback={props.again}>
           <span class="ofl-act" onClick={met}>
             <Go step="assistant" class="onb-btn pri">
               Set up Pill
@@ -63,7 +65,12 @@ export function Meet(props: { take: Take; first: boolean }): JSX.Element {
               Have an agent do it
             </Go>
           </span>
-        </>
+          <Show when={props.join}>
+            <Go step="join" class="ofl-have" label="Already have Pill on another device? Connect to it">
+              Already have Pill on another device? <b>Connect</b>
+            </Go>
+          </Show>
+        </Show>
       }
     >
       <form

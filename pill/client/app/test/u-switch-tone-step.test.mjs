@@ -158,6 +158,21 @@ test("in Windows' forced colors a switch is drawn in the system's colors, off an
   assert.deepEqual(sets("--u-switch-knob"), ["ButtonText"]);
   assert.deepEqual(sets("--u-button"), ["Highlight"]);
   assert.deepEqual(sets("--u-on-button"), ["HighlightText"]);
+  // One that cannot be turned: the system's disabled ink, hollow or filled as before, and never dimmed. Its weight is over
+  // `.u-switch:disabled`'s, and over the later rule's for `[aria-disabled="true"]` (K21).
+  const DEAD = '.u-switch.u-switch:is(:disabled, [aria-disabled="true"])';
+  const dead = forced.filter((r) => r.sel === DEAD);
+  assert.equal(dead.length, 1, forced.map((r) => r.sel).join("\n"));
+  assert.deepEqual(
+    ["--u-switch-track", "--u-switch-knob", "--u-button", "--u-on-button", "opacity"].map((prop) => decl(dead[0].body, prop)),
+    [["linear-gradient(ButtonFace, ButtonFace) content-box, GrayText"], ["GrayText"], ["GrayText"], ["Canvas"], ["1"]],
+  );
+  assert.ok(all.indexOf(dead[0]) > all.indexOf(forced.find((r) => r.sel === ".u-switch")), "after the switch's own");
+  const weight = (sel) => unwhere(sel).replace(/:(?:is|not)\([^)]*\)/g, ".x").match(/\.[\w-]+|\[[^\]]*\]|(?<!:):(?!:)[\w-]+/g)?.length ?? 0;
+  assert.deepEqual([weight(DEAD), weight(".u-switch:disabled"), weight(':is(.u-btn, .u-switch)[aria-disabled="true"]')], [3, 2, 2]);
+  const dims = standard.filter((r) => decl(r.body, "opacity").length);
+  assert.ok(dims.length >= 2, "what dims a switch");
+  for (const r of dims) for (const one of selectors(r.sel)) assert.ok(weight(one) < weight(DEAD), `${one} still dims it`);
   // Left to the browser, a gradient is dropped in forced colors: off would be a filled track with its knob lost on it.
   assert.deepEqual(sets("forced-color-adjust"), ["none"]);
   // The 1px edge is the padding round the hollow, on the switch and on a Toggle's drawn track.

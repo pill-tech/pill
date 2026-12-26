@@ -24,6 +24,7 @@ import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle }
 import { phone } from "../route";
 import { status, the, useRow } from "../sync";
 import { Ic, cap, now, str } from "../ui";
+import { copyEntityId } from "../clipboard";
 import { agoWords } from "../attach/entityMeta";
 import { restore } from "../shell/settle";
 import { askPopoutTarget, offersPopout, openInNewWindow, popoutShortcutLabel } from "../shell/popout";
@@ -423,6 +424,7 @@ export function AskMoreMenu(props: MoreArgs & {
         presentation={sheet() ? "sheet" : "popover"}
         onAction={(v) => {
           if (v === "dismiss") requestAnimationFrame(open);
+          else if (v === "copy") void copyEntityId("ask", str(props.ask.id));
           else if (v === "popout") void openInNewWindow(askPopoutTarget(str(props.ask.id), str(props.ask.project) || str(props.thread?.project) || null, str(props.ask.title)));
           else if (v === "restore" && props.restore) {
             props.onOpen?.();
@@ -438,18 +440,23 @@ export function AskMoreMenu(props: MoreArgs & {
         <MenuContent class={sheet() ? "u-menu u-menu-sheet u-on-float akd-menu" : "pop upop akd-menu"} side="bottom" align="end" sideOffset={4} collisionPadding={8}>
           <Show when={props.restore}>
             <MenuItem class={line()} value="restore">
-              <span>Restore thread</span>
+              <span class="u-menu-l">Restore thread</span>
             </MenuItem>
           </Show>
           {/* Its own window (Wave N3): never on a phone, nor in its own pop-out. */}
           <Show when={offersPopout(`ask:${str(props.ask.id)}`)}>
             <MenuItem class={line()} value="popout">
-              <span>Open in new window</span>
+              <Ic i="i-open-app" class="u-ic" />
+              <span class="u-menu-l">Open in new window</span>
               <span class="mt num">{popoutShortcutLabel()}</span>
             </MenuItem>
           </Show>
-          <MenuItem class={props.restore ? `${line()} sep` : line()} value="dismiss">
-            <span>Dismiss ask</span>
+          <MenuItem class={line()} value="copy">
+            <Ic i="i-copy" class="u-ic" />
+            <span class="u-menu-l">Copy ID</span>
+          </MenuItem>
+          <MenuItem class={`${line()} sep`} value="dismiss">
+            <span class="u-menu-l">Dismiss ask</span>
           </MenuItem>
         </MenuContent>
       </Menu>

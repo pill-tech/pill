@@ -1534,13 +1534,23 @@ pub(crate) fn sandbox_provider_update(ctx: &mut Ctx, a: &SandboxProviderUpdate) 
     Ok(Output::Done)
 }
 
+/// A limit set as asked (left out: as it is). 0 is the default again: never
+/// kept as a limit of its own. Whether it changed.
+fn set_cap(kept: &mut Option<pill_proto::places::JobCap>, to: Option<pill_proto::places::JobCap>) -> bool {
+    let Some(to) = to else { return false };
+    let to = (to != pill_proto::places::JobCap::Count(0)).then_some(to);
+    std::mem::replace(kept, to) != to
+}
+
 /// A provider's job limits changed as `a` asks: each one named, in range,
 /// or the default again (a budget of 0 is none). The names of those that
 /// changed; a provider whose limits are all defaults again is dropped.
 fn provider_job_limits(all: &mut SandboxJobLimits, provider: &SandboxProviderId, a: &SandboxProviderUpdate) -> R<Vec<&'static str>> {
     use pill_proto::places::{JobCap, MINUTE_BUDGET_MOST, OVERFLOW_WAIT_MOST_S, SANDBOX_JOBS_MOST};
-    if a.max_jobs.and_then(JobCap::count).is_some_and(|n| n > SANDBOX_JOBS_MOST) {
-        return invalid(format!("a provider runs 1 to {SANDBOX_JOBS_MOST} jobs at once, or \"unlimited\" (`max_jobs`); 0 is the default"));
+    for (cap, name, of) in [(a.max_sandboxes, "max_sandboxes", "sandboxes"), (a.max_threads, "max_threads", "threads"), (a.max_jobs, "max_jobs", "jobs")] {
+        if cap.and_then(JobCap::count).is_some_and(|n| n > SANDBOX_JOBS_MOST) {
+            return invalid(format!("a provider runs 1 to {SANDBOX_JOBS_MOST} {of} at once, or \"unlimited\" (`{name}`); 0 is the default"));
+        }
     }
     if a.overflow_wait_s.is_some_and(|s| s > OVERFLOW_WAIT_MOST_S) {
         return invalid(format!("a provider waits at most {OVERFLOW_WAIT_MOST_S} seconds before it takes overflow (`overflow_wait_s`)"));
@@ -1552,12 +1562,9 @@ fn provider_job_limits(all: &mut SandboxJobLimits, provider: &SandboxProviderId,
     }
     let mut limits = all.of(provider);
     let mut changed = Vec::new();
-    if let Some(to) = a.max_jobs {
-        // 0 is the default again: never kept as a limit of its own.
-        let to = (to != JobCap::Count(0)).then_some(to);
-        if limits.max_jobs != to {
-            limits.max_jobs = to;
-            changed.push("max_jobs");
+    for (kept, to, name) in [(&mut limits.max_sandboxes, a.max_sandboxes, "max_sandboxes"), (&mut limits.max_threads, a.max_threads, "max_threads"), (&mut limits.max_jobs, a.max_jobs, "max_jobs")] {
+        if set_cap(kept, to) {
+            changed.push(name);
         }
     }
     let mut set = |field: &mut Option<u32>, to: Option<u32>, name: &'static str| {
@@ -1652,6 +1659,8 @@ pub(crate) fn linux_sizing_is_so(ctx: &Ctx, mine: &Reaching, a: &SandboxProvider
         credential,
         key,
         use_for_heavy_jobs,
+        max_sandboxes,
+        max_threads,
         max_jobs,
         overflow,
         overflow_wait_s,
@@ -1668,6 +1677,8 @@ pub(crate) fn linux_sizing_is_so(ctx: &Ctx, mine: &Reaching, a: &SandboxProvider
         || credential.is_some()
         || key.is_some()
         || use_for_heavy_jobs.is_some()
+        || max_sandboxes.is_some()
+        || max_threads.is_some()
         || max_jobs.is_some()
         || overflow.is_some()
         || overflow_wait_s.is_some()
@@ -1746,28 +1757,40 @@ fn provider_sizing(p: &mut SandboxProvider, a: &SandboxProviderUpdate) -> R<Vec<
 pub(crate) fn sandbox_provider_reorder(ctx: &mut Ctx, a: &SandboxProviderReorder) -> R<Output> {
     ctx.member("sandbox_provider.reorder")?;
     let mut row = workspace(ctx)?;
-    // How many sandbox jobs run at once across every provider: alone, the
-    // order stays as it is.
-    let mut at_once_changed = false;
-    if let Some(n) = a.jobs_at_once {
-        use pill_proto::places::JobCap;
-        let most = pill_proto::places::SANDBOX_JOBS_MOST;
-        if n.count().is_some_and(|n| n > most) {
-            return invalid(format!("the workspace runs 1 to {most} sandbox jobs at once, or \"unlimited\" (`jobs_at_once`); 0 is the hub's default"));
+    // How many sandboxes, threads' and jobs', run at once across every
+    // provider: limits alone, the order stays as it is.
+    let mut limits_changed = false;
+    let most = pill_proto::places::SANDBOX_JOBS_MOST;
+    for (kept, to, name, of) in [
+        (&mut row.sandbox_jobs.sandboxes_at_once, a.sandboxes_at_once, "sandboxes_at_once", "sandboxes"),
+        (&mut row.sandbox_jobs.threads_at_once, a.threads_at_once, "threads_at_once", "threads' sandboxes"),
+        (&mut row.sandbox_jobs.at_once, a.jobs_at_once, "jobs_at_once", "sandbox jobs"),
+    ] {
+        if to.and_then(pill_proto::places::JobCap::count).is_some_and(|n| n > most) {
+            return invalid(format!("the workspace runs 1 to {most} {of} at once, or \"unlimited\" (`{name}`); 0 is the default"));
         }
-        let n = (n != JobCap::Count(0)).then_some(n);
-        if row.sandbox_jobs.at_once != n {
-            row.sandbox_jobs.at_once = n;
-            at_once_changed = true;
-        }
-        if a.providers.is_empty() {
-            if !at_once_changed {
-                return skipped("it is set that way already");
+        limits_changed |= set_cap(kept, to);
+    }
+    let said = |row: &Workspace, order: bool| {
+        let of = &row.sandbox_jobs;
+        let mut said = json!({ "jobs_at_once": of.at_once });
+        for (name, cap) in [("sandboxes_at_once", of.sandboxes_at_once), ("threads_at_once", of.threads_at_once)] {
+            if let Some(cap) = cap {
+                said[name] = json!(cap);
             }
-            ctx.put(&mut row)?;
-            ctx.emit(EventKind::SandboxProviderReordered, ctx::row_ref(&row), json!({ "jobs_at_once": row.sandbox_jobs.at_once }));
-            return Ok(Output::Done);
         }
+        if order {
+            said["providers"] = json!(a.providers);
+        }
+        said
+    };
+    if a.providers.is_empty() && (a.sandboxes_at_once.is_some() || a.threads_at_once.is_some() || a.jobs_at_once.is_some()) {
+        if !limits_changed {
+            return skipped("it is set that way already");
+        }
+        ctx.put(&mut row)?;
+        ctx.emit(EventKind::SandboxProviderReordered, ctx::row_ref(&row), said(&row, false));
+        return Ok(Output::Done);
     }
     let mut seen = std::collections::BTreeSet::new();
     for id in &a.providers {
@@ -1783,9 +1806,9 @@ pub(crate) fn sandbox_provider_reorder(ctx: &mut Ctx, a: &SandboxProviderReorder
         return invalid(format!("name every sandbox provider once; left out: {}", missing.join(", ")));
     }
     if row.sandbox_providers.iter().map(|p| &p.id).eq(a.providers.iter()) {
-        if at_once_changed {
+        if limits_changed {
             ctx.put(&mut row)?;
-            ctx.emit(EventKind::SandboxProviderReordered, ctx::row_ref(&row), json!({ "providers": a.providers, "jobs_at_once": row.sandbox_jobs.at_once }));
+            ctx.emit(EventKind::SandboxProviderReordered, ctx::row_ref(&row), said(&row, true));
             return Ok(Output::Done);
         }
         return skipped("it is in that order already");
@@ -1796,7 +1819,7 @@ pub(crate) fn sandbox_provider_reorder(ctx: &mut Ctx, a: &SandboxProviderReorder
         row.sandbox_providers.push(before.swap_remove(at));
     }
     ctx.put(&mut row)?;
-    ctx.emit(EventKind::SandboxProviderReordered, ctx::row_ref(&row), json!({ "providers": a.providers, "jobs_at_once": row.sandbox_jobs.at_once }));
+    ctx.emit(EventKind::SandboxProviderReordered, ctx::row_ref(&row), said(&row, true));
     Ok(Output::Done)
 }
 

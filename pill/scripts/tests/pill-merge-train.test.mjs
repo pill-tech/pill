@@ -4457,6 +4457,18 @@ test("#32818 M2 files beside the crates (pill/harnesses, pill/providers, pill/fo
   assert.deepEqual(names(["pill/harnesses/codex.json", "pill/crates/hub/tests/integrations_suggest.rs"], { lane: "C-leaf" }), [...both("zeron-harness"), ...both("pill-hub,pill-node,pill-record")]);
 });
 
+test("#74653 each pill-link vectors file on its own plans the crypto crate's clippy and tests", () => {
+  const fs = fakeFs({
+    "pill/Cargo.toml": "[workspace]\n",
+    "pill/vendor/pill-link/crates/crypto/Cargo.toml": '[package]\nname = "pill-link-crypto"\n',
+    "pill/scripts/boat-rust-env.sh": "",
+  });
+  for (const file of ["vectors.json", "vectors-v2.json"]) {
+    const plan = planVerification([`pill/vendor/pill-link/web/test/${file}`], fs);
+    assert.deepEqual(plan.map((s) => s.name), ["rust: clippy pill-link-crypto", "rust: tests pill-link-crypto"], file);
+  }
+});
+
 test("#32818 M2 compiledInBy: exact files and whole folders, sorted, de-duplicated", () => {
   assert.deepEqual(compiledInBy("pill/packaging/harness-pins.json"), ["crates/harness", "pill/crates/hub", "pill/crates/node"]);
   assert.deepEqual(compiledInBy("pill/packaging/harness-pins.json.bak"), [], "an exact path is exact");
@@ -4687,7 +4699,8 @@ function readerTargetProblem(src, fs) {
 // `PathBuf::from(...)` and the literal `.join(...)`s after it (a format!'s up to its first `{`, and nothing after
 // that), a `concat!(env!("CARGO_MANIFEST_DIR"), ...)` outside an include macro, and a use of a helper in the same
 // file that returns one (`fn root() -> PathBuf { Path::new(env!(...)).join("../..") }` as `root().join("x")`,
-// `const DIR: &str = concat!(env!(...), "/../..")` as `format!("{DIR}/x")`), and a use of a local bound to one
+// `const DIR: &str = concat!(env!(...), "/../..")` as `format!("{DIR}/x")`; one that names a file, `"/../x.json"`,
+// where it is defined), and a use of a local bound to one
 // (`let root = <one of those>;` as `root.join("x")`, in the block the `let` is in, after it, until a later `let` of
 // the same name: bound to a computed path (`dir.join(folder)`), its uses are no path). `path`: relative to the crate folder.
 function runtimeReads(text) {
@@ -4716,6 +4729,8 @@ function runtimeReads(text) {
   for (const m of text.matchAll(new RegExp(String.raw`const\s+(\w+)\s*:\s*&str\s*=\s*concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*${lit}\s*\)\s*;`, "g"))) {
     helpers.push({ name: m[1], fn: false, path: m[2] });
     defs.push([m.index, m.index + m[0].length]);
+    // One that names a file is read however it is passed (`check_committed(PATH_V2, build)`), not only through format!.
+    if (/\/[^/]+\.\w+$/.test(m[2])) reads.push({ at: m.index, path: m[2] });
   }
   const inDef = (at) => defs.some(([from, to]) => at >= from && at < to);
   for (const m of text.matchAll(new RegExp(base + joins, "g"))) if (!inDef(m.index)) reads.push({ at: m.index, path: joined(m[1]) });
@@ -5093,6 +5108,8 @@ test("#33453 R1-M1 runtimeReads: CARGO_MANIFEST_DIR joins, concat!s and same-fil
     'let k = common::pill_dir().join("another/files");',
     'let l = self::pill_dir().join("plugins/sendblue");',
     'let j = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");',
+    'const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/test/vectors.json");',
+    'check_committed(VECTORS, build);',
   ].join("\n");
   assert.deepEqual(runtimeReads(text).map((r) => r.path), [
     "../../client/app/src/route.ts",
@@ -5104,6 +5121,7 @@ test("#33453 R1-M1 runtimeReads: CARGO_MANIFEST_DIR joins, concat!s and same-fil
     "../../scripts/allowed_signers",
     "../../plugins/sendblue",
     "tests/fixtures",
+    "../../web/test/vectors.json",
   ]);
 });
 

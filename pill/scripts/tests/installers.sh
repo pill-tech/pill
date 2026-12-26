@@ -336,6 +336,19 @@ exits "cask, verified: refused, over a cask there already" 1 cv_run --out "$cv/o
 [ "$(cat "$cv/out/kept.rb")" = old ] && [ "$(ls -A "$cv/out")" = kept.rb ] && ok "  ... which is kept" || bad "  ... $(ls -lA "$cv/out")"
 rm "$cv/gh-refuses"; rm -f "$cv/out/kept.rb"
 exits "cask: --out a folder" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$cv/out"
+# Nor is a link or a pipe there replaced by a file.
+co="$tmp/cask-out"
+mkdir "$co"
+echo old >"$co/target.rb"; ln -s target.rb "$co/link.rb"; ln -s none.rb "$co/dangling.rb"; mkfifo "$co/pipe.rb"
+co_was="$(ls -A "$co")"
+for f in link dangling pipe; do
+  exits "cask: --out a $f" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$co/$f.rb"
+  grep -qF "$co/$f.rb is there and is not a regular file" "$tmp/err" && ok "  ... said" || bad "  ... said: $(cat "$tmp/err")"
+done
+[ "$(readlink "$co/link.rb")" = target.rb ] && [ "$(readlink "$co/dangling.rb")" = none.rb ] && [ -p "$co/pipe.rb" ] \
+  && [ "$(cat "$co/target.rb")" = old ] && [ "$(ls -A "$co")" = "$co_was" ] && ok "  ... each left as it was, nothing written" || bad "  ... $(ls -lA "$co")"
+check "cask: --out a regular file there already" "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$co/target.rb"
+grep -qF 'version "1.2.3"' "$co/target.rb" && ok "  ... is replaced" || bad "  ... is not replaced"
 exits "cask, verified: another version than asked for" 1 cv_run --version 1.2.4; cv_none
 echo 1.2.4 >"$cv/version"
 exits "cask, verified: a manifest of another version than the disk image's" 1 cv_run; cv_none
@@ -2081,7 +2094,8 @@ fi
 # ------------------------------------------- the release workflows' own gates
 # The steps that decide what is released and mirrored, cut from the workflows
 # and run on a repository made here: a release started by hand (release.yml,
-# mode release), and a tag with no signature (mirror.yml, deploy-app-pages.yml).
+# mode release), a signed tag pushed, a tag with no signature (mirror.yml,
+# deploy-app-pages.yml), and each of them on a release/vX.Y.Z branch.
 wf="$tmp/workflows"
 wf_step() { # <workflow> <step's name, as written>: its run block
   awk -v name="      - name: $2" '
@@ -2107,16 +2121,18 @@ if command -v git >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1 && py
   g remote add origin "$wf/origin.git"
 
   wf_step release.yml Version >"$wf/version.sh"
-  wf_step release.yml "The commit is on the default branch and the version is free" >"$wf/free.sh"
-  wf_step mirror.yml "The tag is on the default branch, and signed by a maintainer if signed at all" >"$wf/mirror.sh"
-  wf_step deploy-app-pages.yml "The tag is on the default branch, and signed by a maintainer if signed at all" >"$wf/pages.sh"
-  for f in version free mirror pages; do [ -s "$wf/$f.sh" ] && check "workflows: the $f step is found and is bash" "$bash_bin" -n "$wf/$f.sh" || bad "workflows: no $f step"; done
+  wf_step release.yml "The commit is on the default branch or its release branch and the version is free" >"$wf/free.sh"
+  wf_step release.yml "The tag is signed by a maintainer and on the default branch or its release branch" >"$wf/push.sh"
+  wf_step mirror.yml "The tag is on the default branch or its release branch, and signed by a maintainer if signed at all" >"$wf/mirror.sh"
+  wf_step deploy-app-pages.yml "The tag is on the default branch or its release branch, and signed by a maintainer if signed at all" >"$wf/pages.sh"
+  for f in version free push mirror pages; do [ -s "$wf/$f.sh" ] && check "workflows: the $f step is found and is bash" "$bash_bin" -n "$wf/$f.sh" || bad "workflows: no $f step"; done
 
   wf_run() { # <step> <env...>
     local step="$1"; shift
     : >"$wf/out"; : >"$wf/env"
     (cd "$wf/repo" && env GITHUB_OUTPUT="$wf/out" GITHUB_ENV="$wf/env" RUNNER_TEMP="$wf/t" DEFAULT_BRANCH=main "$@" "$bash_bin" -e "$wf/$step.sh")
   }
+  wf_why() { grep -qF -- "$1" "$tmp/out" && ok "  ... as $1" || bad "  ... not for '$1': $(cat "$tmp/out" "$tmp/err")"; }
   wf_by_hand() { # <mode> <version> <commit> [<ref>] [<sha it runs on>]
     wf_run version GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF="${4:-refs/heads/main}" GITHUB_REF_NAME=main GITHUB_SHA="${5:-$wf_head}" INPUT_MODE="$1" INPUT_VERSION="$2" INPUT_COMMIT="$3"
   }
@@ -2140,7 +2156,7 @@ if command -v git >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1 && py
   exits "release.yml by hand: no such mode" 1 wf_by_hand Release 1.2.3 "$wf_head"
   exits "release.yml: any other event" 1 wf_run version GITHUB_EVENT_NAME=schedule GITHUB_REF=refs/heads/main GITHUB_REF_NAME=main GITHUB_SHA="$wf_head" INPUT_MODE= INPUT_VERSION= INPUT_COMMIT=
 
-  wf_free() { wf_run free TAG=v1.2.3 GITHUB_SHA="$1"; }
+  wf_free() { wf_run free TAG="${3:-v1.2.3}" GITHUB_REF="${2-refs/heads/main}" GITHUB_SHA="$1"; } # <commit> [<ref>] [<tag>]
   exits "release.yml by hand: no such tag yet" 0 wf_free "$wf_head"
   git -C "$wf/origin.git" tag v1.2.3 "$wf_old"
   exits "release.yml by hand: the tag is another commit's" 1 wf_free "$wf_head"
@@ -2158,7 +2174,73 @@ if command -v git >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1 && py
   g checkout -q -b side && g commit -q --allow-empty -m side
   wf_side="$(g rev-parse HEAD)"
   exits "release.yml by hand: a commit that is not on main" 1 wf_free "$wf_side"
-  g push -q origin side && g checkout -q main
+  g push -q origin side
+  exits "release.yml by hand: a commit on another branch, run from it" 1 wf_free "$wf_side" refs/heads/side
+  wf_why "runs from main or release/v1.2.3, not refs/heads/side"
+
+  # A release cut from an earlier commit: release/v1.2.3, from before main's
+  # head, with a commit of its own. That commit names another maintainer's key,
+  # which nothing may take from it.
+  wf_branch() { # <tag> [<commit>]: origin's release/<tag>, there or not
+    if [ -n "${2:-}" ]; then g push -qf origin "$2:refs/heads/release/$1"; else git -C "$wf/origin.git" update-ref -d "refs/heads/release/$1"; fi
+  }
+  g checkout -q --detach "$wf_old"
+  echo "t@example.com namespaces=\"git\" $(cut -d' ' -f1,2 "$wf/other.pub")" >>"$wf/repo/pill/scripts/maintainers_allowed_signers"
+  g commit -qam "the release's own"
+  wf_rel="$(g rev-parse HEAD)" wf_orphan="$(g commit-tree -m orphan 'HEAD^{tree}')"
+  exits "release.yml by hand: its release branch" 0 wf_by_hand release 1.2.3 "$wf_rel" refs/heads/release/v1.2.3 "$wf_rel"
+  grep -qx dry_run=false "$wf/out" && grep -qx tag=v1.2.3 "$wf/out" && grep -qx "commit_sha=$wf_rel" "$wf/out" && ok "  ... is a release of that commit" || bad "  ... $(cat "$wf/out")"
+  exits "release.yml by hand: its release branch, moved since" 1 wf_by_hand release 1.2.3 "$wf_rel" refs/heads/release/v1.2.3 "$wf_head"
+  wf_why "refs/heads/release/v1.2.3 has moved"
+  for ref in refs/heads/release/v1.2.4 refs/heads/release/v1.2.30 refs/heads/release/v1.2.3-redpill.1 refs/heads/release/foo refs/heads/release/v1.2.3/x \
+    refs/heads/release/1.2.3 refs/heads/release/ refs/heads/release-hold/v1.2.3 refs/heads/wip/release/v1.2.3 refs/tags/release/v1.2.3 release/v1.2.3; do
+    exits "release.yml by hand: from $ref" 1 wf_by_hand release 1.2.3 "$wf_rel" "$ref" "$wf_rel"
+    wf_why "runs from main or release/v1.2.3, not $ref"
+  done
+  exits "release.yml by hand: a Redpill version, from its release branch" 1 wf_by_hand release 1.2.3-redpill.1 "$wf_rel" refs/heads/release/v1.2.3-redpill.1 "$wf_rel"
+  wf_why "Redpill build's"
+  for v in 1.2.3-rc..1 1.2.3-.1 1.2.3-rc. 1.2.3- 1.2 1.2.3/x '1.2.3 ' '*' $'1.2.3\nx'; do
+    exits "release.yml by hand: version $(printf %q "$v")" 1 wf_by_hand release "$v" "$wf_rel" "refs/heads/release/v$v" "$wf_rel"
+    wf_why "is not a version"
+    exits "release.yml: a dry run of version $(printf %q "$v")" 1 wf_by_hand dry_run "$v" ""
+    wf_why "is not a version"
+  done
+
+  wf_on="refs/heads/release/v1.2.3"
+  exits "release.yml by hand: a release branch origin has not" 1 wf_free "$wf_rel" "$wf_on"
+  wf_why "origin has no release/v1.2.3"
+  git -C "$wf/origin.git" fetch -q "$wf/repo" "$wf_rel:refs/tags/release/v1.2.3"
+  exits "release.yml by hand: a tag of the release branch's name" 1 wf_free "$wf_rel" "$wf_on"
+  wf_why "origin has no release/v1.2.3"
+  git -C "$wf/origin.git" update-ref -d refs/tags/release/v1.2.3
+  wf_branch v1.2.3 "$wf_rel"
+  exits "release.yml by hand: a commit on its release branch, from an earlier one of main's" 0 wf_free "$wf_rel" "$wf_on"
+  exits "release.yml by hand: ... run from main" 1 wf_free "$wf_rel"
+  wf_why "is not on main"
+  exits "release.yml by hand: ... run from another version's" 1 wf_free "$wf_rel" refs/heads/release/v1.2.4
+  wf_why "runs from main or release/v1.2.3, not refs/heads/release/v1.2.4"
+  exits "release.yml by hand: ... run from a ref that is not said" 1 wf_free "$wf_rel" ""
+  wf_why "not <unset>"
+  wf_unset() { (unset GITHUB_REF; wf_run free TAG=v1.2.3 GITHUB_SHA="$wf_rel"); }
+  exits "release.yml by hand: ... run from no ref at all" 1 wf_unset
+  wf_why "not <unset>"
+  exits "release.yml by hand: ... for a Redpill tag" 1 wf_free "$wf_rel" refs/heads/release/v1.2.3-RedPill.1 v1.2.3-RedPill.1
+  wf_why "Redpill build's"
+  exits "release.yml by hand: ... for no version's tag" 1 wf_free "$wf_rel" refs/heads/release/v1.2.3-rc..1 v1.2.3-rc..1
+  wf_why "is not a release tag"
+  git -C "$wf/origin.git" tag v1.2.3 "$wf_head"
+  exits "release.yml by hand: ... and the tag another commit's" 1 wf_free "$wf_rel" "$wf_on"
+  wf_why "v1.2.3 is already $wf_head"
+  git -C "$wf/origin.git" tag -d v1.2.3 >/dev/null
+  g checkout -q --detach "$wf_side"
+  exits "release.yml by hand: a commit that is not on the release branch" 1 wf_free "$wf_side" "$wf_on"
+  wf_why "is not on release/v1.2.3"
+  g checkout -q --detach "$wf_orphan"
+  wf_branch v1.2.3 "$wf_orphan"
+  exits "release.yml by hand: a release branch with none of main's history" 1 wf_free "$wf_orphan" "$wf_on"
+  wf_why "shares no history with main"
+  wf_branch v1.2.3
+  g checkout -q main
 
   # The hold and the tag, on an origin that refuses what GitHub refuses
   # GITHUB_TOKEN: a new ref at a commit that is no ref's own, once main has
@@ -2189,7 +2271,7 @@ HOOK
     git -C "$wf/strict.git" update-ref refs/heads/main "$(git -C "$wf/strict.git" -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit-tree -p main -m moved "$tree")"
   }
   wf_ref() { git -C "$wf/strict.git" rev-parse -q --verify "refs/$1" || echo none; }
-  wf_do() { (cd "$wf/work" && env PATH="$wf/stub:$PATH" TAG="${2:-v2.0.0}" COMMIT_SHA="$wf_head" "$bash_bin" -e "$wf/$1.sh"); }
+  wf_do() { (cd "$wf/work" && env PATH="$wf/stub:$PATH" TAG="${2:-v2.0.0}" COMMIT_SHA="${3:-$wf_head}" "$bash_bin" -e "$wf/$1.sh"); } # <step> [<tag>] [<commit>]
   exits "release.yml by hand: the commit is held while it is main's" 0 wf_do hold
   [ "$(wf_ref heads/release-hold/v2.0.0)" = "$wf_head" ] && ok "  ... by a branch at it" || bad "  ... $(wf_ref heads/release-hold/v2.0.0)"
   wf_moves
@@ -2205,6 +2287,20 @@ HOOK
   [ "$(wf_ref tags/v2.0.0)" = "$wf_old" ] && ok "  ... is not moved" || bad "  ... $(wf_ref tags/v2.0.0)"
   git -C "$wf/strict.git" -c user.name=T -c user.email=t@example.com -c tag.gpgsign=false tag -f -a -m x v2.0.0 "$wf_head" >/dev/null
   exits "release.yml by hand: an annotated tag made at it meanwhile" 1 wf_do tag
+  # The same of a release branch's commit, main's workflow files being others
+  # from the start, and the branch itself gone on before the tag is made.
+  git -C "$wf/strict.git" update-ref -d refs/tags/v2.0.0
+  wf_cut() { git -C "$wf/strict.git" -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit-tree -p "$1" -m cut "$1^{tree}"; }
+  wf_cut1="$(wf_cut "$wf_old")"
+  git -C "$wf/strict.git" update-ref refs/heads/release/v2.0.0 "$wf_cut1"
+  git -C "$wf/work" fetch -q origin && git -C "$wf/work" checkout -q --detach "$wf_cut1"
+  exits "release.yml by hand: a release branch's commit is held" 0 wf_do hold v2.0.0 "$wf_cut1"
+  [ "$(wf_ref heads/release-hold/v2.0.0)" = "$wf_cut1" ] && ok "  ... by a branch at it" || bad "  ... $(wf_ref heads/release-hold/v2.0.0)"
+  git -C "$wf/strict.git" update-ref refs/heads/release/v2.0.0 "$(wf_cut "$wf_cut1")"
+  wf_moves
+  exits "release.yml by hand: ... and tagged, though both branches have moved" 0 wf_do tag v2.0.0 "$wf_cut1"
+  [ "$(wf_ref tags/v2.0.0)" = "$wf_cut1" ] && [ "$(wf_ref heads/release-hold/v2.0.0)" = none ] && ok "  ... at the commit, and held no more" || bad "  ... $(wf_ref tags/v2.0.0) $(wf_ref heads/release-hold/v2.0.0)"
+  [ "$(wf_ref heads/release/v2.0.0)" != none ] && ok "  ... its release branch left as it is" || bad "  ... its release branch is gone"
 
   # The tag as GitHub makes it (no signature), a maintainer's, another's.
   wf_tag() { # <name> <commit> [<key>]
@@ -2212,8 +2308,54 @@ HOOK
     if [ -n "${3:-}" ]; then g -c gpg.format=ssh -c user.signingkey="$3" tag -s -m "$1" "$1" "$2"; else g tag "$1" "$2"; fi
     g push -qf origin "refs/tags/$1"
   }
+  # A signed tag pushed: release.yml's own check.
+  wf_push() { wf_run push GITHUB_REF_NAME="${1:-v1.2.3}" GITHUB_SHA="${2:-$(g rev-parse "refs/tags/${1:-v1.2.3}^{commit}")}"; } # [<tag>] [<commit>]
+  wf_tag v1.2.3 "$wf_head" "$wf/maintainer"
+  exits "push: a maintainer's tag on main" 0 wf_push
+  exits "push: ... that has moved since" 1 wf_push v1.2.3 "$wf_old"
+  wf_why "the tag moved"
+  wf_tag v1.2.3 "$wf_head"
+  exits "push: a tag with no signature" 1 wf_push
+  wf_why "lightweight tag"
+  wf_tag v1.2.3 "$wf_head" "$wf/other"
+  exits "push: a tag signed by someone else" 1 wf_push
+  wf_why "does not verify"
+  wf_tag v1.2.3-rc..1 "$wf_head" 2>/dev/null
+  exits "push: no version's tag" 1 wf_push v1.2.3-rc..1 "$wf_head"
+  wf_why "is not a release tag"
+  wf_tag v1.2.3 "$wf_side" "$wf/maintainer"
+  exits "push: a maintainer's, on neither main nor a release branch" 1 wf_push
+  wf_why "origin has no release/v1.2.3"
+  # A tag that git would read `origin/main` as, before the branch.
+  g tag origin/main "$wf_side"
+  exits "push: ... with a tag named origin/main there" 1 wf_push
+  g tag -d origin/main >/dev/null
+  wf_branch v1.2.3 "$wf_rel"
+  exits "push: a maintainer's, not on the release branch there is" 1 wf_push
+  wf_why "is not on main or release/v1.2.3"
+  wf_tag v1.2.3 "$wf_rel" "$wf/maintainer"
+  exits "push: a maintainer's tag on its release branch" 0 wf_push
+  wf_tag v1.2.3 "$wf_rel"
+  exits "push: ... with no signature" 1 wf_push
+  wf_why "lightweight tag"
+  wf_tag v1.2.3 "$wf_rel" "$wf/other"
+  exits "push: ... signed by a key the release branch alone names" 1 wf_push
+  wf_why "does not verify"
+  wf_tag v1.2.4 "$wf_rel" "$wf/maintainer"
+  exits "push: a maintainer's tag on another version's release branch" 1 wf_push v1.2.4
+  wf_why "origin has no release/v1.2.4"
+  wf_tag v1.2.3-redpill.1 "$wf_rel" "$wf/maintainer"
+  wf_branch v1.2.3-redpill.1 "$wf_rel"
+  exits "push: a Redpill tag on a release branch of its name" 1 wf_push v1.2.3-redpill.1
+  wf_why "Redpill build's"
+  wf_branch v1.2.3 "$wf_orphan"
+  wf_tag v1.2.3 "$wf_orphan" "$wf/maintainer"
+  exits "push: a maintainer's, on a release branch with none of main's history" 1 wf_push
+  wf_why "shares no history with main"
+  wf_branch v1.2.3
+
   for step in mirror pages; do
-    wf_says() { wf_run "$step" TAG=v1.2.3; }
+    wf_says() { wf_run "$step" TAG="${1:-v1.2.3}"; }
     wf_tag v1.2.3 "$wf_head" "$wf/maintainer"
     exits "$step: a maintainer's tag" 0 wf_says
     grep -qx signed=true "$wf/out" && ok "  ... needs nothing more" || bad "  ... $(cat "$wf/out")"
@@ -2226,6 +2368,35 @@ HOOK
     exits "$step: a tag that is not on main" 1 wf_says
     wf_tag v1.2.3 "$wf_side" "$wf/maintainer"
     exits "$step: a maintainer's, not on main" 1 wf_says
+    wf_why "origin has no release/v1.2.3"
+    wf_branch v1.2.3 "$wf_rel"
+    exits "$step: ... nor on the release branch there is" 1 wf_says
+    wf_why "is not on the default branch or release/v1.2.3"
+    wf_tag v1.2.3 "$wf_rel" "$wf/maintainer"
+    exits "$step: a maintainer's tag on its release branch" 0 wf_says
+    grep -qx signed=true "$wf/out" && cat "$wf/out" "$wf/env" | grep -qi "^tag_sha=$wf_rel\$" && ok "  ... needs nothing more" || bad "  ... $(cat "$wf/out" "$wf/env")"
+    wf_tag v1.2.3 "$wf_rel"
+    exits "$step: a tag with no signature on its release branch" 0 wf_says
+    grep -qx signed=false "$wf/out" && cat "$wf/out" "$wf/env" | grep -qi "^tag_sha=$wf_rel\$" && ok "  ... is left to the signed manifest, for its commit" || bad "  ... $(cat "$wf/out" "$wf/env")"
+    wf_tag v1.2.3 "$wf_rel" "$wf/other"
+    exits "$step: a tag signed by a key the release branch alone names" 1 wf_says
+    wf_why "does not verify"
+    wf_tag v1.2.4 "$wf_rel"
+    exits "$step: a tag on another version's release branch" 1 wf_says v1.2.4
+    wf_why "origin has no release/v1.2.4"
+    wf_tag v1.2.3-redpill.1 "$wf_rel" "$wf/maintainer"
+    wf_branch v1.2.3-redpill.1 "$wf_rel"
+    exits "$step: a Redpill tag on a release branch of its name" 1 wf_says v1.2.3-redpill.1
+    wf_why "Redpill build's"
+    exits "$step: no version's tag" 1 wf_says v1.2.3-rc..1
+    wf_why "is not a release tag"
+    wf_branch v1.2.3 "$wf_orphan"
+    for key in "" "$wf/maintainer"; do
+      wf_tag v1.2.3 "$wf_orphan" "$key"
+      exits "$step: a tag on a release branch with none of main's history${key:+, a maintainer\'s}" 1 wf_says
+      wf_why "shares no history with the default branch"
+    done
+    wf_branch v1.2.3
   done
   # What then stands in for the signature: the manifest a YubiKey signed
   # (pill-release's to say, a stand-in here), of this very tag and commit.

@@ -1,68 +1,65 @@
 // Routines (spec 7.11; Routines 3 to 7 and N6 of section 9). What runs without being asked: on a schedule, on an
 // event, or when a watching program says so. Four screens in one pane, each on the pane's own width (ruling 4):
 //
-// - The list (`#/runs`), on the wide column: a row is one link that reads the routine's name, its trigger, what it
-//   does, its watcher's health and its last run, in that order. It folds under 960px and 680px of pane; on the phone it
-//   is the kit's two-line row ending in one word, and its name is in the bar with no large title.
-// - A routine's page (`#/runs/<routine>`), on the reading column: the top row (the switch, "Run now", "Change",
-//   "More"), then Trigger, Check first, Script, Wakes, Limits and Runs. Every fact the shipped page showed stays (the
-//   owner's point F): a value that is not set is a word or its row is left out, never a dash (`words.ts`). The ledger
-//   shows ten runs at a time; a run opens in place on the desktop and as its own screen on the phone.
-// - The form, made or changed, with each refusal at its field; and for a new routine that runs programs, the review
-//   step (N6): every program shown word for word in the script approval card (N4's, `asks/ReviewBlocks.tsx`), whose
-//   "Approve and turn on" (on from the start, nothing to read first) is what sends `routine.create`.
+// - The list (`#/runs`, RoutineList.tsx): what needs a look, what is on and when each runs next, what is paused.
+// - A routine's page (`#/runs/<routine>`): what is wrong if something is, the switch and the actions, a band that says
+//   when it runs next and how it has been going; then its runs (RunLedger.tsx) beside what it is set to do. A narrow
+//   pane shows one of the two at a time. Every fact the shipped page showed stays (the owner's point F): a value that is
+//   not set is a word or its row is left out, never a dash (`words.ts`).
+// - The form, made, copied or changed, with each refusal at its field; and for a new routine that runs programs, the
+//   review step (N6): every program shown word for word in the script approval card (N4's, `asks/ReviewBlocks.tsx`),
+//   whose "Approve and turn on" (on from the start, nothing to read first) is what sends `routine.create`.
 //
 // A thread a routine opens for itself is never among Threads or Discussions, so it is read here: its page lists them
 // under Runs, headed "Threads", as the shipped page did (`RunThreads`, also the Assistant's).
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createRoot, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Json, Row } from "@pill/sync";
 import { isMachine } from "@pill/sync";
-import { go, goBack, hashOf, openThread, phone, place } from "../route";
+import { go, goBack, openThread, phone, place } from "../route";
 import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
+import { onHubSwitch } from "../shell/hubSwitch";
 import type { Place } from "../route";
+import { hasFeature } from "../features";
 import { liveNames, placeLabel } from "../shell/backLabel";
 import { wideDetailBack } from "../shell/wideBack";
 import { uid, useAct } from "../settings/Form";
 import { link, status, useListLoaded, usePage, useRow, useRows, useRowsLoaded, useRowsOf } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { hubExhaustion } from "../paging";
-import { Ic, str } from "../ui";
+import { Ic, iso, str } from "../ui";
 import { useModel } from "../model";
 import { Picker } from "../thread/Picker";
 import type { Choice } from "../thread/Picker";
 import { hubCheckIn } from "../thread/messageable";
 import { dragProps, refuseOurs } from "../attach/drag";
 import { ThreadActions, restore, settleSaid, snoozedUntil, wakeLabel } from "../shell/settle";
-import { keepListScroll } from "../shell/listScroll";
 import { closeSwipedRow, swipeable } from "../shell/swipe";
 import { wakeNow } from "../shell/wake";
 import { runsNow } from "../shell/grouping";
 import { Page } from "../kit/Page";
 import { PhoneFoot } from "../kit/PhoneFoot";
-import { Btn, IconBtn } from "../kit/Button";
-import { Empty, Fail, Live, Note, Skeleton } from "../kit/States";
+import { Btn, Chip } from "../kit/Button";
+import { Empty, Fail, Live, Skeleton } from "../kit/States";
 import { Seg, Toggle } from "../kit/Field";
 import { Menu } from "../kit/Menu";
 import { Confirm } from "../kit/Sheet";
-import { Row as KitRow } from "../kit/Row";
 import { toast } from "../kit/Toast";
 import { ago } from "../kit/say";
 import { Select } from "../Select";
 import { ScriptCard, usePlaces } from "../asks/ReviewBlocks";
 import { programsOf } from "../asks/sweepApprove";
 import {
-  CHECK_TIP,
+  CHECK_HINT,
   INTERPRETERS,
   REVIEW_NEXT,
-  WEEKDAYS,
+  createArgs,
   doesLine,
   draftArgs,
   draftOf,
   draftSlots,
   listedRoutine,
-  pollsWithoutCheck,
   refusals,
   rotateHint,
   rotateLabel,
@@ -76,28 +73,16 @@ import {
   turnOf,
 } from "./target";
 import type { Draft, ProgDraft, Refusal, Slot, Target, TargetKind } from "./target";
-import {
-  ACTORS,
-  DAYS,
-  EVENTS,
-  LEDGER_PAGE,
-  SHOW_MORE,
-  at,
-  eventWords,
-  failingRuns,
-  hubText,
-  ledgerCount,
-  ledgerTotal,
-  listRow,
-  outcome,
-  pageSections,
-  runDetail,
-  runError,
-  setOffBy,
-  where,
-} from "./words";
+import { ACTORS, EVENTS, LEDGER_PAGE, eventWords, failingRuns, hubText, lastRun, noWake, outcome, pageSections, where } from "./words";
 import type { Names, PageNames } from "./words";
-import { Block, HealthLine, KeyedFacts, OUTCOME_ICON, PickRow, Section, hintId, invalid } from "./RoutineParts";
+import { KeyedFacts, PickRow, Section, Steps, hintId, invalid } from "./RoutineParts";
+import { ActSheets, actLines, changeable, useActs } from "./RoutineActs";
+import { RoutineList } from "./RoutineList";
+import { Ledger, RunScreen, useThreadOf } from "./RunLedger";
+import type { ThreadOf } from "./RunLedger";
+import { Days, Interval, Preview, Times } from "./SchedulePicker";
+import { bandNext, cadence, lands, standing, tally, tallyLabel, troubleFacts } from "./standing";
+import type { Standing } from "./standing";
 import "./runs2.css";
 import { outcomeLabel, pickableOutcomes } from "../outcome/pickable";
 
@@ -130,8 +115,6 @@ function useNames(): () => PageNames {
   });
 }
 
-/** The address of the list, or of one routine, in the place shown. */
-const addr = (id?: string, project: string | null = place().project) => hashOf({ project, screen: id ? { kind: "runs", id } : { kind: "runs" } });
 /** The list in the place shown. */
 const listPlace = (): Place => ({ project: place().project, screen: { kind: "runs" } });
 /**
@@ -379,6 +362,16 @@ export function RunThreads(props: { routine: string; owns: boolean; class?: stri
 
 // ------------------------------------------------------------------------------------------------- the screen
 
+/** Home's list with every project's routines in it, as it was last left. */
+const [everywhere, setEverywhere] = createSignal(false, { ownedWrite: true });
+
+/** What the form is up for: a routine changed (`r`), one made as another is (`from`), or a new one; `at`: where it opens. */
+interface Forming {
+  r?: Row;
+  from?: Row;
+  at?: string;
+}
+
 /** `project`: the one it is shown in (App's `shownProject`; left out, the place's), as the Queue's. */
 export function Runs(props: { project?: string | null } = {}): JSX.Element {
   const project = () => (props.project === undefined ? place().project : props.project);
@@ -390,16 +383,32 @@ export function Runs(props: { project?: string | null } = {}): JSX.Element {
     return { kind: "routine", where: project() ? { "scope.project": project() } : ({} as Record<string, Json>) };
   });
   const runs = useRows("run", () => ({ kind: "run" }));
+  const byRoutine = createMemo(() => {
+    const out = new Map<string, Row[]>();
+    for (const x of runs()) {
+      const key = str(x.routine);
+      const at = out.get(key);
+      if (at) at.push(x);
+      else out.set(key, [x]);
+    }
+    for (const xs of out.values()) xs.sort((a, b) => Number(b.started) - Number(a.started));
+    return out;
+  });
   const names = useNames();
-  const [making, setMaking] = createSignal(false);
+  const [forming, setForming] = createSignal<Forming | null>(null);
   // At Home, the routines outside projects.
   const shown = () => routines.rows().filter((r) => listedRoutine(r, project()));
+  // Home may show every project's beside its own: only on a hub that offers it, and where a project has any.
+  const m = useModel();
+  const live = createMemo(() => new Set(m.projects().filter((p) => p.state !== "archived").map((p) => str(p.id))));
+  const others = createMemo(() => (hasFeature("routines_ux_v2") && project() == null ? routines.rows().filter((r) => r.state !== "proposed" && live().has(str(((r.scope ?? {}) as Row).project))) : []));
+  const listed = () => (others().length && everywhere() ? [...shown(), ...others()] : shown());
   const opened = () => {
     const s = shownScreen();
     return s.kind === "runs" && s.id ? s.id : null;
   };
-  // A new routine's form closes when the address moves on (a routine opened, the list again).
-  createEffect(opened, () => void setMaking(false));
+  // The form closes when the address moves on (a routine opened, the list again).
+  createEffect(opened, () => void setForming(null));
   const loaded = () => status()?.caughtUp === true && routines.loaded();
   const [late, setLate] = createSignal(false);
   createEffect(
@@ -411,140 +420,54 @@ export function Runs(props: { project?: string | null } = {}): JSX.Element {
       return () => clearTimeout(t);
     },
   );
-  const failed = () => late() && !loaded() && shown().length === 0;
+  const failed = () => late() && !loaded() && listed().length === 0;
+  const retry = () => void setAttempt(attempt() + 1);
   return (
     <div class="main rt-host">
       <Show
-        when={making()}
+        when={forming()}
+        keyed
         fallback={
           <Show
             when={opened()}
             keyed
-            fallback={<RoutineList project={project()} rows={shown()} runs={runs()} names={names()} loaded={loaded()} failed={failed()} retry={() => setAttempt(attempt() + 1)} make={() => setMaking(true)} />}
-          >
-            {(id) => <RoutinePage id={id} routines={routines.rows()} loaded={loaded()} failed={failed()} retry={() => setAttempt(attempt() + 1)} names={names()} />}
-          </Show>
-        }
-      >
-        <RoutineForm project={project()} done={() => setMaking(false)} />
-      </Show>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------------------------- Routines 3: the list
-
-function RoutineList(props: { project: string | null; rows: Row[]; runs: Row[]; names: Names; loaded: boolean; failed: boolean; retry: () => void; make: () => void }): JSX.Element {
-  const rows = createMemo(() => props.rows.map((r) => ({ r, w: listRow(r, runsOf(props.runs, str(r.id)), props.names) })));
-  const open = (e: MouseEvent, id: string) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button > 0) return;
-    e.preventDefault();
-    go({ project: props.project, screen: { kind: "runs", id } });
-  };
-  // Back from a routine finds the list where it was scrolled.
-  const kept = keepListScroll(`runs ${untrack(() => props.project) ?? ""}`);
-  return (
-    <Page
-      title="Routines"
-      titleId="b-h"
-      layout="wide"
-      class="rt-pane rt-listpg"
-      back={props.project != null && phone() ? () => void goBack(projectHome(props.project)) : undefined}
-      backLabel={placeLabel(shownPreviousPlace() ?? projectHome(props.project), liveNames)}
-      tools={
-        <Show when={phone()} fallback={<Btn icon="i-plus" onClick={props.make}>New routine</Btn>}>
-          <IconBtn icon="i-plus" label="New routine" onClick={props.make} />
-        </Show>
-      }
-    >
-      <Show when={!props.failed} fallback={<Fail text="Routines did not load. Check the connection and try again." onRetry={props.retry} />}>
-        <Show when={props.loaded || props.rows.length > 0} fallback={<Skeleton lines={6} />}>
-          <Show
-            when={props.rows.length > 0}
             fallback={
-              <Empty
-                icon="i-rout"
-                title="No routines yet"
-                text="A routine does something for you at set times, when something happens, or when a watcher sees a change."
-                actions={
-                  <Btn kind={phone() ? "pri" : ""} icon="i-plus" onClick={props.make}>
-                    New routine
-                  </Btn>
-                }
+              <RoutineList
+                project={project()}
+                rows={listed()}
+                runsOf={(id) => byRoutine().get(id) ?? []}
+                names={names()}
+                loaded={loaded()}
+                failed={failed()}
+                retry={retry}
+                make={() => setForming({})}
+                edit={(r) => setForming({ r })}
+                duplicate={(from) => setForming({ from })}
+                everywhere={others().length ? everywhere() : null}
+                setEverywhere={setEverywhere}
+                home={projectHome(project())}
               />
             }
           >
-            <Show
-              when={!phone()}
-              fallback={
-                <ul class="u-list rl rt-phl" aria-labelledby="b-h" ref={(el: HTMLUListElement) => kept(el)}>
-                  <For each={rows()} keyed={(x) => str(x.r.id)}>
-                    {(x) => (
-                      <li>
-                        <KitRow
-                          href={addr(str(x().r.id), props.project)}
-                          onClick={(e) => open(e, str(x().r.id))}
-                          name={<span class="rn">{x().w.name}</span>}
-                          second={x().w.trigger}
-                          trail={<span data-fault={x().w.end.fault ? "word" : undefined}>{x().w.end.word}</span>}
-                        />
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              }
-            >
-              <div class="rt-head" data-watching={rows().some((x) => x.w.health) ? "" : undefined} aria-hidden="true">
-                <span>Routine</span>
-                <span>Does</span>
-                <span>Watcher</span>
-                <span>Last run</span>
-              </div>
-              <ul class="rl rt-list" data-watching={rows().some((x) => x.w.health) ? "" : undefined} aria-labelledby="b-h" ref={(el: HTMLUListElement) => kept(el)}>
-                <For each={rows()} keyed={(x) => str(x.r.id)}>
-                  {(x) => {
-                    const w = () => x().w;
-                    return (
-                      <li data-s={str(x().r.state)}>
-                        <a class="rt-row" href={addr(str(x().r.id), props.project)} onClick={(e) => open(e, str(x().r.id))} data-watch={w().health ? "" : undefined}>
-                          <span class="rt-c1">
-                            <span class="rt-n">
-                              <span class="rn">{w().name}</span>
-                              <Show when={w().state}>
-                                <span class="rt-off">{w().state}</span>
-                              </Show>
-                            </span>
-                            <Show when={w().trigger}>
-                              <span class="rt-q">{w().trigger}</span>
-                            </Show>
-                          </span>
-                          <span class="rt-c2">
-                            <Show when={w().does}>
-                              <span class="u-sr">Does: </span>
-                              {w().does}
-                            </Show>
-                          </span>
-                          <span class="rt-c3">
-                            <Show when={w().health}>{(h) => <HealthLine health={h()} mark="icon" />}</Show>
-                          </span>
-                          <span class="rt-c4">
-                            <span data-fault={w().last.fault ? "word" : undefined} data-none={w().last.started ? undefined : ""}>
-                              <span class="u-sr">Last run: </span>
-                              {w().last.word}
-                            </span>
-                            <Show when={w().last.started && w().last.word !== "Running now" ? ago(w().last.started) : ""}>{(t) => <span class="rt-q">{t()}</span>}</Show>
-                          </span>
-                        </a>
-                      </li>
-                    );
-                  }}
-                </For>
-              </ul>
-            </Show>
+            {(id) => (
+              <RoutinePage
+                id={id}
+                routines={routines.rows()}
+                runs={byRoutine().get(id) ?? []}
+                loaded={loaded()}
+                failed={failed()}
+                retry={retry}
+                names={names()}
+                edit={(r, at) => setForming({ r, at })}
+                duplicate={(from) => setForming({ from })}
+              />
+            )}
           </Show>
-        </Show>
+        }
+      >
+        {(f) => <RoutineForm project={project()} r={f.r} from={f.from} at={f.at} done={() => setForming(null)} />}
       </Show>
-    </Page>
+    </div>
   );
 }
 
@@ -566,9 +489,8 @@ function useGoesTo(r: () => Row | undefined): { words: (x: Row) => string; tag: 
   };
 }
 
-function RoutinePage(props: { id: string; routines: Row[]; loaded: boolean; failed: boolean; retry: () => void; names: PageNames }): JSX.Element {
+function RoutinePage(props: { id: string; routines: Row[]; runs: Row[]; loaded: boolean; failed: boolean; retry: () => void; names: PageNames; edit: (r: Row, at?: string) => void; duplicate: (r: Row) => void }): JSX.Element {
   const r = () => props.routines.find((x) => str(x.id) === props.id);
-  const [editing, setEditing] = createSignal(false);
   const [runOpen, setRunOpen] = createSignal<string | null>(null);
   const [ledgerShown, setLedgerShown] = createSignal(LEDGER_PAGE);
   const back = () => void goBack(listPlace());
@@ -576,7 +498,7 @@ function RoutinePage(props: { id: string; routines: Row[]; loaded: boolean; fail
     <Show
       when={r()}
       fallback={
-        <Page title="Routine" layout="reading" class="rt-pane" back={back} backLabel={listWhere()} deskBack={wideDetailBack()}>
+        <Page title="Routine" layout="wide" class="rt-pane" back={back} backLabel={listWhere()} deskBack={wideDetailBack()}>
           <Show when={!props.failed} fallback={<Fail text="This routine did not load. Check the connection and try again." onRetry={props.retry} />}>
             <Show when={props.loaded} fallback={<Skeleton lines={6} />}>
               <Empty icon="i-rout" title="Routine not found" text="It may have been removed." actions={<Btn onClick={toList}>Back to Routines</Btn>} />
@@ -585,40 +507,56 @@ function RoutinePage(props: { id: string; routines: Row[]; loaded: boolean; fail
         </Page>
       }
     >
-      {(row) => (
-        <Show when={!editing()} fallback={<RoutineForm r={row()} done={() => setEditing(false)} />}>
-          <Show when={runOpen()} keyed fallback={<RoutineView r={row()} names={props.names} back={back} change={() => setEditing(true)} push={setRunOpen} shown={ledgerShown} setShown={setLedgerShown} />}>
-            {(run) => <RunScreen r={row()} run={run} names={props.names} back={() => setRunOpen(null)} />}
+      {(row) => {
+        const threadOf = useThreadOf(row);
+        const edit = (at?: string) => props.edit(row(), at);
+        const again = () => void sendSaid("routine.run_now", { routine: props.id } as Record<string, Json>, "Not run");
+        return (
+          <Show
+            when={runOpen()}
+            keyed
+            fallback={<RoutineView r={row()} runs={props.runs} names={props.names} back={back} edit={edit} duplicate={() => props.duplicate(row())} push={setRunOpen} shown={ledgerShown} setShown={setLedgerShown} threadOf={threadOf} />}
+          >
+            {(run) => <RunScreen r={row()} run={run} names={props.names} back={() => setRunOpen(null)} threadOf={threadOf} edit={changeable(row()) ? edit : undefined} again={again} />}
           </Show>
-        </Show>
-      )}
+        );
+      }}
     </Show>
   );
 }
 
-/** Whether the form can change what a routine does: a wake or a script (one that reads or reports is not the form's). */
-const changeable = (r: Row) => {
-  const k = str(((r.does ?? {}) as Row).kind);
-  return k === "turn" || k === "script";
-};
+interface ViewProps {
+  r: Row;
+  runs: Row[];
+  names: PageNames;
+  back: () => void;
+  edit: (at?: string) => void;
+  duplicate: () => void;
+  push: (run: string) => void;
+  shown: () => number;
+  setShown: (n: number) => void;
+  threadOf: ThreadOf;
+}
 
-function RoutineView(props: { r: Row; names: PageNames; back: () => void; change: () => void; push: (run: string) => void; shown: () => number; setShown: (n: number) => void }): JSX.Element {
+function RoutineView(props: ViewProps): JSX.Element {
   const id = () => str(props.r.id);
   const goes = useGoesTo(() => props.r);
   const sections = createMemo(() => pageSections(props.r, { ...props.names, goesTo: goes.words, goesToTag: goes.tag, hasThread: goes.has }));
   const on = () => props.r.state === "on";
+  const stands = createMemo(() => standing(props.r, props.runs, props.names));
   const [said, setSaid] = createSignal("");
+  // A narrow pane shows its runs or its setup; a wide one both, side by side.
+  const [tab, setTab] = createSignal<"runs" | "setup">("runs");
   const run = useAct("Not run", (why) => hubText(why));
   const act = useAct("Not done", (why) => hubText(why));
-  // Removing asks first and says its own refusal inside that question; it never shows another action's.
-  const rm = useAct("Not removed", (why) => hubText(why));
-  const [removing, setRemoving] = createSignal(false);
+  const stayOnTest = () => void act.act("routine.test", { routine: id() }).then((ok) => ok && setSaid("On test: its runs are only logged"));
+  const acts = useActs({ edit: () => props.edit(), duplicate: props.duplicate, stayOnTest, removed: toList });
   const busyId = uid("rt-busy");
   // While a run is going: what it is doing, beside the buttons ("Running the check").
   const going = () => (props.r.running ? outcome({ id: str(((props.r.running ?? {}) as Row).run), ended: null }, props.r, props.names).line : "");
   const turn = (v: boolean) => {
-    setSaid(v ? "Turned on" : "Turned off");
-    void sendSaid(v ? "routine.turn_on" : "routine.turn_off", { routine: id() } as Record<string, Json>, v ? "Couldn't turn it on" : "Couldn't turn it off");
+    setSaid(v ? "Resumed" : "Paused");
+    void sendSaid(v ? "routine.turn_on" : "routine.turn_off", { routine: id() } as Record<string, Json>, v ? "Not resumed" : "Not paused");
   };
   const runNow = () => {
     if (props.r.running) return toast("A run is going. Run it again when that one ends.");
@@ -631,40 +569,20 @@ function RoutineView(props: { r: Row; names: PageNames; back: () => void; change
   const restart = async () => {
     if (act.busy()) return;
     if (!(await act.act("routine.turn_off", { routine: id() }))) return;
-    if (await act.act("routine.turn_on", { routine: id() })) setSaid("Turned off and on");
+    if (await act.act("routine.turn_on", { routine: id() })) setSaid("Watcher restarted");
   };
-  const more = (v: string) => {
-    if (v === "test") void act.act("routine.test", { routine: id() }).then((ok) => ok && setSaid("Testing: runs record what they would do and change nothing"));
-    if (v === "remove") {
-      rm.setWhy("");
-      setRemoving(true);
-    }
-  };
-  const remove = async () => {
-    if (rm.busy()) return;
-    if (await rm.act("routine.remove", { routine: id() })) {
-      setRemoving(false);
-      toList();
-    }
-  };
-  const ids = { trigger: uid("rt-s"), check: uid("rt-s"), script: uid("rt-s"), wakes: uid("rt-s"), limits: uid("rt-s"), runs: uid("rt-s") } as const;
-  const acts = () => (
+  const ids = { trigger: uid("rt-s"), check: uid("rt-s"), script: uid("rt-s"), wakes: uid("rt-s"), limits: uid("rt-s"), runs: uid("rt-s"), says: uid("rt-s"), none: uid("rt-s") } as const;
+  const buttons = () => (
     <div class="rt-acts">
       <Btn icon="i-play" onClick={runNow} aria-disabled={props.r.running || run.busy() ? "true" : undefined} aria-busy={run.busy() ? "true" : undefined} aria-describedby={props.r.running ? busyId : undefined}>
         Run now
       </Btn>
       <Show when={changeable(props.r)}>
-        <Btn icon="i-edit" onClick={props.change}>
-          Change
+        <Btn icon="i-edit" onClick={() => props.edit()}>
+          Edit
         </Btn>
       </Show>
-      <Menu
-        label="More"
-        trigger={<Ic i="i-more" class="u-ic" />}
-        align="end"
-        items={[{ value: "test", label: "Test without running", icon: "i-check" }, "-", { value: "remove", label: "Remove routine", icon: "i-x", danger: true }]}
-        onSelect={more}
-      />
+      <Menu label="More" trigger={<Ic i="i-more" class="u-ic" />} align="end" items={actLines(props.r, "page")} onSelect={(v) => acts.press(v, props.r)} />
     </div>
   );
   const busy = () => (
@@ -674,15 +592,20 @@ function RoutineView(props: { r: Row; names: PageNames; back: () => void; change
       </p>
     </Show>
   );
+  // What it is told is a section of its own, first: it is what the routine is for. When it runs next is the band's.
+  const says = () => sections().find((s) => s.key === "wakes")?.rows.find((x) => x.label === "Says");
+  const setup = createMemo(() => sections().map((s) => ({ ...s, rows: s.rows.filter((x) => x.label !== "Says" && !(s.key === "trigger" && x.label === "Next")) })));
+  const used = () => setup().filter((s) => s.rows.length > 0);
+  const unused = () => setup().filter((s) => !s.rows.length);
   return (
-    <Page title={str(props.r.name) || "Routine"} layout="reading" class="rt-pane rt-pg" back={props.back} backLabel={listWhere()} deskBack={wideDetailBack()}>
+    <Page title={str(props.r.name) || "Routine"} layout="wide" class="rt-pane rt-pg" back={props.back} backLabel={listWhere()} deskBack={wideDetailBack()}>
       <Show when={str(props.r.note).trim()}>
         <p class="rt-note">{str(props.r.note)}</p>
       </Show>
       <div class="rt-top">
-        <Toggle label="On" hint={props.r.state === "test" ? "Testing" : undefined} checked={on()} onChange={turn} />
-        <Show when={phone()} fallback={<>{busy()}{acts()}</>}>
-          {acts()}
+        <Toggle label="On" checked={on()} onChange={turn} />
+        <Show when={phone()} fallback={<>{busy()}{buttons()}</>}>
+          {buttons()}
           {busy()}
         </Show>
       </div>
@@ -693,237 +616,149 @@ function RoutineView(props: { r: Row; names: PageNames; back: () => void; change
           <span>{run.why() || act.why()}</span>
         </p>
       </Show>
-      {/* Keyed by section: a routine that changes under the page (a run, the watcher) keeps what is open in it. */}
-      <For each={sections()} keyed={(s) => s.key}>
-        {(s) => <Section section={s()} id={ids[s().key]} restart={() => void restart()} open={(t) => openThread(t, str(((props.r.scope ?? {}) as Row).project) || null)} />}
-      </For>
-      <section class="u-sec rt-sec" data-sec="runs" aria-labelledby={ids.runs}>
-        <h2 id={ids.runs}>Runs</h2>
-        <Ledger r={props.r} names={props.names} push={props.push} shown={props.shown} setShown={props.setShown} />
-        <RunThreads routine={id()} owns={ownsThreads(props.r)} class="rt-threads" heading />
-      </section>
-      <Confirm
-        open={removing()}
-        title="Remove routine?"
-        lead={`${str(props.r.name) || "This routine"} stops for good. Its runs stay in the log.`}
-        ok="Remove routine"
-        danger
-        busy={rm.busy()}
-        why={rm.why()}
-        onOk={() => void remove()}
-        onCancel={() => {
-          setRemoving(false);
-          rm.setWhy("");
-        }}
-      />
+      <Show when={stands().trouble}>
+        <Trouble r={props.r} s={stands()} runs={props.runs} names={props.names} resume={() => turn(true)} restart={() => void restart()} edit={changeable(props.r) ? props.edit : undefined} />
+      </Show>
+      <Band r={props.r} runs={props.runs} names={props.names} off={stands().word} />
+      <div class="rt-tabs">
+        <Seg label="Show" value={tab()} options={[{ value: "runs", name: "Runs" }, { value: "setup", name: "Setup" }]} onChange={setTab} />
+      </div>
+      <div class="rt-cols" data-tab={tab()}>
+        <section class="u-sec rt-sec rt-col-runs" data-sec="runs" aria-labelledby={ids.runs}>
+          <h2 id={ids.runs}>Runs</h2>
+          <Ledger r={props.r} names={props.names} push={props.push} shown={props.shown} setShown={props.setShown} threadOf={props.threadOf} again={runNow} />
+          <RunThreads routine={id()} owns={ownsThreads(props.r)} class="rt-threads" heading />
+        </section>
+        <div class="rt-col-setup">
+          <Show when={says()}>
+            {(s) => (
+              <section class="u-sec rt-sec" data-sec="says" aria-labelledby={ids.says}>
+                <h2 id={ids.says}>Instructions</h2>
+                <Said text={(s().value as { text?: string }).text ?? ""} />
+              </section>
+            )}
+          </Show>
+          {/* Keyed by section: a routine that changes under the page (a run, the watcher) keeps what is open in it. */}
+          <For each={used()} keyed={(s) => s.key}>
+            {(s) => <Section section={s()} id={ids[s().key]} open={(t) => openThread(t, str(((props.r.scope ?? {}) as Row).project) || null)} />}
+          </For>
+          <Show when={unused().length}>
+            <section class="u-sec rt-sec" data-sec="none" aria-labelledby={ids.none}>
+              <h2 id={ids.none}>Not used</h2>
+              <KeyedFacts items={unused()} key={(s) => s.title} value={(s) => <>{NOT_USED[s().key]?.(props.r) ?? "None"}</>} label="Not used" />
+            </section>
+          </Show>
+        </div>
+      </div>
+      <ActSheets asking={acts.asking()} now={() => props.r} names={props.names} close={acts.close} removed={acts.removed} quiet />
     </Page>
   );
 }
 
-// -------------------------------------------------------------------------------------------- Routines 5: the runs
+/** What a part of the setup that holds nothing comes to, as a token: nobody woken, or only when its script fails. */
+const NOT_USED: Partial<Record<string, (r: Row) => string>> = {
+  check: () => "Every trigger runs",
+  script: () => "None",
+  wakes: (r) => ((noWake(r)?.length ?? 0) > 1 ? "Only if the script fails" : "Nobody"),
+};
 
-/**
- * A routine's runs, newest first, `n` of them and one more to know there are more. While a larger list is read, the
- * runs already read stay (`loading`), so the ledger never empties under the focus.
- */
-function useRunsOf(routine: () => string, n: () => number): { rows: () => Row[]; count: () => number; loading: () => boolean } {
-  const keys = useListLoaded(() => ({ kind: "run", where: { routine: routine() }, order: [{ field: "started", desc: true }], limit: n() }));
-  let held: string[] = [];
-  const shown = () => {
-    const k = keys();
-    if (k !== undefined) held = k;
-    return held;
-  };
-  return { rows: useRowsOf("run", shown), count: () => shown().length, loading: () => keys() === undefined };
-}
-
-function Ledger(props: { r: Row; names: Names; push: (run: string) => void; shown: () => number; setShown: (n: number) => void }): JSX.Element {
-  // How many it shows is the page's: back from a run's own screen (the phone), the rows shown before are there again.
-  const shown = props.shown;
-  const setShown = props.setShown;
-  // The count is said once, after "Show 10 more" brought more in; never again on every new run.
-  const [counted, setCounted] = createSignal("");
-  const read = useRunsOf(() => str(props.r.id), () => shown() + 1);
-  const listed = () => read.rows().slice(0, shown());
-  const more = () => read.loading() || read.count() > shown();
-  const total = () => ledgerTotal(props.r, read.count());
-  const [open, setOpen] = createSignal<string | null>(null);
-  let list: HTMLUListElement | undefined;
-  let moreBtn: HTMLButtonElement | undefined;
-  // "Show 10 more" pressed: where the first new run lands. The focus stays on the button while there are more; once
-  // the last runs are in and the button goes, it moves to the first of them.
-  let from: number | null = null;
-  createEffect(
-    () => (read.loading() ? -2 : more() ? -1 : listed().length),
-    (n) => {
-      if (from === null || n === -2) return;
-      if (n === -1) {
-        from = null;
-        setCounted(ledgerCount(listed().length, total()));
-        requestAnimationFrame(() => moreBtn?.focus());
-        return;
-      }
-      if (n <= from) return;
-      const i = from;
-      from = null;
-      setCounted(ledgerCount(listed().length, total()));
-      requestAnimationFrame(() => list?.querySelectorAll<HTMLElement>(".rt-run, .u-row")[i]?.focus());
-    },
-  );
-  const toggle = (id: string, el: HTMLElement) => {
-    setOpen(open() === id ? null : id);
-    // The opened row keeps the focus (it is the same button, drawn again in place).
-    requestAnimationFrame(() => (el.isConnected ? el : list?.querySelector<HTMLElement>(`[data-k="${CSS.escape(id)}"]`))?.focus());
-  };
+/** What an agent is told, whole when short; a long one folds at ten lines, opened by its own button. */
+function Said(props: { text: string }): JSX.Element {
+  const [open, setOpen] = createSignal(false);
+  const long = () => props.text.length > 700 || props.text.split("\n").length > 12;
   return (
-    <>
-      <Show when={listed().length} fallback={<Show when={!read.loading()} fallback={<Skeleton lines={3} />}><p class="rt-none">Not run yet</p></Show>}>
-        <Show
-          when={!phone()}
-          fallback={
-            <ul class="u-list rt-led" ref={(el) => (list = el)}>
-              <For each={listed()} keyed={(x) => str(x.id)}>
-                {(x) => {
-                  const o = () => outcome(x(), props.r, props.names);
-                  return (
-                    <li>
-                      <KitRow
-                        id={`rt-run-${str(x().id)}`}
-                        onClick={() => props.push(str(x().id))}
-                        name={<span data-fault={o().fault ? "word" : undefined}>{o().short}</span>}
-                        second={o().line !== o().short ? o().line : o().detail}
-                        trail={<span class="num">{at(x().started)}</span>}
-                        chevron
-                      />
-                    </li>
-                  );
-                }}
-              </For>
-            </ul>
-          }
-        >
-          <ul class="rt-led" ref={(el) => (list = el)}>
-            <For each={listed()} keyed={(x) => str(x.id)}>
-              {(x) => {
-                const o = () => outcome(x(), props.r, props.names);
-                const isOpen = () => open() === str(x().id);
-                const did = `rt-rd-${str(x().id)}`;
-                return (
-                  <li class={isOpen() ? "open" : undefined}>
-                    <button type="button" class="rt-run" data-k={str(x().id)} aria-expanded={isOpen() ? "true" : "false"} aria-controls={isOpen() ? did : undefined} onClick={(e) => toggle(str(x().id), e.currentTarget)}>
-                      <span class="rt-rw num">{at(x().started)}</span>
-                      <span class="rt-ro" data-fault={o().fault ? "icon" : undefined}>
-                        <Ic i={OUTCOME_ICON[o().icon]} class="u-ic" />
-                        <span>{o().line}</span>
-                        {/* Opened, its error is said once: in the Error block under it. */}
-                        <Show when={o().detail && !(isOpen() && runError(x()))}>
-                          <span class="rt-q">{o().detail}</span>
-                        </Show>
-                      </span>
-                      <span class="rt-rs">{setOffBy(x(), props.r)}</span>
-                      <Ic i="i-chev" class="u-ic rt-chev" />
-                    </button>
-                    <Show when={isOpen()}>
-                      <div id={did}>
-                        <RunDetailView run={x()} r={props.r} names={props.names} />
-                      </div>
-                    </Show>
-                  </li>
-                );
-              }}
-            </For>
-          </ul>
-        </Show>
-        <div class="rt-more">
-          <Show when={more()}>
-            <Btn
-              ref={(el) => (moreBtn = el)}
-              aria-busy={read.loading() ? "true" : undefined}
-              onClick={() => {
-                if (read.loading()) return;
-                from = listed().length;
-                setShown(shown() + LEDGER_PAGE);
-              }}
-            >
-              {SHOW_MORE}
-            </Btn>
-          </Show>
-          <span class="rt-q">{ledgerCount(listed().length, total())}</span>
-          <Live text={counted()} />
-        </div>
+    <div class="rt-said">
+      <blockquote class="rt-say" data-cut={long() && !open() ? "" : undefined}>
+        {props.text}
+      </blockquote>
+      <Show when={long()}>
+        <Btn kind="quiet" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
+          {open() ? "Show less" : "Show all"}
+        </Btn>
       </Show>
-    </>
-  );
-}
-
-/**
- * One run, opened: what to do next, its facts, then its blocks (what the check printed, the error, what set it off).
- * Keyed by name, so the run updating under it (it ends, it is given its output) keeps an opened block as it is.
- */
-type DetailRow = { label: string; value?: string; text?: string; caption?: string; copy?: string };
-function RunDetailView(props: { run: Row; r: Row; names: Names }): JSX.Element {
-  const d = createMemo(() => runDetail(props.run, props.r, props.names));
-  const rows = createMemo((): DetailRow[] => [...d().facts.map((f) => ({ label: f.label, value: f.value })), ...d().blocks]);
-  return (
-    <div class="rt-det">
-      <Show when={d().next}>
-        <p class="rt-next">{d().next}</p>
-      </Show>
-      <KeyedFacts
-        items={rows()}
-        key={(x) => x.label}
-        long={(x) => x.text !== undefined}
-        label="This run"
-        value={(x) => (
-          <Show when={x().text !== undefined} fallback={<>{x().value}</>}>
-            <Block text={x().text ?? ""} caption={x().caption ?? ""} copy={x().copy ?? "Copy"} name={x().label} wrap={x().label === "Error"} />
-          </Show>
-        )}
-      />
     </div>
   );
 }
 
-/** One run as a screen of its own (the phone's step in from the ledger): how it went leads, then the next step, the facts. */
-function RunScreen(props: { r: Row; run: string; names: Names; back: () => void }): JSX.Element {
-  const run = useRow("run", () => props.run);
-  const o = () => (run() ? outcome(run()!, props.r, props.names) : null);
-  // A run that has not answered in this long did not load: the same shape as a routine's (ruling 30).
-  const [attempt, setAttempt] = createSignal(0);
-  const [late, setLate] = createSignal(false);
-  createEffect(
-    () => [attempt(), run() !== undefined] as const,
-    ([, done]) => {
-      setLate(false);
-      if (done) return;
-      const t = setTimeout(() => setLate(true), LOAD_MS);
-      return () => clearTimeout(t);
-    },
-  );
-  // Back puts the focus on the run it came from.
-  onCleanup(() => requestAnimationFrame(() => document.getElementById(`rt-run-${props.run}`)?.focus()));
+/**
+ * What is wrong, over everything else: the word, how many in a row and since when, the error's first line, and the one
+ * press that answers it. On test and waiting are said here too: a routine that does nothing is never quiet about it.
+ */
+function Trouble(props: { r: Row; s: Standing; runs: Row[]; names: Names; resume: () => void; restart: () => void; edit?: (at?: string) => void }): JSX.Element {
+  const s = () => props.s;
+  const facts = () => troubleFacts(props.r, s());
+  // The program its last failure stopped at, to change it from here.
+  const part = () => {
+    const last = props.runs.find((x) => x.ended && x.result === "failed" && x.infra !== true);
+    const stage = str(((last?.outcome ?? {}) as Row).stage);
+    return stage === "gate" ? "check" : stage === "script" ? "script" : "";
+  };
   return (
-    <Page title={str(props.r.name) || "Run"} layout="reading" class="rt-pane rt-runpg" back={props.back} backLabel={str(props.r.name) || "Routine"} deskBack>
-      <Show when={run() !== undefined} fallback={<Show when={!late()} fallback={<Fail text="This run did not load. Check the connection and try again." onRetry={() => setAttempt(attempt() + 1)} />}><Skeleton lines={4} /></Show>}>
-        <Show when={o()} fallback={<Empty icon="i-rout" title="Run not found" text="Old runs are not kept for ever." />}>
-          {(x) => (
-            <>
-              <div class="rt-lead">
-                <div class="rt-lead-h" data-fault={x().fault ? "icon" : undefined}>
-                  <Ic i={OUTCOME_ICON[x().icon]} class="u-ic" />
-                  <h2>{x().line}</h2>
-                </div>
-                {/* The run's facts are right under it: its error is said once, in the Error block. */}
-                <Show when={x().detail && !runError(run()!)}>
-                  <p class="rt-q">{x().detail}</p>
-                </Show>
-              </div>
-              <RunDetailView run={run()!} r={props.r} names={props.names} />
-            </>
-          )}
+    <section class="rt-trouble" data-trouble={s().trouble ?? undefined} role="status" aria-label={s().word}>
+      <Ic i={s().fault ? "i-fault" : s().trouble === "held" ? "i-pause" : "i-pass"} class="u-ic" />
+      <div class="rt-trouble-t">
+        <p class="rt-trouble-h">
+          <b>{s().word}</b>
+          <span class="rt-facts rt-q num">
+            <For each={facts()}>{(f) => <span>{iso(f)}</span>}</For>
+          </span>
+        </p>
+        <Show when={s().error}>
+          <p class="rt-trouble-e">{s().error.split("\n")[0]}</p>
         </Show>
+      </div>
+      <div class="rt-acts">
+        <Show when={part() && props.edit && s().fault && s().trouble !== "crashed"}>
+          <Btn icon="i-edit" onClick={() => props.edit!(part())}>
+            {part() === "check" ? "Edit check" : "Edit script"}
+          </Btn>
+        </Show>
+        <Show when={s().trouble === "crashed"}>
+          <Btn icon="i-power" onClick={props.restart}>
+            Restart watcher
+          </Btn>
+        </Show>
+        <Show when={s().trouble === "stopped" || s().trouble === "testing"}>
+          <Btn icon="i-power" onClick={props.resume}>
+            Resume
+          </Btn>
+        </Show>
+      </div>
+    </section>
+  );
+}
+
+/** The band: when it runs next, how its last run went, what the newest runs came to. */
+function Band(props: { r: Row; runs: Row[]; names: Names; off: string }): JSX.Element {
+  const next = () => bandNext(props.r, props.names);
+  const last = () => lastRun(props.r, props.runs, props.names);
+  const ended = () => props.runs.filter((x) => x.ended).slice(0, LEDGER_PAGE);
+  const came = () => tally(ended(), props.r, props.names);
+  return (
+    <dl class="rt-band">
+      <div>
+        <dt>Next run</dt>
+        <dd class="num">{iso(next().word)}</dd>
+        <dd class="rt-q num">{iso(next().sub || (props.r.state === "off" ? props.off : cadence(props.r)))}</dd>
+      </div>
+      <div>
+        <dt>Last run</dt>
+        <dd>{last().word}</dd>
+        <Show when={last().started && last().word !== "Running now"}>
+          <dd class="rt-q num">{iso(ago(last().started))}</dd>
+        </Show>
+      </div>
+      {/* One run is the last run, said already. */}
+      <Show when={ended().length > 1 && came().length}>
+        <div>
+          <dt>{iso(tallyLabel(ended().length))}</dt>
+          <dd class="num">{iso(`${came()[0]!.n} ${came()[0]!.word}`)}</dd>
+          <Show when={came().length > 1}>
+            <dd class="rt-q num">{iso(came().slice(1).map((x) => `${x.n} ${x.word}`).join(" \u00b7 "))}</dd>
+          </Show>
+        </div>
       </Show>
-    </Page>
+    </dl>
   );
 }
 
@@ -1083,9 +918,9 @@ function PickField(props: {
 }
 
 /** A choice of two or three parts that fit on a line: the kit's segmented control. */
-function SegField<T extends string>(props: { ctx: FormCtx; fid: string; label: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => void }): JSX.Element {
+function SegField<T extends string>(props: { ctx: FormCtx; fid: string; label: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => void; hint?: string }): JSX.Element {
   return (
-    <PickRow id={props.ctx.idOf(props.fid)} label={props.label} group>
+    <PickRow id={props.ctx.idOf(props.fid)} label={props.label} hint={props.hint} group>
       <div data-field={props.fid} class="rt-ctl rt-segs">
         <Seg label={props.label} value={props.value} options={props.options} onChange={props.onChange} />
       </div>
@@ -1094,9 +929,9 @@ function SegField<T extends string>(props: { ctx: FormCtx; fid: string; label: s
 }
 
 /** A section of the form: its head, then its fields. */
-function FormSec(props: { title: string; children: JSX.Element }): JSX.Element {
+function FormSec(props: { title: string; sec: string; children: JSX.Element }): JSX.Element {
   return (
-    <section class="u-sec rt-fsec" aria-label={props.title}>
+    <section class="u-sec rt-fsec" data-sec={props.sec} aria-label={props.title}>
       <h2>{props.title}</h2>
       <div class="rt-form">{props.children}</div>
     </section>
@@ -1127,7 +962,7 @@ function ProgEditor(props: { ctx: FormCtx; slot: Slot; prog: ProgDraft; set: (pa
         <PickField ctx={props.ctx} fid={f("interpreter")} label="Written in" value={props.prog.interpreter} options={interpreters()} onChange={(v) => props.set({ interpreter: v })} />
         <TextField ctx={props.ctx} fid={f("content")} label={SLOT_NAME[props.slot]} value={props.prog.content} onInput={(v) => props.set({ content: v })} hint="Shown word for word when it is approved." placeholder="#!/usr/bin/env bash" mono multiline={10} />
       </Show>
-      <PickField ctx={props.ctx} fid={f("runsOn")} label="Runs on" value={props.prog.runsOn} options={props.machines} missing={props.machine} onChange={(v) => props.set({ runsOn: v })} hint="The agent’s place is set under Wakes." />
+      <PickField ctx={props.ctx} fid={f("runsOn")} label="Runs on" value={props.prog.runsOn} options={props.machines} missing={props.machine} onChange={(v) => props.set({ runsOn: v })} hint="Where the program runs, not the agent." />
       <TextField ctx={props.ctx} fid={f("canRead")} label="Can read" value={props.prog.canRead} onInput={(v) => props.set({ canRead: v })} hint="Names of secrets, never their values." placeholder="REPORT_TOKEN" mono />
       <Show when={props.slot !== "watcher"}>
         <TextField ctx={props.ctx} fid={f("stopAfter")} label="Stop after" value={props.prog.stopAfter} onInput={(v) => props.set({ stopAfter: v })} hint="Seconds." placeholder={props.slot === "check" ? "30" : "60"} type="number" narrow />
@@ -1153,37 +988,117 @@ function WaitRows(props: { ctx: FormCtx; what: "event" | "line"; wait: string; j
   );
 }
 
+/** A form left with changes in it, kept until the app closes: opened again, it goes on from them. */
+interface Kept {
+  d: Draft;
+  target: Target;
+  choice: Choice;
+}
+/** `start`: what each opened with, so one is never put over a routine that has been changed elsewhere since. */
+const keptForms = new Map<string, Kept & { start: string }>();
+/** Which hub's forms these are: another hub's are none of them, one still open as the app moves to it neither. */
+let keptFor = 0;
+onHubSwitch(() => {
+  keptFor++;
+  keptForms.clear();
+  setEverywhere(false);
+});
+// The same hub no longer offering it, wherever the app is then: neither is there again should it be offered later. Not
+// before a hub has said what it offers.
+if (typeof window !== "undefined")
+  createRoot(() =>
+    createEffect(
+      () => !!status()?.features && !hasFeature("routines_ux_v2"),
+      (gone) => {
+        if (!gone) return;
+        keptForms.clear();
+        setEverywhere(false);
+      },
+    ),
+  );
+
+/** What a run does, as the form's one choice: the draft's two switches, never both off. */
+type Does = "agent" | "script" | "both";
+const doesOf = (d: Draft): Does => (d.script ? (d.wake ? "both" : "script") : "agent");
+
+/** Where its schedule is read, when it is a zone by name; undefined for the hub's own, which only it knows. */
+const zoneOf = (v: unknown): string | undefined => (str(v) && str(v).toLowerCase() !== "auto" ? str(v) : undefined);
+
 /**
- * A routine made (`routine.create`) or changed (`routine.update`). The name, then the page's own sections in the page's
- * order (Trigger, Check first, Script, Wakes, Limits), with one program editor. A refused save puts each refusal under
- * its field, counts them in the foot and moves the focus to the first. A new routine that runs programs goes on to the
- * review step, whose "Approve and turn on" is what sends `routine.create`.
+ * A routine made (`routine.create`), made as another is (`from`) or changed (`routine.update`). What a person has in
+ * mind comes first: its name, what it does and is told, when; then what few set: a check, its limit. A refused save puts
+ * each refusal under its field, counts them in the foot and moves the focus to the first. A new routine that runs
+ * programs goes on to the review step, whose "Approve and turn on" is what sends `routine.create`.
+ *
+ * On a hub that offers it (`feat:routines_ux_v2`) nothing typed is lost by leaving: Cancel and Back ask once there are
+ * changes, and a form left any other way (another routine opened, the sidebar) is kept and goes on where it was.
+ * Elsewhere Cancel closes it, and nothing is kept or read back.
  */
-function RoutineForm(props: { r?: Row; project?: string | null; done: () => void }): JSX.Element {
-  // The routine as it was when the form opened: what the form starts from.
+function RoutineForm(props: { r?: Row; from?: Row; at?: string; project?: string | null; done: () => void }): JSX.Element {
+  // The routine as it was when the form opened: what the form starts from. `base`: it, or the one this is made as.
   const r = untrack(() => props.r);
-  const does = (r?.does ?? {}) as Row;
-  const settings = (r?.settings ?? {}) as Row;
+  const base = r ?? untrack(() => props.from);
+  const does = (base?.does ?? {}) as Row;
+  const settings = (base?.settings ?? {}) as Row;
+  // A copy keeps the note its page shows; a change leaves it where it is.
+  const note = r ? "" : str(base?.note);
   // A new one is made in the project its screen is shown in (`Runs`'s), never the place a move is on its way to.
-  const project = () => (r ? str(((r.scope ?? {}) as Row).project) : props.project === undefined ? place().project : props.project) || null;
-  const [d, setD] = createSignal<Draft>(draftOf(r));
+  const project = () => (base ? str(((base.scope ?? {}) as Row).project) : props.project === undefined ? place().project : props.project) || null;
+  const m = useModel();
+  const first = targetOf(does) ?? { kind: "new_thread" as TargetKind };
+  const start: Kept = {
+    d: { ...draftOf(base), ...(base && !r ? { name: `${str(base.name)} copy` } : {}) },
+    target: first,
+    choice: {
+      model: str(does.model) || null,
+      harness: str(does.harness) || null,
+      effort: str(does.effort) || null,
+      speed: str(does.speed) || null,
+      place: str(settings.place) || null,
+      target: str(settings.target) || null,
+    },
+  };
+  const key = r ? `change:${str(r.id)}` : base ? `copy:${str(base.id)}` : `new:${untrack(project) ?? ""}`;
+  const opened = JSON.stringify(start);
+  const keeps = () => hasFeature("routines_ux_v2");
+  const hub = keptFor;
+  const held = untrack(keeps) ? keptForms.get(key) : undefined;
+  const was = held?.start === opened ? held : undefined;
+  const from: Kept = was ?? start;
+  const [d, setD] = createSignal<Draft>(from.d);
+  const [restored, setRestored] = createSignal(!!was);
   const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }));
   const setProg = (slot: Slot, patch: Partial<ProgDraft>) => setD((x) => (slot === "watcher" ? { ...x, watcher: { ...x.watcher, ...patch } } : slot === "check" ? { ...x, gate: { ...x.gate, ...patch } } : { ...x, prog: { ...x.prog, ...patch } }));
-  const first = targetOf(does) ?? { kind: "new_thread" as TargetKind };
-  const [target, setTarget] = createSignal<Target>(first);
+  const [target, setTarget] = createSignal<Target>(from.target);
   // Outside a project, a thread it was set to turn in is kept unless another choice is made here.
   const named = first.kind === "thread" ? first.thread : undefined;
   const namedRow = useRow("thread", () => (named && !project() ? named : null));
-  const [choice, setChoice] = createSignal<Choice>({
-    model: str(does.model) || null,
-    harness: str(does.harness) || null,
-    effort: str(does.effort) || null,
-    speed: str(does.speed) || null,
-    place: str(settings.place) || null,
-    target: str(settings.target) || null,
+  const [choice, setChoice] = createSignal<Choice>(from.choice);
+  // Whether anything differs from what it opened with; once saved or let go of, nothing is kept.
+  const now = (): Kept => ({ d: d(), target: target(), choice: choice() });
+  const dirty = createMemo(() => JSON.stringify(now()) !== opened);
+  let settled = false;
+  const [leaving, setLeaving] = createSignal(false);
+  const finish = () => {
+    settled = true;
+    keptForms.delete(key);
+    props.done();
+  };
+  const leave = () => (keeps() && dirty() ? setLeaving(true) : finish());
+  onCleanup(() => {
+    if (settled) return;
+    if (hub !== keptFor) return;
+    if (untrack(keeps) && untrack(dirty)) keptForms.set(key, { ...untrack(now), start: opened });
+    else keptForms.delete(key);
   });
+  const startOver = () => {
+    setD(start.d);
+    setTarget(start.target);
+    setChoice(start.choice);
+    setRestored(false);
+  };
   // A refusal the hub gives that the form did not foresee: word for word ("the check" for its "gate").
-  const { why, busy, act, setWhy } = useAct(r ? "Not changed" : "Not made", (reason) => hubText(reason));
+  const { why, busy, act, setWhy } = useAct(r ? "Not saved" : "Not made", (reason) => hubText(reason));
   const [tried, setTried] = createSignal(false);
   const [reviewing, setReviewing] = createSignal(false);
   const id = uid("rtf");
@@ -1231,7 +1146,7 @@ function RoutineForm(props: { r?: Row; project?: string | null; done: () => void
   /** The wire's arguments for the form as it stands. */
   const args = () => {
     const c = choice();
-    const turn = turnOf(target(), c, r ?? null, !!project());
+    const turn = turnOf(target(), c, base ?? null, !!project());
     // Settings as they were, with where its threads run as chosen here.
     const kept: Row = { ...settings };
     if (!project()) {
@@ -1240,21 +1155,25 @@ function RoutineForm(props: { r?: Row; project?: string | null; done: () => void
       if (c.place) kept.place = c.place;
       if (c.target) kept.target = c.target;
     }
-    return draftArgs(d(), turn, kept, r ?? null);
+    return draftArgs(d(), turn, kept, base ?? null);
   };
 
-  /** Focus on the first refused field (or the foot's alert, for a refusal of the whole). */
+  /** Focus on the first refused field on the page (or the foot's alert, for a refusal of the whole). */
   const focusFirst = (list: Refusal[]) =>
     requestAnimationFrame(() => {
-      const f = list[0];
-      if (!f || !form) return;
-      const at = f.field === "foot" ? (form.closest(".u-page") ?? form).querySelector<HTMLElement>(".rt-foot [role=alert]") : form.querySelector<HTMLElement>(`[data-field="${CSS.escape(f.field)}"]`);
-      const control = f.field === "foot" ? at : at?.querySelector<HTMLElement>("input, textarea, select, button:not([disabled]), [role=switch], [role=radio]");
+      if (!form) return;
+      const at = list
+        .filter((x) => x.field !== "foot")
+        .map((x) => form!.querySelector<HTMLElement>(`[data-field="${CSS.escape(x.field)}"]`))
+        .filter((x): x is HTMLElement => !!x)
+        .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))[0];
+      const control = at ? at.querySelector<HTMLElement>("input, textarea, select, button:not([disabled]), [role=switch], [role=radio]") : (form.closest(".u-page") ?? form).querySelector<HTMLElement>(".rt-foot [role=alert]");
       control?.focus();
       control?.scrollIntoView?.({ block: "center" });
     });
 
-  const save = async () => {
+  /** `resume`: a paused routine, or one on test, goes back on its schedule once its changes are in. */
+  const save = async (resume = false) => {
     // A press while the last one is out sends nothing: two quick presses never make two routines.
     if (busy()) return;
     setWhy("");
@@ -1269,21 +1188,39 @@ function RoutineForm(props: { r?: Row; project?: string | null; done: () => void
     const a = args();
     const ok = r
       ? await act("routine.update", { routine: str(r.id), name: a.name, when: a.when, does: a.does, settings: a.settings, gate: a.gate })
-      : await act("routine.create", { scope: project() ? { kind: "project", project: project() } : { kind: "workspace" }, name: a.name, when: a.when, does: a.does, settings: a.settings, ...(a.gate ? { gate: a.gate } : {}) });
-    if (ok) props.done();
+      : await act("routine.create", createArgs(a, scope(), note));
+    if (!ok) return;
+    // Made from another's page: said, as that page does not show it.
+    if (!r && base) toast({ text: "Routine made", subtitle: a.name });
+    if (r && resume) void sendSaid("routine.turn_on", { routine: str(r.id) } as Record<string, Json>, "Saved, not resumed");
+    finish();
   };
 
   const ctx: FormCtx = { idOf: (fid) => `${id}-${fid.replace(/\./g, "-")}`, err };
   const scope = (): Row => (project() ? { kind: "project", project: project()! } : { kind: "workspace" });
   /** A machine the form does not offer (a place, a kind it has no row for), named, never its wire value. */
   const machine = (v: string) => runsOnWordsOf(v, scope(), names());
-  let doesBox: HTMLDivElement | undefined;
-  const [doesEl, setDoesEl] = createSignal<HTMLDivElement | undefined>(undefined);
-  markInvalid(doesEl, () => err("does"), () => hintId(ctx.idOf("does")), "[role=switch]");
 
-  const label = () => saveLabel(d(), !!r);
-  // The foot: what stops a save, then Save. The desktop's ends the column; the phone's stays at the screen's foot under
-  // the form (the page's own foot, outside what scrolls, so no field is ever drawn under it). On the phone it is the
+  // Opened at one part (a failed run's "Edit check"): that part in sight, its program under the caret.
+  onSettled(() => {
+    const at = untrack(() => props.at);
+    if (!at) return;
+    requestAnimationFrame(() => {
+      const part = form?.querySelector<HTMLElement>(`[data-sec="${CSS.escape(at)}"]`);
+      part?.scrollIntoView({ block: "start" });
+      part?.querySelector<HTMLElement>("textarea, input")?.focus({ preventScroll: true });
+    });
+  });
+
+  const paused = () => !!r && (r.state === "off" || r.state === "test");
+  /** What the form comes to, as the list will say it: when, what, where it lands. */
+  const sums = createMemo(() => {
+    const a = args();
+    const row: Row = { scope: scope(), when: a.when, does: a.does, ...(a.gate ? { gate: a.gate } : {}) };
+    return { when: cadence(row), row, lands: lands(row, names()) };
+  });
+  // The foot: what stops a save, then Save. It stays at the pane's end under the form (the page's own foot, outside what
+  // scrolls, so no field is ever drawn under it), on the desktop beside what the form comes to. On the phone it is the
   // kit's flow foot (K20), so the dock goes away while the form is up (ruling 9).
   const footBar = () => (
     <div class="rt-foot">
@@ -1301,44 +1238,127 @@ function RoutineForm(props: { r?: Row; project?: string | null; done: () => void
       </Show>
       <div class="rt-foot-b">
         <Btn kind="pri" wide={phone()} onClick={() => void save()} aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined}>
-          {label()}
+          {saveLabel(d(), !!r)}
         </Btn>
+        <Show when={paused()}>
+          <Btn wide={phone()} onClick={() => void save(true)} aria-disabled={busy() ? "true" : undefined}>
+            Save and resume
+          </Btn>
+        </Show>
         <Show when={!phone()}>
-          <Btn onClick={props.done}>Cancel</Btn>
+          <Btn onClick={leave}>Cancel</Btn>
+          <p class="rt-sum rt-q">
+            <span class="num">{iso(sums().when)}</span>
+            <Steps r={sums().row} names={names()} />
+            <Show when={sums().lands}>
+              <span>{iso(sums().lands)}</span>
+            </Show>
+          </p>
         </Show>
       </div>
     </div>
   );
+  /** Where each run lands: a component, so nothing it reads draws the form's other fields again. */
+  const GoesTo = (): JSX.Element => (
+    <Show
+      when={project()}
+      fallback={
+        <>
+          <Show
+            when={named}
+            fallback={
+              <SegField ctx={ctx} fid="target" label="Goes to" value={target().kind === "same_thread" ? "same_thread" : "new_thread"} options={[{ value: "new_thread", name: "New thread" }, { value: "same_thread", name: "Same thread" }]} onChange={(v) => pickKind(v as TargetKind)} />
+            }
+          >
+            <PickField
+              ctx={ctx}
+              fid="target"
+              label="Goes to"
+              value={target().kind}
+              options={[
+                { value: "thread", name: str(namedRow()?.title) || "Its thread" },
+                { value: "new_thread", name: "New thread" },
+                { value: "same_thread", name: "Same thread" },
+              ]}
+              onChange={(v) => pickKind(v as TargetKind)}
+            />
+          </Show>
+          <Show when={rotates(d(), target())}>
+            <TextField ctx={ctx} fid="maxContext" label={rotateLabel(false)} value={d().maxContext} onInput={(v) => set({ maxContext: v })} hint={rotateHint(false)} placeholder="Automatic" narrow />
+          </Show>
+        </>
+      }
+    >
+      <PickField ctx={ctx} fid="goes" label="Goes to" value={target().kind} options={PROJECT_TARGETS.map(([value, words]) => ({ value, name: words }))} onChange={(v) => pickKind(v as TargetKind)} />
+      <Show when={target().kind === "task"}>
+        <PickField ctx={ctx} fid="target" label="Task" value={target().item ?? ""} options={itemOptions()} placeholder="Choose a task" onChange={(v) => setTarget({ kind: "task", item: v || undefined })} />
+      </Show>
+      <Show when={target().kind === "thread"}>
+        <PickField ctx={ctx} fid="target" label="Discussion" value={target().thread ?? ""} options={threadOptions()} placeholder="Choose a discussion" onChange={(v) => setTarget({ kind: "thread", thread: v || undefined })} />
+      </Show>
+      <Show when={rotates(d(), target())}>
+        <TextField ctx={ctx} fid="maxContext" label={rotateLabel(true)} value={d().maxContext} onInput={(v) => set({ maxContext: v })} hint={rotateHint(true)} placeholder="Automatic" narrow />
+      </Show>
+      <Show when={target().kind === "new_task" || target().kind === "same_task"}>
+        <PickField ctx={ctx} fid="outcome" label="Outcome" value={target().outcome ?? ""} options={outcomeOptions()} none="No outcome" onChange={(v) => setTarget((t) => ({ kind: t.kind, outcome: v || undefined }))} />
+      </Show>
+    </Show>
+  );
   return (
-    <Show when={!reviewing()} fallback={<Review draft={d()} args={args()} project={project()} back={() => setReviewing(false)} done={props.done} />}>
-      <Page title={r ? `Change ${str(r.name) || "routine"}` : "New routine"} layout="reading" class="rt-pane rt-formpg" back={props.done} backLabel={r ? str(r.name) || "Routine" : "Routines"} deskBack foot={phone() ? <PhoneFoot label="Actions">{footBar()}</PhoneFoot> : undefined}>
+    <Show when={!reviewing()} fallback={<Review draft={d()} args={args()} note={note} project={project()} back={() => setReviewing(false)} done={finish} />}>
+      <Page title={r ? `Edit ${str(r.name) || "routine"}` : "New routine"} layout="reading" class="rt-pane rt-formpg" back={leave} backLabel={r ? str(r.name) || "Routine" : "Routines"} deskBack foot={<Show when={phone()} fallback={footBar()}><PhoneFoot label="Actions">{footBar()}</PhoneFoot></Show>}>
         <div class="rt-form" ref={(el) => (form = el)}>
+          <Show when={keeps() && restored()}>
+            <div class="rt-kept" role="status">
+              <Ic i="i-undo" class="u-ic" />
+              <span>Unsaved changes restored</span>
+              <Btn onClick={startOver}>Start over</Btn>
+            </div>
+          </Show>
           <TextField ctx={ctx} fid="name" label="Name" value={d().name} onInput={(v) => set({ name: v })} placeholder="Morning summary" />
-          <FormSec title="Trigger">
-            <SegField ctx={ctx} fid="starts" label="Starts" value={d().starts} options={[{ value: "schedule", name: "Schedule" }, { value: "event", name: "On an event" }, { value: "watch", name: "Watch" }]} onChange={(v) => set({ starts: v })} />
+          <FormSec title="Does" sec="wakes">
+            <SegField ctx={ctx} fid="does" label="Each run" value={doesOf(d())} options={[{ value: "agent", name: "Wake an agent" }, { value: "script", name: "Run a script" }, { value: "both", name: "Script, then agent" }]} onChange={(v) => set({ script: v !== "agent", wake: v !== "script" })} hint={doesOf(d()) === "both" ? doesLine(d()) : undefined} />
+            <Show when={d().script}>
+              <div class="rt-form" data-sec="script">
+                <ProgEditor ctx={ctx} slot="script" prog={d().prog} set={(p) => setProg("script", p)} machines={machines()} machine={machine} />
+              </div>
+            </Show>
+            <Show when={d().wake}>
+              <Says ctx={ctx} label={d().script ? "If it fails, the agent is told" : "Instructions"} value={d().says} onInput={(v) => set({ says: v })}>
+                <Show when={project()} fallback={<Show when={!d().script}><div data-field="model" class="rt-ctl"><Picker value={choice()} onChange={setChoice} where={{ project: null, thread: null }} side="bottom" clear="Default model" none="Default model" /></div></Show>}>
+                  <Chip icon="i-bubble">Hive</Chip>
+                </Show>
+              </Says>
+              <Show when={!d().script}>
+                <GoesTo />
+              </Show>
+            </Show>
+          </FormSec>
+          <FormSec title="When" sec="trigger">
+            <SegField ctx={ctx} fid="starts" label="Starts" value={d().starts} options={[{ value: "schedule", name: "Schedule" }, { value: "event", name: "Event" }, { value: "watch", name: "Watcher" }]} onChange={(v) => set({ starts: v })} />
             <Show when={d().starts === "schedule"}>
-              <SegField ctx={ctx} fid="runs" label="Runs" value={d().runs} options={[{ value: "at", name: "At set times" }, { value: "every", name: "Every so often" }, { value: "manual", name: "Only when I run it" }]} onChange={(v) => set({ runs: v })} />
+              <SegField ctx={ctx} fid="runs" label="Runs" value={d().runs} options={[{ value: "at", name: "Set times" }, { value: "every", name: "Interval" }, { value: "manual", name: "By hand" }]} onChange={(v) => set({ runs: v })} />
               <Show when={d().runs === "at"}>
-                <TextField ctx={ctx} fid="times" label="Times" value={d().times} onInput={(v) => set({ times: v })} hint="One or more, like 9:00, 13:30." placeholder="09:00" />
-                <PickRow id={ctx.idOf("days")} label="Days" hint="No day picked means every day." group>
-                  <div class="rt-days" data-field="days">
-                    <For each={[...WEEKDAYS]}>
-                      {(day) => (
-                        <button
-                          type="button"
-                          aria-pressed={d().days.includes(day) ? "true" : "false"}
-                          aria-label={DAYS[day]}
-                          onClick={() => set({ days: d().days.includes(day) ? d().days.filter((x) => x !== day) : [...d().days, day] })}
-                        >
-                          {DAYS[day]!.slice(0, 3)}
-                        </button>
-                      )}
-                    </For>
+                <PickRow id={ctx.idOf("days")} label="Days" group>
+                  <div data-field="days">
+                    <Days value={d().days} onChange={(v) => set({ days: v })} />
+                  </div>
+                </PickRow>
+                <PickRow id={ctx.idOf("times")} label="Times" error={err("times")}>
+                  <div data-field="times">
+                    <Times id={ctx.idOf("times")} value={d().times} onInput={(v) => set({ times: v })} invalid={!!err("times")} describedby={err("times") ? hintId(ctx.idOf("times")) : undefined} />
                   </div>
                 </PickRow>
               </Show>
               <Show when={d().runs === "every"}>
-                <TextField ctx={ctx} fid="every" label="Every" value={d().every} onInput={(v) => set({ every: v })} hint="Like 15 minutes or 6 hours." placeholder="15 minutes" />
+                <PickRow id={ctx.idOf("every")} label="Every" error={err("every")}>
+                  <div data-field="every">
+                    <Interval id={ctx.idOf("every")} value={d().every} onInput={(v) => set({ every: v })} invalid={!!err("every")} describedby={err("every") ? hintId(ctx.idOf("every")) : undefined} />
+                  </div>
+                </PickRow>
+              </Show>
+              <Show when={hasFeature("routines_ux_v2")}>
+                <Preview draft={d()} zone={zoneOf(m.workspace()?.timezone)} setLimit={(perDay) => set({ perDay })} />
               </Show>
             </Show>
             <Show when={d().starts === "event"}>
@@ -1363,108 +1383,47 @@ function RoutineForm(props: { r?: Row; project?: string | null; done: () => void
               <WaitRows ctx={ctx} what="line" wait={d().wait} join={d().join} set={set} />
             </Show>
           </FormSec>
-          <FormSec title="Check first">
-            <Toggle label="Check before each run" hint="A small program decides whether the run goes ahead. A skipped run uses no tokens." checked={d().check} onChange={(v) => set({ check: v })} />
-            {/* Gate first: a scheduled wake with no check spends a turn on every run, even one that finds nothing. */}
-            <Show when={pollsWithoutCheck(d())}>
-              <Note>{CHECK_TIP}</Note>
-            </Show>
+          <FormSec title="Check first" sec="check">
+            <Toggle label="Check before each run" hint={CHECK_HINT} checked={d().check} onChange={(v) => set({ check: v })} />
             <Show when={d().check}>
               <SegField ctx={ctx} fid="mode" label="Goes ahead when" value={d().mode} options={[{ value: "output", name: "It prints something" }, { value: "exit_code", name: "It exits with 0" }]} onChange={(v) => set({ mode: v })} />
               <ProgEditor ctx={ctx} slot="check" prog={d().gate} set={(p) => setProg("check", p)} machines={machines()} machine={machine} />
             </Show>
           </FormSec>
-          <FormSec title="Script">
-            <Toggle label="Run a script" checked={d().script} onChange={(v) => set({ script: v })} />
-            <Show when={d().script}>
-              <ProgEditor ctx={ctx} slot="script" prog={d().prog} set={(p) => setProg("script", p)} machines={machines()} machine={machine} />
-            </Show>
-          </FormSec>
-          <FormSec title="Wakes">
-            <div
-              data-field="does"
-              class="rt-ctl"
-              ref={(el: HTMLDivElement) => {
-                doesBox = el;
-                setDoesEl(doesBox);
-              }}
-            >
-              <Toggle label="Wake an agent" hint={doesLine(d())} checked={d().wake} onChange={(v) => set({ wake: v })} />
-              <Show when={err("does")}>
-                {/* Said by the foot's alert; here it is the switch's description. */}
-                <p class="u-field-h rt-err" id={hintId(ctx.idOf("does"))}>
-                  <Ic i="i-fault" class="u-ic" />
-                  {err("does")}
-                </p>
-              </Show>
-            </div>
-            <Show when={d().wake}>
-              <TextField ctx={ctx} fid="says" label="Says" value={d().says} onInput={(v) => set({ says: v })} placeholder="Sum up what changed overnight and what needs me." multiline={3} />
-              <Show
-                when={project()}
-                fallback={
-                  <Show when={!d().script}>
-                    <Show
-                      when={named}
-                      fallback={
-                        <SegField ctx={ctx} fid="target" label="Goes to" value={target().kind === "same_thread" ? "same_thread" : "new_thread"} options={[{ value: "new_thread", name: "New each run" }, { value: "same_thread", name: "Same thread" }]} onChange={(v) => pickKind(v as TargetKind)} />
-                      }
-                    >
-                      <PickField
-                        ctx={ctx}
-                        fid="target"
-                        label="Goes to"
-                        value={target().kind}
-                        options={[
-                          { value: "thread", name: str(namedRow()?.title) || "Its thread" },
-                          { value: "new_thread", name: "New each run" },
-                          { value: "same_thread", name: "Same thread" },
-                        ]}
-                        onChange={(v) => pickKind(v as TargetKind)}
-                      />
-                    </Show>
-                    <Show when={rotates(d(), target())}>
-                      <TextField ctx={ctx} fid="maxContext" label={rotateLabel(false)} value={d().maxContext} onInput={(v) => set({ maxContext: v })} hint={rotateHint(false)} placeholder="Automatic" narrow />
-                    </Show>
-                    <PickRow id={ctx.idOf("model")} label="Model and place" group>
-                      <div data-field="model" class="rt-ctl">
-                        <Picker value={choice()} onChange={setChoice} where={{ project: null, thread: null }} side="bottom" clear="Default model" none="Default model" />
-                      </div>
-                    </PickRow>
-                  </Show>
-                }
-              >
-                <PickRow id={ctx.idOf("who")} label="Who" hint="A project’s routine always wakes its Hive." group>
-                  <p class="rt-fixed">Hive</p>
-                </PickRow>
-                <Show when={!d().script}>
-                  <PickField ctx={ctx} fid="goes" label="Goes to" value={target().kind} options={PROJECT_TARGETS.map(([value, words]) => ({ value, name: words }))} onChange={(v) => pickKind(v as TargetKind)} />
-                  <Show when={target().kind === "task"}>
-                    <PickField ctx={ctx} fid="target" label="Task" value={target().item ?? ""} options={itemOptions()} placeholder="Choose a task" onChange={(v) => setTarget({ kind: "task", item: v || undefined })} />
-                  </Show>
-                  <Show when={target().kind === "thread"}>
-                    <PickField ctx={ctx} fid="target" label="Discussion" value={target().thread ?? ""} options={threadOptions()} placeholder="Choose a discussion" onChange={(v) => setTarget({ kind: "thread", thread: v || undefined })} />
-                  </Show>
-                  <Show when={rotates(d(), target())}>
-                    <TextField ctx={ctx} fid="maxContext" label={rotateLabel(true)} value={d().maxContext} onInput={(v) => set({ maxContext: v })} hint={rotateHint(true)} placeholder="Automatic" narrow />
-                  </Show>
-                  <Show when={target().kind === "new_task" || target().kind === "same_task"}>
-                    <PickField ctx={ctx} fid="outcome" label="Outcome" value={target().outcome ?? ""} options={outcomeOptions()} none="No outcome" onChange={(v) => setTarget((t) => ({ kind: t.kind, outcome: v || undefined }))} />
-                  </Show>
-                </Show>
-              </Show>
-            </Show>
-          </FormSec>
-          <FormSec title="Limits">
+          <FormSec title="Limits" sec="limits">
             <TextField ctx={ctx} fid="perDay" label="Runs a day at most" value={d().perDay} onInput={(v) => set({ perDay: v })} hint="At the limit it waits for tomorrow." type="number" narrow />
           </FormSec>
           <Show when={!r && draftSlots(d()).length}>
             <p class="rt-told">{REVIEW_NEXT}</p>
           </Show>
-          <Show when={!phone()}>{footBar()}</Show>
         </div>
+        <Confirm open={keeps() && leaving()} title="Discard changes?" lead="" ok="Discard" safe="Keep editing" danger onOk={() => (setLeaving(false), finish())} onCancel={() => setLeaving(false)} />
       </Page>
     </Show>
+  );
+}
+
+/** What the agent is told, one container: the words over who they go to (its model and place, or a project's Hive). */
+function Says(props: { ctx: FormCtx; label: string; value: string; onInput: (v: string) => void; children: JSX.Element }): JSX.Element {
+  const id = () => props.ctx.idOf("says");
+  const error = () => props.ctx.err("says");
+  return (
+    <PickRow id={id()} label={props.label} error={error()}>
+      <div class="rt-comp" data-field="says">
+        <textarea
+          id={id()}
+          rows={3}
+          value={props.value}
+          placeholder="Sum up what changed overnight and what needs me."
+          spellcheck="false"
+          aria-describedby={error() ? hintId(id()) : undefined}
+          aria-invalid={invalid(error())}
+          {...refuseOurs()}
+          onInput={(e) => props.onInput(e.currentTarget.value)}
+        />
+        <div class="rt-comp-f">{props.children}</div>
+      </div>
+    </PickRow>
   );
 }
 
@@ -1473,22 +1432,14 @@ function RoutineForm(props: { r?: Row; project?: string | null; done: () => void
  * (N4), for whoever wants to read them. "Approve and turn on" is on from the start (only off while it sends), and it is
  * what sends `routine.create`: a routine with programs cannot be made without passing here.
  */
-function Review(props: { draft: Draft; args: ReturnType<typeof draftArgs>; project: string | null; back: () => void; done: () => void }): JSX.Element {
-  const routine = createMemo<Row>(() => ({
-    name: props.args.name,
-    scope: (props.project ? { kind: "project", project: props.project } : { kind: "workspace" }) as Row,
-    when: props.args.when,
-    does: props.args.does,
-    settings: props.args.settings,
-    ...(props.args.gate ? { gate: props.args.gate } : {}),
-  }));
+function Review(props: { draft: Draft; args: ReturnType<typeof draftArgs>; note: string; project: string | null; back: () => void; done: () => void }): JSX.Element {
+  const routine = createMemo<Row>(() => createArgs(props.args, props.project ? { kind: "project", project: props.project } : { kind: "workspace" }, props.note));
   const programs = createMemo(() => programsOf(routine() as Record<string, unknown>));
   const places = usePlaces(() => props.project);
   const { why, busy, act } = useAct("Not made", (r) => hubText(r));
   const approve = async () => {
     if (busy()) return;
-    const a = props.args;
-    const ok = await act("routine.create", { scope: routine().scope, name: a.name, when: a.when, does: a.does, settings: a.settings, ...(a.gate ? { gate: a.gate } : {}) });
+    const ok = await act("routine.create", routine());
     if (ok) props.done();
   };
   return (

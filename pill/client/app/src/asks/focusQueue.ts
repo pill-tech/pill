@@ -162,6 +162,33 @@ export function moved(keys: Iterable<string>, now: () => number = () => performa
   else land();
 }
 
+/** Calls `then` once a press that begins now counts for `key`, which has just `moved`; `off()`: it is needed no more. */
+export function onceCounts(key: string, then: () => void, off: () => boolean): void {
+  const look = () => {
+    if (off()) return;
+    if (pressCounts(key, performance.now())) then();
+    else setTimeout(look, 50);
+  };
+  setTimeout(look, HOLD);
+}
+
+/**
+ * Where `el` stands down the box `within` that holds it, in the page's pixels, as it is laid out: moved by what stands
+ * over it there, never by a scroll, by the box itself moving, nor by how it is painted meanwhile (an ask that slides up
+ * into its place, `kit/handoff.ts`, stands there from the start).
+ */
+export function standsAt(el: HTMLElement, within: HTMLElement): number {
+  const down = (from: HTMLElement) => {
+    let y = 0;
+    for (let p: HTMLElement | null = from; p; p = p.offsetParent as HTMLElement | null) y += p.offsetTop;
+    return y;
+  };
+  return down(el) - down(within);
+}
+
+/** A guarded thing gone from the page: nothing kept of where it stood. */
+export const forgetPlace = (key: string): void => void placed.delete(key);
+
 /** Everything guarded waits again (after Undo, whose toast uncovered what lay under it). */
 export function movedAll(): void {
   moved([...placed.keys(), ALL]);
@@ -198,7 +225,18 @@ export function pressCounts(key: string, at: number): boolean {
 /** The pointer or key that started the press being handled now, so a click is timed from its start. */
 let downAt = 0;
 let downKey = 0;
+/** The key's press is over: its click came as it went down (Enter) or comes as it lets go (Space), so right after. A
+ *  click with no key of its own (a screen reader's) is then never timed from one pressed before it. */
+const keyOver = () => {
+  const was = downKey;
+  setTimeout(() => {
+    if (downKey === was) downKey = 0;
+  });
+};
 if (typeof window !== "undefined") {
+  window.addEventListener("keyup", (e) => (e.key === "Enter" || e.key === " ") && keyOver(), true);
+  // Let go somewhere else: no keyup comes here.
+  window.addEventListener("blur", (e) => e.target === window && keyOver());
   window.addEventListener("pointerdown", (e) => (downAt = pressTime(e)), true);
   window.addEventListener(
     "keydown",

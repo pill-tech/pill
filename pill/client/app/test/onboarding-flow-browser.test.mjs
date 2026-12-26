@@ -52,13 +52,13 @@ test("a hub that does not offer it: the guide is as it was", async (t) => {
   }
 });
 
-for (const [track, env, rebuilt] of [["Redpill", { PILL_HUB_REDPILL: "1" }, true], ["Stable", {}, false]])
-  test(`a ${track} hub told nothing: the guide is ${rebuilt ? "the rebuilt one" : "as it was"}`, async (t) => {
+for (const [track, env] of [["Redpill", { PILL_HUB_REDPILL: "1" }], ["Stable", {}]])
+  test(`a ${track} hub told nothing: the guide is the rebuilt one`, async (t) => {
     const app = await open(t, env);
     try {
       await app.run(`__pill.onboarding.open('welcome')`);
-      await app.until(rebuilt ? `document.querySelector('.ofl-main')?.dataset.step === 'welcome'` : `document.querySelector('.onb #onb-h')?.textContent.trim() === 'Welcome to Pill'`, 20_000);
-      assert.equal(await app.run(`!!document.querySelector('.ofl')`), rebuilt);
+      await app.until(`document.querySelector('.ofl-main')?.dataset.step === 'welcome'`, 20_000);
+      assert.equal(await app.run(`!!document.querySelector('.ofl')`), true);
     } finally {
       await app.close();
     }

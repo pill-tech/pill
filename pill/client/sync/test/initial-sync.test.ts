@@ -74,8 +74,9 @@ test("a device just paired takes 10,000 threads: a small first part, no save whi
       try {
         const caughtUp = engine.copy.caughtUp.bind(engine.copy);
         engine.copy.caughtUp = (rev, part) => {
-          caughtUp(rev, part);
+          const applied = caughtUp(rev, part);
           parts.push({ part: part ?? "all", at: performance.now(), threads: part === "first" ? [...engine.copy.kind("thread").values()] : [] });
+          return applied;
         };
         const unwatch = pill.onStatus((s) => s.sync && statuses.push(s.sync));
         const t0 = performance.now();

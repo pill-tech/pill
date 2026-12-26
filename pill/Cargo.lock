@@ -2097,7 +2097,7 @@ checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
 name = "pill-coalition"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "pill-files"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "flate2",
  "ignore",
@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "pill-gateway"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -2150,14 +2150,14 @@ dependencies = [
 
 [[package]]
 name = "pill-git-confine"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "pill-git-handoff"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "pill-git-confine",
@@ -2168,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "pill-hub"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -2310,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "pill-macpkg"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "flate2",
  "pill-workspace-hack",
@@ -2319,7 +2319,7 @@ dependencies = [
 
 [[package]]
 name = "pill-office"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "proptest",
  "quick-xml",
@@ -2332,7 +2332,7 @@ dependencies = [
 
 [[package]]
 name = "pill-office-wasm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "js-sys",
  "pill-office",
@@ -2343,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "pill-platform"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "pill-proto",
@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "pill-plugin"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "flate2",
  "http-body-util",
@@ -2382,7 +2382,7 @@ dependencies = [
 
 [[package]]
 name = "pill-proto"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "memchr",
  "pill-git-confine",
@@ -2399,7 +2399,7 @@ dependencies = [
 
 [[package]]
 name = "pill-record"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2419,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "pill-release"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "pill-release-sign"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2451,7 +2451,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-blaxel"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2467,7 +2467,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-boat"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-boxd"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-daytona"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2512,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-e2b"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2528,7 +2528,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-instabox"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2539,7 +2539,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-modal"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2557,7 +2557,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-morph"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2568,7 +2568,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-sdk"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "flate2",
  "http-body-util",
@@ -2586,7 +2586,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sandbox-sprites"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "pill-shim"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sync"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "flate2",
@@ -2635,7 +2635,7 @@ dependencies = [
 
 [[package]]
 name = "pill-vault-sync"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2656,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "pill-watchdog"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "pill-platform",
@@ -2668,7 +2668,7 @@ dependencies = [
 
 [[package]]
 name = "pill-workspace-hack"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes 0.8.4",
  "aho-corasick",

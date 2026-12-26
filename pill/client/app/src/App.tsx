@@ -18,10 +18,9 @@ import { Project } from "./project/Project";
 import { Search, searching } from "./search/Search";
 import { GoTo } from "./files/GoTo";
 import { ModelContext, makeModel, useModel } from "./model";
-import { AskCard } from "./asks/AskCard";
 import { cleanWords } from "./attach/entityMeta";
 import { ShownOnce, holdsOnce } from "./asks/ShownOnce";
-import { attached, back, brief, canGoBack, canGoForwardHistory, drawer, go, goForward, hashOf, onNavTransition, openThread, outcomeKey, parseHash, phone, place, setAttached, settingsAt, shownEntry } from "./route";
+import { back, brief, canGoBack, canGoForwardHistory, drawer, go, goForward, hashOf, onNavTransition, openThread, outcomeKey, parseHash, phone, place, settingsAt, shownEntry } from "./route";
 import { installNavKeys } from "./shell/navKeys";
 import { installAppShortcuts } from "./shell/shortcuts";
 import { backLabel } from "./shell/backLabel";
@@ -246,17 +245,13 @@ function useShown() {
 
 /**
  * A new thread (10h "New discussion"): its title, the project it starts in, the composer. The same screen at Home and in
- * a project (no pal stands at either), one composition in the middle of the pane until an ask, a brief or a value shown once stands there.
+ * a project (no pal stands at either), one composition in the middle of the pane until a brief or a value shown once stands there.
  */
 function NewThread(props: { project: string | null }): JSX.Element {
   const m = useModel();
   const assistant = () => str(m.workspace()?.assistant_name) || ASSISTANT_NAME;
-  const ask = () => {
-    const a = attached();
-    return a && a.project === props.project ? a.ask : null;
-  };
   /** Nothing to read stands here yet: the title and the composer are the whole screen (`new-start.css`). */
-  const calm = () => !ask() && brief()?.project !== props.project && !holdsOnce();
+  const calm = () => brief()?.project !== props.project && !holdsOnce();
   return (
     <section class="th pane fresh" ref={(el: HTMLElement) => seedPane(el)} data-calm={calm() ? "" : undefined} aria-labelledby="nt-t">
       <header class="thh">
@@ -275,19 +270,6 @@ function NewThread(props: { project: string | null }): JSX.Element {
       </header>
       <SyncOfflineBar />
       <div class="msgs">
-        <Show when={ask()}>
-          {(id) => (
-            <div class="th-ask fresh-ask">
-              <div class="th-ask-bar">
-                <span>Discussing ask</span>
-                <button type="button" class="ib" aria-label="Remove the ask" title="Remove the ask" onClick={() => setAttached(null)}>
-                  <Ic i="i-x" />
-                </button>
-              </div>
-              <AskCard id={id()} inThread noDiscuss />
-            </div>
-          )}
-        </Show>
         <ShownOnce />
       </div>
       <Composer thread={null} project={props.project} name={props.project ? "Hive" : assistant()} />

@@ -58,8 +58,8 @@ test("T1: the sub-agent card, the helper card and the ask card stand on one shel
     assert.doesNotMatch(src, /data-si-(?:for|key)/, `${name}: no inspector keys`);
   }
   const thread = source("thread/Thread.tsx");
-  assert.match(thread, /<MindCard kind="ask"[^>]*>\s*<AskCard id=\{props\.id\} inThread/);
-  assert.doesNotMatch(thread, /<AskCard id=\{[^}]+\} inThread \/>/, "every ask in the flow goes through the shell");
+  assert.match(thread, /<MindCard kind="ask"[^>]*>\s*<AskCard id=\{props\.id\} inThread \/>/);
+  assert.equal((thread.match(/<AskCard\b/g) ?? []).length, 1, "every ask in the flow goes through the shell");
 });
 
 test("T1: a card opens from anywhere on its face, says no mode word, and has a foot only for what it holds (#31596)", () => {
@@ -140,16 +140,11 @@ test("T1: the ask card in a thread has one row of buttons, Dismiss last and quie
   // The toggle is drawn before the trail, so Dismiss stays the row's last button.
   assert.match(ask, /<NoteToggle ask=\{props\.ask\} part=\{props\.part\}[^>]*\/>\s*<\/Show>\s*\{props\.trail\?\.\(\)\}/, "ScriptPart");
   assert.doesNotMatch(ask, /\{props\.trail(\?\.\(\))?\}\s*<Show when=\{[^}]*\}>\s*<NoteToggle/, "never after the trail");
-  // Dismiss is the trail's last button, after Discuss (while the ask can be discussed) and Open: the same order whether
-  // the buttons are kept together to wrap as one (`.ask-trail`, two or more of them) or stand alone (its fallback).
-  const order = /\{canDiscuss\(\) && discussButton\(\)\}\s*\{openButton\(\)\}\s*\{dismissButton\(\)\}/g;
-  assert.equal((ask.match(order) ?? []).length, 2, "Discuss, Open, Dismiss in the trail and in its fallback");
-  // Each of the two at its own site: the <Show>'s fallback and the kept-together span (a comment saying the three in
-  // order, with the fallback's Dismiss dropped, would count 2 as well).
-  assert.match(ask, /fallback=\{\s*<>\s*\{canDiscuss\(\) && discussButton\(\)\}\s*\{openButton\(\)\}\s*\{dismissButton\(\)\}\s*<\/>\s*\}/, "the fallback: Discuss, Open, Dismiss");
-  assert.match(ask, /<span class="ask-trail">\s*\{canDiscuss\(\) && discussButton\(\)\}\s*\{openButton\(\)\}\s*\{dismissButton\(\)\}\s*<\/span>/);
-  assert.equal((ask.match(/\{dismissButton\(\)\}/g) ?? []).length, 2, "Dismiss drawn nowhere else");
-  assert.doesNotMatch(ask, /\{dismissButton\(\)\}\s*\{(?:canDiscuss\(\) && )?(?:openButton|discussButton)\(\)\}/, "never before Open or Discuss");
+  // Dismiss is the trail's last button, after Open, and drawn nowhere else: its row places the trail (`.ask-trail`), so it
+  // is there for Dismiss alone too; with no Dismiss, Open stands bare.
+  assert.match(ask, /<Show when=\{canDismiss\(\)\} fallback=\{openButton\(\)\}>\s*<span class="ask-trail">\s*\{openButton\(\)\}\s*\{dismissButton\(\)\}\s*<\/span>/);
+  assert.equal((ask.match(/\{dismissButton\(\)\}/g) ?? []).length, 1, "Dismiss drawn nowhere else");
+  assert.doesNotMatch(ask, /\{dismissButton\(\)\}\s*\{openButton\(\)\}/, "never before Open");
 });
 
 // ── T2: the second opinion and the question between threads, mounted ─────────────────────────────────────────────────

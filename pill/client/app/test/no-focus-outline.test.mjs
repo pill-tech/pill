@@ -88,7 +88,7 @@ test("in the page: the project's menu, a Tab walk and every control on the app's
     const thread = app.world.threads?.[0];
 
     for (const m of ["ink", "paper"]) {
-      // 1. The project's "..." menu, opened by a click: its first item (Agent Activity) takes the focus, then the
+      // 1. The project's "..." menu, opened by a click: its first item (Overview) takes the focus, then the
       //    keyboard moves down it.
       await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
       await app.until(`!!document.querySelector('.pj [data-slot=menu-trigger]')`, 15_000);

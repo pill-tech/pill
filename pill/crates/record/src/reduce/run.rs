@@ -5463,12 +5463,14 @@ pub(crate) fn queue_run_next(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
     // scheduler's line once the record took this (`way_in`'s `beside`),
     // the latest said first, as a queue entry run next is.
     let Some(mut entry) = visible_queue_entry(ctx, &a.who)? else {
-        let Some(job) = job_waiting_outside_queue(ctx, &a.who)? else {
+        let Some(mut job) = job_waiting_outside_queue(ctx, &a.who)? else {
             return no_queue_entry(&a.who);
         };
         if job.sandbox.is_none() {
             return outside_queue_why(&job, "run ahead of anything");
         }
+        job.run_next = Some(ctx.now);
+        ctx.put(&mut job)?;
         ctx.emit(
             EventKind::QueueRunNext,
             ctx::row_ref(&job),
@@ -6653,12 +6655,17 @@ fn want_turn_in(ctx: &mut Ctx, a: &TurnWanted, resuming: bool, carried: Option<C
                 take_target(&mut row, moved);
                 ctx.emit(EventKind::ThreadHandedOff, ctx::row_ref(&row), detail);
             }
+            let origin = start_origin(&row, is_carried);
             on_turn_starting(ctx, &mut row, is_carried)?;
             row.state = ThreadState::Running;
             runs.write(&mut row, ctx.now);
             hub::take_place(ctx, &mut row, place);
             ctx.put(&mut row)?;
-            ctx.emit(EventKind::TurnStarted, ctx::row_ref(&row), started_detail(&row, &turn, &runs, false));
+            let mut detail = started_detail(&row, &turn, &runs, false);
+            if origin != json!({}) {
+                detail["origin"] = origin;
+            }
+            ctx.emit(EventKind::TurnStarted, ctx::row_ref(&row), detail);
             return Ok(Output::Started);
         }
         Start::Full(capacity) | Start::Held(capacity, _) => capacity,
@@ -8782,6 +8789,125 @@ pub(crate) fn sandbox_status(ctx: &mut Ctx, a: &SandboxStatusSet) -> R<Output> {
     row.sandbox_status = a.status;
     ctx.put(&mut row)?;
     Ok(Output::Done)
+}
+
+/// What a turn starting now (`row`, not yet told so by
+/// [`on_turn_starting`]) is, for putting it back in the queue as it was
+/// should no cloud sandbox have room for it ([`turn_sandbox_wait`]):
+/// `carried`, the hub's carry-on of a cut turn; `cut`, the message that is a
+/// member's cut turn's carry-on ([`Thread::cut_for`]), used up as it starts.
+/// Empty for any other.
+pub(crate) fn start_origin(row: &Thread, carried: bool) -> serde_json::Value {
+    let mut origin = json!({});
+    if carried {
+        origin["carried"] = json!(true);
+    } else if let Some(cut) = row.cut_for.as_ref().and_then(|cut| cut.message.as_ref()).filter(|cut| row.queued.first().is_some_and(|m| &m.id == *cut)) {
+        origin["cut"] = json!(cut);
+    }
+    origin
+}
+
+/// Whether a person waits on the turn `row` runs, let in from the queue as
+/// `waited` says (`origin` on its `thread.turn_started`).
+fn person_waits_on_turn(row: &Thread, waited: &serde_json::Value) -> bool {
+    waited["person_waiting"] == json!(true) || matches!(row.turn_by, Some(Actor::Member { .. })) || person_waits(row)
+}
+
+/// How a thread's running turn would wait for a cloud sandbox to have room
+/// ([`turn_sandbox_wait`]): whether it was said to run next, and whether a
+/// person waits on it.
+pub(crate) fn sandbox_wait_standing(ctx: &Ctx, thread: &ThreadId) -> R<(bool, bool)> {
+    let Some(row) = ctx.get::<Thread>(thread.as_str())? else { return Ok((false, false)) };
+    let started = match &row.turn {
+        Some(turn) => newest_of_turn(ctx, &row, turn, EventKind::TurnStarted)?,
+        None => None,
+    };
+    let waited = started.map(|detail| detail["origin"]["waited"].clone()).unwrap_or_default();
+    Ok((waited["run_next"].is_i64(), person_waits_on_turn(&row, &waited)))
+}
+
+/// `hub.turn_sandbox_wait`: the running turn, which nothing took yet, waits
+/// in the queue for its cloud sandbox to have room
+/// ([`Capacity::Sandbox`]). It is the same turn, for the same one: it keeps
+/// its id, whose it is, and the place in the queue it was let in from
+/// (`origin` on its `thread.turn_started`). Its role's room is free, for
+/// what waits for it. Said again, or once something took the turn or it is
+/// over: skipped.
+pub(crate) fn turn_sandbox_wait(ctx: &mut Ctx, a: &TurnSandboxWait) -> R<Output> {
+    let mut row = match running_turn(ctx, &a.thread, &a.turn)? {
+        Ok(row) => row,
+        Err(skipped) => return Ok(skipped),
+    };
+    if !row.turn_unsaid {
+        return Ok(Output::Skipped { reason: "the turn was taken already".into() });
+    }
+    // It runs in a cloud sandbox now, so waits for no machine's room.
+    strand_over(ctx, &row.id)?;
+    let who = Runner::Thread { thread: row.id.clone() };
+    if ctx.get::<QueueEntry>(&who.key())?.is_some() {
+        return Ok(Output::Skipped { reason: "it is waiting already".into() });
+    }
+    let origin = newest_of_turn(ctx, &row, &a.turn, EventKind::TurnStarted)?.and_then(|mut detail| detail.get_mut("origin").map(serde_json::Value::take)).unwrap_or_default();
+    let carried = origin["carried"] == json!(true);
+    // The cut turn's carry-on it took is one again, so whatever comes to
+    // head the queue meanwhile is judged as it was before it started.
+    if let (Some(cut), Some(by), None) = (origin["cut"].as_str().filter(|cut| row.queued.iter().any(|m| m.id == *cut)), &row.turn_by, &row.cut_for) {
+        row.cut_for = Some(CutFor { by: by.clone(), granted_models: row.granted_models.clone(), message: Some(cut.to_owned()), directed_by: row.directed_by.clone() });
+    }
+    let waited = &origin["waited"];
+    let person_waiting = person_waits_on_turn(&row, waited);
+    let waits_for = Capacity::Sandbox { provider: a.provider.clone() };
+    let why = hub::no_room(ctx, &waits_for)?;
+    let (project, outcome_rank, priority) = standing_of(ctx, &who)?;
+    let mut entry = QueueEntry {
+        who: who.clone(),
+        waits_for: waits_for.clone(),
+        project,
+        outcome_rank,
+        priority,
+        entered_at: waited["entered_at"].as_i64().or(row.running_since).unwrap_or(ctx.now),
+        person_waiting,
+        run_next: waited["run_next"].as_i64(),
+        lease: None,
+        turn: Some(a.turn.clone()),
+        resuming: waited["resuming"] == json!(true),
+        why: Some(why.clone()),
+        held: None,
+        moved: false,
+        stranded: Vec::new(),
+        rev: Revision::ZERO,
+        created_rev: Revision::ZERO,
+    };
+    ctx.put(&mut entry)?;
+    // What only a running turn says (its sandbox being made ready, its
+    // lease's wait) goes as the row is written.
+    row.state = ThreadState::Queued;
+    hub::take_place(ctx, &mut row, None);
+    ctx.put(&mut row)?;
+    ctx.emit(EventKind::QueueEntered, ctx::row_ref(&entry), json!({ "who": who, "waits_for": waits_for }));
+    let mut detail = turn_started_detail(&row, json!({ "waits_for": waits_for, "turn": a.turn, "why": why }));
+    if carried {
+        detail["carried"] = json!(true);
+    }
+    ctx.emit(EventKind::ThreadQueued, ctx::row_ref(&row), detail);
+    // Its role has room for another.
+    ctx.room = true;
+    Ok(Output::Queued { who, waits_for, turn: Some(a.turn.clone()) })
+}
+
+/// `hub.sandbox_admit`: the hub kept room for the cloud sandbox a waiting
+/// thread needs, so it starts now; else what holds it is said, and the hub
+/// lets that room go.
+pub(crate) fn sandbox_admit(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
+    let key = Runner::Thread { thread: a.thread.clone() }.key();
+    if !ctx.get::<QueueEntry>(&key)?.is_some_and(|entry| matches!(entry.waits_for, Capacity::Sandbox { .. })) {
+        return Ok(Output::Skipped { reason: "it waits for no cloud sandbox".into() });
+    }
+    hub::admit_sandbox(ctx, &a.thread)?;
+    Ok(match ctx.get::<QueueEntry>(&key)? {
+        None if ctx.get::<Thread>(a.thread.as_str())?.is_some_and(|row| row.state == ThreadState::Running) => Output::Started,
+        entry => Output::Skipped { reason: entry.and_then(|entry| entry.why).unwrap_or_else(|| "it no longer waits".into()) },
+    })
 }
 
 /// `hub.lease_wait`: the running turn waits for its harness's account to be

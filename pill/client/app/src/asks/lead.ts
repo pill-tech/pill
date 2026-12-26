@@ -106,10 +106,10 @@ export function originOf(f: { who?: string; thread?: string | null; item?: strin
 }
 
 /**
- * Where a card's Discuss and Open thread go: ending the last open part's row of answers (`row`), on a line of their own
- * when the ask is open with no part to answer, or answered, or withdrawn (`line`), or nowhere when neither is offered.
+ * Where a card's Open thread goes: ending the last open part's row of answers (`row`), on a line of its own
+ * when the ask is open with no part to answer, or answered, or withdrawn (`line`), or nowhere when there is none.
  */
-export function trailAt(f: { open: boolean; lastOpen: boolean; discuss: boolean; source: boolean }): "row" | "line" | null {
-  if (!f.discuss && !f.source) return null;
+export function trailAt(f: { open: boolean; lastOpen: boolean; source: boolean }): "row" | "line" | null {
+  if (!f.source) return null;
   return f.open && f.lastOpen ? "row" : "line";
 }

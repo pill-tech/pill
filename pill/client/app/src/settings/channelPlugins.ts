@@ -226,6 +226,9 @@ const FINE = new Set(["", "good", "ok"]);
 /** Set to a place, on and set up: it does not run, as the hub alone runs channels and skips one set to any place. */
 export const placedAway = (channel: Row): boolean => !!str(channel.place) && channel.setting_up !== true && ((channel.line ?? {}) as Row).paused !== true;
 
+/** Whether it answers people now: set up, on, and run by the hub. */
+export const channelReplies = (channel: Row): boolean => channel.setting_up !== true && ((channel.line ?? {}) as Row).paused !== true && !placedAway(channel);
+
 export function channelState(channel: Row, check?: { state?: unknown } | null): ChannelState {
   if (channel.setting_up === true) return { word: "Finish setting up", stands: true, fault: false };
   if (((channel.line ?? {}) as Row).paused === true) return { word: "Off", stands: false, fault: false };

@@ -533,7 +533,7 @@ test("an ask's block for the composer is counted per place drawing it", () => {
   assert.equal(holds.has("ask_B"), false, "drawn again the same: one hold, let go once");
 });
 
-// R1 P2-1: one card drawing another ask's part in place (the new thread's "Discussing ask" header) never reads what
+// R1 P2-1: one card drawing another ask's part in place (a list's row, given the next ask) never reads what
 // the hub said of the last one, open or answered, whatever name the two share.
 test("what the hub said of a part is held with its key and never read for another part drawn in its place", () => {
   const key = N.partKeyOf("ask_A", "s");

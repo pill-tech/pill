@@ -1,13 +1,14 @@
 // Notice Focus (DELIVERABLES_UNIFIED_SPEC 11.5): a notice that delivers deliverables, on the Inbox's own screen
 // at `#/inbox/notice/<id>`. A notice asks nothing: nothing here approves or rejects. Back (to where it was opened from, else Inbox), the notice's
-// title, the chip Delivered and its facts (Thread, Files when it delivers several, When), its words past the title in
-// the reading face, its links (`notice_post` `links`, one link card each), the ways out in the head's More (Open
-// thread; for a notice of one file, Open in Files and Pin to sidebar on the notice's own project too), then every file
-// it delivers (1 to 12, in the order pinned), each delivered as an ask's pin is shown. A notice of several keeps Open
+// title with Open thread, Copy ID and More in its row (More for a notice of one file: Open in Files, Pin to sidebar on the
+// notice's own project, and Copy ID again), then the chip Delivered (only where it delivers something: a plain notice opens
+// here too, from its chip or beside the Inbox's list) and where it came from (its project and thread, Files when it delivers
+// several, when), its words past the title in the reading face, its links (`notice_post` `links`, one link card each), then
+// every file it delivers (1 to 12, in the order pinned), each delivered as an ask's pin is shown. A notice of several keeps Open
 // in Files and Pin to sidebar on each file's own More. When a file moved on since, a cue and a way to compare over it:
 // never a gate. The foot holds two actions only: Dismiss (back to the Inbox, with Undo; it asks first while anything
-// waits on any file) and Start thread (a new thread's composer about the file, "Not sent", carrying what was written on
-// it here once the member presses Start; the thread that made the file is left as it was; for several files in the
+// waits on any file) and, with a file to start from, Start thread (a new thread's composer about the file, "Not sent",
+// carrying what was written on it here once the member presses Start; the thread that made the file is left as it was; for several files in the
 // column, one thread about all of them). A notice a thread posted takes notes, replies and edits back to that thread:
 // each file's tray sends them ("Send updates to thread", the one primary while anything waits, in the column and
 // Expanded alike), and Start thread reads Start new thread beside it.
@@ -34,6 +35,8 @@ import { toast } from "../kit/Toast";
 import { Confirm } from "../kit/Sheet";
 import { Words } from "../md/Words";
 import { ago } from "../kit/say";
+import { CopyIdButton } from "../CopyId";
+import { copyEntityId } from "../clipboard";
 import { Ic, str } from "../ui";
 import { Menu, type MenuLine } from "../kit/Menu";
 import { onDeliverableChanged, readManyPins, readPins } from "../deliverables/hubBridge";
@@ -276,6 +279,8 @@ export function NoticeView(props: { id: string }): JSX.Element {
   const pinState = () => pinsShown({ files: (pins()?.length ?? 0) > 0, reading: pins.reading(), failed: pins.failed(), slow: pins.slow(), expected: pinsCount() });
   /** No file yet to name: not read yet, read again with none shown, or its read failed (a known none is not pending). */
   const pinPending = () => !pins()?.length && pinsCount() !== 0 && (pins() === undefined || pins.reading() || pins.failed());
+  /** It delivers something: files read, or said by its row before they are. Never a plain notice. */
+  const delivers = () => (pins()?.length ?? 0) > 0 || (pinsCount() ?? 0) > 0;
   /** Its one file, when it delivers exactly one: the head's More and the foot's Start thread then speak for it. */
   const sole = () => (pins()?.length === 1 ? pins()![0]! : null);
   const many = () => (pins()?.length ?? 0) > 1;
@@ -434,8 +439,9 @@ export function NoticeView(props: { id: string }): JSX.Element {
     void toggleDeliverablePin(views, id, pinScope(id), pinned).finally(() => void pinning.delete(id));
   };
   /**
-   * The head's More, beside Open thread: for a notice of one file, Open in Files and Pin to sidebar. A notice of several
-   * keeps those two on each file's own bar, never one in the head that could mean any of them.
+   * The head's More, beside Open thread and Copy ID: for a notice of one file, Open in Files and Pin to sidebar, and Copy
+   * ID with them. A notice of several keeps the first two on each file's own bar, never one in the head that could mean
+   * any of them; with neither there is no More, as Copy ID stands in the row already.
    */
   const menuItems = createMemo<MenuLine[]>(() => {
     const items: MenuLine[] = [];
@@ -444,12 +450,14 @@ export function NoticeView(props: { id: string }): JSX.Element {
     if (inFilesOf(one.deliverable)) items.push({ value: "files", label: "Open in Files", icon: "i-folder" });
     const sp = sidebarPin(one.deliverable);
     if (sp) items.push({ value: "pin-sidebar", label: sp.pinned ? "Unpin from sidebar" : "Pin to sidebar", icon: "i-pin", disabled: sp.disabled });
+    if (items.length) items.push({ value: "copy", label: "Copy ID", icon: "i-copy" });
     return items;
   });
   const onMenuSelect = (value: string) => {
     const one = sole();
     const f = one ? inFilesOf(one.deliverable) : null;
-    if (value === "files" && f) openInFiles(f);
+    if (value === "copy") void copyEntityId("notice", props.id);
+    else if (value === "files" && f) openInFiles(f);
     else if (value === "pin-sidebar" && one) {
       const sp = sidebarPin(one.deliverable);
       if (sp) toggleSidebarPin(one.deliverable, !sp.pinned);
@@ -615,9 +623,10 @@ export function NoticeView(props: { id: string }): JSX.Element {
   /** A comment on the notice as a whole, back to the thread that posted it: never a note on its file. */
   const comment = createNoticeComment();
   /**
-   * The foot: Dismiss, then Start thread (Start new thread where the notice came from a thread, whose own send is the
-   * file's tray), and Comment where a thread posted it. No Approve, no Reject. Drawn on the page and, once a file is
-   * Expanded, in that file's own foot: the comment's field opens in whichever is in view (`here`).
+   * The foot: Dismiss, then, for a notice that delivers files, Start thread (Start new thread where the notice came from
+   * a thread, whose own send is the file's tray), and Comment where a thread posted it. No Approve, no Reject. Drawn on
+   * the page and, once a file is Expanded, in that file's own foot: the comment's field opens in whichever is in view
+   * (`here`).
    */
   const actions = (here: boolean) => (
     <>
@@ -636,10 +645,13 @@ export function NoticeView(props: { id: string }): JSX.Element {
             Dismiss
           </button>
         </Show>
-        {/* Not while the files are still read or their read failed: Start would have no file to name, and do nothing. */}
-        <button type="button" class="btn" aria-busy={starting() ? "true" : undefined} disabled={starting() || pinPending()} onClick={startThread}>
-          {startWords()}
-        </button>
+        {/* About a file, so never on a plain notice. Its place is kept while the files its row says it has are still read or
+            their read failed, not to be pressed: Start would have no file to name, and do nothing. */}
+        <Show when={(pins()?.length ?? 0) > 0 || (delivers() && pinPending())}>
+          <button type="button" class="btn" aria-busy={starting() ? "true" : undefined} disabled={starting() || pinPending()} onClick={startThread}>
+            {startWords()}
+          </button>
+        </Show>
         <Show when={here && fromThread()}>
           <CommentButton comment={comment} />
         </Show>
@@ -672,7 +684,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
       </Show>
     </h1>
   );
-  /** What is done with the notice besides its foot, in its title's row as an ask's is: Open thread, then More. */
+  /** What is done with the notice besides its foot, in its title's row as an ask's is: Open thread, Copy ID, then More. */
   const ways = () => (
     <Show when={notice()}>
       <span class="akv-acts" role="group" aria-label="This notice">
@@ -684,6 +696,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
             </button>
           )}
         </Show>
+        <CopyIdButton id={props.id} kind="notice" class="ib" />
         <Show when={menuItems().length > 0}>
           <span class="akn-ways">
             <Menu label="Notice actions" trigger={<Ic i="i-more" class="u-ic" />} align="end" items={menuItems()} onSelect={onMenuSelect} />
@@ -767,7 +780,9 @@ export function NoticeView(props: { id: string }): JSX.Element {
                 </Show>
                 {/* Where it came from and when, as an ask says who asked: its project, its thread, how many files. */}
                 <div class="akv-m">
-                  <span class="akn-chip">Delivered</span>
+                  <Show when={delivers()}>
+                    <span class="akn-chip">Delivered</span>
+                  </Show>
                   <Show when={past()}>
                     <span class="akn-chip akn-past">Dismissed</span>
                   </Show>

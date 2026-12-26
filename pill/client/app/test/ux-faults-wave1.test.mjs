@@ -128,7 +128,7 @@ test("a revisit is an entry of its own: nothing steps silently back; a close ont
   assert.equal(location.hash, hashOf(project, { kind: "thread", id: "thr_1" }));
 });
 
-test("Back and Forward leave a screen as a press does: the drawer put away, a brief or an attached ask dropped", () => {
+test("Back and Forward leave a screen as a press does: the drawer put away, a brief dropped", () => {
   R.go({ project: "prj_1", screen: { kind: "runs" } });
   // A brief for a new discussion, opened from Routines, then Back.
   R.discussBrief({ project: "prj_1", kind: "New role", title: "A role", facts: [], instruction: "Make it." });
@@ -138,13 +138,6 @@ test("Back and Forward leave a screen as a press does: the drawer put away, a br
   flush();
   assert.equal(location.hash, hashOf("prj_1", { kind: "runs" }));
   assert.equal(R.brief(), null, "the brief is dropped with the screen it was for");
-  // An ask taken into a new discussion, then Back.
-  R.discuss("ask_1", "prj_1");
-  flush();
-  assert.deepEqual(R.attached(), { ask: "ask_1", project: "prj_1" });
-  history.back();
-  flush();
-  assert.equal(R.attached(), null);
   // On a phone: the drawer open over a screen; Back puts it away.
   R.go({ project: "prj_1", screen: { kind: "wiki" } });
   R.setDrawer(true);

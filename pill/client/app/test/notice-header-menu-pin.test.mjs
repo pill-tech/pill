@@ -1,5 +1,5 @@
-// Notice Focus's head: one More (`•••`, the kit's Menu) in place of the Open thread and Open in Files buttons, with Pin
-// to sidebar on the sidebar of the project the notice came from (waves/active #30782). Held two ways: by the source (the
+// Notice Focus's head: Open thread and Copy ID, and one More (`•••`, the kit's Menu) with Open in Files, Pin to sidebar and
+// Copy ID, the pin on the sidebar of the project the notice came from (waves/active #30782). Held two ways: by the source (the
 // menu's lines, its scope, what the embedded file is given where), and in the app against a real hub: the menu opened
 // from Home's Inbox pins to the notice's project (never Home), turns to Unpin from sidebar, Open thread goes into the
 // notice's project, Expanded's More has the same pin, and a finger's button is 44 by 44 at the head's end on a tablet
@@ -23,14 +23,21 @@ describe("Notice Focus's head (source)", () => {
   const css = code(read("asks/ask-view.css"));
   const head = view.slice(view.indexOf("const ways = () => ("), view.indexOf('<div class="main nar akv akn-focus"'));
 
-  test("Open thread in the title's row, then one kit Menu with the More icon", () => {
+  test("Open thread and Copy ID in the title's row, then one kit Menu with the More icon", () => {
     assert.match(view, /import \{ Menu, type MenuLine \} from "\.\.\/kit\/Menu";/);
     assert.match(head, /<Show when=\{menuItems\(\)\.length > 0\}>\s*<span class="akn-ways">\s*<Menu label="Notice actions" trigger=\{<Ic i="i-more" class="u-ic" \/>\} align="end" items=\{menuItems\(\)\} onSelect=\{onMenuSelect\} \/>\s*<\/span>\s*<\/Show>/);
     assert.match(head, /<Show when=\{fromThread\(\)\}>\s*\{\(t\) => \(\s*<button type="button" class="btn ask-src" aria-label="Open thread" title="Open thread" onClick=\{\(\) => openThread\(t\(\)\)\}>/);
     assert.ok(head.indexOf('class="btn ask-src"') < head.indexOf('class="akn-ways"'), "Open thread first, More last");
+    assert.match(head, /<CopyIdButton id=\{props\.id\} kind="notice" class="ib" \/>\s*<Show when=\{menuItems\(\)\.length > 0\}>/, "Copy ID between them, on every notice");
     // The same row on every frame: the phone's bar, the title's row elsewhere.
     assert.match(view, /<header class="pgh">[^]*?\{head\(\)\}\s*\{ways\(\)\}\s*<\/header>/);
     assert.match(view, /<div class="akv-tr">\s*\{head\(\)\}\s*\{ways\(\)\}\s*<\/div>/);
+  });
+
+  test("Delivered and Start thread only on a notice that delivers something, never on a plain one", () => {
+    assert.match(view, /const delivers = \(\) => \(pins\(\)\?\.length \?\? 0\) > 0 \|\| \(pinsCount\(\) \?\? 0\) > 0;/);
+    assert.match(view, /<Show when=\{delivers\(\)\}>\s*<span class="akn-chip">Delivered<\/span>\s*<\/Show>/);
+    assert.match(view, /<Show when=\{\(pins\(\)\?\.length \?\? 0\) > 0 \|\| \(delivers\(\) && pinPending\(\)\)\}>\s*<button type="button" class="btn" aria-busy/);
   });
 
   test("its lines, in order, each only where it applies; a notice of several files names none of them", () => {
@@ -40,6 +47,7 @@ describe("Notice Focus's head (source)", () => {
     assert.ok(at("if (!one) return items;") > at("const one = sole();"));
     assert.ok(at('if (inFilesOf(one.deliverable)) items.push({ value: "files", label: "Open in Files", icon: "i-folder" })') > at("if (!one) return items;"));
     assert.ok(at('if (sp) items.push({ value: "pin-sidebar", label: sp.pinned ? "Unpin from sidebar" : "Pin to sidebar", icon: "i-pin", disabled: sp.disabled })') > at('value: "files"'));
+    assert.ok(at('if (items.length) items.push({ value: "copy", label: "Copy ID", icon: "i-copy" })') > at('value: "pin-sidebar"'), "Copy ID last, never a More of its own");
     assert.match(view, /const sole = \(\) => \(pins\(\)\?\.length === 1 \? pins\(\)!\[0\]! : null\);/);
   });
 
@@ -48,7 +56,10 @@ describe("Notice Focus's head (source)", () => {
     // names, else its thread's: who posted it, else the one it is about, as `fromThread` reads it here.
     assert.match(code(read("asks/NeedsYou.tsx")), /const \{ projectOf: noticeProject, postersIn: postersHeld \} = useNoticeProject\(noticeRows\);/);
     assert.match(code(read("asks/noticeProject.ts")), /return text\(n\.project\) \|\| threadProject\.get\(noticeThreadOf\(n\)\) \|\| "";/);
-    assert.match(code(read("asks/noticeProject.ts")), /return text\(\(n\.from as Row \| undefined\)\?\.thread\) \|\| text\(n\.thread\);/);
+    // `noticeThreadOf`: who posted it, else the one it is about. Where a chip of a notice opens reads it too (`attach/entities.ts`).
+    assert.match(code(read("asks/mobileInbox.ts")), /return id\(\(n\.from as \{ thread\?: unknown \} \| null \| undefined\)\?\.thread\) \|\| id\(n\.thread\);/);
+    assert.match(code(read("asks/noticeProject.ts")), /import \{ noticeThreadOf \} from "\.\/mobileInbox";/);
+    assert.match(code(read("attach/entities.ts")), /const thread = row \? noticeThreadOf\(row\) : "";/);
     assert.match(view, /const thread = useRow\("thread", fromThread\);/);
     assert.match(view, /const fromThread = \(\) => str\(\(notice\(\)\?\.from as \{ thread\?: unknown \} \| undefined\)\?\.thread\) \|\|/);
     assert.match(view, /const originProject = \(\) => str\(notice\(\)\?\.project\) \|\| str\(thread\(\)\?\.project\) \|\| null;/);
@@ -209,7 +220,7 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
       await sleep(300);
     };
 
-    // 1. From Home's Inbox: the head holds Open thread and one More, its line Pin to sidebar (the file is no machine's,
+    // 1. From Home's Inbox: the head holds Open thread and one More, its lines Pin to sidebar and Copy ID (the file is no machine's,
     //    so no Open in Files); the embedded file's own More, in the column, never pins it too.
     await openNotice(world.notice, null);
     const facts = await app.run(HEAD_FACTS);
@@ -224,7 +235,7 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
     }
     await shot("desktop-dark-closed");
     await openMenu();
-    assert.deepEqual(await app.run(LABELS), ["Pin to sidebar"]);
+    assert.deepEqual(await app.run(LABELS), ["Pin to sidebar", "Copy ID"]);
     await shot("desktop-dark-menu-open");
 
     // 2. Pin to sidebar: on the notice's project's sidebar, never Home's, though the Inbox was Home's.
@@ -236,7 +247,7 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
     await app.until(`!![...document.querySelectorAll('.u-toast-item')].find((t) => t.textContent.includes('Pinned to sidebar'))`, 10_000);
 
     // 3. The menu reads Unpin from sidebar now.
-    await menuReads(["Unpin from sidebar"]);
+    await menuReads(["Unpin from sidebar", "Copy ID"]);
     await shot("desktop-dark-pinned-menu");
 
     // 4. Open thread goes into the notice's project.
@@ -287,18 +298,18 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
     for (const { by, id, file } of unnamed) {
       const filePins = () => pinsOf(file);
       await openNotice(id, null);
-      await menuReads(["Pin to sidebar"], `by ${by}`);
+      await menuReads(["Pin to sidebar", "Copy ID"], `by ${by}`);
       assert.ok(await app.run(pickLine("Pin to sidebar")));
       await untilHub(() => filePins().some((r) => r.status === "pinned"), `the file pinned from the notice by ${by}`, 20_000, filePins);
       assert.deepEqual(filePins().map((r) => r.project ?? null), [project], `by ${by}: on its thread's project, not Home: ${J(filePins())}`);
-      await menuReads(["Unpin from sidebar"], `by ${by}`);
+      await menuReads(["Unpin from sidebar", "Copy ID"], `by ${by}`);
       await closeMenu();
       assert.ok(await app.run(`(() => { const b = document.querySelector('.akn-focus .akv-acts .ask-src'); b?.click(); return !!b; })()`), `by ${by}: Open thread in the title's row`);
       await app.until(`location.hash.includes(${J(world.thread)})`, 10_000);
       assert.ok(await app.run(`location.hash.includes(${J(encodeURIComponent(project))})`), `by ${by}: Open thread in its thread's project: ${await app.run("location.hash")}`);
       // Unpinned again from the head, so the sidebar is as it was.
       await openNotice(id, null);
-      await menuReads(["Unpin from sidebar"], `by ${by}`);
+      await menuReads(["Unpin from sidebar", "Copy ID"], `by ${by}`);
       assert.ok(await app.run(pickLine("Unpin from sidebar")));
       await untilHub(() => filePins().every((r) => r.status !== "pinned"), `unpinned from the notice by ${by}`, 20_000, filePins);
     }
@@ -337,7 +348,7 @@ test("Notice Focus's More pins to the notice's own project from Home's Inbox, Ex
           if (tag) continue;
           if (theme !== "dark" || d.name !== "desktop") await shot(`${d.name}-${theme}-closed`);
           await openMenu();
-          assert.deepEqual(await app.run(LABELS), ["Unpin from sidebar"], at);
+          assert.deepEqual(await app.run(LABELS), ["Unpin from sidebar", "Copy ID"], at);
           if (d.touch) {
             const rowsH = await app.run(`${LINES}.map((m) => Math.round(m.getBoundingClientRect().height))`);
             assert.ok(rowsH.every((h) => h >= 44), `the menu's rows are a finger's 44: ${J(rowsH)}`);

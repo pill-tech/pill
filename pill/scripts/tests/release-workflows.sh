@@ -14,6 +14,9 @@
 #     reproduce matched it, is given no secret, hands on no artifact, is never
 #     skipped by a condition, and nothing is released unless it passes; its
 #     scope step fails safe (every built-in) with no live release to read;
+#   - what is released is on the default branch or on the one release/vX.Y.Z
+#     named as its tag, and the maintainers' keys are the default branch's, in
+#     release.yml, mirror.yml and deploy-app-pages.yml alike;
 #   - the provenance attested is released with what it attests, once it is one
 #     Sigstore bundle of every file;
 #   - every build requires the bundled Cua Driver's Sigstore provenance, by a
@@ -354,6 +357,83 @@ took = [s for s in re.split(r"^      - ", draft.text, flags=re.M) if "name: rele
 assert len(took) == 1 and "          path: dist\n" in took[0]
 assert draft.text.index("[ -s dist/slsa-provenance.sigstore.json ]") < draft.text.index("gh release create")
 assert draft.text.rstrip().endswith(" dist/*")
+PY
+
+exits "release.yml, mirror.yml, deploy-app-pages.yml: a release is the default branch's, or its own release branch's" 0 python3 - "$repo/.github/workflows" <<'PY'
+import re, sys
+def steps(name):
+    """Every step of a workflow, by name, with no comment lines."""
+    text = "".join(l for l in open(f"{sys.argv[1]}/{name}", encoding="utf-8") if not l.lstrip().startswith("#"))
+    found = {}
+    for step in re.split(r"^      - ", text, flags=re.M)[1:]:
+        title = re.match(r"name: (.*)\n", step)
+        if title:
+            assert title.group(1) not in found or name != "mirror.yml", title.group(1)
+            found.setdefault(title.group(1), step)
+    return text, found
+
+semver = r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]"
+main = "refs/remotes/origin/$DEFAULT_BRANCH"
+by_tag = "The tag is on the default branch or its release branch, and signed by a maintainer if signed at all"
+checks = (
+    # The step, the tag as it names it, the commit, the default branch.
+    ("release.yml", "The tag is signed by a maintainer and on the default branch or its release branch", "$GITHUB_REF_NAME", "$GITHUB_SHA", f'"{main}"', "github.event_name == 'push'"),
+    ("release.yml", "The commit is on the default branch or its release branch and the version is free", "$TAG", "$GITHUB_SHA", f'"{main}"', "github.event_name == 'workflow_dispatch' && inputs.mode == 'release'"),
+    ("mirror.yml", by_tag, "$TAG", "$tag_sha", "HEAD", None),
+    ("deploy-app-pages.yml", by_tag, "$TAG", "$tag_sha", "HEAD", None),
+)
+for name, title, tag, commit, default, when in checks:
+    step = steps(name)[1][title]
+    said = re.search(r"^        if: (.*)$", step, re.M)
+    assert (said and said.group(1)) == when, (name, title, said)
+    assert "continue-on-error" not in step
+    # The tag's form, then the default branch, then the release branch of that
+    # very name, fetched, and its history the default branch's.
+    order = [
+        f'[[ "{tag}" =~ ^v{semver}',
+        f'git merge-base --is-ancestor "{commit}" {default}',
+        f'git fetch --no-tags origin "+refs/heads/release/{tag}:refs/remotes/origin/release/{tag}"',
+        f'git merge-base --is-ancestor "{commit}" "refs/remotes/origin/release/{tag}"',
+        f'git merge-base {default} "{commit}" >/dev/null',
+    ]
+    at = [step.find(o) for o in order]
+    assert -1 not in at and at == sorted(at), (name, title, at)
+    assert all(step.count(o) == 1 for o in order), (name, title)
+    # A Redpill tag has no release branch.
+    redpill = step.find(f'<<<"{tag}")" != *redpill* ]]')
+    assert at[0] < redpill < at[2], (name, title, "redpill")
+    for branch in re.findall(r"refs/(?:heads|remotes/origin)/release/([^\s:\"]*)", step):
+        assert branch == tag, (name, title, branch)
+
+for name in ("release.yml", "mirror.yml", "deploy-app-pages.yml"):
+    text, found = steps(name)
+    # Never a pattern of release branches, and no short name of a remote's
+    # branch: a tag of that name is read before it.
+    for branch in re.findall(r"refs/(?:heads|remotes/origin)/release/([^\s:\"]*)", text):
+        assert branch in ("$TAG", "$tag", "$GITHUB_REF_NAME"), (name, branch)
+    assert not re.search(r"(?<!refs/remotes/)\borigin/", text), f"{name}: a short origin/ name"
+    # The maintainers' keys: read once, from the default branch.
+    keys = [l.strip() for l in text.splitlines() if re.search(r"\b(cp|cat|git show|git checkout|git restore)\b.*maintainers_allowed_signers", l)]
+    if name == "release.yml":
+        assert keys == [f'git show "{main}:pill/scripts/maintainers_allowed_signers" >"$signers"'], keys
+    else:
+        assert keys == ['cp pill/scripts/maintainers_allowed_signers "$signers"'], keys
+        # The checkout those are of, which nothing moves.
+        trusted = text[:text.index(keys[0])].rsplit("actions/checkout@", 1)[1]
+        assert "          ref: ${{ github.event.repository.default_branch }}\n" in trusted and "          fetch-depth: 0\n" in trusted, name
+        assert not re.search(r"\bgit (checkout|switch|reset|restore|merge|pull)\b(?!-)", text), name
+    assert text.count("gpg.ssh.allowedSignersFile=") == text.count('gpg.ssh.allowedSignersFile="$signers"') == 1, name
+
+# Started by hand, only the branch it runs from is asked about, by its name.
+by_hand = steps("release.yml")[1][checks[1][1]]
+assert re.findall(r"^          (?:el)?if (.*); then$", by_hand, re.M) == ['[ "${GITHUB_REF:-}" = "refs/heads/$DEFAULT_BRANCH" ]', '[ "${GITHUB_REF:-}" = "refs/heads/release/$TAG" ]']
+assert re.search(r"^          else\n            echo \"::error::[^\n]*; exit 1\n          fi$", by_hand, re.M)
+
+version = steps("release.yml")[1]["Version"]
+order = ["*redpill*", f'[[ "$version" =~ ^{semver}', '[ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ] || [ "$GITHUB_REF" = "refs/heads/release/$tag" ] \\\n', '[ "$INPUT_COMMIT" = "$GITHUB_SHA" ]']
+at = [version.find(o) for o in order]
+assert -1 not in at and at == sorted(at), at
+assert version.count("=~ ^[0-9]+") == version.count(f'[[ "$version" =~ ^{semver}') == 2
 PY
 
 # ------------------------------------------------ the compare steps, run

@@ -5,6 +5,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import type { JSX } from "@solidjs/web";
 import { copyText } from "../../clipboard";
 import { announce } from "../../shell/Announcer";
+import { onHubsComputer } from "../../shell/link";
 import { harnessName, str } from "../../ui";
 import { agentPrompt, shippedHarness } from "../data";
 import { checklist, namedByCopy } from "../state";
@@ -16,7 +17,6 @@ import { Go, I, narrow, openOnboarding } from "../parts";
 import { Pane } from "./parts";
 
 const COPIED_MS = 1800;
-const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 /** The agent's lines, from the workspace's rows. */
 export const agentRows = (s: Setup) =>
@@ -36,7 +36,7 @@ export const agentRows = (s: Setup) =>
 export function Agent(props: { s: Setup }): JSX.Element {
   const s = props.s;
   const prompt = createMemo(() => agentPrompt(s.name(), s.cli()));
-  const remote = () => narrow() || !LOCAL.has(location.hostname);
+  const remote = () => narrow() || !onHubsComputer();
   const [copied, setCopied] = createSignal<"" | "yes" | "no">("", { ownedWrite: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pre: HTMLPreElement | undefined;

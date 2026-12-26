@@ -45,6 +45,7 @@ import type { Bubble, FeedFile, FeedMessage, Line, Run, Tapback } from "./inApp"
 import { cancelInAppTranscribing, dropInApp, reactInApp, retryInApp, sendInApp, sendInAppWhenTranscribed, settingOn, useInAppChannel, useInAppFeed, useSeenWhileShown, usingStandIn } from "./inAppData";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
 import type { Sending } from "./inAppData";
+import { lessMotion } from "../appearance/motion";
 
 /** Each message's words get an id of their own, so the message names them as its description (P2-1). */
 let wordsSeq = 0;
@@ -53,7 +54,7 @@ let wordsSeq = 0;
 const PICTURE_MOST = 16 * 1024 * 1024;
 
 /** A scroll as the member's settings want it: smooth, unless they asked for less motion. */
-const glide = (): ScrollBehavior => (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+const glide = (): ScrollBehavior => (lessMotion() ? "auto" : "smooth");
 
 /** Focus moved by script, never scrolled to (m-g). `visible`: moved by the keyboard, so drawn as the keyboard's
  *  (`focusVisible`, P2-A); engines that read no `focusVisible` keep their own heuristic. `scroll`: the engine brings it

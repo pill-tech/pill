@@ -3,6 +3,201 @@
   "channel": "stable",
   "releases": [
     {
+      "version": "1.0.1",
+      "released_at": "2026-12-26",
+      "title": "Rebuilt Setup Guide, Composer slash commands, redesigned Pull Request cards, and refreshed Settings",
+      "summary": "Pill 1.0.1 introduces a rebuilt five-screen Setup Guide, Composer slash commands and Smart Paste, Folder access controls, redesigned native Pull Request cards, a refreshed Settings and Deliverables experience, and scoped Bitwarden and OpenBao secret leases — alongside Microsoft 365, Jira and Confluence, Canva, Miro, Calendly, Zoom, BambooHR, plain-English integration permissions, Word track changes, Assistant Hive Mind, unlimited voice dictation, and broad sync, Isolated VM, and security improvements.",
+      "highlights": [
+        {
+          "id": "rebuilt-setup-and-mobile-signin",
+          "title": "Rebuilt Setup Guide and single-capsule mobile sign-in",
+          "description": "Replaces the old tour and sample workspace with a focused five-screen Setup Guide built around one capsule, offering one-button harness sign-in beside API keys and full High Contrast support. Mobile sign-in and device pairing share the same calm capsule flow so joining a workspace on a phone or iPad takes seconds."
+        },
+        {
+          "id": "composer-slash-commands-mentions-and-smart-paste",
+          "title": "Composer slash commands, @ mentions, Prompt Library, and Smart Paste",
+          "description": "Type / in any composer to switch models or run targets, insert structured brief or handoff templates, pin or settle threads, drop in saved reusable prompts from your Prompt Library, or attach Vault items inline with /vault — alongside @ mentions for roles, files, wiki pages, and threads and quick Add item to vault in the Command Palette. Pasting more than 40 lines folds automatically into a compact editable chip, while secret-looking pastes during an open secret ask stay strictly off disk."
+        },
+        {
+          "id": "folder-access-policy",
+          "title": "Workspace, machine, and project Folder access controls",
+          "description": "Choose exactly which directories agents can read or write across your workspace defaults, individual machines, and specific projects under Settings, Places, and project Folders. Pick All folders or Fine-grained access with agent folder browsing and per-machine overrides, enforced right at the machine boundary."
+        },
+        {
+          "id": "native-pull-request-cards",
+          "title": "Redesigned native Pull Request cards for GitHub, GitLab, and Forgejo",
+          "description": "Pull requests and merge requests now render as structured visual Deliverable cards across threads, the Side Panel, Expanded, Full screen, Compare, Notices, and Inbox Asks — featuring a changed-files treemap, CI checks ring, reviewer avatars, visual revision compare, and direct Approve, Request changes, and Merge actions bound to the exact commit you reviewed."
+        },
+        {
+          "id": "full-deliverables-library",
+          "title": "Full Deliverables library with agent Pages and hub-backed search",
+          "description": "Browse your entire Deliverables library in one refreshed view — now including agents' Pages alongside documents, spreadsheets, presentations, PDFs, and media — with fast hub-backed search across every item, scrollable kind filter pills, Load more paging, and consecutive autosave edits collapsed cleanly into one revision."
+        },
+        {
+          "id": "vault-single-item-secret-leases",
+          "title": "Bitwarden and OpenBao single-item secret leases with per-lease Inbox unlock",
+          "description": "Agents can request a scoped, single-item secret lease from a connected Bitwarden or OpenBao vault bound to one destination host. Unlock your vault in Inbox for that lease alone while vaults at rest stay safely locked, with automatic expiry cleanup and one-tap Lock or Revoke from Inbox or Settings."
+        },
+        {
+          "id": "expanded-integrations-and-browser-oauth",
+          "title": "Microsoft 365, Jira and Confluence, Canva, Miro, Calendly, Zoom, BambooHR, and one-click OAuth",
+          "description": "Connect Microsoft 365 (Outlook mail and calendar, OneDrive, Excel, OneNote, To Do, plus Teams and SharePoint on work or school accounts), Atlassian Jira and Confluence via official hosted sign-in, Canva, Miro, Calendly, Zoom, BambooHR, and Google Analytics and Search Console — plus one-click browser sign-in for PostHog, Datadog, Neon, Todoist, Stripe, Linear, Sentry, and Supabase, plain-English permission levels, inline setup guides on every connect sheet, and structured Health facts."
+        }
+      ],
+      "sections": [
+        {
+          "id": "setup-inbox-and-assistant",
+          "title": "Setup, Inbox, Composer & Assistant",
+          "items": [
+            {
+              "id": "five-screen-setup-and-pairing-cancel",
+              "title": "Five-screen Setup Guide, single-capsule pairing, and Cancel control",
+              "description": "Guides new setups across five focused screens with keyboard-friendly phone and landscape iPad layouts, automatic flat fallback on slower devices, and matching single-capsule mobile sign-in. Connecting and Waiting pairing screens now include a Cancel button that closes pairing immediately and ignores late approvals, and newly paired devices or connections settle with a crisp confirmation seal."
+            },
+            {
+              "id": "composer-slash-library-and-secret-paste-guard",
+              "title": "Slash commands, @ mentions, Prompt Library, and off-disk secret paste guard",
+              "description": "Opens a fast / command menu at your cursor for /model, /brief, /handoff, /pin, /settle, /vault, and saved per-project or Home prompt snippets, alongside @ mentions for roles, files, wiki pages, and threads and Add item to vault in the Command Palette. Pastes over 40 lines fold into labeled inline chips you can inspect or edit before sending, and secret-looking pastes during an open secret ask stay in page memory only and wipe immediately on reload or sign-out."
+            },
+            {
+              "id": "unified-inbox-drag-approve-and-persistent-approvals",
+              "title": "Unified Inbox drag-to-approve, fluid Ask handovers, and 4-hour persistent approvals",
+              "description": "Drag smoothly across both Asks and Access Requests in Inbox to approve them in one motion without accidental text selection, step cleanly from one Ask to the next with directional handovers and an All clear summary, and review role and rule proposals on redesigned scannable cards. Agents now route owner decisions straight into Inbox Asks by default, financial actions in Xero and Bigcapital present structured pre-flight approval cards before posting, and approved Inbox actions hold for four hours across Hub restarts while remaining strictly single-use."
+            },
+            {
+              "id": "assistant-hive-mind-and-unknown-sender-isolation",
+              "title": "Assistant Hive Mind for trusted contacts and unknown-sender isolation",
+              "description": "Configure per-contact Hive mind sharing and privacy boundaries in Assistant settings so your personal Assistant carries relevant context across trusted contacts and channels with zero-lag continuity and scoped recall while keeping private conversations strictly walled off. Unknown channel senders under Text me to approve are handled directly by the hub with a fixed approval notice to your own address or a device alert so stranger messages never reach AI models, and Pre-approve cancellations and Assistant Fine-tune edits stay clean and accurate."
+            },
+            {
+              "id": "unlimited-chunked-voice-dictation",
+              "title": "Unlimited chunked voice dictation across every surface",
+              "description": "Long voice recordings now stream in bounded chunks and segment automatically at natural pauses across phone, iPad, web, and desktop, removing the recording-too-long limit."
+            },
+            {
+              "id": "ask-pictures-offline-recovery-and-inbox-polish",
+              "title": "Reliable Ask pictures, offline recovery, and steadier Inbox navigation",
+              "description": "Snapshots authorized wiki images attached to Asks into durable hub storage, enforces project and sealed boundaries on Ask media, and retries queued image loads automatically when you reconnect. Inbox also preserves scroll position, stabilizes window resizes, advances cleanly after Snooze (including in the Quick review header), supports J and K keyboard navigation on notices, keeps typed answers intact across nested controls, and fixes All projects in Home Queue."
+            }
+          ]
+        },
+        {
+          "id": "deliverables-office-and-views",
+          "title": "Deliverables, Pill Office, PDF & Views",
+          "items": [
+            {
+              "id": "deliverables-library-pages-and-autosave-squash",
+              "title": "Full Deliverables library, agent Pages, and squashed autosaves",
+              "description": "Lists agents' Pages inside Deliverables with hub-backed paged search, horizontal kind filters, and Load more paging, refreshes the Deliverables core layout and keeps deliverables mounted across Expand and Back, collapses consecutive autosave edits into one clean revision, refines pinned Deliverable framing with a Try again and Download card when an image fails to load, and hides empty More menus."
+            },
+            {
+              "id": "git-forge-pull-request-deliverables",
+              "title": "Redesigned GitHub, GitLab, and Forgejo Pull Request cards",
+              "description": "Captures pull requests and merge requests as revisioned visual Deliverable cards with a changed-files treemap, radial CI checks ring, reviewer avatars, visual revision compare, one-click refresh, and direct Approve, Request changes, and Merge actions bound to the exact commit reviewed, settling linked Asks automatically without waking idle threads."
+            },
+            {
+              "id": "word-track-changes-comments-and-pill-docs",
+              "title": "Word track changes, margin comments, and Pill Docs editing polish",
+              "description": "Adds native Word (.docx) track changes and margin comments support to Pill Office so agents can inspect tracked revisions and comments, propose tracked edits with author attribution, accept or reject revisions, and add, reply to, resolve, or delete Word margin comments while preserving full Word compatibility. Pill Docs also adds accurate bulleted and numbered list markers, full right-to-left editing and table direction parity, reliable save ordering, Undo past empty replacements, and clean Escape handling."
+            },
+            {
+              "id": "desktop-pdf-selection-forms-and-fonts",
+              "title": "Smoother desktop PDF text selection, reliable forms, and updated fonts",
+              "description": "Upgrades desktop mouse and trackpad PDF text selection so dragging across lines and columns feels predictable, ensures your newest typed form field entry always wins and flushes cleanly when switching tabs or downloading a conflict copy, reports unsaved status accurately, and ships unmodified upstream Liberation, Carlito, and Caladea PDF fonts with expanded Unicode and Hebrew coverage."
+            },
+            {
+              "id": "deliverable-transitions-file-views-and-spreadsheets",
+              "title": "Fluid Deliverable transitions, file-path Views, and Views keyboard focus",
+              "description": "Deliverables morph smoothly between the Side Panel, Full screen, and Compare, and phones and iPads let you pull full-screen files downward with one finger to return them to their card. Agents can publish Views directly from local file paths with optional SHA-256 verification, visible keyboard focus rings are restored across 16 Built-In Views, spreadsheets keep your scroll position right after pressing Escape to close a cell editor, and phone Office toolbars and long-filename Retry rows are refined."
+            }
+          ]
+        },
+        {
+          "id": "integrations-and-vault-leases",
+          "title": "Integrations, Channels & Secret Leases",
+          "items": [
+            {
+              "id": "new-builtin-integrations-v1-0-1",
+              "title": "Microsoft 365, Jira and Confluence, Canva, Miro, Calendly, Zoom, BambooHR, and Google Analytics",
+              "description": "Adds built-in Microsoft 365 (Outlook mail and calendar, contacts, OneDrive, Excel, OneNote, To Do, plus Teams and SharePoint on work or school accounts), restores Jira and Confluence through Atlassian's official hosted MCP with zero-config OAuth 2.1 browser sign-in, and adds Canva, Miro, Calendly, Zoom, BambooHR with strict company-subdomain pinning, and Google Analytics and Search Console via your own Google Desktop client."
+            },
+            {
+              "id": "eight-browser-oauth-upgrades-and-large-mcp",
+              "title": "One-click browser sign-in for eight integrations and 8 MiB Remote MCP fix",
+              "description": "Restores PostHog (including its Read-only permission level), Datadog, Neon, Todoist, and Stripe with hosted browser sign-in and upgrades Linear, Sentry, and Supabase to official browser OAuth flows with strict permission enforcement. Raises the Remote MCP response limit to 8 MiB and bounds health checks so Linear and other hosted integrations with large tool catalogs finish sign-in and tool discovery cleanly."
+            },
+            {
+              "id": "setup-guides-three-state-status-and-health-facts",
+              "title": "Plain-English permissions, inline setup guides, three-state statuses, and structured Health facts",
+              "description": "Explains what each integration permission level lets agents do in plain words instead of raw scopes, adds a consistent inline setup guide panel to every integration connect sheet and detail page with expandable steps and copyable redirect addresses, standardizes integration status into Connected, Needs attention, and Disconnected under an Added tab with details in subtitles and tooltips, and replaces prose status lines with scannable Health, Sign-in, Auto-lock, and One-time access facts."
+            },
+            {
+              "id": "secret-leases-oauth-resilience-and-channels",
+              "title": "Bitwarden and OpenBao secret leases, OAuth resilience, and channel recovery",
+              "description": "Supports host-bound single-item secret leases from Bitwarden and OpenBao with per-lease Inbox unlock, connected-at-rest status, automatic expiry cleanup, and one-tap Lock or Revoke. Keeps OAuth renewals connected when providers omit blank scopes, explains post-approval OAuth failures in plain language, decouples slow sign-in finishes so canceled flows never overwrite newer ones, shows Unlisted connections with routine-aware Disconnect confirmations, adds one-tap Run on the hub recovery for moved channels, fixes Telegram sign-in waits, scrubs personal targets from action labels, and updates Cloudflare and Dia Browser."
+            }
+          ]
+        },
+        {
+          "id": "interface-sync-and-cross-surface",
+          "title": "Interface, Sync & Cross-Surface Polish",
+          "items": [
+            {
+              "id": "refreshed-settings-and-navigation-motion",
+              "title": "Refreshed Settings experience, subtle navigation motion, and non-Hive model selection",
+              "description": "Redesigns Settings layout, navigation, and search across desktop, iPad, and phone, adds subtle navigation and view-switch motion across devices alongside prompt-to-top streaming scroll polish, and supports picking a model directly on non-Hive threads."
+            },
+            {
+              "id": "chunked-sync-storage-and-reconnect-resilience",
+              "title": "Chunked web and PWA sync storage and reconnect resilience",
+              "description": "Saves and reads local sync data in smaller chunks on web and PWA to stop mobile browser memory crashes on busy workspaces, keeps local job copies bounded and loaded on demand per thread, preserves open threads and Settings rows across reconnects without flashing blank, keeps rapid Place or sandbox picks from snapping back, and never blanks the screen or wipes local data if a secondary local read fails."
+            },
+            {
+              "id": "root-bounded-phone-back-swipe-and-search",
+              "title": "Root-bounded phone Back, 60/120fps swipe-back, and refined Command Palette",
+              "description": "Bounds phone Back navigation inside each top-level section (returning to the originating thread on missing-machine links), delivers smooth 60/120fps swipe-back with jerk-free scroll restoration, removes redundant Back buttons, folds short-wide phone Deliverable headers into a compact 44px bar, and refines Search into a flat panel with named Settle idle threads targets, deduplicated Settings, and eight quick actions on open."
+            },
+            {
+              "id": "rtl-high-contrast-touch-and-file-polish",
+              "title": "Right-to-left polish, High Contrast mode, and touch, stylus, and file fixes",
+              "description": "Expands right-to-left layout, directional chevrons, and mixed-script alignment across Inbox, Asks, Notices, Queue, Wiki, Board, Hive, Assistant, Usage, and Roles; improves High Contrast mode legibility for active items, Search, Setup Guide, and Built-In Views; separates stylus and mouse context menus from resting palms and finger selection; stops iPad composer Review sheets from reopening the keyboard on close; clamps PWA viewport heights; refines sidebar rows, split-pane drags, multi-window drafts, scrollable Discussion briefs, and group chat spacing; and preserves accurate filenames, UTF-16 diffs, and CAD previews across devices."
+            }
+          ]
+        },
+        {
+          "id": "places-harnesses-vms-and-security",
+          "title": "Places, Harnesses, Isolated VMs & Security",
+          "items": [
+            {
+              "id": "folder-access-macos-node-and-port-fallback",
+              "title": "Folder access controls, macOS Pill Node polish, and automatic port fallback",
+              "description": "Adds workspace, per-machine, and per-project Folder access controls under Settings, Places, and project Folders with agent folder browsing, enforced right at the machine boundary. Updates macOS Pill Node with Hardened Runtime support, dynamic host-app permission guidance, app icon, and clearer macOS permission prompt wording, allows GitHub search terms starting with a forward slash from sandboxes and remote machines, and picks a free local engine port automatically if port 27811 is already in use."
+            },
+            {
+              "id": "persistent-vms-restart-safe-jobs-and-sandboxes",
+              "title": "Persistent Isolated VM sessions, restart-safe machine jobs, and faster Cloud Sandboxes",
+              "description": "Persists OpenCode, Muse Code, Antigravity, and Codex Security on-disk sessions across Isolated VM sleeps, stops, and replacements (scrubbing credentials first), automatically downloads newer ARM64 and x86-64 guest images on node update with guest-kernel read-only share mounts and macOS append fixes, and cancels in-progress VM boots immediately on stop. Running machine jobs now survive Pill Hub restarts with a 10-second graceful stop window, paused or disabled places are never assigned turns, parallel Cloud Sandbox seeding stalls and provider failover deadlocks are resolved with failover count badges, and kept-sandbox follow-up jobs run concurrently without waiting behind fresh sandbox caps."
+            },
+            {
+              "id": "updated-harnesses-lower-memory-and-hive-coordination",
+              "title": "Updated harnesses, lower hub memory, and steadier Hive coordination",
+              "description": "Updates built-in harnesses (Codex, Muse Code, Antigravity CLI, and Claude Code) with 1 GiB bundle installs, auto-approved plain Codex workspace reads in trusted worktrees, Codex outside-folder edit prompts under Ask before commands, Muse workspace MCP trust, per-harness session isolation, and immediate session retirement on unsupported file or media types across harnesses. Eliminates large hub memory spikes, speeds up Usage, Rhythm, and item listing with indexed scans, coalesces rapid Hive check-ins and routes item updates directly to claiming or owning threads, cleans up queues, resources, and idle sandboxes on project archive, lets agents view and save wiki images, and supports wildcard patterns in wiki watch paths."
+            },
+            {
+              "id": "security-memory-redaction-and-hardening",
+              "title": "Memory login redaction, security hardening, and stricter confinement",
+              "description": "Automatically redacts passwords and logins from Memory titles, search indexes, transcripts, and previously stored sessions in the background; serves hosted downloads from dedicated dl.pillusercontent.com; enforces stronger ImageMagick and macOS Seatbelt sandboxing policies, channel rule and edit/unsend walls, owner direct-instruction authority, moved-thread server confinement, local hub socket device authentication, and sealed compartment boundaries; closes an OAuth PKCE permission-lowering race and narrows remote MCP scopes; hardens sign-in revocation, per-hub spend and login limits, attachment checks, symlink-safe sandbox packing, and ZIP file-type checks; and keeps Codex remote feature-gate telemetry disabled."
+            },
+            {
+              "id": "vault-encryption-format-upgrade-note",
+              "title": "Important upgrade note: Vault encryption format and downgrade compatibility",
+              "description": "Vault items saved or updated on Pill 1.0.1 use a new padded encryption format for stronger privacy and cannot be read if you downgrade back to Pill 1.0.0. Automatic rollback within the 20-second startup probation window remains safe, and if you ever downgrade manually past probation, items saved on 1.0.1 will stay unreadable until you update back to 1.0.1 or newer."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.0",
       "released_at": "2026-12-24",
       "title": "Welcome to Pill v1.0",

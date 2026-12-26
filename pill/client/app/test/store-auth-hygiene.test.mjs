@@ -46,9 +46,10 @@ test("no warning that a provider may suspend an account", () => {
 test("the phone app never reloads itself into a newer app: Update ready and the reload on coming back are the web's", () => {
   const update = read("shell/Update.tsx");
   const body = update.slice(update.indexOf("export async function reloadIfIdle"));
-  assert.match(body.slice(0, body.indexOf("const target")), /if \(isConnectOnly\(\)\) return false;/);
-  assert.match(update, /const ready = \(\) => \(isConnectOnly\(\) \? null : /);
-  assert.match(read("shell/Updating.tsx"), /s\.waiting === 0 && !isConnectOnly\(\) && !holdNow/);
+  assert.match(body.slice(0, body.indexOf("const target")), /if \(screensComeWithApp\(\)\) return false;/);
+  assert.match(update, /const ready = \(\) => \(screensComeWithApp\(\) \? null : /);
+  assert.match(read("shell/Updating.tsx"), /s\.waiting === 0 && !screensComeWithApp\(\) && !holdNow/);
+  assert.match(read("platform/index.ts"), /export function screensComeWithApp[^}]*return isConnectOnly\(kind\) \|\| /, "the phone app always, and the desktop app connected to another device");
 });
 
 test("the built app (what ships in the phone's bundle) names neither internal endpoint", (t) => {

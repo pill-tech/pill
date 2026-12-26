@@ -126,7 +126,7 @@ test("folder access is set for the workspace, a machine that is offline, a proje
 });
 
 test("a hub that does not say the part draws none of it", { skip: !process.env.CHROME && "CHROME is not set", timeout: 180_000 }, async (t) => {
-  const app = await appOn("sent_folder_machines", t);
+  const app = await appOn("-folder_access_policy", t);
   try {
     const { home, cobalt } = app.world.remote;
     await places(app, "File access", "file-access");

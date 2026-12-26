@@ -160,7 +160,7 @@ test("Wiki 5: a 200px column in the margin from 1520px of the Wiki's pane, the r
   // At a 1440px window the pane is at most 1440 less the sidebar: the menu.
   assert.equal(W.wikiLayout(1440).tocColumn, false);
   // The column sits between two equal margins in both cases, so the margin's column coming or going moves nothing.
-  has(rule(".wk .wk-read"), "grid-template-columns", "minmax(0,1fr) minmax(0,min(100%,var(--u-read))) minmax(0,1fr)");
+  has(rule(".wk .wk-read"), "grid-template-columns", "minmax(0,1fr) minmax(0,min(100%,var(--u-read-col))) minmax(0,1fr)");
   has(rule(".wk .wk-read>:not(.wk-toc)"), "grid-column", "2");
   has(rule(".wk .wk-toc"), "display", "none");
   const wide = rule(".wk .wk-toc", block("@container wiki (min-width:1520px)"));

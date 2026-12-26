@@ -1,3 +1,75 @@
+// The page's look before anything is painted (wiki design/appearance-and-theming): the mode this device keeps, and the
+// Appearance choices as the app last drew them (`pill.appearance.boot`, written by src/appearance/apply.ts), so a
+// reload or a window popped out opens in the member's own palette, size and typeface, never in Pill Default first. Here,
+// not in the app, as this script stands in the head and holds the parser: there is no body to paint until it has run. The app draws the same again as it
+// starts. What is kept is read as untrusted: a name or a value of any other shape is left out, a snapshot that does not
+// read is no snapshot, and nothing here can keep the app from starting.
+(function () {
+  try {
+    var root = document.documentElement;
+    if (!root || typeof root.setAttribute !== "function") return;
+    // As src/theme.ts and src/themeChoice.ts resolve it.
+    var asked = new URLSearchParams(location.search).get("mode");
+    var kept = localStorage.getItem("pill.theme");
+    var light = kept === "light" || (kept === "system" && window.matchMedia("(prefers-color-scheme: light)").matches);
+    var mode = asked === "paper" || asked === "ink" ? asked : light ? "paper" : "ink";
+    root.setAttribute("data-mode", mode);
+
+    var text = localStorage.getItem("pill.appearance.boot");
+    var boot = text ? JSON.parse(text) : null;
+    var ground = mode === "paper" ? "#f4f4f1" : "#121311";
+    if (boot && boot.v === 1) {
+      var each = function (o, f) {
+        if (o && typeof o === "object") for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k) && typeof o[k] === "string") f(k, o[k]);
+      };
+      each(boot.attrs, function (k, v) {
+        if (/^data-u-(look|theme|accent|font|font-read|font-code|sized|density|width|motion)$/.test(k) && /^[a-z0-9_-]{0,32}$/.test(v)) root.setAttribute(k, v);
+      });
+      each(boot.vars, function (k, v) {
+        if (/^--u-(read-|mono-)?scale$/.test(k) && /^[01](\.\d{1,2})?$/.test(v)) root.style.setProperty(k, v);
+      });
+      if (boot.look) {
+        // The same sheet as src/appearance/sheet.ts writes: its selectors, and the values it may hold.
+        var at = 'html[data-u-look][data-u-look]';
+        var where = {
+          dark: at + ':not([data-mode="paper"]),' + at + ' .pd[data-mode="ink"]',
+          light: at + '[data-mode="paper"],' + at + ' .pd[data-mode="paper"]',
+        };
+        var css = "";
+        ["dark", "light"].forEach(function (shade) {
+          var said = [];
+          each(boot.look[shade], function (k, v) {
+            if (/^--(u-[a-z0-9-]+|u\d|a\d{1,2})$/.test(k) && (/^#[0-9a-f]{6}$/i.test(v) || /^rgb\(\d{1,3} \d{1,3} \d{1,3} \/ [\d.]{1,5}\)$/.test(v) || /^\d{1,3}%$/.test(v))) said.push(k + ":" + v);
+          });
+          css += where[shade] + "{" + said.join(";") + "}";
+        });
+        var sheet = document.createElement("style");
+        sheet.id = "pill-appearance";
+        sheet.textContent = css;
+        document.head.append(sheet);
+        var own = (boot.look[mode === "paper" ? "light" : "dark"] || {})["--u-ground"];
+        if (/^#[0-9a-f]{6}$/i.test(own)) ground = own;
+      }
+      // The interface's typeface asked for now, not once a word is styled in it: a reload then never swaps faces.
+      var files = { inter: "Inter-latin", atkinson: "AtkinsonHyperlegibleNext-latin" };
+      var face = (boot.attrs || {})["data-u-font"];
+      if (typeof face === "string" && Object.prototype.hasOwnProperty.call(files, face)) {
+        var link = document.createElement("link");
+        link.rel = "preload";
+        link.as = "font";
+        link.type = "font/woff2";
+        link.crossOrigin = "anonymous";
+        link.href = "/fonts/" + files[face] + ".woff2";
+        document.head.append(link);
+      }
+    }
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", ground);
+  } catch (e) {
+    /* no storage, or a page of another kind: the app draws its own as it starts */
+  }
+})();
+
 // The boot loader's guard (itm_01MACRDDR8JYGK0AKM3ZZND03Z): a classic script `index.html` runs before the app's module,
 // never inline (the page's Content-Security-Policy allows `script-src 'self'` alone). Until `main.tsx` has run (its
 // module and every module it imports evaluated, which then calls `__pillBootGuard.off()`), a failure of the app's own
@@ -13,6 +85,7 @@
 (function () {
   var KEY = "pill.boot-reload";
   var on = true;
+  var running = false;
 
   function off() {
     if (!on) return;
@@ -52,6 +125,16 @@
     } catch (e) {
       /* no session storage: said below, with no reload in a loop */
     }
+    if (document.getElementById("root")) say();
+    // This script runs in the head, so a failure may come before the page's body is read: said once it is. By then the
+    // app may have started after all (a preload that failed, fetched again): the page is its own then.
+    else
+      document.addEventListener("DOMContentLoaded", function () {
+        if (!running) say();
+      });
+  }
+
+  function say() {
     var root = document.getElementById("root");
     if (!root) return;
     var boot = document.createElement("div");
@@ -90,5 +173,10 @@
   }
 
   window.addEventListener("error", onError, true);
-  window.__pillBootGuard = { off: off };
+  window.__pillBootGuard = {
+    off: function () {
+      running = true;
+      off();
+    },
+  };
 })();

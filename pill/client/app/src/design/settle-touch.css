@@ -80,7 +80,10 @@
    lit row takes, so lit it would sink into the row. There it takes the tray's own step (`--control`, as Snooze beside it
    and never `--u-control`, Light's page colour), and goes back as the row's light does. */
 .bd .app li:is([data-sw=move],[data-sw=open])>.ar.ar .rt.rt{background:var(--control)}
-.bd .app li[data-sw=close]>.ar.ar .rt.rt{transition:background-color .22s ease-out}
+/* So does the letter of a project with no icon, on the wide Inbox's row and on the phone's first line alike: the step a
+   hovered, picked, swept or open row's letter takes (asks-focus.css, mobile-inbox.css). */
+.bd .app li:is([data-sw=move],[data-sw=open])>:is(.ar,.mbi-m)>:is(.akr-pi,.mbi-pi)>.pic.ltr{background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}
+.bd .app li[data-sw=close]>.ar.ar .rt.rt,.bd .app li[data-sw=close]>:is(.ar,.mbi-m)>:is(.akr-pi,.mbi-pi)>.pic.ltr{transition:background-color .22s ease-out}
 /* A secret ask's key, inline in that block: the gap and the centring the flex box gave it at rest. */
 .bd .app li[data-sw]>.ar.ar .mbi-why>.akr-key{margin-inline-end:6px;vertical-align:-3px}
 /* The phone Inbox's rows stand inside the screen's gutters: lit, the band runs over both to the screen's edges, as Agent
@@ -192,7 +195,7 @@ html[data-u-at="phone"] .sw-sheet.u-sheet.u-sheet-in{max-height:min(75dvh,calc(v
 }
 
 @media (prefers-reduced-motion:reduce){
-  .bd li[data-sw],.bd li[data-sw]>:is(.row,.ar,.rtr,.htr),.bd li[data-sw]>.ra.ra.ra,.bd .app li[data-sw=close]>.ar.ar .rt.rt,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]+li.akr:not([data-sw=move],[data-sw=open])::before{transition:none}
+  .bd li[data-sw],.bd li[data-sw]>:is(.row,.ar,.rtr,.htr),.bd li[data-sw]>.ra.ra.ra,.bd .app li[data-sw=close]>.ar.ar .rt.rt,.bd .app li[data-sw=close]>:is(.ar,.mbi-m)>:is(.akr-pi,.mbi-pi)>.pic.ltr,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]::before,.bd .app:not(.phn,.phn *) ul.al.akrl>li.akr[data-sw=close]+li.akr:not([data-sw=move],[data-sw=open])::before{transition:none}
 }
 
 /* Wherever the pointer is a finger (an iPad's too): the rows and the swiped row's tiles are 44px targets. */

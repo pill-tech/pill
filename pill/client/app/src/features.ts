@@ -7,6 +7,7 @@
 
 import { historyOfferedBy } from "./asks/historyOffered";
 import { outwardDraftsOfferedBy } from "./asks/outwardDraftOffered";
+import { noticeRefOfferedBy } from "./attach/noticeRef";
 import { capsulesSaidBy } from "./craft/which";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
@@ -23,6 +24,7 @@ export const PRODUCT_FEATURE_IDS = [
   "capsules",
   "sent_folder_machines",
   "macos_native_permissions",
+  "sandbox_capacity_limits",
   "folder_access_policy",
   "deliverables_full_list",
   "pill_link_cards",
@@ -49,12 +51,14 @@ export const PRODUCT_FEATURE_IDS = [
   "synced_drafts",
   "composer_superpowers",
   "stock_view_updates",
+  "routines_ux_v2",
   "answered_ask_parts",
   "onboarding_flow",
   "oauth_loopback_capture",
   "onboarding_memory_import",
   "deliverable_signature_status",
   "onboarding_permissions",
+  "onboarding_join",
   "settings_search_ask_agent",
   "deliverable_image_compare_slider",
   "deliverable_thread_stepper",
@@ -84,3 +88,6 @@ capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
 // And those that tell the Terminal's screen from a thread's Terminal drawer.
 terminalOfferedBy(() => hasFeature("terminal"));
+// And whether a message may name a notice: a feature of the frames, not a part of the app (`@pill/sync` `NOTICE_REF`).
+export const NOTICE_REF_FEATURE = "notice_ref";
+noticeRefOfferedBy(() => status()?.features?.includes(NOTICE_REF_FEATURE) === true);

@@ -28,8 +28,11 @@ export interface Got {
 interface StandIn {
   cards: Map<string, Got>;
   relay: boolean;
-  /** The terms of shares' approval asks, by ask, as `cards.approval` says them. */
+  /** The terms of shares' approval asks, by ask, as `cards.approval` says them, with `card_known` and `used` among them (or a
+   *  promise of them, or of a refusal). */
   approvals: Map<string, unknown>;
+  /** The cards whose files were let go after they expired, which the hub draws no more. */
+  released: Set<string>;
   /** The threads each card may be drawn in (PC-3b), as the hub's `cards::app::shown_in` holds them; none: any. */
   shownIn: Map<string, string[]>;
   /** The actions the stand-in's mini-apps posted, newest last (with the thread they were drawn in): what the tests read. */
@@ -40,7 +43,7 @@ let standIn: StandIn | null = null;
 const [standIns, setStandIns] = createSignal(0, { ownedWrite: true });
 
 /** Puts in (or takes out) stand-in cards: `{ cards: [{ card, content }], relay }`. The tests' and screenshots' only. */
-export function standInCards(s: { cards?: Array<{ card: unknown; content?: unknown }>; relay?: boolean; shownIn?: Record<string, string[]>; approvals?: Record<string, unknown> } | null): void {
+export function standInCards(s: { cards?: Array<{ card: unknown; content?: unknown }>; relay?: boolean; shownIn?: Record<string, string[]>; approvals?: Record<string, unknown>; released?: string[] } | null): void {
   if (!s) {
     standIn = null;
   } else {
@@ -49,7 +52,7 @@ export function standInCards(s: { cards?: Array<{ card: unknown; content?: unkno
       const view = readView(c.card);
       if (view) cards.set(view.id, { view, content: readContent(c.content) });
     }
-    standIn = { cards, relay: s.relay !== false, actions: [], shownIn: new Map(Object.entries(s.shownIn ?? {})), approvals: new Map(Object.entries(s.approvals ?? {})) };
+    standIn = { cards, relay: s.relay !== false, actions: [], shownIn: new Map(Object.entries(s.shownIn ?? {})), approvals: new Map(Object.entries(s.approvals ?? {})), released: new Set(s.released ?? []) };
   }
   kept.clear();
   passed.clear();
@@ -110,6 +113,7 @@ export function getCard(id: string, version = 0): Promise<Got> {
     if (standIn) {
       const s = standIn.cards.get(id);
       if (!s) throw new Error(`${id} names no card`);
+      if (standIn.released.has(id)) throw new Error(`${id} expired, files let go`);
       return s;
     }
     const a = (await read("cards.get", { card: id })) as Record<string, unknown>;
@@ -142,6 +146,7 @@ export function readCardIn(id: string, thread: string, opts: { fresh?: boolean; 
       if (!s) throw new Error(`${id} names no card`);
       const only = standIn.shownIn.get(id);
       if (only && !only.includes(thread)) throw new Error(`${id} is no card of this thread`);
+      if (standIn.released.has(id)) throw new Error(`${id} expired, files let go`);
       return s;
     }
     const a = (await read("cards.get", { card: id, thread })) as Record<string, unknown>;
@@ -168,12 +173,16 @@ export function forgetThread(thread: string): void {
   for (const key of [...passed]) if (key.split("\u0000")[1] === thread) passed.delete(key);
 }
 
-/** Why a thread's card is not drawn, in a few words: not this thread's, gone, the line down, or a failure. */
+/** A card past its end whose files the hub let go to make room (`cards::app::page_gone`): there is nothing to load again. */
+export const FILES_RELEASED = "Expired \u00b7 files removed";
+
+/** Why a card is not drawn, in a few words: not this thread's, gone, its files let go, the line down, or a failure. */
 export function whyNotDrawn(e: unknown): string {
   const words = String((e as Error)?.message ?? e ?? "");
   if (lineDown(e)) return "Offline";
   if (/no card of this thread/.test(words)) return "Not a card of this thread";
   if (/names no card/.test(words)) return "This card is no longer kept";
+  if (/^crd_[0-9A-HJKMNP-TV-Z]{26} expired, files let go$/.test(words)) return FILES_RELEASED;
   return "Couldn't load this card";
 }
 
@@ -254,8 +263,12 @@ export const drawsCardApproval = (part: unknown): boolean => isCardApprovalPart(
 /** A share's approval as the hub keeps it: its link's terms (null: kept before they were). Refused for any other ask. */
 export async function shareTerms(ask: string): Promise<ShareTerms | null> {
   if (cardsOff()) return refused();
-  if (standIn?.approvals.has(ask)) return readTerms(standIn.approvals.get(ask));
-  return readTerms(((await read("cards.approval", { ask })) as Record<string, unknown>).terms);
+  if (standIn?.approvals.has(ask)) {
+    const said = (await standIn.approvals.get(ask)) as Record<string, unknown> | null;
+    return readTerms(said, said ?? {});
+  }
+  const said = (await read("cards.approval", { ask })) as Record<string, unknown>;
+  return readTerms(said.terms, said);
 }
 
 /**

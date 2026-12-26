@@ -179,7 +179,7 @@ test("Composer: a new discussion carrying parts opens at once only where words a
   assert.ok(waitAt > branchAt, "the wait for the hub's word stays for a Home thread not known to be set up");
   // Only a model the member picked counts: the one last used is sent too (`says()`), but may be set up no more (#63340).
   // So it reads `choice()`, what was picked, never what is shown: that takes the default model once a place is picked.
-  assert.match(composer, /const named = Object\.keys\(createdOn\(choice\(\), picked\(\), inProject\(\)\)\)\.length > 0;\n\s+const atOnce = !!\(props\.project \|\| about \|\| named \|\| hub\.setup\(\)\.ready === true\);/);
+  assert.match(composer, /const named = Object\.keys\(createdOn\(choice\(\), picked\(\), inProject\(\)\)\)\.length > 0;\n\s+const atOnce = !!\(props\.project \|\| named \|\| hub\.setup\(\)\.ready === true\);/);
   // Drawn with what it carries, then sent right behind thread.create, before the composer clears and the thread opens.
   // Sent, then drawn in the same beat knowing the command's id (residual B: its queued row is known by it), then opened.
   const sentAt = branch.indexOf('const sent = p.send("thread.send_attached", sendArgs(id, body, x.notes, x.refs, false, tagged as unknown as Json[], inline));');
@@ -213,9 +213,9 @@ test("Composer: every explicit refusal rolls back to the draft, whole, and a thr
   // Whether the thread goes is settled before anything is put back or the screen moves (#31985 minor 3).
   assert.ok(rb.indexOf("removeEmptyThread(id, refused)") < rb.indexOf("keepDraft(key, typed);"), "decided first");
   assert.ok(rb.indexOf("removeEmptyThread(id, refused)") < rb.indexOf("go(from, { replace: true });"), "before the screen goes back");
-  // Review 1 P2-1: the ask or brief Send let go comes back, set after go() (Solid 2.0), only on that project's New and
-  // only while no other ask or brief was opened there since.
-  assert.match(rb, /if \(back\) go\(from, \{ replace: true \}\);[\s\S]*const now = back \? from : place\(\);\n\s+if \(now\.screen\.kind === "new" && \(now\.project \?\? null\) === project && !attached\(\) && !brief\(\)\) \{\n\s+if \(about\) setAttached\(\{ ask: str\(about\.id\), project \}\);\n\s+else if \(b\) setBrief\(b\);/);
+  // Review 1 P2-1: the brief Send let go comes back, set after go() (Solid 2.0), only on that project's New and
+  // only while no other brief was opened there since.
+  assert.match(rb, /if \(back\) go\(from, \{ replace: true \}\);[\s\S]*const now = back \? from : place\(\);\n\s+if \(now\.screen\.kind === "new" && \(now\.project \?\? null\) === project && b && !brief\(\)\) setBrief\(b\);/);
   assert.ok(rb.indexOf("go(from, { replace: true });") < rb.indexOf("setBrief(b);"), "after go()");
   // A late refusal never removes a thread that holds anything else by now (residual C): `untouched` first.
   assert.match(composer, /const removeEmptyThread = \(tid: string, refused: \{ pending\?: string; cmd\?: string \} = \{\}\): boolean => \{[\s\S]*?row = p\.row\("thread", tid\);[\s\S]*?if \(!untouched\(tid, row, refused\)\) return false;\n\s+if \(outgoing\(\)\.some\(\(i\) => i\.thread === tid\)\) return false;\n\s+void p\.send\("thread\.remove", \{ thread: tid, only_if_empty: true \}\)\.answer\.catch\(\(\) => \{\}\);\n\s+return true;\n\s+\};/);
@@ -240,7 +240,7 @@ test("Composer: the project is read once, at Send; nothing answered later reads 
   const after = send.slice(send.indexOf("const project = props.project ?? null;") + 40);
   assert.deepEqual(after.match(/props\.project/g), ["props.project"], "only notePendingCreate's, at Send");
   assert.match(after, /notePendingCreate\(id, \{ project: props\.project \?\? null \}\);/);
-  for (const use of ["go({ project, screen: { kind: \"thread\", id } }", "previewAttached(body, x.notes, x.refs, !!project)", "(now.project ?? null) === project", "setAttached({ ask: str(about.id), project })"])
+  for (const use of ["go({ project, screen: { kind: \"thread\", id } }", "previewAttached(body, x.notes, x.refs, !!project)", "(now.project ?? null) === project", "&& b && !brief()) setBrief(b);"])
     assert.ok(after.includes(use), use);
   assert.equal(after.match(/inProject: !!project, isAssistant, receiver: id/g)?.length, 2, "both refusals, optimistic and waited for");
   // Send while uploading takes its own snapshot: its dispatch creates the thread and never reads the prop.

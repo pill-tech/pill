@@ -526,16 +526,15 @@ async fn the_full_surface_lists_every_tool_and_no_tool_find_or_tool_run() {
     assert!(!names.contains(&TOOL_FIND) && !names.contains(&TOOL_RUN), "{names:?}");
     // Its tier's tools, and a sandbox's own (`sandbox_preview`,
     // `sandbox_destroy`), offered to every thread but a contact's.
-    // But a pull request card's two, which this hub, of the Stable track,
-    // does not offer (`Config::withheld_tools`), the card tools, for it does
-    // not say its cards are on (`WayIn::cards_enabled`), the snippet tools,
-    // for it does not offer synced snippets
-    // (`Catalog::without_synced_snippets`), `secret_store`, for it does
-    // not offer agents' vault writes (`Catalog::without_agent_vault_writes`),
-    // and the three of live subscriptions
-    // (`Catalog::without_integration_subscriptions`).
-    let withheld = pill_hub::integrations::git_forge::TOOLS;
-    assert!(withheld.iter().all(|tool| !names.contains(tool)), "{names:?}");
+    // A pull request card's two are among them, on this hub of the Stable
+    // track; but not the card tools, for it does not say its cards are on
+    // (`WayIn::cards_enabled`), the snippet tools, for it does not offer
+    // synced snippets (`Catalog::without_synced_snippets`), `secret_store`,
+    // for it does not offer agents' vault writes
+    // (`Catalog::without_agent_vault_writes`), nor the three of live
+    // subscriptions (`Catalog::without_integration_subscriptions`).
+    let forge = pill_hub::integrations::git_forge::TOOLS;
+    assert!(forge.iter().all(|tool| names.contains(tool)), "{names:?}");
     let cards = pill_hub::cards::TOOLS;
     assert!(cards.iter().all(|card| pill_hub::tools::WORKER_TOOLS.contains(card) && !names.contains(card)), "{names:?}");
     assert!(!names.contains(&pill_hub::vault_store::TOOL), "{names:?}");
@@ -543,7 +542,7 @@ async fn the_full_surface_lists_every_tool_and_no_tool_find_or_tool_run() {
     assert!(snippets.iter().all(|snippet| pill_hub::tools::WORKER_TOOLS.contains(snippet) && !names.contains(snippet)), "{names:?}");
     let live = pill_hub::integrations::subscriptions::TOOLS;
     assert!(live.iter().all(|tool| pill_hub::tools::WORKER_TOOLS.contains(tool) && !names.contains(tool)), "{names:?}");
-    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - withheld.len() - cards.len() - snippets.len() - live.len() - 1 + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
+    assert_eq!(names.len(), pill_hub::tools::WORKER_TOOLS.len() - cards.len() - snippets.len() - live.len() - 1 + pill_hub::tools::sandbox_read_tools().len(), "{names:?}");
     for (n, tool) in [TOOL_FIND, TOOL_RUN].into_iter().enumerate() {
         let why = call(&mut w, &format!("meta-{n}"), &tid, tool, json!({ "query": "wiki", "name": "wiki_index" })).await.unwrap_err();
         assert!(why.contains("is not one of this thread's tools"), "{tool}: {why}");

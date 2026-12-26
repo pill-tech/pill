@@ -44,13 +44,13 @@ const has = (decls, prop, value) => assert.match(decls, new RegExp(`(^|;)\\s*${p
 
 test("Wiki 1: one 760px column, centred in what the list leaves, filling it when narrower; Edit in the same column", () => {
   const both = rule(wikiCss, ".wk .wk-doc,.wk .wk-ed");
-  has(both, "max-width", "var(--u-read)");
+  has(both, "max-width", "var(--u-read-col)");
   has(both, "margin-inline", "auto");
   has(both, "width", "100%");
   has(both, "min-width", "0");
   assert.doesNotMatch(wikiCss, /max-width:720px/);
   // The edge: half of what the list and the column leave, never under the gutter, on the screen's own container.
-  assert.match(wikiCss, /\n\.wk\{--wk-nav:264px;--wk-edge:max\(var\(--u-gutter\),calc\(\(100cqi - var\(--wk-nav\) - var\(--u-read\)\) \/ 2\)\)\}/);
+  assert.match(wikiCss, /\n\.wk\{--wk-nav:264px;--wk-edge:max\(var\(--u-gutter\),calc\(\(100cqi - var\(--wk-nav\) - var\(--u-read-col\)\) \/ 2\)\)\}/);
   assert.match(wikiCss, /@supports \(width:round\(down,1px,1px\)\)\{\s*\.wk\{--wk-edge:max\(var\(--u-gutter\),round\(down,/);
   has(rule(wikiCss, ".wk .wk-app"), "grid-template-columns", "var(--wk-nav) minmax(0,1fr)");
   // The pane keeps the gutter and the column centres itself in what is left, a scrollbar never taken from it.
@@ -62,6 +62,7 @@ test("Wiki 1: one 760px column, centred in what the list leaves, filling it when
   has(rule(wikiCss, ".wk.wk-ph .wk-pane"), "padding", "0 16px 32px");
   const tokens = read("design/unified.css");
   assert.match(tokens, /--u-read: 760px;/);
+  assert.match(read("appearance/appearance.css"), /:root \{[^}]*--u-read-col: var\(--u-read\);/, "the column is it until the member chooses another reading width");
   assert.match(tokens, /--u-gutter: 16px;/);
 });
 

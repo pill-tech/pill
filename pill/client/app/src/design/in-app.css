@@ -161,6 +161,8 @@ html[data-mode="paper"] {
 .iac-log {
   grid-row: 4;
   min-height: 0;
+  /* Down only: left out, `overflow-x` computes to auto, and anything past a bubble's edge pans the chat sideways. */
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 20px var(--iac-edge) 12px;
@@ -467,10 +469,10 @@ html[data-mode="paper"] {
 }
 
 /* React and Reply, beside a bubble on hover (a mouse only). */
-/* Hidden by visibility, never removed: what the keyboard reaches once the message holds the focus (P2-3). Shown on
-   hover, and for the keyboard's focus alone (`:focus-visible`): Tab onto the message or its React and Reply, and the
-   focus the app hands back from the bar after a key (Escape, a tapback picked by Enter or Space, `focusVisible`). A
-   mouse's click, or a tapback picked with the mouse, never pins them open (m-1, m-b, P2-A). */
+/* With a mouse, hidden by visibility, never removed: what the keyboard reaches once the message holds the focus
+   (P2-3). Shown on hover, and for the keyboard's focus alone (`:focus-visible`): Tab onto the message or its React and
+   Reply, and the focus the app hands back from the bar after a key (Escape, a tapback picked by Enter or Space,
+   `focusVisible`). A mouse's click, or a tapback picked with the mouse, never pins them open (m-1, m-b, P2-A). */
 .iac-acts {
   position: absolute;
   top: 50%;
@@ -505,6 +507,10 @@ html[data-mode="paper"] {
    instead, as a list tints the item the keyboard is on (m3): its bubble and tail take the accessible blue (the
    assistant's) or a deeper one (the member's), its photos dim; a fill, never a ring (no-focus-outline.css). */
 @media (hover: none), (pointer: coarse) {
+  /* Out of the layout too: hidden alone, they still took 64px past the bubble. A finger has the sheet. */
+  .iac-acts {
+    display: none;
+  }
   .iac-run.in .iac-bw:focus-visible .iac-bub {
     background: color-mix(in srgb, var(--iac-blue) 34%, var(--iac-in));
   }

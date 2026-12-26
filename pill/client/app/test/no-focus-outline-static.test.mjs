@@ -2,8 +2,9 @@
 // source, so it runs on every PR with the web lane's unit tests: no-focus-outline.css loads last and takes every ring
 // off, the one on the focused element and each one a sheet draws on another element (a wrapper, the face beside a hidden
 // input, a keyboard-only or highlighted item), named one by one so a state outline stays; no sheet draws a focus ring as
-// a box-shadow; a Page's frame (kit.css), the desktop's startup page, diffs' shadow root and the Android WebView draw
-// none either. The same rules in the page, focused for real, are no-focus-outline.test.mjs.
+// a box-shadow, but in Windows' High Contrast the Turn Scrubber's, the Deliverables and files drawer's filter pills' and
+// that drawer's search field's; a Page's frame (kit.css), the desktop's startup page, diffs' shadow root and the Android
+// WebView draw none either. The same rules in the page, focused for real, are no-focus-outline.test.mjs.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -166,6 +167,29 @@ test("the sheet reader finds a block's last declaration with no `;`, nested rule
   assert.throws(() => declarations(".open{outline:2px solid"), /read whole/, "an unclosed block is said, never read past");
 });
 
+/**
+ * The focus rings a sheet may draw: in Windows' High Contrast, whose colours flatten the fill that says the focus
+ * everywhere else, the Turn Scrubber's (its capsule and its Outline) and those of the Deliverables and files drawer's
+ * filter pills and search field (`.te-assets .te-q`), all in the one sheet, inside the shape and in the system's colours
+ * alone (waves/active #64843). Dark and Light draw none.
+ */
+const SYSTEM_RING = /^inset 0 0 0 \d+px (?:Canvas|CanvasText|ButtonText|ButtonBorder|Highlight|HighlightText)$/;
+const highContrastRing = (sheet, d) =>
+  sheet === "thread/thread-ergonomics.css" && d.ats.some((at) => /^@media \(forced-colors: ?active\)$/.test(at)) && d.value.split(/\s*,\s*/).every((ring) => SYSTEM_RING.test(ring));
+
+test("the High Contrast focus rings allowed are the Turn Scrubber's and the Deliverables and files drawer's filter pills' and search field's: there, inset, in the system's colours", () => {
+  const ok = (css, sheet = "thread/thread-ergonomics.css") => declarations(css).every((d) => highContrastRing(sheet, d));
+  const hc = (value) => `@media (forced-colors:active){.a:focus-visible::before{box-shadow:${value}}}`;
+  assert.ok(ok(hc("inset 0 0 0 2px Highlight")));
+  assert.ok(ok(hc("inset 0 0 0 2px CanvasText,inset 0 0 0 3px Canvas")), "two tones, round a filled mark");
+  assert.ok(ok(hc("inset 0 0 0 2px Highlight,inset 0 0 0 4px HighlightText")), "inside a fill, in its ink");
+  assert.ok(!ok(".a:focus-visible{box-shadow:inset 0 0 0 2px Highlight}"), "never in Dark or Light");
+  assert.ok(!ok("@media (pointer:coarse){.a:focus-visible{box-shadow:inset 0 0 0 2px Highlight}}"), "nor in another query");
+  assert.ok(!ok("@media not (forced-colors:active){.a:focus-visible{box-shadow:inset 0 0 0 2px Highlight}}"), "nor its opposite");
+  assert.ok(!ok(hc("inset 0 0 0 2px Highlight"), "design/unified.css"), "nor another sheet");
+  for (const v of ["0 0 0 2px Highlight", "inset 0 0 0 2px #fff", "inset 0 0 0 2px var(--u-text)", "inset 0 0 0 2px rgb(0 0 0)", "inset 0 0 4px 2px Highlight", "inset 0 0 0 2px Canvas,0 0 0 3px Canvas", "inset 0 0 0 2px Highlight !important"]) assert.ok(!ok(hc(v)), v);
+});
+
 test("guards the override relies on: no other `!important` focus ring, no @layer, no box-shadow focus ring", () => {
   const important = [], layers = [], shadows = [];
   for (const [sheet, css] of SHEETS) {
@@ -177,8 +201,9 @@ test("guards the override relies on: no other `!important` focus ring, no @layer
       // A ring on the focused element is taken off by the global rule at (0,1,0) only while it is not `!important`
       // too: `.x:focus-visible{outline:2px … !important}` at (0,2,0) would win.
       if (/^outline(-width|-style)?$/.test(d.prop) && !zero(d.value) && /!important/i.test(d.value)) important.push(`${sheet}: ${focused[0]} { ${d.prop}: ${d.value} }`);
-      // A ring drawn as a shadow is no outline, so nothing takes it off: none, but the autofill's repaint (a fill).
-      if (d.prop === "box-shadow" && !zero(d.value) && !(sheet === "design/forms.css" && focused.every((s) => /autofill/.test(s)))) shadows.push(`${sheet}: ${focused[0]} { box-shadow: ${d.value} }`);
+      // A ring drawn as a shadow is no outline, so nothing takes it off: none, but the autofill's repaint (a fill) and
+      // the Turn Scrubber's and the drawer's filter pills' and search field's in High Contrast (`highContrastRing`).
+      if (d.prop === "box-shadow" && !zero(d.value) && !(sheet === "design/forms.css" && focused.every((s) => /autofill/.test(s))) && !highContrastRing(sheet, d)) shadows.push(`${sheet}: ${focused[0]} { box-shadow: ${d.value} }`);
     }
   }
   assert.ok(SHEETS.length > 50, `every sheet read: ${SHEETS.length}`);

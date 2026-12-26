@@ -411,6 +411,10 @@ pub enum Msg {
     /// The thread's cloud sandbox could not be made ready: its turn fails
     /// with why, its message still queued.
     SandboxFailed { thread: ThreadId, why: String },
+    /// The workspace's limits let no more cloud sandboxes be awake, and the
+    /// thread's needs to be: its turn waits in the queue for `provider`'s
+    /// room (None: any's), in line under each of `limits`, those found full.
+    SandboxFull { thread: ThreadId, provider: Option<pill_proto::SandboxProviderId>, limits: Vec<Option<pill_proto::SandboxProviderId>>, why: String },
     /// The thread's cloud sandbox is destroyed with a turn open in it (a
     /// member killed it, or removed its provider): the turn ends, failed.
     /// Only `turn`, the one running when it went: never a newer one.
@@ -535,6 +539,7 @@ impl Msg {
             Msg::ParkedWake { .. } => "msg:parked_wake",
             Msg::SandboxReady { .. } => "msg:sandbox_ready",
             Msg::SandboxFailed { .. } => "msg:sandbox_failed",
+            Msg::SandboxFull { .. } => "msg:sandbox_full",
             Msg::SandboxGone { .. } => "msg:sandbox_gone",
             Msg::LimitWatch { .. } => "msg:limit_watch",
             Msg::LimitProbe { .. } => "msg:limit_probe",
@@ -2272,6 +2277,7 @@ impl Runner {
                         Box::pin(self.on_no_node(thread, since)).await;
                     }
                 }
+                Msg::SandboxFull { thread, provider, limits, why } => Box::pin(self.on_sandbox_full(thread, provider, limits, why)).await,
                 // As a node that stays away: the turn's end, should its
                 // sandbox still send one, is this turn's alone, and the
                 // thread takes its next message in a fresh sandbox.

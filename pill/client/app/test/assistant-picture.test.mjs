@@ -17,6 +17,10 @@ import { load } from "./ts.mjs";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { IN_APP_CARD, J, choose, hubRows, photo, pictureFiles, wait, workspaceOf } from "./assistant-picture-lab.mjs";
 
+// The setup guide as it was is drawn only on a hub that does not offer the rebuilt one (`onboarding/flow/on.ts`): the
+// demo's is told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-onboarding_flow" });
+
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (f) => readFileSync(resolve(SRC, f), "utf8");
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");

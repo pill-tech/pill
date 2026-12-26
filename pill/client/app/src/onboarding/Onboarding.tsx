@@ -97,8 +97,8 @@ function Guide(): JSX.Element {
   const s = useSetup();
   const at = () => {
     const sc = place().screen;
-    // The rebuilt guide's Permissions is no step of this one: its address is Devices here.
-    return sc.kind === "onboarding" ? { step: sc.step === "permissions" ? ("devices" as OnboardingStep) : sc.step, beat: sc.beat ?? 1 } : { step: "welcome" as OnboardingStep, beat: 1 };
+    // The rebuilt guide's Permissions is no step of this one: its address is Devices here. Nor is its connect screen.
+    return sc.kind === "onboarding" ? { step: sc.step === "permissions" ? ("devices" as OnboardingStep) : sc.step === "join" ? "welcome" : sc.step, beat: sc.beat ?? 1 } : { step: "welcome" as OnboardingStep, beat: 1 };
   };
   const step = () => at().step;
   const cur = () => navStepOf(step(), s.done());
@@ -284,20 +284,23 @@ function Guide(): JSX.Element {
               if (e.target === e.currentTarget) closeMenu();
             }}
           >
-            <div ref={(el: HTMLDivElement) => (sheet = el)} class="onb-sheet-in" role="dialog" aria-modal="true" aria-label="Menu">
+            <div ref={(el: HTMLDivElement) => (sheet = el)} class="onb-sheet-in" role="dialog" aria-modal="true" aria-labelledby="onb-sheet-t">
+              <div class="onb-sheet-h">
+                <h2 id="onb-sheet-t">Set up Pill</h2>
+                <button type="button" class="onb-ib" aria-label="Close" title="Close" onClick={closeMenu}>
+                  <I i="i-x" />
+                </button>
+              </div>
               <StepLinks />
               <div class="row">
                 <span>Theme</span>
                 <Seg label="Theme" value={shownTheme()} options={THEMES} onPick={(v) => setTheme(v as "dark" | "light" | "system")} />
               </div>
               <Show when={step() !== "ready"}>
-                <button type="button" class="onb-lk onb-later" onClick={later}>
-                  Later
+                <button type="button" class="onb-btn onb-later" onClick={later}>
+                  Finish later
                 </button>
               </Show>
-              <button type="button" class="onb-btn q" onClick={closeMenu}>
-                Close
-              </button>
             </div>
           </div>
         </Show>

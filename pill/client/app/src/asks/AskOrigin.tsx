@@ -1,6 +1,6 @@
 // Where an ask comes from, as a way back to it: its project (`tag`, by its icon), who asked, in which thread (its name
-// opens it), about which task (its title opens it on its outcome). And Open thread, the same way back as a button, beside Discuss (which starts a new
-// discussion instead). Shared by the card, the ask's own screen and the quick view, so every ask opens where it was raised.
+// opens it), about which task (its title opens it on its outcome). And Open thread, the same way back as a button.
+// Shared by the card, the ask's own screen and the quick view, so every ask opens where it was raised.
 
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -52,7 +52,7 @@ export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | n
   const viaPage = () => pageAttribution(props.ask.raised as Row | null | undefined, views());
   return (
     <Show when={o().shown || props.tag || viaPage()}>
-      {/* One element, so a row it sits in (the ask's screen: Discuss, More) keeps its own controls together. */}
+      {/* One element, so a row it sits in (the ask's screen: Copy ID, More) keeps its own controls together. */}
       <p class={`${props.class ?? "q"} ask-from${viaPage() ? " ask-from-view" : ""}`}>
         {/* Its project, by its icon and name (Asks v2, slice 4), before who asked. */}
         {props.tag}

@@ -8,6 +8,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 
+// The setup guide as it was is drawn only on a hub that does not offer the rebuilt one (`onboarding/flow/on.ts`): the
+// demo's is told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-onboarding_flow" });
+
 const J = JSON.stringify;
 const PAGES = ["#/settings/places", "#/settings/general", "#/settings/voice", "#/settings/updates", "#/settings/models"];
 /** In the page: whether select `s` cuts its words short, by the page's own layout (never Select.tsx's canvas): under a

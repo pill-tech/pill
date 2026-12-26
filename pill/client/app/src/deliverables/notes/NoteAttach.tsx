@@ -43,6 +43,7 @@ const KIND_WORDS: Record<string, string> = {
   routine: "A routine",
   wiki: "A wiki doc",
   board_post: "A board post",
+  notice: "A notice",
 };
 
 /** A reference's title: its own, the app's, else its kind's words. */

@@ -113,9 +113,10 @@ const fn stable(id: &'static str, summary: &'static str) -> ProductFeature {
 pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Drawn by the app now, where the hub says so.
     stable("inbox_history", "Inbox History: its link in the Inbox and its page"),
-    // Claude Code and Codex compact in the background unless their row says
-    // otherwise (`wire::HarnessSettings::effective_background_compaction`),
-    // whatever is said here: this is only the switch that turns it off.
+    // Claude Code, Codex and OpenCode (from 2.3.1) compact in the background
+    // unless their row says otherwise
+    // (`wire::HarnessSettings::effective_background_compaction`), whatever
+    // is said here: this is only the switch that turns it off.
     stable("background_compaction", "Background auto-compact, a switch on a harness's page in Settings"),
     // A View reads and writes its slots only where this is said. The stock
     // Views load their rows through them, so elsewhere they show samples.
@@ -131,14 +132,17 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub and its machines ask macOS themselves whatever is said here:
     // unsaid, a Mac's setup sheet has no button that opens its settings.
     stable("macos_native_permissions", "A Mac's permissions, asked for by Pill Node and opened in Privacy & Security from an integration's setup"),
+    // The record takes the limits and holds to them whatever is said here;
+    // a hub from before them reads none, so the app shows Jobs alone there.
+    redpill("sandbox_capacity_limits", "Max sandboxes, threads and jobs of cloud sandboxes, in all and by provider"),
     // The record takes the three settings whatever is said here, and they
     // hold wherever they are set; a hub from before them has none, so the
     // app draws and sends them only where this is said.
-    redpill("folder_access_policy", "Workspace, machine, and project folder access policy"),
+    stable("folder_access_policy", "Workspace, machine, and project folder access policy"),
     // Drawn only where the hub also says `deliverables_paged`
     // (`client::DELIVERABLES_PAGED_FEATURE`), which every hub that reads the
     // list so says, on either track.
-    redpill("deliverables_full_list", "Deliverables: agents' Pages in the list, and search, kinds and Load more over all of it"),
+    stable("deliverables_full_list", "Deliverables: agents' Pages in the list, and search, kinds and Load more over all of it"),
     // Also what a hub's agents are offered: with it unsaid, no card tool
     // (`pill-hub`'s `WayIn::cards_enabled`).
     redpill("pill_link_cards", "Interactive pill.link cards"),
@@ -155,7 +159,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("vault_sync_dashlane", "Dashlane password manager sync (gated until live E2E passes)"),
     // Its agents' tools wait for it too: a hub that does not say it names no
     // lease in `job_start` or `integration_exec`, and takes none.
-    redpill("vault_lease", "Bitwarden & OpenBao single-item secret lease & per-lease inbox unlock (NI-W4)"),
+    stable("vault_lease", "Bitwarden & OpenBao single-item secret lease & per-lease inbox unlock (NI-W4)"),
     // Said too, whatever is said here, by a hub with one set: a locked vault
     // always has the screens that open it.
     redpill("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item"),
@@ -169,7 +173,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The card, its actions and the two tools that keep one: the hub offers
     // its threads those tools only where this is said
     // (`pill_hub::Config::withheld_tools`).
-    redpill("git_forges_pr_card", "Git Forges native PR deliverable card & actions (NI-W2)"),
+    stable("git_forges_pr_card", "Git Forges native PR deliverable card & actions (NI-W2)"),
     // Google Cloud and Firebase have no other way in: the app lists them, and
     // the hub's tools name them to an agent, only where this is said.
     stable("integration_code_sign_in", "GCP & Firebase browser OAuth code-paste sign-in ways"),
@@ -195,15 +199,20 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // both, and `record_rows` of `snippets` (`WayIn::offers_feature`).
     hidden("synced_snippets", "Cross-device composer snippets stored on the hub and usable by agents (C12)"),
     hidden("synced_drafts", "Cross-device unsent composer drafts synced across your devices (C13)"),
-    redpill("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
+    stable("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
     // The hub answers `view_offer.updates` and `view_offer.update` whatever is
     // said here; one from before refuses them, so the app asks only where said.
     hidden("stock_view_updates", "A built-in View's newer version, offered on its screen and in All views"),
+    // Each is made of commands and rows every hub has, whatever is said
+    // here: this is only whether the app offers them. The rest of the
+    // redesign (the list's groups, a routine's page, its form's order) is
+    // drawn on every hub.
+    redpill("routines_ux_v2", "Routines UX v2: All projects on Home's list, Duplicate routine, safe one-shot Test run, next-runs preview with daily-limit warning, and unsaved draft restore"),
     // The hub takes both whatever is said here (`ask.edit` of an outward
     // draft, `integration.secret_lease_unlock`); one from before refuses
     // them once the ask is answered, so the app offers them only where said.
     hidden("answered_ask_parts", "On an answered ask, a draft still waiting edited, and a vault unlocked for a lease still waiting"),
-    redpill("onboarding_flow", "The rebuilt setup guide: five screens over one capsule, in place of the tour and its sample workspace"),
+    stable("onboarding_flow", "The rebuilt setup guide: five screens over one capsule, in place of the tour and its sample workspace"),
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
     hidden("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
@@ -218,6 +227,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // A step of `onboarding_flow`, so drawn only where that is said too. The
     // node says and asks for the same permissions whatever is said here.
     hidden("onboarding_permissions", "The setup guide's Permissions step, on the Mac Pill runs on"),
+    // The way in alone: leaving another device, or choosing again, is the
+    // desktop shell's and asks nothing of a hub.
+    hidden("onboarding_join", "Connecting this computer to another device's Pill, from the setup guide and Settings"),
     // The app alone: a new thread's first message, written and not sent.
     redpill("settings_search_ask_agent", "A search of Settings handed to an agent, in a new thread not sent until Start"),
     // The app's alone: nothing is asked of the hub for either.
@@ -407,7 +419,7 @@ mod tests {
     fn what_has_graduated_is_offered_by_every_build_and_each_is_turned_off_by_name() {
         for id in [
             "inbox_history", "background_compaction", "view_data_contracts", "capsules", "sent_folder_machines", "macos_native_permissions", "telegram_in_app_login",
-            "media_renders",
+            "media_renders", "folder_access_policy", "deliverables_full_list", "vault_lease", "git_forges_pr_card", "composer_superpowers", "onboarding_flow",
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {

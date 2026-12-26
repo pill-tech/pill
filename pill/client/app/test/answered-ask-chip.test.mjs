@@ -369,9 +369,9 @@ test("a chip of an answered, a withdrawn and an open ask opens the ask itself, a
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(t.thread)} } })`);
     await press(app, t.open);
     await app.until(`location.hash === ${J(`#/p/${project}/inbox/${t.open}`)} && !!${view(t.open)}?.querySelector('.akv-a .aop')`, 15_000);
-    const opened = await app.run(`(() => { const v = ${view(t.open)}; return { state: v.dataset.state, badge: !!v.querySelector('.akv-st'), q: v.querySelector('.akv-q')?.textContent.trim(), rows: [...v.querySelectorAll('.aop-o b')].map((b) => b.textContent.trim()), choose: [...v.querySelectorAll('.acts .btn')].map((b) => b.textContent.trim()), discuss: [...v.querySelectorAll('.akv-acts .btn')].map((b) => b.textContent.trim()) }; })()`);
+    const opened = await app.run(`(() => { const v = ${view(t.open)}; return { state: v.dataset.state, badge: !!v.querySelector('.akv-st'), q: v.querySelector('.akv-q')?.textContent.trim(), rows: [...v.querySelectorAll('.aop-o b')].map((b) => b.textContent.trim()), choose: [...v.querySelectorAll('.acts .btn')].map((b) => b.textContent.trim()), head: [...v.querySelectorAll('.akv-acts .btn')].map((b) => b.textContent.trim()), copy: v.querySelector('.akv-acts .cpi')?.getAttribute('aria-label') }; })()`);
     // Answer in words is a row of its own; the recommendation arrives picked and names the filled button.
-    assert.deepEqual(opened, { state: "open", badge: false, q: "Which day do we ship?", rows: ["Friday", "Monday", "Answer in words"], choose: ["Friday"], discuss: ["Discuss", "Open thread"] });
+    assert.deepEqual(opened, { state: "open", badge: false, q: "Which day do we ship?", rows: ["Friday", "Monday", "Answer in words"], choose: ["Friday"], head: ["Open thread"], copy: "Copy ask ID" });
     assert.deepEqual(await app.run(bareControls), [], "a bare control while it is answered");
     if (SHOTS) await app.shot(join(SHOTS, "ask-open-1440-ink.png"));
     // From here on, any moment the ask's screen shows no ask is a blank flash.
@@ -380,8 +380,9 @@ test("a chip of an answered, a withdrawn and an open ask opens the ask itself, a
     await app.run(`${view(t.open)}.querySelector('.akb .btn.pri').click(); true`);
     await waitFor("the open ask answered", () => askRow(app.hub, t.open)?.state === "answered");
     await app.until(`${view(t.open)}?.dataset.state === 'answered' && ${view(t.open)}.querySelector('.akv-o[data-chosen] b')?.textContent.trim() === 'Monday'`, 15_000);
-    const after = await app.run(`(() => { window.__blankObs.disconnect(); const v = ${view(t.open)}; return { blank: window.__blank, hash: location.hash, badge: v.querySelector('.akv-st')?.textContent.trim(), dec: v.querySelector('.akv-dec .dec b')?.textContent.trim(), buttons: v.querySelectorAll('.acts .btn').length, discuss: v.querySelectorAll('.akv-acts .dsb').length }; })()`);
-    assert.deepEqual(after, { blank: 0, hash: `#/p/${project}/inbox/${t.open}`, badge: "Answered", dec: "Monday", buttons: 0, discuss: 0 });
+    const after = await app.run(`(() => { window.__blankObs.disconnect(); const v = ${view(t.open)}; return { blank: window.__blank, hash: location.hash, badge: v.querySelector('.akv-st')?.textContent.trim(), dec: v.querySelector('.akv-dec .dec b')?.textContent.trim(), buttons: v.querySelectorAll('.acts .btn').length, copy: !!v.querySelector('.akv-acts .cpi') }; })()`);
+    // Its ID is copied still once it is answered.
+    assert.deepEqual(after, { blank: 0, hash: `#/p/${project}/inbox/${t.open}`, badge: "Answered", dec: "Monday", buttons: 0, copy: true });
     assert.equal(await app.run(inputs(t.open)), 0);
     if (SHOTS) await app.shot(join(SHOTS, "ask-open-answered-1440-ink.png"));
 
@@ -397,7 +398,7 @@ test("a chip of an answered, a withdrawn and an open ask opens the ask itself, a
     await waitFor("the colour answered", () => askRow(app.hub, colour)?.state === "answered");
     await app.until(`!!${view(colour)}?.querySelector('.akv-err')`, 15_000);
     const held = await app.run(`(() => { const v = ${view(colour)}; return { title: v.querySelector('h1')?.textContent.trim(), parts: v.querySelectorAll('.akv-pt').length, controls: v.querySelectorAll('.aop, .acts .btn').length, acts: [...v.querySelectorAll('.akv-acts .btn')].map((b) => b.getAttribute('aria-label') ?? b.textContent.trim()), said: v.querySelector('.akv-err p')?.textContent.trim(), again: v.querySelector('.akv-err .btn')?.textContent.trim(), busy: v.getAttribute('aria-busy'), body: v.querySelector('.akv-b')?.getAttribute('aria-busy') ?? null, sending: v.querySelectorAll('.akv-note').length }; })()`);
-    // Its thread can still be opened while the answer settles: no Discuss, nor the Snooze it has beside the Inbox's list.
+    // Its thread can still be opened while the answer settles, but not the Snooze it has beside the Inbox's list.
     // Busy is the body alone while it settles: the box saying why sits outside it, so it is read out.
     assert.deepEqual(held, { title: "Pick the poster colour (1440)", parts: 1, controls: 0, acts: ["Open thread"], said: "Couldn't confirm your answer yet", again: "Try again", busy: null, body: "true", sending: 0 });
     assert.equal(await app.run(inputs(colour)), 0, "never answerable again while it settles");
@@ -463,9 +464,9 @@ test("a kept ask is read again behind it; a Home ask opens on Home, another proj
     await app.run(`${view(brunch)}.querySelector('.akv-from a').click(); true`);
     await app.until(`location.hash === ${J(`#/t/${home}`)}`, 15_000);
     await app.run(`location.hash = ${J(`#/needs/${brunch}`)}; true`);
-    await app.until(`!!${view(brunch)}?.querySelector('.akv-acts .dsb')`, 15_000);
-    await app.run(`${view(brunch)}.querySelector('.akv-acts .dsb').click(); true`);
-    await app.until(`location.hash === '#/new'`, 15_000);
+    await app.until(`!!${view(brunch)}?.querySelector('.akv-acts .ask-src')`, 15_000);
+    await app.run(`${view(brunch)}.querySelector('.akv-acts .ask-src').click(); true`);
+    await app.until(`location.hash === ${J(`#/t/${home}`)}`, 15_000);
 
     step("another project's ask, pressed on Home, opens in its project; Back returns to Home");
     await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(home)} } })`);
@@ -637,7 +638,7 @@ test("an answer on its way, one refused, an ask gone, one not the member's: neve
         // The hub is gone already: nothing to wake, and the app still closes.
       }
   };
-  const controls = (id) => `${view(id)}.querySelectorAll('.aop, .acts .btn, .akv-acts .dsb').length`;
+  const controls = (id) => `${view(id)}.querySelectorAll('.aop, .acts .btn').length`;
   const choose = async (id, label) => {
     await app.run(`[...${view(id)}.querySelectorAll('.aop-o')].find((o) => o.textContent.includes(${J(label)})).querySelector('input').click(); true`);
     await app.run(`${view(id)}.querySelector('.akb .btn.pri').click(); true`);
@@ -761,8 +762,8 @@ test("an answer on its way, one refused, an ask gone, one not the member's: neve
     await answerable(menu);
     await choose(menu, "Garden");
     await app.until(`!!${view(menu)}?.querySelector('.akv-a .ask-err') && !!${view(menu)}.querySelector('.akv-a .aop')`, 15_000);
-    const refused = await app.run(`(() => { const v = ${view(menu)}; return { state: v.dataset.state, said: !!v.querySelector('.ask-err')?.textContent.trim(), discuss: v.querySelectorAll('.akv-acts .dsb').length, note: ${note(menu)}, busy: v.getAttribute('aria-busy'), body: v.querySelector('.akv-b')?.getAttribute('aria-busy') ?? null, err: !!v.querySelector('.akv-err') }; })()`);
-    assert.deepEqual(refused, { state: "open", said: true, discuss: 1, note: "", busy: null, body: null, err: false });
+    const refused = await app.run(`(() => { const v = ${view(menu)}; return { state: v.dataset.state, said: !!v.querySelector('.ask-err')?.textContent.trim(), src: v.querySelectorAll('.akv-acts .ask-src').length, note: ${note(menu)}, busy: v.getAttribute('aria-busy'), body: v.querySelector('.akv-b')?.getAttribute('aria-busy') ?? null, err: !!v.querySelector('.akv-err') }; })()`);
+    assert.deepEqual(refused, { state: "open", said: true, src: 1, note: "", busy: null, body: null, err: false });
     assert.equal(askRow(app.hub, menu)?.state, "open", "the hub has it open still");
     await app.run("window.__badAnswer = false, true");
 

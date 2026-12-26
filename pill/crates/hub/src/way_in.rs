@@ -3533,8 +3533,12 @@ impl WayIn {
                         let thread = thread.clone();
                         if !pill_proto::hard_floor_always_asked(&envelope.command) && self.thread_direct_auth(&thread, &envelope.command).await.is_some() {
                             direct_applied = true;
+                            // Said to the record, which weighs the word
+                            // again: it may have come or gone since.
+                            envelope.shown = Shown::HubActed;
                             places_before(&self.places, &mut envelope.command).await?
                         } else {
+                            envelope.shown = Shown::HubHeldOff;
                             None
                         }
                     }
@@ -3627,6 +3631,11 @@ impl WayIn {
         if let (Some(again), Err(Rejected::IdReused { .. })) = (again, &applied) {
             command = again.command.clone();
             applied = self.record.apply(again).await;
+        }
+        // Acted on first on the member's direct word, then refused: what the
+        // hub did stands with no line of it in the record, so it is said here.
+        if let (true, Err(why)) = (direct_applied, &applied) {
+            eprintln!("pill-hub: `{}` from a thread was taken up at the member's direct word, and the hub may have done its part, then the record refused it: {why}", command.name());
         }
         drop(answering);
         // A pull request just tied is read from its forge before this
@@ -3748,12 +3757,12 @@ impl WayIn {
             let unasked_attach = matches!(command, Command::AgentNodeAttach(_)) && matches!(done.output, pill_proto::Output::Enrollment { .. });
             let raised = matches!(done.output, pill_proto::Output::Raised { .. });
             // Acted on first on the member's direct word, then asked of him
-            // after all (his turn ended meanwhile, his access went, or the
-            // record weighed it otherwise): what the hub did is never passed
-            // off as waiting for his yes.
+            // after all: the record refuses that itself (`Shown::HubActed`),
+            // so this is a tripwire. What the hub did is never passed off as
+            // waiting for his yes, nor asked of him twice.
             if direct_applied && raised && !done.replayed {
                 eprintln!("pill-hub: `{}` from a thread was acted on at the member's direct word, then asked of him: {:?}", command.name(), done.output);
-                return Err(Rejected::Conflict { reason: format!("`{}` from a thread was acted on at the member's direct word, but the record then asked him: his word no longer holds for it, so ask him again", command.name()) });
+                return Err(Rejected::Conflict { reason: format!("`{}` from a thread was acted on at the member's direct word, but the record then asked him all the same: his word no longer holds for it. That ask is open, so raise no other", command.name()) });
             }
             // A sandbox provider's job ceilings as they are already: the
             // record skips them (`places::linux_sizing_is_so`), with nothing
@@ -12057,6 +12066,8 @@ mod tests {
                 credential: None,
                 key: None,
                 use_for_heavy_jobs: heavy,
+                max_sandboxes: None,
+                max_threads: None,
                 max_jobs: None,
                 overflow: None,
                 overflow_wait_s: None,

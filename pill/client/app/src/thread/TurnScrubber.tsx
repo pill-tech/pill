@@ -22,7 +22,7 @@ import type { JSX } from "@solidjs/web";
 import { SheetGrab } from "../kit/Sheet";
 import { hapticTick } from "../platform/haptics";
 import { Ic } from "../ui";
-import { KIND_WORD, RAIL_SIZE, dragEnd, filterLandmarks, hopTarget, outlineFilters, outlineMost, placeOf, rollOf, scrubFrom, scrubPull, scrubSlop, scrubTo } from "./turnScrubberModel";
+import { KIND_WORD, RAIL_SIZE, dragEnd, filterLandmarks, hopTarget, outlineFilters, outlineMost, placeOf, rollOf, scrubFrom, scrubPull, scrubSlop, scrubStrayed, scrubTo } from "./turnScrubberModel";
 import type { Landmark, LandmarkKind, OutlineFilter } from "./turnScrubberModel";
 import "./thread-ergonomics.css";
 
@@ -157,11 +157,13 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
       clearPeek();
       if (d.opened) props.setOpen(true, false);
     }
-    const at = scrubTo(d.from, scrubPull(dy, d.slop), d.rows.length);
+    const pull = scrubPull(dy, d.slop);
+    const at = scrubTo(d.from, pull, d.rows.length);
+    // Told before a move on the same row is let go by: a wander may have come to that row first, the pull only after.
+    if (scrubStrayed(d.from, at, pull)) d.strayed = true;
     if (at === d.at) return;
     if (d.at >= 0 && e.pointerType === "touch") hapticTick();
     d.at = at;
-    if (at !== d.from) d.strayed = true;
     setScrubbed(d.rows[at]?.id ?? null);
   };
   const letGo = (e: PointerEvent, land: boolean) => {

@@ -3,6 +3,9 @@
 // them. Pure, so it is tested with no page (`thread-ergonomics.test.mjs`); `TurnScrubber.tsx` draws it and
 // `Thread.tsx` walks the virtual list to one.
 
+import { COLUMN } from "../appearance/device";
+import { metrics, threadColumn } from "../appearance/metrics";
+
 export type LandmarkKind = "prompt" | "ask" | "deliverable";
 export type OutlineFilter = "all" | LandmarkKind;
 
@@ -305,6 +308,15 @@ export const scrubSlop = (pointerType: string): number => (pointerType === "mous
 export const scrubPull = (dy: number, slop: number): number => Math.sign(dy) * Math.max(0, Math.abs(dy) - slop);
 
 /**
+ * How far past the slop a drag has to pull before coming back to its own row gives it up, in px. By the row alone a finger
+ * that wandered 14px out and back had left it wherever a row is 8px or less (31 landmarks and more), and its tap was lost.
+ */
+export const SCRUB_STRAY = 6;
+
+/** Whether a drag pulled `pull` px has left the row it set out from: come to another (`at`), and pulled on purpose. */
+export const scrubStrayed = (from: number, at: number, pull: number): boolean => at !== from && Math.abs(pull) >= SCRUB_STRAY;
+
+/**
  * How far a drag goes for each landmark, in px: a calm 18 in a short thread, less in a long one, so its whole length is
  * within 240px of the hand and never finer than 3px (about 80 landmarks; a longer thread takes a longer drag).
  */
@@ -320,8 +332,8 @@ export function scrubTo(from: number, dy: number, count: number): number {
 
 /**
  * What a drag let go of does. On another row than it set out from (`from`), it goes there (`jump`). On its own row the
- * thread stays: a drag that never left it (`strayed` false) was a press whose hand wandered (`press`), one that came
- * back to it is given up (`stay`), as one the system took away is (`land` false).
+ * thread stays: a drag that never left it (`strayed` false, `scrubStrayed`) was a press whose hand wandered (`press`), one
+ * that came back to it is given up (`stay`), as one the system took away is (`land` false).
  */
 export function dragEnd(d: { from: number; at: number; strayed: boolean }, land: boolean): "jump" | "press" | "stay" {
   if (!land || d.at < 0) return "stay";
@@ -354,7 +366,7 @@ export function railShown(i: { phone: boolean; covered: boolean; width: number; 
   if (i.phone || i.covered || i.tile || i.landmarks < 2) return false;
   const size = i.coarse ? RAIL_SIZE.coarse : RAIL_SIZE.fine;
   if (i.height !== undefined && i.height < Math.max(120, size.h + 32)) return false;
-  return i.width >= (i.coarse ? RAIL_LEAST_COARSE : RAIL_LEAST);
+  return i.width >= railLeast(i.coarse);
 }
 
 /**
@@ -390,17 +402,18 @@ export const JUMP_BAND = 50;
 export const steadyHeight = (messages: number, band: number): number => Math.max(0, messages - Math.max(0, JUMP_BAND - band));
 
 /** How far the scrubber stands in from the pane's end edge: 16px where the gutter is wide, its middle where it is not. */
-export const railEnd = (width: number, w: number): number => Math.round(Math.min(16, (gutterOf(width) - w) / 2));
+export const railEnd = (width: number, w: number, coarse = false): number => Math.round(Math.min(16, (gutterOf(width, coarse) - w) / 2));
 
-/** The thread's reading column, in px: `--th-col` (app.css). */
-export const THREAD_COL = 768;
+/** The thread's reading column by default, in px: `--th-col` (app.css). Another reading width is `threadColumn`'s. */
+export const THREAD_COL = COLUMN;
 /** The pane's width (side region left out) from which the gutter holds it: the column and 56px each side. */
+export const railLeast = (coarse: boolean): number => (metrics().width === "full" ? THREAD_COL : threadColumn(0, coarse)) + (coarse ? 128 : 112);
+/** The same at the default reading width: under a finger its 44px needs a wider gutter, 10px each side of it at least. */
 export const RAIL_LEAST = THREAD_COL + 112;
-/** Under a finger its 44px needs a wider gutter: 10px each side of it at least. */
 export const RAIL_LEAST_COARSE = THREAD_COL + 128;
 
 /** The end gutter beside the reading column: as `--th-x` reads it (app.css), half of what the column leaves. */
-export const gutterOf = (width: number): number => Math.max(16, (width - THREAD_COL) / 2);
+export const gutterOf = (width: number, coarse = false): number => Math.max(16, (width - threadColumn(width, coarse)) / 2);
 
 /** Where the Outline stands: a popover beside the rail, over the pane's end (a narrow pane), or a sheet on a phone. */
 export function outlineMode(i: { phone: boolean; rail: boolean }): "pop" | "over" | "sheet" {

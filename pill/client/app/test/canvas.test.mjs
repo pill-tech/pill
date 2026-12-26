@@ -273,7 +273,7 @@ test("a view's page lets nothing out and its script cannot be ended early", () =
 
 test("a view's Pick ring is drawn in the words colour of its mode, never the signal orange", () => {
   const spec = V.readView({ id: "tiers", html: "<button>Go</button>" });
-  for (const [dark, ink, halo, wash] of [[true, "#F4F4F1", "#121311", "rgba(244,244,241,.08)"], [false, "#121311", "#F4F4F1", "rgba(18,19,17,.08)"]]) {
+  for (const [dark, ink, halo, wash] of [[true, "#F4F4F1", "#121311", "rgb(244 244 241 / 0.08)"], [false, "#121311", "#F4F4F1", "rgb(18 19 17 / 0.08)"]]) {
     const page = V.viewPage(spec, null, "tok", dark);
     const ring = page.match(/ring\.setAttribute\("style", "([^"]*)"\)/)?.[1] ?? "";
     assert.ok(ring.includes(`border:2px solid ${ink}`), `the ring's border in ${dark ? "Dark" : "Light"}: ${ring}`);

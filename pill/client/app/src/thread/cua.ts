@@ -6,6 +6,7 @@
 // pill).
 
 import type { Block, Turn, WorkItem } from "./blocks";
+import { threadColumn } from "../appearance/metrics";
 import { THREAD_COL } from "./turnScrubberModel";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -262,11 +263,13 @@ export const TILE_EDGE = 16;
 /** The end gutter a Tile needs (216 + 16 + 16), and the pane that gives it beside the 768px reading column. */
 export const TILE_GUTTER = TILE_W + TILE_GAP + TILE_EDGE;
 export const TILE_PANE = THREAD_COL + 2 * TILE_GUTTER;
+/** The same beside the column of the member's reading width: Full leaves no gutter a Tile could stand in. */
+export const tilePane = (pane: number): number => threadColumn(pane) + 2 * TILE_GUTTER;
 
 /**
  * The form, by the pane's width, never the window's: the phone has its own fold, whatever its width. The Tile stands in
  * the end gutter beside the reading column, so it is chosen only where that gutter holds it with 16px to the column and
- * 16px to the edge: the pane gives it (`TILE_PANE`, the column being 768px) and, where it is measured, so does the
+ * 16px to the edge: the pane gives it (`tilePane`, 1264px beside the default 768px column) and, where it is measured, so does the
  * gutter itself. Both, never either: a gutter measured while the slot row was empty reads half the pane, and a panel
  * beside the thread (the lineage) takes room the gutter does not know of. Else the Wide strip, in
  * flow, so it never lies over the messages or under a panel.
@@ -274,7 +277,7 @@ export const TILE_PANE = THREAD_COL + 2 * TILE_GUTTER;
 export function formFor(i: { pane: number; coarse: boolean; phone: boolean; gutter?: number }): CuaForm {
   if (i.phone) return "fold";
   if (i.pane < 520) return "narrow";
-  if (!i.coarse && i.pane >= TILE_PANE && (i.gutter === undefined || i.gutter >= TILE_GUTTER)) return "tile";
+  if (!i.coarse && i.pane >= tilePane(i.pane) && (i.gutter === undefined || i.gutter >= TILE_GUTTER)) return "tile";
   return "wide";
 }
 

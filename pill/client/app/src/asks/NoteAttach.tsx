@@ -40,6 +40,7 @@ const KIND_WORDS: Record<string, string> = {
   routine: "A routine",
   wiki: "A wiki doc",
   board_post: "A board post",
+  notice: "A notice",
 };
 
 const refTitle = (r: { kind: string; id: string; title: string }) => r.title || titleNow(r.id) || KIND_WORDS[r.kind] || "A reference";

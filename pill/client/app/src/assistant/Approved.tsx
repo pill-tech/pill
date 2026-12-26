@@ -41,7 +41,8 @@ import { useThreadSearch } from "../thread/search/useThreadSearch";
 import { matchesIn } from "../thread/search/model";
 import type { FindHit } from "../thread/search/model";
 import { shownAddress } from "../settings/channelPlugins";
-import { isGroup, listedMembers, memberNamesOf, namesMembers, sendersOf } from "../chat/parts";
+import { isGroup, listedMembers, memberNamesOf, namesMembers, namesSender, sendersOf } from "../chat/parts";
+import { SenderName, senderNaming } from "../chat/SenderName";
 import type { Naming } from "../chat/parts";
 import { isGroup as hubGroup, memberNameArgs, membersOfRow, renameArgs, sameHandle, senderAside, senderHover, senderLabel } from "../chat/group";
 
@@ -1027,9 +1028,23 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
   const [page, setPage] = createSignal<ThreadPage | null>(null, { ownedWrite: true });
   const [failed, setFailed] = createSignal("", { ownedWrite: true });
   const view = () => (props.agent ? props.src : "messages");
+  // Someone in a group named from the header over their messages: the group's name for them, as People saves it.
+  const naming = senderNaming(async (who, name) => {
+    const args = memberNameArgs(str(props.group?.id), who.target, name);
+    if (!args) return null;
+    const out = await act("assistant.contact.update", args);
+    if (!out.ok) return out.reason;
+    say("Name saved", auditOf(out));
+    return null;
+  }, say);
+  onCleanup(() => naming.close());
+  // Through a memo: the contact's row changes with every name given in it, its id never. The chat is read, and a name
+  // being typed let go, as another contact or view opens, never as this one's row changes.
+  const opened = createMemo(() => `${props.contact}:${view()}`);
   createEffect(
-    () => `${props.contact}:${view()}`,
+    opened,
     () => {
+      naming.close();
       setPage(null);
       setFailed("");
       readThread(props.contact, view(), undefined, props.owner)
@@ -1187,17 +1202,24 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
                               {/* A name they gave the line themselves is marked `~` and says their handle (never a provider's own
                                   id); the owner's own is set apart. A screen reader hears it as the channel chat says it
                                   (`senderWords`): the name, unverified, the handle. */}
-                              <b class={{ own: !!sender(m())?.is_owner, prov: sender(m())?.source === "provider" }} title={senderHover(sender(m()))}>
-                                <Show when={!props.owner && sender(m())?.source === "provider" ? sender(m()) : null} fallback={label(m())}>
-                                  {(w) => (
-                                    <>
-                                      <span aria-hidden="true">~</span>
-                                      {w().name}
-                                      <span class="sr">{senderAside(w())}</span>
-                                    </>
-                                  )}
-                                </Show>
-                              </b>
+                              <Show
+                                when={!m().name && namesSender(props.group, sender(m())) ? sender(m()) : null}
+                                fallback={
+                                  <b class={{ own: !!sender(m())?.is_owner, prov: sender(m())?.source === "provider", anon: !m().name && sender(m())?.source === "address" }} title={senderHover(sender(m()))}>
+                                    <Show when={!props.owner && sender(m())?.source === "provider" ? sender(m()) : null} fallback={label(m())}>
+                                      {(w) => (
+                                        <>
+                                          <span aria-hidden="true">~</span>
+                                          {w().name}
+                                          <span class="sr">{senderAside(w())}</span>
+                                        </>
+                                      )}
+                                    </Show>
+                                  </b>
+                                }
+                              >
+                                {(w) => <SenderName naming={naming} at={keyOf(m())} who={w()} />}
+                              </Show>
                               <time class="num"><bdi>{clockOf(m().at)}</bdi></time>
                             </span>
                           </Show>

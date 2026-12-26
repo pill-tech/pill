@@ -2,7 +2,7 @@
 // its stepper, the next after an answer, or a chip of it in a thread. Its header carries Back and, opened from the list,
 // the count and a stepper (J and K step the same way, Escape returns to the list on the row that was open). Then its
 // title, where it comes from (its project, who asked in which thread, the task it is about, each a way there, and Open
-// thread beside Discuss), the ledger (`Ledger.tsx`), what it shows, what it rests on, and every question asked now on
+// thread beside Copy ID), the ledger (`Ledger.tsx`), what it shows, what it rests on, and every question asked now on
 // one page (`Questions.tsx`) with the answer bar docked at its foot. Answered from the list's order, the next ask opens
 // by itself; after the last, the list. Answered or withdrawn, it is read here as it ended.
 
@@ -10,7 +10,7 @@ import { inboxBeside } from "../shell/inboxSplit";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { discuss, go, goBack, phone, place, previousPlace } from "../route";
+import { go, goBack, phone, place, previousPlace } from "../route";
 import { backLabelFor, liveNames, placeLabel } from "../shell/backLabel";
 import { useCrumbName } from "../shell/crumbNames";
 import { wideDetailBack } from "../shell/wideBack";
@@ -32,7 +32,8 @@ import { CONNECT_PART_HEADING, ConnectHeading, ConnectPart, drawsAsConnect } fro
 import { OutwardDraftPart, isOutwardDraftPart } from "./OutwardDraftPart";
 import { outwardDraftsOffered } from "./outwardDraftOffered";
 import { PreflightApprovalPart, isPreflightPart } from "./PreflightApprovalPart";
-import { CardApprovalPart } from "./CardApprovalPart";
+import { CardAnsweredPart, CardApprovalPart } from "./CardApprovalPart";
+import { shareChoiceOf, shareSaid } from "./cardApproval";
 import { drawsCardApproval } from "../chat/cardsData";
 import { SecretLeasePart, isSecretLeasePart } from "./SecretLeasePart";
 import { PageReview, PageView } from "./PageReview";
@@ -73,6 +74,7 @@ import { AskOrigin, fromChannel } from "./AskOrigin";
 import { AskPin, type CarryEnd } from "./AskPin";
 import { pinsExpected } from "./askPin";
 import { KEEP_LIVE } from "./PinFrame";
+import { CopyIdButton } from "../CopyId";
 import { AskMoreMenu, Dismissed, isDismissingAsk, stateWord } from "./DismissAsk";
 import { askPopoutTarget, isPopoutWindow, offersPopout, openInNewWindow } from "../shell/popout";
 import { SnoozeMenu, snoozedUntil } from "../shell/settle";
@@ -92,6 +94,7 @@ import { AccessRequestPage, isAccessRequestId } from "../settings/integrations/A
 import "./ask-view.css";
 import "../design/asks-focus.css";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
+import { lessMotion } from "../appearance/motion";
 
 export { spendAmount };
 
@@ -195,7 +198,7 @@ function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; th
         <Switch>
           <Match when={answer()}>
             <div class="rd-dec akv-dec">
-              <Decided part={props.part} key={`akv-${str(props.ask.id)}-${pid()}`} full />
+              <Decided part={props.part} key={`akv-${str(props.ask.id)}-${pid()}`} full line={drawsCardApproval(props.part) ? shareSaid(props.part, !!str(props.ask.project)) : undefined} />
             </div>
           </Match>
           <Match when={str(props.ask.state) === "answered"}>
@@ -359,6 +362,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    */
   const [termsTold, setTermsTold] = createSignal(true, { ownedWrite: true });
   const shareTold = createMemo(() => termsTold() && answerable() && shown().length === 1 && !shown()[0]!.answer && drawsCardApproval(shown()[0]!));
+  /** The page is one share answered with a button: the answer and the hub's terms for it, in place of the ask's words
+   *  (`answeredTold`: while those terms are to be had). */
+  const [answeredTold, setAnsweredTold] = createSignal(true, { ownedWrite: true });
+  const shareAnswered = createMemo(() => member() && !open() && shown().length === 1 && !!shareChoiceOf(shown()[0]!) && drawsCardApproval(shown()[0]!));
   const numbers = createMemo(() => new Map(shown().length > 1 ? shown().map((p, i) => [str(p.id), i + 1] as const) : []));
   const openParts = createMemo(() => shown().filter((p) => !p.answer));
   // Asked when the ask was first drawn: any other arrived by an answer picked since.
@@ -748,7 +755,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const jump = (pid: string, by: "pointer" | "key") => {
     const h = document.getElementById(`akv-${props.id}-${pid}-h`);
     if (!h) return;
-    const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const still = lessMotion();
     h.scrollIntoView({ block: "start", behavior: still ? "instant" : "smooth" });
     h.focus({ preventScroll: true });
     if (by === "pointer") {
@@ -1505,24 +1512,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const backing = () => <Backing ask={ask()!} id={`akv-${props.id}-bg`} thread={threadId()} onPage={setPage} to={noteTo()} />;
 
   /**
-   * What is done with the ask besides answering it, in its title's row at every width: Discuss, Open thread (else its
-   * task, else its routine; Back returns here), Snooze beside the Inbox's list, then More (Dismiss ask, on any open ask,
-   * never while an answer settles) or, once it is closed, its own window. Their words show where the row has the room
+   * What is done with the ask besides answering it, in its title's row at every width: Open thread (else its task,
+   * else its routine; Back returns here), Snooze beside the Inbox's list, Copy ID (open or closed: named in a message, it
+   * becomes a chip), then More (Dismiss ask, on any open ask, never while an answer settles) or, once it is closed, its
+   * own window. Their words show where the row has the room
    * (`.akv-al`, ask-view.css). Drawn once and reading the ask as it stands: a sync of it never closes a menu open here.
    */
   const actions = () => (
     <span class="akv-acts" role="group" aria-label="This ask">
-      <Show when={answerable()}>
-        <button type="button" class="btn dsb" aria-label="Discuss" title="Discuss" onClick={() => discuss(props.id, project())}>
-          <Ic i="i-bubble" class="ic s" />
-          <span class="akv-al">Discuss</span>
-        </button>
-      </Show>
       <OpenSource ask={ask()!} class="btn ask-src" />
       {/* Beside the Inbox's list, whose rows leave it to the open ask: Snooze, never while an answer settles. */}
       <Show when={inboxBeside() && open() && !got.settling() && threadId()}>
         {(id) => <SnoozeMenu thread={id()} until={snoozedUntil(src.thread(), now())} class="btn akv-sz" label="Snooze" name={str(src.thread()?.title) || undefined} onSnoozed={snoozedBeside} />}
       </Show>
+      <CopyIdButton id={props.id} kind="ask" class="ib" />
       <Show when={open() && !got.settling()}>
         <AskMoreMenu ask={ask()!} thread={src.thread()} role={src.role()} onDone={dismissed} focuses={queued} sheet />
       </Show>
@@ -1554,7 +1557,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       <Dismissed ask={ask()!} id={`akv-${props.id}-wd`} class="akv-wd">
         {(note) => <Words text={note} id={`akv-${props.id}-wn`} class="akm" />}
       </Dismissed>
-      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold()} changesOpen={changesOpen()} noteTo={noteTo()} />
+      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold() || (shareAnswered() && answeredTold())} changesOpen={changesOpen()} noteTo={noteTo()} />
       {/* A revision the ask pins (DELIVERABLES_UNIFIED_SPEC 11.4): the file itself, between the facts and the question. */}
       <AskPin ask={props.id}
         askRev={ask()?.rev as number | string | undefined}
@@ -1824,6 +1827,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
               }
             >
             <Show
+              when={!shareAnswered()}
+              fallback={
+                <CardAnsweredPart
+                  ask={ask()!}
+                  part={p()}
+                  id={`akv-${props.id}-${str(p().id)}`}
+                  heading={headingOf(p())}
+                  decided={<Decided part={p()} key={`akv-${props.id}-${str(p().id)}`} full line={shareSaid(p(), !!str(ask()?.project))} />}
+                  words={<ReadPart ask={ask()!} part={p()} id={`akv-${props.id}-${str(p().id)}`} n={numbers().get(str(p().id)) ?? null} thread={threadId()} watch={() => ask()?.rev} />}
+                  onTerms={setAnsweredTold}
+                />
+              }
+            >
+            <Show
               when={partLive(p())}
               fallback={<ReadPart ask={ask()!} part={p()} id={`akv-${props.id}-${str(p().id)}`} n={numbers().get(str(p().id)) ?? null} thread={threadId()} watch={() => ask()?.rev} />}
             >
@@ -1842,6 +1859,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 notes={notesFor(p())}
                 rqOptTarget={rqOn() && optTarget() === str(p().id)}
               />
+            </Show>
             </Show>
             </Show>
             </Show>

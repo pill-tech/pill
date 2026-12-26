@@ -7,7 +7,7 @@
 //   - the sign-in page on an https origin given the pairing link `http://100.64.0.10:7420/#k=…` (`signin-mixed`): the
 //     mixed-content fault under that address, said as it is, never "No answer" (the app is served at
 //     `https://pill.test/` through the browser's Fetch domain);
-//   - a pairing link opened (`pairing-connecting`, "Connecting to hub…") and waiting on a signed-in device
+//   - a pairing link opened (`pairing-connecting`, "Connecting") and waiting on a signed-in device
 //     (`pairing-waiting`, "Waiting for approval"): a hairline, never the old pulsing dot;
 //   - Settings, Devices, "Pair a device" while its link is made (`pair-loading`), and the setup guide's PairBox
 //     (`pairbox-loading`): "Generating pairing link…" in a frame the code's own size;

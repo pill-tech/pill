@@ -70,7 +70,7 @@
   align-items: center;
   gap: 8px;
 }
-/* The card's own ways out (Discuss, Open thread, Dismiss) are one group: it moves to a line of its own whole. */
+/* The card's own ways out (Open thread, Dismiss) are one group: it moves to a line of its own whole. */
 .cnp-acts > .ask-trail {
   flex: none;
   flex-wrap: nowrap;

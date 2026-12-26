@@ -1,38 +1,11 @@
-// An ask as words in a message (Discuss): what Hive reads with the member's own words, so it
-// knows which ask he means and what it says, and can change it.
+// The words an ask once went into a message with ("Discuss", now gone): a thread it started still holds them, and draws the
+// ask itself in their place (`Thread.tsx`). They read, on a paragraph of their own after the member's words,
+// `About the ask “<title>” (<id>):` and then its questions and their options.
 
-import type { Row } from "@pill/sync";
 import { splitAttached } from "../attach/format";
-import { str } from "../ui";
-import { options, question } from "./AskCard";
-import { messages } from "./Draft";
-
-const quote = (text: string) =>
-  text
-    .split("\n")
-    .map((l) => (l.trim() ? `> ${l}` : ">"))
-    .join("\n");
-
-/** The ask, by its title and id, then each part: its question, its options, a draft as it reads now. */
-export function askContext(ask: Row): string {
-  const out = [`About the ask “${str(ask.title)}” (${str(ask.id)}):`];
-  for (const p of (ask.parts as Row[] | undefined) ?? []) {
-    const s = (p.spec ?? {}) as Row;
-    if (s.kind === "draft") {
-      const ms = messages(str(ask.id), p);
-      out.push(`Draft to ${str(s.recipient)}${ms.length > 1 ? `, as ${ms.length} messages` : ""}:`);
-      out.push(ms.map(quote).join("\n>\n"));
-      continue;
-    }
-    const q = question(p);
-    if (q) out.push(`- ${q}`);
-    for (const o of options(p)) out.push(`  - ${str(o.label) || str(o.id)}${str(o.consequence) ? `: ${str(o.consequence)}` : ""}`);
-  }
-  return out.join("\n");
-}
 
 /**
- * Strips the appended askContext block from a user message when the thread renders the ask natively. What the hub lists
+ * Strips the appended ask's words from a user message when the thread renders the ask natively. What the hub lists
  * after the whole message (`splitAttached`: the comments, references and files it carried, and the preview drawn before
  * the hub's copy comes, `previewAttached`) is no part of the ask: it stays, after a blank line, so its chips are drawn.
  */
@@ -43,7 +16,7 @@ export function stripAskContext(text: string, askId: string): string {
   return [cut, block].filter(Boolean).join("\n\n");
 }
 
-/** The words before the askContext block, or `null` when they carry none. */
+/** The words before the ask's, or `null` when they carry none. */
 function cutAskContext(text: string, askId: string): string | null {
   // The block begins "About the ask “<title>” (<id>):" on a line of its own; the title may itself run over lines,
   // so the start is the last "About the ask " line before the id, not the line the id is on.

@@ -359,8 +359,8 @@ test("a stale tab's sign-out leaves another device's pairing its copy, drafts an
   kept.set(HUB_KEY, JSON.stringify({ ...PAIRED, token: "tok-2", device: "dev_2" }));
   const { idb, deleted } = idbOf("success");
   const order = [];
-  await signOutHere({ revoke: null, device: null, store: storeOf(kept), idb, copy: () => (order.push("stop"), PAIRED.url), clearDrafts: () => order.push("drafts"), clearCaches: () => order.push("pictures"), clearFrecency: () => order.push("recent"), reload: () => order.push("reload") });
-  assert.deepEqual(order, ["reload"], "nothing of the newer pairing's is wiped");
+  await signOutHere({ revoke: null, device: null, store: storeOf(kept), idb, copy: () => (order.push("stop"), PAIRED.url), clearDrafts: () => order.push("drafts"), clearCaches: () => order.push("pictures"), clearFrecency: () => order.push("recent"), reload: (another) => order.push(another ? "reload: another's" : "reload") });
+  assert.deepEqual(order, ["reload: another's"], "nothing of the newer pairing's is wiped");
   assert.deepEqual(deleted, []);
   assert.equal(JSON.parse(kept.get(HUB_KEY)).token, "tok-2");
   assert.equal(kept.has(WIPE_KEY), false);
@@ -371,9 +371,16 @@ test("a stale tab's sign-out leaves another device's pairing its copy, drafts an
   empty.delete(HUB_KEY);
   const e = idbOf("success");
   const done = [];
-  await signOutHere({ revoke: null, device: null, store: storeOf(empty), idb: e.idb, copy: () => (done.push("stop"), PAIRED.url), clearDrafts: () => done.push("drafts"), clearCaches: () => done.push("pictures"), clearFrecency: () => done.push("recent"), reload: () => done.push("reload") });
+  await signOutHere({ revoke: null, device: null, store: storeOf(empty), idb: e.idb, copy: () => (done.push("stop"), PAIRED.url), clearDrafts: () => done.push("drafts"), clearCaches: () => done.push("pictures"), clearFrecency: () => done.push("recent"), reload: (another) => done.push(another ? "reload: another's" : "reload") });
   assert.deepEqual(done, ["stop", "drafts", "pictures", "recent", "reload"], "the palette's Recent wiped with the drafts and pictures");
   assert.deepEqual(e.deleted, [`pill-sync:${PAIRED.url}`, "pill-sidebar-pages"]);
+
+  // Signed in elsewhere by another tab while this one's copy was being deleted: told as late as that.
+  const late = new Map([[HUB_KEY, JSON.stringify(PAIRED)]]);
+  heldHub(storeOf(late));
+  let told = null;
+  await signOutHere({ revoke: null, device: null, store: storeOf(late), idb: idbOf("success").idb, copy: () => PAIRED.url, clearDrafts: () => late.set(HUB_KEY, JSON.stringify({ ...PAIRED, token: "tok-3" })), reload: (another) => (told = another) });
+  assert.equal(told, true);
   keepHub(null);
 });
 

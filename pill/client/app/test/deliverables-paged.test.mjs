@@ -1,8 +1,8 @@
 // The Deliverables screen on a hub that pages its list (`deliverables_paged`) and offers it (`feat:deliverables_full_list`,
-// lived with on Redpill): agents' pages beside deliverables, a search and a kind that reach past what is loaded, Load
-// more to the list's end, a look again that keeps the depth, and a page that opens as what it is. Then what a cold load,
-// a hub updated under the open screen and a Stable one make of it, and the filter under a finger. The real app on a real
-// hub, over more than one page of rows.
+// as every hub does unless told to leave it out): agents' pages beside deliverables, a search and a kind that reach past
+// what is loaded, Load more to the list's end, a look again that keeps the depth, and a page that opens as what it is.
+// Then what a cold load, a hub updated under the open screen and one told to leave it out make of it, and the filter
+// under a finger. The real app on a real hub, over more than one page of rows.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +11,6 @@ import { cmd, rows, seedDeliverables, seedTextDeliverable } from "./deliverables
 
 const J = JSON.stringify;
 const FILLER = 110;
-const REDPILL = "0.1.1-redpill.46+abc123";
 
 /** The app on a demo hub that offers what Redpill does, unless `env` says otherwise. */
 async function appOn(t, opts = {}, env = { PILL_HUB_REDPILL: "1" }) {
@@ -233,8 +232,8 @@ test("opened cold at its address, over a page of rows: Load more is there each t
   }
 });
 
-test("a hub updated under the open screen: Stable keeps the list as it was, Redpill reads all of it on, and one that reads no pages is asked for none", { timeout: 420_000 }, async (t) => {
-  const app = await appOn(t, { restartable: true }, {});
+test("a hub updated under the open screen: one told to leave it out keeps the list as it was, one that offers it reads all of it on, and one that reads no pages is asked for none", { timeout: 420_000 }, async (t) => {
+  const app = await appOn(t, { restartable: true }, { PILL_HUB_FEATURES: "-deliverables_full_list" });
   try {
     const [launch] = seeded(app);
     for (let i = 0; i < FILLER; i++) page(app, launch, `Status note ${i}`);
@@ -242,7 +241,7 @@ test("a hub updated under the open screen: Stable keeps the list as it was, Redp
     seedDeliverables(app.hub);
     const TOTAL = FILLER + 2;
     await app.until(`__pill.the().status.caughtUp`, 30_000);
-    assert.equal(await app.run(`__pill.the().hasFeature("deliverables_paged") && !__pill.the().hasFeature("feat:deliverables_full_list")`), true, "a Stable hub reads the list so, and does not offer it");
+    assert.equal(await app.run(`__pill.the().hasFeature("deliverables_paged") && !__pill.the().hasFeature("feat:deliverables_full_list")`), true, "a hub told to leave it out reads the list so, and does not offer it");
     await app.run(`(window.__samePage = true, location.hash = '#/deliverables', true)`);
     const plain = async (when) => {
       await app.until(`JSON.stringify(${names}) === ${J(J(["Q4 budget.xlsx", "launch-plan.md"]))}`, 25_000).catch(async () => assert.fail(`${when}: ${J(await app.run(`${names}.slice(0, 5)`))}`));
@@ -253,9 +252,10 @@ test("a hub updated under the open screen: Stable keeps the list as it was, Redp
       await new Promise((r) => setTimeout(r, 1500));
       assert.deepEqual(await app.run(`[${names}.length, !!${more}, window.__samePage]`), [100, true, true], when);
     };
-    await plain("Stable");
-    await app.restartHub(REDPILL);
-    await paged("updated to Redpill");
+    await plain("left out");
+    // Blank is as if it were not set: what a Stable hub offers with nothing told.
+    await app.restartHub("0.1.1+abc123", { PILL_HUB_FEATURES: " " });
+    await paged("offered on Stable");
 
     // The same hub as one from before `deliverables_paged`, then updated to say it.
     await app.run(`(() => {
@@ -274,7 +274,7 @@ test("a hub updated under the open screen: Stable keeps the list as it was, Redp
     await app.until(`${names}.length === ${TOTAL} && !${more}`, 15_000);
 
     await app.restartHub("0.1.1+abc123");
-    await plain("back to Stable");
+    await plain("left out again");
   } finally {
     await app.close();
   }

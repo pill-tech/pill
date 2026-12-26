@@ -1,8 +1,83 @@
 // A Telegram group whose people the line knows by numeric user ids, in the demo hub: who wrote what, as a node writes it
-// in the group's thread (`via_from`, `sender_name`). For group-sender-ids.test.mjs and pictures of the same chat. Open
-// the app with the built-in channel plugins (`openApp({ plugins: true })`); nothing real is reached.
+// in the group's thread (`via_from`, `sender_name`). For group-sender-ids.test.mjs and pictures of the same chat. The
+// line is the fixture channel the demo's iMessage is (demo/run.mjs `fixtureChannel`), taught Telegram's kinds of address
+// and a sender's name; nothing real is reached.
+//
+// Who the hub has seen (a person's `seen_name`, which People reads) only comes of a message the line took in, so each is
+// posted to the line's hook as well. The group's rule is off, so the hub keeps who wrote and how they are called and
+// goes no further: no turn is woken and nothing joins the chat, whose words are the ones written here.
 
-import { cmd, rows } from "./deliverables-seed.mjs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { HUB, cmd, rows } from "./deliverables-seed.mjs";
+
+const FIXTURE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../crates/plugin/tests/fixtures/webhook-channel");
+const LINE = "Telegram";
+const HOOK = "a-test-webhook-secret";
+const GROUP = { id: "-100777", name: "Gym", members: [] };
+
+/** The line's plugin, made in the hub's own folder, installed, and its channel added. */
+function addLine(hub) {
+  const to = join(dirname(hub), "senders-channel");
+  mkdirSync(to, { recursive: true });
+  copyFileSync(join(FIXTURE, "icon.svg"), join(to, "icon.svg"));
+  let main = readFileSync(join(FIXTURE, "main.mjs"), "utf8");
+  for (const [was, now] of [
+    ['from: { kind: "username", address: posted.from },\n        parts,', "from: posted.from,\n        from_name: posted.from_name,\n        parts,"],
+    ["key: `group:${posted.group.id}`", "key: posted.group.id"],
+  ]) {
+    if (!main.includes(was)) throw new Error(`the fixture channel changed: ${was}`);
+    main = main.replace(was, () => now);
+  }
+  writeFileSync(join(to, "main.mjs"), main);
+  const m = JSON.parse(readFileSync(join(FIXTURE, "pill-plugin.json"), "utf8"));
+  Object.assign(m, { id: "dev.example.demo.telegram", name: LINE });
+  m.capabilities.addresses = [
+    { kind: "user_id", pattern: "(user:)?[0-9]{1,20}", example: "100001" },
+    { kind: "username", pattern: "@?[A-Za-z0-9_]{3,32}", example: "@someone" },
+    { kind: "group_id", pattern: "-[0-9]{1,20}", example: "-100200" },
+  ];
+  for (const a of m.auth) if (a.kind === "webhook_secret") a.verify = { header: "x-secret", scheme: "equals" };
+  const manifest = JSON.stringify(m, null, 2);
+  writeFileSync(join(to, "pill-plugin.json"), manifest);
+  // A secret's value on stdin, never in the arguments.
+  for (const [name, value] of [["test/telegram-token", "a-test-token"], ["test/telegram-webhook", HOOK]]) execFileSync(HUB, ["secret", name, "--data", hub], { input: value, stdio: ["pipe", "ignore", "pipe"], timeout: 20_000 });
+  cmd(hub, "plugin.install", {
+    id: m.id, name: m.name, version: m.version, kind: m.kind,
+    manifest_hash: `sha256:${createHash("sha256").update(manifest).digest("hex")}`,
+    source: { kind: "file", path: to }, package: to,
+    permissions: { network: m.permissions.network ?? [], public_webhook: !!m.permissions.public_webhook, files: [] },
+    offers: { audience: "groups", addresses: m.capabilities.addresses.map((a) => a.kind), voices: false },
+  });
+  cmd(hub, "channel.add", { name: LINE, plugin: m.id, secrets: [{ name: "token", secret_ref: "test/telegram-token" }, { name: "webhook", secret_ref: "test/telegram-webhook" }], assistant: false });
+}
+
+/** `people` ([address, kind, name]) as the line took them in, waited for until the group's row holds each. */
+async function seenOnLine(hub, gym, people) {
+  const post = async ([address, kind, name], i) => {
+    const at = readFileSync(join(hub, "hooks.addr"), "utf8").trim();
+    const body = JSON.stringify({ type: "message", id: `seen-${address}-${i}`, from: { kind, address }, ...(name ? { from_name: name } : {}), text: "Hi", group: GROUP, at: Date.now() });
+    return (await fetch(`http://${at}/hooks/${LINE}`, { method: "POST", headers: { "content-type": "application/json", "x-secret": HOOK }, body })).status;
+  };
+  const end = Date.now() + 60_000;
+  // The line may still be starting: posted again until it is taken.
+  for (const [i, p] of people.entries()) {
+    let status = 0;
+    while ((status = await post(p, i).catch(() => 0)) !== 200) {
+      if (Date.now() > end) throw new Error(`the line's hook answered ${status}`);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+  for (;;) {
+    const members = rows(hub, "contact").find((c) => c.id === gym)?.members ?? [];
+    if (people.every(([address, , name]) => members.some((m) => m.address === address && (!name || m.seen_name === name)))) return;
+    if (Date.now() > end) throw new Error(`not seen on the line: ${JSON.stringify(members)}`);
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
 
 /** The provider's ids given here: none may be on screen, on hover, or said to a screen reader. */
 export const SENDER_IDS = /71234567\d\d|user:5550777/;
@@ -10,12 +85,8 @@ export const SENDER_IDS = /71234567\d\d|user:5550777/;
 /** The group, its thread and its messages. Returns the group's contact id. */
 export async function seedSenders(app) {
   const hub = app.hub;
-  const LINE = "Telegram";
-  // Said by the page, as the member pastes a token: the hub's own CLI takes no secret in its arguments.
   await app.until(`typeof __pill !== 'undefined' && __pill.the().status.caughtUp`, 30_000);
-  const add = { name: LINE, plugin: "dev.pill.telegram", settings: { base_url: "http://127.0.0.1:9" }, secrets: [{ name: "bot_token", value: "1:tg-a" }], assistant: false };
-  const added = await app.run(`__pill.the().send("channel.add", ${JSON.stringify(add)}).answer.then((a) => ({ ok: a.ok, reason: a.reason ?? '' }))`);
-  if (!added.ok) throw new Error(`channel.add: ${JSON.stringify(added)}`);
+  addLine(hub);
   cmd(hub, "contact.add", { name: "Gym", addresses: [{ channel: LINE, address: "-100777", kind: "group_id" }] });
   const gym = rows(hub, "contact").find((c) => c.name === "Gym").id;
   const place = rows(hub, "place").find((p) => p.name === "This Mac").id;
@@ -26,6 +97,8 @@ export async function seedSenders(app) {
   const people = [["7123456701", "user_id"], ["7123456702", "user_id"], ["7123456704", "user_id"], ["7123456703", "user_id"], ["@kai", "username"], ["user:5550777", "user_id"]];
   cmd(hub, "assistant.contact.update", { contact: gym, runs_at: `place:${place}`, member_names: people.map((p) => person(p, p[0] === "7123456703" ? "Coach" : "x")) });
   cmd(hub, "assistant.contact.update", { contact: gym, member_names: people.filter((p) => p[0] !== "7123456703").map((p) => person(p, "")) });
+  cmd(hub, "channel.rule_set", { channel: LINE, matches: "Gym", on: false });
+  await seenOnLine(hub, gym, [["7123456701", "user_id", "Rami"], ["@kai", "username", "Kai"], ["user:5550777", "user_id", "Lena"]]);
   cmd(hub, "thread.create", { title: "Gym", harness: "claude-code", origin: { kind: "channel", channel: LINE, contact: gym }, place });
   const thread = rows(hub, "thread").find((t) => t.origin?.kind === "channel" && t.origin.contact === gym).id;
   const wrote = (address, text, sender_name, kind = "user_id") => ({ kind: "message", from: { kind: "thread", thread }, via: LINE, text, via_from: { kind, address }, ...(sender_name ? { sender_name } : {}) });
@@ -37,7 +110,25 @@ export async function seedSenders(app) {
     wrote("@kai", "Bringing the bands", "Kai", "username"),
     wrote("user:5550777", "Running ten minutes late", "Lena"),
   ];
+  await say(app, thread, entries);
+  return gym;
+}
+/** Entries written into a thread as its node writes them. */
+export async function say(app, thread, entries) {
   const said = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: JSON.stringify({ thread, entries }) }).then((r) => r.json());
   if (!said.ok) throw new Error(`say: ${JSON.stringify(said)}`);
-  return gym;
+}
+
+/** What is written after `seedSenders`: the first Someone again (a run of their own), then a handle nothing names. */
+export async function saidLater(app, gym) {
+  const thread = rows(app.hub, "thread").find((t) => t.origin?.kind === "channel" && t.origin.contact === gym).id;
+  const wrote = (address, text, kind = "user_id") => ({ kind: "message", from: { kind: "thread", thread }, via: LINE, text, via_from: { kind, address } });
+  await seenOnLine(app.hub, gym, [["@noor_lifts", "username", ""]]);
+  await say(app, thread, [wrote("7123456702", "I'll bring water for everyone"), wrote("@noor_lifts", "Is there parking nearby?", "username")]);
+}
+
+/** One more message in the group's chat, from someone the line knows by `address`. */
+export async function saidOne(app, gym, address, text, kind = "user_id") {
+  const thread = rows(app.hub, "thread").find((t) => t.origin?.kind === "channel" && t.origin.contact === gym).id;
+  await say(app, thread, [{ kind: "message", from: { kind: "thread", thread }, via: LINE, text, via_from: { kind, address } }]);
 }

@@ -22,6 +22,7 @@ import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, on
 import { Portal, type JSX } from "@solidjs/web";
 import { send } from "../sync";
 import { themeType } from "../md/pierre";
+import { paletteKey } from "../appearance/active";
 import { Words } from "../md/Words";
 import { cleanPicked, isWholeDoc, linkView, loadState, readView, saveState, viewPage } from "./view";
 import type { Picked, ViewLink, ViewMessage, ViewSpec } from "./view";
@@ -534,15 +535,15 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     if (frame && !closed && !untrack(full)) forwardWheel(frame, dy, 0);
   });
   // The page, with the state as it was kept, made again only when what it
-  // is made from changes (Dark or Light, most often), never because the
+  // is made from changes (Dark or Light, or the palette), never because the
   // reply around it is drawn again, and a save does not reload it. Each is
   // made with a token of its own and a frame channel of its own: what
   // the page it replaces says as it goes is not heard, and each is drawn in
   // a frame of its own. Full screen is a frame of its own too, made with the
   // state as it is kept by then. What the page is (`docBasis`) is apart from how it is drawn: a new frame (full screen,
-  // Light or Dark) cancels a Pick, but only a new page drops the element picked and the words written on it.
+  // Light or Dark, another palette) cancels a Pick, but only a new page drops the element picked and the words written on it.
   const docBasis = createMemo(() => (ok() ? JSON.stringify([spec().id, spec().html]) : ""));
-  const basis = createMemo(() => (docBasis() ? JSON.stringify([docBasis(), dark(), full()]) : ""));
+  const basis = createMemo(() => (docBasis() ? JSON.stringify([docBasis(), dark(), full(), paletteKey()]) : ""));
   // `key` binds the page's one `hello` (`linkView`); `channel` is apart from it: the frame's address names it
   // (`location.hash`, which the page can read) and it is answered once, with the page.
   const made = createMemo(() => {

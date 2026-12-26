@@ -10,11 +10,12 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { discuss, hashOf } from "../route";
+import { hashOf } from "../route";
 import { Words as MdWords } from "../md/Words";
 import { send, status, useRow } from "../sync";
 import { ago, cap, Ic, str } from "../ui";
 import { hapticNotify } from "../platform/haptics";
+import { CopyIdButton } from "../CopyId";
 import { AskMoreMenu, Dismissed, askerName, dismissAbout, dismissOpenIn, dismissedHere, inTurn, isSettledAskThread, openDismiss, stateWord } from "./DismissAsk";
 import { DraftEditor, isSending, sendDraft } from "./Draft";
 import { withOnce } from "./ShownOnce";
@@ -35,6 +36,7 @@ import { VoiceBar, VoiceNotice, dictatingIn, useVoiceHost } from "../dictation/v
 import { signAnswer, wordsDecision } from "./dictatedAnswer";
 import { NOTE_UPLOADING, noteCarried, noteGoing } from "./noteWords";
 import { expectRev } from "./expect";
+import { shareSaid } from "./cardApproval";
 import { contextOf, joinWords, noteWith, sourceThread, takesNote, trailAt } from "./lead";
 import { AskOrigin, OpenThread } from "./AskOrigin";
 import { Lead, NoteField, NoteToggle, SavedNote, SURFACE as CARD_SURFACE, noting } from "./Note";
@@ -1046,7 +1048,7 @@ function OpenSetup(props: { part: Row }): JSX.Element {
 }
 
 /** The sent answer: its decision line, the note given with it, then its reasons and conditions folded. */
-export function Decided(props: { part: Row; key: string; full?: boolean }): JSX.Element {
+export function Decided(props: { part: Row; key: string; full?: boolean; line?: string }): JSX.Element {
   const d = createMemo(() => decision(props.part));
   // On the ask's own screen an answer in words is read whole, as it was written, never folded under Why.
   const whole = () => {
@@ -1097,7 +1099,7 @@ export function Decided(props: { part: Row; key: string; full?: boolean }): JSX.
     >
       <p class="dec">
         {/* Files are named on their own chips under it: the line only says they went. */}
-        <b>{files() ? "Uploaded" : d().line}</b>
+        <b>{files() ? "Uploaded" : (props.line ?? d().line)}</b>
         <Show when={by()}>
           <span class="q num">{by()}</span>
         </Show>
@@ -1141,32 +1143,31 @@ export function Decided(props: { part: Row; key: string; full?: boolean }): JSX.
   );
 }
 
-const KINDS: Record<string, [string, string]> = {
-  choice: ["i-fork", "Choice"],
-  approve: ["i-allow", "Approval"],
-  draft: ["i-send", "Draft"],
-  sign_off: ["i-sign", "Sign-off"],
-  text: ["i-words", "Answer in words"],
-  spend: ["i-card", "Spend"],
-  vault_unlock: ["i-lock", "Unlock"],
-  pick: ["i-users", "Pick"],
-  change: ["i-diff", "Change"],
-  private: ["i-lock", "Private"],
-  secret: ["i-key", "Secret"],
-  connect: ["i-lock", "Key"],
-  page: ["i-doc", "Deliverable"],
-  file: ["i-upl", "File"],
+const KINDS: Record<string, string> = {
+  choice: "Choice",
+  approve: "Approval",
+  draft: "Draft",
+  sign_off: "Sign-off",
+  text: "Answer in words",
+  spend: "Spend",
+  vault_unlock: "Unlock",
+  pick: "Pick",
+  change: "Change",
+  private: "Private",
+  secret: "Secret",
+  connect: "Key",
+  page: "Deliverable",
+  file: "File",
 };
 
-/** The kind of an ask, by its first part: the mark at the end of its title. */
+/** The kind of an ask, by its first part: said at the end of its title, never drawn (a mark there read as a button beside Copy ID, an Approval's as its Approve). */
 function Kind(props: { ask: Row }): JSX.Element {
   const k = () => KINDS[str(spec(((props.ask.parts as Row[] | undefined) ?? [])[0] ?? {}).kind)];
   return (
     <Show when={k()}>
       {(k) => (
         <span class="hx">
-          <Ic i={k()[0]} class="ic s" />
-          <span class="sr">{k()[1]}</span>
+          <span class="sr">{k()}</span>
         </span>
       )}
     </Show>
@@ -1471,7 +1472,7 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
           <p class="q">Not answered</p>
         </Show>
       </Show>
-      <Show when={!props.part.answer} fallback={<Decided part={props.part} key={`${props.ask}-${id()}`} />}>
+      <Show when={!props.part.answer} fallback={<Decided part={props.part} key={`${props.ask}-${id()}`} line={drawsCardApproval(props.part) ? shareSaid(props.part, !!str(props.askRow?.project)) : undefined} />}>
         <Show when={props.live && !props.pending}>
           {/* On the record's own asks, what the part would do as blocks, drawn here: they stand for its plain words
               (`nat`), whole under "Full change", unless one was cut, when the words are drawn as well. Its fields open,
@@ -1690,7 +1691,7 @@ function ScriptPart(props: { ask: string; part: Row; routine: Row; programs: Pro
   );
 }
 
-export function AskCard(props: { id: string; inThread?: boolean; noDiscuss?: boolean; onClose?: () => void }): JSX.Element {
+export function AskCard(props: { id: string; inThread?: boolean; onClose?: () => void }): JSX.Element {
   const live = useRow("ask", () => props.id);
   // Dismissed from this device while on screen, the card stays where it is and repaints as dismissed (Needs you,
   // Dismiss an ask): the copy lets a withdrawn ask go at once (`predict.ts`), so the card holds the last row it drew
@@ -1916,22 +1917,12 @@ export function AskCard(props: { id: string; inThread?: boolean; noDiscuss?: boo
     const p = open1()[0];
     return p && str(spec(p).kind) === "text" ? str(p.id) : null;
   });
-  // Discuss ends the last open part's row of answers; with no part open it has its own line.
+  // What opens its source ends the last open part's row of answers; with no part open it has its own line.
   const lastOpen = createMemo(() => open1().at(-1)?.id);
   // How the asker changed it while it waited, newest first.
   const updates = createMemo(() => [...((ask()?.updates as Row[] | undefined) ?? [])].reverse());
   const big = createMemo(() => (ask() ? large(ask()!) : false));
-  const canDiscuss = () => ask()?.state === "open" && !props.noDiscuss;
-  const discussButton = () => (
-    <>
-      <button type="button" class="lk ask-dsc" onClick={() => discuss(props.id, str(ask()?.project) || str(thread()?.project) || null)}>
-        <Ic i="i-bubble" class="ic s" />
-        Discuss
-      </button>
-    </>
-  );
-  // Back to the thread the ask was raised in (Discuss starts a new one instead): never from inside that thread, nor for
-  // an ask no thread raised.
+  // Back to the thread the ask was raised in: never from inside that thread, nor for an ask no thread raised.
   const src = createMemo(() => (props.inThread ? null : sourceThread(ask(), thread())));
   // No thread raised it: its task, or the routine it holds, opens instead (Asks v2, slice 4).
   const openButton = () => (
@@ -1939,8 +1930,8 @@ export function AskCard(props: { id: string; inThread?: boolean; noDiscuss?: boo
       {(s) => <OpenThread thread={s().id} project={s().project} class="lk ask-src" />}
     </Show>
   );
-  // Both end the last open part's row of answers, kept together so they wrap as one; with no part open to answer, they
-  // have their own line.
+  // Open and Dismiss end the last open part's row of answers, kept together so they wrap as one (`.ask-trail`, which each
+  // kind of part places in its row: Dismiss alone too); with no part open to answer, they have their own line.
   // No thread to open: its task, or the routine it holds, opens instead, placed as Open thread would be.
   const origin = useSource(ask);
   const elsewhere = () => !src() && !!opensFrom(origin, props.inThread);
@@ -1981,11 +1972,10 @@ export function AskCard(props: { id: string; inThread?: boolean; noDiscuss?: boo
     equals: (a, b) => a === b || (!!a && !!b && str(a.part.id) === str(b.part.id) && JSON.stringify(a.routine) === JSON.stringify(b.routine)),
   });
   const trailPlace = () =>
-    canDismiss() ? (lastOpen() ? "row" : "line") : trailAt({ open: ask()?.state === "open", lastOpen: !!lastOpen(), discuss: canDiscuss(), source: !!src() || elsewhere() });
+    canDismiss() ? (lastOpen() ? "row" : "line") : trailAt({ open: ask()?.state === "open", lastOpen: !!lastOpen(), source: !!src() || elsewhere() });
   const trail = () => (
-    <Show when={[canDiscuss(), !!(src() || elsewhere()), canDismiss()].filter(Boolean).length >= 2} fallback={<>{canDiscuss() && discussButton()}{openButton()}{dismissButton()}</>}>
+    <Show when={canDismiss()} fallback={openButton()}>
       <span class="ask-trail">
-        {canDiscuss() && discussButton()}
         {openButton()}
         {dismissButton()}
       </span>
@@ -2011,6 +2001,8 @@ export function AskCard(props: { id: string; inThread?: boolean; noDiscuss?: boo
                 <span class="aupd-b">Updated</span>
               </Show>
               <Kind ask={a()} />
+              {/* Its ID, open or closed: to name it in a message, where it becomes a chip. */}
+              <CopyIdButton id={props.id} kind="ask" class="ib ask-copy" small />
               {/* More, after who asked: Dismiss ask alone (the thread's own header has Snooze). In a thread the card has
                   no More: its Dismiss is the last button of its row. */}
               <Show when={!props.inThread}>

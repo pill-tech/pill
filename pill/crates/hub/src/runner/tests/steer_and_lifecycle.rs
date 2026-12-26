@@ -2613,7 +2613,7 @@ fn a_project_thread_is_told_its_roles_the_rules_page_the_playbooks_and_the_node_
         assert_eq!(told.rules.last(), Some(&said), "{:?}", told.rules);
         assert_eq!(told.rules.iter().filter(|rule| rule.starts_with("Show, don't describe")).count(), 1);
     }
-    for words in ["`chart`", "`table`", "`html-view`", "`reply_formats`", "`page_create`", "voice notes", "Markdown link to its path", "from your folder", "`pill-attached`", "not on a channel", "Answer every one"] {
+    for words in ["`chart`", "`table`", "`html-view`", "`reply_formats`", "`page_create`", "voice note", "Files: `[name](path)`", "from your folder", "`pill-attached`", "not on a channel", "Answer each comment"] {
         assert!(REPLY_FORMATS_RULE.contains(words), "{words}");
     }
     // Said once to every thread: kept short.
@@ -2635,7 +2635,7 @@ fn every_seat_is_told_its_deliverables_and_rich_notice_delivery_within_its_tools
     let mut w = HiveWorld::new();
     let reads = ["`deliverable_inspect`", "`deliverable_diff`", "`deliverables_notes`"];
     let writes = ["`deliverable_register`", "`deliverable_patch`", "`deliverable_propose`", "`deliverable_propose` for review", "`deliverable_note_update`"];
-    let delivers = ["`notice_post`", "`deliverable_pin`", "Sign-off asks iterate", "post Inbox notices", "finished requests or major milestones", "UI images", "Withdraw notices feedback or newer work outdates", "`notice_withdraw`"];
+    let delivers = ["`notice_post`", "`deliverable_pin`", "Sign-off asks iterate", "post Inbox notices", "finished drafts/requests or milestones", "UI images", "Withdraw notices feedback or newer work outdates", "`notice_withdraw`"];
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
         let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
         for (kind, row) in every_kind(&mut w) {

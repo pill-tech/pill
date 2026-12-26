@@ -7,6 +7,7 @@ import type { CapacitorGlobal, PillDesktopApi } from "./native";
 import { createWebBridge } from "./web";
 import type { WebEnv } from "./web";
 import type { PlatformBridge, PlatformKind } from "./types";
+import { screensBundled } from "../shell/workspace";
 
 export type * from "./types";
 export { PUSH_KINDS, QrScanError } from "./types";
@@ -60,10 +61,19 @@ export function isConnectOnly(kind: PlatformKind = getPlatform().kind): boolean 
 
 /**
  * Whether the page may ask its own address for a hub: never in the iOS / Android app, whose bundled origin
- * (`capacitor://localhost`, `https://localhost`) never hosts one; always in a browser or the desktop app.
+ * (`capacitor://localhost`, `https://localhost`) never hosts one, nor in the desktop app while no hub runs on its
+ * computer (`shell/workspace.ts`); always in a browser.
  */
 export function shouldProbeOwnOrigin(kind: PlatformKind = getPlatform().kind): boolean {
-  return !isConnectOnly(kind);
+  return !screensComeWithApp(kind);
+}
+
+/**
+ * Whether these screens come with the app rather than from the hub: a reload loads the same ones again, and a newer
+ * app comes with an app update. The iOS / Android app's always; the desktop app's while no hub runs on its computer.
+ */
+export function screensComeWithApp(kind: PlatformKind = getPlatform().kind): boolean {
+  return isConnectOnly(kind) || (kind === "desktop" && screensBundled());
 }
 
 /** Forgets the bridge made, so the next `getPlatform()` reads the globals again. For tests. */

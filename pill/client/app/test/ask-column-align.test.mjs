@@ -59,7 +59,7 @@ const HEAD = (id, before = false) => `(() => {
   }
   const row = (on, all) => ({ on: mid(on), at: Object.fromEntries(all.filter(([, e]) => e).map(([what, e]) => [what, mid(e)])) });
   const got = {
-    title: row(t.querySelector('h1'), [['Discuss', t.querySelector('.akv-acts > .dsb')], ['Open thread', t.querySelector('.akv-acts > .ask-src')]]),
+    title: row(t.querySelector('h1'), [['Open thread', t.querySelector('.akv-acts > .ask-src')], ['Copy ID', t.querySelector('.akv-acts > .cpi')]]),
     'who asked': row(from.querySelector('.akp-n'), [['the badge', m.querySelector(':scope > .akv-st')], ['the category word', m.querySelector(':scope > .ntc')], ["a request's project", m.querySelector(':scope > .akp > .akp-n')]]),
   };
   put.forEach((e) => e.remove());
@@ -106,7 +106,7 @@ function seed(hub) {
     // Taller than every frame, so a desktop's pane scrolls.
     long: raise("Plan the whole offsite", "The offsite is in two weeks and everything below must be settled by Friday, so the team can send invites.", ["Where do we meet?", "Where do we eat?", "Where do we stay?", "Where do we talk?", "Where do we play?", "Where do we rest?", "Where do we end?"].map((q, i) => choice(`q${i}`, q))),
   };
-  // Answered, so its head has a badge before who asked and Open thread alone after it. It leaves the Inbox's list.
+  // Answered, so its head has a badge before who asked and no More after Copy ID. It leaves the Inbox's list.
   const closed = raise("Pick the poster colour", "The posters go to print on Thursday, and the printer needs the colour today.", [choice("colour", "Which colour leads?")]);
   cmd(hub, "ask.answer", { ask: closed, part: "colour", value: { kind: "chosen", options: ["a"] } });
   return { project, thread, asks, closed };
@@ -173,7 +173,7 @@ for (const finger of [false, true]) {
             const head = await app.run(HEAD(id));
             if (head) {
               rowed.add(f.name);
-              headOnOneLine(at, head, ["Discuss", "Open thread"]);
+              headOnOneLine(at, head, ["Open thread", "Copy ID"]);
             }
             if (mode === "ink") for (const d of new Set(await app.run(ORDER(id)))) wrong.push(`${at}: by the sheets' order: ${d}`);
             await shot(`${f.name}-${mode}-${name}`);
@@ -185,8 +185,8 @@ for (const finger of [false, true]) {
             await fromThread(closed);
             await app.until(`!!${VIEW(closed)}?.querySelector('.akv-m > .akv-st') && !!${VIEW(closed)}.querySelector('.akv-acts > .ask-src') && !!${VIEW(closed)}.querySelector('.akv-from .akp-n')`, 20_000);
             await settled();
-            headOnOneLine(at, await app.run(HEAD(closed)), ["the badge", "Open thread"]);
-            headOnOneLine(`${at}, with what other asks have`, await app.run(HEAD(closed, true)), ["the badge", "the category word", "a request's project", "Open thread"]);
+            headOnOneLine(at, await app.run(HEAD(closed)), ["the badge", "Open thread", "Copy ID"]);
+            headOnOneLine(`${at}, with what other asks have`, await app.run(HEAD(closed, true)), ["the badge", "the category word", "a request's project", "Open thread", "Copy ID"]);
             await shot(`${f.name}-${mode}-answered`);
           }
         }

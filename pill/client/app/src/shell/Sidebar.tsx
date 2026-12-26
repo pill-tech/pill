@@ -65,7 +65,9 @@ import "./sidebar-reorder.css";
 import "./health.css";
 import "../design/r5b-ops.css";
 import { useSync } from "./hub";
-import { hubLines, inDesktop, lineFault, lineNote, showSignInAgain, signInAgain } from "./link";
+import { leaveOther } from "./leave";
+import { desktopMode } from "./workspace";
+import { hubIsThisComputer, hubLines, lineFault, lineNote, showSignInAgain, signInAgain } from "./link";
 import { getPlatform } from "../platform";
 import { takePopoutClick, threadPopoutTarget } from "./popout";
 import type { SyncProgress } from "./link";
@@ -88,6 +90,7 @@ import { SidebarSlot } from "../views/SidebarSlot";
 import { useViews } from "../views/data";
 import { hasPinned, openWikiPin } from "../views/model";
 import { nameDir } from "../hive/provenance";
+import { lessMotion } from "../appearance/motion";
 
 // What the sidebar opens stands under its default parent, whatever the pane beside it shows: a pick from a list is no step
 // down from the screen it replaces (`GoOpts.under`).
@@ -307,7 +310,7 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
       if (!id || !railEl) return;
       const at = railEl.querySelector<HTMLElement>(`button[data-project="${CSS.escape(id)}"]`);
       if (!at) return;
-      const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const still = lessMotion();
       requestAnimationFrame(() => at.scrollIntoView({ block: "nearest", inline: "nearest", behavior: still ? "auto" : "smooth" }));
       arrived(id);
     },
@@ -1401,9 +1404,15 @@ function Fold(props: { name: string; count: number; keys: string[]; page?: PageH
       opening.scoped();
       if (!untrack(open)) return;
       if (untrack(() => props.keys.length) > 0) opening.drew();
-      // Left open as the column moves to another project's list: that list's first page is read too, as if opened
-      // there. `first`, not `more`: a list read already is asked nothing, now or after a reconnect.
-      props.page?.first();
+    },
+  );
+  // Left open as the column moves to another project's list: that list's first page is read too, as if opened there. And
+  // left open before the hub's first welcome, when nothing is paged yet (`paged`): read once it is. `first`, not `more`:
+  // a list read already is asked nothing, now or after a reconnect.
+  createEffect(
+    () => (open() && paged() ? `1:${props.scope ?? ""}` : null),
+    (on) => {
+      if (on !== null) props.page?.first();
     },
   );
   createEffect(
@@ -2715,6 +2724,7 @@ function OutcomePager(props: { left: number; limit: number; total: number; noun:
 function ProjectHead(props: { project: Row }): JSX.Element {
   const id = () => str(props.project.id);
   const act = (value: string) => {
+    if (value === "overview") go({ project: id(), screen: { kind: "none" } });
     if (value === "deliverables") go({ project: id(), screen: { kind: "deliverables" } });
     if (value === "queue") go({ project: id(), screen: { kind: "queue" } });
     if (value === "board") go({ project: id(), screen: { kind: "board" } });
@@ -2733,7 +2743,13 @@ function ProjectHead(props: { project: Row }): JSX.Element {
           <Ic i="i-more" />
         </MenuTrigger>
         <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
-          {/* First: what agents and Pill opened in the project (UNIFIED_SPEC 7.5), in place of the sidebar's old fold. */}
+          {/* The project's own page, as its rail button opens it. A phone has it as the first row of the list. */}
+          <Show when={!phone()}>
+            <MenuItem class="mi" value="overview">
+              Overview
+            </MenuItem>
+          </Show>
+          {/* What agents and Pill opened in the project (UNIFIED_SPEC 7.5), in place of the sidebar's old fold. */}
           <MenuItem class="mi" value="agent-discussions">
             Agent Activity
           </MenuItem>
@@ -2985,6 +3001,10 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
     },
   });
   const halfCtl = { outcomes: halfOf("outcomes"), discussions: halfOf("discussions") };
+  const homeAct = (value: string) => {
+    if (value === "overview") go({ project: null, screen: { kind: "none" } });
+    if (value === "deliverables" || value === "terminal") go({ project: null, screen: { kind: value } });
+  };
   // On the desktop, while the member is in Settings, the list of areas is the sidebar's body (UNIFIED_SPEC 7.12): the
   // rail, the top row and the foot stay the app's. The phone's column is unchanged (Settings is a root screen there).
   const inSettings = () => place().screen.kind === "settings-page" && !phone();
@@ -3010,11 +3030,17 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
         fallback={
           <div class="pj">
             <h2 class="pjn">Home</h2>
-            <Menu onAction={(value) => (value === "deliverables" || value === "terminal") && go({ project: null, screen: { kind: value } })}>
+            <Menu onAction={homeAct}>
               <MenuTrigger class="ib" aria-label="Home menu">
                 <Ic i="i-more" />
               </MenuTrigger>
               <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
+                {/* Home's own page, as the rail's Home opens it. A phone has it in More. */}
+                <Show when={!phone()}>
+                  <MenuItem class="mi" value="overview">
+                    Overview
+                  </MenuItem>
+                </Show>
                 <MenuItem class="mi" value="deliverables">
                   Deliverables
                 </MenuItem>
@@ -3211,6 +3237,14 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
   const places = () => ((props.h?.places as Row[] | undefined) ?? []).filter((x) => str(x.kind) !== "hub");
   const checks = () => ((props.h?.checks as Row[] | undefined) ?? []).filter((x) => str(x.state) && str(x.state) !== "good");
   const mem = () => memoryWords(recall());
+  // Letting go of the other device can take a few seconds: said on the button, which takes no second press.
+  const [leaving, setLeaving] = createSignal(false);
+  const again = () => {
+    if (desktopMode() !== "connected") return void signInAgain(undefined, undefined, getPlatform());
+    if (leaving()) return;
+    setLeaving(true);
+    void leaveOther();
+  };
   return (
     <>
       <section class="hs" aria-label="Hub">
@@ -3219,9 +3253,9 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
             <span class="n">Hub</span>
             <span class="v">{props.line}</span>
             <For each={hubLines(props.line, props.sync)}>{(said) => <span class="hsy num">{said}</span>}</For>
-            <Show when={showSignInAgain(props.line, inDesktop(location.origin, window))}>
-              <button type="button" class="btn hsi" onClick={() => void signInAgain(undefined, undefined, getPlatform())}>
-                Sign in again
+            <Show when={showSignInAgain(props.line, hubIsThisComputer())}>
+              <button type="button" class="btn hsi" aria-disabled={leaving() ? "true" : undefined} aria-busy={leaving() ? "true" : undefined} onClick={again}>
+                {leaving() ? "Disconnecting" : "Sign in again"}
               </button>
             </Show>
           </li>

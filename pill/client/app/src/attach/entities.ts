@@ -8,14 +8,17 @@ import type { Row } from "@pill/sync";
 import { go, onLeave, place, taskPlace, type Place } from "../route";
 import { read, the } from "../sync";
 import { itemOrFetched, latestGen, readLocalRow, threadOrFetched } from "../paging";
+import { noticeSheetParts, noticeThreadOf } from "../asks/mobileInbox";
+import { noticeRefOffered } from "./noticeRef";
 import { createResolver, inBatches, kindOfId, nextAsk } from "./entityIds";
 import { setTitles } from "./userText";
 import type { Entity, EntityKind, Resolver } from "./entityIds";
 
 const s = (v: unknown) => (typeof v === "string" ? v : "");
 
-/** A row of the device's copy as an entity: its title, name or slug, as each kind keeps it. */
+/** A row of the device's copy as an entity: its title, name or slug, as each kind keeps it; a notice's first line. */
 export function entityOfRow(kind: EntityKind, row: Row): Entity {
+  if (kind === "notice") return { kind, id: s(row.id), title: noticeSheetParts(s(row.text)).title || "Notice", project: s(row.project) || null, state: row.past ? "dismissed" : "active" };
   const title = s(row.title) || s(row.name) || s(row.slug);
   return {
     kind,
@@ -28,6 +31,9 @@ export function entityOfRow(kind: EntityKind, row: Row): Entity {
 }
 
 function local(kind: EntityKind, id: string): Entity | null | undefined {
+  // Never a chip on a hub that takes no message naming one: its ID stays the words it is, nothing asked of the hub and
+  // nothing kept from another hub drawn.
+  if (kind === "notice" && !noticeRefOffered()) return null;
   let row: Row | null | undefined;
   try {
     row = the().row(kind, id);
@@ -253,6 +259,8 @@ export function entityIcon(kind: string): string {
       return "i-loop";
     case "board_post":
       return "i-list";
+    case "notice":
+      return "i-tip";
     default:
       return "i-bubble";
   }
@@ -374,6 +382,28 @@ export async function openEntity(kind: string, id: string): Promise<void> {
         if (!opens.isLatest(n) || left) return;
       }
       return jump({ project: where, screen: { kind: "needs", ask: id } });
+    }
+    case "notice": {
+      // Where the Inbox files it (`noticeProject.ts`): the project it names, as the hub says too, else its thread's, which
+      // the copy's row does not say (an active one of the hub's or a member's, about a project's thread). Read past the
+      // watched rows, as an ask's is. A press made since, or a screen moved to meanwhile, wins.
+      let where = project;
+      if (e && !where) {
+        const n = opens.next();
+        let left = false;
+        const off = onLeave(() => void (left = true));
+        try {
+          const row = await readLocalRow(the(), "notice", id);
+          const thread = row ? noticeThreadOf(row) : "";
+          if (thread) where = s((await threadOrFetched(the(), thread))?.project) || null;
+        } catch {
+          // Not started: Home's.
+        } finally {
+          off();
+        }
+        if (!opens.isLatest(n) || left) return;
+      }
+      return jump({ project: where, screen: { kind: "needs", notice: id } });
     }
     case "routine":
       return jump({ project, screen: { kind: "runs", id } });

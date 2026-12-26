@@ -10,8 +10,8 @@
 // (`through: "integration_health"`), drawn as Signed in and Verified.
 //
 // The sheet is drawn by a `<SetupHost />` (SetupSheet.tsx): only the first host on the page draws, so the part mounts
-// one of its own once its action is pressed. Wherever it is drawn (the ask's page, a thread, the Discuss composer that
-// has no host of its own, P2-1), the sheet then opens; where a thread's host is there first, that one draws it.
+// one of its own once its action is pressed. Wherever it is drawn (the ask's page, a thread, a screen that has no
+// host of its own, P2-1), the sheet then opens; where a thread's host is there first, that one draws it.
 
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -43,13 +43,13 @@ let drawn = 0;
 export interface ConnectPartProps {
   ask: Row;
   part: Row;
-  /** Inside a card (a thread's, the Inbox's): its own row's way out (Discuss, Dismiss) beside the actions. */
+  /** Inside a card (a thread's, the Inbox's): its own row's way out (Open thread, Dismiss) beside the actions. */
   inline?: boolean;
   /** The part's heading level; false when the page draws it already. */
   heading?: "h3" | "h4" | false;
   /** Answerable here now: the member's, open, nothing settling. Not: its facts alone. */
   live: boolean;
-  /** What ends the card's row (Discuss, Dismiss). */
+  /** What ends the card's row (Open thread, Dismiss). */
   trail?: JSX.Element;
   /** The ask's hold: false keeps a press from sending (an update to look at, a press too soon). */
   beforeSend?: BeforeSend;

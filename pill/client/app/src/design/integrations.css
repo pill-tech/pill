@@ -1483,6 +1483,31 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-way {
 .um-int-f[data-row="inline"] .um-int-v {
   color: var(--u-text-2);
 }
+/* A kept level no longer offered, asked about before the sign-in that raises it: Can do's own row, ending in the level
+   now and the one it goes to, that one in the text's own ink. Agreed to, the row says the new one alone, in place. */
+.um-int-rise {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--u-text-2);
+}
+.um-int-rise > .u-ic {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.um-int-rise > .u-ic:is([dir="rtl"], [dir="rtl"] *) {
+  transform: scaleX(-1);
+}
+.um-int-rise > strong {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+/* Why, with the profile's own name in it: however long that is, no last word is left on a line of its own. */
+.um-int-raise-why {
+  text-wrap: pretty;
+}
 /* Runs on's note sits under its name as Can do's does (a select there keeps the row's own gap). */
 .um-int-f[data-k="on"]:has(> .um-int-v) {
   row-gap: 2px;

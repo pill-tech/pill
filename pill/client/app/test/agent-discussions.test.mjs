@@ -302,7 +302,7 @@ test("route: the page has an address of its own in a project", async () => {
 
 test("wiring: the project's menu and search open it, the App mounts it, and the sidebar's fold is gone", () => {
   const sidebar = source("shell/Sidebar.tsx");
-  assert.match(sidebar, /<MenuContent[^>]*>\s*(\{\/\*[\s\S]*?\*\/\}\s*)?<MenuItem class="mi" value="agent-discussions">\s*Agent Activity\s*<\/MenuItem>\s*(\{\/\*[\s\S]*?\*\/\}\s*)?<MenuItem class="mi" value="deliverables">\s*Deliverables\s*<\/MenuItem>\s*<MenuItem class="mi" value="queue">/, "the menu's first item, then Deliverables and Queue (Views left it, 19 Dec 2026)");
+  assert.match(sidebar, /<MenuItem class="mi" value="overview">\s*Overview\s*<\/MenuItem>\s*<\/Show>\s*(\{\/\*[\s\S]*?\*\/\}\s*)?<MenuItem class="mi" value="agent-discussions">\s*Agent Activity\s*<\/MenuItem>\s*(\{\/\*[\s\S]*?\*\/\}\s*)?<MenuItem class="mi" value="deliverables">\s*Deliverables\s*<\/MenuItem>\s*<MenuItem class="mi" value="queue">/, "the menu's first item after Overview, then Deliverables and Queue (Views left it, 19 Dec 2026)");
   assert.match(sidebar, /if \(value === "agent-discussions"\) go\(\{ project: id\(\), screen: \{ kind: "agent-discussions" \} \}\);/);
   assert.doesNotMatch(sidebar, /HiveActivity|useHiveWorkers|hva-side/, "no Hive activity fold in the sidebar");
   assert.match(source("search/Search.tsx"), /\["Agent Activity", \{ kind: "agent-discussions" \}\]/);

@@ -427,7 +427,7 @@ describe("every Start thread opens the composer, nothing sent", () => {
     // Read before its brief, a dictated edit is signed again there (`resigned`), never after the brief.
     assert.match(c, /const signed = editing\(\) && editBriefed \? resigned\(going, spoken\) : signedIf\(going, spoken\);/);
     assert.match(c, /function dictatedText\(text: string, allowBrief = true, allowAttached = true, allowDictated = true\): boolean \{\s*if \(!allowDictated\) return false;\s*const shown = allowBrief \? stripBriefContext\(text\)\.shown : text;\s*return queuedParts\(\(allowAttached \? readAttached\(shown\)\?\.words : undefined\) \?\? shown\)\.dictated;/);
-    assert.match(c, /const q = \(\(props\.row\?\.queued as Row\[\] \| undefined\) \?\? \[\]\)\.find\(\(q\) => str\(q\.id\) === was\);\s*const tail = q && mayCarryBrief\(q\) \? stripBriefContext\(str\(q\.text\)\)\.tail : "";\s*send(?:Said)?\("thread\.queued_edit", \{ thread: props\.thread, message: was, text: `\$\{words\}\$\{tail\}`/);
+    assert.match(c, /const q = \(\(props\.row\?\.queued as Row\[\] \| undefined\) \?\? \[\]\)\.find\(\(q\) => str\(q\.id\) === was\);\s*const tail = q && mayCarryBrief\(q\) \? stripBriefContext\(str\(q\.text\)\)\.tail : "";\s*send(?:Said)?\("thread\.queued_edit", \{ thread: props\.thread, message: was, text: plainNoticeChips\(`\$\{words\}\$\{tail\}`\)/);
   });
 
   test("the bridge keeps only the steer of a thread that exists", () => {

@@ -18,6 +18,8 @@
 import { HTML_MOST, STYLE_EMPTY as PICK_EMPTY, STYLE_KEYS as PICK_STYLES } from "../review/marks";
 import { guardSource, watchLoads } from "../shell/frameGuard";
 import type { GuardClock } from "../shell/frameGuard";
+import { activePalette } from "../appearance/active";
+import { withAlpha } from "../appearance/color";
 
 export interface ViewSpec {
   id: string;
@@ -75,9 +77,10 @@ export const NO_RING = "html{-webkit-tap-highlight-color:transparent}:focus,:foc
 export function viewPage(spec: ViewSpec, state: unknown, token: string, dark: boolean, fit = false, inline = false): string {
   // The Pick ring, in the app's words colour (the toggle's, canvas.css `.vhv .vpk .lk.on`), with a thin ground-coloured
   // halo so it still shows on a page whose own colours match it.
-  const ink = dark ? "#F4F4F1" : "#121311";
-  const wash = dark ? "rgba(244,244,241,.08)" : "rgba(18,19,17,.08)";
-  const halo = dark ? "#121311" : "#F4F4F1";
+  const tones = activePalette()[dark ? "dark" : "light"];
+  const ink = tones.text;
+  const wash = withAlpha(tones.text, 0.08);
+  const halo = tones.ground;
   const bridge = `(() => {
   const me = document.currentScript;
   if (me) me.remove();
@@ -236,7 +239,7 @@ export function viewPage(spec: ViewSpec, state: unknown, token: string, dark: bo
   // Its scrollbar is the app's own (design/unified.css): thin, the mode's ink on a clear track, never a native grey bar
   // with arrows beside the page where bars take room (Windows, Linux). A view's own styles, read after these, may say
   // otherwise.
-  const bar = `html{scrollbar-width:thin;scrollbar-color:${dark ? "rgba(244,244,241,.22)" : "rgba(18,19,17,.22)"} transparent}`;
+  const bar = `html{scrollbar-width:thin;scrollbar-color:${withAlpha(activePalette()[dark ? "dark" : "light"].text, 0.22)} transparent}`;
   const base = `:root{color-scheme:${dark ? "dark" : "light"};font:14px/1.5 system-ui,sans-serif;color:${ink};background:transparent}html,body{overscroll-behavior-y:auto}${bar}body{margin:0${whole ? "" : ";padding:12px"}}${NO_RING}`;
   // `data-mode` on the root, as the app's own: a page that styles `html[data-mode=light]` follows Light and Dark.
   const head = `<!doctype html><html data-mode="${dark ? "dark" : "light"}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${base}</style><script>${bridge}</script>`;

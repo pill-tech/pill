@@ -482,6 +482,8 @@ export function LRow(props: {
    * row's own press (or, with `help`, its chevron button) still does. A screen passes it on the phone.
    */
   more?: LMoreProps;
+  /** A grip its row is put in order by (`useRowOrder`, whose `cls` makes room for it), before the row's own press and never inside it. */
+  grip?: JSX.Element;
 }): JSX.Element {
   const value = () => (props.value === undefined || props.value === "" ? null : <span class={props.fault ? "us-row-v fault" : "us-row-v"}>{iso(props.value)}</span>);
   const inner = (withChev: boolean) => (
@@ -507,6 +509,7 @@ export function LRow(props: {
   const cls = () => [props.class, props.onOpen && !props.help && props.more ? "us-more-r" : ""].filter(Boolean).join(" ") || undefined;
   return (
     <li {...(props.data ?? {})} class={cls()}>
+      {props.grip}
       <Show
         when={props.onOpen && !props.help}
         fallback={

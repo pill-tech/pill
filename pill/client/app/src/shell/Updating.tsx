@@ -23,7 +23,7 @@ import { stampReload } from "./WhatsNew";
 import { dockSettled } from "./dockOn";
 import { freshReload } from "./freshReload";
 import { holdNow } from "./Update";
-import { isConnectOnly } from "../platform";
+import { screensComeWithApp } from "../platform";
 
 /** The longest a reload waits for commands sent before the update to be answered; past it, the banner offers it. */
 const SETTLE_MS = 5_000;
@@ -88,7 +88,7 @@ export function UpdatingHub(): JSX.Element {
       // What holds a reload on coming back holds this one too (`holdNow`): words not kept, an upload, a recording, a
       // window open. Not the tab's loop guard, nor a field with the focus: the hub went and came back on its own.
       // Never in the iOS / Android app: its screens are bundled, so a reload loads the same ones again.
-      if (s.waiting === 0 && !isConnectOnly() && !holdNow(s.next, { guard: false, focus: false })) {
+      if (s.waiting === 0 && !screensComeWithApp() && !holdNow(s.next, { guard: false, focus: false })) {
         stampReload();
         void freshReload();
       }

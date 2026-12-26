@@ -266,6 +266,8 @@ function Request(props: { r: Row }): JSX.Element {
   };
   /** Where they wrote from, as it may be shown: never a provider's opaque id. */
   const from = () => shownAddress(props.r.from as Row | undefined);
+  /** With no name, the phone's bar is where they wrote from, cut to one line: past 20 characters it is said whole under it. */
+  const under = () => phone() && !str(props.r.name) && !isGroup(props.r) && (from() ?? "").length > 20;
   const replyField = (sheet: boolean) => (
     <>
       <label class={sheet ? "afl" : "u-sr"} for={`ro-${id()}`}>
@@ -312,6 +314,9 @@ function Request(props: { r: Row }): JSX.Element {
         <div>
           <h2 tabindex="-1"><bdi>{name()}</bdi></h2>
           <div class="ameta">
+            <Show when={under()}>
+              <span class="afrom"><bdi>{from()}</bdi></span>
+            </Show>
             <Show when={isGroup(props.r)} fallback={<span>{ctx.label(str(props.r.line))}</span>}>
               <span>{groupLine(ctx.label(str(props.r.line)), peopleIn(props.r, ctx.line(str(props.r.line))))}</span>
             </Show>

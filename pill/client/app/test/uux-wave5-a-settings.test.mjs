@@ -113,7 +113,7 @@ test("Settings 2: the page, the section, the rows: a name over a hairline, flat 
   assert.ok(at("unified.css") >= 0 && at("unified.css") < at("settings2.css"), "unified.css loads before settings2.css");
   assert.match(ledger, /\.us-rows > li \+ li \{\s*border-top: 1px solid var\(--u-rule\);/);
   assert.match(ledger, /\.us-col \{[^}]*max-width: var\(--u-read\);/);
-  assert.match(ledger, /\.us-col > \* \+ \.us-sec \{\s*margin-top: 32px;/);
+  assert.match(ledger, /\.us-col > \* \+ \.us-sec \{\s*margin-top: var\(--u-gap-sec, 32px\);/);
   assert.match(ledger, /\.us-col > \.us-lead \+ \.us-sec \{\s*margin-top: 20px;/);
   assert.ok(!/\.us-row-n \{[^}]*(ellipsis|nowrap)/.test(ledger), "a row's name wraps and is never cut");
 });

@@ -376,13 +376,13 @@ async function vaultsSay(app) {
 for (const [name, env, want] of [
   [
     "a hub that does not offer the unlock per lease shows none of it in Settings",
-    {},
+    { PILL_HUB_FEATURES: "-vault_lease" },
     // Both pages say why under Status, in the same line (Wave 4A).
     () => ({ page: { status: { says: "Disconnected", cannot: true }, row: false }, profile: { status: { says: "Disconnected", cannot: true }, row: false }, token: false, perLease: false, cannot: true }),
   ],
   [
-    "a hub told to offer it shows each vault Connected, with its Vault row, and OpenBao's verify token",
-    { PILL_HUB_FEATURES: "vault_lease" },
+    "a hub told nothing offers it, and shows each vault Connected, with its Vault row, and OpenBao's verify token",
+    {},
     (id) => ({ page: { status: { says: "Connected", cannot: false }, row: true }, profile: { status: { says: "Connected", cannot: false }, row: true }, token: id === "openbao", perLease: true, cannot: false }),
   ],
 ]) {

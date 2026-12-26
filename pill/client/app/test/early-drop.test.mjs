@@ -125,7 +125,7 @@ const PLACES = [
   { name: "a chart's width", path: "viz/Chart.tsx", from: "function useWidth(", to: "  ];\n}", back: "useWidth", start: (f) => f()[1](el()), holds: 1 },
   { name: "a table's box", path: "viz/Table.tsx", from: "let sizes: ResizeObserver", to: "sizes.observe(table);\n  };", back: "watch", start: (f) => f(el()), holds: 1 },
   { name: "an ask's figures", path: "asks/Figures.tsx", from: "let sizes: ResizeObserver", to: "sizes.observe(table);\n  };", back: "watch", start: (f) => f(el()), holds: 1 },
-  { name: "a diagram's less motion", path: "wiki/Mermaid.tsx", from: "function useReduced()", to: "return reduced;\n}", back: "useReduced", start: (f) => f(), holds: 1 },
+  { name: "a diagram's less motion", path: "wiki/Mermaid.tsx", from: "function useReduced()", to: "return reduced;\n}", given: (page) => ({ lessMotion: () => false, onMotion: (f) => { const q = page.matchMedia("(prefers-reduced-motion: reduce)"); q.addEventListener("change", f); return () => q.removeEventListener("change", f); } }), back: "useReduced", start: (f) => f(), holds: 1 },
   { name: "a diagram's Dark or Light", path: "wiki/Mermaid.tsx", from: "function useDark()", to: "return dark;\n}", back: "useDark", start: (f) => f(), holds: 1 },
   { name: "a diagram's frame", path: "wiki/Mermaid.tsx", from: "let scroller: HTMLDivElement", to: "sizes.observe(el);\n  };", given: () => ({ title: () => "" }), back: "watch", start: (f) => f(el()), holds: 1 },
   { name: "the Wiki's pane", path: "wiki/Wiki.tsx", from: "let ro: ResizeObserver", to: ".observe(el);\n  };", given: () => ({ setPaneW: never }), back: "measure", start: (f) => f(el()), holds: 1 },

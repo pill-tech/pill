@@ -5,9 +5,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { place } from "../../route";
-import { announce } from "../../shell/Announcer";
-import { mode, setTheme } from "../../theme";
-import { LOCKUP } from "../../ui";
 import { hapticNotify } from "../../platform/haptics";
 import { status } from "../../sync";
 import { SetupContext } from "../context";
@@ -18,26 +15,23 @@ import { resumeStep } from "../state";
 import { draft } from "../name";
 import { useVia } from "../DevicesStep";
 import { Go, I, openOnboarding } from "../parts";
-import { Backdrop } from "./Backdrop";
 import { Agent, agentRows } from "./Agent";
 import { Connect } from "./Connect";
+import { Join, printed } from "./Join";
+import { useHere } from "./here";
+import { joinOffered } from "./offered";
 import { Meet } from "./Meet";
 import { allowedOf, latched } from "./mac";
 import { Name } from "./Name";
 import { Permissions } from "./Permissions";
 import { Phone } from "./Phone";
 import { Ready } from "./Ready";
+import { Bar, Room, wide } from "./Room";
 import { sampled } from "./sample";
 import { Take } from "./take";
 import type { Act } from "./take";
 
-const MARK = LOCKUP.replace(/(id="|url\(#)(lk[dl][bc])/g, "$1ofl-$2");
-/** Wide enough for the words to stand beside the capsule; flow.css has the same width. */
-const WIDE = matchMedia("(min-width: 1000px)");
-const [wide, setWide] = createSignal(WIDE.matches, { ownedWrite: true });
-WIDE.addEventListener("change", (e) => setWide(e.matches));
-
-const ACT: Readonly<Record<OnboardingStep, Act>> = { welcome: "meet", how: "meet", assistant: "name", harnesses: "power", permissions: "mac", devices: "phone", agent: "agent", ready: "ready" };
+const ACT: Readonly<Record<OnboardingStep, Act>> = { welcome: "meet", how: "meet", join: "join", assistant: "name", harnesses: "power", permissions: "mac", devices: "phone", agent: "agent", ready: "ready" };
 /** The things setup does, in order: what the bar lists. The third only where it is in the guide (mac.ts). */
 const STEPS = [
   { id: "assistant", label: "Name", h: "Name your assistant" },
@@ -81,6 +75,11 @@ export function Flow(): JSX.Element {
       return () => clearTimeout(t);
     },
   );
+  // Nor is connecting to another device's, where this screen is on one already: the first screen.
+  createEffect(
+    () => step() === "join" && !!status()?.features && !joinOffered(),
+    (no) => void (no && openOnboarding("welcome", undefined, { replace: true })),
+  );
   // Left: opening Pill again does not come back to it.
   createEffect(step, (st) => {
     if (st !== "permissions") forgetResume();
@@ -91,7 +90,8 @@ export function Flow(): JSX.Element {
   const take = new Take();
   const fresh = !untrack(progress).tourDone;
   take.act = untrack(act);
-  take.pill.onShut = () => hapticNotify("success");
+  take.facts = { ...take.facts, device: printed() };
+  take.pill.onShut = () => take.done && hapticNotify("success");
   // A name picked comes round on it; one typed is there as it is typed.
   let turn = false;
   const facts = createMemo(() => ({
@@ -102,57 +102,36 @@ export function Flow(): JSX.Element {
     agent: agentRows(s).filter((r) => r.done).length / 4,
     allowed: mac() === true ? allowedOf(s.mac.rows()).on : -1,
   }));
+  const here = useHere(s);
+  const [landed, setLanded] = createSignal(false, { ownedWrite: true });
   createEffect(facts, (f) => {
-    take.know(f, turn);
+    take.know({ ...take.facts, ...f }, turn);
     turn = false;
   });
   createEffect(act, (a) => take.go(a));
 
-  const [frame, setFrame] = createSignal<HTMLDivElement | undefined>(undefined, { ownedWrite: true });
-  const [room, setRoom] = createSignal<HTMLElement | undefined>(undefined, { ownedWrite: true });
-  // Each move: the screen at its top, and the keyboard on its heading, the guide's one h1.
-  let moves = 0;
-  createEffect(shown, (st) => {
-    if (!st) return;
-    if (moves++ > 0 && !wide()) announce(at() < 0 ? "" : `${steps()[at()]!.label}, step ${at() + 1} of ${steps().length}`);
-    let over = false;
-    const toHeading = () => {
-      const h = frame()?.querySelector<HTMLElement>("#onb-h");
-      if (h && document.activeElement !== h) h.focus({ preventScroll: true });
-    };
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        // on to another screen meanwhile: that one's heading, never this one's
-        if (over) return;
-        frame()?.scrollTo({ top: 0 });
-        frame()?.querySelector(".ofl-pane")?.scrollTo({ top: 0 });
-        toHeading();
-        requestAnimationFrame(() => {
-          if (over) return;
-          const a = document.activeElement;
-          if (!a || a === document.body || !frame()?.closest(".onb")?.contains(a)) toHeading();
-        });
-      }),
-    );
-    document.title = `${st === "welcome" ? "Welcome to Pill" : st === "agent" ? "Hand it to your agent" : st === "ready" ? "Ready" : STEPS.find((x) => x.id === st)!.h} - Set up Pill`;
-    return () => {
-      over = true;
-      document.title = "pill.dev";
-    };
-  });
   const at = () => steps().findIndex((x) => x.id === step());
   const back = () => {
+    if (step() === "join") return openOnboarding("welcome");
     const i = step() === "ready" ? steps().length : at();
     openOnboarding(i > 0 ? steps()[i - 1]!.id : "welcome");
   };
   const done = (id: (typeof STEPS)[number]["id"]) => (id === "permissions" ? allowedOf(s.mac.rows()).on > 0 : s.done()[id]);
   return (
     <SetupContext value={s}>
-      <div ref={(el: HTMLDivElement) => setFrame(el)} class="ofl-main" data-step={step()}>
-        <Backdrop take={take} page={frame} room={room} wide={wide} />
+      <Room
+        take={take}
+        step={step()}
+        shown={shown}
+        title={(st) => `${st === "welcome" ? "Welcome to Pill" : st === "join" ? "Connect to another device" : st === "agent" ? "Hand it to your agent" : st === "ready" ? "Ready" : STEPS.find((x) => x.id === st)!.h} - Set up Pill`}
+        said={() => (at() < 0 ? "" : `${steps()[at()]!.label}, step ${at() + 1} of ${steps().length}`)}
+      >
         <Switch>
           <Match when={step() === "welcome"}>
-            <Meet take={take} first={fresh} />
+            <Meet take={take} first={fresh} join={joinOffered()} />
+          </Match>
+          <Match when={step() === "join"}>
+            <Join take={take} host={here} onLanded={setLanded} />
           </Match>
           <Match when={step() === "assistant"}>
             <Name s={s} onTurn={() => (turn = true)} />
@@ -173,22 +152,20 @@ export function Flow(): JSX.Element {
             <Ready s={s} take={take} mac={mac() === true} />
           </Match>
         </Switch>
-        <div class="ofl-room" ref={(el: HTMLDivElement) => setRoom(el)} aria-hidden="true" />
-      </div>
-      <header class="ofl-bar">
-        <Show
-          when={step() === "welcome" || wide()}
-          fallback={
-            <button type="button" class="ofl-ib" aria-label="Back" onClick={back}>
-              <I i="i-back" />
+      </Room>
+      <Bar
+        first={step() === "welcome"}
+        still={landed()}
+        onBack={back}
+        end={
+          <Show when={step() !== "ready" && step() !== "join"}>
+            <button type="button" class="ofl-later onb-later" onClick={() => void closeOnboarding()}>
+              Later
             </button>
-          }
-        >
-          <button type="button" class="onb-logo" aria-label="Pill setup, back to the start" onClick={() => openOnboarding("welcome")}>
-            <span class="wmk" innerHTML={MARK} />
-          </button>
-        </Show>
-        <Show when={step() !== "welcome"}>
+          </Show>
+        }
+      >
+        <Show when={step() !== "welcome" && step() !== "join"}>
           <nav class="ofl-steps" aria-label="Setup steps" data-n={steps().length}>
             <For each={steps()}>
               {(x) => (
@@ -209,18 +186,7 @@ export function Flow(): JSX.Element {
             </For>
           </nav>
         </Show>
-        <span class="ofl-sp" />
-        <Show when={step() === "welcome" || wide()}>
-          <button type="button" class="ofl-ib" aria-label={mode() === "paper" ? "Switch to dark theme" : "Switch to light theme"} onClick={() => setTheme(mode() === "paper" ? "dark" : "light")}>
-            <I i={mode() === "paper" ? "i-moon" : "i-sun"} />
-          </button>
-        </Show>
-        <Show when={step() !== "ready"}>
-          <button type="button" class="ofl-later onb-later" onClick={() => void closeOnboarding()}>
-            Later
-          </button>
-        </Show>
-      </header>
+      </Bar>
     </SetupContext>
   );
 }

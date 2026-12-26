@@ -260,8 +260,8 @@ test("a reload by itself and What's New never wait on a composer that took the f
   assert.doesNotMatch(read("../shell/Update.tsx"), /const MODAL =/);
 });
 
-test("a brief or an ask carried into a new discussion holds a reload by itself while it is there", () => {
-  assert.match(composer, /createEffect\(\s*\(\) => !!carried\(\) \|\| !!ask\(\),\s*\(on\) => \(on \? holdReload\(\) : undefined\),\s*\);/);
+test("a brief carried into a new discussion holds a reload by itself while it is there", () => {
+  assert.match(composer, /createEffect\(\s*\(\) => !!carried\(\),\s*\(on\) => \(on \? holdReload\(\) : undefined\),\s*\);/);
 });
 
 /** A key press as the browser says it: `key`, and the modifiers held. */

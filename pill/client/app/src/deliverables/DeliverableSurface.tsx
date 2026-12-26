@@ -148,6 +148,7 @@ import {
   type ProposalDecision,
   type ThreadId,
 } from "./types";
+import { lessMotion } from "../appearance/motion";
 
 /** Where the surface is shown from: what its Back says, what More offers and what its one send does. */
 export type SurfaceContext = "thread" | "files" | "ask" | "notice" | "page";
@@ -2157,8 +2158,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     // lift changes nothing), or as the page got to each (WebKit stamps it with the time it makes it, so a page held up
     // before it got to the lift pushes the press's stamp out, never the time between the two as they were handled).
     const now = performance.now();
-    const lessMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (el?.hasAttribute("data-settled") || (lessMotion && isPostDragPress(draggedAt, { stamp: eventStamp(e, now), seen: now }, BACK_MS))) return;
+    const still = lessMotion();
+    if (el?.hasAttribute("data-settled") || (still && isPostDragPress(draggedAt, { stamp: eventStamp(e, now), seen: now }, BACK_MS))) return;
     const whole = detent() === "half";
     const mine = ++rise;
     setRising(whole);

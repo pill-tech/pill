@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, the pull request card, outward drafts, the composer's superpowers, a machine's disk cleanup, the rebuilt setup guide, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files and live subscriptions to integrations are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, outward drafts, a machine's disk cleanup, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations and Routines' new parts are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -40,22 +40,24 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "capsules", stage: "Stable" },
     { id: "sent_folder_machines", stage: "Stable" },
     { id: "macos_native_permissions", stage: "Stable" },
-    { id: "folder_access_policy", stage: "Redpill" },
-    { id: "deliverables_full_list", stage: "Redpill" },
+    { id: "sandbox_capacity_limits", stage: "Redpill" },
+    { id: "folder_access_policy", stage: "Stable" },
+    { id: "deliverables_full_list", stage: "Stable" },
     { id: "pill_link_cards", stage: "Redpill" },
     { id: "views_ux_v2", stage: "Redpill" },
     { id: "vault_sync_ui", stage: "Redpill" },
-    { id: "vault_lease", stage: "Redpill" },
+    { id: "vault_lease", stage: "Stable" },
     { id: "vault_password", stage: "Redpill" },
     { id: "disk_retention_ui", stage: "Redpill" },
-    { id: "git_forges_pr_card", stage: "Redpill" },
+    { id: "git_forges_pr_card", stage: "Stable" },
     { id: "integration_code_sign_in", stage: "Stable" },
     { id: "telegram_in_app_login", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
     { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "integration_subscriptions", stage: "Redpill" },
-    { id: "composer_superpowers", stage: "Redpill" },
-    { id: "onboarding_flow", stage: "Redpill" },
+    { id: "composer_superpowers", stage: "Stable" },
+    { id: "routines_ux_v2", stage: "Redpill" },
+    { id: "onboarding_flow", stage: "Stable" },
     { id: "settings_search_ask_agent", stage: "Redpill" },
     { id: "deliverable_image_compare_slider", stage: "Redpill" },
     { id: "deliverable_thread_stepper", stage: "Redpill" },
@@ -338,4 +340,47 @@ test("A Settings search handed to an agent waits for the hub's word, on the side
   assert.equal((page.match(/onClick=\{askAgent\}|onOpen=\{askAgent\}/g) ?? []).length, 2, "drawn in two places");
   assert.match(page, /<Show when=\{hasFeature\("settings_search_ask_agent"\)\}>\s*<LRows class="us-find-ask">\s*<LRow name=\{askWords\(\)\}/);
   assert.match(page, /<Show when=\{hasFeature\("settings_search_ask_agent"\)\}>\s*<button type="button" class="us-side-row us-side-ask" onClick=\{askAgent\}>/);
+});
+
+test("Routines: All projects, Duplicate, the one-shot Test run, the next runs and a form's kept changes each wait for the hub's word; the rest of the redesign does not", () => {
+  const bare = (file) => source(file).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+  const runs = bare("runs/Runs.tsx");
+  const acts = bare("runs/RoutineActs.tsx");
+  // All projects: with no other project's routine to show, the list is given no choice and Home's alone.
+  assert.match(runs, /const others = createMemo\(\(\) => \(hasFeature\("routines_ux_v2"\) && project\(\) == null \? /);
+  assert.match(runs, /const listed = \(\) => \(others\(\)\.length && everywhere\(\) \? /);
+  assert.match(runs, /everywhere=\{others\(\)\.length \? everywhere\(\) : null\}/);
+  assert.match(bare("runs/RoutineList.tsx"), /const scopes = \(\) => props\.everywhere !== null;/);
+  // Duplicate: its row and its press ask one rule, which leaves out what the form cannot hold.
+  assert.match(acts, /export const copies = \(r: Row\): boolean => hasFeature\("routines_ux_v2"\) && changeable\(r\) && formHolds\(r\);/);
+  assert.match(acts, /copies\(r\) \? \[\{ value: "duplicate"/);
+  assert.match(acts, /v === "duplicate"\) copies\(r\) && host\.duplicate\(r\)/);
+  assert.equal((acts.match(/host\.duplicate\(/g) ?? []).length, 1);
+  // Test run: its row, its press and its sheet ask one rule, which leaves out one a running program sets off.
+  assert.match(acts, /export const testsOnce = \(r: Row\): boolean => hasFeature\("routines_ux_v2"\) && changeable\(r\) && !watched\(r\);/);
+  assert.match(acts, /return r\.state === "on" && \(k === "watch" \|\| k === "integration_trigger"\);/);
+  assert.match(acts, /testsOnce\(r\) \? \[\{ value: "test", label: "Test run"/);
+  assert.match(acts, /v === "test" && testsOnce\(r\)/);
+  assert.match(acts, /const testing = createMemo\(\(\) => props\.asking\?\.what === "test" && testsOnce\(r\(\)\)\);/);
+  assert.match(acts, /<TestSheet open=\{testing\(\)\}/);
+  assert.equal((acts.match(/testRun\(/g) ?? []).length, 1);
+  // The next runs and the daily limit, drawn and worked out in one place.
+  assert.equal((runs.match(/<Preview /g) ?? []).length, 1);
+  assert.match(runs, /<Show when=\{hasFeature\("routines_ux_v2"\)\}>\s*<Preview /);
+  // A form's changes: read back, asked about and kept.
+  assert.match(runs, /const keeps = \(\) => hasFeature\("routines_ux_v2"\);/);
+  assert.equal((runs.match(/keptForms\.(?:get|set)\(/g) ?? []).length, 2);
+  assert.match(runs, /untrack\(keeps\) \? keptForms\.get\(key\) : undefined/);
+  assert.match(runs, /if \(untrack\(keeps\) && untrack\(dirty\)\) keptForms\.set\(/);
+  assert.match(runs, /const leave = \(\) => \(keeps\(\) && dirty\(\) \? setLeaving\(true\) : finish\(\)\);/);
+  // Another hub's forms and list are never this one's, a form still open as the app moves on included.
+  assert.match(runs, /onHubSwitch\(\(\) => \{\s*keptFor\+\+;\s*keptForms\.clear\(\);\s*setEverywhere\(false\);\s*\}\);/);
+  // Nor are they there again on the same hub, once it has stopped offering them.
+  assert.match(runs, /\(\) => !!status\(\)\?\.features && !hasFeature\("routines_ux_v2"\),\s*\(gone\) => \{\s*if \(!gone\) return;\s*keptForms\.clear\(\);\s*setEverywhere\(false\);\s*\}/);
+  assert.match(runs, /const hub = keptFor;/);
+  assert.match(runs, /if \(hub !== keptFor\) return;\s*if \(untrack\(keeps\)/);
+  // Nothing else on these screens asks: the list, a routine's page and its runs are every hub's.
+  assert.equal((runs.match(/hasFeature\(/g) ?? []).length, 4);
+  assert.equal((acts.match(/hasFeature\(/g) ?? []).length, 2);
+  for (const file of ["RoutineList.tsx", "RunLedger.tsx", "RoutineParts.tsx", "SchedulePicker.tsx", "standing.ts", "schedule.ts", "target.ts", "testRun.ts"]) assert.doesNotMatch(source(`runs/${file}`), /hasFeature|routines_ux_v2/, file);
 });

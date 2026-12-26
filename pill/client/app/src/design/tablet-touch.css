@@ -93,7 +93,7 @@
   .bd .app.r27:not(.phn) .fw{min-height:44px}
 
   /* ---------- an ask in a thread (the Desk's included): its answers (Approve, Decline, Make it, Not now), Read it all,
-     Discuss and its More, as a phone's (ask.css). */
+     Open thread and its More, as a phone's (ask.css). */
   .bd .app.r27:not(.phn) .th .ask :is(.btn,.lk,.ib,.ln,.fold,.fw,.mi,.ck){min-height:44px}
   .bd .app.r27:not(.phn) .th .ask :is(.btn,.ib){height:auto}
   .bd .app.r27:not(.phn) .th .ask .ib{width:44px}

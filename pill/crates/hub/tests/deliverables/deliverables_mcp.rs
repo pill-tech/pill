@@ -266,15 +266,15 @@ const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.
 /// A pull request card's two tools (NI-W2) go with its part of the app: a
 /// hub that does not say `feat:git_forges_pr_card` lists neither, finds
 /// neither, and does neither called by name or through `tool_run`; one that
-/// says it has both.
+/// says it, as a Stable hub told nothing does, has both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pull_request_cards_tools_are_only_where_the_hub_offers_its_part() {
     let tools = pill_hub::integrations::git_forge::TOOLS;
     let calls = [(tools[0], json!({ "url": "not a pull request" })), (tools[1], json!({ "deliverable": "none" }))];
 
-    let mut off = world_offering("w2-tools-off", None).await;
+    let mut off = world_offering("w2-tools-off", Some("-git_forges_pr_card")).await;
     let writer = off.writer.clone();
-    let mut on = world_offering("w2-tools-on", Some("git_forges_pr_card")).await;
+    let mut on = world_offering("w2-tools-on", None).await;
     let on_writer = on.writer.clone();
     for (tool, args) in calls {
         let through = json!({ "name": tool, "args": args });
@@ -1915,7 +1915,7 @@ fn attached_lines_tell_files_and_references_on_lines_of_their_own() {
     let id: pill_proto::AttachmentId = IdGen::new().id(5);
     let gone: pill_proto::AttachmentId = IdGen::new().id(6);
     let stored = vec![pill_proto::StoredFile { id: id.clone(), name: "shot\n1.png".into(), mime: "image/png".into(), size: 2 * 1_048_576 }];
-    let refs = vec![pill_proto::attach::Resolved { kind: "board_post".into(), id: "bpo_1".into(), title: "Ship\nit".into(), project: Some("prj_01JD0000000000000000000000".parse().unwrap()), project_name: Some("Pill".into()), read_with: vec!["board_read".into()], inline: false }];
+    let refs = vec![pill_proto::attach::Resolved { kind: "board_post".into(), id: "bpo_1".into(), title: "Ship\nit".into(), project: Some("prj_01JD0000000000000000000000".parse().unwrap()), project_name: Some("Pill".into()), read_with: vec!["board_read".into()], inline: false, notice: None }];
     let lines = pill_hub::deliverables::attached_lines(&[id.clone(), gone.clone()], &stored, &refs);
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert_eq!(lines[0], format!("Attached 2 files: shot 1.png (image/png, 2.0 MB, {id}), `{gone}`"));

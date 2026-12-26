@@ -639,7 +639,7 @@ for (const [view, width, height, finger] of VIEWS) {
           if (m.edge !== null && m.edge < 8) missed.push(`${tag}: ${m.edge}px from the window's edge (8 at least)`);
           if (m.smallTaps) missed.push(`${tag}: ${m.smallTaps} tap boxes under 44px`);
           if (m.gone) missed.push(`${tag}: ${m.gone} parts of the Decisions screen, the grouping or the overlap cue still drawn`);
-          if (s.name === "project-menu" && J(m.menu) !== J(["Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Pause", "Stop"])) missed.push(`${tag}: the menu reads ${J(m.menu)}`);
+          if (s.name === "project-menu" && J(m.menu) !== J([...(width <= PHONE_MAX ? [] : ["Overview"]), "Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Pause", "Stop"])) missed.push(`${tag}: the menu reads ${J(m.menu)}`);
           if (s.name === "project-menu" && finger && m.found) {
             const low = await app.run(`[...document.querySelectorAll('[role=menu] .mi')].filter((x) => x.getBoundingClientRect().height < 44).length`);
             if (low) missed.push(`${tag}: ${low} menu rows under 44px`);

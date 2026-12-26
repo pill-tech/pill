@@ -1211,11 +1211,12 @@ pub const OVERFLOW_WAIT_MOST_S: u32 = 3_600;
 /// once (31 days of 64 sandboxes), kept from before the job caps rose.
 pub const MINUTE_BUDGET_MOST: u32 = 31 * 24 * 60 * 64;
 
-/// How many sandbox jobs run at once: a number, or no limit at all.
+/// How many sandbox jobs (or threads' sandboxes, or both together) run at
+/// once: a number, or no limit at all.
 ///
 /// On the wire it is either the number (`8`) or the word `"unlimited"`. As
 /// a command's field (`sandbox_provider.update`'s `max_jobs`,
-/// `sandbox_provider.reorder`'s `jobs_at_once`) `0` asks for the default
+/// `sandbox_provider.reorder`'s `jobs_at_once`, and the like) `0` asks for the default
 /// again; a kept limit is never `0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JobCap {
@@ -1248,6 +1249,20 @@ impl JobCap {
             JobCap::Count(n) => Some(n),
             JobCap::Unlimited => None,
         }
+    }
+
+    /// A kept limit as it is held to: a number within 1 to
+    /// [`SANDBOX_JOBS_MOST`], or unlimited.
+    pub fn bounded(self) -> JobCap {
+        match self {
+            JobCap::Count(n) => JobCap::Count(n.clamp(1, SANDBOX_JOBS_MOST)),
+            JobCap::Unlimited => JobCap::Unlimited,
+        }
+    }
+
+    /// The tighter of two limits.
+    pub fn least(self, other: JobCap) -> JobCap {
+        if other.as_usize() < self.as_usize() { other } else { self }
     }
 
     /// How a line or a refusal says it: `8`, or `unlimited`.
@@ -1303,7 +1318,7 @@ impl JsonSchema for JobCap {
     }
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
-            "description": "Jobs at once: a whole number (0 for the default), or \"unlimited\" for no limit of Pill's.",
+            "description": "1-10000, or \"unlimited\" (no limit of Pill's); 0: the default.",
             "oneOf": [
                 { "type": "integer", "minimum": 0, "maximum": SANDBOX_JOBS_MOST },
                 { "type": "string", "enum": ["unlimited"] }
@@ -1339,9 +1354,18 @@ impl OverflowPolicy {
 /// out is the default ([`ProviderJobLimits::max_jobs`] and the others).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderJobLimits {
-    /// Its jobs at once; None: [`PROVIDER_JOBS_DEFAULT`].
+    /// Its sandboxes at once, jobs' and threads' together; None: no
+    /// combined limit ([`ProviderJobLimits::max_sandboxes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sandboxes: Option<JobCap>,
+    /// Its jobs at once; None: `max_sandboxes` where set, else
+    /// [`PROVIDER_JOBS_DEFAULT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_jobs: Option<JobCap>,
+    /// Its threads' sandboxes awake at once; None: `max_sandboxes` where
+    /// set, else unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_threads: Option<JobCap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overflow: Option<OverflowPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1359,14 +1383,24 @@ impl ProviderJobLimits {
         *self == ProviderJobLimits::default()
     }
 
+    /// How many of its sandboxes run at once, jobs' and threads' together:
+    /// its own (held to its bounds), else no combined limit.
+    pub fn max_sandboxes(&self) -> JobCap {
+        self.max_sandboxes.map_or(JobCap::Unlimited, JobCap::bounded)
+    }
+
     /// How many of its jobs run at once: its own (a number held to 1 to
-    /// [`SANDBOX_JOBS_MOST`], or unlimited), else the default.
+    /// [`SANDBOX_JOBS_MOST`], or unlimited), else its sandboxes' where the
+    /// member set that, else the default; never past its sandboxes'.
     pub fn max_jobs(&self) -> JobCap {
-        match self.max_jobs {
-            Some(JobCap::Unlimited) => JobCap::Unlimited,
-            Some(JobCap::Count(n)) => JobCap::Count(n.clamp(1, SANDBOX_JOBS_MOST)),
-            None => JobCap::Count(PROVIDER_JOBS_DEFAULT),
-        }
+        self.max_jobs.or(self.max_sandboxes).map_or(JobCap::Count(PROVIDER_JOBS_DEFAULT), JobCap::bounded).least(self.max_sandboxes())
+    }
+
+    /// How many of its threads' sandboxes are awake at once: its own, else
+    /// its sandboxes' where the member set that, else unlimited; never past
+    /// its sandboxes'.
+    pub fn max_threads(&self) -> JobCap {
+        self.max_threads.or(self.max_sandboxes).map_or(JobCap::Unlimited, JobCap::bounded).least(self.max_sandboxes())
     }
 
     pub fn overflow(&self) -> OverflowPolicy {
@@ -1378,12 +1412,22 @@ impl ProviderJobLimits {
     }
 }
 
-/// How many sandbox jobs run at once and where they may overflow: the
-/// workspace's ceiling across every provider, and each provider's own.
+/// How many sandbox jobs and threads' sandboxes run at once and where jobs
+/// may overflow: the workspace's ceilings across every provider, and each
+/// provider's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SandboxJobLimits {
+    /// The most sandboxes at once across every provider, jobs' and threads'
+    /// together. None: no combined limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandboxes_at_once: Option<JobCap>,
+    /// The most threads' sandboxes awake at once across every provider.
+    /// None: `sandboxes_at_once` where set, else unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads_at_once: Option<JobCap>,
     /// The most sandbox jobs at once across every provider (a number, or
-    /// unlimited). None: the hub's (`PILL_HUB_SANDBOX_JOBS`, else the
+    /// unlimited). None: `sandboxes_at_once` where set, else the hub's
+    /// (`PILL_HUB_SANDBOX_JOBS`, else the
     /// heavy-job providers' together, at least [`WORKSPACE_JOBS_DEFAULT`]
     /// and at most [`SANDBOX_JOBS_MOST`]; unlimited while one of them is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1395,7 +1439,26 @@ pub struct SandboxJobLimits {
 
 impl SandboxJobLimits {
     pub fn is_empty(&self) -> bool {
-        self.at_once.is_none() && self.providers.is_empty()
+        self.at_once.is_none() && self.sandboxes_at_once.is_none() && self.threads_at_once.is_none() && self.providers.is_empty()
+    }
+
+    /// The most sandboxes at once across every provider, jobs' and threads'
+    /// together: unlimited unless the member set it.
+    pub fn sandboxes_at_once(&self) -> JobCap {
+        self.sandboxes_at_once.map_or(JobCap::Unlimited, JobCap::bounded)
+    }
+
+    /// The most jobs at once across every provider, `hub_default` where the
+    /// member set neither it nor the sandboxes'; never past the sandboxes'.
+    pub fn jobs_at_once(&self, hub_default: JobCap) -> JobCap {
+        self.at_once.or(self.sandboxes_at_once).map_or(hub_default, JobCap::bounded).least(self.sandboxes_at_once())
+    }
+
+    /// The most threads' sandboxes awake at once across every provider: its
+    /// own, else the sandboxes' where set, else unlimited; never past the
+    /// sandboxes'.
+    pub fn threads_at_once(&self) -> JobCap {
+        self.threads_at_once.or(self.sandboxes_at_once).map_or(JobCap::Unlimited, JobCap::bounded).least(self.sandboxes_at_once())
     }
 
     /// A provider's limits: its own, or the defaults.
@@ -2115,7 +2178,7 @@ mod tests {
         let boat = SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap();
         assert_eq!(kept.of(&boat).max_jobs(), JobCap::Count(64));
         // Unlimited both ways, as it is kept and read back.
-        let unlimited = SandboxJobLimits { at_once: Some(JobCap::Unlimited), providers: [(boat.clone(), ProviderJobLimits { max_jobs: Some(JobCap::Unlimited), ..Default::default() })].into() };
+        let unlimited = SandboxJobLimits { at_once: Some(JobCap::Unlimited), providers: [(boat.clone(), ProviderJobLimits { max_jobs: Some(JobCap::Unlimited), ..Default::default() })].into(), ..Default::default() };
         let wire = serde_json::to_value(&unlimited).unwrap();
         assert_eq!(wire, serde_json::json!({ "at_once": "unlimited", "providers": { "sbx_01JD0000000000000000000000": { "max_jobs": "unlimited" } } }));
         assert_eq!(serde_json::from_value::<SandboxJobLimits>(wire).unwrap(), unlimited);
@@ -2126,6 +2189,42 @@ mod tests {
         assert_eq!(ProviderJobLimits { max_jobs: Some(JobCap::Count(500)), ..Default::default() }.max_jobs(), JobCap::Count(500), "no 64 ceiling");
         assert_eq!(ProviderJobLimits { max_jobs: Some(JobCap::Count(20_000)), ..Default::default() }.max_jobs(), JobCap::Count(SANDBOX_JOBS_MOST));
         assert_eq!(MINUTE_BUDGET_MOST, 31 * 24 * 60 * 64, "budgets keep their bound");
+    }
+
+    /// What is left out follows the sandboxes' limit where the member set
+    /// one, else is as it was before there was one; and a finite sandboxes'
+    /// limit bounds both.
+    #[test]
+    fn caps_left_out_follow_the_sandboxes_limit_and_are_bounded_by_it() {
+        let limits = |sandboxes: Option<JobCap>, jobs: Option<JobCap>, threads: Option<JobCap>| ProviderJobLimits { max_sandboxes: sandboxes, max_jobs: jobs, max_threads: threads, ..Default::default() };
+        let n = JobCap::Count;
+        let any = JobCap::Unlimited;
+        for (set, jobs, threads) in [
+            (limits(None, None, None), n(PROVIDER_JOBS_DEFAULT), any),
+            (limits(None, Some(n(60)), None), n(60), any),
+            (limits(None, None, Some(n(4))), n(PROVIDER_JOBS_DEFAULT), n(4)),
+            (limits(Some(n(50)), None, None), n(50), n(50)),
+            (limits(Some(any), None, None), any, any),
+            (limits(Some(any), Some(n(3)), Some(n(4))), n(3), n(4)),
+            (limits(Some(n(5)), Some(n(20)), Some(any)), n(5), n(5)),
+            (limits(Some(n(50)), Some(n(20)), Some(n(40))), n(20), n(40)),
+        ] {
+            assert_eq!((set.max_jobs(), set.max_threads()), (jobs, threads), "{set:?}");
+        }
+        let all = |sandboxes: Option<JobCap>, jobs: Option<JobCap>, threads: Option<JobCap>| SandboxJobLimits { sandboxes_at_once: sandboxes, at_once: jobs, threads_at_once: threads, ..Default::default() };
+        for (set, jobs, threads) in [
+            (all(None, None, None), n(16), any),
+            (all(Some(n(100)), None, None), n(100), n(100)),
+            (all(Some(any), None, None), any, any),
+            (all(Some(n(10)), Some(n(30)), Some(any)), n(10), n(10)),
+            (all(None, Some(n(30)), Some(n(7))), n(30), n(7)),
+        ] {
+            assert_eq!((set.jobs_at_once(n(16)), set.threads_at_once()), (jobs, threads), "{set:?}");
+            assert_eq!(set.is_empty(), set == SandboxJobLimits::default());
+        }
+        // Nothing new is said of a workspace that sets none of it.
+        assert_eq!(serde_json::to_value(limits(None, Some(n(4)), None)).unwrap(), serde_json::json!({ "max_jobs": 4 }));
+        assert_eq!(serde_json::to_value(limits(Some(n(9)), None, Some(any))).unwrap(), serde_json::json!({ "max_sandboxes": 9, "max_threads": "unlimited" }));
     }
 
     fn token(multi: bool, max: Option<u32>) -> Enrollment {

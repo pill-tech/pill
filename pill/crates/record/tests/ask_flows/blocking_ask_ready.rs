@@ -74,8 +74,13 @@ impl Lab {
     /// Hive asks the member about `item`: an approval, `blocking` or not,
     /// for `gate` when one is named.
     fn hive_asks(&mut self, item: &ItemId, blocking: bool, gate: Option<&str>) -> AskId {
+        self.hive_asks_with(item, blocking, gate, approve())
+    }
+
+    /// [`Lab::hive_asks`], with `part` in place of the approval.
+    fn hive_asks_with(&mut self, item: &ItemId, blocking: bool, gate: Option<&str>, part: NewPart) -> AskId {
         let hive = self.hive.clone();
-        let ask = raised(&self.w.ok(World::agent(&hive), raising(None, item, blocking, gate, approve())));
+        let ask = raised(&self.w.ok(World::agent(&hive), raising(None, item, blocking, gate, part)));
         assert_eq!(ask.for_hive, None, "the premise: the member's");
         assert_eq!((ask.blocking, ask.state), (blocking, AskState::Open), "the premise");
         ask.id
@@ -1010,13 +1015,18 @@ fn a_cut_holds_no_item_the_hub_would_not_start() {
 /// A role full, an item the hub would start held back by a blocking ask,
 /// and the ask about it raised: the item, its ask and the hub's start.
 fn held_for_the_hub(lab: &mut Lab, gate: Option<&str>) -> (ItemId, AskId) {
+    held_for_the_hub_with(lab, gate, approve())
+}
+
+/// [`held_for_the_hub`], its ask with `part` in place of the approval.
+fn held_for_the_hub_with(lab: &mut Lab, gate: Option<&str>, part: NewPart) -> (ItemId, AskId) {
     let workhorse = lab.workhorse.clone();
     set_at_once(&mut lab.w, &workhorse, 1);
     let busy = lab.file("Pack the kit", true, &[]);
     assert!(lab.claimer(&busy).is_some(), "the premise: started");
     let release = lab.file("Release the kit", true, &[]);
     assert_eq!(lab.claimer(&release), None, "the premise: the workhorse is full");
-    let ask = lab.hive_asks(&release, true, gate);
+    let ask = lab.hive_asks_with(&release, true, gate, part);
     (release, ask)
 }
 
@@ -1097,6 +1107,40 @@ fn a_blocking_approval_answered_in_words_leaves_the_item_to_hive() {
     assert_eq!(lab.ready(&release).1, 1, "ready for Hive once the ask is settled");
     set_at_once(&mut lab.w, &workhorse, 2);
     assert_eq!(lab.claimer(&release), None, "started on the hub's next pass after words instead of a yes");
+}
+
+/// Words given to a blocking page, sign-in, upload or choice are no yes
+/// either ("I don't have it yet"): Hive places the item. Words where words
+/// were asked are the answer, and leave it the hub's to start.
+#[test]
+fn a_blocking_part_that_asked_no_words_answered_in_words_leaves_the_item_to_hive() {
+    let command = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap() };
+    for (kind, the_hubs) in [(PartKind::Page, false), (PartKind::Connect, false), (PartKind::File, false), (PartKind::Choice, false), (PartKind::Text, true)] {
+        let what = kind.as_str();
+        let mut lab = lab();
+        let (workhorse, hive) = (lab.workhorse.clone(), lab.hive.clone());
+        let mut part = kind.example();
+        part["id"] = "p1".into();
+        part["required"] = true.into();
+        match kind {
+            PartKind::Page => {
+                let page: PageId = made(&lab.w.ok(World::agent(&hive), command("page.create", serde_json::json!({ "thread": hive, "title": "kit.md", "kind": "markdown", "blob": format!("sha256:{}", "0".repeat(64)) }))));
+                part["page"] = serde_json::json!(page);
+            }
+            PartKind::Connect => {
+                let tool: ConnectionId = made(&lab.w.ok(lab.w.member(), command("connection.make", serde_json::json!({ "name": "Shared tool", "runs_on": { "on": "kind", "kind": "any" }, "backend": { "type": "cli", "program": "shared-tool" } }))));
+                part["connection"] = serde_json::json!(tool);
+            }
+            _ => {}
+        }
+        let (release, ask) = held_for_the_hub_with(&mut lab, None, serde_json::from_value(part).unwrap());
+        assert!(lab.w.item(&release).auto_dispatch, "{what}: the premise: the hub's to start");
+        lab.w.ok(lab.w.member(), command("ask.answer", serde_json::json!({ "ask": ask, "part": "p1", "value": { "kind": "text", "text": "I don't have it yet" }, "through": "the app" })));
+        assert_eq!(lab.w.ask(&ask).state, AskState::Answered, "{what}: the premise: answered in words");
+        assert_eq!(lab.w.item(&release).auto_dispatch, the_hubs, "{what}: whose to start after words");
+        set_at_once(&mut lab.w, &workhorse, 2);
+        assert_eq!(lab.claimer(&release).is_some(), the_hubs, "{what}: started on the hub's next pass");
+    }
 }
 
 // -------------------------------------------------- non-blocking and gated

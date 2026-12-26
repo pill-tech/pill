@@ -130,7 +130,7 @@ html[data-capsule]:not([data-u-at=phone]){
 .cft-bar button{border:0;color:inherit;font:inherit;cursor:pointer}
 .cft-bar-b{height:32px;padding:0 14px;border-radius:999px;background:var(--u-text);color:var(--u-ground)!important}
 .cft-bar-m{display:grid;gap:2px;width:296px;padding:8px;border-radius:16px;background:var(--u-control);box-shadow:var(--u-shadow-float)}
-[data-mode=paper] .cft-bar-m{background:var(--u-paper)}
+[data-mode=paper] .cft-bar-m{background:var(--u-ground)}
 .cft-bar-c{display:grid;justify-items:start;padding:8px 12px;border-radius:10px;background:transparent;text-align:start}
 .cft-bar-c>b{font-weight:600}
 .cft-bar-c>span{color:var(--u-text-2)}

@@ -345,6 +345,11 @@ async fn the_members_direct_word_is_applied_at_the_door_and_the_hard_floor_still
     let mut idle = connect_thread(&hub, &ThreadId::parse(&other).unwrap(), t0);
     let again = idle.done("workspace.set_timezone", json!({ "timezone": "Asia/Dubai" }));
     assert!(asked(&again), "an uninstructed thread's setting was not asked: {again}");
+    // So is what the hub acts on first: held off from, and asked.
+    let held = idle.done("sandbox_provider.update", json!({ "provider": boat, "name": "Not yet" }));
+    assert!(asked(&held), "what the hub acts on first was not asked: {held}");
+    let providers = member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }))["row"]["sandbox_providers"].clone();
+    assert_eq!(providers[0]["name"], json!("Builds"), "unchanged before his yes: {providers}");
 }
 
 /// The ruling at the door: on the
@@ -1128,4 +1133,62 @@ async fn a_threads_lowering_lets_a_sign_in_go_only_once_it_is_made() {
     let done = connect_thread(&hub, &ThreadId::parse(&told).unwrap(), t0).done("integration.profile_update", lowered);
     assert!(!asked(&done), "on his direct word it was asked: {done}");
     assert_eq!((level(&mut member).as_str(), kept()), ("read_only", None), "no broader sign-in under a lower level");
+}
+
+/// The race at the door, for real: a thread on the member's word has the hub
+/// stop a sandbox, and his turn ends while the provider is still stopping
+/// it. The stop is done, so the thread is refused and told to check, no ask
+/// is left open for what is done, and nothing is stopped twice; sent again
+/// with no word of his, it is asked and the provider is left alone.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_done_on_his_word_is_refused_never_asked_once_his_turn_ended_meanwhile() {
+    use std::os::unix::fs::PermissionsExt;
+    let (scratch, hub, mut member, t0) = started("direct-authority-race").await;
+    member.harness("a-harness");
+    // A provider that notes each stop, and answers it once let go.
+    let (program, stops, let_go) = (scratch.dir.join("pill-sandbox-slow"), scratch.dir.join("stops"), scratch.dir.join("let-go"));
+    let text = format!(
+        "#!/bin/sh\ncase \"$1\" in\ndescribe) echo '{{\"api\":1,\"name\":\"Slow\",\"fields\":{{\"stop_action\":true}},\"secrets\":[]}}' ;;\nstop|kill) echo \"$1\" >> '{}'; n=0; while [ ! -e '{}' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; echo '{{\"ok\":true}}' ;;\n*) echo '{{\"error\":{{\"code\":\"unsupported\"}}}}'; exit 3 ;;\nesac\n",
+        stops.display(),
+        let_go.display()
+    );
+    std::fs::write(&program, text).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": program.to_str().unwrap() }));
+    let slow = member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }))["row"]["sandbox_providers"][0]["id"].as_str().expect("the provider").to_owned();
+    let stopped = || std::fs::read_to_string(&stops).map(|text| text.lines().count()).unwrap_or(0);
+    let asks = || async { hub.record.read(|store| store.all::<pill_proto::Ask>()).await.unwrap().len() };
+
+    let setup = member.created("thread.create", json!({ "title": "Setting up", "harness": "a-harness" }));
+    member.done("thread.send", json!({ "thread": setup, "text": "Stop the old sandbox, don't ask" }));
+    turn_running(&hub, &mut member, &setup, "member", "direct-race-turn-1").await;
+    let mut worker = connect_thread(&hub, &ThreadId::parse(&setup).unwrap(), t0);
+    let stop = json!({ "provider": slow, "sandbox": "sb-1" });
+    let sent = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let answer = worker.cmd("sandbox.stop", stop);
+            (worker, answer)
+        })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while stopped() == 0 {
+        assert!(!sent.is_finished() && std::time::Instant::now() < deadline, "the premise: the hub stops it on his word");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // His turn ends while the provider works, and only then does it answer.
+    turn_over(&hub, &setup, "direct-race-over").await;
+    assert!(!sent.is_finished(), "the premise: still stopping");
+    std::fs::write(&let_go, "").unwrap();
+    let (mut worker, answer) = tokio::task::spawn_blocking(move || sent.join().unwrap()).await.unwrap();
+    let refused = answer.expect_err("applied on a word that was gone").to_string();
+    assert!(refused.contains("he was not asked") && refused.contains("check before sending it again"), "{refused}");
+    assert_eq!(asks().await, 0, "an ask was left open for what is done");
+    assert_eq!(stopped(), 1, "stopped once");
+
+    let again = worker.done("sandbox.stop", stop);
+    assert!(asked(&again), "sent again with no word of his, it was not asked: {again}");
+    assert_eq!((asks().await, stopped()), (1, 1), "one ask, and nothing stopped before his yes");
+    hub.stop().await;
 }

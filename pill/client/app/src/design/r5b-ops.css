@@ -197,6 +197,58 @@ html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 .sbx-line{display:inline-flex;flex-wrap:wrap;align-items:center;column-gap:14px;row-gap:4px;max-width:100%;vertical-align:baseline}
 .u-chip.sbx-chip{gap:6px;color:var(--u-text);font-variant-numeric:tabular-nums}
 .sbx-chip>.sbx-chip-k{color:var(--u-text-2)}
+/* ---------- Providers in order (settings/SandboxOrder.tsx) ----------
+   A grip before each row, beside its press and never inside it: the grip alone takes a touch (`touch-action`), so the
+   page scrolls under a finger anywhere else. The names stand past one leading column (`--sbx-col`), as Machines' do past
+   their marks; rows with no grip (Agent-Managed servers) start theirs there too. Held, a row lifts by one flat tone and
+   follows the pointer, and the others step aside: the gap is where it lands. */
+.sbx-order{--sbx-col:28px}
+html[data-u-at="phone"] .sbx-order{--sbx-col:32px}
+.us-rows>li.us-grip-r{display:grid;grid-template-columns:var(--sbx-col) minmax(0,1fr);align-items:center;position:relative}
+.us-rows>li.us-grip-r>.us-row{min-width:0}
+.us-rows.sbx-order>li:not(.us-grip-r){padding-inline-start:var(--sbx-col)}
+.us-grip{position:relative;z-index:1;justify-self:start;margin-inline-start:-3px;display:grid;place-items:center;box-sizing:border-box;width:24px;height:32px;margin-block:0;margin-inline-end:0;padding:0;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+/* Its fill, the same at every size, inside whatever a finger is given to press. */
+.us-grip::before{content:"";grid-area:1/1;width:24px;height:32px;border-radius:var(--u-r-pill)}
+.us-grip>.u-ic{grid-area:1/1;width:16px;height:16px;pointer-events:none}
+@media (hover:hover){
+  .us-grip:hover{color:var(--u-text)}
+  .us-grip:hover::before{background:var(--u-step)}
+  /* The row's hover fill takes the grip in: from 8 before the column, as every row's. */
+  html[data-u-at="desk"] .us-page .us-rows>li.us-grip-r>.us-row::before{inset-inline-start:-36px}
+  /* The grip stands beside the row's press, so the pointer on it keeps the row lit. */
+  html[data-u-at="desk"] .us-page .us-rows>li.us-grip-r>.us-grip:hover~.us-row::before{background:var(--u-hover)}
+}
+/* The keyboard on a grip: a fill (the app draws no focus outline). */
+.us-grip:focus-visible{color:var(--u-text)}
+.us-grip:focus-visible::before{background:var(--u-step)}
+@media (pointer:coarse){
+  /* A finger's 44 target reaches out into the list's own edge, so the dots stand on the words' edge and the names keep
+     their room. */
+  .us-grip{width:44px;height:44px;margin-inline-start:-16px;padding-inline-start:6px}
+  html[data-u-at="phone"] .us-grip{margin-inline-start:-12px;padding-inline-start:0}
+}
+/* Held, and until it lies still again: the tone of what floats over the page, reaching 8 past the row as its hover does. */
+.us-rows>li:is(.sbx-held,[data-settling]){z-index:1}
+.us-rows>li:is(.sbx-held,[data-settling])::before{content:"";position:absolute;z-index:-1;inset:0 -8px;border-radius:var(--u-r-panel);background:var(--u-float)}
+html[data-u-at="phone"] .us-rows>li:is(.sbx-held,[data-settling])::before{background:var(--u-control)}
+.us-rows>li:is(.sbx-held,[data-settling])>.us-row::before{background:none!important}
+.us-rows>li.sbx-held>.us-grip{color:var(--u-text);cursor:grabbing}
+.us-rows>li.sbx-held>.us-grip::before{background:none}
+.sbx-lifting>li.us-grip-r:not(.sbx-held){transition:transform var(--u-move) var(--u-ease)}
+@media (prefers-reduced-motion:reduce){.sbx-lifting>li.us-grip-r:not(.sbx-held){transition:none}}
+/* The way into the area's page, after the providers: on the phone a panel of its own. */
+html[data-u-at="phone"] .us-page .sbxs>.us-rows+.us-rows{margin-top:8px}
+/* ---------- Capacity (settings/SandboxCapacity.tsx) ----------
+   Advanced is a row that opens in place: its limits, set in under its name, stand on the ground its row does. */
+.sbxcap-adv .sbxcap-c{transition:scale .16s ease}
+/* Turned over in place: a half turn would carry the few px a row's chevron is set out by to its other side. */
+.sbxcap-adv>[aria-expanded="true"] .sbxcap-c{scale:1 -1}
+.sbxcap-adv .us-row-s.sbx-line{margin-top:6px;column-gap:8px}
+.us-page .us-rows .us-rows.us-rows.sbxcap-in{padding:0 0 0 16px;border-radius:0;background:none}
+/* While sandboxes are unlimited each kind has its switch, and its number under it: the two pairs stand apart. */
+.sbxcap-in.sbxcap-pair+.sbxcap-pair{margin-top:12px}
+@media (prefers-reduced-motion:reduce){.sbxcap-adv .sbxcap-c{transition:none}}
 /* ---------- A built-in provider's setup (Cloud sandboxes > Add > a provider, all nine) ----------
    A flat strip (what it sets up, its dashboard at the end edge), then each field stacked: its label with "Optional"
    beside it, the field the column's width, where it is found 6 under it and what is wrong with it after; 20 between

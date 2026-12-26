@@ -1,9 +1,11 @@
-//! Markdown read as plain words, for what a notification says: a lock
-//! screen, a system banner and a toast show text as it is, so `**`, a
-//! link's target or a heading's `#` would stand there as written.
+//! Markdown read as plain words, for what a notification says and what a
+//! notice is called: a lock screen, a system banner, a toast and a chip show
+//! text as it is, so `**`, a link's target or a heading's `#` would stand
+//! there as written.
 //!
 //! - [`plain_title`]: one line, its whitespace one space.
 //! - [`plain_body`]: its lines that say something, one `\n` between each.
+//! - [`notice_parts`]: a notice's title and the words after it.
 //!
 //! What goes: fences (their code stays, as written), rules, a table's
 //! divider and its pipes (its cells joined by a space), a line's quote marks,
@@ -42,6 +44,54 @@ const BLOCK_TAGS: &[&str] = &[
     "blockquote", "br", "caption", "center", "details", "div", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
 ];
 
+/// The longest a notice's title runs, in characters: past it, it is cut at a
+/// word with an ellipsis (`TITLE_MAX` in `client/app/src/asks/mobileInbox.ts`).
+pub const NOTICE_TITLE_MOST: usize = 120;
+
+/// A notice's title (it has none of its own) and the words after it on one
+/// line, both in plain words. The title is its first line that says
+/// something outside a code fence, else its first line of code; a heading
+/// underlined with `===` or `---` is all its lines, and the underline is
+/// never words. `Notice` for one that says nothing.
+///
+/// As the app's Inbox names it (`titleLine` in
+/// `client/app/src/asks/mobileInbox.ts`): both read the cases in
+/// `fixtures/notice-titles.json`, so change them together.
+pub fn notice_parts(text: &str) -> (String, String) {
+    let mut lines = said(text, true);
+    if lines.is_empty() {
+        return ("Notice".into(), String::new());
+    }
+    let first = lines.remove(lines.iter().position(|line| !line.code).unwrap_or(0));
+    let (title, left) = cut_title(&first.words);
+    let rest = std::iter::once(left).chain(lines.iter().map(|line| line.words.as_str())).filter(|words| !words.is_empty()).collect::<Vec<_>>().join(" ");
+    (title, rest)
+}
+
+/// A title held to [`NOTICE_TITLE_MOST`], cut at a word with an ellipsis,
+/// and what it left. Counted in UTF-16 units, as the app counts.
+fn cut_title(words: &str) -> (String, &str) {
+    if words.encode_utf16().count() <= NOTICE_TITLE_MOST {
+        return (words.to_owned(), "");
+    }
+    let (mut units, mut space, mut hard) = (0, None, 0);
+    for (at, c) in words.char_indices() {
+        if units >= NOTICE_TITLE_MOST {
+            break;
+        }
+        // At a word, unless the last one starts in the title's first half.
+        if c == ' ' && units >= NOTICE_TITLE_MOST / 2 {
+            space = Some(at);
+        }
+        units += c.len_utf16();
+        if units < NOTICE_TITLE_MOST {
+            hard = at + c.len_utf8();
+        }
+    }
+    let cut = space.unwrap_or(hard);
+    (format!("{}\u{2026}", words[..cut].trim_end()), words[cut..].trim())
+}
+
 /// One line of plain words: its whitespace, newlines too, one space.
 pub fn plain_title(input: &str) -> String {
     plain_body(input).split_whitespace().collect::<Vec<_>>().join(" ")
@@ -51,20 +101,40 @@ pub fn plain_title(input: &str) -> String {
 /// between each: a fence's code lines as written (trimmed), every other
 /// line's whitespace one space.
 pub fn plain_body(input: &str) -> String {
+    said(input, false).into_iter().map(|line| line.words).collect::<Vec<_>>().join("\n")
+}
+
+/// A line that says something, in plain words, and whether it is code.
+struct Said {
+    words: String,
+    code: bool,
+}
+
+/// The lines of `input` that say something. `titled`: read for a notice's
+/// title, so a heading's underline (`Title` over `===`) says nothing, and
+/// such a heading that opens the words is one line, whatever it runs over.
+fn said(input: &str, titled: bool) -> Vec<Said> {
     let lines: Vec<&str> = input.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<Said> = Vec::new();
     let mut fence: Option<Fence> = None;
     let mut table = false;
     // The paragraph being read: its lines, their own marks off, and how deep in quotes it stands.
     let mut para: Vec<String> = Vec::new();
     let mut depth = 0;
+    // How many of `out` are code, and the last line of the heading that opened the words, once it is read.
+    let mut code = 0;
+    let mut read_to = None;
     for (i, raw) in lines.iter().enumerate() {
+        if read_to.is_some_and(|end| i <= end) {
+            continue;
+        }
         if let Some(f) = &fence {
             let seen = if f.quoted { unquoted(raw).1 } else { raw };
             if f.closed_by(seen.trim()) {
                 fence = None;
             } else if !seen.trim().is_empty() {
-                out.push(seen.trim().to_owned());
+                out.push(Said { words: seen.trim().to_owned(), code: true });
+                code += 1;
             }
             continue;
         }
@@ -81,12 +151,23 @@ pub fn plain_body(input: &str) -> String {
             table = false;
             continue;
         }
-        if thematic(t) || divider(t) {
+        if thematic(t) || divider(t) || (titled && !table && underlines(&lines, i)) {
             say(&mut para, &mut out);
             continue;
         }
         let row = t.contains('|') && (table || lines.get(i + 1).is_some_and(|next| divider(unquoted(next).1.trim())));
         table = row;
+        // Looked for only while nothing but code is said: a few lines on from one line, never from each.
+        if titled && !row && para.is_empty() && out.len() == code {
+            if let Some(end) = heading_end(&lines, i) {
+                let heading = heading_said(&lines[i..end]);
+                if !heading.is_empty() {
+                    out.extend(heading);
+                    read_to = Some(end);
+                    continue;
+                }
+            }
+        }
         let line = if row { Line { words: cells(t), opens: true, alone: true } } else { blocks(t) };
         if line.opens || quotes > depth {
             say(&mut para, &mut out);
@@ -100,18 +181,18 @@ pub fn plain_body(input: &str) -> String {
         }
     }
     say(&mut para, &mut out);
-    out.join("\n")
+    out
 }
 
 /// A paragraph's end: its inline marks read over all its lines, and each
 /// line that still says something said.
-fn say(para: &mut Vec<String>, out: &mut Vec<String>) {
+fn say(para: &mut Vec<String>, out: &mut Vec<Said>) {
     if para.is_empty() {
         return;
     }
     let read = inline(&para.join("\n"));
     para.clear();
-    out.extend(read.split('\n').map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()));
+    out.extend(read.split('\n').map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).map(|words| Said { words, code: false }));
 }
 
 /// Plain words as markdown that reads back as exactly them: a backslash
@@ -274,6 +355,139 @@ fn closing_hashes(s: &str) -> &str {
     let s = s.trim_end();
     let kept = s.trim_end_matches('#');
     if kept.len() < s.len() && (kept.is_empty() || kept.ends_with([' ', '\t'])) { kept.trim_end() } else { s }
+}
+
+// ------------------------------------------------- underlined headings
+
+/// The most characters a heading over several lines is read for past its
+/// first line, to find its underline (`LINE_MAX` in the app).
+const HEADING_READ_MOST: usize = 4000;
+
+/// What a line stands in: a quote, or a list item whose words start at
+/// this column.
+enum Within {
+    Quote,
+    Item(usize),
+}
+
+/// The spaces a line starts with, held to `most`.
+fn indent(line: &str, most: usize) -> usize {
+    line.bytes().take(most).take_while(|b| *b == b' ').count()
+}
+
+/// A quote's mark at a line's start off: up to three spaces, `>`, a space.
+fn quote_off(line: &str) -> Option<&str> {
+    let rest = line[indent(line, 3)..].strip_prefix('>')?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// The column a list item's words start at: its mark after up to three
+/// spaces, then one to four, then words.
+fn item_column(line: &str) -> Option<usize> {
+    let start = indent(line, 3);
+    let s = &line[start..];
+    let mark = if s.starts_with(['-', '*', '+']) {
+        1
+    } else {
+        let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=9).contains(&digits) || !s[digits..].starts_with(['.', ')']) {
+            return None;
+        }
+        digits + 1
+    };
+    let rest = &s[mark..];
+    let spaces = indent(rest, 5);
+    ((1..=4).contains(&spaces) && rest[spaces..].starts_with(|c: char| !c.is_whitespace())).then_some(start + mark + spaces)
+}
+
+/// What a line stands in, outermost first, and its words inside it.
+fn standing(line: &str) -> (Vec<Within>, &str) {
+    let (mut within, mut inner) = (Vec::new(), line);
+    loop {
+        if let Some(rest) = quote_off(inner) {
+            within.push(Within::Quote);
+            inner = rest;
+        } else if let Some(column) = item_column(inner) {
+            within.push(Within::Item(column));
+            inner = &inner[column..];
+        } else {
+            return (within, inner);
+        }
+    }
+}
+
+/// A line's words where another stands, if it stands there too.
+fn inside<'a>(line: &'a str, within: &[Within]) -> Option<&'a str> {
+    within.iter().try_fold(line, |inner, one| match one {
+        Within::Quote => quote_off(inner),
+        Within::Item(column) => (indent(inner, *column) == *column).then(|| &inner[*column..]),
+    })
+}
+
+/// A heading's underline: `=` or `-` alone, after up to three spaces.
+fn underline(line: &str) -> bool {
+    let t = line[indent(line, 3)..].trim_end_matches([' ', '\t']);
+    !t.is_empty() && (t.bytes().all(|b| b == b'=') || t.bytes().all(|b| b == b'-'))
+}
+
+/// Whether a line is a paragraph's, so an underline under it makes it a
+/// heading: no blank, fence, rule, underline, `#` heading, quote or item.
+fn of_paragraph(line: &str) -> bool {
+    let t = line.trim();
+    !t.is_empty() && !t.starts_with("```") && !t.starts_with("~~~") && !thematic(t) && !divider(t) && !underline(line) && !t.starts_with('>') && atx(t).is_none() && bullet(t).is_none() && ordered(t).is_none()
+}
+
+/// Whether line `at` underlines the line over it, where that one stands. A
+/// lazy one never does (`===` under `- Title`).
+fn underlines(lines: &[&str], at: usize) -> bool {
+    if at == 0 || !lines[at].trim_end().ends_with(['=', '-']) {
+        return false;
+    }
+    let (within, inner) = standing(lines[at - 1]);
+    of_paragraph(inner) && inside(lines[at], &within).is_some_and(underline)
+}
+
+/// The underline of the heading that opens on line `at`, one line or more.
+fn heading_end(lines: &[&str], at: usize) -> Option<usize> {
+    let (within, inner) = standing(lines[at]);
+    if !of_paragraph(inner) {
+        return None;
+    }
+    let mut read = 0;
+    for (next, line) in lines.iter().enumerate().skip(at + 1) {
+        let own = inside(line, &within);
+        if own.is_some_and(underline) {
+            return Some(next);
+        }
+        read += line.len() + 1;
+        if !of_paragraph(own.unwrap_or(line)) || read > HEADING_READ_MOST {
+            return None;
+        }
+    }
+    None
+}
+
+/// An underlined heading's lines as the one line they are. A picture alone
+/// on a later one is told after it by its alt text, never in the title.
+fn heading_said(lines: &[&str]) -> Vec<Said> {
+    let within = standing(lines[0]).0;
+    let (mut words, mut pictures) = (vec![blocks(lines[0].trim()).words], Vec::new());
+    for line in &lines[1..] {
+        let own = inside(line, &within).unwrap_or(line).trim();
+        if picture_alone(own) { pictures.push(own.to_owned()) } else { words.push(own.to_owned()) }
+    }
+    let mut out = Vec::new();
+    say(&mut vec![words.join(" ")], &mut out);
+    if !out.is_empty() {
+        say(&mut pictures, &mut out);
+    }
+    out
+}
+
+/// `![alt](src)` and nothing else.
+fn picture_alone(t: &str) -> bool {
+    let Some((alt, src)) = t.strip_prefix("![").and_then(|rest| rest.split_once("](")) else { return false };
+    !alt.contains(']') && src.strip_suffix(')').is_some_and(|src| !src.contains([')', ' ']))
 }
 
 // ------------------------------------------------------------- inline
@@ -661,4 +875,46 @@ fn fits(o: &Delim, d: &Delim) -> bool {
         return o.hi - o.lo == 2 && d.hi - d.lo == 2;
     }
     !((o.open && o.close) || (d.open && d.close)) || !(o.n + d.n).is_multiple_of(3) || (o.n.is_multiple_of(3) && d.n.is_multiple_of(3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notice_is_called_by_its_first_line_in_plain_words() {
+        assert_eq!(notice_parts("## **Shipped** [v2](https://example.com/n)\n\n- see `notes`\n- and more"), ("Shipped v2".into(), "see notes and more".into()));
+        assert_eq!(notice_parts("One line"), ("One line".into(), String::new()));
+        assert_eq!(notice_parts(" \n\n"), ("Notice".into(), String::new()));
+    }
+
+    /// The cases the app reads too (`client/app/test/notice-titles.test.mjs`).
+    #[test]
+    fn a_notice_is_called_as_the_app_calls_it() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../fixtures/notice-titles.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let (title, rest) = notice_parts(case["text"].as_str().unwrap());
+            assert_eq!((title.as_str(), rest.as_str()), (case["title"].as_str().unwrap(), case["rest"].as_str().unwrap()), "{}", case["what"]);
+        }
+    }
+
+    /// Only a notice's title reads a heading's underline: what a
+    /// notification says keeps its lines as they were.
+    #[test]
+    fn a_body_reads_as_it_did() {
+        assert_eq!(plain_body("Title\n===\n\nWords"), "Title\n===\nWords");
+        assert_eq!(plain_body("```\nnpm run build\n```\nBuild passed"), "npm run build\nBuild passed");
+    }
+
+    #[test]
+    fn a_long_title_is_cut_at_a_word_and_loses_none() {
+        let words = "\u{e9}t\u{e9} ".repeat(60);
+        let (title, rest) = notice_parts(&words);
+        assert!(title.chars().count() <= NOTICE_TITLE_MOST, "{title}");
+        assert!(title.ends_with("\u{e9}t\u{e9}\u{2026}"), "{title}");
+        assert_eq!(format!("{} {rest}", title.trim_end_matches('\u{2026}')), words.trim_end());
+        // One word past the cut is cut inside it.
+        let (solid, left) = notice_parts(&"\u{e9}".repeat(300));
+        assert_eq!((solid.chars().count(), left.chars().count()), (NOTICE_TITLE_MOST, 300 - NOTICE_TITLE_MOST + 1));
+    }
 }

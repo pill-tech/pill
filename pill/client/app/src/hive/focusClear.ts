@@ -4,6 +4,8 @@
 // `moreEnds`: it registers no cleanup of its own and hands back the one that lets it go.
 
 /** How wide each end's fade is, as `legibility.css` draws it. */
+import { lessMotion } from "../appearance/motion";
+
 export const FADE_PX = 40;
 
 /**
@@ -57,7 +59,7 @@ export function focusClear(strip: HTMLElement, fade = FADE_PX): () => void {
       if (typeof document !== "undefined" && document.activeElement !== el) return;
       const left = clearShift(strip, el, fade);
       if (!left) return;
-      const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const still = lessMotion();
       strip.scrollBy({ left, behavior: still ? "instant" : "smooth" });
     }) as number | null;
   };

@@ -69,7 +69,7 @@
 .mrc[data-kind=final],.mrc[data-kind=ended]{gap:6px;padding:10px 12px}
 
 /* Light: the panel's own step, so chips and buttons stand off it. */
-html[data-mode="paper"] .mrc,.pd[data-mode="paper"] .mrc{--mrc-step:var(--u-paper);--mrc-over:color-mix(in srgb,var(--u-text) 6%,var(--u-paper))}
+html[data-mode="paper"] .mrc,.pd[data-mode="paper"] .mrc{--mrc-step:var(--u-ground);--mrc-over:color-mix(in srgb,var(--u-text) 6%,var(--u-ground))}
 html[data-mode="paper"] .mrc[data-kind=asset],.pd[data-mode="paper"] .mrc[data-kind=asset]{--mrc-step:var(--u-panel)}
 
 /* A finger: every control 44px; the bar a little thicker to read at arm's length. */

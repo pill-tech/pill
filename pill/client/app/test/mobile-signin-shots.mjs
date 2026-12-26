@@ -93,7 +93,11 @@ const STATES = [
   { name: "app-link-error", app: true, ready: start, on: ["phone"], make: async (a) => ((await a.run(press("Use a pairing link"))), await typeAndSubmit(a, ".gate input", "127.0.0.1:1"), a.until(`!!document.querySelector('#si-e')`)) },
   { name: "app-camera-denied", app: true, q: "scan=DENIED", ready: start, on: ["phone", "small", "landscape"], make: async (a) => ((await a.run(press("Scan QR code"))), a.until(`/use the camera/.test(document.querySelector('.gate').textContent)`)) },
   { name: "app-no-camera", app: true, q: "scan=UNAVAILABLE", ready: start, on: ["phone"], make: async (a) => ((await a.run(press("Scan QR code"))), a.until(`/no camera/.test(document.querySelector('.gate').textContent)`)) },
-  { name: "app-link-refused", app: true, ready: `document.querySelector('#si-e')?.textContent.includes('another hub')`, on: ["phone"], ...(() => { const a = relayLink("https://pill.link"); const b = relayLink("https://pill.link"); return { q: a.q, hash: b.hash }; })() },
+  { name: "app-link-refused", app: true, ready: `document.querySelector('#si-e')?.textContent.includes('a different device')`, on: ["phone"], ...(() => { const a = relayLink("https://pill.link"); const b = relayLink("https://pill.link"); return { q: a.q, hash: b.hash }; })() },
+  // A link that only works near the computer it came from: under the field, and as a heading where one was opened.
+  { name: "app-link-near", app: true, ready: start, on: ["phone", "small", "tablet"], make: async (a) => ((await a.run(press("Use a pairing link"))), await typeAndSubmit(a, ".gate input", `http://127.0.0.1:7420/#k=${KEY}&t=pd_demo`), a.until(`/only works on/.test(document.querySelector('#si-e')?.textContent ?? '')`)) },
+  { name: "web-link-near", ready: start, on: ALL, make: async (a) => (await typeAndSubmit(a, ".gate input", `http://192.168.1.20:7420/#k=${KEY}&t=pd_demo`), a.until(`/only works on/.test(document.querySelector('#si-e')?.textContent ?? '')`)) },
+  { name: "web-pairing-near", ready: start, on: ALL, make: async (a) => (await typeAndSubmit(a, ".gate input", `http://127.0.0.1:1/#k=${KEY}&t=pd_demo`), a.until(`document.querySelector('.gpr #si-e')?.textContent === 'This link only works on the computer it came from'`)) },
   { name: "web-start", ready: start, on: ALL },
   { name: "web-unpaired", q: "served=1", ready: `!!document.querySelector('#si-e')`, on: ["phone", "desktop"] },
   { name: "web-unreachable", ready: start, on: ["phone", "desktop"], make: async (a) => (await typeAndSubmit(a, ".gate input", "127.0.0.1:1"), a.until(`!!document.querySelector('#si-e')`)) },
@@ -103,7 +107,7 @@ const STATES = [
   // The longest names a device gives itself, on the capsule.
   { name: "pairing-waiting-android", app: true, ua: ANDROID, q: "waitpair=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("waiting"), on: ["phone"] },
   { name: "pairing-waiting-windows", ua: WINDOWS, q: "waitpair=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("waiting"), on: ["phone", "desktop"] },
-  { name: "pairing-unreachable", app: true, q: "served=1", hash: `#k=${KEY}&t=pd_demo`, ready: `document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, on: ALL },
+  { name: "pairing-unreachable", app: true, q: "served=1", hash: `#k=${KEY}&t=pd_demo`, ready: `document.querySelector('#si-e')?.textContent === 'No answer'`, on: ALL },
   { name: "pairing-relay", app: true, ...relayLink("https://relay.harbour-studio.example"), ready: `!!document.querySelector('[data-relay-confirm]')`, on: [...ALL, "small"] },
   { name: "pairing-relay-long", app: true, ...relayLink("https://pairing-relay.eu-central-1.internal.harbour-studio-infrastructure.example:8443"), ready: `!!document.querySelector('[data-relay-confirm]')`, on: ["phone"] },
 ];
@@ -202,7 +206,7 @@ if (!dist) {
     { name: "web-mixed", on: ["phone", "desktop"], at: SECURE, make: async (a) => (await a.until(`!!document.querySelector('.gate input') && location.protocol === 'https:'`, 20_000), await typeAndSubmit(a, ".gate input", TAIL), a.until(`/plain http/.test(document.querySelector('#si-e')?.textContent ?? '')`)) },
     { name: "flat-connecting", on: ["phone"], q: "stall=1", hash: PAIR, make: (a) => a.until(pairing("asking"), 20_000) },
     { name: "flat-waiting", on: ["phone", "desktop"], q: "waitpair=1", hash: PAIR, make: (a) => a.until(pairing("waiting"), 20_000) },
-    { name: "flat-unreachable", on: ["phone"], q: "lost=1", hash: PAIR, make: (a) => a.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 20_000) },
+    { name: "flat-unreachable", on: ["phone"], q: "lost=1", hash: PAIR, make: (a) => a.until(`document.querySelector('#si-e')?.textContent === 'No answer'`, 20_000) },
   ];
   for (const at of ["phone", "desktop"]) {
     const { width, height, touch, ua, safe } = DEVICES[at];

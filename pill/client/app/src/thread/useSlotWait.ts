@@ -7,6 +7,7 @@ import { useRows } from "../sync";
 import { str } from "../ui";
 import { WAITING, entryOf, placeInQueue, slotWords } from "../queue/waits";
 import type { WaitFacts } from "../queue/waits";
+import { useSandboxNow } from "../queue/sandboxNow";
 
 export type SlotWaitWords = { entry: Row | undefined; reason: string; what: string; runNext: boolean; place: number };
 
@@ -40,6 +41,8 @@ export function useSlotWait(thread: () => string, queued: () => boolean): () => 
   const accounts = of("account");
   const workspace = of("workspace");
   const running = of("thread", { state: "running" });
+  // The hub's live counts, asked for only while the wait is for a cloud sandbox.
+  const sandboxNow = useSandboxNow(() => live() && (entryOf(entries(), thread())?.waits_for as Row | undefined)?.kind === "sandbox");
   const byId = (rows: Row[]) => new Map(rows.map((r) => [str(r.id), r]));
   const facts = createMemo<WaitFacts>(() => ({
     places: byId(places()),
@@ -53,6 +56,8 @@ export function useSlotWait(thread: () => string, queued: () => boolean): () => 
     running: running(),
     ownAssistant: str(workspace()[0]?.assistant_thread) || null,
     projectName: (id) => str(projects().find((p) => p.id === id)?.name) || "Home",
+    sandboxes: (workspace()[0]?.sandbox_providers as Row[] | undefined) ?? [],
+    sandboxNow: sandboxNow(),
   }));
   return createMemo<SlotWaitWords>((prev) => {
     const id = thread();

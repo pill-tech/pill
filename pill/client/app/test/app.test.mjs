@@ -1339,34 +1339,26 @@ test("drafts edited and split, an ask discussed, threads settled and snoozed", a
     assert.equal(large.parts[0].spec.text, "Hi Dana,\nthe launch moved to the 5th.");
     assert.equal(large.parts[0].spec.messages, undefined, "one message keeps no list");
 
-    step("discuss an ask with Hive");
+    step("an ask has no Discuss; a discussion once started from one still draws it");
     const FEE = "Is a nightly rebuild enough?";
     const feeAsk = rows(app.hub, "ask").find((a) => a.title === FEE);
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "needs" } })`);
     await openAsk(FEE);
-    await app.until(`!!${card(FEE)}?.querySelector('.ask-dsc')`);
-    await app.run(`${card(FEE)}.querySelector('.ask-dsc').click()`);
-    await app.until(`location.hash === ${JSON.stringify(`#/p/${encodeURIComponent(project)}/new`)} && document.querySelector('.fresh .fresh-ask article.ask h3 span')?.textContent === ${JSON.stringify(FEE)}`);
-    assert.equal(await app.run(`!!document.querySelector('.fresh .atk')`), false, "no chip in composer");
-    assert.deepEqual(await app.run(bareControls), [], "a bare control by the ask in the composer");
-    await app.run(typeInto(`document.querySelector('.fresh #msg')`, "Would a rebuild on merge cost much more?"));
-    await app.run(`document.querySelector('.fresh .snd').click()`);
-    const talk = await waitFor("the discussion", () => rows(app.hub, "thread").find((t) => t.project === project && t.title === FEE));
-    assert.equal(talk.ask, feeAsk.id, "thread persists attached ask id");
+    // In its own thread the card has no Open thread; Copy ID stands in its head.
+    await app.until(`!!${card(FEE)}?.querySelector('.ask-copy')`);
+    assert.equal(await app.run(`[...${card(FEE)}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Discuss')`), false, "no Discuss on its card");
+    // As an older app sent it: the thread keeps the ask, and its first message the ask's words after the member's.
+    const created = cmd(app.hub, "thread.create", { project, title: FEE, ask: feeAsk.id });
+    const talk = madeId(created);
+    assert.ok(talk, JSON.stringify(created).slice(0, 600));
+    const sentTalk = cmd(app.hub, "thread.send", { thread: talk, text: `Would a rebuild on merge cost much more?\n\nAbout the ask “${FEE}” (${feeAsk.id}):\n- ${FEE}` });
+    assert.ok(!/"ok":false/.test(JSON.stringify(sentTalk)), JSON.stringify(sentTalk).slice(0, 600));
+    assert.equal(rows(app.hub, "thread").find((t) => t.id === talk)?.ask, feeAsk.id, "thread persists attached ask id");
+    await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "thread", id: ${JSON.stringify(talk)} } })`);
     await app.until(`document.querySelector('#th-title')?.textContent === ${JSON.stringify(FEE)}`);
     await app.until(`document.querySelector('.th .th-ask article.ask h3 span')?.textContent === ${JSON.stringify(FEE)}`, 15_000);
     const said = await app.until(`(() => { const m = [...document.querySelectorAll('.th .me')].map((e) => e.textContent).join(' '); return m.includes('Would a rebuild on merge cost much more?') && m; })()`, 15_000);
-    assert.ok(!said.includes(feeAsk.id) && !said.includes("About the ask"), `askContext should be stripped from .me bubble: ${said}`);
-    // From the card in its own thread, outside any project: a new thread at Home; the attached ask can be taken off again.
-    const BRUNCH = "Which brunch place?";
-    const weekendThread = rows(app.hub, "thread").find((t) => t.title === "Weekend plans" && !t.project)?.id;
-    const inThread = `[...document.querySelectorAll('.th article.ask')].find((a) => a.querySelector('h3 span')?.textContent === ${JSON.stringify(BRUNCH)})`;
-    await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${JSON.stringify(weekendThread)} } })`);
-    await app.until(`!!${inThread}?.querySelector('.ask-dsc')`);
-    await app.run(`${inThread}.querySelector('.ask-dsc').click()`);
-    await app.until(`location.hash === '#/new' && document.querySelector('.fresh .fresh-ask article.ask h3 span')?.textContent === ${JSON.stringify(BRUNCH)}`);
-    await app.run(`document.querySelector('.fresh .fresh-ask .th-ask-bar button').click()`);
-    await app.until(`!document.querySelector('.fresh .fresh-ask')`);
+    assert.ok(!said.includes(feeAsk.id) && !said.includes("About the ask"), `the ask's words should be stripped from .me bubble: ${said}`);
 
     step("settle a discussion: its row, its header, and dragged");
     const listed = text(".col section[aria-label=Discussions] .row .one");

@@ -1250,6 +1250,8 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubSandboxDescribed(_)
         | Command::HubSandboxStatus(_)
         | Command::HubLeaseWait(_)
+        | Command::HubTurnSandboxWait(_)
+        | Command::HubSandboxAdmit(_)
         | Command::HubLegacyAsksFirst(_)
         | Command::HubLegacyJoinedAt(_)
         | Command::HubAntigravityBroker(_)
@@ -2392,7 +2394,7 @@ impl Viewer {
             Capacity::Place { place } => self.target_seen(ctx, &ReachTarget::Place { place: place.clone() }),
             Capacity::Account { account } => self.target_seen(ctx, &ReachTarget::Account { account: account.clone() }),
             Capacity::Resource { resource } => self.resource_seen(ctx, resource),
-            Capacity::Model { .. } | Capacity::Reach { .. } => Ok(()),
+            Capacity::Model { .. } | Capacity::Reach { .. } | Capacity::Sandbox { .. } => Ok(()),
         }
     }
 
@@ -3333,12 +3335,24 @@ pub(crate) fn parts_named(ctx: &Ctx, ask: &Ask) -> R<AskNamed> {
 /// counts as sealed from every thread, as the hub's reads hold such a
 /// notice to the member. False for a notice that is not there (refused so
 /// by the command itself).
-fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
+pub(crate) fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
     let Some(notice) = ctx.get::<Notice>(notice.as_str())? else { return Ok(false) };
     let mine = super::reach::reaching(ctx, row)?;
+    notice_sealed(ctx, &mine, Some(&row.id), row.project.as_ref(), &notice)
+}
+
+/// [`notice_sealed_from`] for work of `project` (none: outside projects)
+/// with no thread, as an ask with no asking thread is.
+pub(crate) fn notice_sealed_from_work(ctx: &Ctx, project: Option<&ProjectId>, notice: &Notice) -> R<bool> {
+    notice_sealed(ctx, &super::reach::of_work(ctx, project)?, None, project, notice)
+}
+
+/// Whether `notice` is of work that `mine` does not see: the work of the
+/// thread `me` (none: work with no thread), in the project `home`.
+fn notice_sealed(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, home: Option<&ProjectId>, notice: &Notice) -> R<bool> {
     let mut works = Vec::new();
     if let Some(project) = &notice.project {
-        if (row.project.as_ref() != Some(project) || straddles(&mine)) && ctx.get::<Project>(project.as_str())?.is_some() {
+        if (home != Some(project) || straddles(mine)) && ctx.get::<Project>(project.as_str())?.is_some() {
             works.push(super::reach::of_work(ctx, Some(project))?);
         }
     }
@@ -3347,7 +3361,7 @@ fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
         _ => None,
     };
     for thread in notice.thread.iter().chain(poster) {
-        if *thread == row.id {
+        if Some(thread) == me {
             continue;
         }
         let Some(other) = ctx.get::<Thread>(thread.as_str())? else { return Ok(true) };
@@ -3357,10 +3371,10 @@ fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
     // workspace's: seen from open work only. One in the caller's own
     // project, or about the caller, or posted by it, is its own work, never
     // the workspace's (`#8435` P2-1, `#8436`).
-    if notice.project.is_none() && notice.thread.is_none() && poster.is_none() && !sees_thread(&mine, &super::reach::of_work(ctx, None)?) {
+    if notice.project.is_none() && notice.thread.is_none() && poster.is_none() && !sees_thread(mine, &super::reach::of_work(ctx, None)?) {
         return Ok(true);
     }
-    Ok(works.iter().any(|work| !sees_thread(&mine, work)))
+    Ok(works.iter().any(|work| !sees_thread(mine, work)))
 }
 
 /// The other projects a command names beside the one it is about: the
@@ -4359,8 +4373,9 @@ pub(crate) fn asks_for_secret(command: &Command) -> bool {
 /// (the rows it names, a contact tied to other projects, a rule's answers,
 /// a role's change, the proposal's own fields, [`directed_allows`]), and
 /// failing closed: anything `by_thread` would refuse or ask reads as None.
-/// The hub's door refuses the command still if the record asks after all
-/// (`way_in`).
+/// The word may come or go before the record weighs it itself, so the hub
+/// says what it did (`Shown::HubActed`, `Shown::HubHeldOff`), and
+/// `by_thread` asks nothing it acted on and applies nothing it held off from.
 pub(crate) fn would_apply_directly(ctx: &Ctx, row: &Thread, command: &Command) -> R<Option<DirectAuth>> {
     if command.caller() != Caller::Member || !pill_proto::thread_may_send(command.name()) || pill_proto::hard_floor_always_asked(command) || asks_for_secret(command) {
         return Ok(None);
@@ -5103,7 +5118,13 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     // What his word does not carry ([`directed_allows`]) his turn does not
     // either: it is asked below (`always_ask`), never applied in scope.
     let carried = directed_allows(ctx, &row, command)?;
+    // What the hub acts on first, and held off from at its door: a word
+    // that came since (his steer, his yes to another ask) applies nothing
+    // here, or the hub's part of it would never be done. He is asked, and
+    // his yes has the hub act.
+    let held_off = ctx.shown == pill_proto::Shown::HubHeldOff;
     let directed = if !enters_secret
+        && !held_off
         && !each_command
         && secret.is_none()
         && secret_asked.is_none()
@@ -5137,6 +5158,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     let always_ask = always_asked(command)
         || pill_proto::hard_floor_always_asked(command)
         || !carried
+        || held_off
         || !unasked
         || runs_new_code(ctx, command)?
         || sends_new_folders(ctx, command)?
@@ -5198,6 +5220,16 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     if let Some(auth) = directed {
         asked_rows_seen(ctx, &row, command)?;
         return apply_directed(ctx, &row, &thread, command, auth);
+    }
+    // The hub took it up already, on a word that no longer holds (his turn
+    // ended meanwhile, or another steered it): refused, never asked, so no
+    // ask waits for his yes to what is done and none is raised twice. Some
+    // are done by then (a sandbox stopped), others only checked, and the
+    // record cannot tell which: it says neither.
+    if ctx.shown == pill_proto::Shown::HubActed {
+        return no(Rejected::Conflict {
+            reason: format!("the member's direct word no longer holds for `{}`: nothing was recorded, and he was not asked. The hub may already have done its part: check before sending it again, which asks him", command.name()),
+        });
     }
     // A command on another machine, every wall passed (`job::checked`):
     // run unasked under a standing approval for that machine where one

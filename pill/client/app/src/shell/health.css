@@ -4,6 +4,7 @@
 .hl>.hsi{grid-column:1/-1;justify-self:end;margin:0 0 6px}
 .scr .hp.pksh .hl>.hsi,.scr.phn .hp .hl>.hsi{height:44px}
 @media (pointer:coarse){.hl>.hsi{min-height:44px}}
+.hl>.hsi[aria-busy=true]{color:var(--text-2);cursor:progress}
 
 /* ---------- health: one grid for the whole panel, every list a subgrid of it (#30756). The name takes the room it is
    given (a machine's whole name on one line where it fits), the state ends on the panel's right edge. Board 9c's four

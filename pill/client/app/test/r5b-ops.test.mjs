@@ -39,7 +39,7 @@ const leaks = (within) =>
   `(() => { const t = ${within}?.innerText ?? ''; const out = []; if (t.includes('\\u00b7')) out.push('a mid-dot'); if (t.includes('\\u2014')) out.push('an em dash'); const id = t.match(/\\b(prj|thr|ctc|nod|plc|sbx|enr|gac|con|acc|prv|chn)_[0-9A-Za-z]{6,}/); if (id) out.push(id[0]); const key = t.match(/\\b(git_account|connection|account|channel|provider|sandbox_provider):\\S+/); if (key) out.push(key[0]); const state = t.match(/\\b(signed_out|not_well)\\b/); if (state) out.push(state[0]); const rpc = t.match(/\\b(recall\\.search|recall\\.ask|plugin\\.validate|plugin\\.attach|node\\.capacity|sandbox_provider\\.\\w+|workspace\\.set_connection)\\b/); if (rpc) out.push(rpc[0]); for (const w of ['Job server', 'Already on the hub', 'folder on a machine', 'Continue session', 'continue session', 'Coming later']) if (t.includes(w)) out.push(w); return out; })()`;
 
 /** Connect on the relay's question, pressed until it is taken: a press in its first half second is let go (SignIn.tsx, `UNREAD_MS`). */
-const CONNECT = `(() => { const q = document.querySelector('.gate [data-relay-confirm]'); [...(q?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Connect via this relay')?.click(); return !q; })()`;
+const CONNECT = `(() => { const q = document.querySelector('.gate [data-relay-confirm]'); [...(q?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Connect')?.click(); return !q; })()`;
 
 /** A pill.link hub key and the id a relay routes it by (`hubIdFromKey`): sha256("pill-link/v1/hub-id" ‖ key), 20 bytes, base32. */
 function relayHub() {
@@ -530,7 +530,7 @@ test("Status: Memory's lag, a Fix on what is wrong opening a template thread; Me
         assert.equal(await safe.run(`location.search + location.hash`), "?keep=1", "the link leaves the address at once");
         await safe.until(CONNECT);
         await safe.until(`!!document.querySelector('#si-e')`, 30_000);
-        assert.equal(await safe.run(`document.querySelector('#si-e').textContent`), "Hub unreachable");
+        assert.equal(await safe.run(`document.querySelector('#si-e').textContent`), "No answer");
         assert.equal(await safe.run(`localStorage.getItem('pill.hub')`), null);
         assert.equal(await safe.run(`location.search + location.hash`), "?keep=1", "never put back for Retry");
       } finally {
@@ -539,8 +539,8 @@ test("Status: Memory's lag, a Fix on what is wrong opening a template thread; Me
       // A relay named over plain http elsewhere: never dialled, the link refused, and the address left clean.
       const unsafe = await app.page(`http://127.0.0.1:${app.port}/?relay=${encodeURIComponent("http://evil.example")}&hub=${hub}&keep=1#k=${k}&t=pd_x`);
       try {
-        await unsafe.until(`!!document.querySelector('#si-e')`, 30_000);
-        assert.equal(await unsafe.run(`document.querySelector('#si-e').textContent`), "This pairing link isn\u2019t complete");
+        // Its first sentence as a heading, for a moment; then all of it on the sign-in page, which is where it ends.
+        await unsafe.until(`document.querySelector('.gate form #si-e')?.textContent === "Part of the link is missing. Copy it again."`, 30_000);
         assert.equal(await unsafe.run(`location.search + location.hash`), "?keep=1");
       } finally {
         await unsafe.close();

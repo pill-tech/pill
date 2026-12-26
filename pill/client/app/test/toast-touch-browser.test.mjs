@@ -353,7 +353,7 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
           const at = await app.run(`(() => { ${R}
             const card = document.querySelector('.u-toast-item[data-toast=${J(t.id)}]:not([data-leaving]) .u-toast-card');
             const v = ${VIEW};
-            const heads = [...v.querySelectorAll('.akv-bk, .akv-x, .akv-t, .akv-sp, .akv-acts .akd-more, .akv-acts .dsb, .akv-acts .ask-src')].filter((e) => e.getClientRects().length).map((e) => {
+            const heads = [...v.querySelectorAll('.akv-bk, .akv-x, .akv-t, .akv-sp, .akv-acts .akd-more, .akv-acts .cpi, .akv-acts .ask-src')].filter((e) => e.getClientRects().length).map((e) => {
               const r = R(e), hit = document.elementFromPoint(r.left + r.w / 2, r.top + r.h / 2);
               return { cls: String(e.className), label: (e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 20), ...r, hit: !!hit && e.contains(hit) };
             });
@@ -376,7 +376,7 @@ for (const { name, width, height, touch = false, safe = 0 } of ASK_VIEWS) {
           for (const h of at.heads.filter((x) => !meets(at.card, x))) assert.ok(h.hit, `${tag} ${key}: ${h.cls} (${h.label}) takes a tap with the toast up: ${J(h)}`);
           // What it may stand over for its few seconds: the ask's own head, and on the phone Back under a toast with no
           // action. Anything else covered is a regression (Quick review's bar and the stepper: the tests below).
-          const under = at.heads.filter((x) => meets(at.card, x) && !/\b(akv-t|dsb|ask-src|akd-more)\b/.test(x.cls));
+          const under = at.heads.filter((x) => meets(at.card, x) && !/\b(akv-t|cpi|ask-src|akd-more)\b/.test(x.cls));
           assert.deepEqual(under.map((h) => h.cls).filter((c) => !(phone && !t.actions && /akv-bk/.test(c))), [], `${tag} ${key}: only the ask's own head under the toast: ${J({ card: at.card, under })}`);
           if (phone && t.actions) {
             const nav = at.heads.filter((h) => /\bakv-(bk|sp)\b/.test(h.cls));
@@ -578,7 +578,7 @@ for (const { name, width, height, touch = false, safe = 0, clear, leave, stepper
 
 // ------------------------------------------------------------------ 4. Notice Focus on the phone
 
-test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no action keeps the phone's top, clear of where it came from and its Delivered chip", { timeout: 300_000 }, async (t) => {
+test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no action keeps the phone's top, clear of where it came from", { timeout: 300_000 }, async (t) => {
   const app = await openApp({ width: 390, height: 844, hover: false, scale: 1, signal: t.signal });
   try {
     await finger(app, 390, 844);
@@ -626,8 +626,10 @@ test("390x844 (a finger), Ink and Paper: Notice Focus with a toast that has no a
       // The phone's top, over its bar (Back, the title, Open thread) for its few words, as on every page.
       assert.ok(at.card.top < 40, `${tag}: the toast at the phone's top: ${J(at)}`);
       // The two lines under the bar stay wholly clear, and each takes a tap at its centre.
-      const lines = at.heads.filter((x) => /akn-chip|akv-from|akv-fact|ask-from-l/.test(x.cls));
-      for (const c of ["akn-chip", "akv-from", "akv-fact", "ask-from-l"]) assert.ok(lines.some((h) => h.cls.includes(c)), `${tag}: ${c} measured: ${J(at.heads)}`);
+      const lines = at.heads.filter((x) => /akv-from|akv-fact|ask-from-l/.test(x.cls));
+      // One of words alone: no Delivered chip among them.
+      assert.ok(!at.heads.some((x) => /akn-chip/.test(x.cls)), `${tag}: it delivers nothing: ${J(at.heads)}`);
+      for (const c of ["akv-from", "akv-fact", "ask-from-l"]) assert.ok(lines.some((h) => h.cls.includes(c)), `${tag}: ${c} measured: ${J(at.heads)}`);
       for (const h of lines) {
         // The thread's link reaches 12px past its words for a finger: its words are what must stay in sight.
         const seen = /ask-from-l/.test(h.cls) ? { ...h, top: h.top + 12, bottom: h.bottom - 12 } : h;

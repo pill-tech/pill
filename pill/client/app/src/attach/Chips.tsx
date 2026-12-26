@@ -134,6 +134,7 @@ const KIND_WORDS: Record<PendingRef["kind"], string> = {
   wiki: "A wiki doc",
   routine: "A routine",
   board_post: "A board post",
+  notice: "A notice",
 };
 
 /** Whether a draft carries chips (`AttachedChips` draws them). */

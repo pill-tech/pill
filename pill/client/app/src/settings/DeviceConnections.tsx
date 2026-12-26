@@ -7,14 +7,14 @@
 
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { isLoopbackHost, mixedContentBlocked, routesOf, wayOf } from "@pill/sync";
+import { mixedContentBlocked, routesOf, wayOf } from "@pill/sync";
 import type { Route, RouteStatus } from "@pill/sync";
 import { Switch } from "@ui-sdk/solid/switch";
 import { useModel } from "../model";
 import { editHub, hubConfig, pageSecure, status, the, trustHubKey, useRouteNow } from "../sync";
 import { KIND_NAME, addRoute, moveRoute, pinRoute, removeRoute, savedOf, setRouteOn, viaWords, wayOfSaved } from "../hubConfig";
 import type { HubConfig, SavedRoute } from "../hubConfig";
-import { signInAgain } from "../shell/link";
+import { onHubsComputer, signInAgain } from "../shell/link";
 import { getPlatform } from "../platform";
 import { Btn } from "../kit/Button";
 import { Field } from "../kit/Field";
@@ -286,8 +286,7 @@ export function DeviceConnections(): JSX.Element {
   // The ways the hub offers that this device has not added: this computer's only on the hub's own machine.
   // Not one an https page cannot reach (plain http to another machine), as a way typed in is refused.
   const offered = createMemo((): Route[] => {
-    const here = isLoopbackHost(location.hostname);
-    return routesOf(connection(), { local: here }).filter((r) => !kept().has(wayOfSaved(savedOf(r, "hub"))) && !mixedContentBlocked(r, pageSecure()));
+    return routesOf(connection(), { local: onHubsComputer() }).filter((r) => !kept().has(wayOfSaved(savedOf(r, "hub"))) && !mixedContentBlocked(r, pageSecure()));
   });
   // Every way the hub lists, by where it goes: a way typed in that is none of these is proved only end to end.
   const listed = createMemo(() => new Set(routesOf(connection(), { local: true }).map(wayOf)));

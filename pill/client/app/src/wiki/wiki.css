@@ -10,9 +10,9 @@
    is narrower. --wk-edge is the distance from the pane's edge to that column, never under the gutter: the bar uses it
    to end on the column's edge. It is a token stream: 100cqi is read where it is used, against the screen's own
    container (`wiki`). */
-.wk{--wk-nav:264px;--wk-edge:max(var(--u-gutter),calc((100cqi - var(--wk-nav) - var(--u-read)) / 2))}
+.wk{--wk-nav:264px;--wk-edge:max(var(--u-gutter),calc((100cqi - var(--wk-nav) - var(--u-read-col)) / 2))}
 @supports (width:round(down,1px,1px)){
-  .wk{--wk-edge:max(var(--u-gutter),round(down,calc((100cqi - var(--wk-nav) - var(--u-read)) / 2),1px))}
+  .wk{--wk-edge:max(var(--u-gutter),round(down,calc((100cqi - var(--wk-nav) - var(--u-read-col)) / 2),1px))}
 }
 /* the fault colour follows the theme's colour scheme: the light one, then the dark one */
 .wk,.wkr{--wk-fault:light-dark(#C0182A,#FF5C6C)}
@@ -166,7 +166,7 @@
 .app.r27:not(.phn)>.main.wk:not(.wk-ph)>.wk-app>.wk-pane{padding-bottom:calc(64px + var(--u-safe-b,0px))}
 /* the reading column centred between two equal margins: "On this doc" takes the end margin from 1520px of pane, and
    the column does not move when it comes or goes (slice Wiki 5; the lab's more/wiki.css:107-123) */
-.wk .wk-read{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(100%,var(--u-read))) minmax(0,1fr);align-items:start;min-width:0}
+.wk .wk-read{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(100%,var(--u-read-col))) minmax(0,1fr);align-items:start;min-width:0}
 .wk .wk-read>:not(.wk-toc){grid-column:2}
 .wk .wk-toc{display:none}
 @container wiki (min-width:1520px){
@@ -179,7 +179,7 @@
 .wk .wk-tocl:hover{color:var(--u-text)}
 .wk .wk-tocl:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
 /* the reading column, and the editor in the same one, so Read and Edit never move sideways */
-.wk .wk-doc,.wk .wk-ed{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;width:100%;max-width:var(--u-read);min-width:0;margin-inline:auto}
+.wk .wk-doc,.wk .wk-ed{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;width:100%;max-width:var(--u-read-col);min-width:0;margin-inline:auto}
 .wk .wk-dh{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding-top:4px}
 .wk .wk-dh h2{font:var(--t-title);letter-spacing:-.01em;text-wrap:balance;overflow-wrap:anywhere}
 /* a page's own title: the page size, balanced; its summary 8px under it in the reading size */

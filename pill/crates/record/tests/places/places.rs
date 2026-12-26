@@ -17,7 +17,7 @@ fn workspace(w: &World) -> Workspace {
 /// An update that changes none of a provider's job limits: the base the
 /// tests' updates fill in.
 fn limits_unchanged() -> SandboxProviderUpdate {
-    SandboxProviderUpdate { provider: SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None }
+    SandboxProviderUpdate { provider: SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None }
 }
 
 fn node(w: &World, id: &NodeId) -> Node {
@@ -1028,7 +1028,7 @@ fn a_sandbox_providers_job_limits_are_set_cleared_and_dropped_with_it() {
     assert_eq!(said[0].detail["changed"], serde_json::json!(["max_jobs", "daily_minutes", "monthly_minutes", "overflow_wait_s", "overflow"]));
     assert_eq!(said[0].detail["jobs"]["max_jobs"], 3);
     let limits = workspace(&w).sandbox_jobs.of(&boat.id);
-    assert_eq!(limits, ProviderJobLimits { max_jobs: Some(JobCap::Count(3)), overflow: Some(OverflowPolicy::WhenFull), overflow_wait_s: Some(30), daily_minutes: Some(120), monthly_minutes: Some(2_000) });
+    assert_eq!(limits, ProviderJobLimits { max_sandboxes: None, max_threads: None, max_jobs: Some(JobCap::Count(3)), overflow: Some(OverflowPolicy::WhenFull), overflow_wait_s: Some(30), daily_minutes: Some(120), monthly_minutes: Some(2_000) });
     // The same again: nothing changes.
     assert!(matches!(w.ok(w.member(), set(&|u| u.max_jobs = Some(JobCap::Count(3)))).output, Output::Skipped { .. }));
     // Out of range: refused, nothing changes.
@@ -1076,7 +1076,7 @@ fn the_workspaces_sandbox_jobs_at_once_is_set_with_or_without_an_order() {
     let mut w = World::new();
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("sandbox:boat.dev".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
     let boat = workspace(&w).sandbox_providers[0].clone();
-    let cap = |providers: Vec<SandboxProviderId>, n: u32| Command::SandboxProviderReorder(SandboxProviderReorder { providers, jobs_at_once: Some(JobCap::Count(n)) });
+    let cap = |providers: Vec<SandboxProviderId>, n: u32| Command::SandboxProviderReorder(SandboxProviderReorder { providers, sandboxes_at_once: None, threads_at_once: None, jobs_at_once: Some(JobCap::Count(n)) });
     let applied = w.ok(w.member(), cap(Vec::new(), 24));
     assert!(matches!(applied.output, Output::Done), "{:?}", applied.output);
     assert_eq!(events_of(&applied.events, EventKind::SandboxProviderReordered)[0].detail["jobs_at_once"], 24);
@@ -1092,7 +1092,7 @@ fn the_workspaces_sandbox_jobs_at_once_is_set_with_or_without_an_order() {
     w.ok(w.member(), cap(Vec::new(), 0));
     assert_eq!(workspace(&w).sandbox_jobs.at_once, None, "0 is the hub's default again");
     // Unlimited: kept and said as that; 0 after it is the default again.
-    let unlimited = Command::SandboxProviderReorder(SandboxProviderReorder { providers: Vec::new(), jobs_at_once: Some(JobCap::Unlimited) });
+    let unlimited = Command::SandboxProviderReorder(SandboxProviderReorder { providers: Vec::new(), sandboxes_at_once: None, threads_at_once: None, jobs_at_once: Some(JobCap::Unlimited) });
     let applied = w.ok(w.member(), unlimited.clone());
     assert!(matches!(applied.output, Output::Done), "{:?}", applied.output);
     assert_eq!(events_of(&applied.events, EventKind::SandboxProviderReordered)[0].detail["jobs_at_once"], "unlimited");
@@ -1105,7 +1105,7 @@ fn the_workspaces_sandbox_jobs_at_once_is_set_with_or_without_an_order() {
     assert_eq!(workspace(&w).sandbox_jobs.at_once, Some(JobCap::Unlimited));
     w.ok(w.member(), cap(Vec::new(), 0));
     // Neither an order nor a cap: refused as an order naming none.
-    w.refused(w.member(), Command::SandboxProviderReorder(SandboxProviderReorder { providers: Vec::new(), jobs_at_once: None }));
+    w.refused(w.member(), Command::SandboxProviderReorder(SandboxProviderReorder { providers: Vec::new(), sandboxes_at_once: None, threads_at_once: None, jobs_at_once: None }));
     // A thread's change of the cap alone is asked as that, not as an order.
     let thread = w.thread(None, "A helper");
     let asked = w.ok(World::agent(&thread), cap(Vec::new(), 6));
@@ -1130,7 +1130,7 @@ fn sandbox_providers_are_reordered_whole_and_stay_in_that_order() {
     w.ok(w.member(), attach("/opt/plugins/spare/bin/spare", "Spare", false));
     let before = workspace(&w).sandbox_providers;
     let [boat, lab, spare] = [before[0].clone(), before[1].clone(), before[2].clone()];
-    let reorder = |ids: &[&SandboxProviderId]| Command::SandboxProviderReorder(SandboxProviderReorder { providers: ids.iter().map(|id| (*id).clone()).collect(), jobs_at_once: None });
+    let reorder = |ids: &[&SandboxProviderId]| Command::SandboxProviderReorder(SandboxProviderReorder { providers: ids.iter().map(|id| (*id).clone()).collect(), sandboxes_at_once: None, threads_at_once: None, jobs_at_once: None });
 
     let applied = w.ok(w.member(), reorder(&[&lab.id, &spare.id, &boat.id]));
     assert!(matches!(applied.output, Output::Done), "{:?}", applied.output);

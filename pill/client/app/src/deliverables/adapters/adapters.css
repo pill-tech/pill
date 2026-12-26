@@ -409,7 +409,7 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-line-note[data-selected]{background:color-mix(in srgb,var(--u-text) 12%,var(--u-panel))}
 .dla-line-note[data-resolved]{opacity:.6}
 .dla-md{overflow:auto}
-.dla-md-body{box-sizing:border-box;max-width:760px;width:100%;margin:0 auto;padding:24px 28px;font:var(--u-t-read)}
+.dla-md-body{box-sizing:border-box;max-width:var(--u-read-col);width:100%;margin:0 auto;padding:24px 28px;font:var(--u-t-read)}
 /* Beside a thread (under 520px of surface) the words keep the bar's gutter. */
 @container dlv (max-width:519px){.dla-md-body{padding:20px var(--u-gutter)}}
 .dla-md-body[data-paper="dim"]{opacity:.88}

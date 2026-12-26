@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, INERT, builtInCatalog, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_MS, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_LOST, OPTIONS_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsIn, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -1128,6 +1128,41 @@ test("Tier 2: a sheet is read once its sign-in options are in, and for no longer
   assert.ok(never.ms >= OPTIONS_MS && never.ms <= OPTIONS_MS + 100, `${never.ms}`);
 });
 
+test("Tier 2: options the sheet says did not load are asked for again, before anything is filled", async (t) => {
+  // A sheet whose options come once "Try again" was pressed `on` times: loading for 8 s, then the fault (CatalogWait).
+  const sheetOf = (on) => {
+    let since = 1_000;
+    let presses = 0;
+    const lost = () => presses < on && Date.now() - since >= 8_000;
+    const page = clockPage(t, () => presses >= on || lost());
+    const run = async (x) => {
+      assert.ok(x.includes(OPTIONS_LOST), "told apart from any other fault by its own words");
+      if (!x.includes("click()")) return lost();
+      if (!lost()) return false;
+      presses++;
+      since = Date.now();
+      return true;
+    };
+    return { ...page, run, presses: () => presses };
+  };
+  const look = async (on) => {
+    const app = sheetOf(on);
+    return { ...(await optionsIn(app, { pause: 0 })), presses: app.presses() };
+  };
+  assert.deepEqual(await look(0), { ms: 0, settled: true, retries: 0, lost: false, presses: 0 });
+  assert.deepEqual(await look(1), { ms: 8_000, settled: true, retries: 1, lost: false, presses: 1 });
+  const never = await look(Infinity);
+  assert.deepEqual([never.lost, never.retries, never.presses], [true, OPTIONS_TRIES, OPTIONS_TRIES], "given up on, in bounded time");
+  assert.ok(never.ms <= (OPTIONS_TRIES + 1) * OPTIONS_MS, `${never.ms}`);
+  // Come by themselves between the look and the press: nothing pressed, and no fault.
+  let looks = 0;
+  const raced = { ...clockPage(t, () => true), run: async (x) => !x.includes("click()") && !looks++ };
+  assert.deepEqual(await optionsIn(raced, { pause: 0 }), { ms: 0, settled: true, retries: 0, lost: false });
+  // The words are the app's own: changed there alone, the fault would be read as a form again.
+  const app = readFileSync(resolve(PILL, "client/app/src/settings/integrations/SetupSheet.tsx"), "utf8");
+  assert.ok(app.includes(`const lost = ${JSON.stringify(OPTIONS_LOST)};`));
+});
+
 test("Tier 2: a sheet, or the end of a refused call's spinner, drawn late on a crowded machine is no breach; one never drawn is, in bounded time", async (t) => {
   assert.ok(DRAWN_MS > 8_000 && DRAWN_MS <= CHALLENGE_MS, "past the 8 s a crowded machine overran, and no longer than a challenge gets");
   for (const [wait, looksAt] of [[sheetOpened, ".u-sheet"], [refusalSettled, ".um-int-wait"]]) {
@@ -1169,6 +1204,7 @@ test("Tier 2: a code asked for is the challenge, never a step to press on past; 
   assert.equal((await shown(Infinity, false)).moved, true);
   // Late, past the first look: still timed from the press, and one never drawn says how long it was given.
   assert.deepEqual([(await shown(9_000, true)).up, (await shown(9_000, true)).ms >= 9_000], [true, true]);
+  assert.equal((await shown(30_000, true)).up, true, "a busy host's 17.5 s and more is late, not missing");
   const never = await shown(Infinity, true);
   assert.equal(never.up, false);
   assert.ok(never.ms >= CHALLENGE_MS, `${never.ms}`);
@@ -1176,9 +1212,10 @@ test("Tier 2: a code asked for is the challenge, never a step to press on past; 
 
 test("Tier 2: the report says how long the challenges took, and which opening missed", () => {
   const opened = (ms, shown = true, attempt = 1) => ({ attempt, of: 5, method: "esc", ms, shown });
-  const what = "the QR never shows, nor a code asked for (opening 3 of 5, closed by esc, 15010ms after the press)";
+  const missing = "the QR never shows, nor a code asked for";
+  const missed = (attempt, ms) => ({ sev: "P1", code: "challenge-missing", what: `${missing} (opening ${attempt} of 5, closed by esc, ${ms}ms after the press)`, state: "challenge", attempt, of: 5, method: "esc", challengeMs: ms });
   const records = [
-    { id: "telegram", kind: "ways:qr_code", cell: "phone-dark", phase: "linux", checks: { challengeMs: [opened(900), opened(100), opened(15_010, false, 3)] }, findings: [{ sev: "P1", code: "challenge-missing", what, state: "challenge", attempt: 3, of: 5, method: "esc", challengeMs: 15_010 }], ux: [] },
+    { id: "telegram", kind: "ways:qr_code", cell: "phone-dark", phase: "linux", checks: { challengeMs: [opened(900), opened(100), opened(15_010, false, 3)] }, findings: [missed(3, 15_010)], ux: [] },
     { id: "telegram", kind: "ways:qr_code", cell: "phone-light", phase: "linux", checks: { challengeMs: [opened(300)] }, findings: [], ux: [] },
     { id: "aws", cell: "phone-light", phase: "linux", findings: [], ux: [] },
   ];
@@ -1186,7 +1223,16 @@ test("Tier 2: the report says how long the challenges took, and which opening mi
   assert.deepEqual(challengeTimes([]), { openings: 0, shown: 0, p50: 0, p95: 0, max: 0 });
   const md = markdown({ cells: [], records, all: [] });
   assert.match(md, /^- Challenge shown after its press: p50 300ms · p95 900ms · max 900ms \(3 of 4 openings\)$/m);
-  assert.ok(md.includes(what));
+  assert.ok(md.includes(`${missing} — phone-dark (opening 3 of 5, closed by esc, 15010ms after the press)\n`), md);
+  // Several cells, and openings, of one finding: each with its own, a finding of no opening with its cell alone.
+  const more = [
+    { ...records[0], findings: [missed(1, 45_010), missed(4, 45_020)] },
+    { ...records[1], findings: [missed(2, 45_030)] },
+    ...["phone-dark", "phone-light"].map((cell) => ({ id: "aws", kind: "keys", cell, phase: "linux", findings: [{ sev: "P1", code: "no-connect", what: "no Connect on its page" }], ux: [] })),
+  ];
+  const each = markdown({ cells: [], records: more, all: [] });
+  assert.ok(each.includes(`${missing} — phone-dark (opening 1 of 5, closed by esc, 45010ms after the press; opening 4 of 5, closed by esc, 45020ms after the press), phone-light (opening 2 of 5, closed by esc, 45030ms after the press)\n`), each);
+  assert.ok(each.includes("no Connect on its page — phone-dark, phone-light\n"), each);
   assert.doesNotMatch(markdown({ cells: [], records: [], all: [] }), /Challenge shown/);
   assert.deepEqual(gateBlocking(records).map((b) => `${b.id}:${b.code}`), ["telegram:challenge-missing"]);
 });

@@ -18,5 +18,6 @@ mod remote_commands;
 mod sandbox_ephemeral_upload_folder;
 mod sandbox_job_parity;
 mod sandbox_pull_workspace;
+mod sandbox_room_wait;
 mod sandbox_start_fail_closed;
 mod sandbox_turn_runtime;

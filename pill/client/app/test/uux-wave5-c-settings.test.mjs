@@ -712,8 +712,8 @@ test("CUA 6B polish M2: this computer's own Places page says the access panel's 
   assert.doesNotMatch(s, /function useThisComputer\b/, "no copy of its own");
   const hook = code("thread/thisComputer.ts");
   assert.match(hook, /import \{ isThisComputer \} from "\.\/cua";/);
-  assert.match(hook, /import \{ inDesktop \} from "\.\.\/shell\/link";/);
-  assert.match(hook, /export function useThisComputer\(node: \(\) => string\): Accessor<boolean> \{[\s\S]{0,200}inDesktop\(location\.origin, globalThis\)[\s\S]{0,120}isThisComputer\(\{ phone: phone\(\), desktop, node: node\(\), localNode: str\(workspaces\(\)\[0\]\?\.local_node\) \}\)/);
+  assert.match(hook, /import \{ hubIsThisComputer \} from "\.\.\/shell\/link";/);
+  assert.match(hook, /export function useThisComputer\(node: \(\) => string\): Accessor<boolean> \{[\s\S]{0,200}hubIsThisComputer\(\)[\s\S]{0,120}isThisComputer\(\{ phone: phone\(\), desktop, node: node\(\), localNode: str\(workspaces\(\)\[0\]\?\.local_node\) \}\)/);
   for (const f of ["thread/Thread.tsx", "asks/ComputerUsePart.tsx"]) assert.doesNotMatch(code(f), /inDesktop\(location\.origin/, `${f} reads the shared hook`);
   for (const f of ["thread/Thread.tsx", "asks/ComputerUsePart.tsx", "settings/Places.tsx"]) assert.doesNotMatch(code(f), /\bisThisComputer\b/, `${f} reads the rule through the hook`);
   // Both of a machine's pages that draw a System Settings line pass it: computer use, and Files access.

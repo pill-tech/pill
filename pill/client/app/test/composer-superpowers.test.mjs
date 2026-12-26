@@ -462,8 +462,8 @@ test("composer wiring: the secret guard reads each paste in place, a paste open 
   assert.ok(flushAt > 0 && flushAt < expanded, "a quote's comment still open is kept in the words before they are read");
   assert.match(src, /if \(pasteOpenNow\) return;/, "a paste open in its editor holds the send");
   assert.match(src, /secretLooking\(words\)\) return false;/, "a secret-looking paste is never kept on the device while a secret ask is open");
-  assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, about, pasted \}\)/, "a send waiting on its files carries the pastes");
-  assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, about, pasted, dictation \}\)/, "and so does one waiting on its dictation");
+  assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, pasted \}\)/, "a send waiting on its files carries the pastes");
+  assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, pasted, dictation \}\)/, "and so does one waiting on its dictation");
   assert.match(src, /if \(dictation && looksSecret\(withoutVaultChips\(expandInlinePastes\(text, pasted\)\.text\)\)/, "whose late secret check reads each paste's words, never its token");
   assert.match(src, /signedIf\(expandInlinePastes\(vaultsAsLinks\(text\.trim\(\)\), pasted\)\.text, spoken\)/, "and puts each in place as it goes");
   assert.match(src, /clearPastes\(draftKey\(\), \{ forget: !keepPasteCopies \}\);/, "a send clears them with the draft, and this page's copy unless an Edit back may come");
@@ -820,14 +820,14 @@ const ctrlSpace = async (app) => {
 };
 
 test("on a hub that does not offer it: / is a character, a long paste is words, and a draft's chip from before still opens and goes with its words", async (t) => {
-  // The hub as it starts by default: a Stable one: the part is lived with on Redpill alone, so not said.
-  const app = await openApp({ signal: t.signal });
+  // Every hub offers it unless told to leave it out.
+  const app = await appOn(t, { PILL_HUB_FEATURES: "-composer_superpowers" });
   const fail = async (e, what) => {
     throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}.slice(0, 300), open: ${listOpen}, chips: ${chipCount} })`))} ${what ?? ""}`);
   };
   try {
     await app.until("__pill.the().status.caughtUp === true && Array.isArray(__pill.the().status.features)", 30_000);
-    assert.equal(await app.run(offeredNow), false, "not said by default");
+    assert.equal(await app.run(offeredNow), false, "left out by name");
     await app.run(spy);
     const project = app.world.projects[0];
     const draftOfNew = `localStorage.getItem(${J(`pill:draft:new:${project}`)})`;

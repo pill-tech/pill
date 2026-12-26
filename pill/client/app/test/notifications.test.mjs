@@ -317,7 +317,7 @@ test("notify: Send a test (an agent ping) pressed on a screen in front is said t
 });
 
 test("notify: the hub's words are said as they came, in a banner and in the app, never read as markdown again", async () => {
-  // The hub reads an agent's markdown as plain words once (notifications/plain.rs); what it sends is words, so a code
+  // The hub reads an agent's markdown as plain words once (pill_proto's plain_markdown.rs); what it sends is words, so a code
   // span's own marks it kept (`src/*.rs`, `__init__.py`, `<br>`, `# TODO`, a diff's `- old` / `+ new`) stay.
   const sent = [
     { kind: "agent_ping", title: "Glob src/*.rs and tests/*.rs", body: "Fix __init__.py import order" },

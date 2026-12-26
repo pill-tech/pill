@@ -56,6 +56,7 @@ import { KEYBOARD_UP_PX } from "./dock";
 import { cancelFieldScroll, ensureFieldVisible } from "./scrollWithin";
 import { getPlatform } from "../platform";
 import { wireSheetDrags } from "../kit/sheetDrag";
+import { lessMotion } from "../appearance/motion";
 
 const root = document.documentElement;
 
@@ -303,7 +304,7 @@ let homedPan = 0;
 
 const now = () => performance.now();
 const touch = () => typeof navigator !== "undefined" && (navigator.maxTouchPoints ?? 0) > 0;
-const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reduced = () => lessMotion();
 
 /** The heights the keyboard leaves the shell: its height, what it covers at the layout viewport's foot, and where the
  * visual viewport starts; whether that is the keyboard (`fullKb`, `data-u-kb`) or a bar short of it (`bar`,

@@ -2023,7 +2023,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: DIFF.to_owned(),
-            description: "Compare two deliverable revisions (ids and lineage: `deliverables_revisions`): cells, paragraphs, slides (0-based) or lines, and a summary.".to_owned(),
+            description: "Compare two deliverable revisions, `from_revision` and `to_revision` (`rev_...` ids: `deliverables_revisions`): cells, paragraphs, slides (0-based) or lines, and a summary.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {
@@ -2039,7 +2039,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: COMMIT.to_owned(),
-            description: "Commit a deliverable's next revision from its bytes, any type: exactly one of `text`, `bytes_base64` (<=6 MiB) or a `file_path` where you run (<=16 MiB). Without `deliverable`, registers a new one. To keep a file live on a machine's disk: `deliverable_register`, then `deliverable_commit_revision`. Then your ask or notice brings it (`deliverables`).".to_owned(),
+            description: "Commit a deliverable's next revision from its bytes, any type: exactly one of `text`, `bytes_base64` (<=6 MiB) or a `file_path` where you run (<=16 MiB). Without `deliverable`, registers a new one. To keep a file live on a machine's disk: `deliverable_register`, then `deliverable_commit_revision`. Then a `notice_post` (yours or your Hive's) or ask brings it in `deliverables`.".to_owned(),
             input: compact(json!({
                 "type": "object",
                 "properties": {

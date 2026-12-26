@@ -690,14 +690,14 @@ test("NI-W4: approved, the vault reads locked again beside the lease's countdown
 });
 
 test("NI-P3-C: a lease's unlock, Approve and Lock are the owner's alone; any member may deny it", async () => {
-  // The part's own actions (a card's Discuss and Dismiss stand in the same row, after them), and the credential's field.
+  // The part's own actions (a card's Open thread and Dismiss stand in the same row, after them), and the credential's field.
   const own = () => b.run(`[...document.querySelectorAll(".nip-sl .nip-acts > button")].map((x) => x.textContent.trim())`);
   const trail = () => b.run(`[...document.querySelectorAll(".nip-sl .nip-acts > .ask-trail button")].map((x) => x.textContent.trim())`);
   // The last of the facts, over the answers, and whether the head promises the vault locks again.
   const last = () => b.run(`[...(document.querySelector(".nip-sl .nip-kv > div:last-child")?.children ?? [])].map((x) => x.textContent.trim())`);
   const auto = () => b.run(`!!document.querySelector(".nip-sl .nip-auto")`);
   for (const surface of ["inbox", "card"]) {
-    const after = surface === "card" ? ["Discuss", "Dismiss"] : [];
+    const after = surface === "card" ? ["Open thread", "Dismiss"] : [];
     const drawn = async (state, role, actions, field, hub = "") => {
       const at = `${surface} ${state} ${role} ${hub}`;
       await open({ surface, state, role, ...(hub ? { hub } : {}) });
@@ -724,14 +724,14 @@ test("NI-P3-C: a lease's unlock, Approve and Lock are the owner's alone; any mem
     const all = await sent();
     assert.deepEqual(all.map(([c, a]) => [c, a.ask, a.part, a.value]), [["ask.answer", "ask_lab", "p1", { kind: "no" }]], `${surface}: the member's no, alone`);
   }
-  // On a phone's card Deny is alone on its line, and Discuss and Dismiss end it, for the owner and for anyone else.
+  // On a phone's card Deny is alone on its line, and Open thread and Dismiss end it, for the owner and for anyone else.
   await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   try {
     for (const [state, role] of [["sl-locked", "owner"], ["sl-locked", "member"], ["sl-unlocked", "member"]]) {
       await open({ surface: "card", state, role });
       await until(`document.querySelector(".nip-sl")?.dataset.verifier === "session"`);
       const mids = await b.run(`[...document.querySelectorAll(".nip-sl .nip-acts button")].map((x) => { const r = x.getBoundingClientRect(); return Math.round(r.top + r.height / 2); })`);
-      assert.equal(mids.length, 3, `${state} ${role}: Deny, Discuss, Dismiss`);
+      assert.equal(mids.length, 3, `${state} ${role}: Deny, Open thread, Dismiss`);
       assert.ok(Math.max(...mids) - Math.min(...mids) <= 1, `${state} ${role}: on one line: ${J(mids)}`);
       assert.equal(await b.run(`document.documentElement.scrollWidth <= innerWidth`), true, `${state} ${role}: nothing sideways`);
     }

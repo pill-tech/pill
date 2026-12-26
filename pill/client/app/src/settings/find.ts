@@ -63,9 +63,10 @@ export function generalDrawn(list: Row[]) {
 /**
  * General's own finds, from the whole record: only the rows the page draws, by their names on the page. `signOutHere`:
  * whether General draws "Disconnect & sign out this device" here (`offersSignOutHere`: never in the desktop app).
- * `companion`: whether it draws "Menu bar & shortcut" (a desktop shell with the companion alone).
+ * `companion`: whether it draws "Menu bar & shortcut" (a desktop shell with the companion alone). `connected`: its
+ * Connected to row, where it draws one (`connectedToDrawn`: the desktop app alone).
  */
-export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean } = {}): Array<{ name: string; words: string; path: string[] }> {
+export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: { name: string; words: string; path: string[] } | null } = {}): Array<{ name: string; words: string; path: string[] }> {
   const d = generalDrawn(list);
   const out: Array<{ name: string; words: string; path: string[] }> = [];
   if (d.yourName) out.push({ name: "Your name", words: "name member profile", path: [] });
@@ -77,6 +78,7 @@ export function generalFinds(list: Row[], opts: { signOutHere?: boolean; compani
   if (d.timeZone) out.push({ name: "Time zone", words: "time zone timezone clock auto detect", path: [] });
   out.push({ name: "Days begin in", words: "days begin usage day zone", path: [] });
   out.push({ name: "Setup guide", words: "setup guide onboarding welcome tour get started", path: [] });
+  if (opts.connected) out.push(opts.connected);
   out.push({ name: "Appearance", words: "appearance theme dark light mode", path: [] });
   out.push({ name: "Snooze intervals", words: "snooze intervals later", path: ["snooze"] });
   if (opts.companion) {

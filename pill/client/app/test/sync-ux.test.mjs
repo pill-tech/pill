@@ -134,7 +134,7 @@ for (const mode of ["ink", "paper"]) {
 
       step("connecting: the frame of the sign-in page, a quiet sweep, the app hidden under it");
       await show(app, { phase: "connecting" });
-      assert.equal(await app.run(`document.querySelector('.isg h1').textContent`), "Connecting to hub");
+      assert.equal(await app.run(`document.querySelector('.isg h1').textContent`), "Connecting");
       assert.ok(await app.run(`!!document.querySelector('.isg .gth .wmk')`), "the lockup in its corner");
       assert.equal(await app.run(`getComputedStyle(document.querySelector('.scr.app')).visibility`), "hidden", "the app shows through");
       assert.ok(await app.run(`!!document.querySelector('.col')`), "the app was taken down under it");
@@ -148,7 +148,7 @@ for (const mode of ["ink", "paper"]) {
       await app.run(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true })); true`);
       await new Promise((r) => setTimeout(r, 200));
       assert.equal(await app.run(`!!document.querySelector('.pal, .srp')`), false, "Search opened under the first sync's screen");
-      assert.deepEqual(await app.run(`(() => { const s = document.querySelector('.isg [role=status]'); return [s.getAttribute('aria-live'), s.textContent]; })()`), ["polite", "Connecting to hub"]);
+      assert.deepEqual(await app.run(`(() => { const s = document.querySelector('.isg [role=status]'); return [s.getAttribute('aria-live'), s.textContent]; })()`), ["polite", "Connecting"]);
       assert.deepEqual(
         await app.run(`(() => { const b = document.querySelector('.isg [role=progressbar]'); return [b.hasAttribute('aria-valuenow'), b.querySelector('.sytf').classList.contains('ind'), Math.round(b.getBoundingClientRect().height)]; })()`),
         [false, true, 3],
@@ -178,7 +178,7 @@ for (const mode of ["ink", "paper"]) {
 
       step("can't reach the hub: Try again, 44px tall; no Sign in again in the hub's own window");
       await show(app, { phase: "offline" });
-      assert.equal(await app.run(`document.querySelector('.isg h1').textContent`), "Can't reach your hub");
+      assert.equal(await app.run(`document.querySelector('.isg h1').textContent`), "Can't reach your Pill");
       assert.deepEqual(await app.run(`[...document.querySelectorAll('.isgb .btn')].map((b) => [b.textContent.trim(), b.getBoundingClientRect().height >= 44])`), [["Try again", true]]);
       // As a web page draws it (not the hub's own window): Sign in again beside it, as tall.
       await show(app, { phase: "offline", web: true });
@@ -193,7 +193,7 @@ for (const mode of ["ink", "paper"]) {
 
       step("the hub updating: said so, nothing offered that would forget the pairing");
       await show(app, { phase: "offline", web: true, updating: true });
-      assert.equal(await app.run(`document.querySelector('.isg h1').textContent`), "Updating the hub");
+      assert.equal(await app.run(`document.querySelector('.isg h1').textContent`), "Updating Pill");
       assert.equal(await app.run(`document.querySelectorAll('.isgb .btn').length`), 0);
       assert.equal(await app.run(`/Can't reach|Sign in again/.test(document.querySelector('.isg').innerText)`), false);
 

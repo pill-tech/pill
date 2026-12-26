@@ -2,7 +2,9 @@
 // time a screen needs it. Both are themed by 16a's pill-theme.mjs, Ink or
 // Paper as the window is drawn.
 
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
+import { activePalette, activePaletteKey, palette } from "../appearance/active";
+import type { Palette } from "../appearance/types";
 
 type Diffs = typeof import("@pierre/diffs");
 type Trees = typeof import("@pierre/trees");
@@ -61,24 +63,41 @@ export const diffs = once(async (): Promise<Diffs> => {
   return d;
 });
 
-/** The options every code and diff view shares: the theme, highlighted by @pierre/highlights. */
-export const CODE = { theme: { dark: "pill-ink", light: "pill-paper" }, preferredHighlighter: "highlights" } as const;
+/**
+ * The options every code and diff view shares: the page's palette as a theme, highlighted by @pierre/highlights. A view is
+ * made again when `paletteKey()` moves (`appearance/active.ts`): the library reads a theme once, as a view is made.
+ */
+export function codeOptions(): { theme: { dark: string; light: string }; preferredHighlighter: "highlights" } {
+  const key = activePaletteKey();
+  const names = key === "pill" ? { dark: "pill-ink", light: "pill-paper" } : { dark: `pill-ink-${key}`, light: `pill-paper-${key}` };
+  const d = untrack(diffs.get);
+  if (d && !registered.has(key)) {
+    registered.add(key);
+    const p = activePalette();
+    const theme = (name: string, type: "dark" | "light") => async () => (await import("../design/pill-theme.mjs")).buildPierreTheme(p, type, name) as never;
+    d.registerCustomTheme(names.dark, theme(names.dark, "dark"), "diffs");
+    d.registerCustomTheme(names.light, theme(names.light, "light"), "diffs");
+  }
+  return { theme: names, preferredHighlighter: "highlights" };
+}
+/** The palettes diffs has been given: each by a name of its own, as the library keeps what it highlighted by name. */
+const registered = new Set<string>(["pill"]);
 
-/** @pierre/trees, and its variables for pill.dev's theme (Ink and Paper in one light-dark() each). */
-export const trees = once(async (): Promise<{ t: Trees; style: Record<string, string> }> => {
+/** @pierre/trees, and its variables for the page's palette (Dark and Light in one light-dark() each), read as it is drawn. */
+export const trees = once(async (): Promise<{ t: Trees; style: () => Record<string, string> }> => {
   const [t, theme] = await Promise.all([import("@pierre/trees"), import("../design/pill-theme.mjs")]);
-  return { t, style: treeStyle(t, theme) };
+  return { t, style: () => treeStyle(t, theme, palette()) };
 });
 
-function treeStyle(t: Trees, theme: Theme): Record<string, string> {
-  const ink = t.themeToTreeStyles(theme.pillInk as never) as Record<string, string>;
-  const paper = t.themeToTreeStyles(theme.pillPaper as never) as Record<string, string>;
+function treeStyle(t: Trees, theme: Theme, p: Palette): Record<string, string> {
+  const ink = t.themeToTreeStyles(theme.buildPierreTheme(p, "dark") as never) as Record<string, string>;
+  const paper = t.themeToTreeStyles(theme.buildPierreTheme(p, "light") as never) as Record<string, string>;
   const out: Record<string, string> = {};
   for (const [k, dark] of Object.entries(ink)) {
     if (!k.startsWith("--")) continue;
     const light = paper[k] ?? dark;
     out[k] = light === dark ? dark : `light-dark(${light}, ${dark})`;
   }
-  Object.assign(out, theme.PILL_TREE_VARS);
+  Object.assign(out, theme.treeVars(p));
   return out;
 }

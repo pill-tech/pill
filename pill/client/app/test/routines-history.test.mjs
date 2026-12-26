@@ -100,8 +100,18 @@ test("a routine's own threads stay out of the sidebar and open from Routines: La
 
     step("Discussions: no routine's own discussion, the named one kept");
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
-    await app.until(`(${listed("Discussions")}).length > 0`, 20_000);
+    // A discussion is under Working, not here, while a turn of it runs, and the one looked for may be the demo's Project
+    // setup, whose Hive is still saying its first words: that turn over by the hub's word, then the row back in the list.
+    const quiet = () => {
+      const now = rows(app.hub, "thread").find((x) => x.id === discussion.id);
+      return !now.turn && !["queued", "running"].includes(now.state) && (!now.project_setup || !!now.last_turn);
+    };
+    const till = Date.now() + 90_000;
+    while (!quiet() && Date.now() < till) await sleep(250);
+    assert.ok(quiet(), `${discussion.title}'s turn is over: ${J(rows(app.hub, "thread").find((x) => x.id === discussion.id))}`);
+    await app.until(`(${listed("Discussions")}).includes(${J(discussion.title)}) || !!document.querySelector('.col section[aria-label=Discussions] [data-more-toggle=expand]')`, 20_000);
     await app.run(all("Discussions"));
+    await app.until(`(${listed("Discussions")}).includes(${J(discussion.title)})`, 20_000);
     await sleep(300);
     const discussions = await app.run(listed("Discussions"));
     for (const name of routineThreads) assert.ok(!discussions.includes(name), `${name} is not a discussion: ${J(discussions)}`);

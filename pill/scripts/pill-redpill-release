@@ -170,7 +170,9 @@
 #                         PILL_ALLOW_MISSING_PROVIDER_SECRETS=1; one given an
 #                         app that is not whole always fails
 #   --commit <sha>        the commit the manifest names (the checkout's HEAD
-#                         when it builds, and then it must be HEAD)
+#                         when it builds, and then it must be HEAD);
+#                         a short one is made whole from the checkout, and
+#                         refused at once when it names no one commit there
 #   --releases-base <url> where the channel lives (PILL_RELEASES_BASE, else
 #                         https://releases.pill.dev; https, or http on
 #                         localhost): read for --next and --seq, and the
@@ -1404,6 +1406,14 @@ fi
   || die "--releases-base: an https address (http on localhost alone), not $base"
 base="${base%/}"
 [ -z "$commit" ] || [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || die "--commit: a commit's hex, not $commit"
+# Whole from here on: pill-release sign takes nothing shorter, and would say
+# so only after every gate. A branch or tag named like a hash is not one.
+if [ -n "$commit" ] && [ "${#commit}" -lt 40 ]; then
+  full="$(git -C "$smoke_git" rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null || true)"
+  [[ "$full" =~ ^[0-9a-f]{40}$ ]] && [ "${full#"$commit"}" != "$full" ] \
+    || die "--commit $commit: not the short hash of one commit in $smoke_git; give the full commit (40 lowercase hex digits)"
+  commit="$full"
+fi
 commit_given=0
 [ -z "$commit" ] || commit_given=1
 [ -z "$node_version" ] || [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "--node-version: a version (X.Y.Z or X.Y.Z-redpill.N), not $node_version"

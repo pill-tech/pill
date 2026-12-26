@@ -43,8 +43,9 @@ async fn welcomed(name: &str, env: &[(&str, &str)], features: &[&str]) -> (Welco
 }
 
 /// Lived with on Redpill, and on every hub since.
-const GRADUATED: [&str; 8] = [
+const GRADUATED: [&str; 14] = [
     "inbox_history", "background_compaction", "view_data_contracts", "capsules", "sent_folder_machines", "macos_native_permissions", "telegram_in_app_login", "media_renders",
+    "folder_access_policy", "deliverables_full_list", "vault_lease", "git_forges_pr_card", "composer_superpowers", "onboarding_flow",
 ];
 
 /// `feat:<id>` for each feature at one of `stages`, in the table's order.

@@ -271,7 +271,7 @@ test("S10: the update notices: View opens Updates in a toast of the kit's stack;
 
 test("S10: the four points of the first sync are kept from main", () => {
   const link = source("shell/link.ts");
-  assert.match(link, /Connecting to hub/);
+  assert.match(link, /"Connecting"/);
   assert.match(link, /Syncing workspace/);
   assert.match(link, /Taking longer than usual/);
   const gate = source("shell/InitialSync.tsx");

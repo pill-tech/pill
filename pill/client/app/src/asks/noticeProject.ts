@@ -1,19 +1,19 @@
 // A notice's project, as every list of notices files it: the one it names, else that of its thread (who posted it, else
 // the one it is about). One rule for the Inbox (its marks, a project's own Inbox, `NeedsYou.tsx`) and an overview's
 // Notices (`glance/Glance.tsx`), and the one Notice Focus opens it by (`originProject`, `NoticeView.tsx`). The hub's page
-// of notices (`Mirror::notice_project`, crates/sync) and Inbox History (crates/hub) file by it too: change them together.
+// of notices (`Mirror::notice_project`, crates/sync), Inbox History and a chip's card (`entity_detail.rs`, crates/hub), what
+// a message says of a notice it names (`reduce/attach.rs`, crates/record) and where its chip opens (`attach/entities.ts`,
+// `EntityHover.tsx`) file by it too: change them together.
 
 import { createMemo } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import { useRowsSettled } from "../sync";
+import { noticeThreadOf } from "./mobileInbox";
+
+export { noticeThreadOf };
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
-
-/** A notice's thread: the one that posted it, else (the hub's, a member's) the one it is about, if any. */
-export function noticeThreadOf(n: Row): string {
-  return text((n.from as Row | undefined)?.thread) || text(n.thread);
-}
 
 /** The threads of these notices (`noticeThreadOf`), each once, in their order. */
 export function noticeThreadsOf(notices: readonly Row[]): string[] {

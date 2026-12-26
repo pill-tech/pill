@@ -536,5 +536,11 @@ function cutTitle(words: string): { title: string; rest: string } {
 
 // ---- Who ----
 
+/** The thread a notice is filed by: the one that posted it, else (the hub's, a member's) the one it is about, if any. */
+export function noticeThreadOf(n: { from?: unknown; thread?: unknown }): string {
+  const id = (v: unknown): string => (typeof v === "string" ? v : "");
+  return id((n.from as { thread?: unknown } | null | undefined)?.thread) || id(n.thread);
+}
+
 /** The meta line's words on the left: who it is from, joined by commas only (never a mid-dot). */
 export const metaWords = (...parts: Array<string | null | undefined | false>): string => parts.filter((p): p is string => !!p && !!p.trim()).join(", ");

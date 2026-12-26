@@ -645,6 +645,11 @@ mod budget {
         // stale work wakes idle threads, and the pause after empty ones, a
         // line each. The Hive's alone and never core. Was under 2 KB.
         ("project_set_check_in_policy", 2624), // 2571
+        // Cloud Sandboxes capacity limits (#73311, itm_01MAKDJZM0GTH0KSJ7ER5YV92Y):
+        // `max_sandboxes` and `max_threads` alongside main's per-provider
+        // sizing fields (`max_size`, `max_vcpu`, `max_ram_gb`); lazy tool,
+        // never core. Measured 2228 B on boat.dev.
+        ("sandbox_provider_update", 2240), // 2228
     ];
 }
 

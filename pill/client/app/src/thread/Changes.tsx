@@ -11,12 +11,13 @@ import type { JSX } from "@solidjs/web";
 import type { ChangedFile, DiffNote } from "@pill/sync";
 import { send, the } from "../sync";
 import { Ic } from "../ui";
-import { CODE, diffs, themeType } from "../md/pierre";
+import { codeOptions, diffs, themeType } from "../md/pierre";
 import { overflowFor, reachScroller } from "../md/Code";
 import { addNote, dropNote, notesFor } from "../attach/batch";
 import type { PendingNote } from "../attach/format";
 import { quoteOf } from "../attach/quote";
 import { CommentBox } from "../attach/CommentBox";
+import { paletteKey } from "../appearance/active";
 
 /** What a patch draws under a line: a check or review note, or a comment waiting in the draft. */
 interface Mark {
@@ -108,7 +109,7 @@ function Patch(props: { file: ChangedFile; notes: DiffNote[]; draft: string; com
       }),
   ]);
   createEffect(
-    () => [diffs.get(), props.commenting] as const,
+    () => [diffs.get(), props.commenting, paletteKey()] as const,
     ([d, commenting]) => {
       if (!d || !host) return;
       view?.cleanUp();
@@ -118,7 +119,7 @@ function Patch(props: { file: ChangedFile; notes: DiffNote[]; draft: string; com
         props.onPick({ start: Math.min(r.start, r.end), end: Math.max(r.start, r.end), side: (r.endSide ?? r.side) === "deletions" ? "old" : "new" });
       };
       const fd = new d.FileDiff<Mark>({
-        ...CODE,
+        ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
         overflow: overflow(),

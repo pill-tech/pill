@@ -70,7 +70,7 @@ let drawn = 0;
 export interface SecretLeasePartProps {
   ask: Row;
   part: Row;
-  /** Inside a card (a thread's, the Inbox's): its own row's way out (Discuss, Dismiss) beside the actions. */
+  /** Inside a card (a thread's, the Inbox's): its own row's way out (Open thread, Dismiss) beside the actions. */
   inline?: boolean;
   /** The part's heading level; false when the page draws it already. */
   heading?: "h3" | "h4" | false;
@@ -78,7 +78,7 @@ export interface SecretLeasePartProps {
   live: boolean;
   /** Its vault and its lease may be locked or revoked here once answered (the owner's alone); left out, as `live`. */
   manage?: boolean;
-  /** What ends the card's row (Discuss, Dismiss). */
+  /** What ends the card's row (Open thread, Dismiss). */
   trail?: JSX.Element;
   /** The ask's hold: false keeps a press from sending. */
   beforeSend?: BeforeSend;

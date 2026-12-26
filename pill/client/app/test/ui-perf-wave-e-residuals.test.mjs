@@ -302,27 +302,26 @@ test("E(c) a message waiting on its files to go into the thread keeps it; a new 
   assert.equal(composerSrc.match(/"thread\.remove"/g)?.length, 1);
 });
 
-test("E rollBack: the removal decided first; a kept thread keeps the member there, why said there, no ask put back on New", () => {
+test("E rollBack: the removal decided first; a kept thread keeps the member there, why said there, no brief put back on New", () => {
   const rb = sliceOf(composerSrc, "const rollBack = (why: string, made: boolean", "const deliver = () => {");
   const first = rb.indexOf("if (made && !removeEmptyThread(id, refused)) return keptThread(why);");
-  assert.ok(first > 0 && first < rb.indexOf("keepDraft(key, typed);") && first < rb.indexOf("go(from, { replace: true });") && first < rb.indexOf("setAttached("), "decided first");
+  assert.ok(first > 0 && first < rb.indexOf("keepDraft(key, typed);") && first < rb.indexOf("go(from, { replace: true });") && first < rb.indexOf("setBrief("), "decided first");
   assert.doesNotMatch(rb, /if \(made\) removeEmpty\(refused\);/, "never removed after the screen went back");
   const kept = sliceOf(composerSrc, "const keptThread = (why: string) => {", "const deliver = () => {");
   assert.ok(kept.length > 200, "keptThread found");
-  for (const never of ["go(", "setAttached(", "setBrief(", "keepDraft(key", "thread.remove"]) assert.ok(!kept.includes(never), `kept: never ${never}`);
+  for (const never of ["go(", "setBrief(", "keepDraft(key", "thread.remove"]) assert.ok(!kept.includes(never), `kept: never ${never}`);
   // The words come back to the kept thread's own draft only while it is empty, never over what is typed there.
   assert.match(kept, /const empty = here \? !editing\(\) && !\(field\?\.value \?\? ""\)\.trim\(\) : !draftOf\(id\)\.trim\(\);/);
   assert.match(kept, /if \(here && empty\) \{\n\s+keepTyped\(back\);/);
   assert.match(kept, /if \(!here && empty\) giveBack\(\{ thread: id, words: back, picks, notes: x\.notes, refs: x\.refs/);
   assert.match(kept, /if \(mounted && draftKey\(\) === id\) setWhySent\(told\);\n\s+else noteSendError\(id, told\);/);
-  // Step 4 (#36383 minor 2): the ask's context or the brief comes back with the words, what is unseen kept apart.
-  // Step 4b (#36910 minor 1): the field shows the member's words (and a brief as drawn), never the ask's id: the ask's
-  // context and a brief's rest are kept apart, once the draft holds the words.
+  // Step 4 (#36383 minor 2): the brief comes back with the words, what is unseen kept apart.
+  // Step 4b (#36910 minor 1): the field shows the member's words and a brief as drawn: a brief's rest is
+  // kept apart, once the draft holds the words.
   assert.match(kept, /const \{ shown: back, tail \} = stripBriefContext\(b \? withBrief\(typed, b\) : typed\);/);
-  assert.doesNotMatch(kept.slice(0, kept.indexOf("keepAskTail")), /askContext/, "the ask's context never in what is loaded into the field");
-  assert.match(kept, /if \(empty && b\) keepBriefTail\(id, briefHead\(b\), tail\);\n\s+else if \(empty && about\) keepAskTail\(id, askContext\(about\)\);/);
+  assert.match(kept, /if \(empty && b\) keepBriefTail\(id, briefHead\(b\), tail\);/);
   assert.ok(kept.indexOf("keepBriefTail(") > kept.indexOf("field?.load(back);") && kept.indexOf("keepBriefTail(") > kept.indexOf("giveBack("), "kept after the draft holds the words");
-  assert.match(kept, /const lost = empty \? "" : about \? "Ask context not restored" : b \? "Brief not restored" : "";/);
+  assert.match(kept, /const lost = empty \? "" : b \? "Brief not restored" : "";/);
 });
 
 test("E upload lane: a lead refused into a kept thread stays in New's strip, failed, and Retry opens that thread, never a second", () => {
@@ -382,27 +381,26 @@ test("Step 4 Composer: a kept brief's rest is added where words are sent now, an
   assert.match(composerSrc, /says whether it asked for the removal/);
   const up = source("thread/uploadSend.ts");
   assert.match(up, /const heldInThread = \(i: OutgoingInput, thread: string\): boolean =>\n\s+!i\.thread && !!i\.newThread && i\.newThread\.id === thread && i\.newThread\.made\(\) && !i\.newThread\.landed\(\) && items\(\)\.some\(\(j\) => j\.thread === thread\);/);
-  assert.match(up, /const key = into && !item\.brief && !item\.about \? into : item\.key;/);
+  assert.match(up, /const key = into && !item\.brief \? into : item\.key;/);
   assert.doesNotMatch(up, /keptLead/, "Edit's target is where it was pressed, never its thread's state (#36910 P2-1)");
   const ui = source("thread/UploadSend.tsx");
   assert.match(ui, /<Foot item=\{item\(\)\} into=\{props\.thread\} \/>/, "the thread's bubbles say their thread");
   assert.match(ui, /<Foot item=\{item\(\)\} tag=\{[^}]+\} \/>/, "New's strip says none");
-  assert.match(ui, /if \(into && went && went !== into\) go\(\{ project: item\.about\?\.project \?\? item\.brief\?\.project \?\? null, screen: \{ kind: "new" \} \}\);/);
+  assert.match(ui, /if \(into && went && went !== into\) go\(\{ project: item\.brief\?\.project \?\? null, screen: \{ kind: "new" \} \}\);/);
 });
 
-test("Step 4b an ask's context kept for a kept thread goes with the next send from it, once, whatever its words; emptied, it goes", async () => {
+test("Step 4b a brief's rest kept for a kept thread goes with the next send that holds its head, once; emptied, it goes", async () => {
   const B = await load("thread/brief");
-  const ctx = `About the ask \u201CShip it\u201D (${ASK}):\n- Which day?`;
-  B.keepAskTail("thr-s4b-a", ctx);
-  assert.equal(B.withKeptTail(null, "hi"), "hi", "never on New");
-  assert.equal(B.withKeptTail("thr-s4b-other", "hi"), "hi");
-  assert.equal(B.withKeptTail("thr-s4b-a", "Plan it"), `Plan it\n\n${ctx}`, "after the words, as the first message carried it");
-  assert.equal(B.withKeptTail("thr-s4b-a", "again"), "again", "once");
-  B.keepAskTail("thr-s4b-b", ctx);
-  assert.equal(B.withKeptTail("thr-s4b-b", ""), ctx, "no words: the context alone, no blank lines first");
-  B.keepAskTail("thr-s4b-c", ctx);
+  const [head, tail] = ["Brief: New role, Editor", "\n\nWhat the member never sees"];
+  B.keepBriefTail("thr-s4b-a", head, tail);
+  assert.equal(B.withKeptTail(null, `${head} hi`), `${head} hi`, "never on New");
+  assert.equal(B.withKeptTail("thr-s4b-other", `${head} hi`), `${head} hi`);
+  assert.equal(B.withKeptTail("thr-s4b-a", "Plan it"), "Plan it", "without its head: left for one that holds it");
+  assert.equal(B.withKeptTail("thr-s4b-a", `Plan it\n\n${head}`), `Plan it\n\n${head}${tail}`, "after the words, as the first message carried it");
+  assert.equal(B.withKeptTail("thr-s4b-a", head), head, "once");
+  B.keepBriefTail("thr-s4b-c", head, tail);
   B.dropKeptTail("thr-s4b-c");
-  assert.equal(B.withKeptTail("thr-s4b-c", "x"), "x", "the draft emptied: let go");
+  assert.equal(B.withKeptTail("thr-s4b-c", head), head, "the draft emptied: let go");
   // Composer lets it go only when the member empties a draft that held words, never on its own loading.
   assert.match(composerSrc, /if \(!editing\(\) && !words\.trim\(\) && lastKept\.trim\(\)\) dropKeptTail\(props\.thread\);/);
 });

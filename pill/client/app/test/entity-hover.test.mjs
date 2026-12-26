@@ -17,7 +17,7 @@ const step = (what) => console.log(`step: ${what}`);
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const cmd = (hub, name, args) => JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--data", hub]).toString());
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
-const RAW_ID = /\b(?:prj|out|itm|thr|ask|pag|wk|rtn|bpo)_[0-9A-HJKMNP-TV-Z]{26}\b/;
+const RAW_ID = /\b(?:prj|out|itm|thr|ask|pag|wk|rtn|bpo|ntc)_[0-9A-HJKMNP-TV-Z]{26}\b/;
 
 test("a task's status is read as the outcome page sorts it, its ended states first", () => {
   const me = "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -272,6 +272,14 @@ test("chips show live state in a message, in an agent's words and in a reference
     assert.ok(!/claude-|gpt-|gemini-/.test(threadCard), `a model in words, never its id: ${threadCard}`);
     // The title is the card's own (600, --text, up to two lines): the app's scoped one-line grey `.l2` never reaches it.
     assert.deepEqual(await app.run(typeOf), { title: { weight: "600", space: "normal", text: true }, clamps: [] }, "the thread card's title and clamps");
+    await away(app);
+    await app.until(`!${CARD}`, 3_000);
+
+    step("a chip taken from under the mouse (its message redrawn) says no pointerout: its card still closes");
+    await app.run(`(() => { const c = ${wordsChip(discussion.id)}.cloneNode(true); c.id = 'hgone'; ${BOX}.append(c); return true; })()`);
+    await hover(app, `document.querySelector('#hgone')`);
+    await app.until(`(${cardText}).includes(${J(discussion.title)})`, 5_000);
+    await app.run(`(document.querySelector('#hgone').remove(), true)`);
     await away(app);
     await app.until(`!${CARD}`, 3_000);
 

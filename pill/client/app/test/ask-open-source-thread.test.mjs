@@ -1,5 +1,5 @@
 // Every ask opens where it was raised: the line under its title names its thread (the name opens it) and the task it is
-// about (the title opens it on its outcome), and Open thread, beside Discuss, goes to that thread. On the card in Needs
+// about (the title opens it on its outcome), and Open thread, beside Copy ID, goes to that thread. On the card in Needs
 // you, on the reading page (a pane at 1440, a sheet at 390, closed on the way) and in Quick view. A project's thread
 // opens in its project, a Home thread at Home. Inside its own thread the card never offers the thread again; an ask no
 // thread raised offers none. Nothing runs past the screen.
@@ -66,14 +66,13 @@ test("where an ask comes from, as pure functions", async () => {
   assert.deepEqual(L.originOf({ who: " ", thread: null, item: "" }), { who: "", thread: false, item: "", shown: false });
   assert.deepEqual(L.originOf({}), { who: "", thread: false, item: "", shown: false });
 
-  step("where Discuss and Open thread go on a card");
-  assert.equal(L.trailAt({ open: true, lastOpen: true, discuss: true, source: true }), "row", "ending the last open part's answers");
-  assert.equal(L.trailAt({ open: true, lastOpen: true, discuss: false, source: true }), "row", "Open thread alone (no Discuss) still ends the row");
-  assert.equal(L.trailAt({ open: true, lastOpen: false, discuss: true, source: true }), "line", "open, nothing to answer yet: a line of their own");
-  assert.equal(L.trailAt({ open: false, lastOpen: false, discuss: false, source: true }), "line", "answered or withdrawn: Open thread on the line");
-  assert.equal(L.trailAt({ open: false, lastOpen: true, discuss: false, source: true }), "line", "not open: never in a row no one answers");
-  assert.equal(L.trailAt({ open: false, lastOpen: false, discuss: false, source: false }), null, "nothing offered: no line");
-  assert.equal(L.trailAt({ open: true, lastOpen: true, discuss: false, source: false }), null);
+  step("where Open thread goes on a card");
+  assert.equal(L.trailAt({ open: true, lastOpen: true, source: true }), "row", "ending the last open part's answers");
+  assert.equal(L.trailAt({ open: true, lastOpen: false, source: true }), "line", "open, nothing to answer yet: a line of its own");
+  assert.equal(L.trailAt({ open: false, lastOpen: false, source: true }), "line", "answered or withdrawn: Open thread on the line");
+  assert.equal(L.trailAt({ open: false, lastOpen: true, source: true }), "line", "not open: never in a row no one answers");
+  assert.equal(L.trailAt({ open: false, lastOpen: false, source: false }), null, "nothing offered: no line");
+  assert.equal(L.trailAt({ open: true, lastOpen: true, source: false }), null);
 
   step("the one-line provenance stays as it was");
   assert.equal(L.provenance({ role: "Workhorse", thread: "Launch plan", item: "Book the venue" }), "Workhorse in Launch plan, about Book the venue");
@@ -171,17 +170,18 @@ for (const [width, height] of [
       const homeItemRow = rows(app.hub, "ask").find((a) => a.id === ids.homeItem);
       assert.equal(homeItemRow?.project, project, `the hub files a Home thread's ask about a task under the task's project: ${J(homeItemRow).slice(0, 300)}`);
 
-      step(`${tag} the open ask names its project, its thread and its task, and offers Open thread beside Discuss`);
+      step(`${tag} the open ask names its project, its thread and its task, and offers Open thread beside Copy ID, no Discuss`);
       await openCard(app, T.project);
       const from = await app.until(`(() => { const o = ${origin(card(T.project))}; return o && o.links.length === 2 && o.links[0] === ${J(threadTitle)} && o; })()`, 15_000);
       assert.equal(from.text, `Hive in ${threadTitle}, about ${itemTitle}`, J(from));
       assert.deepEqual(from.links, [threadTitle, itemTitle], "the thread and the task each open");
       assert.deepEqual(from.hrefs, [inProject, `#/p/${project}/o/${outcome.id}/i/${item}`], "real addresses, for a new tab");
       assert.equal(await app.run(`!!${card(T.project)}.querySelector('.ask-from .akp .akp-i')`), true, "its project, by its icon");
-      const acts = await app.run(`(() => { const c = ${card(T.project)}; const s = c.querySelector('.akv-acts .ask-src'); const d = c.querySelector('.akv-acts .dsb'); const r = s?.getBoundingClientRect(); return { src: s?.textContent.trim(), type: s?.getAttribute('type'), after: !!s && !!d && !!(d.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING), pri: [...c.querySelectorAll('.akb .acts > .btn')].map((b) => b.textContent.trim()), h: r?.height ?? 0 }; })()`);
+      const acts = await app.run(`(() => { const c = ${card(T.project)}; const s = c.querySelector('.akv-acts .ask-src'); const d = c.querySelector('.akv-acts .cpi'); const r = s?.getBoundingClientRect(); return { src: s?.textContent.trim(), type: s?.getAttribute('type'), names: [...c.querySelectorAll('.akv-acts button')].filter((b) => b.getClientRects().length).map((b) => b.getAttribute('aria-label') || b.textContent.trim()), pri: [...c.querySelectorAll('.akb .acts > .btn')].map((b) => b.textContent.trim()), h: r?.height ?? 0 }; })()`);
       assert.equal(acts.src, "Open thread");
       assert.equal(acts.type, "button");
-      assert.ok(acts.after, `Open thread right after Discuss: ${J(acts)}`);
+      // Snooze stands between them beside the Inbox's list alone; on a phone Copy ID is in More.
+      assert.deepEqual(acts.names.filter((n) => !n.startsWith("Snooze")), width < 600 ? ["Open thread", "More"] : ["Open thread", "Copy ask ID", "More"], `its actions, no Discuss: ${J(acts)}`);
       assert.deepEqual(acts.pri, ["Approve", "Decline"], "the answers stay as they were");
       if (width < 600) assert.ok(acts.h >= 44, `Open thread is a thumb's 44px: ${acts.h}`);
       assert.deepEqual(await app.run(past(card(T.project))), [], "nothing runs past the ask");
@@ -228,10 +228,10 @@ for (const [width, height] of [
 
       step(`${tag} an ask no thread raised offers no thread: its task opens instead`);
       await openCard(app, T.lone);
-      const lone = await app.until(`(() => { const c = ${card(T.lone)}; const o = ${origin("c")}; return o && o.links.length === 1 && { origin: o, src: c.querySelector('.ask-src')?.textContent.trim() ?? null, dsc: !!c.querySelector('.ask-dsc, .dsb') }; })()`, 15_000);
+      const lone = await app.until(`(() => { const c = ${card(T.lone)}; const o = ${origin("c")}; return o && o.links.length === 1 && { origin: o, src: c.querySelector('.ask-src')?.textContent.trim() ?? null, copy: !!c.querySelector('.akv-acts .cpi') }; })()`, 15_000);
       assert.equal(lone.src, "Open task", "no Open thread: Open task");
       assert.deepEqual(lone.origin, { text: itemTitle, links: [itemTitle], hrefs: [`#/p/${project}/o/${outcome.id}/i/${item}`] }, "only the task, which opens");
-      assert.equal(lone.dsc, true, "Discuss stays");
+      assert.equal(lone.copy, true, "its ID is copied from there too");
 
       step(`${tag} a large ask, whole on its own screen: where it comes from, and Open thread in its header`);
       await openCard(app, T.big);
@@ -274,7 +274,7 @@ for (const [width, height] of [
   });
 }
 
-test("at 700: the open ask's header keeps Open thread beside Discuss, and the title keeps its room", async (t) => {
+test("at 700: the open ask's header keeps Open thread beside Copy ID, and the title keeps its room", async (t) => {
   const app = await openApp({ width: 700, height: 900, signal: t.signal });
   try {
     const project = app.world.projects[0];
@@ -295,12 +295,12 @@ test("at 700: the open ask's header keeps Open thread beside Discuss, and the ti
     const id = rows(app.hub, "ask").find((a) => a.title === title)?.id;
     assert.ok(id, "raised");
     await openCard(app, title);
-    // In Focus the ask fills the column at 700 too: its header keeps Open thread in words beside Discuss.
+    // In Focus the ask fills the column at 700 too: its header keeps Open thread in words beside Copy ID.
     await app.until(`!!${card(title)}?.querySelector('.akv-acts .ask-src')`, 15_000);
     const head = await app.run(`(() => { const v = ${card(title)}; const m = v.querySelector('.akv-acts'); return { words: v.querySelector('.akv-acts .ask-src').textContent.trim(), order: [...m.querySelectorAll('button')].map((b) => b.textContent.trim() || b.getAttribute('aria-label')), title: v.querySelector('h1').getBoundingClientRect().width }; })()`);
     assert.equal(head.words, "Open thread", J(head));
     // More (Dismiss ask) ends the row, after Open thread.
-    assert.deepEqual(head.order, ["Discuss", "Open thread", "More"], J(head));
+    assert.deepEqual(head.order, ["Open thread", "Copy ask ID", "More"], J(head));
     assert.ok(head.title >= 120, `the title keeps its room: ${J(head)}`);
     assert.deepEqual(await app.run(past(card(title))), [], "nothing runs past the ask");
     assert.equal(await app.run(noOverflow), true, "the page does not scroll sideways");

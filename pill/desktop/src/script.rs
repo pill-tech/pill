@@ -6,12 +6,18 @@
 //! `window.__pillHostProof` (see `host_proof`). Anywhere else, a frame of
 //! the hub's own page included, it does nothing.
 //!
+//! While Pill here is connected to another device, or choosing one
+//! (`workspace`), the page is the app's own: the script tells it which
+//! device that is, and never that this machine is the hub's.
+//!
 //! The token is kept in the system's key store alone (`device_token`). The
 //! page's own storage is a file any program of the same user can read, so
 //! the token is never put there, and one an earlier Pill put there is taken
 //! out before the page runs. Handed over anew with each page, the page has
 //! the one there is now, whatever it was signed in with before (a device
 //! the owner has since reset).
+
+use crate::workspace::{Mode, Page};
 
 /// The hub's origin as the page sees it.
 pub fn origin(port: u16) -> String {
@@ -28,37 +34,71 @@ pub fn hub_entry(port: u16) -> String {
 /// there only when nothing is.
 pub const FORGET_HUB: &str = r#"try { window.localStorage.removeItem("pill.hub"); } catch (e) {}"#;
 
-/// `token`: this computer's device token, or None while it has none, and the
-/// app opens at its sign-in page. `here_machine`: the id of this machine's
-/// node, when the hub has written one (`host_proof::read_local_node_id`).
-/// Without one, or with one that is not a node id, neither `__pillHere` nor
-/// `__pillHostProof` is offered.
-pub fn init_script(port: u16, token: Option<&str>, here_machine: Option<&str>) -> String {
-    init_script_in(port, token, here_machine, false)
+/// `page`: where it is, its device token (None while it has none, and the
+/// app opens at its sign-in page) and the mode it is in. `here_machine`: the
+/// id of this machine's node, when the hub has written one
+/// (`host_proof::read_local_node_id`). Without one, or with one that is not
+/// a node id, neither `__pillHere` nor `__pillHostProof` is offered.
+pub fn init_script(page: &Page, here_machine: Option<&str>) -> String {
+    init_script_in(page, here_machine, false)
 }
 
 /// As `init_script`, for the main window (`tray` false) or the Menu Bar popover's (`tray` true): the bridge's
 /// `companion.isTray` says which, so the app draws the popover in its own window alone (`main.tsx`).
-pub fn init_script_in(port: u16, token: Option<&str>, here_machine: Option<&str>, tray: bool) -> String {
-    // Every value goes in as a JSON string literal (or `null`): nothing in
-    // one can end the string or the script.
+pub fn init_script_in(page: &Page, here_machine: Option<&str>, tray: bool) -> String {
+    // Every value goes in as a JSON literal: nothing in one can end a string
+    // or the script.
     let literal = |text: &str| serde_json::to_string(text).unwrap_or_default();
-    let origin = literal(&origin(port));
-    let hub = HUB.replace("__PILL_HUB_ENTRY__", &literal(&hub_entry(port))).replace("__PILL_DEVICE_TOKEN__", &token.map_or_else(|| "null".to_owned(), literal));
-    let bridge = BRIDGE.replace("__PILL_IS_TRAY__", if tray { "true" } else { "false" });
-    let here = here_machine.filter(|id| crate::host_proof::is_valid_node_id(id)).map(|id| HERE.replace("__PILL_HERE_ID__", &literal(id))).unwrap_or_default();
+    let maybe = |text: Option<&str>| text.map_or_else(|| "null".to_owned(), literal);
+    let origin = literal(&origin(page.port));
+    let entry = match page.facts.mode {
+        Mode::Local => Some(hub_entry(page.port)),
+        Mode::Connected => page.facts.entry.as_ref().and_then(|entry| serde_json::to_string(entry).ok()),
+        Mode::Choosing => None,
+    };
+    let hub = filled(HUB, &[("__PILL_HUB_ENTRY__", &maybe(entry.as_deref())), ("__PILL_DEVICE_TOKEN__", &maybe(page.token.as_ref().map(|token| token.as_str()))), ("__PILL_THEME__", &maybe(page.theme.as_deref()))]);
+    let facts = serde_json::to_string(&page.facts).unwrap_or_else(|_| "null".into());
+    let bridge = filled(BRIDGE, &[("__PILL_IS_TRAY__", if tray { "true" } else { "false" }), ("__PILL_WORKSPACE__", &facts)]);
+    // Only the hub here has this machine's node (Ruling 44).
+    let here_machine = here_machine.filter(|_| page.facts.mode == Mode::Local);
+    let here = here_machine.filter(|id| crate::host_proof::is_valid_node_id(id)).map(|id| filled(HERE, &[("__PILL_HERE_ID__", &literal(id))])).unwrap_or_default();
     format!("(function () {{\n  if (window.location.origin !== {origin}) return;\n  try {{ if (window.top !== window) return; }} catch (e) {{ return; }}\n{hub}{here}{bridge}}})();\n")
+}
+
+/// `text` with each placeholder of `with` written as its value, in one pass:
+/// a value is never looked in for the next one. The other device's address
+/// is that device's to say, and one with a placeholder's name in it would
+/// otherwise break the script, and the way back with it, at every launch.
+fn filled(text: &str, with: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((at, (name, value))) = with.iter().filter_map(|pair| rest.find(pair.0).map(|at| (at, pair))).min_by_key(|(at, _)| *at) {
+        out.push_str(&rest[..at]);
+        out.push_str(value);
+        rest = &rest[at + name.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The page's `pill.hub`, and its token. The entry is made when there is
 /// none (or one that does not read), and loses the token an earlier Pill
 /// wrote in it; what else the app keeps there stays. The token is handed
 /// over once, to the first who asks: the app, as it starts (`openHub`,
-/// `link.ts`). Null: this computer has none now.
+/// `link.ts`). Null: this computer has none now. No entry is made while Pill
+/// is choosing a device. The theme is the page's before it, at another
+/// address (`workspace`), for one with none of its own.
 const HUB: &str = r#"  try {
+    var themeWas = __PILL_THEME__;
+    if (themeWas !== null && window.localStorage.getItem("pill.theme") === null) window.localStorage.setItem("pill.theme", themeWas);
+  } catch (e) {}
+  try {
+    var hubEntry = __PILL_HUB_ENTRY__;
     var hubRaw = window.localStorage.getItem("pill.hub"), hubKept = null;
     try { hubKept = JSON.parse(hubRaw); } catch (e) {}
-    if (!hubKept || typeof hubKept !== "object" || Array.isArray(hubKept)) window.localStorage.setItem("pill.hub", __PILL_HUB_ENTRY__);
+    if (!hubKept || typeof hubKept !== "object" || Array.isArray(hubKept)) {
+      if (hubEntry !== null) window.localStorage.setItem("pill.hub", hubEntry);
+    }
     else if ("token" in hubKept) {
       delete hubKept.token;
       window.localStorage.setItem("pill.hub", JSON.stringify(hubKept));
@@ -148,6 +188,10 @@ const HERE: &str = r#"  var hereId = __PILL_HERE_ID__;
 /// page has handed it to the hub (`notifyQuickReplies(hubId)`, read not
 /// taken; `notifyQuickRepliesDone(ids)`), and wakes the page as one is typed
 /// (`onNotificationReply`); the app sends neither to a version 1 shell.
+/// `workspace` (frozen too) says whose Pill this window shows and changes it
+/// (`workspace`): its facts are constants, since the window is made again at
+/// each change. The commands are the main window's alone; a pop-out's or the
+/// popover's are refused by the shell.
 const BRIDGE: &str = r##"  var tauri = function () {
     var t = window.__TAURI_INTERNALS__;
     if (!t || typeof t.invoke !== "function") throw new Error("Pill desktop IPC is not available");
@@ -275,6 +319,36 @@ const BRIDGE: &str = r##"  var tauri = function () {
       });
     }
   });
+  var facts = __PILL_WORKSPACE__ || {};
+  var ENTRY_FIELDS = ["url", "mode", "relayUrl", "hubId", "hubKey", "device"];
+  var entryOf = function (e) {
+    var out = {};
+    if (!e || typeof e !== "object") return out;
+    for (var i = 0; i < ENTRY_FIELDS.length; i++) {
+      if (typeof e[ENTRY_FIELDS[i]] === "string") out[ENTRY_FIELDS[i]] = e[ENTRY_FIELDS[i]];
+    }
+    return out;
+  };
+  var workspace = Object.freeze({
+    version: 1,
+    mode: facts.mode,
+    computer: facts.computer,
+    local: facts.local,
+    name: facts.name || null,
+    entry: facts.entry ? Object.freeze(entryOf(facts.entry)) : null,
+    fault: facts.fault || null,
+    connect: function (r) {
+      var q = r && typeof r === "object" ? r : {};
+      var req = { entry: entryOf(q.entry), token: String(q.token), local: q.local === "unused" ? "unused" : "used" };
+      if (typeof q.name === "string") req.name = q.name.slice(0, 200);
+      if (typeof q.theme === "string") req.theme = q.theme;
+      return call("pill_workspace_connect", { req: req });
+    },
+    disconnect: function () { return call("pill_workspace_disconnect"); },
+    useThisComputer: function () { return call("pill_workspace_use_this_computer"); },
+    retry: function () { return call("pill_workspace_retry"); },
+    rename: function (name) { return call("pill_workspace_rename", { name: String(name).slice(0, 200) }); }
+  });
   var api = Object.freeze({
     version: 2,
     notifyPermission: function () { return call("pill_notify_permission"); },
@@ -348,7 +422,8 @@ const BRIDGE: &str = r##"  var tauri = function () {
         if (p && typeof p.id === "string" && typeof p.kind === "string") cb(p);
       });
     },
-    companion: companion
+    companion: companion,
+    workspace: workspace
   });
   try {
     Object.defineProperty(window, "__PILL_DESKTOP__", { value: api, writable: false, configurable: false, enumerable: false });
@@ -358,6 +433,63 @@ const BRIDGE: &str = r##"  var tauri = function () {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::{Facts, Local};
+    use zeroize::Zeroizing;
+
+    fn page(port: u16, token: Option<&str>, facts: Facts) -> Page {
+        Page { port, token: token.map(|token| Zeroizing::new(token.to_owned())), here: None, facts, theme: None }
+    }
+    /// The hub's own page here, as most of these tests have it.
+    fn local() -> Facts {
+        Facts { mode: Mode::Local, computer: "Maya's Mac".into(), local: Local::Used, name: None, entry: None, fault: None }
+    }
+    fn connected() -> Facts {
+        let entry = serde_json::json!({ "url": "https://pill.link/pair/hub_1", "mode": "relay", "relayUrl": "https://pill.link", "hubId": "hub_1", "hubKey": "Ab9", "device": "dev_1" });
+        Facts { mode: Mode::Connected, name: Some("Studio \"Mac\"</script>".into()), entry: serde_json::from_value(entry).unwrap(), ..local() }
+    }
+    fn init_script(port: u16, token: Option<&str>, here: Option<&str>) -> String {
+        super::init_script(&page(port, token, local()), here)
+    }
+    fn init_script_in(port: u16, token: Option<&str>, here: Option<&str>, tray: bool) -> String {
+        super::init_script_in(&page(port, token, local()), here, tray)
+    }
+
+    #[test]
+    fn a_page_with_no_hub_here_is_told_its_mode_and_never_that_it_is_the_hubs() {
+        let s = super::init_script(&page(7640, Some("abc123"), connected()), Some(ID));
+        assert!(!s.contains("__pillHere") && !s.contains("host_proof"), "this machine is not the hub's");
+        assert!(s.contains(r#"window.location.origin !== "http://127.0.0.1:7640""#));
+        assert!(!s.contains("ws://127.0.0.1"), "never its own address as a hub's");
+        assert_eq!(s.matches("abc123").count(), 1, "the token is handed over once and in no fact");
+        let choosing = super::init_script(&page(7640, None, Facts { mode: Mode::Choosing, ..local() }), Some(ID));
+        assert!(choosing.contains("var hubEntry = null;") && choosing.contains("var hubToken = null;") && !choosing.contains("__pillHere"));
+        for script in [&s, &choosing] {
+            assert!(!script.contains("__PILL_WORKSPACE__") && !script.contains("__PILL_THEME__") && !script.contains("__PILL_HUB_ENTRY__"));
+        }
+        for command in crate::workspace::COMMANDS {
+            assert_eq!(BRIDGE.matches(&format!("call(\"{command}\"")).count(), 1, "{command}");
+        }
+    }
+
+    /// The other device's own words for where it is and what it is called, with every placeholder's name in them.
+    const HOSTILE_URL: &str = "wss://a.example/__PILL_DEVICE_TOKEN__/__PILL_THEME__/__PILL_HUB_ENTRY__/__PILL_WORKSPACE__";
+    const HOSTILE_NAME: &str = "__PILL_WORKSPACE__ __PILL_IS_TRAY__ __PILL_DEVICE_TOKEN__";
+    fn hostile() -> Page {
+        let entry = serde_json::json!({ "url": HOSTILE_URL, "device": "dev_1" });
+        let facts = Facts { name: Some(HOSTILE_NAME.into()), entry: serde_json::from_value(entry).unwrap(), ..connected() };
+        Page { theme: Some("light".into()), ..page(7420, Some("abc123"), facts) }
+    }
+
+    #[test]
+    fn a_placeholders_name_in_a_value_stays_as_it_is() {
+        assert_eq!(filled("a A b B A", &[("A", "B"), ("B", "A")]), "a B b A B");
+        assert_eq!(filled("none", &[("A", "B")]), "none");
+        let s = super::init_script(&hostile(), None);
+        let entry = serde_json::to_string(&hostile().facts.entry).unwrap();
+        assert!(s.contains(&format!("var hubEntry = {};\n", serde_json::to_string(&entry).unwrap())), "{s}");
+        assert!(s.contains("var hubToken = \"abc123\";") && s.contains("var themeWas = \"light\";"));
+        assert_eq!(s.matches("abc123").count(), 1, "the token is in no address");
+    }
 
     #[test]
     fn it_names_the_origin_the_hub_and_the_token() {
@@ -446,7 +578,7 @@ mod tests {
         for command in crate::notify::COMMANDS.iter().chain(crate::tray::MAIN_COMMANDS.iter()).chain(crate::tray::SHARED_COMMANDS.iter()) {
             assert!(s.contains(&format!("call(\"{command}\"")), "{command}");
         }
-        assert!(api.contains("companion: companion"), "the companion's methods hang off the bridge");
+        assert!(api.contains("companion: companion") && api.contains("workspace: workspace"), "the companion's and the workspace's methods hang off the bridge");
         for event in [crate::notify::TAP_EVENT, crate::notify::FOCUS_EVENT, crate::notify::REPLY_EVENT] {
             assert!(s.contains(&format!("listen(\"{event}\", cb)")), "{event}");
         }
@@ -597,6 +729,11 @@ mod tests {
             "none": init_script(7420, Some("abc123"), None),
             "signedOut": init_script(7420, None, Some(ID)),
             "entry": hub_entry(7420),
+            "connected": super::init_script(&Page { theme: Some("light".into()), ..page(7420, Some("abc123"), connected()) }, Some(ID)),
+            "hostile": super::init_script(&hostile(), None),
+            "hostileUrl": HOSTILE_URL,
+            "hostileName": HOSTILE_NAME,
+            "choosing": super::init_script(&page(7420, None, Facts { mode: Mode::Choosing, local: Local::Unused, ..local() }), None),
         });
         std::fs::write(dir.join("scripts.json"), scripts.to_string()).unwrap();
         std::fs::write(dir.join("page.js"), PAGE).unwrap();
@@ -881,6 +1018,36 @@ const resolvesTo = async (w, want, what) => {
   stop();
   onCapture({ payload: { id: "c1", kind: "timeout" } });
   check(ended.length === 1, "nothing after its undo");
+  // Whose Pill this is, and changing it: constants, frozen, and only what the shell reads is sent.
+  w = run(s.none, page({ answer: () => Promise.resolve({ ok: true }) }));
+  check(w.__PILL_DESKTOP__.workspace.mode === "local" && w.__PILL_DESKTOP__.workspace.entry === null, "here");
+  w = run(s.connected, page({ answer: () => Promise.resolve({ ok: true }) }));
+  let ws = w.__PILL_DESKTOP__.workspace;
+  check(Object.isFrozen(ws) && Object.isFrozen(ws.entry) && ws.version === 1 && ws.mode === "connected" && ws.computer === "Maya's Mac" && ws.local === "used" && ws.fault === null, "connected: " + JSON.stringify(ws));
+  check(ws.name === 'Studio "Mac"</script>', "a name is a string alone");
+  check(ws.entry.device === "dev_1" && !JSON.stringify(ws).includes("abc123"), "the entry, and no token");
+  check(JSON.parse(w.store.get("pill.hub")).hubId === "hub_1" && !w.store.get("pill.hub").includes("abc123"), "seeded with the other device's address");
+  check(w.store.get("pill.theme") === "light", "the theme, where there is none");
+  for (const h of hooks) check(!(h in w), "connected: no " + h);
+  const themed = page();
+  themed.store.set("pill.theme", "dark");
+  check(run(s.connected, themed).store.get("pill.theme") === "dark", "a theme of its own stays");
+  await ws.connect({ entry: { url: "wss://a.example/", device: "dev_2", token: "leak", keys: {} }, token: "t0", name: "Studio", local: "unused", theme: "dark", extra: 1 });
+  check(w.calls[0].cmd === "pill_workspace_connect" && JSON.stringify(w.calls[0].args) === JSON.stringify({ req: { entry: { url: "wss://a.example/", device: "dev_2" }, token: "t0", local: "unused", name: "Studio", theme: "dark" } }), "connect: " + JSON.stringify(w.calls[0]));
+  await ws.disconnect();
+  await ws.useThisComputer();
+  await ws.retry();
+  await ws.rename("Studio");
+  check(JSON.stringify(w.calls.slice(1).map((c) => c.cmd)) === JSON.stringify(["pill_workspace_disconnect", "pill_workspace_use_this_computer", "pill_workspace_retry", "pill_workspace_rename"]), "each its own command");
+  // Placeholders in what the other device says of itself: the script runs, and the way back is there.
+  w = run(s.hostile, page());
+  ws = w.__PILL_DESKTOP__.workspace;
+  check(ws.mode === "connected" && ws.entry.url === s.hostileUrl && ws.name === s.hostileName && typeof ws.disconnect === "function", "a placeholder's name in a value: " + JSON.stringify(ws));
+  check(w.__pillTakeDeviceToken() === "abc123" && JSON.parse(w.store.get("pill.hub")).url === s.hostileUrl, "and the token and the address as they are");
+  w = run(s.choosing, page());
+  ws = w.__PILL_DESKTOP__.workspace;
+  check(ws.mode === "choosing" && ws.local === "unused" && ws.entry === null && w.__pillTakeDeviceToken() === null, "choosing");
+  check(!w.store.has("pill.hub"), "choosing: no hub is named");
   // launchUrl: the `?launch=` link once, taken off the address; none, nothing.
   w = run(s.none, page());
   check(w.__PILL_DESKTOP__.launchUrl() === null, "no launch link");

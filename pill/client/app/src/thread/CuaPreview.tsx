@@ -30,6 +30,7 @@ import type { Band, Frame } from "./cua";
 import { DRAG_EDGE, clampDrag, docked, dragStarted } from "./liveSession";
 import type { Offset } from "./liveSession";
 import { detachMiniPill } from "../shell/splitPane";
+import { sizesDrawn } from "../appearance/active";
 import "./cua-preview.css";
 
 export interface CuaPreviewProps {
@@ -244,7 +245,8 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
     onCleanup(() => window.removeEventListener("resize", measureEnd));
   }
   const gutter = () => usableGutter(props.gutter, toEnd());
-  const form = createMemo(() => formFor({ pane: props.pane, coarse: props.coarse, phone: props.phone, gutter: gutter() }));
+  // The reading width decides it too (`formFor` reads `metrics()`).
+  const form = createMemo(() => (sizesDrawn(), formFor({ pane: props.pane, coarse: props.coarse, phone: props.phone, gutter: gutter() })));
   // The phone's fold, opened (`.cua-fold`, `cua-preview.css`): its own 8px above its line, the picture 8px under it,
   // gutter to gutter at 16 to 10, then 8px and the step's one small line (16px), 12px and the rule. Past its line that is
   // the picture and 52px: 8 + 16 + 12 + FOLD_SLOT_PAD (the 8px above the line and the 8px above the picture).

@@ -94,6 +94,34 @@ async fn call(s: &Started, thread: &ThreadId, tool: &str, args: Value) -> Result
     }
 }
 
+/// [`call`], given up on after `most`. On a task of its own: one that never
+/// yields would keep a timer in the same task from ever being looked at.
+async fn call_within(s: &Started, most: std::time::Duration, thread: &ThreadId, tool: &'static str, args: Value) -> Result<Value, String> {
+    let (way, thread) = (s.hub.way.clone(), thread.clone());
+    let called = tokio::spawn(async move { pill_hub::cards::call(&way, &thread, tool, &args).await });
+    let (content, error) = tokio::time::timeout(most, called).await.unwrap_or_else(|_| panic!("{tool} still runs after {most:?}")).unwrap();
+    match error {
+        Some(why) => Err(why),
+        None => Ok(serde_json::from_str(&content).unwrap()),
+    }
+}
+
+/// Runs a test that may leave a thread busy for good: a runtime waits for
+/// its threads as it is dropped, a failed test's too, so this one is let go
+/// of instead, and the failure is told rather than waited on.
+fn never_waited_for(test: impl std::future::Future<Output = ()>) {
+    struct LetGo(Option<tokio::runtime::Runtime>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            if let Some(runtime) = self.0.take() {
+                runtime.shutdown_background();
+            }
+        }
+    }
+    let runtime = LetGo(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap()));
+    runtime.0.as_ref().unwrap().block_on(test);
+}
+
 async fn answer(s: &Started, ask: &str, choice: &str) {
     apply(&s.hub, Actor::Member { member: s.owner.clone() }, "ask.answer", json!({ "ask": ask, "part": "share", "value": { "kind": "chosen", "options": [choice] } })).await;
 }
@@ -966,6 +994,48 @@ async fn an_ask_left_open_for_other_content_is_named() {
     }
 }
 
+/// #72655 P2-2: an older ask left open as its card went out on blanket
+/// approval with other content names no card: answered *Keep in-app*, it
+/// takes nothing down, and the app is told the hub knows no card by it, so
+/// it says nothing of a link. An ask that has its card says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answered_ask_that_names_no_card_says_so_to_the_app() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-known", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let told = |ask: String| {
+        let (s, member) = (&s, &member);
+        async move {
+            let said = app_read(s, member, "cards.approval", json!({ "ask": ask })).await.unwrap();
+            (said["card_known"].clone(), said["used"].clone(), said["terms"]["already_public"].clone())
+        }
+    };
+    let page = |words: &str| json!({ "title": "December payroll", "html": format!("<p>{words}</p>"), "visibility": "public_link" });
+    let older = asked(&s, &worker, "card_create", page("one")).await;
+    clock.advance(ASKED_ANEW);
+    blanket(&s, &atlas).await;
+    let made = call(&s, &worker, "card_create", page("two")).await.unwrap();
+    assert!(made["card"]["visibility"] == "public_link" && made["note"].as_str().unwrap().contains(&older), "{made}");
+    assert_eq!(ask_row(&s, &older).await.state, pill_proto::ask::AskState::Open);
+    answer(&s, &older, "in_app_only").await;
+    let listed = call(&s, &worker, "card_list", json!({})).await.unwrap();
+    assert_eq!(listed["cards"][0]["visibility"], "public_link", "nothing was taken down: {listed}");
+    assert_eq!(told(older).await, (json!(false), json!(false), json!(false)), "no card known: false is only what was asked");
+
+    // One the ask made, or was about, is known.
+    let home = thread(&s, None, "Home worker").await;
+    let share = json!({ "title": "Weight", "template": "stat", "data": { "value": 81.4 }, "visibility": "public_link" });
+    let ask = asked(&s, &home, "card_create", share.clone()).await;
+    assert_eq!(told(ask.clone()).await.0, json!(false), "still to be made");
+    answer(&s, &ask, "allow_once").await;
+    let made = call(&s, &home, "card_create", merge(share, json!({ "approval": ask }))).await.unwrap();
+    assert_eq!(told(ask).await, (json!(true), json!(true), json!(true)), "{made}");
+    let longer = asked(&s, &home, "card_update", json!({ "card": made["card"]["id"], "expires_in_days": 30 })).await;
+    assert_eq!(told(longer).await, (json!(true), json!(false), json!(true)));
+}
+
 /// #62783 Minor 4: the member's yes changed while its card is being made:
 /// after the agent's call read it, before the card is kept, as its answer
 /// names no card yet. The card is made in Pill alone, and the agent told.
@@ -1224,7 +1294,7 @@ async fn an_answer_not_carried_out_takes_the_link_down_at_the_next_start() {
     let Started { _scratch, hub, owner } = s;
     let config = (*hub.config).clone();
     hub.stop().await;
-    let asked = pill_hub::cards::store::AskedTerms { title: "Payroll".into(), kind: "stat".into(), expires_in_days: None, password: None, replaces_yours: false, preview_hidden: false, already_public: false };
+    let asked = pill_hub::cards::store::AskedTerms { title: "Payroll".into(), kind: "stat".into(), expires_in_days: None, password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
     let cards = pill_hub::cards::Cards::open(&config.data.join("cards"), None, None, std::sync::Arc::new(ManualClock::at(T0))).unwrap();
     for (ask, about) in asks.iter().zip([&card, &shared, &shared, &allowed, &used]) {
         cards.store().record_approval(ask, &worker, "digest", &asked, Some(&CardId::parse(about).unwrap()), None, T0).unwrap();
@@ -1297,7 +1367,7 @@ async fn a_yes_taken_back_as_the_hub_stopped_is_carried_out_at_the_next_start() 
     let Started { _scratch, hub, owner } = s;
     let config = (*hub.config).clone();
     hub.stop().await;
-    let asked = pill_hub::cards::store::AskedTerms { title: "Payroll".into(), kind: "stat".into(), expires_in_days: None, password: None, replaces_yours: false, preview_hidden: false, already_public: false };
+    let asked = pill_hub::cards::store::AskedTerms { title: "Payroll".into(), kind: "stat".into(), expires_in_days: None, password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
     let cards = pill_hub::cards::Cards::open(&config.data.join("cards"), None, None, std::sync::Arc::new(ManualClock::at(T0))).unwrap();
     for (n, (card, ask)) in links.iter().enumerate() {
         let id = CardId::parse(card).unwrap();
@@ -1558,8 +1628,12 @@ async fn a_schema_whose_refs_fan_out_is_refused_and_a_shared_part_is_taken() {
 /// `unevaluated*` parts within one another, would each hold the hub for good
 /// from 3 KB: refused when a card is made and when it changes. Plain forms
 /// with a field called `id`, or closed by `unevaluatedProperties`, are taken.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_schema_that_hides_what_it_comes_to_is_refused_and_plain_ones_are_taken() {
+#[test]
+fn a_schema_that_hides_what_it_comes_to_is_refused_and_plain_ones_are_taken() {
+    never_waited_for(hidden_schemas_are_refused_and_plain_ones_taken());
+}
+
+async fn hidden_schemas_are_refused_and_plain_ones_taken() {
     let s = start("cards-schema-hidden").await;
     let member = Actor::Member { member: s.owner.clone() };
     let atlas = project(&s, "Atlas").await;
@@ -1588,14 +1662,14 @@ async fn a_schema_that_hides_what_it_comes_to_is_refused_and_plain_ones_are_take
     ];
     let card = |schema: &Value| json!({ "title": "Vote", "html": "<p>Vote</p>", "actions": ["vote"], "action_schema": schema });
     let plain = json!({ "type": "object", "properties": { "action": { "const": "vote" }, "id": { "type": "string" } }, "required": ["id"], "unevaluatedProperties": false });
-    // Each may hold a worker thread for good, so none is waited for longer.
+    // Each may hold a thread for good, so none is waited for longer.
     let most = std::time::Duration::from_secs(20);
     let made = call(&s, &worker, "card_create", card(&plain)).await.unwrap();
     let id = made["card"]["id"].as_str().unwrap().to_owned();
     for (schema, says) in &bad {
-        let refused = tokio::time::timeout(most, call(&s, &worker, "card_create", card(schema))).await.expect("made in time").unwrap_err();
+        let refused = call_within(&s, most, &worker, "card_create", card(schema)).await.unwrap_err();
         assert!(refused.contains(says), "{refused}");
-        let refused = tokio::time::timeout(most, call(&s, &worker, "card_update", json!({ "card": id, "action_schema": schema }))).await.expect("changed in time").unwrap_err();
+        let refused = call_within(&s, most, &worker, "card_update", json!({ "card": id, "action_schema": schema })).await.unwrap_err();
         assert!(refused.contains(says), "{refused}");
     }
     let listed = call(&s, &worker, "card_list", json!({})).await.unwrap();
@@ -1650,6 +1724,78 @@ async fn a_card_woken_turn_carries_none_of_the_members_word() {
     let both = thread_row(&s, &worker).await.queued;
     let word = |hub: bool| both.iter().filter(|m| (m.by == Actor::Hub) == hub).map(|m| m.directed_by.is_some()).collect::<Vec<_>>();
     assert_eq!((word(true), word(false)), (vec![false], vec![true]), "{both:?}");
+}
+
+/// The page of a public card that declares no actions sends none, which the
+/// agent is told as the link is made; naming some later asks nothing more
+/// of the member, as another page would not, and the page may send them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_public_page_with_no_actions_is_said_to_send_nothing_until_some_are_named() {
+    let s = start("cards-no-actions").await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    apply(&s.hub, member, "card.set_public_links", json!({ "project": atlas, "allow": true })).await;
+    let says = |answer: &Value| answer["note"].as_str().unwrap_or_default().contains("declares no `actions`");
+    let page = json!({ "title": "Poll", "html": "<p>Vote</p>" });
+    let public = json!({ "visibility": "public_link" });
+    let inside = call(&s, &worker, "card_create", page.clone()).await.unwrap();
+    assert!(!says(&inside), "in Pill it need declare none: {inside}");
+    let published = call(&s, &worker, "card_update", merge(public.clone(), json!({ "card": inside["card"]["id"] }))).await.unwrap();
+    assert!(says(&published), "{published}");
+    let named = call(&s, &worker, "card_create", merge(merge(page.clone(), public.clone()), json!({ "actions": ["vote"] }))).await.unwrap();
+    assert!(!says(&named), "{named}");
+    let made = call(&s, &worker, "card_create", merge(page, public)).await.unwrap();
+    assert!(says(&made), "{made}");
+    let id = made["card"]["id"].as_str().unwrap().to_owned();
+    let titled = call(&s, &worker, "card_update", json!({ "card": id, "title": "Lunch" })).await.unwrap();
+    assert!(!says(&titled), "once: {titled}");
+    // With the blanket off, a loosening is asked; this is none.
+    apply(&s.hub, Actor::Member { member: s.owner.clone() }, "card.set_public_links", json!({ "project": atlas, "allow": false })).await;
+    let longer = call(&s, &worker, "card_update", json!({ "card": id, "no_expiry": true })).await.unwrap();
+    assert_eq!(longer["status"], "approval_needed", "{longer}");
+    let acts = call(&s, &worker, "card_update", json!({ "card": id, "actions": ["vote"], "action_schema": { "type": "object" } })).await.unwrap();
+    assert_eq!(acts["card"]["visibility"], "public_link", "{acts}");
+    assert_eq!(public_action(&s, &id).await.status, 202);
+}
+
+/// A visitor's `vote`, as the relay hands it to the hub.
+async fn public_action(s: &Started, card: &str) -> pill_hub::cards::CardResponse {
+    let request = pill_hub::cards::CardRequest {
+        method: "POST".into(),
+        token: kept_card(s, card).token,
+        path: "/action".into(),
+        query: String::new(),
+        origin: "https://pill.link".into(),
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: br#"{"action":"vote"}"#.to_vec(),
+    };
+    pill_hub::cards::serve(&s.hub.way, request).await.unwrap()
+}
+
+/// An action for an archived thread is refused, on the link and in the app,
+/// not said to be taken and then lost; restored, the thread takes them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_for_an_archived_thread_is_refused_not_lost() {
+    let s = start("cards-archived").await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    apply(&s.hub, member.clone(), "card.set_public_links", json!({ "project": atlas, "allow": true })).await;
+    let made = call(&s, &worker, "card_create", json!({ "title": "Poll", "html": "<p>Vote</p>", "visibility": "public_link", "actions": ["vote"] })).await.unwrap();
+    let id = made["card"]["id"].as_str().unwrap().to_owned();
+    let press = || json!({ "card": id, "payload": { "action": "vote" } });
+    apply(&s.hub, member.clone(), "thread.archive", json!({ "thread": worker })).await;
+    let refused = public_action(&s, &id).await;
+    let said = String::from_utf8(refused.bytes()).unwrap();
+    assert_eq!(refused.status, 409, "{said}");
+    assert!(said.contains("takes no actions now") && !said.contains("archived"), "a visitor is not told of threads: {said}");
+    let refused = app_read(&s, &member, "cards.action", press()).await.unwrap_err();
+    assert!(refused.contains("archived"), "{refused}");
+    apply(&s.hub, member.clone(), "thread.unarchive", json!({ "thread": worker })).await;
+    assert_eq!(public_action(&s, &id).await.status, 202);
+    app_read(&s, &member, "cards.action", press()).await.unwrap();
+    told_by_hub(&s, &worker, "Card actions").await;
 }
 
 async fn thread_row(s: &Started, thread: &ThreadId) -> Thread {
@@ -1737,7 +1883,7 @@ async fn a_password_set_while_approving_guards_the_card_and_is_told_to_nobody() 
     let approve = |password: &str| json!({ "ask": ask, "choice": "allow_once", "password": password });
     // Its terms, from the hub's own record of it.
     let said = app_read(&s, &member, "cards.approval", json!({ "ask": ask })).await.unwrap();
-    assert_eq!(said, json!({ "terms": { "title": "Payroll", "kind": "stat", "expires_in_days": 7, "password": null, "replaces_yours": false, "preview_hidden": false, "already_public": false }, "used": false }));
+    assert_eq!(said, json!({ "terms": { "title": "Payroll", "kind": "stat", "expires_in_days": 7, "password": null, "replaces_yours": false, "preview_hidden": false, "already_public": false }, "used": false, "card_known": false }));
     // The member's app alone, a password long enough, and yes alone.
     let as_thread = Actor::Thread { thread: worker.clone() };
     assert!(app_read(&s, &as_thread, "cards.approval", json!({ "ask": ask })).await.is_err());
@@ -2608,6 +2754,42 @@ async fn a_change_to_a_live_link_says_it_is_public_already() {
     clock.advance(8 * 86_400_000);
     let ask = asked(&s, &worker, "card_update", json!({ "card": card, "expires_in_days": 30 })).await;
     assert_eq!(public(ask).await, json!(false), "expired: nobody opens it");
+}
+
+/// #67368: what the app is told of an ask that waits is the card's as it
+/// stands: the member shares the card himself, or its link ends, and the
+/// ask says so; a link that keeps its end has its last hours counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_that_waits_tells_the_app_how_its_link_stands_now() {
+    const HOUR: i64 = 3_600_000;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-live-terms", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let told = |ask: String| {
+        let (s, member) = (&s, &member);
+        async move {
+            let terms = app_read(s, member, "cards.approval", json!({ "ask": ask })).await.unwrap()["terms"].clone();
+            (terms["already_public"].clone(), terms["expires_in_days"].clone(), terms.get("expires_in_hours").cloned())
+        }
+    };
+    // Asked of a card in Pill alone, which the member then shares himself.
+    let made = call(&s, &worker, "card_create", json!({ "title": "Weight", "template": "stat", "data": { "value": 81.4 } })).await.unwrap();
+    let card = made["card"]["id"].as_str().unwrap().to_owned();
+    let ask = asked(&s, &worker, "card_update", json!({ "card": card, "visibility": "public_link" })).await;
+    assert_eq!(told(ask.clone()).await, (json!(false), json!(7), None));
+    app_read(&s, &member, "cards.share", json!({ "card": card, "password": "open sesame", "expires_in_days": 1 })).await.unwrap();
+    assert_eq!(told(ask).await, (json!(true), json!(7), None), "out now: said, on the end asked for");
+    // A change that keeps the link's end: its time left runs on.
+    let ask = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
+    assert_eq!(told(ask.clone()).await, (json!(true), json!(1), None));
+    clock.advance(19 * HOUR);
+    assert_eq!(told(ask.clone()).await, (json!(true), json!(0), Some(json!(5))));
+    clock.advance(4 * HOUR + HOUR / 2);
+    assert_eq!(told(ask.clone()).await, (json!(true), json!(0), Some(json!(0))));
+    clock.advance(HOUR);
+    assert_eq!(told(ask).await, (json!(false), json!(0), Some(json!(-1))), "ended: public no more");
 }
 
 const CARD_TOOLS: [&str; 6] = ["card_create", "card_update", "card_revoke", "card_list", "card_set_public_links", "contact_channel_cards_set"];

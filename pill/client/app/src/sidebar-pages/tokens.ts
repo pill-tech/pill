@@ -2,6 +2,9 @@
 // palette of board 9c (`--pd-ink*` / `--pd-paper*`); no orange anywhere. Density follows the frame the app is drawn in
 // (`desk` / `phone`) and the pointer (`fine` / `coarse`), never the width.
 
+import { withAlpha } from "../appearance/color";
+import { fontPx } from "../appearance/typeScale";
+import type { AccentFill, Palette } from "../appearance/types";
 import type { ThemeState } from "./types";
 
 /** The tokens the app pushes into a frame as it is drawn (Dark / Light, frame, pointer, safe area, keyboard). */
@@ -56,22 +59,48 @@ const LIGHT = {
 
 export const PALETTES = { dark: DARK, light: LIGHT } as const;
 
+/**
+ * A palette's own values for a Page, by the same names: `--u-ok` is its added, `--u-step` its control's tone, chosen
+ * words take the accent's wash. Pill Default with no accent is the two tables above, to the letter.
+ */
+export function colorsFor(mode: "dark" | "light", palette?: Palette | null, accent?: AccentFill | null): Record<string, string> {
+  const said: Record<string, string> = { ...(mode === "light" ? LIGHT : DARK) };
+  if (palette && palette.id !== "pill") {
+    const p = palette[mode];
+    Object.assign(said, {
+      "--u-ground": p.ground,
+      "--u-panel": p.panel,
+      "--u-step": p.float,
+      "--u-rule": p.line,
+      "--u-text": p.text,
+      "--u-text-2": p.text_muted,
+      "--u-fault": p.fault,
+      "--u-ok": p.added,
+      "--u-focus": p.text,
+      "--u-select": withAlpha(p.text, mode === "dark" ? 0.22 : 0.18),
+    });
+  }
+  if (accent) said["--u-select"] = withAlpha(accent.fill, 0.24);
+  return said;
+}
+
 const px = (n: number) => `${Math.max(0, Math.round(Number.isFinite(n) ? n : 0))}px`;
 
 /** The `--u-*` values for how the app is drawn now. */
 export function tokensFor(s: ThemeState): Record<string, string> {
   const phone = s.frame === "phone";
   const coarse = s.pointer === "coarse";
+  const scale = s.scale ?? 1;
   return {
-    ...(s.mode === "light" ? LIGHT : DARK),
+    ...colorsFor(s.mode, s.palette, s.accent),
     "--u-safe-b": px(s.safeB),
     "--u-kb": px(s.kb),
     "--u-gutter": "16px",
     "--u-row": phone ? "52px" : coarse ? "44px" : "36px",
     "--u-tap": phone || coarse ? "44px" : "32px",
-    "--u-fs": phone ? "15px" : "13px",
+    "--u-fs": `${fontPx(phone ? 15 : 13, scale)}px`,
     // 16px or more stops iOS zooming into a field on focus.
-    "--u-fs-input": phone || coarse ? "16px" : "13px",
+    "--u-fs-input": `${fontPx(phone || coarse ? 16 : 13, scale)}px`,
   };
 }
 

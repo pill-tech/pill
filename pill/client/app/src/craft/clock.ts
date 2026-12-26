@@ -2,6 +2,8 @@
 // A film of a moment is made by stepping it (`hand()` then `step(ms)`), CSS and Web Animations with it, so what is
 // filmed is what the page does, to the frame.
 
+import { lessMotion } from "../appearance/motion";
+
 export type Tick = (dt: number) => boolean;
 
 const live = new Set<Tick>();
@@ -95,7 +97,7 @@ export const film = {
   },
 };
 
-export const less = (): boolean => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const less = (): boolean => lessMotion();
 
 /** A spring: it keeps its speed when its end is moved, so a move is never cut, only bent. */
 export class Spring {

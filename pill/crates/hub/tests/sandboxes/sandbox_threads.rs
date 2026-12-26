@@ -82,7 +82,8 @@ const CONSULTS: &[&str] = &[
 /// refused until a bootstrap); `no-endpoint`: `endpoint`
 /// fails with `unavailable` (beside the plugin: for every sandbox; in a
 /// sandbox's own folder: for that one alone); `destroy-fails`: `destroy` fails with
-/// `unavailable`; `stop-fails`: `stop` fails with `unavailable` (its
+/// `unavailable`; `destroy-gate`: each `destroy` (noted in `destroy-calls`)
+/// waits while it is there; `stop-fails`: `stop` fails with `unavailable` (its
 /// words what it holds, else `cannot stop now`);
 /// `workspace-at`: the workspace a sandbox's `PREPARE` says it made;
 /// `file-write`: its server's hello says it saves files;
@@ -163,7 +164,7 @@ resume) shift; id="$1"; sleep "$(cat "$here/resume-wait" 2>/dev/null || echo 0.3
 stop) shift; id="$1"; echo "$id" >> "$here/stop-calls"; while [ -f "$here/stop-gate" ]; do sleep 0.05; done; [ -d "$root/$id" ] || gone; echo "$id" >> "$here/stop-tries"
   if [ -f "$here/stop-fails" ]; then said=$(cat "$here/stop-fails"); echo "{\"error\":{\"code\":\"unavailable\",\"message\":\"${said:-cannot stop now}\"}}"; exit 1; fi
   echo stopped > "$root/$id/state"; echo "$id" >> "$here/stops"; echo "{\"id\":\"$id\",\"state\":\"stopped\"}" ;;
-destroy) shift
+destroy) shift; echo "$1" >> "$here/destroy-calls"; while [ -f "$here/destroy-gate" ]; do sleep 0.05; done
   if [ -f "$here/destroy-fails" ]; then echo '{"error":{"code":"unavailable","message":"cannot destroy now"}}'; exit 1; fi
   if [ -f "$here/destroy-strict" ] && [ ! -d "$root/$1" ]; then gone; fi
   rm -rf "$root/$1"; echo "$1" >> "$here/destroyed"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}" ;;
@@ -8762,4 +8763,584 @@ async fn a_project_archived_keeps_its_threads_sandboxes_in_use_and_lets_the_othe
     s.clock.advance(120_000);
     assert_eq!(links.reap_now().await, 3, "each put to sleep once idle");
     assert_eq!(lines(&here.join("destroyed")).len(), 1, "none let go");
+}
+
+// ------------------------------------------------- the workspace's limits
+
+fn waits_for(member: &mut Client, thread: &ThreadId) -> serde_json::Value {
+    let rows = member.get("rows", json!({ "kind": "queue_entry" }));
+    let mine = |row: &serde_json::Value| {
+        let row = if row.get("row").is_some() { &row["row"] } else { row };
+        (row["who"]["thread"] == thread.as_str()).then(|| row["waits_for"].clone())
+    };
+    rows.as_array().and_then(|all| all.iter().find_map(mine)).unwrap_or_default()
+}
+
+/// A provider's threads at its limit: an idle one's sandbox is put to sleep
+/// for the next; with none idle that one waits in the queue, its turn the
+/// same, and is let in by itself as one sleeps. Never a failed turn, nor
+/// a sandbox past the limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_past_its_providers_limit_waits_in_the_queue_and_starts_as_one_sleeps() {
+    let mut s = setup("sandbox-cap-waits", true).await;
+    let provider = s.provider.id.to_string();
+    s.member.done("sandbox_provider.update", json!({ "provider": provider, "max_threads": 1 }));
+    let (a, mut conn_a) = ran_once(&mut s, "A").await;
+
+    // A idle long enough: put to sleep for B, which starts at once.
+    rest_a_while(&s.clock);
+    let b = thread_in(&mut s, "B");
+    s.member.done("thread.send", json!({ "thread": b, "text": "Go" }));
+    conn_a.closed().await;
+    let mut conn_b = s.sandboxd.next().await;
+    let seq = start_turn(&mut conn_b, &b).await;
+    assert_eq!((state(&s, &a), state(&s, &b)), (BindingState::Sleeping, BindingState::Running));
+
+    // B's turn runs: C has no room, and waits as for a place.
+    let c = thread_in(&mut s, "C");
+    s.member.done("thread.send", json!({ "thread": c, "text": "Go" }));
+    wait_for("C to wait in the queue", || state_of(&mut s.member, &c) == "queued").await;
+    assert_eq!(waits_for(&mut s.member, &c), json!({ "kind": "sandbox", "provider": provider }));
+    let (row, _) = s.member.thread(c.as_str());
+    assert!(row["sandbox_status"].is_null() && row["last_turn"].is_null(), "waiting, never failed: {row}");
+    let turn = row["turn"].clone();
+    assert!(s.hub.sandbox_links.binding(&c).is_none(), "none made past the limit");
+    // Looked at again and again with nothing freed: it waits on.
+    for _ in 0..3 {
+        assert_eq!(s.hub.sandbox_links.admit_waiting().await, 0);
+    }
+    assert_eq!(state_of(&mut s.member, &c), "queued");
+
+    let last = end_turn(&mut conn_b, &b, seq).await;
+    s.member.at_rest(b.as_str(), last - 1, WITHIN);
+    // B idle now, and a thread that asks only now: B's sandbox sleeps for
+    // C, which waited, and never for the newcomer.
+    rest_a_while(&s.clock);
+    let late = thread_in(&mut s, "Late");
+    s.member.done("thread.send", json!({ "thread": late, "text": "Go" }));
+    s.hub.sandbox_links.waits_for_room([Some(s.provider.id.clone())]);
+    conn_b.closed().await;
+    let mut conn_c = s.sandboxd.next().await;
+    let (row, _) = s.member.thread(c.as_str());
+    assert_eq!((row["state"].as_str(), &row["turn"]), (Some("running"), &turn), "the same turn: {row}");
+    wait_for("the newcomer to wait", || state_of(&mut s.member, &late) == "queued").await;
+    assert_eq!(state(&s, &b), BindingState::Sleeping);
+    let (_, last) = conn_c.run_turn(&c, "Done.").await;
+    s.member.at_rest(c.as_str(), last - 1, WITHIN);
+    assert_eq!(s.hub.sandbox_links.thread_vm_counts().unwrap()[&s.provider.id].live, 1);
+}
+
+/// Said to run next, a waiting thread goes ahead of one that waited longer;
+/// taken out of the queue, it is never started; and the limit raised lets
+/// in who waits with nothing put to sleep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn threads_waiting_for_a_sandbox_run_next_cancel_and_start_as_the_limit_rises() {
+    let mut s = setup("sandbox-cap-order", true).await;
+    let provider = s.provider.id.to_string();
+    s.member.done("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 1 }));
+    let a = thread_in(&mut s, "A");
+    s.member.done("thread.send", json!({ "thread": a, "text": "Go" }));
+    let mut conn_a = s.sandboxd.next().await;
+    start_turn(&mut conn_a, &a).await;
+    let mut waiting = Vec::new();
+    for title in ["B", "C", "D"] {
+        let t = thread_in(&mut s, title);
+        s.member.done("thread.send", json!({ "thread": t, "text": "Go" }));
+        wait_for("it to wait", || state_of(&mut s.member, &t) == "queued").await;
+        s.clock.advance(1_000);
+        waiting.push(t);
+    }
+    let [b, c, d] = <[ThreadId; 3]>::try_from(waiting).unwrap();
+    s.member.done("queue.cancel", json!({ "who": { "kind": "thread", "thread": b } }));
+    s.member.done("queue.run_next", json!({ "who": { "kind": "thread", "thread": d } }));
+    // One more: D's, said next, though C waited longer.
+    s.member.done("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 2 }));
+    let mut conn_d = s.sandboxd.next().await;
+    start_turn(&mut conn_d, &d).await;
+    assert_eq!((state_of(&mut s.member, &c).as_str(), state_of(&mut s.member, &b).as_str()), ("queued", "asleep"));
+    s.member.done("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 0 }));
+    let mut conn_c = s.sandboxd.next().await;
+    start_turn(&mut conn_c, &c).await;
+    assert!(s.hub.sandbox_links.binding(&b).is_none(), "taken out, never started");
+}
+
+/// Of several providers, one at its limit passes the thread to the next,
+/// but only once none idle there can be put to sleep; with every one full it
+/// waits for any; and the limit across them all is no provider's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_provider_sleeps_an_idle_sandbox_before_it_fails_over_and_all_full_waits_for_any() {
+    let mock = Mock { isolated: true, ..Mock::default() };
+    let mut m = setup_many("sandbox-cap-failover", &[("First", mock), ("Second", mock)]).await;
+    let ids: Vec<String> = m.provs.iter().map(|p| p.provider.id.to_string()).collect();
+    for id in &ids {
+        m.member.done("sandbox_provider.update", json!({ "provider": id, "max_threads": 1 }));
+    }
+    let send = |m: &mut Many, t: &ThreadId| m.member.done("thread.send", json!({ "thread": t, "text": "Go" }));
+    let a = thread_at(&mut m, "A", "sandbox:auto");
+    send(&mut m, &a);
+    let mut conn_a = m.provs[0].sandboxd.next().await;
+    let (_, last) = conn_a.run_turn(&a, "Done.").await;
+    m.member.at_rest(a.as_str(), last - 1, WITHIN);
+    rest_a_while(&m.clock);
+    // First is full of an idle sandbox: that one sleeps, Second untouched.
+    let b = thread_at(&mut m, "B", "sandbox:auto");
+    send(&mut m, &b);
+    let mut conn_b = m.provs[0].sandboxd.next().await;
+    start_turn(&mut conn_b, &b).await;
+    assert_eq!(m.hub.sandbox_links.binding(&a).unwrap().state, BindingState::Sleeping);
+    // First is full of one at work: Second takes the next.
+    let c = thread_at(&mut m, "C", "sandbox:auto");
+    send(&mut m, &c);
+    let mut conn_c = m.provs[1].sandboxd.next().await;
+    start_turn(&mut conn_c, &c).await;
+    // Both at work: any's room.
+    let d = thread_at(&mut m, "D", "sandbox:auto");
+    send(&mut m, &d);
+    wait_for("D to wait", || state_of(&mut m.member, &d) == "queued").await;
+    assert_eq!(waits_for(&mut m.member, &d), json!({ "kind": "sandbox" }));
+    // Room at each, but the workspace's own limit holds it still.
+    m.member.done("sandbox_provider.reorder", json!({ "threads_at_once": 2 }));
+    for id in &ids {
+        m.member.done("sandbox_provider.update", json!({ "provider": id, "max_threads": 0 }));
+    }
+    assert_eq!(m.hub.sandbox_links.admit_waiting().await, 0);
+    assert_eq!(state_of(&mut m.member, &d), "queued");
+    m.member.done("sandbox_provider.reorder", json!({ "threads_at_once": 0 }));
+    let mut conn_d = m.provs[0].sandboxd.next().await;
+    start_turn(&mut conn_d, &d).await;
+}
+
+/// Threads that ask together never take more than the limit between them:
+/// the rest wait, each with a turn of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn threads_asking_together_never_pass_the_limit() {
+    let mut s = setup("sandbox-cap-race", true).await;
+    let provider = s.provider.id.to_string();
+    s.member.done("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 2 }));
+    let threads: Vec<ThreadId> = (0..6).map(|n| thread_in(&mut s, &format!("T{n}"))).collect();
+    for t in &threads {
+        s.member.done("thread.send", json!({ "thread": t, "text": "Go" }));
+    }
+    let _conns = [s.sandboxd.next().await, s.sandboxd.next().await];
+    wait_for("four to wait", || threads.iter().filter(|t| state_of(&mut s.member, t) == "queued").count() == 4).await;
+    assert_eq!(s.hub.sandbox_links.thread_vm_counts().unwrap()[&s.provider.id].live, 2);
+    assert_eq!((lines(&s.here.join("created-args")).len(), boxes(&s.here).len()), (2, 2), "two sandboxes made, no more");
+}
+
+/// A thread that asks to run at `target`, and is seen to wait in the queue
+/// for a sandbox to have room.
+async fn queues_at(m: &mut Many, title: &str, target: &str) -> ThreadId {
+    let thread = thread_at(m, title, target);
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    wait_for("it to wait for room", || state_of(&mut m.member, &thread) == "queued").await;
+    assert_eq!(waits_for(&mut m.member, &thread)["kind"], "sandbox");
+    thread
+}
+
+/// Until the looks at the queue its last change brought are over.
+async fn looked_over(links: &pill_hub::sandbox_links::SandboxLinks) {
+    let mut last = links.room_looks();
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let now = links.room_looks();
+        if now == last {
+            return;
+        }
+        last = now;
+    }
+    panic!("the queue is looked at without end");
+}
+
+/// Long enough for a sandbox at rest to be put to sleep for another. The
+/// stand-in stamps what it sends with the time it is, and a slow machine is
+/// well past the hub's clock by then: that is moved past both.
+fn rest_a_while(clock: &ManualClock) {
+    use pill_hub::clock::Clock as _;
+    let behind = (now_ms() - clock.now()).max(0);
+    clock.advance(behind + 10_000);
+}
+
+/// A thread that ran once at provider `at` and is at rest, its sandbox awake.
+async fn rested_at(m: &mut Many, title: &str, at: usize) -> (ThreadId, Conn) {
+    let thread = thread_at(m, title, &format!("sandbox:{}", m.provs[at].provider.id));
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[at].sandboxd.next().await;
+    let (_, last) = conn.run_turn(&thread, "Done.").await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    (thread, conn)
+}
+
+/// A thread at work at provider `at`: its turn runs on.
+async fn at_work_at(m: &mut Many, title: &str, at: usize) -> (ThreadId, Conn) {
+    let thread = thread_at(m, title, &format!("sandbox:{}", m.provs[at].provider.id));
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[at].sandboxd.next().await;
+    start_turn(&mut conn, &thread).await;
+    (thread, conn)
+}
+
+fn two(name: &'static str) -> impl std::future::Future<Output = Many> {
+    let mock = Mock { isolated: true, ..Mock::default() };
+    async move { setup_many(name, &[("First", mock), ("Second", mock)]).await }
+}
+
+/// A thread that waits at a full limit with nothing changing costs nothing:
+/// the queue is looked at when told, and else every `ROOM_LOOK_EVERY`,
+/// never again and again for its own look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_waiting_for_room_is_looked_at_no_more_than_every_so_often() {
+    let mut s = setup("sandbox-cap-no-spin", true).await;
+    let provider = s.provider.id.to_string();
+    s.member.done("sandbox_provider.update", json!({ "provider": provider, "max_threads": 1 }));
+    let a = thread_in(&mut s, "A");
+    s.member.done("thread.send", json!({ "thread": a, "text": "Go" }));
+    let mut conn = s.sandboxd.next().await;
+    start_turn(&mut conn, &a).await;
+    let b = thread_in(&mut s, "B");
+    s.member.done("thread.send", json!({ "thread": b, "text": "Go" }));
+    wait_for("B to wait", || state_of(&mut s.member, &b) == "queued").await;
+    let links = s.hub.sandbox_links.clone();
+    looked_over(&links).await;
+    let before = links.room_looks();
+    let every = pill_hub::sandbox_links::ROOM_LOOK_EVERY;
+    tokio::time::sleep(every + every / 2).await;
+    let looks = links.room_looks() - before;
+    assert!((1..=2).contains(&looks), "looked at {looks} times in one and a half of {every:?}");
+    assert_eq!(state_of(&mut s.member, &b), "queued");
+}
+
+/// Threads wait on the limit across every provider: one that asks after
+/// them for a provider at its own limit has no idle sandbox put to sleep
+/// for it there, as it would take their room with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_newcomer_at_a_full_provider_waits_behind_those_waiting_for_any() {
+    let mut m = two("sandbox-cap-behind-any").await;
+    let ids: Vec<String> = m.provs.iter().map(|p| p.provider.id.to_string()).collect();
+    let (a, mut conn_a) = rested_at(&mut m, "Rests", 0).await;
+    let (_b, _conn_b) = at_work_at(&mut m, "Works", 1).await;
+    m.member.done("sandbox_provider.update", json!({ "provider": ids[0], "max_threads": 1 }));
+    m.member.done("sandbox_provider.reorder", json!({ "threads_at_once": 2 }));
+    // The one at rest is not idle for long enough yet: this one waits.
+    let first = queues_at(&mut m, "Waits", &format!("sandbox:{}", ids[1])).await;
+    assert_eq!(waits_for(&mut m.member, &first), json!({ "kind": "sandbox" }));
+    looked_over(&m.hub.sandbox_links).await;
+    rest_a_while(&m.clock);
+    let late = queues_at(&mut m, "Late", &format!("sandbox:{}", ids[0])).await;
+    // Its own look finds the first in line, for whom the idle one sleeps.
+    conn_a.closed().await;
+    let mut conn = m.provs[1].sandboxd.next().await;
+    start_turn(&mut conn, &first).await;
+    assert_eq!(m.hub.sandbox_links.binding(&a).unwrap().state, BindingState::Sleeping);
+    assert_eq!(state_of(&mut m.member, &late), "queued");
+    assert!(m.hub.sandbox_links.binding(&late).is_none());
+}
+
+/// The reverse: threads wait at a provider, and one that asks after them
+/// for another is short of the limit across them all. The provider's idle
+/// sandbox is never put to sleep for it: those waiting there need that room
+/// and the one it would take.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn room_for_any_is_never_made_at_a_provider_others_wait_for() {
+    let mut m = two("sandbox-cap-behind-one").await;
+    let ids: Vec<String> = m.provs.iter().map(|p| p.provider.id.to_string()).collect();
+    let (a, mut conn_a) = rested_at(&mut m, "Rests", 0).await;
+    let (_b, _conn_b) = at_work_at(&mut m, "Works", 1).await;
+    m.member.done("sandbox_provider.update", json!({ "provider": ids[0], "max_threads": 1 }));
+    m.member.done("sandbox_provider.reorder", json!({ "threads_at_once": 2 }));
+    let first = queues_at(&mut m, "Waits", &format!("sandbox:{}", ids[0])).await;
+    assert_eq!(waits_for(&mut m.member, &first)["provider"], json!(ids[0]));
+    looked_over(&m.hub.sandbox_links).await;
+    rest_a_while(&m.clock);
+    let late = queues_at(&mut m, "Late", &format!("sandbox:{}", ids[1])).await;
+    conn_a.closed().await;
+    let mut conn = m.provs[0].sandboxd.next().await;
+    start_turn(&mut conn, &first).await;
+    assert_eq!(m.hub.sandbox_links.binding(&a).unwrap().state, BindingState::Sleeping);
+    assert_eq!(state_of(&mut m.member, &late), "queued");
+    assert!(m.hub.sandbox_links.binding(&late).is_none());
+}
+
+/// Room freed while a look at the queue is busy elsewhere (a slow stop) is
+/// for those waiting for it, though one that asks meanwhile finds it free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn room_freed_while_a_look_is_busy_is_not_a_newcomers() {
+    let mut m = two("sandbox-cap-free-window").await;
+    let ids: Vec<String> = m.provs.iter().map(|p| p.provider.id.to_string()).collect();
+    for id in &ids {
+        m.member.done("sandbox_provider.update", json!({ "provider": id, "max_threads": 1 }));
+    }
+    let (_a, _conn_a) = at_work_at(&mut m, "Works", 0).await;
+    let (_c, mut conn_c) = rested_at(&mut m, "Rests", 1).await;
+    // First in line at the second provider, then one at the first.
+    let x = queues_at(&mut m, "Waits at the second", &format!("sandbox:{}", ids[1])).await;
+    m.clock.advance(1_000);
+    let w = queues_at(&mut m, "Waits at the first", &format!("sandbox:{}", ids[0])).await;
+    looked_over(&m.hub.sandbox_links).await;
+    // The next look puts the idle one to sleep, which takes a while; and by
+    // what brought it, the first provider has one more.
+    std::fs::write(m.provs[1].here.join("stop-gate"), "").unwrap();
+    rest_a_while(&m.clock);
+    m.member.done("sandbox_provider.update", json!({ "provider": ids[0], "max_threads": 2 }));
+    conn_c.closed().await;
+    let calls = m.provs[1].here.join("stop-calls");
+    wait_for("the stop to be asked", || !lines(&calls).is_empty()).await;
+    let late = queues_at(&mut m, "Late", &format!("sandbox:{}", ids[0])).await;
+    assert!(m.hub.sandbox_links.binding(&late).is_none(), "it took the room of the one waiting");
+    std::fs::remove_file(m.provs[1].here.join("stop-gate")).unwrap();
+    let mut conn_x = m.provs[1].sandboxd.next().await;
+    start_turn(&mut conn_x, &x).await;
+    let mut conn_w = m.provs[0].sandboxd.next().await;
+    start_turn(&mut conn_w, &w).await;
+    assert_eq!(state_of(&mut m.member, &late), "queued");
+}
+
+/// A member stops a thread's sandbox at a full provider: its room is the
+/// next one's only once its provider stopped it, and never when it could
+/// not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_stop_frees_its_room_only_once_the_sandbox_stopped() {
+    let mut s = setup("sandbox-cap-member-stop", true).await;
+    let provider = s.provider.id.to_string();
+    s.member.done("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 1 }));
+    let (a, conn_a) = ran_once(&mut s, "A").await;
+    let a_box = conn_a.sandbox.clone();
+    let b = thread_in(&mut s, "B");
+    s.member.done("thread.send", json!({ "thread": b, "text": "Go" }));
+    wait_for("B to wait", || state_of(&mut s.member, &b) == "queued").await;
+    let links = s.hub.sandbox_links.clone();
+
+    // Not stopped: it runs on, and B waits on.
+    std::fs::write(s.here.join("stop-fails"), "").unwrap();
+    let (said, _) = while_answering(&s.here, conn_a, Duration::ZERO, true, links.stop_sandbox(&s.provider, &a_box)).await;
+    assert!(said.is_some_and(|said| said.is_err()));
+    looked_over(&links).await;
+    assert_eq!((state(&s, &a), state_of(&mut s.member, &b).as_str()), (BindingState::Running, "queued"));
+    assert_eq!(lines(&s.here.join("create-calls")).len(), 1, "none made beside it");
+    std::fs::remove_file(s.here.join("stop-fails")).unwrap();
+
+    // Being stopped: asleep here, still running there.
+    std::fs::write(s.here.join("stop-gate"), "").unwrap();
+    let asked = lines(&s.here.join("stop-calls")).len();
+    let (stopping, of) = (links.clone(), s.provider.clone());
+    let stop = tokio::spawn(async move { stopping.stop_sandbox(&of, &a_box).await });
+    wait_for("the stop to be asked", || lines(&s.here.join("stop-calls")).len() > asked).await;
+    assert_eq!(state(&s, &a), BindingState::Sleeping);
+    looked_over(&links).await;
+    assert_eq!(state_of(&mut s.member, &b), "queued");
+    assert_eq!(lines(&s.here.join("create-calls")).len(), 1, "one more would run past the limit");
+    std::fs::remove_file(s.here.join("stop-gate")).unwrap();
+    assert!(stop.await.unwrap().is_some_and(|said| said.is_ok()));
+    let mut conn_b = s.sandboxd.next().await;
+    start_turn(&mut conn_b, &b).await;
+}
+
+/// A backlog of jobs and threads waiting under one limit on both: a thread
+/// said to run next has the first room freed, one a person waits on the
+/// next, and the jobs all that is freed after. (Threads no one waits on take
+/// it in turn with jobs: `placement`'s own tests.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn threads_waiting_are_let_in_before_a_backlog_of_jobs() {
+    use pill_hub::placement::Ask;
+    let mut s = setup("sandbox-cap-backlog", true).await;
+    let provider = s.provider.id.clone();
+    let links = s.hub.sandbox_links.clone();
+    let scheduler = links.scheduler_for_tests().expect("the hub counts its sandboxes");
+    s.member.done("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 1 }));
+    // Taken up as a job asks (`places.list` reads them so too).
+    s.member.get("read", json!({ "name": "places.list", "args": {} }));
+    let ask = || Ask { group: "p".into(), candidates: vec![provider.clone()], pinned: true, overflow: false, out: Default::default(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: true, existing_sandbox: None };
+    let mut running = scheduler.ask(ask()).try_take();
+    assert!(running.is_some(), "the first job runs");
+    let mut jobs: Vec<_> = (0..6).map(|_| scheduler.ask(ask())).collect();
+    let mut threads = Vec::new();
+    for title in ["B", "C"] {
+        let t = thread_in(&mut s, title);
+        s.member.done("thread.send", json!({ "thread": t, "text": "Go" }));
+        wait_for("it to wait", || state_of(&mut s.member, &t) == "queued").await;
+        s.clock.advance(1_000);
+        threads.push(t);
+    }
+    let [b, c] = <[ThreadId; 2]>::try_from(threads).unwrap();
+    s.member.done("queue.run_next", json!({ "who": { "kind": "thread", "thread": c } }));
+    looked_over(&links).await;
+
+    // C before any job.
+    drop(running.take());
+    let mut conn_c = s.sandboxd.next().await;
+    let seq = start_turn(&mut conn_c, &c).await;
+    assert!(jobs.iter_mut().all(|job| job.try_take().is_none()), "past the limit");
+    let last = end_turn(&mut conn_c, &c, seq).await;
+    s.member.at_rest(c.as_str(), last - 1, WITHIN);
+    // Its sandbox stopped: B's, which its member waits on, though six jobs
+    // have waited longer.
+    let stop = |links: Arc<pill_hub::sandbox_links::SandboxLinks>, provider: SandboxProvider, sandbox: String| async move { links.stop_sandbox(&provider, &sandbox).await };
+    let c_box = conn_c.sandbox.clone();
+    let (said, _) = while_answering(&s.here, conn_c, Duration::ZERO, true, stop(links.clone(), s.provider.clone(), c_box)).await;
+    assert!(said.is_some_and(|said| said.is_ok()));
+    let mut conn_b = s.sandboxd.next().await;
+    let seq = start_turn(&mut conn_b, &b).await;
+    assert!(jobs.iter_mut().all(|job| job.try_take().is_none()), "past the limit");
+    let last = end_turn(&mut conn_b, &b, seq).await;
+    s.member.at_rest(b.as_str(), last - 1, WITHIN);
+    looked_over(&links).await;
+    // No thread waits: the jobs', one at a time.
+    let b_box = conn_b.sandbox.clone();
+    let (said, _) = while_answering(&s.here, conn_b, Duration::ZERO, true, stop(links.clone(), s.provider.clone(), b_box)).await;
+    assert!(said.is_some_and(|said| said.is_ok()));
+    let next = jobs.iter_mut().find_map(|job| job.try_take());
+    assert!(next.is_some(), "a job's turn");
+    assert!(jobs.iter_mut().all(|job| job.try_take().is_none()), "past the limit");
+}
+
+/// Threads in line at two full providers hold back no one who asks for a
+/// third with room, even while the queue's own look is busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_on_two_full_providers_holds_no_one_back_at_a_third() {
+    let mock = Mock { isolated: true, ..Mock::default() };
+    let mut m = setup_many("sandbox-cap-third", &[("First", mock), ("Second", mock), ("Third", mock)]).await;
+    let ids: Vec<String> = m.provs.iter().map(|p| p.provider.id.to_string()).collect();
+    for id in &ids[..2] {
+        m.member.done("sandbox_provider.update", json!({ "provider": id, "max_threads": 1 }));
+    }
+    let (_a, mut conn_a) = rested_at(&mut m, "Rests", 0).await;
+    let (_b, _conn_b) = at_work_at(&mut m, "Works", 1).await;
+    let x = queues_at(&mut m, "Waits at the first", &format!("sandbox:{}", ids[0])).await;
+    looked_over(&m.hub.sandbox_links).await;
+    // The next look stops the idle one for it, which takes a while.
+    std::fs::write(m.provs[0].here.join("stop-gate"), "").unwrap();
+    rest_a_while(&m.clock);
+    m.hub.sandbox_links.waits_for_room([Some(m.provs[0].provider.id.clone())]);
+    conn_a.closed().await;
+    let calls = m.provs[0].here.join("stop-calls");
+    wait_for("the stop to be asked", || !lines(&calls).is_empty()).await;
+    let both = queues_at(&mut m, "Waits at both", &format!("sandbox:{},{}", ids[0], ids[1])).await;
+    assert_eq!(waits_for(&mut m.member, &both), json!({ "kind": "sandbox" }), "at either");
+    let third = thread_at(&mut m, "At the third", &format!("sandbox:{}", ids[2]));
+    m.member.done("thread.send", json!({ "thread": third, "text": "Go" }));
+    let mut conn = m.provs[2].sandboxd.next().await;
+    start_turn(&mut conn, &third).await;
+    assert!(m.provs[0].here.join("stop-gate").exists() && state_of(&mut m.member, &both) == "queued", "that look still busy");
+    std::fs::remove_file(m.provs[0].here.join("stop-gate")).unwrap();
+    let mut conn_x = m.provs[0].sandboxd.next().await;
+    start_turn(&mut conn_x, &x).await;
+}
+
+/// A thread's sandbox destroyed at a full provider: its room is the next
+/// one's only once it is gone, never while it is being destroyed, nor when
+/// it could not be, through a restart of the hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_being_destroyed_keeps_its_room_until_it_is_gone() {
+    let mut m = setup_many("sandbox-cap-teardown", &[("Mock Cloud", CLOUD)]).await;
+    let (id, here) = (m.provs[0].provider.id.to_string(), m.provs[0].here.clone());
+    m.member.done("sandbox_provider.update", json!({ "provider": id, "max_sandboxes": 1 }));
+    let (a, _conn_a) = rested_at(&mut m, "Goes", 0).await;
+    let b = queues_at(&mut m, "Waits", &format!("sandbox:{id}")).await;
+    looked_over(&m.hub.sandbox_links).await;
+    let made = |here: &Path| lines(&here.join("create-calls")).len();
+
+    // Being destroyed.
+    std::fs::write(here.join("destroy-gate"), "").unwrap();
+    std::fs::write(here.join("destroy-fails"), "").unwrap();
+    let (links, torn) = (m.hub.sandbox_links.clone(), a.clone());
+    let teardown = tokio::spawn(async move { links.teardown(&torn, None).await });
+    wait_for("the destroy to be asked", || !lines(&here.join("destroy-calls")).is_empty()).await;
+    assert_eq!(m.hub.sandbox_links.binding(&a).unwrap().state, BindingState::Destroying);
+    looked_over(&m.hub.sandbox_links).await;
+    assert_eq!((state_of(&mut m.member, &b).as_str(), made(&here)), ("queued", 1), "it runs still");
+    // Not destroyed.
+    std::fs::remove_file(here.join("destroy-gate")).unwrap();
+    assert!(teardown.await.unwrap());
+    looked_over(&m.hub.sandbox_links).await;
+    assert_eq!((state_of(&mut m.member, &b).as_str(), made(&here)), ("queued", 1), "it may run still");
+    assert_eq!(m.hub.sandbox_links.thread_vm_counts().unwrap()[&m.provs[0].provider.id].live, 1);
+    let mut m = m.restart().await;
+    m.hub.sandbox_links.waits_for_room([Some(m.provs[0].provider.id.clone())]);
+    looked_over(&m.hub.sandbox_links).await;
+    assert_eq!((state_of(&mut m.member, &b).as_str(), made(&here)), ("queued", 1), "nor after a restart");
+    // Gone.
+    std::fs::remove_file(here.join("destroy-fails")).unwrap();
+    m.hub.sandbox_links.reap_now().await;
+    assert!(m.hub.sandbox_links.binding(&a).is_none());
+    let mut conn_b = m.provs[0].sandboxd.next().await;
+    start_turn(&mut conn_b, &b).await;
+    assert_eq!((made(&here), boxes(&here).len()), (2, 1));
+}
+
+/// The same of one let go for a fresh one, its binding forgotten at once: at
+/// a provider that cannot destroy it, it has its room until the reaper did,
+/// through a restart of the hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_let_go_and_not_destroyed_keeps_its_room() {
+    let mut m = setup_many_with("sandbox-cap-expire", &[("Mock Cloud", CLOUD)], |config| config.sandbox_wake_ms = 1_500).await;
+    let (id, here) = (m.provs[0].provider.id.to_string(), m.provs[0].here.clone());
+    m.member.done("sandbox_provider.update", json!({ "provider": id, "max_sandboxes": 1 }));
+    for file in ["never-runs", "destroy-gate", "destroy-fails"] {
+        std::fs::write(here.join(file), "").unwrap();
+    }
+    let a = thread_at(&mut m, "Never runs", &format!("sandbox:{id}"));
+    m.member.done("thread.send", json!({ "thread": a, "text": "Go" }));
+    wait_for("the destroy to be asked", || !lines(&here.join("destroy-calls")).is_empty()).await;
+    std::fs::remove_file(here.join("never-runs")).unwrap();
+    let b = queues_at(&mut m, "Waits", &format!("sandbox:{id}")).await;
+    std::fs::remove_file(here.join("destroy-gate")).unwrap();
+    wait_for("the first to be forgotten", || m.hub.sandbox_links.binding(&a).is_none()).await;
+    // Its message waits still, and would be tried again ahead of the other.
+    m.member.done("thread.archive", json!({ "thread": a }));
+    looked_over(&m.hub.sandbox_links).await;
+    let made = |here: &Path| lines(&here.join("create-calls")).len();
+    assert_eq!((state_of(&mut m.member, &b).as_str(), made(&here), boxes(&here).len()), ("queued", 1, 1));
+    let mut m = m.restart().await;
+    m.hub.sandbox_links.waits_for_room([Some(m.provs[0].provider.id.clone())]);
+    looked_over(&m.hub.sandbox_links).await;
+    assert_eq!((state_of(&mut m.member, &b).as_str(), made(&here)), ("queued", 1), "it may run still");
+    std::fs::remove_file(here.join("destroy-fails")).unwrap();
+    m.hub.sandbox_links.reap_now().await;
+    let mut conn = m.provs[0].sandboxd.next().await;
+    assert_eq!((made(&here), boxes(&here)), (2, vec![conn.sandbox.clone()]), "one at a time");
+    start_turn(&mut conn, &b).await;
+}
+
+/// People write to one thread after another at a full provider, each let in
+/// by an idle one put to sleep: a job waiting there has a turn after four
+/// of them, never none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_has_a_turn_however_many_threads_people_write_to() {
+    use pill_hub::placement::Ask;
+    let mut m = setup_many("sandbox-cap-people", &[("Mock Cloud", CLOUD)]).await;
+    let provider = m.provs[0].provider.id.clone();
+    let links = m.hub.sandbox_links.clone();
+    let scheduler = links.scheduler_for_tests().expect("the hub counts its sandboxes");
+    m.member.done("sandbox_provider.update", json!({ "provider": provider, "max_sandboxes": 1 }));
+    m.member.get("read", json!({ "name": "places.list", "args": {} }));
+    let ask = Ask { group: "p".into(), candidates: vec![provider.clone()], pinned: true, overflow: false, out: Default::default(), since: tokio::time::Instant::now(), not_before: None, capacity_key: None, spooled: true, existing_sandbox: None };
+    let (_first, mut idle) = rested_at(&mut m, "First", 0).await;
+    let mut job = scheduler.ask(ask);
+    let mut threads = Vec::new();
+    for n in 1..=5 {
+        threads.push(queues_at(&mut m, &format!("Thread {n}"), &format!("sandbox:{provider}")).await);
+        m.clock.advance(1_000);
+    }
+    looked_over(&links).await;
+    for thread in &threads[..4] {
+        rest_a_while(&m.clock);
+        links.waits_for_room([Some(provider.clone())]);
+        idle.closed().await;
+        let mut conn = m.provs[0].sandboxd.next().await;
+        let seq = start_turn(&mut conn, thread).await;
+        assert!(job.try_take().is_none(), "a person waits on this one");
+        let last = end_turn(&mut conn, thread, seq).await;
+        m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+        idle = conn;
+    }
+    looked_over(&links).await;
+    rest_a_while(&m.clock);
+    links.waits_for_room([Some(provider.clone())]);
+    idle.closed().await;
+    let grant = tokio::time::timeout(WITHIN, job.granted()).await.expect("the job's turn").ok();
+    assert!(grant.is_some());
+    looked_over(&links).await;
+    assert_eq!(state_of(&mut m.member, &threads[4]), "queued");
+    drop(grant);
+    let mut conn = m.provs[0].sandboxd.next().await;
+    start_turn(&mut conn, &threads[4]).await;
 }

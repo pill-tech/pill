@@ -60,6 +60,8 @@ test("a thread's card is read with its thread: only one that thread may show, sa
   assert.equal(D.whyNotDrawn(new Error(`${ID2} is no card of this thread`)), "Not a card of this thread");
   assert.equal(D.whyNotDrawn(new Error(`${ID2} names no card`)), "This card is no longer kept");
   assert.equal(D.whyNotDrawn(new Error("offline")), "Offline");
+  assert.equal(D.whyNotDrawn(new Error(`${ID} expired, files let go`)), "Expired \u00b7 files removed", "as `cards::app::page_gone` says it");
+  for (const words of [`the note on ${ID} expired, files let go`, "a file expired, files let go"]) assert.equal(D.whyNotDrawn(new Error(words)), "Couldn't load this card", words);
   assert.equal(D.whyNotDrawn(new Error("boom")), "Couldn't load this card");
   // The hub's read names the thread it is drawn in.
   assert.match(source("chat/cardsData.ts"), /read\("cards\.get", \{ card: id, thread \}\)/);

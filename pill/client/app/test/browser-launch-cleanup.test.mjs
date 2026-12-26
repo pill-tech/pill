@@ -13,7 +13,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp, rows, stallMsOf } from "./browser.mjs";
+import { cmd, openApp, rows, stallMsOf } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "pill-launch-cleanup-"));
@@ -311,6 +311,16 @@ test("rows: every row of the kind asked for; a hub that never answers has its CL
   assert.throws(() => rows("/no/hub", "thread", { bin: deaf, timeoutMs: 700 }), /^Error: the hub did not answer get rows in 700 ms$/);
   assert.ok(Date.now() - t0 < 10_000, `took ${Date.now() - t0} ms`);
   assert.deepEqual(pids("cli").map(alive), [false], "the CLI still running");
+});
+
+test("cmd: the hub's answer; a CLI that never ends is killed, and the end of what it said on stderr is in the error", () => {
+  reset();
+  assert.deepEqual(cmd("/no/hub", "thread.archive", { thread: "thr_1" }, { bin: hubStandIn("hub-cmd", `echo "{\\"ok\\":true,\\"sent\\":$3}"`) }), { ok: true, sent: { thread: "thr_1" } });
+  const stuck = hubStandIn("hub-cmd-stuck", `echo "waiting for hub.sock" >&2\nexec sleep 120`);
+  assert.throws(() => cmd("/no/hub", "thread.archive", {}, { bin: stuck, timeoutMs: 700 }), (e) => e.timedOut === true && e.message === "the hub did not answer cmd thread.archive in 700 ms: waiting for hub.sock");
+  // A CLI that said a lot: its last 400 characters.
+  const chatty = hubStandIn("hub-chatty", `printf '%05000d' 0 >&2\necho "last words" >&2\nexec sleep 120`);
+  assert.throws(() => rows("/no/hub", "thread", { bin: chatty, timeoutMs: 700 }), (e) => e.message === `the hub did not answer get rows in 700 ms: ${"0".repeat(390)}last words`);
 });
 
 test("stallMsOf: PILL_CDP_STALL_MS as a positive number of ms, else none", () => {

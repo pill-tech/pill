@@ -161,6 +161,9 @@ test("the keys walk the rows and pick none: Enter picks the row reached, and Ent
   const app = await openApp({ signal: t.signal });
   try {
     await at(app, 1440, 900);
+    // The model new work starts on is worked out just after the chip is drawn (`useStartModel`): read once it has come,
+    // or its coming, under the arrows, reads as a pick.
+    await app.until(`!['', 'Choose a model'].includes(${chipName(chip)} ?? '')`, 20_000);
     const before = await app.run(`${chipName(chip)} ?? ''`);
     await open(app);
     const focused = `document.activeElement?.closest('.u-mp-row')?.dataset.k ?? null`;

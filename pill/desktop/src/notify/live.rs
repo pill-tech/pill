@@ -191,6 +191,14 @@ impl LinuxLive {
         self.prune_pending();
     }
 
+    /// Every key with a show, on screen or on its way.
+    pub fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.by_key.keys().cloned().chain(self.by_xdg_id.values().map(|s| s.key.clone())).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+
     /// `key` taken back: the ids to close (its show, and any older one).
     pub fn dismiss(&mut self, key: &str) -> Vec<u32> {
         let mut ids = Vec::new();

@@ -1097,6 +1097,9 @@ impl Hub {
             jobs.sweep().await;
             tasks.push(sandbox_links.start_recovering(recovery));
             tasks.push(sandbox_links.reaping());
+            // After it as well: room for a thread waiting is made by putting an
+            // idle one to sleep, never one to be reached again.
+            tasks.push(sandbox_links.admitting());
         }
 
         // Antigravity's account where the hub is told of pill-router's grant

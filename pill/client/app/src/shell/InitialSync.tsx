@@ -1,7 +1,7 @@
 // A newly paired device starts with an empty copy: until what a first screen draws has come, the app is not shown
 // half-drawn (an empty column, "Set up Pill" over a workspace that has threads). The first sync's screen covers it
 // instead, in the sign-in page's frame (its lockup in the corner, a calm block in the middle), so pairing runs on
-// into "Connecting to hub", then "Syncing workspace", then the app, whole. The app and its worker run under it all the
+// into "Connecting", then "Syncing workspace", then the app, whole. The app and its worker run under it all the
 // while. Every state can be put up by hand (`showSyncState`, `__pill.showSync`) for the tests and the lint.
 //
 // The rest of a sync goes on behind the app in the chrome it already has (waves/active #19262, `header_chrome`), said
@@ -21,8 +21,11 @@ import { mode } from "../theme";
 import { LOCKUP } from "../ui";
 import { retryLine, showSyncState, useSync } from "./hub";
 import type { SyncState } from "./hub";
-import { inDesktop, lineNote, signInAgain, syncDetail, syncPercent, syncStage } from "./link";
+import { hubIsThisComputer, lineNote, signInAgain, syncDetail, syncPercent, syncStage } from "./link";
 import { getPlatform } from "../platform";
+import { DisconnectOther } from "./DisconnectOther";
+import { otherKnown, otherNow } from "./OtherName";
+import { desktopMode } from "./workspace";
 import { sidebarOff } from "./SidebarResize";
 import { hubUpdating } from "./Updating";
 import "./sync.css";
@@ -59,10 +62,14 @@ function Track(props: { pct: number | null; label: string; class: string; detail
  * forget a pairing that is fine.
  */
 export function InitialSyncGate(props: { sync: Accessor<SyncState> }): JSX.Element {
-  const stage = () => syncStage(props.sync().progress, props.sync().down, props.sync().updating);
+  const stage = () => syncStage(props.sync().progress, props.sync().down, props.sync().updating, chooses() && otherKnown() ? otherNow() : "");
   const pct = () => (props.sync().updating ? null : syncPercent(props.sync().progress));
   const detail = () => (props.sync().updating ? "" : syncDetail(props.sync().progress, props.sync().slow));
-  const web = () => props.sync().asWeb || !inDesktop(location.origin, window);
+  // The way out where the other device never answered: in the desktop app, to choosing which one, asked first (that
+  // device may only be asleep, and the pairing still holds); elsewhere, to the sign-in page. None where the Pill is this computer's own.
+  const chooses = () => desktopMode() === "connected";
+  const [leaving, setLeaving] = createSignal(false);
+  const web = () => !chooses() && (props.sync().asWeb || !hubIsThisComputer());
   return (
     <Show when={props.sync().gate}>
       <div
@@ -89,6 +96,11 @@ export function InitialSyncGate(props: { sync: Accessor<SyncState> }): JSX.Eleme
                     Sign in again
                   </button>
                 </Show>
+                <Show when={chooses()}>
+                  <button type="button" class="btn" onClick={() => setLeaving(true)}>
+                    Choose again
+                  </button>
+                </Show>
               </div>
             }
           >
@@ -96,6 +108,9 @@ export function InitialSyncGate(props: { sync: Accessor<SyncState> }): JSX.Eleme
             <p class="isgd num">{detail()}</p>
           </Show>
         </div>
+        <Show when={chooses()}>
+          <DisconnectOther open={leaving()} onClose={() => setLeaving(false)} />
+        </Show>
       </div>
     </Show>
   );

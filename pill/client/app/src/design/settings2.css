@@ -151,7 +151,7 @@
   min-width: 0;
 }
 .us-col > * + .us-sec {
-  margin-top: 32px;
+  margin-top: var(--u-gap-sec, 32px);
 }
 .us-col > .us-lead + .us-sec {
   margin-top: 20px;
@@ -160,10 +160,10 @@
    project's Integrations and Places) keeps the column's rhythm too, never butting the one above it. */
 .us-col > * + .sec,
 .pjc > * + .sec {
-  margin-top: 32px;
+  margin-top: var(--u-gap-sec, 32px);
 }
 html[data-u-at="phone"] :is(.us-col, .pjc) > * + .sec {
-  margin-top: 28px;
+  margin-top: var(--u-gap-sec, 28px);
 }
 .us-sec-h {
   display: flex;

@@ -1,4 +1,5 @@
-// Pulled from newapp-design/.taste-skill/b16a/pierre/pill-theme.mjs (board 16a, round 40). Do not edit here: change it there and copy again.
+// From newapp-design/.taste-skill/b16a/pierre/pill-theme.mjs (board 16a, round 40), and since the Appearance choices the
+// app's own: `buildPierreTheme` makes the same theme of any palette (src/appearance/palettes.ts).
 // pill.dev's theme for Pierre's libraries (round 40, owner 22 Nov: "use these as primitives").
 // One file, no imports, so the client loads the same theme the boards render with:
 //   import { pillInk, pillPaper, pillThemes } from './pill-theme.mjs';
@@ -48,10 +49,19 @@ const ROLES = {
 };
 const BOLD = ['keyword', 'keyword.directive', 'keyword.important', 'at_keyword', 'markup.heading', 'markup.bold', 'emphasis.strong'];
 
-function zed(type, p) {
+// In a hued palette (a VS Code theme's) keywords carry the hue: they take `key`, at the text's weight, and what they
+// leave it (properties, attributes, a JSON key) takes `name`; a tag stays `key`. Pill's own are quiet: bold words.
+const KEYWORDS = ['keyword', 'keyword.directive', 'keyword.important', 'at_keyword'];
+const TAGS = ['tag', 'tag.component', 'tag.css', 'tag.jsx', 'tag_name'];
+
+function zed(type, p, hued = false) {
   const syntax = {};
   for (const [role, keys] of Object.entries(ROLES)) for (const k of keys) syntax[k] = { color: p[role] };
   for (const k of BOLD) syntax[k] = { color: p.fg, font_weight: 600 };
+  if (hued) {
+    for (const k of ROLES.key) if (!TAGS.includes(k)) syntax[k] = { color: p.name };
+    for (const k of KEYWORDS) syntax[k] = { color: p.key, font_weight: 400 };
+  }
   for (const k of ['comment', 'comment.doc', 'markup.italic', 'emphasis']) syntax[k] = { ...(syntax[k] || { color: p.fg }), font_style: 'italic' };
   syntax['diff.plus'] = { color: p.added };
   syntax['diff.minus'] = { color: p.deleted };
@@ -79,10 +89,16 @@ const SCOPES = {
   name: ['entity.name.function', 'support.function', 'entity.name.type', 'entity.name.class', 'support.type', 'support.class',
     'entity.other.inherited-class', 'meta.decorator'],
 };
-function textmate(type, p) {
+const TAG_SCOPES = ['entity.name.tag', 'entity.name.tag.yaml'];
+function textmate(type, p, hued = false) {
   const settings = [{ settings: { foreground: p.fg, background: p.bg } }];
   for (const [role, scope] of Object.entries(SCOPES)) settings.push({ scope, settings: { foreground: p[role] } });
   settings.push({ scope: ['keyword', 'storage', 'storage.type', 'storage.modifier', 'markup.heading', 'markup.bold'], settings: { foreground: p.fg, fontStyle: 'bold' } });
+  if (hued) {
+    settings.push({ scope: SCOPES.key.filter((s) => !TAG_SCOPES.includes(s)), settings: { foreground: p.name } });
+    settings.push({ scope: ['keyword', 'storage', 'storage.type', 'storage.modifier'], settings: { foreground: p.key, fontStyle: '' } });
+    settings.push({ scope: ['keyword.operator'], settings: { foreground: p.muted } });
+  }
   settings.push({ scope: ['comment', 'markup.italic'], settings: { foreground: p.muted, fontStyle: 'italic' } });
   settings.push({ scope: ['markup.inserted'], settings: { foreground: p.added } });
   settings.push({ scope: ['markup.deleted'], settings: { foreground: p.deleted } });
@@ -106,15 +122,29 @@ function workbench(p) {
   };
 }
 
-function diffsTheme(type) {
-  const p = PAL[type];
-  return { name: type === 'dark' ? 'pill-ink' : 'pill-paper', type, fg: p.fg, bg: p.bg, colors: workbench(p), zed: zed(type, p), textmate: textmate(type, p) };
+function diffsTheme(type, p = PAL[type], hued = false, name = type === 'dark' ? 'pill-ink' : 'pill-paper') {
+  return { name, type, fg: p.fg, bg: p.bg, colors: workbench(p), zed: zed(type, p, hued), textmate: { ...textmate(type, p, hued), name } };
 }
 
 export const pillInk = diffsTheme('dark');
 export const pillPaper = diffsTheme('light');
 export const pillThemes = { dark: pillInk, light: pillPaper };
 export const PALETTE = PAL;
+
+/** A palette's mode by this file's own names. */
+const pal = (palette, type) => {
+  const m = palette[type];
+  return { bg: m.panel, fg: m.text, muted: m.text_muted, key: m.key, string: m.string, number: m.number, name: m.name, added: m.added, deleted: m.deleted, modified: m.modified, renamed: m.renamed, hover: m.control, line: m.line };
+};
+
+/**
+ * Pierre's theme for one mode of a palette (`src/appearance/types.ts`): diffs, highlights, words and trees draw from it.
+ * `name`: what diffs is given it by, one for each palette. Pill Default's are the two above, to the letter.
+ */
+export function buildPierreTheme(palette, type, name) {
+  if (palette.id === 'pill') return type === 'dark' ? pillInk : pillPaper;
+  return diffsTheme(type, pal(palette, type), palette.style === 'hued', name ?? `pill-${type === 'dark' ? 'ink' : 'paper'}-${palette.id}`);
+}
 
 // Trees' own icon hues, remapped so no file icon is orange (Signal is the logo's), each a palette hue that reads on
 // both grounds; set on the tree's host with the theme's styles.
@@ -135,3 +165,16 @@ export const PILL_TREE_VARS = {
   '--trees-file-icon-vermilion': 'light-dark(#B42D4B, #EB5A78)',
   '--trees-file-icon-cyan': 'light-dark(#185D58, #86C7C0)',
 };
+
+/** The same for a palette: its own hues, orange none of them. */
+export function treeVars(palette) {
+  if (palette.id === 'pill') return PILL_TREE_VARS;
+  const of = (k) => `light-dark(${palette.light[k]}, ${palette.dark[k]})`;
+  const [red, yellow, green, teal, blue, gray] = ['deleted', 'renamed', 'added', 'name', 'modified', 'text_muted'].map(of);
+  return {
+    '--trees-icon-orange': yellow, '--trees-icon-vermilion': red, '--trees-icon-red': red, '--trees-icon-yellow': yellow,
+    '--trees-icon-green': green, '--trees-icon-teal': teal, '--trees-icon-cyan': teal, '--trees-icon-blue': blue,
+    '--trees-icon-indigo': blue, '--trees-icon-purple': blue, '--trees-icon-mauve': gray, '--trees-icon-pink': red,
+    '--trees-icon-gray': gray, '--trees-file-icon-vermilion': red, '--trees-file-icon-cyan': teal,
+  };
+}

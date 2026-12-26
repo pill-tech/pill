@@ -1478,8 +1478,29 @@ function findingsReply(t, member) {
   ];
 }
 
+/**
+ * For the pictures of a reply's chips (test/inbox-copy-id-chips.test.mjs): asked of an ask and a notice named in the
+ * message, the agent names both back as agents do, an ID in backticks, in a paragraph and in a list.
+ */
+export const CHIPS_ASK = "What do you need from me on";
+
+function chipsReply(t, member) {
+  const [ask] = t.match(/\bask_[0-9A-HJKMNP-TV-Z]{26}\b/) ?? [];
+  const [notice] = t.match(/\bntc_[0-9A-HJKMNP-TV-Z]{26}\b/) ?? [];
+  if (!ask || !notice) return null;
+  return [
+    { kind: "message", from: { kind: "member", member }, text: t },
+    { kind: "action", label: "Checked the Inbox", state: "done" },
+    { kind: "text", text: `Your yes or no: \`${ask}\` holds the release until you answer.\n\n- \`${notice}\` is done, and every check passed\n- Nothing else waits on you` },
+  ];
+}
+
 export function reply(text, member) {
   const t = String(text ?? "");
+  if (t.startsWith(CHIPS_ASK)) {
+    const named = chipsReply(t, member);
+    if (named) return named;
+  }
   if (FINDINGS_ASKS.includes(t)) return findingsReply(t, member);
   if (t.includes(CANVAS_ASK)) return canvasReply(t, member);
   if (t.startsWith(VIEW_ASK)) return viewReply(t, member);

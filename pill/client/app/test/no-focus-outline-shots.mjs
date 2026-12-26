@@ -1,6 +1,6 @@
 // Pictures of the app with the focus on things and no focus outline drawn (waves/active #14745), for the UI Quality
-// Gate's look by eye: the project's "..." menu opened by a click (Agent Activity holding the focus), the composer
-// focused, a button reached by Tab, and a Settings field focused, at the desktop (1440x900, a mouse), a tablet
+// Gate's look by eye: the project's "..." menu opened by a click (its first item holding the focus: Overview, or on a
+// phone Agent Activity), the composer focused, a button reached by Tab, and a Settings field focused, at the desktop (1440x900, a mouse), a tablet
 // (834x1194, a finger) and a phone (390x844, a finger, its Dock), each in Ink (Dark) and Paper (Light). Not a test.
 // CHROME=… node test/no-focus-outline-shots.mjs <folder>
 
@@ -76,7 +76,7 @@ for (const [view, width, height, finger] of VIEWS) {
     for (const m of ["ink", "paper"]) {
       const tag = (s) => `${view}-${m === "ink" ? "dark" : "light"}-${s}`;
 
-      // The project's "..." menu, opened by a click or a tap: its first item, Agent Activity, takes the focus.
+      // The project's "..." menu, opened by a click or a tap: its first item (Overview; a phone's, Agent Activity) takes the focus.
       await attempt(tag("project-menu"), async () => {
         await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
         const trigger = `document.querySelector('.pj [data-slot=menu-trigger]')`;
@@ -85,7 +85,7 @@ for (const [view, width, height, finger] of VIEWS) {
         await press(app, trigger, finger);
         await app.until(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].some((i) => i.textContent.trim() === 'Agent Activity')`, 5_000);
         await shoot(app, tag("project-menu"), "(opened by a click/tap)");
-        // The keyboard on Agent Activity: what a menu opened from the keyboard shows.
+        // The keyboard on Overview: what a menu opened from the keyboard shows.
         if (!finger) {
           await key(app, "Escape", "Escape", 27);
           await app.until(`!document.querySelector('[data-slot=menu-content]:popover-open')`, 3_000);

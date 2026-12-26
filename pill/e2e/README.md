@@ -286,8 +286,10 @@ run it on an `xlarge` sandbox. More finish sooner, but what a crowded machine
 draws late can read as a breach. Every built-in must be in the reports exactly
 once: once in Tier 1, once in each cell and phase of Tier 2. A gap is a
 `harness_crash`, never waived, whatever a tier's own exit says. Tier 2's report
-says how long each challenge took to show; a `challenge-missing` names the
-opening that missed, with a picture of it.
+says how long each challenge took to show; a `challenge-missing` names every
+opening that missed, cell by cell, with a picture of it. Sign-in options that do
+not load are tried again from the sheet, as a person would (an `options-retried`
+note); ones that never do are an `options-not-loaded`, a P1.
 
 When every change is inside built-ins' own folders (or is a document the
 programs never read), only those are tried, with any that sign in with them or

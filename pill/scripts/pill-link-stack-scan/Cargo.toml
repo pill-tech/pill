@@ -1,0 +1,24 @@
+[package]
+name = "pill-link-stack-scan"
+description = "Looks for key material pill-link-crypto leaves on the stack. See README.md."
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Its own workspace: it reads the stack, which takes `unsafe`, and nothing
+# ships it.
+[workspace]
+
+[dependencies]
+pill-link-crypto = { path = "../../vendor/pill-link/crates/crypto" }
+# What src/channel.rs of that crate needs: it is compiled in here again, to
+# reach what the crate keeps to itself. As in the crate's own Cargo.toml.
+pill-link-protocol = { path = "../../vendor/pill-link/crates/protocol" }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+chacha20poly1305 = "0.10.1"
+zeroize = "1.9"
+# To work out what to look for.
+hkdf = "0.12.4"
+sha2 = { version = "0.10.9", features = ["compress"] }
+x25519-dalek = { version = "2.0.1", features = ["static_secrets", "zeroize"] }

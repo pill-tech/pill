@@ -638,10 +638,10 @@ test("S5: Started by in words, never an id or origin.why", async () => {
   assert.equal(a.titleOf({ title: "  " }), "Untitled discussion");
 });
 
-test("S5: wiring: the menu's first item, the address, Pin with its toast, the table and the two-line rows", () => {
+test("S5: wiring: the menu's first item after Overview, the address, Pin with its toast, the table and the two-line rows", () => {
   const sb = source("shell/Sidebar.tsx");
   const menu = sb.slice(sb.indexOf("<MenuContent", sb.indexOf("function ProjectHead(")));
-  assert.match(menu, /^<MenuContent[^>]*>\s*\{\/\*[\s\S]*?\*\/\}\s*<MenuItem class="mi" value="agent-discussions">\s*Agent Activity/, "first in the project's menu");
+  assert.match(menu, /^<MenuContent[^>]*>\s*\{\/\*[^*]*\*\/\}\s*<Show when=\{!phone\(\)\}>\s*<MenuItem class="mi" value="overview">\s*Overview\s*<\/MenuItem>\s*<\/Show>\s*\{\/\*[^*]*\*\/\}\s*<MenuItem class="mi" value="agent-discussions">\s*Agent Activity/, "after Overview alone in the project's menu, so first on a phone");
   assert.equal((sb.match(/value="agent-discussions"/g) ?? []).length, 1, "once");
   const tsx = source("agents/AgentDiscussions.tsx");
   assert.match(tsx, /send\("thread\.pin", \{ thread: props\.id, on: next \}\)/, "Pin sends thread.pin");

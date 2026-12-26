@@ -77,7 +77,7 @@ use pill_proto::cards::{
     CARD_TEXT_MOST, CARD_TITLE_MOST,
 };
 use pill_proto::wire::ToolSpec;
-use pill_proto::{Actor, AskId, AttachmentId, CardId, Cause, Event, EventKind, IdGen, Member, Millis, Output, Project, ProjectId, RowKind, RowRef, Thread, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{Actor, AskId, AttachmentId, CardId, Cause, Event, EventKind, IdGen, Member, Millis, Output, Project, ProjectId, RowKind, RowRef, Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY};
 use pill_record::{SqliteStore, StoreError};
 use serde_json::{json, Value};
 use sha2::Digest as _;
@@ -239,6 +239,13 @@ const ACTIONS_TAIL_ROOM: usize = 240;
 /// The most bytes one card's files may take together.
 pub const CARD_FILES_MOST: u64 = 128 << 20;
 
+/// A running hub's answer to a public request, as the relay asks it, for a
+/// test with no relay.
+#[doc(hidden)]
+pub async fn serve(way: &WayIn, req: CardRequest) -> Result<CardResponse, String> {
+    Ok(way.cards()?.serve(req).await)
+}
+
 /// The hub's cards.
 pub struct Cards {
     store: Arc<Store>,
@@ -255,6 +262,9 @@ pub struct Cards {
     clock: Arc<dyn Clock>,
     actions: mpsc::Sender<CardAction>,
     waiting: Mutex<Option<mpsc::Receiver<CardAction>>>,
+    /// The hub whose threads the actions go to ([`Cards::hears`]): none for
+    /// cards opened on their own.
+    way: std::sync::OnceLock<std::sync::Weak<WayIn>>,
     /// One writer per card at a time: a change reads, decides and writes
     /// while holding its card's lock.
     locks: Mutex<HashMap<CardId, Arc<tokio::sync::Mutex<()>>>>,
@@ -289,6 +299,7 @@ impl Cards {
             clock,
             actions,
             waiting: Mutex::new(Some(waiting)),
+            way: std::sync::OnceLock::new(),
             locks: Mutex::default(),
             approving: tokio::sync::Mutex::default(),
             io: Arc::new(tokio::sync::Semaphore::new(IO_AT_ONCE)),
@@ -432,6 +443,17 @@ impl Cards {
     /// The actions cards take, once: whoever delivers them takes it.
     pub fn take_actions(&self) -> Option<mpsc::Receiver<CardAction>> {
         self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    /// Whether `thread` still takes a card's actions: it is there, and not
+    /// archived. The record refuses the hub's word to an archived thread
+    /// (only the member brings one back), and that is after the page was
+    /// answered, so it is asked first. One archived in the seconds an action
+    /// is gathered for still loses it, as logged.
+    pub(crate) async fn hears(&self, thread: Option<&ThreadId>) -> Result<bool, String> {
+        let (Some(way), Some(thread)) = (self.way.get().and_then(std::sync::Weak::upgrade), thread.cloned()) else { return Ok(true) };
+        let row = way.record.read(move |store| store.find::<Thread>(thread.as_str())).await.map_err(|err| err.to_string())?;
+        Ok(row.is_some_and(|row| row.state != ThreadState::Archived))
     }
 
     /// Hands an interactive card's action on to its thread.
@@ -631,6 +653,9 @@ impl WayIn {
         let blobs_most = blobs_most_of(std::env::var("PILL_CARDS_BLOBS_MIB").ok().as_deref());
         let cards = Arc::new(Cards::open(&self.data.join("cards"), Some(&*seed), Some(hub_id), self.clock.clone())?.with_cards_origin(origin).with_cards_on_relay(on_relay).with_blobs_most(blobs_most));
         let kept = self.cards.get_or_init(|| cards).clone();
+        if let Some(me) = self.me.get() {
+            let _ = kept.way.set(me.clone());
+        }
         if let (Some(actions), Some(me), Ok(runtime)) = (kept.take_actions(), self.me.get().cloned(), tokio::runtime::Handle::try_current()) {
             runtime.spawn(deliver_actions(actions, move |thread, text| {
                 let me = me.clone();
@@ -1337,7 +1362,8 @@ fn read_capped(path: &Path, most: u64) -> Result<Vec<u8>, String> {
 
 /// Whether a payload holds what it needs: titles and texts to their
 /// lengths, structured data to its size, and for an interactive card or
-/// a site its page.
+/// a site its page. An `action_schema` is compiled and tried on each of the
+/// `actions`: bounded, but work, so run off the runtime ([`Cards::blocking`]).
 fn payload_ok(payload: &CardPayload) -> Result<(), String> {
     title_ok(payload.title())?;
     match payload {
@@ -1458,6 +1484,9 @@ struct Terms<'a> {
     /// The card's link is out and live now. Shown to the member, never in
     /// the digest: the same terms, approved, are the same link.
     already_public: bool,
+    /// The link keeps the end it has: not put out by this, nor given
+    /// another. Its time left runs on while the ask waits.
+    keeps_expiry: bool,
 }
 
 impl Terms<'_> {
@@ -1500,14 +1529,64 @@ impl SameCard {
     }
 }
 
+/// The days a link has left, to the nearest one: none once it has ended.
+fn days_left(at: Millis, now: Millis) -> i64 {
+    ((at.saturating_sub(now) as f64 / 86_400_000.0).round() as i64).max(0)
+}
+
+/// The whole hours a link has left where its days would say none: under
+/// twelve hours, 0 in its last one, -1 once it has ended (from the very
+/// moment, as [`Card::status`] has it).
+fn hours_left(at: Millis, now: Millis) -> Option<i64> {
+    match at.saturating_sub(now) {
+        ..=0 => Some(-1),
+        left => (left < 43_200_000).then_some(left / 3_600_000),
+    }
+}
+
+/// When a link ends, in the ask's words.
+fn expiry_words(expires: Option<Millis>, now: Millis) -> String {
+    let Some(at) = expires else { return "never expires".into() };
+    match (hours_left(at, now), days_left(at, now)) {
+        (Some(..0), _) => "has expired".into(),
+        (Some(0), _) => "expires in under 1 hour".into(),
+        (Some(1), _) => "expires in 1 hour".into(),
+        (Some(h), _) => format!("expires in {h} hours"),
+        (None, 1) => "expires in 1 day".into(),
+        (None, d) => format!("expires in {d} days"),
+    }
+}
+
+/// The terms an approval ask asked about, as the app is told them now
+/// (`cards.approval`): what was asked, but whether the card's link is out,
+/// and the time left on an end the link keeps, as its card stands
+/// (`card`: the one the ask is about). With none, a card still to be made or
+/// an ask kept before its card was, as it was asked.
+fn terms_now(asked: store::AskedTerms, card: Option<&Card>, now: Millis) -> Value {
+    let mut asked = asked;
+    if let Some(card) = card {
+        asked.already_public = link_is_out(card, now);
+    }
+    let ends = card.filter(|_| asked.keeps_expiry).map(|card| card.expires_at);
+    if let Some(at) = ends {
+        asked.expires_in_days = at.map(|at| days_left(at, now));
+    }
+    let mut said = json!(asked);
+    if let Some(hours) = ends.flatten().and_then(|at| hours_left(at, now)) {
+        said["expires_in_hours"] = json!(hours);
+    }
+    said
+}
+
+/// Whether anyone can open the card's link now. One past its expiry answers
+/// nobody: put out again, never "already" public.
+fn link_is_out(card: &Card, now: Millis) -> bool {
+    card.visibility == CardVisibility::PublicLink && card.status(now) == CardStatus::Active
+}
+
 /// The approval ask for a share.
 fn approval_ask(caller: &Caller, terms: &Terms<'_>, expires: Option<Millis>, now: Millis) -> Value {
-    let days = expires.map(|at| ((at - now) as f64 / 86_400_000.0).round() as i64);
-    let expiry = match days {
-        Some(1) => "expires in 1 day".to_owned(),
-        Some(d) => format!("expires in {d} days"),
-        None => "never expires".to_owned(),
-    };
+    let expiry = expiry_words(expires, now);
     let scope = if caller.project.is_some() { "in this project" } else { "from your Assistant" };
     let out = terms.already_public;
     let option = |id: &str, label: &str, consequence: &str| ChoiceOption { id: id.into(), label: label.into(), consequence: consequence.into(), blocks: Vec::new() };
@@ -1835,11 +1914,12 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
     let asked = store::AskedTerms {
         title: terms.title.to_owned(),
         kind: terms.kind.to_owned(),
-        expires_in_days: expires.map(|at| ((at - now) as f64 / 86_400_000.0).round() as i64),
+        expires_in_days: expires.map(|at| days_left(at, now)),
         password: terms.password_by,
         replaces_yours: terms.replaces_yours,
         preview_hidden: terms.og == CardOgMode::Minimal || terms.password_by.is_some(),
         already_public: terms.already_public,
+        keeps_expiry: terms.keeps_expiry,
     };
     let about = CardId::parse(terms.target).ok();
     cards.blocking(move |store| store.record_approval(&id, &thread, &digest, &asked, about.as_ref(), same_card.content.as_deref(), now)).await??;
@@ -2212,6 +2292,9 @@ const MEMBERS_PASSWORD_NOTE: &str = "The member set this link's password when ap
 const KEPT_IN_NOTE: &str = "The member chose to keep it in Pill: its public link is off, and it is in-app only now.";
 /// Said beside a card whose yes was changed or taken back as it was made.
 const TAKEN_BACK_NOTE: &str = "The member took that yes back as the card was made: its public link is off, and it is in-app only now.";
+/// Said beside an interactive card as its public link is made, while it
+/// declares no `actions`: its page looks right, and nothing it sends arrives.
+const NO_ACTIONS_NOTE: &str = "Its public page sends you nothing: the card declares no `actions`. To take some, name them with `card_update`'s `actions`.";
 /// Said beside a card whose link opened while an ask for it still waited.
 const WITHDRAWN_NOTE: &str = "The ask still waiting for this same share was withdrawn: its link is out without it. Ask anything else it asked again.";
 
@@ -2237,7 +2320,10 @@ fn show_hint(id: &CardId) -> String {
 /// sends name it by, and its bubble's words; and, only with cards on
 /// (`cards_enabled`, [`WayIn::cards_enabled`]), how to place it (`show`): with them off
 /// nothing draws one, so the token would stay in the words as it is.
-fn made_answer(card: &Card, base: Option<&str>, now: Millis, drawn: Option<&Drawn>, notes: &[Option<&str>], cards_enabled: bool) -> String {
+///
+/// `opened`: this call made its public link, so what that link does without
+/// is said ([`NO_ACTIONS_NOTE`]), once and not at each change after.
+fn made_answer(card: &Card, base: Option<&str>, now: Millis, drawn: Option<&Drawn>, notes: &[Option<&str>], opened: bool, cards_enabled: bool) -> String {
     let view = card.view(now, base);
     let reference = CardRef { card: card.id.clone(), version: card.version, url: view.url.clone() };
     let bubble = drawn.and_then(|d| card_layout(&CardText { caption: Some(d.caption.clone()), subcaption: Some(d.subcaption.clone()).filter(|s| !s.is_empty()), summary: d.summary.clone(), ..CardText::default() }));
@@ -2248,8 +2334,10 @@ fn made_answer(card: &Card, base: Option<&str>, now: Millis, drawn: Option<&Draw
     if let Some(bubble) = bubble {
         out["bubble"] = json!({ "caption": bubble.caption, "subcaption": bubble.subcaption, "summary": bubble.summary });
     }
-    let off = (card.visibility == CardVisibility::PublicLink && base.is_none()).then_some(NO_ORIGIN_NOTE);
-    let said: Vec<&str> = notes.iter().copied().flatten().chain(off).collect();
+    let public = card.visibility == CardVisibility::PublicLink;
+    let off = (public && base.is_none()).then_some(NO_ORIGIN_NOTE);
+    let quiet = (public && opened && matches!(&card.payload, CardPayload::InteractiveHtml { actions, .. } if actions.is_empty())).then_some(NO_ACTIONS_NOTE);
+    let said: Vec<&str> = notes.iter().copied().flatten().chain(quiet).chain(off).collect();
     if !said.is_empty() {
         out["note"] = json!(said.join(" "));
     }
@@ -2308,7 +2396,7 @@ async fn run(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> Result
 
 async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: CardCreate, now: Millis, base: Option<&str>) -> Result<String, String> {
     let (payload, given) = payload_of(&a)?;
-    payload_ok(&payload)?;
+    let payload = cards.blocking(move |_| payload_ok(&payload).map(|()| payload)).await??;
     if let Some(p) = &a.password {
         secret::password_ok(p)?;
     }
@@ -2329,7 +2417,7 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
     let mut members_password = None;
     if visibility == CardVisibility::PublicLink {
         let kind = payload.subkind().unwrap_or(payload.kind());
-        let terms = Terms { target: "new", title: payload.title(), kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by: a.password.as_ref().map(|_| PasswordBy::Agent), replaces_yours: false, og: og_mode, already_public: false };
+        let terms = Terms { target: "new", title: payload.title(), kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by: a.password.as_ref().map(|_| PasswordBy::Agent), replaces_yours: false, og: og_mode, already_public: false, keeps_expiry: false };
         let (shown, html) = (payload.clone(), a.html.clone());
         let content = cards.blocking(move |_| content_digest(&shown, html.as_deref())).await??;
         // A link that never expires needs the member's own word or his
@@ -2415,11 +2503,28 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
     if let (true, Some(ask)) = (always, &approval) {
         Box::pin(keep_always(way, caller.project.as_ref(), ask)).await;
     }
-    Ok(made_answer(&kept, base, now, Some(&drawn), &[note, withdrew, waits.as_deref()], way.cards_enabled()))
+    Ok(made_answer(&kept, base, now, Some(&drawn), &[note, withdrew, waits.as_deref()], true, way.cards_enabled()))
 }
 
 /// Whether an update loosens a public card: its password taken off, its
 /// preview shown again, its expiry dropped or pushed later.
+///
+/// Those are what the member's yes is given for ([`Terms`]): who can open
+/// the link, for how long, and what it shows unopened. What the page holds
+/// is not, so changing `actions` or `action_schema` is no loosening, as
+/// changing `html` is none:
+///
+/// - A card made public with `actions` is asked about in the same words as
+///   one with none, so an ask for adding them later would name nothing new.
+/// - They let whoever has the link do one thing: queue the card's thread a
+///   message, rate-limited, fenced as untrusted, on nobody's word
+///   ([`actions_message`], `tell_thread`). It opens no gate of the member's.
+/// - Blanket approval never covers a loosening, and a contact's conversation
+///   can raise no ask: a card from before `actions` were declared could then
+///   not be mended there, only made anew, where nothing more is asked.
+///
+/// Were the member's yes to cover actions, `Terms` and its ask must say so
+/// first, for a new card and a changed one alike.
 fn loosens(card: &Card, a: &CardUpdate, new_expiry: Option<Option<Millis>>) -> bool {
     // Judged by the link after the change: one taken in loosens nothing.
     if card.visibility != CardVisibility::PublicLink || a.visibility == Some(CardVisibility::InAppOnly) {
@@ -2536,7 +2641,7 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
             given.og_attachment = a.og_attachment.clone();
         }
     }
-    payload_ok(&card.payload)?;
+    let mut card = cards.blocking(move |_| payload_ok(&card.payload).map(|()| card)).await??;
     if let Some(p) = &a.password {
         secret::password_ok(p)?;
     }
@@ -2578,9 +2683,8 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
         } else {
             None
         };
-        // One past its expiry answers nobody: put out again, never "already".
-        let already_public = card.visibility == CardVisibility::PublicLink && card.status(now) == CardStatus::Active;
-        let terms = Terms { target: &target, title: card.payload.title(), kind: &kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by, replaces_yours, og: og_after, already_public };
+        let already_public = link_is_out(&card, now);
+        let terms = Terms { target: &target, title: card.payload.title(), kind: &kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by, replaces_yours, og: og_after, already_public, keeps_expiry: !publishing && new_expiry.is_none() };
         let expires = new_expiry.unwrap_or(if publishing { expiry_of(None, false, CardVisibility::PublicLink, now)? } else { card.expires_at });
         // Loosening a link that is out, or dropping its expiry, needs the
         // member's word or answer; blanket approval covers a new link alone,
@@ -2695,7 +2799,7 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
     }
     // Wherever it went out as a native app card, it changes in place.
     channel::push_live(way, &kept.id);
-    Ok(made_answer(&kept, base, now, Some(&drawn), &[note, withdrew, waits.as_deref()], way.cards_enabled()))
+    Ok(made_answer(&kept, base, now, Some(&drawn), &[note, withdrew, waits.as_deref()], publishing, way.cards_enabled()))
 }
 
 /// Whether a preview's kind takes a source: inline data only for data and

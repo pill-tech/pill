@@ -256,7 +256,7 @@ test("a pop-out's Ask and Deliverable have no way out of themselves; their links
   assert.match(page, /copyText\(shareableHref\(location\.href\)\)/);
   assert.match(page, /url\.searchParams\.delete\("popout"\);/);
   // Every menu's Open in new window says its shortcut.
-  assert.match(read("../asks/DismissAsk.tsx"), /<span>Open in new window<\/span>\s*<span class="mt num">\{popoutShortcutLabel\(\)\}<\/span>/);
+  assert.match(read("../asks/DismissAsk.tsx"), /<span class="u-menu-l">Open in new window<\/span>\s*<span class="mt num">\{popoutShortcutLabel\(\)\}<\/span>/);
   // A thread's sheet pops out into its own project: every list hands it over.
   const settle = read("./settle.tsx");
   assert.match(settle, /threadPopoutTarget\(props\.id, props\.project \?\? null, props\.name\)/);

@@ -34,13 +34,13 @@ let drawn = 0;
 export interface ComputerUsePartProps {
   ask: Row;
   part: Row;
-  /** Inside a card (a thread's, the Inbox's): its own row's way out (Discuss, Dismiss) beside Not now. */
+  /** Inside a card (a thread's, the Inbox's): its own row's way out (Open thread, Dismiss) beside Not now. */
   inline?: boolean;
   /** The part's heading level; false when the page draws it already. */
   heading?: "h3" | "h4" | false;
   /** Answerable here now: the member's, open, nothing settling. Not: the panel is read only. */
   live: boolean;
-  /** What ends the card's row (Discuss, Dismiss). */
+  /** What ends the card's row (Open thread, Dismiss). */
   trail?: JSX.Element;
   /** The ask's hold: false keeps a press from sending (an update to look at, a press too soon). */
   beforeSend?: BeforeSend;

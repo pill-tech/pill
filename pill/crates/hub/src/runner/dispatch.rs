@@ -7024,6 +7024,36 @@ impl Runner {
         let _ = self.record.hub(id, command).await;
     }
 
+    /// No more cloud sandboxes may be awake, and the thread's running turn
+    /// needs its own: the turn, which nothing took yet, goes back to wait in
+    /// the queue for room, the same turn, its role's room free meanwhile.
+    /// One its sandbox was handed or began, or a watch's probe, fails for
+    /// now as any its sandbox is not ready for.
+    /// `limits`: each one found full, for the line it waits in.
+    pub(super) async fn on_sandbox_full(&mut self, thread: ThreadId, provider: Option<pill_proto::SandboxProviderId>, limits: Vec<Option<pill_proto::SandboxProviderId>>, why: String) {
+        let Some(since) = self.waiting.get(&thread).copied() else { return };
+        let view = self.transcripts.view(&thread).unwrap_or_default();
+        let row = self.thread(&thread).await.filter(|row| row.state == ThreadState::Running);
+        let handed = view.turn_open || row.as_ref().and_then(|row| row.queued.first()).is_some_and(|first| sent_parts(&view.sent).1 == first.id);
+        let turn = row.and_then(|row| row.turn).filter(|_| !handed && self.limit_watch.anchor_of(&thread).is_none());
+        if let (Some(turn), Some(links)) = (turn, self.sandbox_links.clone()) {
+            let id = format!("sandbox-wait:{thread}:{turn}:{since}");
+            let command = Command::HubTurnSandboxWait(pill_proto::command::TurnSandboxWait { thread: thread.clone(), turn, provider });
+            if self.record.hub(id, command).await.is_ok_and(|applied| matches!(applied.output, Output::Queued { .. })) {
+                self.no_longer_waits(&thread);
+                self.sandbox_said.remove(&thread);
+                // Prepared anew once let in, with what heads its queue then.
+                self.prepared_takes.remove(&thread);
+                links.waits_for_room(limits);
+                return;
+            }
+        }
+        // Short of room, never a start that failed: it is tried again as any
+        // that waited is.
+        self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: false });
+        Box::pin(self.on_no_node(thread, since)).await;
+    }
+
     pub(super) async fn on_no_node(&mut self, thread: ThreadId, since: Millis) {
         if self.waiting.get(&thread) != Some(&since) {
             return;

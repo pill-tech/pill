@@ -32,7 +32,9 @@
 .ehh{display:flex;align-items:center;gap:8px;min-width:0;color:var(--text-2)}
 .ehk{flex:none;color:var(--text-2)}
 .ehp{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;color:var(--text-2)}
-.ehp .pic{width:16px;height:16px}
+/* Over the app's 20px picture (`.pd .pic`, `.pd .pic.ltr`). */
+.ehc .ehp .pic{width:16px;height:16px}
+.ehc .ehp .pic.ltr{font-size:10px;line-height:16px}
 .ehpn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ehs{display:inline-flex;align-items:center;gap:5px;flex:none;margin-inline-start:auto;color:var(--text-2);white-space:nowrap}
 .ehs .ic.s{width:14px;height:14px}

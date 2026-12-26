@@ -1,10 +1,10 @@
 // A hub reached at its tailnet address, and the waits on the way (waves/active #30264, #30402; Review 1 P2-4), as a
 // person meets them in the browser:
-// - the sign-in page asking an address: "Connecting…" on Continue, busy, a hairline under it, and no live region muted
+// - the sign-in page asking an address: "Connecting" on Continue, busy, a hairline under it, and no live region muted
 //   by `aria-busy`;
 // - an https page given a plain tailnet address, typed or as a pairing link pasted: the mixed-content fault said as it
 //   is, under the address the link named, with nothing sent to it;
-// - a pairing link at a plain address on the local network: refused as incomplete, with nothing sent to it;
+// - a pairing link at a plain address on the local network: said to work only on the computer it came from, with nothing sent to it;
 // - "Pair a device": the frame while each link is made (the first, a way switched, New link, Try again), a link whose
 //   answer came after its screen went revoked, and the link on screen never;
 // - "Add machine": the frame while a join command is made, and a command overtaken, or answered after the page went,
@@ -91,7 +91,7 @@ async function heldApp(t) {
   return app;
 }
 
-test("the sign-in page: Connecting… while it asks, the mixed-content fault under the address refused, a plain LAN link refused; nothing sent", async (t) => {
+test("the sign-in page: Connecting while it asks, the mixed-content fault under the address refused, a plain LAN link refused; nothing sent", async (t) => {
   const app = await gate(1440, 900);
   try {
     const open = async (origin) => {
@@ -100,7 +100,7 @@ test("the sign-in page: Connecting… while it asks, the mixed-content fault und
       await app.run(RECORD);
     };
 
-    await t.test("Continue says Connecting… and is busy while the address is asked; no live region is busy", async () => {
+    await t.test("Continue says Connecting and is busy while the address is asked; no live region is busy", async () => {
       await open(app.origin);
       // The page is up: every fetch from now on never answers.
       await app.run(`window.fetch = (u) => (window.__asked.push(String(u?.url ?? u)), new Promise(() => {})), true`);
@@ -116,7 +116,7 @@ test("the sign-in page: Connecting… while it asks, the mixed-content fault und
           asked: window.__asked.some((u) => u.includes(${J(TAIL)})),
         };
       })()`);
-      assert.deepEqual(s, { text: "Connecting…", disabled: true, sweep: true, mutedLive: 0, asked: true }, J(s));
+      assert.deepEqual(s, { text: "Connecting", disabled: true, sweep: true, mutedLive: 0, asked: true }, J(s));
     });
 
     await t.test("an https page given the tailnet address: the mixed-content fault, and nothing sent to it", async () => {
@@ -144,11 +144,11 @@ test("the sign-in page: Connecting… while it asks, the mixed-content fault und
       assert.equal(await app.run(`localStorage.getItem('pill.hub')`), null);
     });
 
-    await t.test("a pairing link at a plain address on the local network: refused as incomplete, nothing sent", async () => {
+    await t.test("a pairing link at a plain address on the local network: said to work only where it was made, nothing sent", async () => {
       await open(app.origin);
       await typeAndSubmit(app, ".gate input", `http://192.168.1.20:7420/#k=${KEY}&t=pd_x`);
       await app.until(`!!document.querySelector('#si-e')`, 20_000);
-      assert.equal(await app.run(`document.querySelector('#si-e').textContent`), "This pairing link isn’t complete");
+      assert.equal(await app.run(`document.querySelector('#si-e').textContent`), "This link only works on the computer it came from. There, choose pill.link, then copy the new link.");
       assert.deepEqual(await app.run(askedOf("192.168.1.20")), [], "the token never crosses the network in the clear");
       assert.equal(await app.run(`localStorage.getItem('pill.hub')`), null);
     });

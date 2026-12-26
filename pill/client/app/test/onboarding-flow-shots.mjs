@@ -47,9 +47,10 @@ export async function studio(device, { scale, size, finger, forced, calm } = {})
   if (forced) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: forced }] });
   if (calm) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   else await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_MOTION__ = true" });
-  const load = async (theme, hash = "#/onboarding") => {
+  /** `more`: said in the address too, such as the shell it is opened in (`shell=local`, sampleShell.ts). */
+  const load = async (theme, hash = "#/onboarding", more = "") => {
     await app.send("Page.navigate", { url: "about:blank" });
-    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${theme === "light" ? "paper" : "ink"}&film&capsule=on${hash}` });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${theme === "light" ? "paper" : "ink"}&film&capsule=on${more && `&${more}`}${hash}` });
     await app.until(`typeof __pill !== 'undefined' && !!window.__film && !!document.querySelector('.app.r27')`, 30_000);
     await app.run(`document.fonts.ready.then(() => true)`);
     await app.until(`!!document.querySelector('.ofl-cv[data-on]')`, 40_000);

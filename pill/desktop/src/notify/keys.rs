@@ -72,6 +72,14 @@ impl KeyOps {
         self.evict();
     }
 
+    /// Every key with a show on its way is dismissed.
+    pub fn dismiss_all(&mut self) {
+        let showing: Vec<String> = self.ops.iter().filter(|(_, op)| matches!(op, Op::Show(_))).map(|(key, _)| key.clone()).collect();
+        for key in showing {
+            self.dismiss(&key);
+        }
+    }
+
     /// Whether the show `gen` is still the latest asked of `key`: only then
     /// is it added.
     pub fn is_current(&self, key: &str, gen: u64) -> bool {

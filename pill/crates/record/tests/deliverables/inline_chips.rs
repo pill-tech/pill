@@ -377,3 +377,172 @@ fn a_message_of_inline_chips_or_files_alone_keeps_its_list_line() {
     let text = last(&w, &to).text;
     assert!(text.starts_with(&format!("Attached:\n- The file \u{201C}notes.pdf\u{201D} ({NOTES}), application/pdf, goes with this message.\n\n```pill-attached\n")), "{text}");
 }
+
+fn notice(w: &mut World, by: Actor, project: Option<&ProjectId>, about: Option<&ThreadId>, text: &str) -> NoticeId {
+    let post: NoticePost = serde_json::from_value(serde_json::json!({ "text": text, "project": project, "thread": about, "links": [{ "url": "https://example.com/notes", "title": "The notes" }] })).unwrap();
+    made(&w.ok(by, Command::NoticePost(post)))
+}
+
+/// The owner's assistant thread, by an iMessage channel the assistant
+/// answers on: its id.
+fn owners_assistant(w: &mut World) -> ThreadId {
+    const SENDBLUE: &str = "dev.pill.sendblue";
+    let plugin = PluginInstall {
+        id: SENDBLUE.into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:9009".into(),
+        source: PluginSource::BuiltIn,
+        package: format!("/hub/plugins/{SENDBLUE}"),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..PluginOffers::default() },
+    };
+    w.hub(Command::HubPluginBuiltIn(plugin)).unwrap();
+    w.ok(
+        w.member(),
+        Command::ChannelAdd(ChannelAdd {
+            name: "imessage".into(),
+            plugin: Some(SENDBLUE.into()),
+            assistant: true,
+            member_address: Some(ChannelAddress { kind: "phone".into(), address: "+15550100".into() }),
+            ..ChannelAdd::default()
+        }),
+    );
+    w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("the owner's assistant thread")
+}
+
+/// A notice is named by its first line in plain words, with where it
+/// stands, the thread it is of, its words after its title and its links.
+#[test]
+fn a_notice_is_named_by_its_first_line_and_says_where_it_stands() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let here = w.discussion(&ours, "Plans");
+    let poster = w.discussion(&ours, "Copy");
+    let told = notice(&mut w, World::agent(&poster), Some(&ours), None, "## **Shipped** the beta\n\n- see `notes`");
+    w.ok(w.member(), Command::ThreadSendAttached(attached(&here, &format!("About [[pill:ref:notice:{told}]]"))));
+    let text = last(&w, &here).text;
+    assert!(text.starts_with(&format!("About [notice: \"Shipped the beta\" ({told})](pill-ref://notice/{told})")), "{text}");
+    let r = block(&text)["refs"][0].clone();
+    assert_eq!((r["kind"].as_str(), r["project"].as_str(), r["project_name"].as_str()), (Some("notice"), Some(ours.as_str()), Some("Daybreak")));
+    assert_eq!(r["read_with"], serde_json::json!(["record_rows"]));
+    assert_eq!(r["notice"], serde_json::json!({ "state": "active", "thread": poster, "preview": "see notes", "links": [{ "url": "https://example.com/notes", "title": "The notes" }] }));
+    // Dismissed, it is still named, and says so. Listed, it is in the plain list.
+    w.ok(w.member(), Command::NoticeDismiss(NoticeDismiss { notice: told.clone() }));
+    let mut listed = attached(&here, "And this");
+    listed.refs = vec![Reference { kind: RefKind::Notice, id: told.to_string().to_lowercase() }];
+    w.ok(w.member(), Command::ThreadSendAttached(listed));
+    let text = last(&w, &here).text;
+    assert!(text.contains(&format!("- Reference to the notice \u{201C}Shipped the beta\u{201D} ({told}), in the project \u{201C}Daybreak\u{201D} ({ours}). Read it with `record_rows`.")), "{text}");
+    assert_eq!(block(&text)["refs"][0]["notice"]["state"], "dismissed");
+    // One that is not there is refused.
+    let gone = w.refused(w.member(), Command::ThreadSendAttached(attached(&here, "See [[pill:ref:notice:ntc_01JZZZZZZZZZZZZZZZZZZZZZZZ]]")));
+    assert!(matches!(gone, Rejected::NotFound { .. }), "{gone:?}");
+}
+
+/// What the owner's assistant posts about nothing is the owner's own: named
+/// in its own conversation alone. Naming a thread or a project, it is told
+/// to that work, the conversation it came from unnamed.
+#[test]
+fn an_assistants_notice_about_nothing_is_named_to_no_work() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let here = w.discussion(&ours, "Plans");
+    let desk = w.thread(None, "Desk");
+    let mine = owners_assistant(&mut w);
+    let private = notice(&mut w, World::agent(&mine), None, None, "The owner's private plans");
+    let of_desk = notice(&mut w, World::agent(&mine), None, Some(&desk), "For the desk");
+    let of_ours = notice(&mut w, World::agent(&mine), Some(&ours), None, "For the work");
+    let send = |to: &ThreadId, id: &NoticeId| Command::ThreadSendAttached(attached(to, &format!("See [[pill:ref:notice:{id}]]")));
+    for by in [w.member(), World::agent(&here)] {
+        let refused = w.refused(by, send(&here, &private));
+        assert_eq!(refused, Rejected::NotFound { row: RowRef::new(RowKind::Notice, private.as_str()) }, "refused as no notice");
+    }
+    assert!(thread(&w, &here).queued.is_empty(), "nothing of it is told");
+    for (id, thread, project) in [(&of_desk, Some(&desk), None), (&of_ours, None, Some(&ours))] {
+        w.ok(w.member(), send(&here, id));
+        let text = last(&w, &here).text;
+        let r = block(&text)["refs"][0].clone();
+        assert_eq!((r["notice"]["thread"].as_str(), r["project"].as_str()), (thread.map(|t| t.as_str()), project.map(|p| p.as_str())), "{r}");
+        assert!(!text.contains(mine.as_str()), "the conversation it came from is not named: {text}");
+    }
+    w.ok(w.member(), send(&mine, &private));
+}
+
+/// A notice that names no project is filed under that of the thread that
+/// posted it, whatever thread it is about; a member's under that of the
+/// thread it is about. As the Inbox files it (the app's `noticeProject.ts`).
+#[test]
+fn a_notice_is_filed_where_the_inbox_files_it() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let here = w.discussion(&ours, "Plans");
+    let work = w.discussion(&ours, "Copy");
+    let desk = w.thread(None, "Desk");
+    let member = w.member();
+    for (by, about, want) in [(World::agent(&work), &desk, Some("Daybreak")), (World::agent(&desk), &work, None), (member.clone(), &work, Some("Daybreak"))] {
+        let id = notice(&mut w, by, None, Some(about), "Done");
+        w.ok(member.clone(), Command::ThreadSendAttached(attached(&here, &format!("See [[pill:ref:notice:{id}]]"))));
+        let r = block(&last(&w, &here).text)["refs"][0].clone();
+        assert_eq!((r["project_name"].as_str(), r["notice"]["thread"].as_str()), (want, Some(about.as_str())), "{r}");
+    }
+}
+
+/// A notice crosses no sealed wall, either way, by the member or a thread:
+/// a reference resolves exactly where the record lets the receiver name it
+/// (`notice.withdraw`, by `setting::notice_sealed_from`), refused as one
+/// that is not there.
+#[test]
+fn a_notice_is_named_only_where_the_receiver_sees_it() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let theirs = w.project("Other client");
+    let sealed: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Other client".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: theirs.clone(), compartment: Some(sealed) }));
+    let here = w.discussion(&ours, "Plans");
+    let peer = w.discussion(&ours, "Copy");
+    let there = w.discussion(&theirs, "Their plans");
+    let inside = w.discussion(&theirs, "Their copy");
+    let desk = w.thread(None, "Desk");
+    let member = w.member();
+    let open_one = notice(&mut w, World::agent(&peer), Some(&ours), None, "Our numbers");
+    let sealed_one = notice(&mut w, World::agent(&inside), Some(&theirs), None, "Their numbers");
+    let about_sealed = notice(&mut w, member.clone(), None, Some(&there), "About their thread");
+    let workspace = notice(&mut w, member.clone(), None, None, "The workspace's");
+    let of_desk = notice(&mut w, World::agent(&desk), None, Some(&desk), "Desk's own");
+    let all = [&open_one, &sealed_one, &about_sealed, &workspace, &of_desk];
+    let named = |w: &mut World, to: &ThreadId, id: &NoticeId, by: Actor| -> bool {
+        match w.send(by, Command::ThreadSendAttached(attached(to, &format!("See [[pill:ref:notice:{id}]]")))) {
+            Ok(_) => true,
+            Err(Rejected::NotFound { row }) => {
+                assert_eq!(row, RowRef::new(RowKind::Notice, id.as_str()), "refused as no notice");
+                false
+            }
+            Err(other) => panic!("{id}: {other:?}"),
+        }
+    };
+    for (to, want) in [(&here, [true, false, false, true, true]), (&there, [false, true, true, false, false])] {
+        for (id, want) in all.into_iter().zip(want) {
+            assert_eq!(named(&mut w, to, id, member.clone()), want, "{id} to {to}");
+        }
+    }
+    // By a thread of the same side: the same; never one it does not see itself.
+    assert!(named(&mut w, &here, &open_one, World::agent(&peer)));
+    assert!(!named(&mut w, &here, &sealed_one, World::agent(&peer)));
+    assert!(named(&mut w, &there, &sealed_one, World::agent(&inside)));
+    assert!(!named(&mut w, &there, &open_one, World::agent(&inside)));
+    assert!(!last(&w, &here).text.contains("Other client"), "the sealed project's name never reaches the open side");
+    // The record's guard says the same of each: what a thread may not name it may not withdraw, as no notice.
+    for (thread, unseen) in [(&here, [&sealed_one, &about_sealed]), (&there, [&open_one, &workspace])] {
+        for id in unseen {
+            let refused = w.refused(World::agent(thread), Command::NoticeWithdraw(NoticeWithdraw { notice: id.clone(), note: "Old".into() }));
+            assert_eq!(refused, Rejected::NotFound { row: RowRef::new(RowKind::Notice, id.as_str()) });
+        }
+    }
+    // The thread that posted it removed: named in no thread, on either side.
+    w.ok(w.member(), Command::ThreadRemove(OnThread { thread: peer.clone() }.into()));
+    w.ok(w.member(), Command::ThreadRemove(OnThread { thread: inside.clone() }.into()));
+    assert!(!named(&mut w, &here, &open_one, member.clone()), "its poster is gone");
+    assert!(!named(&mut w, &there, &sealed_one, member), "its poster is gone");
+}

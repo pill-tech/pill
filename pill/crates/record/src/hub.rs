@@ -2211,9 +2211,9 @@ pub(crate) fn declined_or_withdrawn(ctx: &mut Ctx, id: &str, withdrawn: bool) ->
     let Some(about) = ask.item.clone().filter(|_| ask.blocking) else {
         return Ok(());
     };
-    // Any part asked answered with no yes in it: a No, or words given
-    // instead of a yes to a leave, a spend, a sign-off, a draft or a change
-    // (`reduce::ask::carries_word`, failing closed as the record does).
+    // Any part asked answered with no yes in it: a No, or words given to a
+    // part that asked for anything but words (a page or a sign-in, a file, a
+    // choice; `reduce::ask::carries_word`, failing closed as the record does).
     let declined = || ask.active_parts().iter().any(|p| p.answer.as_ref().is_some_and(|a| !crate::reduce::ask::carries_word(p, a)));
     if !withdrawn && !declined() {
         return Ok(());
@@ -5417,6 +5417,11 @@ pub(crate) fn no_room(ctx: &Ctx, capacity: &Capacity) -> R<String> {
             format!("the model `{model}` is not up, and no fallback is")
         }
         Capacity::Resource { resource } => format!("{resource} is in use"),
+        Capacity::Sandbox { provider } => {
+            let ws = ctx.get::<Workspace>(WORKSPACE_KEY)?;
+            let name = provider.as_ref().and_then(|id| ws.as_ref()?.sandbox_providers.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
+            name.map_or_else(|| "as many cloud sandboxes are awake as may be".to_owned(), |name| format!("{name} has as many sandboxes awake as it may"))
+        }
         Capacity::Account { account } => {
             let provider = match ctx.get::<Account>(account)? {
                 Some(row) => provider_words(&row.provider),
@@ -6586,9 +6591,70 @@ fn admit_stranded(ctx: &mut Ctx, entry: &QueueEntry, mut row: Thread) -> R<()> {
 /// as there is room. A paused or stopped project admits nothing that is not
 /// kept. An archived one admits nothing at all: what still waits for it (a
 /// row an older record left) is let go of, never held for a resume that
-/// cannot come.
+/// cannot come. A wait for a cloud sandbox's room ([`Capacity::Sandbox`]) is
+/// let in by the hub alone ([`admit_sandbox`]): the record does not know
+/// which are awake, so here it only says what else holds it.
 fn admit(ctx: &mut Ctx) -> R<()> {
+    admit_in(ctx, None)
+}
+
+/// The hub kept room for the cloud sandbox `thread` waits for: it is let in
+/// as the queue would let it in, or says what else holds it.
+pub(crate) fn admit_sandbox(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
+    admit_in(ctx, Some(thread))
+}
+
+/// A thread waiting in the queue for a cloud sandbox to have room, with
+/// nothing else in its way ([`sandbox_waiters`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxWaiter {
+    pub thread: ThreadId,
+    /// The providers its sandbox may be at, in the order they are tried.
+    pub providers: Vec<SandboxProviderId>,
+    /// Said to run next.
+    pub run_next: bool,
+    /// A person waits on it.
+    pub person_waiting: bool,
+}
+
+/// The threads waiting for a cloud sandbox to have room that would start if
+/// it had, in the order the queue serves them ([`derive::order_queue`]).
+pub(crate) fn sandbox_waiters(ctx: &Ctx) -> R<Vec<SandboxWaiter>> {
+    let waiting = ctx.list::<QueueEntry>("1", &[])?.into_iter().filter(|e| matches!(e.waits_for, Capacity::Sandbox { .. })).collect();
+    let mut waiters = Vec::new();
+    for entry in derive::order_queue(waiting) {
+        let Runner::Thread { thread } = &entry.who else { continue };
+        let Some(mut row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
+        if blocked_by(ctx, &row.id)?.is_some() {
+            continue;
+        }
+        // Weighed as `admit_in` weighs it: where the message it takes runs,
+        // or, for a turn that takes none (the hub's carry-on of a cut one),
+        // where the thread is, whatever heads its queue.
+        let at = if crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)? {
+            row
+        } else {
+            match crate::reduce::run::head_move(ctx, &row)? {
+                crate::reduce::run::HeadMove::Stay => row,
+                crate::reduce::run::HeadMove::Move(moved, _) => *moved,
+                crate::reduce::run::HeadMove::Held(_) => continue,
+            }
+        };
+        let providers = cloud_sandbox_providers(ctx, &at)?;
+        if !providers.is_empty() && matches!(try_start(ctx, &at, None)?, Start::Go(..)) {
+            waiters.push(SandboxWaiter { thread: thread.clone(), providers, run_next: entry.run_next.is_some(), person_waiting: entry.person_waiting });
+        }
+    }
+    Ok(waiters)
+}
+
+/// [`admit`]; with `kept`, only of the thread whose cloud sandbox the hub
+/// kept room for.
+fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
     for entry in derive::queue_order(ctx.conn)? {
+        if kept.is_some_and(|kept| !matches!(&entry.who, Runner::Thread { thread } if thread == kept)) {
+            continue;
+        }
         let key = entry.who.key();
         match (&entry.who, &entry.waits_for) {
             (who, Capacity::Resource { resource }) => {
@@ -6675,7 +6741,7 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                     weighed(ctx, &key, why, None)?;
                 }
             }
-            (Runner::Thread { thread }, _) => {
+            (Runner::Thread { thread }, waits_for) => {
                 let Some(mut row) = ctx.get::<Thread>(thread.as_str())? else {
                     ctx.remove(RowKind::QueueEntry, &key)?;
                     continue;
@@ -6750,7 +6816,30 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                         }
                     }
                 };
-                let start = try_start(ctx, retargeted.as_ref().map_or(&row, |(moved, _)| moved), only.as_ref())?;
+                let at = retargeted.as_ref().map_or(&row, |(moved, _)| moved);
+                let start = try_start(ctx, at, only.as_ref())?;
+                if matches!(waits_for, Capacity::Sandbox { .. }) && kept.is_none() {
+                    if in_cloud_sandbox(ctx, at)? {
+                        // Nothing else in its way: it waits for that room
+                        // alone, and says so.
+                        let (why, held) = match why_waits(ctx, &start)? {
+                            Some(waits) => waits,
+                            None => (no_room(ctx, waits_for)?, None),
+                        };
+                        weighed(ctx, &key, why, held)?;
+                        continue;
+                    }
+                    // It runs elsewhere now (its target changed, or the
+                    // provider is gone): what it waits for is what that
+                    // lacks, let in as any wait is from here on.
+                    if let Start::Full(now) | Start::Held(now, _) | Start::Nowhere(now) = &start {
+                        let now = now.clone();
+                        if let Some(mut entry) = ctx.get::<QueueEntry>(&key)? {
+                            entry.waits_for = now;
+                            ctx.put(&mut entry)?;
+                        }
+                    }
+                }
                 if let Some((why, held)) = why_waits(ctx, &start)? {
                     weighed(ctx, &key, why, held)?;
                 }
@@ -6759,6 +6848,8 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                         crate::reduce::run::take_target(&mut row, moved);
                         ctx.emit(EventKind::ThreadHandedOff, crate::ctx::row_ref(&row), detail);
                     }
+                    let mut origin = crate::reduce::run::start_origin(&row, carried);
+                    origin["waited"] = json!({ "entered_at": entry.entered_at, "run_next": entry.run_next, "person_waiting": entry.person_waiting, "resuming": entry.resuming });
                     crate::reduce::run::on_turn_starting(ctx, &mut row, carried)?;
                     row.state = ThreadState::Running;
                     runs.write(&mut row, ctx.now);
@@ -6775,7 +6866,7 @@ fn admit(ctx: &mut Ctx) -> R<()> {
                         ctx::row_ref(&row),
                         crate::reduce::run::turn_started_event_detail(
                             &row,
-                            json!({ "turn": row.turn, "place": row.place, "role": row.role, "model": runs.model, "harness": runs.harness, "account": runs.account }),
+                            json!({ "turn": row.turn, "place": row.place, "role": row.role, "model": runs.model, "harness": runs.harness, "account": runs.account, "origin": origin }),
                         ),
                     );
                 }
@@ -7031,6 +7122,8 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         | E::HarnessUpdated
         | E::HarnessSettingsSet
         | E::WorkspaceRoutingSet
+        // One that waited for a cloud sandbox's room may run elsewhere now.
+        | E::SandboxProviderRemoved
         | E::HubNodeSet => ctx.room = true,
         _ => {}
     }

@@ -102,7 +102,9 @@ test("one notice sheet for every Inbox: wide on the desktop and the tablet, its 
   assert.match(css, /\.u-sheet\.mbi-sheet \.mbi-pi > \.pic\.ltr \{[^}]*background: var\(--u-control\);/, "a project's letter on its tile");
   assert.match(css, /\.u-sheet\.mbi-sheet \.mbi-words :not\(pre\) > \[data-markdown="code"\] \{\s*background: var\(--u-control\);/, "inline code on its chip, off the sheet's own colour");
   assert.match(css, /\.u-sheet\.mbi-sheet\.mbi-solo \.mbi-sm \{\s*margin-bottom: 0;\s*\}/, "a title-only sheet: no gap under its who-and-when line");
-  assert.match(css, /\.u-sheet\.mbi-sheet\.mbi-solo \.u-sheet-b \{\s*padding-bottom: 4px;\s*\}/, "a title-only sheet: its body keeps no room under the line");
+  // 4px over the foot's own room: 6 of padding, so Copy ID is never cut or scrolled for, 2 of them over the foot.
+  const solo = css.match(/\n\.u-sheet\.mbi-sheet\.mbi-solo \.u-sheet-b \{\s*margin-bottom: -(\d+)px;\s*padding-bottom: (\d+)px;\s*\}/);
+  assert.equal(solo && Number(solo[2]) - Number(solo[1]), 4, "a title-only sheet: its body keeps no room under the line");
   for (const sel of [".u-sheet.mbi-sheet .mbi-sm {", ".u-sheet.mbi-sheet .mbi-words {", ".u-sheet.mbi-sheet .mbi-tw,"]) {
     assert.ok(css.includes(sel), sel);
     assert.ok(!read("asks/mobile-inbox.css").includes(sel), `${sel} said once`);

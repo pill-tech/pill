@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use common::*;
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::ThreadId;
+use pill_proto::command::*;
+use pill_proto::*;
 use serde_json::{json, Value};
 
 const T0: i64 = 1_900_000_000_000;
@@ -389,4 +390,136 @@ async fn threads_asks_wiki_pages_routines_and_board_posts_carry_their_facts() {
     for entity in all.as_object().unwrap().values() {
         clean(entity);
     }
+}
+
+/// The ids of the notices a caller's `record.rows` lists, past ones too.
+fn notices_listed(client: &mut Client) -> Vec<String> {
+    let answer = client.ask(json!({ "do": "read", "name": "record.rows", "args": { "collection": "notices", "state": "all" } }));
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer["result"]["rows"].as_array().unwrap_or_else(|| panic!("{answer}")).iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect()
+}
+
+/// A notice carries its facts: its first line as its title, where it
+/// stands, who sent it and from which thread, and its words after its title.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_notice_carries_its_facts() {
+    let (_scratch, hub, mut member, _owner) = start("entity-hover-notice").await;
+    let project = member.created("project.create", json!({ "name": "Engineering" }));
+    let discussion = member.created("thread.create", json!({ "project": project, "title": "Plan the week" }));
+    let notice = as_thread(&hub, &discussion).created("notice.post", json!({ "project": project, "text": "## **Shipped** [v2](https://example.com)\n\n- see `the notes`\n- and more" }));
+    let one = resolved(&mut member, &[&notice])[&notice].clone();
+    assert_eq!((one["kind"].as_str(), one["title"].as_str(), one["state"].as_str()), (Some("notice"), Some("Shipped v2"), Some("active")), "{one}");
+    assert_eq!((one["project"].as_str(), one["project_name"].as_str()), (Some(project.as_str()), Some("Engineering")), "{one}");
+    assert_eq!((one["author"].as_str(), one["thread_title"].as_str(), one["summary"].as_str()), (Some("Hive"), Some("Plan the week"), Some("see the notes and more")), "{one}");
+    assert!(one["created_at"].as_i64().is_some_and(|at| at >= T0), "{one}");
+    assert!(one.get("deliverables_count").is_none(), "none pinned, none said: {one}");
+    clean(&one);
+    member.done("notice.dismiss", json!({ "notice": notice }));
+    assert_eq!(resolved(&mut member, &[&notice])[&notice]["state"], "dismissed");
+}
+
+/// A notice that names no project is filed under that of the thread that
+/// posted it, whatever thread it is about; a member's, posted by none, under
+/// that of the thread it is about. As the Inbox files it (the app's
+/// `noticeProject.ts`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_notice_is_filed_where_the_inbox_files_it() {
+    let (_scratch, hub, mut member, _owner) = start("entity-hover-notice-filed").await;
+    member.harness("a-harness");
+    let project = member.created("project.create", json!({ "name": "Engineering" }));
+    let work = member.created("thread.create", json!({ "project": project, "title": "Gateway work" }));
+    let home = member.created("thread.create", json!({ "title": "Desk", "harness": "a-harness" }));
+    let posted = as_thread(&hub, &work).created("notice.post", json!({ "thread": home, "text": "From the work, about Home" }));
+    let about = as_thread(&hub, &home).created("notice.post", json!({ "thread": work, "text": "From Home, about the work" }));
+    let members = member.created("notice.post", json!({ "thread": work, "text": "The member's, about the work" }));
+    let seen = resolved(&mut member, &[&posted, &about, &members]);
+    for (id, want, thread) in [(&posted, Some("Engineering"), "Desk"), (&about, None, "Gateway work"), (&members, Some("Engineering"), "Gateway work")] {
+        assert_eq!((seen[id]["project_name"].as_str(), seen[id]["thread_title"].as_str()), (want, Some(thread)), "{}", seen[id]);
+    }
+}
+
+/// The owner's assistant thread, by an iMessage line the assistant answers
+/// on: its id.
+async fn owners_assistant(hub: &Hub, owner: &str) -> String {
+    let apply = async |id: &str, actor: Actor, command: Command| hub.record.apply(Envelope::new(id, actor, command)).await.unwrap_or_else(|why| panic!("{id} was refused: {why:?}"));
+    let plugin = PluginInstall {
+        id: "dev.pill.sendblue".into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:1".into(),
+        source: PluginSource::BuiltIn,
+        package: "/hub/plugins/dev.pill.sendblue".into(),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..Default::default() },
+    };
+    apply("plugin", Actor::Hub, Command::HubPluginBuiltIn(plugin)).await;
+    let line = ChannelAdd {
+        name: "imessage".into(),
+        plugin: Some("dev.pill.sendblue".into()),
+        assistant: true,
+        member_address: Some(ChannelAddress { kind: "phone".into(), address: "+15550100".into() }),
+        ..ChannelAdd::default()
+    };
+    apply("line", Actor::Member { member: MemberId::parse(owner).unwrap() }, Command::ChannelAdd(line)).await;
+    hub.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.unwrap().assistant_thread.expect("the owner's assistant thread"))).await.unwrap().to_string()
+}
+
+/// A notice resolves for a thread exactly where `record.rows` lists it:
+/// across no sealed wall, either way, and, once the thread that posted it is
+/// gone, for the member alone. What the owner's assistant posts about
+/// nothing is the owner's own, told to no thread of work; naming a thread or
+/// a project, it reaches that work, its own conversation still unnamed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_notice_resolves_only_where_record_rows_lists_it() {
+    let (_scratch, hub, mut member, owner) = start("entity-hover-notice-sight").await;
+    member.harness("a-harness");
+    let open = member.created("project.create", json!({ "name": "Engineering" }));
+    let vault = member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
+    let thread = |member: &mut Client, project: &str, title: &str| member.created("thread.create", json!({ "project": project, "title": title }));
+    let (eng, eng_poster) = (thread(&mut member, &open, "Gateway work"), thread(&mut member, &open, "Gateway copy"));
+    let (inside, inside_poster) = (thread(&mut member, &vault, "Their work"), thread(&mut member, &vault, "Their copy"));
+    let home = member.created("thread.create", json!({ "title": "Desk", "harness": "a-harness" }));
+    // In the open project, made by a thread of the sealed one: it bridges the wall.
+    let straddler = member.created("thread.create", json!({ "project": open, "title": "Crossed", "parent": { "thread": inside, "as": "helper" } }));
+    let from_open = as_thread(&hub, &eng_poster).created("notice.post", json!({ "project": open, "text": "Our numbers" }));
+    let from_sealed = as_thread(&hub, &inside_poster).created("notice.post", json!({ "project": vault, "text": "Their secret numbers" }));
+    let about_sealed = member.created("notice.post", json!({ "thread": inside, "text": "About their secret thread" }));
+    let workspace = member.created("notice.post", json!({ "text": "The workspace's" }));
+    let about_home = as_thread(&hub, &home).created("notice.post", json!({ "thread": home, "text": "Desk's own" }));
+    // The owner's assistant's: about nothing, about a Home thread and naming a project.
+    let mine = owners_assistant(&hub, &owner).await;
+    let owners = as_thread(&hub, &mine).created("notice.post", json!({ "text": "The owner's private plans" }));
+    let owners_home = as_thread(&hub, &mine).created("notice.post", json!({ "thread": home, "text": "For the desk" }));
+    let owners_open = as_thread(&hub, &mine).created("notice.post", json!({ "project": open, "text": "For the work" }));
+    let all = [&from_open, &from_sealed, &about_sealed, &workspace, &about_home, &owners, &owners_home, &owners_open].map(String::as_str);
+
+    let check = |client: &mut Client, who: &str, want: &[&str]| {
+        let (seen, listed) = (resolved(client, &all), notices_listed(client));
+        for id in all {
+            assert_eq!(seen.get(id).is_some(), listed.iter().any(|l| l == id), "{who}, {id}: as `record.rows` has it: {seen}");
+            assert_eq!(seen.get(id).is_some(), want.contains(&id), "{who}, {id}: {seen}");
+        }
+        seen.to_string()
+    };
+    check(&mut member, "the member", &all);
+    let told = check(&mut as_thread(&hub, &eng), "an open thread", &[&from_open, &workspace, &about_home, &owners_home, &owners_open]);
+    assert!(!told.contains("secret") && !told.contains("Client A") && !told.contains("private"), "{told}");
+    check(&mut as_thread(&hub, &home), "a Home thread", &[&from_open, &workspace, &about_home, &owners_home, &owners_open]);
+    check(&mut as_thread(&hub, &mine), "the owner's assistant", &[&from_open, &workspace, &about_home, &owners, &owners_home, &owners_open]);
+    // The conversation they came from is named to neither: by no title, author or project.
+    let seen = resolved(&mut as_thread(&hub, &eng), &[&owners_home, &owners_open]);
+    assert_eq!((seen[&owners_home]["thread_title"].as_str(), seen[&owners_home].get("author")), (Some("Desk"), None), "{seen}");
+    assert_eq!((seen[&owners_open].get("thread_title"), seen[&owners_open].get("author")), (None, None), "{seen}");
+    check(&mut as_thread(&hub, &inside), "a sealed thread", &[&from_sealed, &about_sealed]);
+    check(&mut as_thread(&hub, &straddler), "a straddler", &[]);
+
+    // The posters removed: the member alone still reads what they posted.
+    member.done("thread.remove", json!({ "thread": eng_poster }));
+    member.done("thread.remove", json!({ "thread": inside_poster }));
+    check(&mut member, "the member, posters gone", &all);
+    check(&mut as_thread(&hub, &eng), "an open thread, posters gone", &[&workspace, &about_home, &owners_home, &owners_open]);
+    check(&mut as_thread(&hub, &inside), "a sealed thread, posters gone", &[&about_sealed]);
 }

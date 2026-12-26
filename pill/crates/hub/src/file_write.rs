@@ -1236,7 +1236,7 @@ pub fn agent_write_specs() -> Vec<pill_proto::wire::ToolSpec> {
     vec![
         spec(
             WRITE_TOOL,
-            "Create or replace a file on a machine: `content` or `base64`, at most 8 MiB. What it replaces is kept first.",
+            "Create or replace a file on a machine (`node`: its name or `nod_...` id, from `places_list`): `content` or `base64`, at most 8 MiB. What it replaces is kept first.",
             "Write a file on a machine",
             json!({
                 "node": machine(),

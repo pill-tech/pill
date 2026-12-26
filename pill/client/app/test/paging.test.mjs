@@ -1049,7 +1049,9 @@ test("Settled left open into a project whose page is read already asks nothing, 
   assert.deepEqual(w.asks[5].query, { ...other, limit: 50 }, "a project not read: its first page");
   const sync = source("sync.ts");
   assert.match(sync, /first: \(\) => \{\s*const q = untrack\(asked\);\s*if \(q\) void paging\.ensure\(kind, q\);/);
-  assert.match(source("shell/Sidebar.tsx"), /opening\.scoped\(\);\s*if \(!untrack\(open\)\) return;[\s\S]{0,420}?props\.page\?\.first\(\);/);
+  // Asked by an effect of its own, keyed by the project and by the list being paged at all: so also once the hub's first
+  // welcome comes to a fold already open (settled-fold-race.test.mjs runs it).
+  assert.match(source("shell/Sidebar.tsx"), /createEffect\(\s*\(\) => \(open\(\) && paged\(\) \? `1:\$\{props\.scope \?\? ""\}` : null\),\s*\(on\) => \{\s*if \(on !== null\) props\.page\?\.first\(\);\s*\},\s*\);/);
 });
 
 test("a fold the member opened that a none closed before it drew a row opens again as rows come; one that lost the rows it drew, folded by the member, or another project's, never does", async () => {

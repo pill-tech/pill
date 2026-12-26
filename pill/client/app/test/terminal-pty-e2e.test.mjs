@@ -182,7 +182,7 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
     step("Home's ··· menu opens the Terminal; neither the list nor the rail has it");
     await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
     await app.until(`!!document.querySelector('.hmi.fxr[aria-label="Files"]')`, 20_000);
-    assert.deepEqual(await homeMenu(app), ["Deliverables", "Terminal"]);
+    assert.deepEqual(await homeMenu(app), ["Overview", "Deliverables", "Terminal"]);
     assert.deepEqual(await inSidebar(app), []);
     await pictures(app, "home-menu");
     assert.ok(await press(app, ".pj [data-slot=menu-content]:popover-open .mi", /^Terminal$/), "Terminal chosen");
@@ -876,7 +876,7 @@ test("on a hub that does not offer the Terminal: no way to it, its address drawn
     assert.ok(await app.run("!!document.querySelector('.home-th')?.getClientRects().length"), "Home is drawn there");
 
     step("not in Home's menu, the rail, Home's column, Search, Files or Places");
-    assert.deepEqual(await homeMenu(app), ["Deliverables"], "Home's menu");
+    assert.deepEqual(await homeMenu(app), ["Overview", "Deliverables"], "Home's menu");
     await key(app, "Escape", "Escape", 27);
     await app.until(`${MENU_ITEMS}.length === 0`, 5_000);
     assert.ok(!(await app.run(`[...document.querySelectorAll('.hmi, .col li')].some((b) => /^Terminal/.test(b.getAttribute('aria-label') || b.textContent.trim()))`)), "rail and column");

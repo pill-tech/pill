@@ -27,7 +27,7 @@ import { detailBack } from "../shell/wideBack";
 import { liveNames, placeLabel } from "../shell/backLabel";
 import { link, status, the, usePage, useRow, useRows, useThread, warm } from "../sync";
 import { hubExhaustion } from "../paging";
-import { PAGE_SETTLE_MS, keepScroll, rowsLanded } from "./chatScroll";
+import { FOOT_PX, PAGE_SETTLE_MS, keepScroll, rowsLanded } from "./chatScroll";
 import type { Keeper } from "./chatScroll";
 import { Ic, Stamp, fullTime, str } from "../ui";
 import { read } from "../thread/blocks";
@@ -38,13 +38,15 @@ import { act, auditOf } from "../assistant/data";
 import { AssistantAvatar, useAssistantPicture } from "../assistant/AssistantAvatar";
 import type { Acted } from "../assistant/data";
 import { toast } from "../kit/Toast";
-import { CHAT_WORDS, MAX_AUTO_PAGES, autoPaging, chatSub, chatTitle, effectiveRunning, emptyLine, feedReady, isConversationThread, isGroup, memberNamesOf, memberShown, membersOf, namesMembers, noChatText, partsOf, startedRev, stitch } from "./parts";
+import { CHAT_WORDS, MAX_AUTO_PAGES, autoPaging, chatSub, chatTitle, effectiveRunning, emptyLine, feedReady, isConversationThread, isGroup, memberNamesOf, memberShown, membersOf, namesMembers, namesSender, noChatText, partsOf, startedRev, stitch } from "./parts";
 import type { ChatOf, Member, Naming, Part, Side } from "./parts";
 import { REMOVED, addressOn, channelMark, isContactId, originOf, ownOn, presetName, styleFor } from "./chat";
 import { SelectionMenu } from "../thread/SelectionMenu";
 import { shownAddress } from "../settings/channelPlugins";
 import { memberNameArgs, renameArgs, senderHover, senderLabel, senderWords } from "./group";
 import type { SenderLabel } from "./group";
+import { SenderName, senderNaming } from "./SenderName";
+import type { SenderNaming } from "./SenderName";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { FindBar, FindButton } from "../thread/search/FindBar";
 import { useThreadSearch } from "../thread/search/useThreadSearch";
@@ -326,7 +328,7 @@ function Tail(): JSX.Element {
  * Runs of one speaker back to back (`head`: it starts the cluster; `foot`: it ends it) read as one cluster: tight
  * between their bubbles, the inner corners closed, the tail and the time only under its last.
  */
-function Bubbles(props: { part: Extract<Part, { kind: "msg" }>; label: string; by: SenderLabel | null; id: string; head: boolean; foot: boolean }): JSX.Element {
+function Bubbles(props: { part: Extract<Part, { kind: "msg" }>; label: string; by: SenderLabel | null; naming: SenderNaming | null; id: string; head: boolean; foot: boolean }): JSX.Element {
   const picture = useAssistantPicture();
   const count = () => props.part.texts.length + props.part.files.length;
   const pos = (k: number) => posOf(props.head && k === 0, props.foot && k === count() - 1);
@@ -343,13 +345,28 @@ function Bubbles(props: { part: Extract<Part, { kind: "msg" }>; label: string; b
     >
       {/* A name they gave the line themselves is marked `~`, their handle on hover and said beside it (never a
           provider's own id): never taken for You or a known contact. The owner's own run is set apart. A run that goes
-          on a cluster keeps it for a reader only. */}
+          on a cluster keeps it for a reader only. One nothing names is named from here (`naming`), on the header that
+          is seen alone: the run is still called by who they are, never by the button's words. */}
       <Show when={props.by}>
         {(w) => (
-          <p class={{ by: true, own: w().is_owner }} id={`${props.id}-by`} title={senderHover(w())}>
-            <span aria-hidden="true">{w().shown}</span>
-            <span class="sr">{senderWords(w())}</span>
-          </p>
+          <Show
+            when={props.head ? props.naming : null}
+            fallback={
+              <p class={{ by: true, own: w().is_owner, named: w().source === "member_name" || w().source === "contact", prov: w().source === "provider" }} id={`${props.id}-by`} title={senderHover(w())}>
+                <span aria-hidden="true">{w().shown}</span>
+                <span class="sr">{senderWords(w())}</span>
+              </p>
+            }
+          >
+            {(naming) => (
+              <div class="by by-sn">
+                <span class="sr" id={`${props.id}-by`}>
+                  {senderWords(w())}
+                </span>
+                <SenderName naming={naming()} at={props.part.key} who={w()} />
+              </div>
+            )}
+          </Show>
         )}
       </Show>
       {/* Each message says when it came on hover; under the cluster, its last one's time, quietly. */}
@@ -696,6 +713,27 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     else setMemberWhy(out.reason || CHAT_WORDS.nameRefused);
   };
 
+  // Someone named from the header over their messages: saved as People saves it, for the one who wrote that run.
+  const senders = senderNaming(
+    async (who, name) => {
+      const args = memberNameArgs(props.contact, who.target, name);
+      if (!args) return null;
+      const out = done(await act("assistant.contact.update", args), "Name saved");
+      return out.ok ? null : out.reason || CHAT_WORDS.nameRefused;
+    },
+    (why) => toast(why),
+    // The field is brought above a phone's keys by the shell (`viewport.ts`): the keeper lets go of the foot first, or it
+    // takes that move back. Closed, the chat goes back to its foot if it was there, else is kept where it then stands.
+    (open) => {
+      fieldOpen = open;
+      if (!open) return standAgain();
+      tallBefore = Math.max(tallBefore, trx?.clientHeight ?? 0);
+      fromFoot ||= !!keeper?.stuck();
+      keeper?.release();
+    },
+  );
+  onCleanup(() => senders.close());
+
   // The transcript opens at its foot, and keeps there while something new comes in, unless it was scrolled up.
   // Each thread's pieces come in on their own, so the foot is kept as the transcript grows, not only when a row changes.
   let trx: HTMLDivElement | undefined;
@@ -729,6 +767,27 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
   };
   // The transcript's scroll (`chatScroll.ts`, #38756): made as the transcript is drawn (`hold`, below).
   let keeper: Keeper | null = null;
+  // A name's field closes with a phone's keys still up, the chat short of its foot by their height; as they go down it is
+  // back there with no scroll to say so. So where it stands is read as the field closes, and again as it grows, until it
+  // is as tall as before the field opened (0: nothing owed). Never while a field is open: it would hold the foot.
+  let fieldOpen = false;
+  let tallBefore = 0;
+  // At its foot as the field opened, and not scrolled by hand since: put back there. The field brought into sight, and its
+  // own height going, leave the chat short of it by a line or two (more than `FOOT_PX` for a header cut by the top).
+  let fromFoot = false;
+  const byHand = () => void (fromFoot = false);
+  const standAgain = () =>
+    void requestAnimationFrame(() => {
+      if (fieldOpen) return;
+      keeper?.onScroll();
+      if (!trx || trx.clientHeight < tallBefore - 1) return;
+      const back = fromFoot && trx.scrollHeight - trx.scrollTop - trx.clientHeight <= 2 * FOOT_PX;
+      tallBefore = 0;
+      fromFoot = false;
+      if (back) keeper?.reset();
+    });
+  const grown = typeof ResizeObserver === "function" ? new ResizeObserver(() => void (tallBefore && !fieldOpen && standAgain())) : null;
+  onCleanup(() => grown?.disconnect());
   const find = useThreadSearch({
     key: `chat-${props.channel}-${props.contact}`,
     thread: () => str(current()?.id) || null,
@@ -758,6 +817,9 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     keeper?.dispose();
     keeper = keepScroll(el, { canLoad: () => untrack(canAuto), load: () => untrack(earlier), onNearTop: setNearTop });
     keeper.watchTop(top ?? el.querySelector<HTMLDivElement>(".cc-top"));
+    grown?.disconnect();
+    grown?.observe(el);
+    for (const move of ["touchmove", "wheel"]) el.addEventListener(move, byHand, { passive: true });
   };
   onCleanup(() => keeper?.dispose());
   /** Older than what is shown: threads not shown yet, a page the hub holds, or older pieces of a thread shown. */
@@ -861,6 +923,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     () => `${props.channel}\u0000${props.contact}`,
     (k) => {
       if (chatKey !== null && k !== chatKey) {
+        senders.close();
         setShown(SHOWN);
         setPageArriving(false);
         setEarlierActive(false);
@@ -1119,6 +1182,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
                           part={r().part as Extract<Part, { kind: "msg" }>}
                           label={labelOf(r().part as Extract<Part, { kind: "msg" }>)}
                           by={byOf(r().part as Extract<Part, { kind: "msg" }>)}
+                          naming={namesSender(contact(), byOf(r().part as Extract<Part, { kind: "msg" }>)) ? senders : null}
                           id={`cc-${r().part.key.replace(/[^\w-]/g, "_")}`}
                           head={r().head}
                           foot={r().foot}

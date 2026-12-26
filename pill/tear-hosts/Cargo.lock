@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "pill-files"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "flate2",
  "ignore",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "pill-gateway"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -787,14 +787,14 @@ dependencies = [
 
 [[package]]
 name = "pill-git-confine"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "pill-git-handoff"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "pill-git-confine",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "pill-platform"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "pill-proto",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "pill-proto"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "memchr",
  "schemars",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "pill-record"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "pill-release"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "pill-shim"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64",
  "libc",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "pill-sync"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "flate2",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "pill-watchdog"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "pill-platform",

@@ -486,6 +486,55 @@ Apache License, Version 2.0; its license is in each package's `LICENSE` and at
 LLC), `@svta/cml-error-codes` and `@svta/cml-utils` (Apache-2.0) and `signal-polyfill`
 (Apache-2.0), whose licenses ship in their packages.
 
+## Appearance palettes and typefaces in the pill.dev web client
+
+The web client's Appearance choices (`pill/client/app/src/appearance/palettes.ts`)
+include nine palettes adapted from the projects below. Each keeps its project's
+hues; many values were moved in lightness, and the values a project does not
+publish were added, so that every pair of colors the app draws meets WCAG AA.
+They are changed adaptations, not the projects' own themes. The projects are not
+affiliated with or endorsed by pill.dev; their names say which palette each one
+is adapted from. The licenses were read at the revisions named.
+
+| Palette | Project and revision read | License |
+| --- | --- | --- |
+| Catppuccin (Mocha, Latte) | [catppuccin/palette](https://github.com/catppuccin/palette) `07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd` | MIT, Copyright (c) 2021 Catppuccin |
+| Tokyo Night (Night) | [tokyo-night/tokyo-night-vscode-theme](https://github.com/tokyo-night/tokyo-night-vscode-theme) `7c0f11eaef322f293621ca7befe462214b7ea468` | MIT, Copyright (c) 2018-present Enkia |
+| Tokyo Night (Night, Day) | [folke/tokyonight.nvim](https://github.com/folke/tokyonight.nvim) `590951094a8f0b422b17c45788500fd719de86aa` | Apache License 2.0; the values were changed as said above |
+| Gruvbox | [morhetz/gruvbox](https://github.com/morhetz/gruvbox) `ef8864bb42bf244f0295d1c5a403b27e3d139695` | MIT/X11 (its README and `package.json`), by Pavel Pertsev |
+| Nord | [nordtheme/nord](https://github.com/nordtheme/nord) `1cef71605416a222e57225b544540ce0fcec18d4` | MIT, Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de) |
+| Rosé Pine (Main, Dawn) | [rose-pine/palette](https://github.com/rose-pine/palette) `92af52b465ab6e47437aca223c9b8d3009a2023b` | MIT, Copyright (c) mvllow |
+| Dracula (Classic, Alucard) | [dracula/dracula-theme](https://github.com/dracula/dracula-theme) `f7dd2bb6a8a35637a398e8a8a3a0bab5174aa18d` | MIT, Copyright (c) 2023 Dracula Theme |
+| Solarized | [altercation/solarized](https://github.com/altercation/solarized) `62f656a02f93c5190a8753159e34b385588d5ff3` | MIT, Copyright (c) 2011 Ethan Schoonover |
+| GitHub | [primer/primitives](https://github.com/primer/primitives) `4f2d11ba644b004bd463d0f0db61ce404d13d91c` | MIT, Copyright (c) 2018 GitHub Inc. |
+| One (Dark Pro) | [Binaryify/OneDark-Pro](https://github.com/Binaryify/OneDark-Pro) `c2f18e25bd971c25dbbdb15df153d5fefd62b5cf` | MIT, Copyright (c) 2013-2022 Binaryify |
+| One (Light) | [akamud/vscode-theme-onelight](https://github.com/akamud/vscode-theme-onelight) `5866e900db932d580e978a58db42f65cde07998b` | MIT, Copyright (c) 2015 Mahmoud Ali |
+
+The MIT permission notice above (under "Bundled theme palette adaptations")
+applies to each of the MIT projects; the text of the Apache License 2.0 is in this
+file as well, and at <https://www.apache.org/licenses/LICENSE-2.0>.
+
+The typefaces offered beside Instrument Sans and JetBrains Mono are files of the
+app itself, in `pill/client/app/public/fonts/`, never fetched from anywhere else.
+Each is under the **SIL Open Font License 1.1**, whose full text ships beside it
+(`/fonts/OFL-*.txt`):
+
+- Inter (`OFL-Inter.txt`), Copyright 2020 The Inter Project Authors; the Latin
+  file of `@fontsource-variable/inter` 6.0.0, unchanged.
+- Atkinson Hyperlegible Next (`OFL-AtkinsonHyperlegibleNext.txt`), Copyright
+  2020-2024 The Atkinson Hyperlegible Next Project Authors; the Latin file of
+  `@fontsource-variable/atkinson-hyperlegible-next` 6.0.0, unchanged.
+- Newsreader, upright and italic (`OFL-Newsreader.txt`), Copyright 2020 The
+  Newsreader Project Authors; the Latin files of
+  `@fontsource-variable/newsreader` 6.0.0, their vertical metrics changed by
+  `pill/client/app/tools/fonts/newsreader-metrics.py`. Its license reserves no
+  font name.
+- Fira Code (`OFL-FiraCode.txt`), Copyright 2014-2020 The Fira Code Project
+  Authors; the Latin file of `@fontsource-variable/fira-code` 6.0.0, unchanged.
+- IBM Plex Mono Regular, Medium and SemiBold (`OFL-IBMPlexMono.txt`), Copyright
+  2017 IBM Corp. with Reserved Font Name "Plex"; IBM's own Latin1 files from
+  `@ibm/plex-mono` 2.5.0, byte for byte, as that name requires.
+
 ## F-Office and the Office page fonts in the pill.dev web client
 
 The pill.dev web client (`pill/client/app`) bundles [F-Office](https://github.com/osolmaz/f-office)

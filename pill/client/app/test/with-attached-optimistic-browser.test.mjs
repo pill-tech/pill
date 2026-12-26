@@ -141,29 +141,10 @@ test("a new discussion carrying a reference and a comment opens at once, and rol
     assert.equal(await app.run(`window.__args.find(([n]) => n === 'thread.create')?.[1]?.title ?? ''`), "Wave E brief", "titled by its brief");
     assert.equal(await app.run(`__pill.briefs.get()`), null, "taken once sent");
 
-    step("an ask-opened send refused: the ask comes back on its project's New with the draft (Review 2 minor D a)");
-    const FRESH_ASK = `(document.querySelector('.fresh .fresh-ask article.ask h3 span')?.textContent ?? '')`;
-    const threadsNow = rows(app.hub, "thread");
-    const ask = rows(app.hub, "ask").find((a) => a.state === "open" && threadsNow.find((t) => t.id === a.thread)?.project === project);
-    assert.ok(ask, "an open ask of the project to discuss");
-    const askCard = `[...document.querySelectorAll('.main article.ask, .th article.ask')].find((a) => a.querySelector('h3 span')?.textContent === ${J(ask.title)})`;
-    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(ask.thread)} } })`);
-    await app.until(`(() => { const c = ${askCard}; if (c) c.scrollIntoView({ block: 'center' }); return !!c?.querySelector('.ask-dsc'); })()`, 20_000);
-    await app.run(`${askCard}.querySelector('.ask-dsc').click()`);
-    await app.until(`${ON_NEW} && ${FRESH_ASK} === ${J(ask.title)}`, 10_000);
+    step("refused late, after leaving for Home's New: that screen stays bare, the brief never put on it (Review 2 minor D b)");
     await compose();
-    assert.equal(await app.run(FRESH_ASK), ask.title, "the ask stays on its New while the draft is written");
-    await app.run(answers({ attached: { ok: false, reason: "that comment is too long" }, delay: 600 }));
-    await send();
-    await app.until(`location.hash.includes('/t/')`, 1_200);
-    assert.equal(await app.run(`window.__args.find(([n]) => n === 'thread.create')?.[1]?.ask ?? null`), ask.id, "made about the ask");
-    await app.until(ON_NEW, 10_000);
-    await app.until(`${ALERT} === 'That comment is too long'`, 5_000);
-    await app.until(`${FRESH_ASK} === ${J(ask.title)}`, 5_000).catch(async (e) => { throw new Error(`${e.message}: ${J(await app.run(`({ hash: location.hash, ask: ${FRESH_ASK} })`))}`); });
-    assert.equal(await app.run(MSG), WORDS, "the words back with it");
-    assert.deepEqual(await app.run(refs), [other.id]);
-
-    step("refused late, after leaving for Home's New: that screen stays bare, the ask never put on it (Review 2 minor D b)");
+    await app.run(`(() => { __pill.briefs.set(${J(brief)}); return true; })()`);
+    await app.until(`__pill.briefs.get()?.title === 'Wave E brief'`);
     await app.run(answers({ attached: { ok: false, reason: "that comment is too long" }, delay: 2_500 }));
     await send();
     await app.until(`location.hash.includes('/t/')`, 1_200);
@@ -172,13 +153,12 @@ test("a new discussion carrying a reference and a comment opens at once, and rol
     // Past the refusal (2.5s) and its rollback.
     await wait(4_000);
     assert.equal(await app.run(`location.hash`), "#/new", "still where the member went");
-    assert.equal(await app.run(`!!document.querySelector('.fresh-ask')`), false, "no ask on Home's New");
-    assert.equal(await app.run(`__pill.briefs.get()`), null, "no brief either");
+    assert.equal(await app.run(`__pill.briefs.get()`), null, "no brief on Home's New");
     assert.equal(await app.run(`window.__names.includes('thread.remove')`), true, "the thread made for it still goes");
-    // Its own project's New: the words are back on its draft (the ask, not shown where it was let go of, stays gone).
+    // Its own project's New: the words are back on its draft (the brief, let go of there, stays gone).
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
     await app.until(`${ON_NEW} && ${MSG} === ${J(WORDS)}`, 5_000);
-    assert.equal(await app.run(`!!document.querySelector('.fresh-ask')`), false, "no ask put back behind the member's back");
+    assert.equal(await app.run(`__pill.briefs.get()`), null, "no brief put back behind the member's back");
 
     step("nothing set up (not_set_up): back to the draft, whole, and the hub asked again");
     await compose();
@@ -192,18 +172,16 @@ test("a new discussion carrying a reference and a comment opens at once, and rol
     assert.equal(await app.run(`window.__names.includes('thread.remove')`), false);
     assert.equal(await app.run(`!!${PENDING}`), false);
 
-    step("an ask-opened send refused late, after a follow-up in the thread it opened: kept, the member stays there with the ask's context, refs and notes back, New left bare (#31985 minor 3, #36383 minor 2/3(ii))");
-    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(ask.thread)} } })`);
-    await app.until(`(() => { const c = ${askCard}; if (c) c.scrollIntoView({ block: 'center' }); return !!c?.querySelector('.ask-dsc'); })()`, 20_000);
-    await app.run(`${askCard}.querySelector('.ask-dsc').click()`);
-    await app.until(`${ON_NEW} && ${FRESH_ASK} === ${J(ask.title)}`, 10_000);
+    step("a briefed send refused late, after a follow-up in the thread it opened: kept, the member stays there with the brief, refs and notes back, New left bare (#31985 minor 3, #36383 minor 2/3(ii))");
     await compose();
+    const unseen = "Its checks, which the member never sees";
+    await app.run(`(() => { __pill.briefs.set(${J({ ...brief, context: unseen })}); return true; })()`);
+    await app.until(`__pill.briefs.get()?.title === 'Wave E brief'`);
     await app.run(answers({ attached: { ok: false, reason: "that comment is too long" }, delay: 3_000 }));
     await send();
     await app.until(`location.hash.includes('/t/') && !!${PENDING}`, 1_200);
     const keptId = await app.run(`location.hash.split('/t/')[1]?.split(/[/?]/)[0] ?? ''`);
     assert.match(keptId, /^thr_/);
-    assert.equal(await app.run(`window.__args.find(([n]) => n === 'thread.create')?.[1]?.ask ?? null`), ask.id, "made about the ask");
     await app.until(`!!document.querySelector('.th #msg')`, 5_000);
     await app.run(`(() => { const t = document.querySelector('.th #msg'); t.focus(); t.value = 'And one more thing'; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
     await app.run(`document.querySelector('.th .comp').requestSubmit(); true`);
@@ -211,10 +189,10 @@ test("a new discussion carrying a reference and a comment opens at once, and rol
     await app.until(`${ALERT} === 'That comment is too long'`, 8_000);
     assert.equal(await app.run(`location.hash.includes(${J(keptId)})`), true, "still on the kept thread, never taken back to New");
     assert.equal(await app.run(`window.__names.includes('thread.remove')`), false, "a thread written in is never removed");
-    // The kept thread's draft: the member's words alone, never the ask's context or its id (#36910 minor 1); the
-    // reference and comment back with them.
-    await app.until(`${MSG} === ${J(WORDS)}`, 5_000).catch(async (e) => { throw new Error(`${e.message}: ${J(await app.run(MSG))}`); });
-    assert.doesNotMatch(await app.run(MSG), /ask_|About the ask/, "no raw ask id in the field");
+    // The kept thread's draft: the member's words and the brief as drawn, never what goes unseen with it (#36910 minor 1);
+    // the reference and comment back with them.
+    await app.until(`${MSG}.startsWith(${J(WORDS)}) && ${MSG}.includes('Brief: New role')`, 5_000).catch(async (e) => { throw new Error(`${e.message}: ${J(await app.run(MSG))}`); });
+    assert.ok(!(await app.run(MSG)).includes(unseen), "what goes unseen never in the field");
     const keptRefs = `__pill.canvas.refs(${J(keptId)}).then((r) => r.map((x) => x.id))`;
     const keptNotes = `__pill.canvas.notes(${J(keptId)}).then((n) => n.map((x) => x.text))`;
     let back = { refs: [], notes: [] };
@@ -224,17 +202,16 @@ test("a new discussion carrying a reference and a comment opens at once, and rol
     }
     assert.deepEqual(back, { refs: [other.id], notes: ["Check this line"] }, "the reference and the comment are back on the kept thread's draft");
     assert.ok(rows(app.hub, "thread").some((t) => t.id === keptId), "the hub still has it");
-    // Sent again from the kept thread: the ask's context goes with the words, unseen in the field, once.
+    // Sent again from the kept thread: the brief's rest goes with the words, unseen in the field, once.
     await app.run(answers({ delay: 0 }));
     await app.run(`document.querySelector('.th .comp').requestSubmit(); true`);
     const resent = await app.until(`(() => { const s = window.__args.filter(([n, a]) => n === 'thread.send_attached' && a.thread === ${J(keptId)}); return s.length ? s[0][1].text : false; })()`, 5_000);
     assert.ok(resent.startsWith(WORDS), resent);
-    assert.match(resent, new RegExp(`About the ask[\\s\\S]*\\(${ask.id}\\)`), "the ask's context, with its id, goes to the agent");
-    // The project's New: no ask card, no brief and no words put back there to make a second thread.
+    assert.ok(resent.includes(unseen), `what goes unseen goes to the agent: ${resent}`);
+    // The project's New: no brief and no words put back there to make a second thread.
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
     await app.until(ON_NEW, 10_000);
     await wait(500);
-    assert.equal(await app.run(`!!document.querySelector('.fresh-ask')`), false, "no ask card on New");
     assert.equal(await app.run(`__pill.briefs.get()`), null, "no brief on New");
     assert.equal(await app.run(MSG), "", "New's words empty");
   } finally {

@@ -392,6 +392,22 @@ test("P2-3, H-4, M14: the keyboard reaches each message; a file opens; the picke
   assert.match(css, /\.ntp \{\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\);/);
 });
 
+test("the chat never pans sideways: its log scrolls down only, and a finger's layout has no React and Reply beside a bubble", () => {
+  const css = source("design/in-app.css");
+  const rule = (from, name) => from.slice(from.indexOf(`${name} {`), from.indexOf("}", from.indexOf(`${name} {`)));
+  const log = rule(css, "\n.iac-log");
+  assert.match(log, /overflow-x: hidden;/);
+  assert.match(log, /overflow-y: auto;/);
+  // Kept in the layout for a mouse (the keyboard reaches them), hidden; taken out of it for a finger.
+  const acts = rule(css, "\n.iac-acts");
+  assert.match(acts, /visibility: hidden;/);
+  assert.doesNotMatch(acts, /display: none/);
+  const at = css.indexOf("@media (hover: none), (pointer: coarse) {");
+  assert.ok(at > css.indexOf("\n.iac-acts {"), "after the base rule, which it overrides");
+  const coarse = css.slice(at, css.indexOf("}\n}", at));
+  assert.match(coarse, /\n {2}\.iac-acts \{\s*display: none;\s*\}/);
+});
+
 test("P2-2: a link to the assistant's own thread opens the In-app chat while In-app is on; anything else as before", async () => {
   const { inAppLinkHash } = await load("chat/inApp", { "../times": "const hm = () => '';" });
   const A = "thr_assistant";

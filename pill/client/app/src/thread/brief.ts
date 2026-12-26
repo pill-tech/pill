@@ -137,10 +137,8 @@ export function briefContextLine(b: Pick<Brief, "context" | "contextNote">): str
  * What goes unseen of a refused first message put back in a kept thread's draft (its first message refused, the
  * thread kept: Composer's `keptThread`), by thread: the draft holds only what the member wrote (and of a brief, what
  * may be drawn: `stripBriefContext`'s `shown`), and this the rest, sent after the words of a later send from that
- * thread, once. A brief's rest goes with the next send that still holds the brief's head line (`Brief: …`; one
- * without it leaves it for one that does); an ask's context (`askContext`, its title, id and questions: never drawn in
- * a field) with the next send whatever it says. Let go once used, or once the member empties the draft
- * (`dropKeptTail`). A page's own state: a reload forgets it, as it forgets the field's chips.
+ * thread, once: with the next send that still holds the brief's head line (`Brief: …`; one without it leaves it for one
+ * that does). Let go once used, or once the member empties the draft (`dropKeptTail`). A page's own state: a reload forgets it, as it forgets the field's chips.
  */
 const keptTails = new Map<string, { head: string; tail: string }>();
 
@@ -155,21 +153,15 @@ export function keepBriefTail(thread: string, head: string, tail: string): void 
   else keptTails.delete(thread);
 }
 
-/** Keeps the context of the ask a refused first message was about, to go after the next words sent from `thread`. */
-export function keepAskTail(thread: string, context: string): void {
-  if (context.trim()) keptTails.set(thread, { head: "", tail: `\n\n${context.trim()}` });
-  else keptTails.delete(thread);
-}
-
 /** Lets go of what was kept for `thread` (its draft emptied by the member). */
 export function dropKeptTail(thread: string | null | undefined): void {
   if (thread) keptTails.delete(thread);
 }
 
-/** The words a send from `thread` goes with: what was kept for it after them, once (a brief's: only if they hold its head). */
+/** The words a send from `thread` goes with: what was kept for it after them, once (only if they hold its brief's head). */
 export function withKeptTail(thread: string | null | undefined, words: string): string {
   const k = thread ? keptTails.get(thread) : undefined;
-  if (!k || (k.head && !words.includes(k.head))) return words;
+  if (!k || !words.includes(k.head)) return words;
   keptTails.delete(thread!);
-  return words.trim() ? `${words.trimEnd()}${k.tail}` : k.tail.trimStart();
+  return `${words.trimEnd()}${k.tail}`;
 }

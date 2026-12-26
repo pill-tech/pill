@@ -115,6 +115,8 @@ async function more(app) {
 
 /** Each of the browser's own runs seeds a long thread first, then walks it: minutes, past the 180s a test has by default. */
 const LONG = { timeout: 900_000 };
+/** The two that take under three: a hang is told sooner. */
+const SHORT = { timeout: 360_000 };
 
 let world;
 const seeded = async (app) => {
@@ -712,7 +714,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
   }
 });
 
-test("an upright tablet and a phone: no rail; More's Turn outline over the pane or from the foot; the drawer over it, 44px throughout", LONG, async (t) => {
+test("an upright tablet and a phone: no rail; More's Turn outline over the pane or from the foot; the drawer over it, 44px throughout", SHORT, async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     await app.listen();
@@ -1005,11 +1007,11 @@ test("an upright tablet and a phone: no rail; More's Turn outline over the pane 
   }
 });
 
-test("the mark, no number drawn, through forty turns: each step, both ends, a drag; less motion, High Contrast and right to left, under a mouse and a finger", LONG, async (t) => {
+test("the mark, no number drawn, through forty-one turns: each step, both ends, a drag; less motion, High Contrast and right to left, under a mouse and a finger", LONG, async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     await app.listen();
-    const { project, thread } = await seedPrompts(app.hub, app.world.projects[0], "Launch desk", 40);
+    const { project, thread } = await seedPrompts(app.hub, app.world.projects[0], "Launch desk", 41);
     const mouse = (type, x, y, more = {}) => app.send("Input.dispatchMouseEvent", { type, x, y, ...more });
     const touch = (type, x, y) => app.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
     const media = (...features) => app.send("Emulation.setEmulatedMedia", { features: features.map(([name, value]) => ({ name, value })) });
@@ -1059,7 +1061,7 @@ test("the mark, no number drawn, through forty turns: each step, both ends, a dr
       if (!coarse) await mouse("mouseMoved", 5, 5);
       await app.until(`!document.querySelector('.th > .te-ol')`, 4_000);
       await sleep(900);
-      assert.deepEqual(await place(), { at: want, of: 40 }, "landed on the turn let go on");
+      assert.deepEqual(await place(), { at: want, of: 41 }, "landed on the turn let go on");
       await whole(`landed on ${want}`, coarse);
     };
     await show();
@@ -1070,10 +1072,10 @@ test("the mark, no number drawn, through forty turns: each step, both ends, a dr
     assert.deepEqual(await off(), [false, true]);
     await whole("at the last turn", false);
 
-    step("Back, one turn at a time to the first of forty: none skipped, the name true at each, the mark never out of shape");
+    step("Back, one turn at a time to the first of forty-one: none skipped, the name true at each, the mark never out of shape");
     let was = end;
     const ways = new Set();
-    for (let i = 0; i < 90 && !(was.at === 1 && was.of === 40); i++) {
+    for (let i = 0; i < 90 && !(was.at === 1 && was.of === 41); i++) {
       await app.run(`(document.querySelector('.th > .te-rail .te-step[data-dir="back"]').click(), true)`);
       await sleep(420);
       const { place: now, mark } = await rested(app);
@@ -1084,7 +1086,7 @@ test("the mark, no number drawn, through forty turns: each step, both ends, a dr
       if (gone) ways.add(mark.way);
       was = now;
     }
-    assert.deepEqual(was, { at: 1, of: 40 }, "the first of all forty");
+    assert.deepEqual(was, { at: 1, of: 41 }, "the first of all forty-one");
     assert.ok(ways.has("-1") && !ways.has("1"), `it rolls back, never on: ${J([...ways])}`);
     await sleep(900);
     assert.deepEqual(await off(), [true, false], "nothing before the first");
@@ -1092,24 +1094,24 @@ test("the mark, no number drawn, through forty turns: each step, both ends, a dr
     assert.ok(one.ink.before < one.ink.after, `the line before the first is the dim one: ${J(one.ink)}`);
 
     step("a drag from the first turn to the middle, past the last and back past the first: held at both ends");
-    // Forty rows are 240px of the hand's: 6.15px each, past a mouse's 5px slop.
-    await drag(128, 21, false);
-    await drag(300, 40, false);
+    // Forty-one rows are 240px of the hand's: 6px each, past a mouse's 5px slop.
+    await drag(125, 21, false);
+    await drag(300, 41, false);
     await drag(-300, 1, false);
-    await drag(128, 21, false);
+    await drag(125, 21, false);
 
     step("a step moves the mark's three parts, on and back; with less motion none moves, and all three are there at once");
     const moving = ["te-row-new", "te-row-now", "te-row-was"];
     for (const [dir, way, want] of [["on", "1", 22], ["back", "-1", 21]]) {
       const s = await stepped(dir);
-      assert.deepEqual([s.now, s.mark.way, [...s.mark.moving].sort()], [{ at: want, of: 40 }, way, moving], J(s));
+      assert.deepEqual([s.now, s.mark.way, [...s.mark.moving].sort()], [{ at: want, of: 41 }, way, moving], J(s));
       await whole(`stepped ${dir}`, false);
     }
     await media(["prefers-reduced-motion", "reduce"]);
     assert.equal(await app.run(`matchMedia('(prefers-reduced-motion: reduce)').matches`), true);
     for (const [dir, want] of [["on", 22], ["back", 21]]) {
       const s = await stepped(dir);
-      assert.deepEqual([s.now, s.mark.moving], [{ at: want, of: 40 }, []], J(s));
+      assert.deepEqual([s.now, s.mark.moving], [{ at: want, of: 41 }, []], J(s));
       assert.deepEqual(checkMark(s.mark, s.now, false), [], `whole in the frame it changes: ${J(s)}`);
       await whole(`less motion, stepped ${dir}`, false);
     }
@@ -1121,13 +1123,13 @@ test("the mark, no number drawn, through forty turns: each step, both ends, a dr
       assert.equal(await app.run(`matchMedia('(forced-colors: active)').matches`), true);
       for (const [dir, want] of [["on", 22], ["back", 21]]) {
         const s = await stepped(dir);
-        assert.deepEqual([s.now, s.mark.moving], [{ at: want, of: 40 }, []], J(s));
+        assert.deepEqual([s.now, s.mark.moving], [{ at: want, of: 41 }, []], J(s));
         const m = await whole(`forced colours, ${scheme}, stepped ${dir}`, false, 7);
         console.log(`forced colours ${scheme} ${dir}: ${J(m.ink)}`);
       }
       // A drag there and back to each end, let go where it set out: nothing moves but the mark.
       const at = await part(".te-trg");
-      for (const [dy, want] of [[-300, 1], [300, 40]]) {
+      for (const [dy, want] of [[-300, 1], [300, 41]]) {
         await mouse("mouseMoved", at.x, at.y);
         await mouse("mousePressed", at.x, at.y, { button: "left", buttons: 1, clickCount: 1 });
         for (const y of [dy / 2, dy]) await mouse("mouseMoved", at.x, at.y + y, { button: "left", buttons: 1 });
@@ -1155,14 +1157,14 @@ test("the mark, no number drawn, through forty turns: each step, both ends, a dr
     await sleep(500);
     const rtl = await app.run(FACTS);
     assert.deepEqual([...checkRtl(rtl), ...checkGrid(rtl)], [], J({ rail: rtl.rail, drawn: rtl.drawn, outline: rtl.outline && { left: rtl.outline.left, right: rtl.outline.right } }));
-    assert.deepEqual(rtl.place, { at: 21, of: 40 }, "named the same");
+    assert.deepEqual(rtl.place, { at: 21, of: 41 }, "named the same");
     await mouse("mouseMoved", 5, 5);
     await app.until(`!document.querySelector('.th > .te-ol')`, 4_000);
-    assert.deepEqual((await stepped("on")).now, { at: 22, of: 40 }, "On still goes on");
+    assert.deepEqual((await stepped("on")).now, { at: 22, of: 41 }, "On still goes on");
     await drag(-11, 21, false);
     await turn("ltr");
 
-    step("an iPad on its side, a finger: the same forty turns, the mark a finger's size; to both ends, less motion, High Contrast and right to left");
+    step("an iPad on its side, a finger: the same forty-one turns, the mark a finger's size; to both ends, less motion, High Contrast and right to left");
     await app.send("Emulation.setDeviceMetricsOverride", { width: 1194, height: 834, deviceScaleFactor: 2, mobile: false });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await app.run(`(localStorage.setItem("pill.sidebar.collapsed.v1", "1"), true)`);
@@ -1170,25 +1172,83 @@ test("the mark, no number drawn, through forty turns: each step, both ends, a dr
     await show();
     // Its earlier turns read in as the reader comes to its top, then back to its end.
     const scrollTo = (top) => app.run(`(document.querySelector('.th .msgs').scrollTop = ${top}, true)`);
-    for (let i = 0; i < 40 && (await place())?.of !== 40; i++) {
+    for (let i = 0; i < 40 && (await place())?.of !== 41; i++) {
       await scrollTo("0");
       await sleep(400);
     }
-    assert.equal((await place()).of, 40, "all forty read in");
-    for (let i = 0; i < 20 && (await place()).at !== 40; i++) {
+    assert.equal((await place()).of, 41, "all forty-one read in");
+    for (let i = 0; i < 20 && (await place()).at !== 41; i++) {
       await scrollTo("1e7");
       await sleep(400);
     }
-    assert.equal((await place()).at, 40, "at the thread's end");
+    assert.equal((await place()).at, 41, "at the thread's end");
     await sleep(900);
     await whole("a finger's, at the last turn", true);
+
+    // itm_01MAHZ1J: from 31 landmarks a row is 8px or less, and a tap whose finger wandered 14px and came back closed what it
+    // opened. Told to the capsule as a finger's own pointer events: the browser holds back a real finger's first 15px.
+    step("a finger that wanders 14px, on another row there, and comes back is a tap: the Outline opens and stays");
+    const trg = `document.querySelector('.th > .te-rail .te-trg')`;
+    const topOf = () => app.run(`Math.round(document.querySelector('.th .msgs').scrollTop)`);
+    const gone = () => app.until(`!document.querySelector('.th > .te-ol') && !document.querySelector('.th > .te-rail[data-scrub]')`, 3_000);
+    const [press, stood] = [await part(".te-trg"), await topOf()];
+    const stays = async (what) => {
+      await sleep(500);
+      assert.equal(await app.run(`!!document.querySelector('.th .msgs [data-te-landed]')`), false, `${what}: no landing`);
+      assert.ok(Math.abs((await topOf()) - stood) <= 2, `${what}: the thread stays`);
+      assert.deepEqual(await place(), { at: 41, of: 41 }, `${what}: the reader's own turn`);
+    };
+    await app.run(`(document.querySelector('.th .msgs [data-te-landed]')?.removeAttribute('data-te-landed'), true)`);
+    await app.run(`(() => { const t = ${trg}; t.setPointerCapture = () => {}; globalThis.__finger = (type, dy) => (t.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 78, pointerType: 'touch', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, clientX: ${press.x}, clientY: ${press.y} + dy })), true); return true; })()`);
+    const finger = async (type, dy) => { await app.run(`__finger(${J(type)}, ${dy})`); await sleep(60); };
+    await finger("pointerdown", 0);
+    await finger("pointermove", -6);
+    await finger("pointermove", -14);
+    assert.deepEqual(await place(), { at: 40, of: 41 }, "on the row before, 14px out");
+    await finger("pointermove", 0);
+    await finger("pointerup", 0);
+    await app.until(`${trg}.classList.contains('on') && !document.querySelector('.th > .te-rail[data-scrub]')`, 3_000);
+    await stays("a tap that wandered");
+    assert.equal(await app.run(`document.querySelector('.th > .te-ol')?.dataset.mode`), "pop", "kept open");
+    await touch("touchStart", press.x, press.y);
+    await touch("touchEnd");
+    await gone();
+    await sleep(300);
+
+    step("14px, then 17 on the same row, and back; and a real finger 40px out and back: given up, what they opened goes");
+    await finger("pointerdown", 0);
+    for (const dy of [-14, -17]) {
+      await finger("pointermove", dy);
+      assert.deepEqual(await place(), { at: 40, of: 41 }, `${dy}px: the one row`);
+    }
+    await finger("pointermove", 0);
+    assert.deepEqual(await place(), { at: 41, of: 41 }, "on its own again");
+    await finger("pointerup", 0);
+    await gone();
+    await stays("a drag pulled on and brought back");
+    await app.run(`(delete ${trg}.setPointerCapture, true)`);
+    await touch("touchStart", press.x, press.y);
+    for (const dy of [-12, -26, -40]) {
+      await touch("touchMove", press.x, press.y + dy);
+      await sleep(40);
+    }
+    await app.until(`!!document.querySelector('.th > .te-rail[data-scrub]')`, 3_000);
+    assert.ok((await place()).at < 39, J(await place()));
+    for (const dy of [-20, -8, 0]) {
+      await touch("touchMove", press.x, press.y + dy);
+      await sleep(40);
+    }
+    await touch("touchEnd");
+    await gone();
+    await stays("a real drag brought back");
+
     await drag(-300, 1, true);
     assert.deepEqual(await off(), [true, false]);
-    // Twenty rows of 6.15px past a finger's 10px slop.
-    await drag(133, 21, true);
+    // Twenty rows of 6px past a finger's 10px slop.
+    await drag(130, 21, true);
     await media(["prefers-reduced-motion", "reduce"]);
     const still = await stepped("on");
-    assert.deepEqual([still.now, still.mark.moving], [{ at: 22, of: 40 }, []], J(still));
+    assert.deepEqual([still.now, still.mark.moving], [{ at: 22, of: 41 }, []], J(still));
     await whole("a finger's, less motion", true);
     for (const scheme of ["light", "dark"]) {
       await media(["forced-colors", "active"], ["prefers-color-scheme", scheme]);
@@ -1215,7 +1275,7 @@ test("the mark, no number drawn, through forty turns: each step, both ends, a dr
   }
 });
 
-test("P1-1: a computer use preview in its Tile form holds the end gutter; the rail gives way, More and the keys stay", LONG, async (t) => {
+test("P1-1: a computer use preview in its Tile form holds the end gutter; the rail gives way, More and the keys stay", SHORT, async (t) => {
   const app = await openApp({ width: 1920, height: 1080, hover: true, signal: t.signal });
   try {
     await app.listen();
@@ -1255,6 +1315,503 @@ test("P1-1: a computer use preview in its Tile form holds the end gutter; the ra
     await hold({});
     await app.until(`!document.querySelector('.th.pane .cua-pv')`, 30_000);
     await app.until(`!!document.querySelector('.th > .te-rail')`, 10_000);
+  } finally {
+    await app.close();
+  }
+});
+
+// ------------------------------------------------------------------------------------------ Windows' High Contrast
+
+/** In the page: `__sys` the system's colours in this palette, `__hc(el, pseudo)` how a part is painted. A fill that is not
+ * drawn reads the one way (`CLEAR`): forced colours keep its alpha, 0, and say it in the page's colour, white in a light one. */
+const HC = `(() => {
+  const sys = (c) => { const e = document.createElement('i'); e.style.cssText = 'forced-color-adjust:none;color:' + c; document.body.append(e); const v = getComputedStyle(e).color; e.remove(); return v; };
+  globalThis.__hc = (e, pseudo) => { if (typeof e === 'string') e = document.querySelector(e); if (!e) return null; const s = getComputedStyle(e, pseudo); return { bg: s.backgroundColor.replace(/^rgba\\(\\d+, \\d+, \\d+, 0\\)$/, 'rgba(0, 0, 0, 0)'), ink: s.color, shadow: s.boxShadow, outline: s.outlineStyle, opacity: s.opacity }; };
+  globalThis.__edge = (sel) => { const s = getComputedStyle(document.querySelector(sel)); return ['Top', 'Right', 'Bottom', 'Left'].map((k) => (parseFloat(s['border' + k + 'Width']) ? s['border' + k + 'Color'] : null)); };
+  return globalThis.__sys = Object.fromEntries(['Canvas', 'CanvasText', 'ButtonFace', 'ButtonText', 'ButtonBorder', 'Highlight', 'HighlightText', 'GrayText', 'Field', 'FieldText'].map((c) => [c, sys(c)]));
+})()`;
+const CLEAR = "rgba(0, 0, 0, 0)";
+const ring = (...of) => of.map(([c, px]) => `${c} 0px 0px 0px ${px}px inset`).join(", ");
+const forced = (app, scheme) => app.send("Emulation.setEmulatedMedia", { features: scheme ? [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: scheme }] : [] });
+/** The focus on `sel` as the keys give it. */
+const keyFocus = async (app, sel) => {
+  assert.ok(await app.run(`(() => { const e = document.querySelector(${J(sel)}); e?.focus({ preventScroll: true, focusVisible: true }); return !!e && document.activeElement === e && e.matches(':focus-visible'); })()`), `the focus on ${sel}`);
+  await sleep(200);
+};
+const contrast = (a, b) => {
+  const lum = (c) => { const [r, g, b_] = c.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b_; };
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+};
+/**
+ * The screen's own pixels. `at`: name to a point's expression ([x, y] in the page). `words`: name to an element's: the tone
+ * its words stand on (`on`, a corner of their box) and the one furthest from it in that box (`ink`).
+ */
+async function pixels(app, { at = {}, words = {} }) {
+  const spots = await app.run(`(() => { const box = (e) => { const g = document.createRange(); g.selectNodeContents(e); const o = e.getBoundingClientRect(), b = e instanceof SVGElement ? o : g.getBoundingClientRect(); return [Math.max(b.left, o.left), b.top, Math.min(b.right, o.right), b.bottom]; }; return { at: { ${Object.entries(at).map(([k, v]) => `${J(k)}: ${v}`).join(", ")} }, words: { ${Object.entries(words).map(([k, v]) => `${J(k)}: box(${v})`).join(", ")} }, w: innerWidth }; })()`);
+  const shot = await app.send("Page.captureScreenshot", { format: "png" });
+  const read = await app.run(`(async () => {
+    const spots = ${J(spots)};
+    const img = await createImageBitmap(new Blob([Uint8Array.from(atob(${J(shot.data)}), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+    const pen = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d', { willReadFrequently: true });
+    pen.drawImage(img, 0, 0);
+    const k = img.width / spots.w, px = (x, y) => [...pen.getImageData(Math.floor(x * k), Math.floor(y * k), 1, 1).data].slice(0, 3);
+    const words = Object.fromEntries(Object.entries(spots.words).map(([name, [l, t, r, b]]) => {
+      const seen = new Map();
+      for (let y = t; y < b; y += 1 / k) for (let x = l; x < r; x += 1 / k) { const c = px(x, y); seen.set(c.join(), c); }
+      return [name, { on: px(l + 0.5, t + 0.5), all: [...seen.values()] }];
+    }));
+    return { at: Object.fromEntries(Object.entries(spots.at).map(([name, [x, y]]) => [name, px(x, y)])), words };
+  })()`);
+  for (const w of Object.values(read.words)) {
+    w.ink = w.all.reduce((best, c) => (contrast(c, w.on) > contrast(best, w.on) ? c : best), w.on);
+    delete w.all;
+  }
+  return read;
+}
+/** `rgb(…)` as the three numbers the screen has for it on `ground`: the system's `Highlight` may let some of it through. */
+const rgb = (c, ground) => {
+  const [r, g, b, a = 1] = c.match(/[\d.]+/g).map(Number);
+  if (a === 1) return [r, g, b];
+  assert.ok(ground, `${c} lets its ground through: say which`);
+  return rgb(ground).map((v, i) => Math.round([r, g, b][i] * a + v * (1 - a)));
+};
+const near = (a, b, by = 24) => a.every((v, i) => Math.abs(v - b[i]) <= by);
+/**
+ * A focus ring as the screen has it, all the way round its shape (`sel`'s own `::before`, or `sel` itself: a capsule or a
+ * disc). `whole`: how much of the ring's 2px is in its own colour (over the page's own `ground`), walked along their middle; 1 is unbroken. `over`: how
+ * much of those 2px what stands in it (`words`) changes: 0 when nothing of that, nor a plate forced colours paint behind
+ * words, reaches the ring; `inner`: the same of the 1px inside it, a ring's second tone on a fill. The styles say a ring is
+ * there however it is cut.
+ */
+async function ringOf(app, sel, colour, ground, { pseudo = "::before", words = null } = {}) {
+  const box = await app.run(`(() => { const e = document.querySelector(${J(sel)}), b = e.getBoundingClientRect(), s = getComputedStyle(e, ${J(pseudo)}), n = (k) => parseFloat(s[k]); return ${pseudo ? "{ x: b.left + n('left'), y: b.top + n('top'), w: n('width'), h: n('height') }" : "{ x: b.left, y: b.top, w: b.width, h: b.height }"}; })()`);
+  /** Points a quarter px apart round the shape, `d` px in from its edge. */
+  const round = (d) => {
+    const r = Math.min(box.w, box.h) / 2 - d, [l, t, e, b] = [box.x + d, box.y + d, box.x + box.w - d, box.y + box.h - d], out = [];
+    const line = (x0, y0, x1, y1) => { const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 4); for (let i = 0; i < n; i++) out.push([x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n]); };
+    const bend = (x, y, from) => { const n = Math.ceil(r * Math.PI * 2); for (let i = 0; i < n; i++) { const a = ((from + i / n) * Math.PI) / 2; out.push([x + r * Math.cos(a), y + r * Math.sin(a)]); } };
+    line(l + r, t, e - r, t);
+    bend(e - r, t + r, -1);
+    line(e, t + r, e, b - r);
+    bend(e - r, b - r, 0);
+    line(e - r, b, l + r, b);
+    bend(l + r, b - r, 1);
+    line(l, b - r, l, t + r);
+    bend(l + r, t + r, 2);
+    return out;
+  };
+  const read = async (points) => Object.values((await pixels(app, { at: Object.fromEntries(points.map((p, i) => [`p${i}`, J(p)])) })).at);
+  const line = await read(round(1));
+  const whole = line.filter((c) => near(c, rgb(colour, ground))).length / line.length;
+  if (!words) return { whole, over: 0, inner: 0, points: line.length };
+  const [ring2, line1] = [[0.25, 0.75, 1.25, 1.75], [2.25, 2.75]].map((ds) => ds.flatMap(round));
+  const band = [...ring2, ...line1];
+  const withWords = await read(band);
+  const show = (v) => app.run(`(document.querySelectorAll(${J(words)}).forEach((e) => { e.style.visibility = ${J(v)}; }), true)`);
+  await show("hidden");
+  await sleep(100);
+  const without = await read(band);
+  await show("");
+  const moved = withWords.map((c, i) => !near(c, without[i]));
+  return { whole, over: moved.slice(0, ring2.length).filter(Boolean).length / ring2.length, inner: moved.slice(ring2.length).filter(Boolean).length / line1.length, points: line.length };
+}
+/** The ring round the capsule's mark, whole, and nothing of the mark on it nor on the line inside it. */
+async function markRing(app, what, colour, ground) {
+  const r = await ringOf(app, ".th > .te-rail .te-trg", colour, ground, { words: ".th > .te-rail .te-trg > *" });
+  console.log(`the ring round the mark, ${what}: ${J(r)}`);
+  assert.ok(r.whole === 1 && r.over === 0 && r.inner === 0, `${what}: unbroken, and clear of the mark: ${J(r)}`);
+}
+/** The Outline's scroll thumb, where its list has more than it shows: a solid 4px bar with 2px clear on each side. */
+async function thumbOf(app, sys) {
+  const css = await app.run(`(() => { const s = getComputedStyle(document.querySelector('.th > .te-ol .te-ol-list'), '::-webkit-scrollbar-thumb'); return [s.backgroundColor, s.backgroundClip, s.borderLeftWidth]; })()`);
+  assert.deepEqual(css, [sys.CanvasText, "content-box", "2px"], "the thumb in the system's ink, clear of its edges");
+  // Its middle: the track is 6px in from the list's top and 12px from its foot.
+  const at = await app.run(`(() => { const l = document.querySelector('.th > .te-ol .te-ol-list'), b = l.getBoundingClientRect(); if (l.scrollHeight <= l.clientHeight + 1 || l.offsetWidth - l.clientWidth < 8) return null; const track = l.clientHeight - 18, h = track * l.clientHeight / l.scrollHeight; return [b.right, b.top + 6 + (track - h) * l.scrollTop / (l.scrollHeight - l.clientHeight) + h / 2]; })()`);
+  if (!at) return false;
+  const [right, y] = at;
+  const across = [-7.25, -5.25, -4.25, -3.25, -2.75, -0.75];
+  const got = (await pixels(app, { at: Object.fromEntries(across.map((x, i) => [i, J([right + x, y])])) })).at;
+  assert.deepEqual(across.map((_, i) => (near(got[i], rgb(sys.CanvasText)) ? "ink" : near(got[i], rgb(sys.Canvas)) ? "clear" : J(got[i]))), ["clear", "ink", "ink", "ink", "ink", "clear"], `a solid bar, clear of the frame: ${J(got)}`);
+  return true;
+}
+/** Words read on what they stand on, and that is `fill`: no plate of the page's colour behind them. */
+function legible(what, w, fill, least = 4.5) {
+  assert.ok(contrast(w.on, fill) < 1.1, `${what}: on the fill itself, no plate behind it: ${J({ ...w, fill })}`);
+  assert.ok(contrast(w.ink, w.on) >= least, `${what}: ${contrast(w.ink, w.on).toFixed(2)}:1, needs ${least}: ${J(w)}`);
+}
+
+// itm_01MAH273 and #56821: fills are flattened there and shadows dropped, so the capsule and the Outline had no edge, and the
+// chosen kind, the focus, the lit row and the reader's looked like any other. In both of its palettes, by the styles and by
+// the pixels.
+test("Windows High Contrast: the capsule and the Outline have an edge; one row and one kind look chosen; the focus is seen on either", LONG, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const mouse = (type, x, y, more = {}) => app.send("Input.dispatchMouseEvent", { type, x, y, ...more });
+  const RAIL = ".th > .te-rail", OL = ".th > .te-ol";
+  const HERE = `${OL} .te-row[aria-current=location]`, LIT = `${OL} .te-row[data-lit]`, ON = `${OL} .te-pill[aria-pressed=true]`;
+  const paint = (sel, pseudo) => app.run(`__hc(${J(sel)}${pseudo ? `, ${J(pseudo)}` : ""})`);
+  const before = async (sel) => { const { bg, shadow, outline } = await paint(sel, "::before"); return { bg, shadow, outline }; };
+  const mid = (sel, x = "(b.left + b.right) / 2", y = "(b.top + b.bottom) / 2") => `(() => { const b = document.querySelector(${J(sel)}).getBoundingClientRect(); return [${x}, ${y}]; })()`;
+  const q = (sel) => `document.querySelector(${J(sel)})`;
+  /** The mark's three parts: the ink each is said to be in, and that each is seen on what it stands on. */
+  const inksOf = () => app.run(`['::before', null, '::after'].map((e) => getComputedStyle(document.querySelector('.th > .te-rail ' + (e ? '.te-rows' : '.te-now')), e).backgroundColor)`);
+  const marked = async (what) => {
+    const { place, mark } = await rested(app), ink = await paintedMark(app);
+    console.log(`the mark, ${what}: ${J(ink)}`);
+    assert.deepEqual([...checkMark(mark, place, await app.run(`${q(RAIL)}.hasAttribute('data-coarse')`)), ...checkPainted(ink, place, 7)], [], `${what}: ${J({ place, ink })}`);
+  };
+  /** The drawer's search field: its edge at rest and its ring focused, each whole all round and clear of the glyph in it, at its own height. */
+  const field = async (sys, what, height) => {
+    const Q = ".th > .te-assets .te-q";
+    await app.run(`(document.activeElement?.blur?.(), true)`);
+    await sleep(300);
+    const rest = { bg: sys.Field, ink: sys.FieldText, shadow: ring([sys.ButtonBorder, 1]), outline: "none", opacity: "1" };
+    assert.deepEqual(await paint(Q), rest, `${what}: the field at rest`);
+    assert.equal((await paint(Q, "::placeholder")).ink, sys.GrayText, `${what}: its placeholder`);
+    const box = () => app.run(`(() => { const b = ${q(Q)}.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()`);
+    const was = await box();
+    assert.equal(was[3], height, `${what}: ${J(was)}`);
+    await keyFocus(app, Q);
+    assert.deepEqual(await paint(Q), { ...rest, shadow: ring([sys.Highlight, 2]) }, `${what}: the field focused`);
+    assert.deepEqual(await box(), was, `${what}: nothing moves`);
+    const r = await ringOf(app, Q, sys.Highlight, sys.Field, { pseudo: null, words: ".th > .te-assets .te-qi" });
+    console.log(`the ring round the search field, ${what}: ${J(r)}`);
+    assert.ok(r.whole === 1 && r.over === 0 && r.inner === 0, `${what}: unbroken, and clear of its glyph: ${J(r)}`);
+    // Pill's own theme beside the system's palette, alike and not: the one must never show through in the other.
+    for (const theme of ["light", "dark"]) {
+      await themed(theme);
+      await typed(Q, `${what}, Pill's theme ${theme}`);
+    }
+  };
+  /** Pill's theme taken on in the page as another window's choice is (theme.ts, `storage`). */
+  const themed = async (theme) => {
+    await app.run(`(dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: ${J(theme)}, storageArea: localStorage })), true)`);
+    await app.until(`document.documentElement.dataset.mode === ${J(theme === "light" ? "paper" : "ink")} && document.querySelector('.th').closest('.scr').dataset.mode === document.documentElement.dataset.mode`, 3_000);
+  };
+  /**
+   * What is typed in `sel`, selected, and the caret in it: each read off the screen, on a run of spaces between two letters.
+   * By pixels, since the styles of `::selection` say Pill's colour while the browser paints the field's own.
+   */
+  const typed = async (sel, what) => {
+    const sys = await app.run(HC);
+    const gap = 12, value = `H${" ".repeat(gap)}H`;
+    const [x, y] = await app.run(mid(sel));
+    await mouse("mousePressed", x, y, { button: "left", buttons: 1, clickCount: 1 });
+    await mouse("mouseReleased", x, y, { button: "left", clickCount: 1 });
+    await app.until(`document.activeElement === ${q(sel)}`, 3_000);
+    await app.send("Input.insertText", { text: value });
+    await sleep(400);
+    // Where the letters and the spaces stand: the words begin at the field's inline padding.
+    const at = await app.run(`(() => { const e = ${q(sel)}, b = e.getBoundingClientRect(), s = getComputedStyle(e), pen = document.createElement('canvas').getContext('2d'); pen.font = s.font; pen.letterSpacing = s.letterSpacing === 'normal' ? '0px' : s.letterSpacing; const w = (t) => pen.measureText(t).width, x = b.left + parseFloat(s.paddingLeft); return { value: e.value, caret: s.caretColor, x, y: (b.top + b.bottom) / 2, off: b.right - 40, letter: w('H'), to: w('H' + ' '.repeat(${gap})), mid: w('H' + ' '.repeat(${gap / 2})) }; })()`);
+    assert.equal(at.value, value, what);
+    assert.ok(at.to - at.letter > 20, `${what}: room between the letters: ${J(at)}`);
+    const read = async (points) => Object.values((await pixels(app, { at: Object.fromEntries(points.map((p, i) => [`p${i}`, J(p)])) })).at);
+    const furthest = (all, from) => all.reduce((best, c) => (contrast(c, from) > contrast(best, from) ? c : best), from);
+
+    await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2, commands: ["selectAll"] });
+    await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
+    assert.deepEqual(await app.run(`[${q(sel)}.selectionStart, ${q(sel)}.selectionEnd]`), [0, value.length], `${what}: all of it selected`);
+    await sleep(150);
+    const spaces = Array.from({ length: 13 }, (_, i) => [at.x + at.letter + 3 + ((at.to - at.letter - 6) * i) / 12, at.y]);
+    const letter = Array.from({ length: Math.ceil(at.letter * 2) * 17 }, (_, i) => [at.x + (i % Math.ceil(at.letter * 2)) / 2, at.y - 4 + Math.floor(i / Math.ceil(at.letter * 2)) / 2]);
+    const [ground, ...rest] = await read([[at.off, at.y], ...spaces, ...letter]);
+    assert.ok(near(ground, rgb(sys.Field)), `${what}: the field's own ground: ${J(ground)}`);
+    const lit = rest.slice(0, spaces.length), ink = furthest(rest.slice(spaces.length), lit[0]);
+    const least = Math.min(...lit.map((c) => contrast(c, ground)));
+
+    // The caret between the spaces, over more than one blink.
+    await app.run(`(${q(sel)}.setSelectionRange(${1 + gap / 2}, ${1 + gap / 2}), true)`);
+    const across = Array.from({ length: 17 }, (_, i) => [at.x + at.mid - 4 + i / 2, at.y]);
+    const seen = [];
+    for (let i = 0; i < 8; i++) {
+      seen.push(...(await read(across)));
+      await sleep(130);
+    }
+    const caret = furthest(seen, ground);
+    console.log(`typed in the search field, ${what}: ${J({ ground, selected: lit[0], ink, caret, contrast: { selected: least, ink: contrast(ink, lit[0]), caret: contrast(caret, ground) } })}`);
+    assert.ok(least >= 4.5, `${what}: what is selected is seen on the field: ${least.toFixed(2)}:1, ${J([lit[0], ground])}`);
+    assert.ok(contrast(ink, lit[0]) >= 4.5, `${what}: and read: ${J([ink, lit[0]])}`);
+    assert.equal(at.caret, sys.FieldText, `${what}: the caret in the field's own ink`);
+    assert.ok(contrast(caret, ground) >= 4.5, `${what}: and seen: ${J([caret, ground])}`);
+    await app.run(`(() => { const e = ${q(sel)}; e.value = ''; e.dispatchEvent(new InputEvent('input', { bubbles: true })); e.blur(); return true; })()`);
+    await app.until(`!!document.querySelector('.th > .te-assets .te-rb')`, 3_000);
+    await mouse("mouseMoved", 5, 5);
+  };
+  try {
+    await app.listen();
+    const w = await seeded(app);
+    await openThread(app, w.project, w.thread);
+    const plain = async () => ({ rail: (await paint(RAIL, "::before")).shadow, facts: await app.run(FACTS) });
+    await app.run(HC);
+    const was = await plain();
+    assert.equal(was.rail, "none", "no line round the capsule without High Contrast");
+    const part = (sel) => app.run(mid(`${RAIL} ${sel}`));
+
+    for (const scheme of ["dark", "light"]) {
+      step(`High Contrast, ${scheme}: the capsule at rest: an edge, its size kept, the step with nowhere to go in grey`);
+      await mouse("mouseMoved", 5, 5);
+      await app.run(`(document.activeElement?.blur?.(), true)`);
+      await forced(app, scheme);
+      await sleep(400);
+      const sys = await app.run(HC);
+      // Round the capsule's filled mark; at rest; inside a fill, in the fill's own ink.
+      const [TWO, FOCUS, INSIDE] = [ring([sys.CanvasText, 2], [sys.Canvas, 3]), ring([sys.CanvasText, 2]), ring([sys.Highlight, 2], [sys.HighlightText, 4])];
+      const FILL = { bg: sys.Highlight, shadow: "none", outline: "none" };
+      console.log(`the system's colours, ${scheme}: ${J(sys)}`);
+      const rest = await app.run(FACTS);
+      assert.deepEqual([rest.rail, rest.drawn, rest.fills], [was.facts.rail, was.facts.drawn, was.facts.fills], "nothing of the capsule moves");
+      assert.deepEqual(await before(RAIL), { bg: sys.Canvas, shadow: ring([sys.CanvasText, 1]), outline: "none" });
+      const [back, on] = [await paint(`${RAIL} .te-step[data-dir=back]`), await paint(`${RAIL} .te-step[data-dir=on]`)];
+      assert.equal(await app.run(`${q(`${RAIL} .te-step[data-dir=on]`)}.getAttribute('aria-disabled')`), "true", "at the thread's end, nothing after");
+      assert.deepEqual([back.ink, on.ink], [sys.ButtonText, sys.GrayText]);
+      assert.equal((await paint(`${RAIL} .te-step[data-dir=on] > .ic`)).opacity, "1", "grey once, never dimmed too");
+      const r0 = await pixels(app, { at: { edge: `[${rest.drawn.left} + 0.5, ${rest.drawn.top + rest.drawn.h / 2}]`, page: `[${rest.drawn.left} - 3, ${rest.drawn.top + rest.drawn.h / 2}]`, fill: `[${rest.drawn.left} + 3, ${rest.drawn.top + rest.drawn.h / 2}]` }, words: { back: q(`${RAIL} .te-step[data-dir=back] > .ic`), on: q(`${RAIL} .te-step[data-dir=on] > .ic`) } });
+      assert.ok(contrast(r0.at.edge, r0.at.page) >= 4.5 && contrast(r0.at.edge, r0.at.fill) >= 4.5, `the capsule's edge is seen: ${J(r0.at)}`);
+      await marked("at rest");
+      legible("back", r0.words.back, r0.at.fill, 3);
+      legible("on, with nowhere to go", r0.words.on, r0.at.fill, 3);
+
+      step(`High Contrast, ${scheme}: the focus on each part of the capsule`);
+      for (const sel of [".te-step[data-dir=back]", ".te-trg", ".te-step[data-dir=on]"]) {
+        await keyFocus(app, `${RAIL} ${sel}`);
+        // The one round the mark on the page's own ground: it is 1px wider each side than the capsule, whose edge it covers.
+        assert.deepEqual(await before(`${RAIL} ${sel}`), { bg: sel === ".te-trg" ? sys.Canvas : CLEAR, shadow: FOCUS, outline: "none" }, sel);
+      }
+      assert.equal((await paint(`${RAIL} .te-step[data-dir=on]`)).ink, sys.GrayText, "the focus makes it no more a step on");
+
+      step(`High Contrast, ${scheme}: opened by the keys: the mark's middle filled, the Outline framed, the reader's row chosen and focused`);
+      await keyFocus(app, `${RAIL} .te-trg`);
+      assert.deepEqual(await inksOf(), Array(3).fill(sys.ButtonText));
+      await marked("focused");
+      await markRing(app, `${scheme}, the Outline closed`, sys.CanvasText, sys.Canvas);
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await app.until(`${q(`${RAIL} .te-trg`)}.classList.contains('on') && ${q(OL)}?.dataset.mode === 'pop' && ${q(OL)}.getAnimations().every((a) => a.playState === 'finished')`, 5_000);
+      await sleep(400);
+      assert.deepEqual(await before(`${RAIL} .te-trg`), FILL);
+      assert.deepEqual(await inksOf(), Array(3).fill(sys.HighlightText));
+      await marked("on its fill");
+      assert.deepEqual(await app.run(`__edge(${J(OL)})`), Array(4).fill(sys.CanvasText), "a frame all round");
+      const pop = await app.run(FACTS);
+      assert.deepEqual(pop.outline.cut, [], "the frame cuts no row");
+      assert.ok(pop.outline.list.past <= 0, `and makes no list scroll that did not: ${J(pop.outline.list)}`);
+      assert.equal(pop.drawn.left - pop.outline.right, 8, "8px from the capsule, frame and all");
+      assert.deepEqual(checkGrid(pop), []);
+      assert.equal(await app.run(`document.activeElement === ${q(HERE)}`), true, "the focus on the reader's row");
+      await keyFocus(app, HERE);
+      assert.deepEqual(await before(HERE), { ...FILL, shadow: INSIDE }, "chosen, and focused too");
+      assert.deepEqual([pop.outline.here, (await paint(`${OL} .te-here`)).bg], [0, CLEAR], "the mark on its row still, clear");
+      const inks = await app.run(`[...${q(HERE)}.querySelectorAll('.te-no, .te-rn, .te-mk, .te-tk, .te-ri')].map((e) => getComputedStyle(e).color)`);
+      assert.ok(inks.length >= 4 && inks.every((c) => c === sys.HighlightText), J(inks));
+      const box = pop.outline;
+      const r1 = await pixels(app, {
+        at: { edge: `[${box.left} + 0.5, ${box.top + box.h / 2}]`, page: `[${box.left} - 3, ${box.top + box.h / 2}]`, fill: mid(HERE, "b.left + 7"), outer: mid(HERE, "b.left + 1"), inner: mid(HERE, "b.left + 3") },
+        words: { no: q(`${HERE} .te-no`), label: q(`${HERE} .te-rn`), mark: q(`${HERE} .te-ri`) },
+      });
+      assert.ok(contrast(r1.at.edge, r1.at.page) >= 4.5, `the Outline's edge is seen: ${J(r1.at)}`);
+      assert.ok(contrast(r1.at.outer, r1.at.inner) >= 4.5, `the ring inside the fill: ${J(r1.at)}`);
+      for (const k of ["no", "label"]) legible(`the reader's row, its ${k}`, r1.words[k], r1.at.fill);
+      legible("the reader's row, its mark", r1.words.mark, r1.at.fill, 3);
+
+      step(`High Contrast, ${scheme}: the focus on another row, on Show earlier or the first; the reader's stays the one chosen`);
+      const OTHER = `${OL} .te-li:has(+ .te-li > .te-row[aria-current=location]) > .te-row`;
+      const first = await app.run(`!!${q(`${OL} .te-earlier`)}`) ? `${OL} .te-earlier` : `${OL} .te-row`;
+      for (const sel of [OTHER, first]) {
+        await keyFocus(app, sel);
+        assert.deepEqual(await before(sel), { bg: CLEAR, shadow: FOCUS, outline: "none" }, sel);
+        assert.deepEqual(await before(HERE), FILL);
+      }
+      const filled = () => app.run(`[...document.querySelectorAll('.th > .te-ol .te-row')].filter((r) => getComputedStyle(r, '::before').backgroundColor === __sys.Highlight).length`);
+      assert.equal(await filled(), 1);
+
+      step(`High Contrast, ${scheme}: a step pointed at lights the row it goes to; the reader's own steps back to a line`);
+      // Up from the last by the row it is on: read past its own top, back would go to that row itself.
+      const [bx, by] = await part(".te-step[data-dir=back]");
+      await mouse("mouseMoved", bx, by);
+      await app.until(`!!${q(LIT)}`, 3_000);
+      if (await app.run(`${q(LIT)} === ${q(HERE)}`)) {
+        assert.deepEqual(await before(HERE), FILL, "the row lit is the reader's: chosen, once");
+        await mouse("mousePressed", bx, by, { button: "left", buttons: 1, clickCount: 1 });
+        await mouse("mouseReleased", bx, by, { button: "left", clickCount: 1 });
+        await app.until(`${q(LIT)} && ${q(LIT)} !== ${q(HERE)}`, 6_000);
+      }
+      await app.run(`(document.activeElement?.blur?.(), true)`);
+      await sleep(400);
+      assert.deepEqual(await before(LIT), FILL);
+      assert.deepEqual(await before(HERE), { bg: CLEAR, shadow: ring([sys.ButtonBorder, 1]), outline: "none" });
+      const quiet = await app.run(`[${q(HERE)}, ...${q(HERE)}.querySelectorAll('.te-no, .te-rn, .te-mk, .te-tk, .te-ri')].map((e) => getComputedStyle(e).color)`);
+      assert.ok(quiet.every((c) => c === sys.CanvasText), J(quiet));
+      assert.equal(await filled(), 1, "never two that look chosen");
+      assert.equal((await paint(`${OL} .te-here`)).bg, CLEAR);
+      const r2 = await pixels(app, { at: { lit: mid(LIT, "b.left + 6"), here: mid(HERE, "b.left + 6"), line: mid(HERE, "b.left + 0.5") }, words: { lit: q(`${LIT} .te-rn`), here: q(`${HERE} .te-rn`) } });
+      assert.ok(contrast(r2.at.lit, r2.at.here) >= 3, `the lit row stands apart from the reader's: ${J(r2.at)}`);
+      assert.ok(contrast(r2.at.line, r2.at.here) >= 3, `the reader's keeps a line: ${J(r2.at)}`);
+      legible("the lit row", r2.words.lit, r2.at.lit);
+      legible("the reader's, stepped back", r2.words.here, r2.at.here);
+      await keyFocus(app, HERE);
+      assert.deepEqual(await before(HERE), { bg: CLEAR, shadow: FOCUS, outline: "none" }, "focused, stepped back");
+      // The mark hovered while it keeps the Outline: its fill and ink stay.
+      const [fx, fy] = await part(".te-trg");
+      await mouse("mouseMoved", fx, fy);
+      await app.until(`!${q(LIT)}`, 3_000);
+      await sleep(300);
+      assert.deepEqual(await before(`${RAIL} .te-trg`), FILL);
+      assert.deepEqual(await inksOf(), Array(3).fill(sys.HighlightText));
+      await keyFocus(app, `${RAIL} .te-trg`);
+      assert.deepEqual(await before(`${RAIL} .te-trg`), { ...FILL, shadow: TWO }, "on, and focused");
+      await marked("on its fill, focused");
+      await markRing(app, `${scheme}, the Outline open`, sys.CanvasText, sys.Canvas);
+      await mouse("mouseMoved", 5, 5);
+
+      step(`High Contrast, ${scheme}: the filter: a track's edge, one kind chosen, the focus on either`);
+      await app.run(`(document.activeElement?.blur?.(), true)`);
+      await sleep(300);
+      assert.deepEqual(await before(`${OL} .te-seg`), { bg: sys.Canvas, shadow: ring([sys.ButtonBorder, 1]), outline: "none" });
+      assert.deepEqual(await before(ON), FILL);
+      const kinds = await app.run(`[...document.querySelectorAll('.th > .te-ol .te-pill')].map((p) => [p.getAttribute('aria-pressed'), ...[...p.children].map((c) => getComputedStyle(c).color)])`);
+      assert.equal(kinds.filter(([on]) => on === "true").length, 1);
+      for (const [on, ...of] of kinds) assert.ok(of.length === 2 && of.every((c) => c === (on === "true" ? sys.HighlightText : sys.ButtonText)), J(kinds));
+      const OFF = `${OL} .te-pill[aria-pressed=false]`;
+      const r3 = await pixels(app, { at: { on: mid(ON, "b.left + 6"), off: mid(OFF, "b.left + 6") }, words: { on: q(`${ON} > span`), n: q(`${ON} > .te-pill-n`), off: q(`${OFF} > span`) } });
+      assert.ok(contrast(r3.at.on, r3.at.off) >= 3, `the kind chosen stands apart: ${J(r3.at)}`);
+      legible("the kind chosen", r3.words.on, r3.at.on);
+      legible("its count", r3.words.n, r3.at.on);
+      legible("another kind", r3.words.off, r3.at.off);
+      await keyFocus(app, ON);
+      assert.deepEqual(await before(ON), { ...FILL, shadow: INSIDE });
+      await keyFocus(app, OFF);
+      assert.deepEqual(await before(OFF), { bg: CLEAR, shadow: FOCUS, outline: "none" });
+
+      step(`High Contrast, ${scheme}: a drag: the mark's middle filled, the row under the hand the one chosen`);
+      await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await app.until(`!${q(OL)}`, 3_000);
+      await app.run(`(document.activeElement?.blur?.(), true)`);
+      await mouse("mouseMoved", fx, fy);
+      await mouse("mousePressed", fx, fy, { button: "left", buttons: 1, clickCount: 1 });
+      for (const dy of [-10, -26, -44, -56]) {
+        await mouse("mouseMoved", fx, fy + dy, { button: "left", buttons: 1 });
+        await sleep(40);
+      }
+      await app.until(`!!${q(`${RAIL}[data-scrub]`)} && !!${q(LIT)}`, 2_000);
+      await sleep(400);
+      assert.equal((await before(`${RAIL} .te-trg`)).bg, sys.Highlight);
+      assert.deepEqual(await inksOf(), Array(3).fill(sys.HighlightText));
+      await marked("dragged");
+      assert.equal((await before(LIT)).bg, sys.Highlight);
+      assert.deepEqual([(await before(HERE)).bg, await filled()], [CLEAR, 1]);
+      await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await mouse("mouseMoved", 5, 5, { button: "left", buttons: 1 });
+      await mouse("mouseReleased", 5, 5, { button: "left", clickCount: 1 });
+      await app.until(`!${q(OL)}`, 3_000);
+
+      step(`High Contrast, ${scheme}: Deliverables and files: its kind chosen, and the focus`);
+      await app.run(`document.querySelector('.thh .te-ab').click()`);
+      await app.until(`!!document.querySelector('.th > .te-assets .te-pill[aria-pressed=true]')`, 5_000);
+      await app.run(`(document.activeElement?.blur?.(), true)`);
+      await sleep(400);
+      const DON = ".th > .te-assets .te-pill[aria-pressed=true]", DOFF = ".th > .te-assets .te-pill[aria-pressed=false]";
+      const don = await paint(DON);
+      assert.deepEqual([don.bg, don.ink, (await paint(DOFF)).ink], [sys.Highlight, sys.HighlightText, sys.ButtonText]);
+      await keyFocus(app, DON);
+      assert.equal((await paint(DON)).shadow, INSIDE);
+      await keyFocus(app, DOFF);
+      assert.equal((await paint(DOFF)).shadow, FOCUS);
+      await field(sys, `${scheme}, a mouse`, 32);
+      await app.run(`document.querySelector('.thh .te-ab').click()`);
+      await app.until(`!document.querySelector('.th > .te-assets')`, 5_000);
+      // At the live end again, as it opened.
+      await app.run(`(document.querySelector('.desk-dn')?.click(), true)`);
+      await app.until(`!document.querySelector('.desk-dn')`, 8_000);
+      await sleep(900);
+    }
+
+    step("without it, none of that is drawn");
+    await forced(app, null);
+    await sleep(400);
+    assert.equal((await plain()).rail, "none");
+    await app.run(`${q(`${RAIL} .te-trg`)}.click()`);
+    await app.until(`${q(OL)}?.dataset.mode === 'pop'`, 5_000);
+    await app.run(`(document.activeElement?.blur?.(), true)`);
+    await sleep(500);
+    assert.deepEqual(await app.run(`__edge(${J(OL)})`), Array(4).fill(null), "no frame");
+    for (const sel of [`${OL} .te-seg`, ON, HERE, `${RAIL} .te-trg`]) assert.equal((await before(sel)).shadow, "none", sel);
+    assert.equal((await before(HERE)).bg, CLEAR, "the mark glides under the reader's row");
+    assert.ok(Math.abs((await app.run(`(${ALPHA_OF})(__hc(${J(`${OL} .te-here`)}).bg)`)) - 0.09) < 0.015, "and is the one fill");
+    await app.run(`${q(`${RAIL} .te-trg`)}.click()`);
+    await app.until(`!${q(OL)}`, 3_000);
+
+    let thumbs = 0;
+    for (const [mode, width, height, mobile, edges] of [["over", 834, 1194, false, [0, 0, 0, 1]], ["sheet", 390, 844, true, [1, 1, 0, 1]]]) {
+      await forced(app, null);
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile });
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await reload(app);
+      await openThread(app, w.project, w.thread);
+      for (const scheme of ["dark", "light"]) {
+        step(`High Contrast, ${scheme}: the Outline ${mode === "over" ? "over the pane: a line at its leading edge" : "from the foot: a line round it, open at the foot, and its grip"}`);
+        await forced(app, scheme);
+        const sys = await app.run(HC);
+        await more(app);
+        await app.run(`[...${menuOpen}.querySelectorAll('[role=menuitem]')].find((m) => m.textContent.includes('Turn outline')).click()`);
+        await app.until(`${q(OL)}?.dataset.mode === ${J(mode)} && ${q(OL)}.getAnimations().every((a) => a.playState === 'finished')`, 5_000);
+        await sleep(500);
+        assert.deepEqual(await app.run(`__edge(${J(OL)})`), edges.map((e) => (e ? sys.CanvasText : null)));
+        const f = await app.run(FACTS);
+        assert.deepEqual(checkGrid(f), []);
+        assert.ok(f.outline.left >= 0 && f.outline.right <= f.vw && !f.overflowX, `within the screen: ${J([f.outline.left, f.outline.right, f.vw])}`);
+        if (mode === "sheet") assert.equal((await paint(`${OL} > .u-grab`)).bg, sys.CanvasText, "the grip");
+        assert.equal((await before(HERE)).bg, sys.Highlight);
+        assert.equal((await before(ON)).bg, sys.Highlight);
+        if (await thumbOf(app, sys)) thumbs++;
+        const CLOSE = `${OL} .te-x`;
+        await app.run(`(document.activeElement?.blur?.(), true)`);
+        await sleep(300);
+        assert.equal((await paint(CLOSE)).shadow, "none", "no ring on Close but the focus's");
+        await keyFocus(app, CLOSE);
+        assert.deepEqual(await paint(CLOSE), { bg: sys.Canvas, ink: sys.ButtonText, shadow: ring([sys.CanvasText, 2]), outline: "none", opacity: "1" }, "Close, focused");
+        const x = await ringOf(app, CLOSE, sys.CanvasText, sys.Canvas, { pseudo: null, words: `${CLOSE} > *` });
+        assert.ok(x.whole === 1 && x.over === 0, `Close's ring is whole: ${J(x)}`);
+        await app.run(`${q(`${OL}-scrim`)}.click()`);
+        await app.until(`!${q(OL)}`, 3_000);
+
+        step(`High Contrast, ${scheme}: the drawer ${mode === "over" ? "over the pane" : "from the foot"}, under a finger: its search field`);
+        await app.run(`document.querySelector('.thh .te-ab').click()`);
+        await app.until(`document.querySelector('.th > .te-assets')?.dataset.mode === ${J(mode)} && document.querySelector('.th > .te-assets').getAnimations().every((a) => a.playState === 'finished')`, 5_000);
+        await sleep(500);
+        await field(sys, `${scheme}, a finger, ${mode}`, 40);
+        await app.run(`document.querySelector('.th > .te-assets .te-x').click()`);
+        await app.until(`!document.querySelector('.th > .te-assets')`, 5_000);
+      }
+    }
+
+    // On its side with the sidebar folded: the capsule at a finger's size, whose ring stands in from its box.
+    await forced(app, null);
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1194, height: 834, deviceScaleFactor: 0, mobile: false });
+    await app.run(`(localStorage.setItem("pill.sidebar.collapsed.v1", "1"), true)`);
+    await reload(app);
+    await openThread(app, w.project, w.thread);
+    await app.until(`!!${q(`${RAIL}[data-coarse]`)}`, 5_000);
+    for (const scheme of ["dark", "light"]) {
+      step(`High Contrast, ${scheme}: a finger's capsule: the ring round the mark whole, the Outline closed and open, and the list's thumb`);
+      await forced(app, scheme);
+      const sys = await app.run(HC);
+      await keyFocus(app, `${RAIL} .te-trg`);
+      await marked("a finger's, focused");
+      await markRing(app, `${scheme}, a finger's, the Outline closed`, sys.CanvasText, sys.Canvas);
+      await app.run(`${q(`${RAIL} .te-trg`)}.click()`);
+      await app.until(`${q(`${RAIL} .te-trg`)}.classList.contains('on') && ${q(OL)}?.dataset.mode === 'pop' && ${q(OL)}.getAnimations().every((a) => a.playState === 'finished')`, 5_000);
+      await sleep(400);
+      if (await thumbOf(app, sys)) thumbs++;
+      await keyFocus(app, `${RAIL} .te-trg`);
+      assert.deepEqual(await inksOf(), Array(3).fill(sys.HighlightText));
+      await marked("a finger's, on its fill, focused");
+      await markRing(app, `${scheme}, a finger's, the Outline open`, sys.CanvasText, sys.Canvas);
+      await app.run(`${q(`${RAIL} .te-trg`)}.click()`);
+      await app.until(`!${q(OL)}`, 3_000);
+    }
+    assert.ok(thumbs >= 2, `the thumb was seen where a list scrolls: ${thumbs}`);
   } finally {
     await app.close();
   }

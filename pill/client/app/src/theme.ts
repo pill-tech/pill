@@ -58,7 +58,7 @@ function syncNative(m: Mode) {
   if (!isConnectOnly()) return;
   const follows = followsSystem();
   void getPlatform()
-    .appearance?.setMode(m, follows)
+    .appearance?.setMode(m, follows, ...(grounds ? [grounds[m]] : []))
     .then(() => {
       // iOS unpinning its style may change the device's scheme with no `change`: a picker's System reads it either way.
       syncDeviceMode();
@@ -71,6 +71,23 @@ function syncNative(m: Mode) {
 /** The browser's chrome over the page (a PWA's title bar, a phone browser's address bar): the page's own ground. */
 export const THEME_COLOR: Readonly<Record<Mode, string>> = { ink: "#121311", paper: "#f4f4f1" };
 
+/** A palette's grounds where one is chosen over Pill Default (`appearance/store.ts`); null, the two above. */
+let grounds: Readonly<Record<Mode, string>> | null = null;
+/** The page's ground in `m`: what the chrome around it is drawn in. */
+export const groundOf = (m: Mode): string => (grounds ?? THEME_COLOR)[m];
+
+/** Takes a palette's grounds, or null for Pill Default's: the title bar and the native window follow at once. */
+export function setGrounds(next: Readonly<Record<Mode, string>> | null): void {
+  if (next?.ink === grounds?.ink && next?.paper === grounds?.paper) return;
+  grounds = next;
+  syncThemeColor(shown);
+  syncNative(shown);
+}
+
+/** Called before the page takes on another mode: `main.tsx` has every transition held for that frame. */
+let beforeMode: () => void = () => {};
+export const onBeforeMode = (f: () => void): void => void (beforeMode = f);
+
 /** Sets the page's `theme-color` to the mode's ground, everywhere (index.html ships Dark's, the mode until one is chosen). */
 export function syncThemeColor(m: Mode, doc: Document = document): void {
   if (typeof doc.querySelectorAll !== "function") return;
@@ -81,11 +98,13 @@ export function syncThemeColor(m: Mode, doc: Document = document): void {
     doc.head.append(meta);
     metas.push(meta);
   }
-  for (const meta of metas) if (meta.content !== THEME_COLOR[m]) meta.content = THEME_COLOR[m];
+  const ground = groundOf(m);
+  for (const meta of metas) if (meta.content !== ground) meta.content = ground;
 }
 
 function apply(m: Mode) {
   syncDeviceMode();
+  if (m !== shown) beforeMode();
   shown = m;
   setModeNow(m);
   document.documentElement.dataset.mode = m;

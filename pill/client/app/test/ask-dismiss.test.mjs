@@ -848,13 +848,13 @@ test("a Settled row: More is a thumb's target and never starts a swipe; Dismiss 
     const rowOrder = await app.run(`[...document.querySelectorAll('.main.akn li.akd-st')].map((l) => l.dataset.askId)`);
     assert.deepEqual([...rowOrder].sort(), [...asks].sort(), "both under Settled");
     const [x, y] = rowOrder;
-    step("a Settled row names its thread, and its More holds Restore thread, a rule, Dismiss ask");
+    step("a Settled row names its thread, and its More holds Restore thread, Copy ID, a rule, Dismiss ask");
     assert.equal(await app.run(`${li(x)}.querySelector('.akr-an')?.textContent.trim()`), "In Launch planning (settled)");
     assert.equal(await app.run(`${li(x)}.querySelector('.akd-more').getAttribute('aria-haspopup')`), "menu");
     await click(app, await app.run(settledCentre(`${li(x)}.querySelector('.akd-more')`)));
     await app.until(`!!${ITEM}`, 10_000);
     const menu = await app.run(`[...document.querySelectorAll('[role=menuitem]')].map((m) => ({ t: m.textContent.trim(), rule: m.classList.contains('sep') }))`);
-    assert.deepEqual(menu, [{ t: "Restore thread", rule: false }, { t: "Dismiss ask", rule: true }], J(menu));
+    assert.deepEqual(menu, [{ t: "Restore thread", rule: false }, { t: "Copy ID", rule: false }, { t: "Dismiss ask", rule: true }], J(menu));
     await key(app, "Escape");
     await app.until(`!${ITEM} && document.activeElement?.classList.contains('akd-more')`, 10_000);
     const target = await app.run(`(() => { const r = ${li(x)}.querySelector('.akd-more').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })()`);

@@ -759,6 +759,34 @@ fn a_stranded_turns_wait_goes_with_its_turn() {
     assert!(entry(&w, &on_laptop).unwrap().stranded.is_empty());
 }
 
+/// Sent to a cloud sandbox while it waits for a machine's room, and no more
+/// sandboxes may be awake: it waits for a sandbox's room alone, as long in
+/// line as it was, never given a machine's, and the room it had is free.
+#[test]
+fn a_stranded_turn_sent_to_a_cloud_sandbox_waits_for_a_sandboxs_room_alone() {
+    let mut w = World::new();
+    let ([on_laptop, on_desktop], [next, last], [pa, pb]) = two_full_machines(&mut w);
+    w.hub(stranded(&w, &on_laptop, &[&pb])).unwrap();
+    let entered_at = entry(&w, &on_laptop).unwrap().entered_at;
+    let capabilities = SandboxCapabilities { endpoint: true, resume: true, isolated: true, closed_inbound: None, endpoint_revoke: false };
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Custom, plugin: "/opt/cloud".into(), name: Some("Cloud".into()), credential: None, fields: Some(SandboxFields::default()), capabilities: Some(capabilities), key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
+    let cloud = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+    let target: ExecTarget = serde_json::from_value(serde_json::json!(format!("sandbox:{cloud}"))).unwrap();
+    w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: on_laptop.clone(), target: Some(target), continue_with: None }));
+
+    let turn = thread_row(&w, &on_laptop).turn.unwrap();
+    let waits = Command::HubTurnSandboxWait(TurnSandboxWait { thread: on_laptop.clone(), turn: turn.clone(), provider: Some(cloud.clone()) });
+    let waits_for = Capacity::Sandbox { provider: Some(cloud) };
+    assert_eq!(w.hub(waits).unwrap().output, Output::Queued { who: Runner::Thread { thread: on_laptop.clone() }, waits_for: waits_for.clone(), turn: Some(turn) });
+    let waiting = entry(&w, &on_laptop).unwrap();
+    assert_eq!((waiting.waits_for, waiting.stranded.is_empty(), waiting.entered_at), (waits_for, true, entered_at));
+    assert_eq!(thread_row(&w, &next).place, Some(pa), "the laptop's room is another's");
+
+    ends(&mut w, &on_desktop);
+    assert_eq!(thread_row(&w, &last).place, Some(pb));
+    assert_eq!(thread_row(&w, &on_laptop).state, ThreadState::Queued, "a machine's room is not what it waits for");
+}
+
 /// Said to be stranded again with nothing changed, nothing is written.
 #[test]
 fn a_turn_said_to_be_stranded_again_changes_nothing() {

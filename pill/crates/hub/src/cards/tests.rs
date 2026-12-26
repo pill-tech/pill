@@ -338,7 +338,7 @@ fn a_create_says_what_the_card_is_once() {
 #[test]
 fn the_approval_ask_offers_its_choices_and_states_the_share() {
     let caller = Caller { thread: thread(), project: None, owners_assistant: true, blanket: false, member_turn: false, said_at: None, owner: None, contact: false };
-    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false };
+    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
     let ask = approval_ask(&caller, &terms, Some(7 * 86_400_000), 0);
     let ids: Vec<&str> = ask["parts"][0]["options"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
     assert_eq!(ids, [ALLOW_ONCE, ALWAYS, IN_APP_ONLY, DECLINE]);
@@ -346,16 +346,18 @@ fn the_approval_ask_offers_its_choices_and_states_the_share() {
     assert!(context.contains("Q3 report") && context.contains("7 days") && context.contains("password: on") && context.contains("preview: hidden"), "{context}");
     let raise: pill_proto::command::AskRaise = serde_json::from_value(ask).unwrap();
     // Taking the member's own password off, or putting another in its place, is said.
-    let over = |by| approval_ask(&caller, &Terms { target: "crd_x", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: by, replaces_yours: true, og: CardOgMode::Rich, already_public: false }, None, 0)["context"].as_str().unwrap().to_owned();
+    let over = |by| approval_ask(&caller, &Terms { target: "crd_x", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: by, replaces_yours: true, og: CardOgMode::Rich, already_public: false, keeps_expiry: false }, None, 0)["context"].as_str().unwrap().to_owned();
     assert!(over(None).contains("off, the one you set is taken off") && over(Some(store::PasswordBy::Agent)).contains("on, in place of the one you set"));
     assert_eq!(raise.parts[0].id.as_deref(), Some(APPROVAL_PART));
     // A link that is out already: said, and what each no leaves of it.
     let live = approval_ask(&caller, &Terms { target: "crd_x", already_public: true, ..terms }, None, 0);
     assert_eq!(live["title"], "Change the public link of \"Q3 report\"?");
     assert!(live["context"].as_str().unwrap().contains("already public") && !live["context"].as_str().unwrap().contains("as a public pill.link"), "{live}");
+    // The app keeps room for a live link's rows by this question (`cardApproval.ts`, `readsLive`).
+    assert_eq!(live["parts"][0]["question"], "Change this card's public link?");
     let says = |ask: &Value, id: &str| ask["parts"][0]["options"].as_array().unwrap().iter().find(|o| o["id"] == id).unwrap()["consequence"].as_str().unwrap().to_owned();
     assert!(says(&live, DECLINE).contains("stays public") && says(&live, DECLINE).contains("takes the link down") && says(&live, IN_APP_ONLY).contains("taken down"), "{live}");
-    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false };
+    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
     let new = approval_ask(&caller, &terms, None, 0);
     assert_eq!((says(&new, DECLINE).as_str(), new["title"].as_str()), ("Nothing is made.", Some("Share \"Q3 report\" as a public link?")));
     // A Home work thread (no project, not the owner's Assistant) is never
@@ -611,7 +613,7 @@ async fn a_public_card_wakes_its_thread_only_with_an_action_it_declares() {
     let none = CardPayload::InteractiveHtml { title: "Page".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(json!({ "type": "object" })), actions: Vec::new() };
     let quiet = with_page(&cards, 1, none, "index", AGENT_PAGE).await;
     let page = text(&cards.serve(get(&quiet.token, "/")).await);
-    assert!(page.contains("window.pillCard") && !page.contains("/action?t="), "it is given no key: {page}");
+    assert!(page.contains("window.pillCard={assetUrl:") && !page.contains("action:function") && !page.contains("/action"), "it is given no way to send one, nor a key: {page}");
     let key = cards.cookie_key().unwrap().sign_page(quiet.id.as_str(), &quiet.token, quiet.password_epoch);
     for refused in [
         cards.serve(post(&quiet.token, "/action", "application/json", br#"{"action":"vote"}"#)).await,
@@ -812,12 +814,31 @@ async fn an_action_past_the_rate_is_refused_before_it_is_checked() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A public interactive card that declares no actions says so as its link
+/// is made, and only then; no other card does.
+#[test]
+fn an_answer_says_that_a_public_page_sends_nothing() {
+    let said = |card: &Card, opened: bool| {
+        let answer: serde_json::Value = serde_json::from_str(&made_answer(card, Some("https://pill.link/c/hub"), NOW, None, &[Some("Kept.")], opened, true)).unwrap();
+        answer["note"].as_str().unwrap().to_owned()
+    };
+    let mut quiet = card(1, interactive());
+    assert_eq!(said(&quiet, true), "Kept.", "it declares one");
+    let CardPayload::InteractiveHtml { actions, .. } = &mut quiet.payload else { unreachable!() };
+    actions.clear();
+    assert_eq!(said(&quiet, true), format!("Kept. {NO_ACTIONS_NOTE}"));
+    assert_eq!(said(&quiet, false), "Kept.", "not at each change after");
+    quiet.visibility = CardVisibility::InAppOnly;
+    assert_eq!(said(&quiet, true), "Kept.", "in Pill a card need declare none");
+    assert_eq!(said(&card(2, stat("Weight")), true), "Kept.", "a structured card has no page to send any");
+}
+
 /// A made or changed card's answer says how to place it only with cards on:
 /// with them off nothing draws one, so no token is named (#54051 P2-1).
 #[test]
 fn an_answer_says_how_to_place_a_card_only_with_cards_on() {
     let made = card(1, stat("Weight"));
-    let answer = |on: bool| -> serde_json::Value { serde_json::from_str(&made_answer(&made, None, NOW, None, &[], on)).unwrap() };
+    let answer = |on: bool| -> serde_json::Value { serde_json::from_str(&made_answer(&made, None, NOW, None, &[], true, on)).unwrap() };
     let off = answer(false);
     assert!(off.get("show").is_none() && !off.to_string().contains("[[pill:card:"), "{off}");
     let mut on = answer(true);
@@ -914,18 +935,75 @@ fn a_relay_serves_cards_on_its_own_origin_only_when_plainly_said() {
     }
 }
 
+/// Under twelve hours a link's end is said in hours, never as "0 days"; one
+/// past it is said to have ended.
+#[test]
+fn a_link_with_hours_left_says_so() {
+    const HOUR: i64 = 3_600_000;
+    let words = |left: i64| expiry_words(Some(NOW + left), NOW);
+    for (left, said) in [
+        (30 * 24 * HOUR, "expires in 30 days"),
+        (24 * HOUR, "expires in 1 day"),
+        (12 * HOUR, "expires in 1 day"),
+        (12 * HOUR - 1, "expires in 11 hours"),
+        (2 * HOUR, "expires in 2 hours"),
+        (2 * HOUR - 1, "expires in 1 hour"),
+        (HOUR, "expires in 1 hour"),
+        (HOUR - 1, "expires in under 1 hour"),
+        (1, "expires in under 1 hour"),
+        (0, "has expired"),
+        (-1, "has expired"),
+        (-72 * HOUR, "has expired"),
+    ] {
+        assert_eq!(words(left), said, "{left}");
+    }
+    assert_eq!(expiry_words(None, NOW), "never expires");
+}
+
+/// The app is told whether the link is out, and the time left on an end it
+/// keeps, as the card stands: whatever stood as the ask was raised.
+#[test]
+fn an_asks_terms_are_told_as_its_card_stands() {
+    let asked = |already_public, keeps_expiry| store::AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public, keeps_expiry };
+    let mut c = card(1, stat("Weight"));
+    c.visibility = CardVisibility::PublicLink;
+    c.expires_at = Some(NOW + 5 * 3_600_000);
+    let at = |asked: store::AskedTerms, card: Option<&Card>, now| {
+        let said = terms_now(asked, card, now);
+        (said["already_public"].clone(), said["expires_in_days"].clone(), said.get("expires_in_hours").cloned())
+    };
+    assert_eq!(at(asked(false, false), None, NOW), (json!(false), json!(7), None), "a card still to be made");
+    assert_eq!(at(asked(true, true), None, NOW), (json!(true), json!(7), None), "kept before its card was: as it was asked");
+    // Out since it was asked; and asked as out, not out any more.
+    assert_eq!(at(asked(false, false), Some(&c), NOW), (json!(true), json!(7), None), "another end asked for is the one asked");
+    let mut kept = c.clone();
+    kept.visibility = CardVisibility::InAppOnly;
+    assert_eq!(at(asked(true, false), Some(&kept), NOW).0, json!(false));
+    let mut revoked = c.clone();
+    revoked.revoked_at = Some(NOW);
+    assert_eq!(at(asked(true, false), Some(&revoked), NOW).0, json!(false));
+    // An end it keeps runs on.
+    assert_eq!(at(asked(true, true), Some(&c), NOW), (json!(true), json!(0), Some(json!(5))));
+    assert_eq!(at(asked(true, true), Some(&c), NOW + 5 * 3_600_000 - 1), (json!(true), json!(0), Some(json!(0))));
+    for past in [0, 1, 3 * 86_400_000] {
+        assert_eq!(at(asked(true, true), Some(&c), NOW + 5 * 3_600_000 + past), (json!(false), json!(0), Some(json!(-1))), "ended {past}ms ago: nobody opens it, and no days below 0");
+    }
+    c.expires_at = None;
+    assert_eq!(at(asked(true, true), Some(&c), NOW), (json!(true), Value::Null, None), "it never ends now");
+}
+
 #[test]
 fn an_approval_is_bound_to_its_terms() {
-    let base = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false };
-    let same = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false };
+    let base = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
+    let same = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
     assert_eq!(base.digest(), same.digest());
     for other in [
         Terms { title: "Q4", ..same },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(30), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: true, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: true, og: CardOgMode::Rich, already_public: false },
-        Terms { target: "crd_x", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Minimal, already_public: false },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(30), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: true, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: true, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
+        Terms { target: "crd_x", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Minimal, already_public: false, keeps_expiry: false },
     ] {
         assert_ne!(base.digest(), other.digest());
     }
@@ -947,6 +1025,10 @@ fn loosening_a_public_card_is_said_so() {
     assert!(loosens(&c, &update(|_| {}), Some(Some(NOW + 30 * 86_400_000))), "later");
     assert!(!loosens(&c, &update(|_| {}), Some(Some(NOW + 86_400_000))), "sooner is tighter");
     assert!(!loosens(&c, &update(|u| u.title = Some("New".into())), None));
+    // What the page holds and sends is no term of the member's yes.
+    assert!(!loosens(&c, &update(|u| u.html = Some("<p>New</p>".into())), None));
+    assert!(!loosens(&c, &update(|u| u.actions = Some(vec!["vote".into()])), None));
+    assert!(!loosens(&c, &update(|u| u.action_schema = Some(json!({}))), None));
     c.visibility = CardVisibility::InAppOnly;
     assert!(!loosens(&c, &update(|u| u.clear_password = true), None), "an in-app card has no link to loosen");
 }

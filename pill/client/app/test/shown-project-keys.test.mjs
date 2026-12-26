@@ -67,12 +67,16 @@ test("the screens that read their project read the one they are given, never the
     assert.match(b, given, `${name} takes its project`);
     assert.equal(b.split("place().project").length, 2, `${name} reads place().project only as its fallback`);
   }
-  // The Routines list draws its rows' addresses and phone Back from the project it is given.
+  // The Routines list draws its phone Back from the project it is given, and each row's address from the routine's own
+  // project: Home's list may hold every project's.
   const runs = source("runs/Runs.tsx");
-  assert.match(runs, /<RoutineList project=\{project\(\)\} /);
+  assert.match(runs, /<RoutineList\s+project=\{project\(\)\}\s/);
   assert.equal(body("runs/Runs.tsx", "Runs").includes("routines.rows().filter((r) => listedRoutine(r, project()))"), true);
-  assert.match(runs, /back=\{props\.project != null && phone\(\) \? \(\) => void goBack\(projectHome\(props\.project\)\) : undefined\}/);
-  assert.equal(runs.split("href={addr(str(x().r.id), props.project)}").length, 3, "both row links");
+  assert.match(runs, /home=\{projectHome\(project\(\)\)\}/);
+  const list = source("runs/RoutineList.tsx");
+  assert.match(list, /back=\{props\.project != null && phone\(\) \? \(\) => void goBack\(props\.home\) : undefined\}/);
+  assert.match(list, /const addr = \(r: Row\) => hashOf\(\{ project: projectOf\(r\) \|\| null, /);
+  assert.doesNotMatch(list, /place\(\)/, "never the place");
   // An outcome's groups and folds keep their state under the key their Outcome gives (its own id and project), and its
   // list its place under the same one.
   const oc = source("outcome/Outcome.tsx");

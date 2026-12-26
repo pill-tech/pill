@@ -3,6 +3,8 @@
 // `HostApi`. Spec: wiki `architecture/sidebar-pages`.
 
 /** The native kit's version (`kit`): 2 adds the Built-In Views helpers (filterBar, dataGrid, splitPane, diffViewer, timeline, inspector). A View made for a newer kit than this app has is not mounted (ViewScreen says to update). */
+import type { AccentFill, Palette } from "../appearance/types";
+
 export const KIT_VERSION = 2;
 
 export type Mode = "dark" | "light";
@@ -18,6 +20,11 @@ export interface ThemeState {
   safeB: number;
   /** The on-screen keyboard's height over the frame, in px. */
   kb: number;
+  /** The palette and the accent the app is drawn with; left out, Pill Default and none. */
+  palette?: Palette;
+  accent?: AccentFill | null;
+  /** The member's text size, 1 at 100%. */
+  scale?: number;
 }
 
 /** What a Page asks the app for, by name: the only calls a frame can make. */

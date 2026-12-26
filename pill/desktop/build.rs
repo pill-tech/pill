@@ -10,7 +10,9 @@
 // pop-outs (`windows::capability`). The Menu Bar companion's
 // (`tray::capabilities`): its settings for the main window alone, reading its
 // state, opening the main window, hiding the popover and quitting for the main
-// window and the popover. No other page gets IPC.
+// window and the popover. The `pill_workspace_*` commands (which device Pill
+// is connected to) are the main window's alone (`workspace::capability`). No
+// other page gets IPC.
 fn main() {
     // A build with Rust's static C runtime (`-C target-feature=+crt-static`)
     // links the whole of it, UCRT included: tauri-build's own static
@@ -49,6 +51,11 @@ fn main() {
         "pill_window_list",
         "oauth_capture_start",
         "oauth_capture_cancel",
+        "pill_workspace_connect",
+        "pill_workspace_disconnect",
+        "pill_workspace_use_this_computer",
+        "pill_workspace_retry",
+        "pill_workspace_rename",
     ])))
     .expect("tauri-build");
 }

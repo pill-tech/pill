@@ -114,13 +114,13 @@ test("the wiki: pages made, edited, pinned, flagged, checked, archived and read 
     await app.run(`__pill.go({ project: ${q(project)}, screen: { kind: "none" } })`);
     await app.until(`document.querySelector('.pjn')?.textContent === 'Cobalt'`);
 
-    step("the project's menu has no Wiki, Icon or Usage (the column's row opens the Wiki); Agent Activity is its first item");
+    step("the project's menu has no Wiki, Icon or Usage (the column's row opens the Wiki); Overview is its first item, then Agent Activity");
     // The library's menu draws its items where it draws them: read by their own class wherever they are.
     const PJ_ITEMS = `[...document.querySelectorAll('.mi[role=menuitem], [data-slot=menu-item].mi')]`;
     await app.run(`document.querySelector('.pj [data-slot=menu-trigger], .pj .ib').click()`);
     await app.until(`${PJ_ITEMS}.some((m) => m.textContent.trim() === 'Agent Activity')`);
     const items = await app.run(`${PJ_ITEMS}.map((m) => m.textContent.trim())`);
-    assert.equal(items[0], "Agent Activity", q(items));
+    assert.deepEqual(items.slice(0, 2), ["Overview", "Agent Activity"], q(items));
     assert.ok(!items.includes("Wiki") && !items.includes("Icon") && !items.includes("Usage"), q(items));
     await press(app, "Escape");
     await app.until(`!${PJ_ITEMS}.length`);
