@@ -5004,17 +5004,14 @@ pub(super) fn git_for(url: &str) -> Option<Git> {
     TEST_GITS.get()?.lock().unwrap().get(url).cloned()
 }
 
-/// From now on the hub's git for `url` is the script `script`, kept in
-/// `dir`, each of its runs waited on for `wait`.
+/// From now on the hub's git for `url` is the `#!/bin/sh` script `script`,
+/// kept in `dir`, each of its runs waited on for `wait`. Written again or for
+/// the first time, it is ready to run: another test's child may hold a file
+/// just written open a moment longer ("text file busy").
 fn origin_through(url: &str, dir: &Path, script: &str, wait: Duration) {
     std::fs::create_dir_all(dir).unwrap();
     let bin = dir.join("test-git");
-    std::fs::write(&bin, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    crate::sandbox_git::tests::exec_ready_script(&bin, script);
     let git = Git::new(bin).with_wait(wait).with_retry_delays([Duration::from_millis(1); 3]);
     TEST_GITS.get_or_init(Default::default).lock().unwrap().insert(url.to_owned(), git);
 }

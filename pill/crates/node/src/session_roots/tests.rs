@@ -1,6 +1,6 @@
 use super::*;
 use pill_proto::wire::SourceFormat;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// A made-up machine: a home, the node's folder in it, and what it is asked.
 struct World {
@@ -397,6 +397,12 @@ fn logged(run: impl FnOnce()) -> String {
         fn enter(&self, _: &tracing::span::Id) {}
         fn exit(&self, _: &tracing::span::Id) {}
     }
+    // `tracing` keeps, for each place that logs, whether anyone listens. With
+    // one listener in the process, it asks only the thread that first comes to
+    // the place: another test's, where nobody listens, and what is logged
+    // there is then heard nowhere. With a second one it asks them all.
+    static SECOND: OnceLock<tracing::Dispatch> = OnceLock::new();
+    SECOND.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
     let log = Arc::new(Mutex::new(String::new()));
     // And on the threads the disk is read on ([`bounded`]).
     tracing::subscriber::with_default(Log(log.clone()), run);
@@ -417,6 +423,18 @@ fn what_a_read_logs_on_its_own_thread_is_heard() {
         assert_ne!(there, Some(here), "on a thread of its own");
     });
     assert!(log.contains(KEY), "{log}");
+}
+
+/// Nor is what another test logged first, from a thread nobody listens on,
+/// lost here.
+#[test]
+fn what_another_thread_logged_first_is_still_heard() {
+    let say = || tracing::info!(planted = KEY, "from a place another thread came to first");
+    let log = logged(|| {
+        std::thread::spawn(say).join().unwrap();
+        say();
+    });
+    assert_eq!(log.matches(KEY).count(), 1, "{log}");
 }
 
 #[test]
