@@ -26,7 +26,7 @@
     "evaluation"
   ],
   "setup_url": "https://mlflow.org/docs/latest/ml/tracking/",
-  "setup_note": "Give your tracking server's address. Left empty, MLflow uses the local store in the folder an agent works in, and creates mlflow.db there if none exists.",
+  "setup_note": "If you use a tracking server, have its address ready.",
   "category": "research_data",
   "subcategory": "notebooks_data",
   "tier": "open_source_cli",
@@ -346,7 +346,7 @@
         "env": "MLFLOW_TRACKING_URI",
         "required": false,
         "placeholder": "https://mlflow.example.com",
-        "hint": "Your MLflow tracking server's address. Empty: the local store in the folder an agent works in (mlflow.db, created there if missing, or mlruns).",
+        "hint": "Leave empty to use the local store in the folder an agent works in, made there if missing.",
         "pattern": "^(https?://[A-Za-z0-9.-]+(:(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[^\\s]*)?|file:///[^\\s]+|sqlite:///[^\\s]+)$",
         "code": true
       }
@@ -357,7 +357,7 @@
         "label": "Access token",
         "env": "MLFLOW_TRACKING_TOKEN",
         "required": false,
-        "create_note": "Only for a tracking server that asks for a bearer token. Leave empty otherwise."
+        "hint": "Only if your server asks for a bearer token."
       }
     ]
   },

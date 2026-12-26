@@ -312,9 +312,9 @@ fn the_new_cloud_built_ins_keep_their_audited_pins() {
     let proxmox = raw("proxmox");
     assert!(proxmox["permissions"]["network"].is_null(), "a self-hosted server has no fixed host");
     let fields: Vec<&str> = proxmox["auth"]["fields"].as_array().unwrap().iter().map(|f| f["env"].as_str().unwrap()).collect();
-    assert_eq!(fields, ["PVE_CLI_SERVER", "PVE_CLI_TOKEN_ID", "PVE_CLI_TLS_FINGERPRINT"]);
+    assert_eq!(fields, ["PVE_CLI_SERVER", "PVE_CLI_TLS_FINGERPRINT", "PVE_CLI_TOKEN_ID"]);
     assert_eq!(proxmox["auth"]["secrets"][0]["env"], "PVE_CLI_TOKEN_SECRET");
-    assert_eq!(proxmox["auth"]["fields"][2]["required"], false, "the fingerprint is only for a self-signed certificate");
+    assert_eq!(proxmox["auth"]["fields"][1]["required"], false, "the fingerprint is only for a self-signed certificate");
     for (folder, _) in CLOUD {
         let manifest = load(folder);
         assert!(manifest.install.as_ref().is_some_and(|install| install.no_auto_update), "{folder}");

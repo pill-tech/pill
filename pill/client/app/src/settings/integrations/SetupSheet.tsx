@@ -111,8 +111,6 @@ export interface KindParts {
   kept?: () => string;
   /** What the kind says under "Runs on", where it turns on the machine chosen. */
   last?: () => JSX.Element;
-  /** The kind draws the level itself (a key's "Give it these permissions"). */
-  ownLevel?: () => boolean;
   /** The member closed the sheet before it was done. A promise where its step names what the sheet made: that is taken back after it. */
   cancel?: () => void | Promise<unknown>;
   /** While true, the kind's own `alt` ("Stop waiting") stands in for the foot's Cancel; ×, Escape and the backdrop still close. */
@@ -897,7 +895,7 @@ function Frame(props: FrameProps): JSX.Element {
   };
   /** What is typed now, as it is sent. */
   const valuesNow = (): Record<string, string> => valuesSent({ ways, again, way: wayOf(provider()) }, values());
-  /** The way in, name and values the profile this sheet made was last given. */
+  /** The way in, name, level and values the profile this sheet made was last given. */
   let madeAs: Written = { way: "", name: "", fields: {} };
   /** A new profile's own name, before the member gives one: its way in's, but where that says how it is read or signed in. */
   const ownName = (id: string): string => {
@@ -926,14 +924,14 @@ function Frame(props: FrameProps): JSX.Element {
     }
     /** Adds a profile written as `w`: the sheet's own from then on. */
     const add = async (w: Written): Promise<Answer<{ id: string }>> => {
-      const { way, name, fields } = w;
+      const { way, name, level: lv, fields } = w;
       const a = await inFlight.track(profileAdd({
         integration_id: e.id,
         name,
         slug: slug(name, profiles().map((p) => p.slug)),
         ...(o.account ? { account_label: o.account } : {}),
         ...(each() ? { node: o.node ?? host() } : {}),
-        ...(level() ? { capability_tier: level() } : {}),
+        ...(lv ? { capability_tier: lv } : {}),
         ...(way ? { provider: way } : {}),
         ...(Object.keys(fields).length ? { fields } : {}),
       }));
@@ -949,12 +947,13 @@ function Frame(props: FrameProps): JSX.Element {
       return a;
     };
     const way = provider();
-    const now: Written = { way, name: o.name ?? ownName(way), fields };
+    const now: Written = { way, name: o.name ?? ownName(way), level: level(), fields };
     if (ours.profile) {
-      // Kept from a try that failed once its secrets were handed over: this one signs in the way chosen now, with what
-      // is typed now. What the hub never changes in place, a way no profile moves to or files written for another account
-      // (a mistyped address, put right), is a new profile: the old one goes first, its secrets with it, and not gone,
-      // nothing is made beside it. The form has asked for the secrets again: the sealed fields were emptied as sent.
+      // Kept from a try that failed once its secrets were handed over: this one signs in the way and at the level
+      // chosen now, with what is typed now. What the hub never changes in place, a way no profile moves to or files
+      // written for another account (a mistyped address, put right), is a new profile: the old one goes first, its
+      // secrets with it, and not gone, nothing is made beside it. The form has asked for the secrets again: the sealed
+      // fields were emptied as sent.
       const id = ours.profile;
       const remakes = {
         remove: async (old: string): Promise<Answer<unknown>> => {
@@ -1348,7 +1347,7 @@ function Frame(props: FrameProps): JSX.Element {
             </div>
           }
         >
-          <div class="um-int-f" data-k="can" data-row="inline">
+          <div class="um-int-f" data-k="can" data-row="inline" data-stack={levels.length > 2 && !again ? "" : undefined}>
             <div class="um-int-row-l">
               <span class="um-int-k" id={kid}>
                 Can do

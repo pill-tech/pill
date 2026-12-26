@@ -8,17 +8,19 @@
 
 import type { Answer } from "./api";
 import { keptApart, pastesCode } from "./catalog";
-import type { RawWay } from "./types";
+import type { Level, RawWay } from "./types";
 
-/** A profile's way in ("" where the integration has one), its name and its non-secret values, as last written. */
+/** A profile's way in ("" where the integration has one), its name, its level and its non-secret values, as last written. */
 export interface Written {
   way: string;
   name: string;
+  /** What it may do; none where the integration offers no level. */
+  level?: Level;
   fields: Record<string, string>;
 }
 
 export interface ProfileWrites {
-  update: (a: { profile: string; name?: string; provider?: string; fields?: Record<string, string>; account_label?: string }) => Promise<Answer<unknown>>;
+  update: (a: { profile: string; name?: string; provider?: string; fields?: Record<string, string>; account_label?: string; capability_tier?: Level }) => Promise<Answer<unknown>>;
   /** Forgets every secret the profile keeps on its machine. */
   forget: (profile: string) => Promise<Answer<unknown>>;
 }
@@ -100,17 +102,18 @@ export function swapsAccount(accountFields: Readonly<Record<string, readonly str
 }
 
 /**
- * Brings a profile this sheet made to what this try signs in with: the way chosen and what is typed now. `was` is what it
- * was last written as; what it is written as now is given back beside what went wrong. Another way chosen since: its
- * secrets go first, while they are still ones its way keeps, then the way, its values and the name that goes with it in
- * one update. Either refused, nothing after it is sent and `was` stands, so the next try starts over from there.
+ * Brings a profile this sheet made to what this try signs in with: the way and the level chosen and what is typed now.
+ * `was` is what it was last written as; what it is written as now is given back beside what went wrong. Another way chosen
+ * since: its secrets go first, while they are still ones its way keeps, then the way, its values and the name that goes
+ * with it in one update. Either refused, nothing after it is sent and `was` stands, so the next try starts over from there.
+ * A level lowered between tries is written before this try signs in: never one the sheet shows and the profile is over.
  *
  * With `remove` and `add`, what the hub never changes in place is a new profile instead: at once where `recreate` says so
  * (`providerSwitchForbidden`, `swapsAccount`), else once a move is refused for it (`isProviderSwitchRefusal`). Any other
  * refusal keeps the profile, as before.
  */
 export async function mendMade(d: ProfileWrites & Partial<ProfileRemakes>, profile: string, was: Written, now: Written, o: { recreate?: boolean } = {}): Promise<Mended> {
-  if (now.way === was.way && sameValues(now.fields, was.fields)) return { written: was, refused: null, profile };
+  if (now.way === was.way && (now.level ?? was.level) === was.level && sameValues(now.fields, was.fields)) return { written: was, refused: null, profile };
   const mending = mend(d, profile, was, now, o.recreate ?? false);
   return d.track ? d.track(mending) : mending;
 }
@@ -125,7 +128,9 @@ async function mend(d: ProfileWrites & Partial<ProfileRemakes>, profile: string,
     if (!gone.ok) return { written: was, refused: { reason: gone.reason }, profile };
   }
   const named = moved && now.name !== was.name;
-  const a = await d.update({ profile, ...(named ? { name: now.name } : {}), ...(moved && now.way ? { provider: now.way } : {}), fields: now.fields });
+  const typed = moved || !sameValues(now.fields, was.fields);
+  const level = now.level !== was.level ? now.level : undefined;
+  const a = await d.update({ profile, ...(named ? { name: now.name } : {}), ...(moved && now.way ? { provider: now.way } : {}), ...(level ? { capability_tier: level } : {}), ...(typed ? { fields: now.fields } : {}) });
   if (a.ok) return { written: { ...now, name: named ? now.name : was.name }, refused: null, profile };
   if (moved && remake && isProviderSwitchRefusal(a.reason)) return remake();
   return { written: was, refused: { reason: a.reason }, profile };

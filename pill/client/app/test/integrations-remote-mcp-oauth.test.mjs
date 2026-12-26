@@ -709,7 +709,6 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     host: () => "",
     testSays: () => "",
     failSays: () => "",
-    perms: false,
   };
   const Inputs = function Inputs() {};
   const WayLine = function WayLine() {};
@@ -2007,7 +2006,7 @@ test("the raise goes to the lowest level offered, and a profile that names no le
   await onRaise({ levels: ["admin"] }, async (s) => {
     assert.equal(s.frame.level(), "standard");
     assert.deepEqual(s.labels(), ["Cancel", "*Raise to Admin"]);
-    assert.match(s.body(), /^Standard is no longer offered\..* Can do Also changes settings and members Standard to Admin$/);
+    assert.match(s.body(), /^Standard is no longer offered\..* Can do Full access Standard to Admin$/);
   });
 });
 

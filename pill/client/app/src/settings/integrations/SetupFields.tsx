@@ -27,7 +27,7 @@ import type { Level, RawInput, RawOption, RawWay } from "./types";
 // ------------------------------------------------------------------ words
 
 // A label inside a sentence: "Server address" is "the server address". A name of its own keeps its capital.
-const COMMON = new Set("Company Server Site Subdomain Username Email Organization Project Region Password Port Space Client Service Sync Access Personal Application App Session Secret Auth Account Restricted Encryption Your Phone Calendar Contacts Apple".split(" "));
+const COMMON = new Set("Company Server Site Subdomain Username Email Organization Project Region Password Port Space Client Service Sync Access Token Personal Application App Session Secret Auth Account Restricted Encryption Your Phone Calendar Contacts Apple".split(" "));
 /** A label as it is said inside a sentence: "Server address" → "server address"; "AccessKey ID" stays. */
 export const noun = (label: string): string => (COMMON.has(label.split(/[\s-]/)[0] ?? "") ? label.charAt(0).toLowerCase() + label.slice(1) : label);
 /** "a" or "an", by how the word is written. */
@@ -157,11 +157,18 @@ export function stepsOf(fields: readonly RawInput[], secrets: readonly RawInput[
   const urls = [...new Set(all.map((d) => d.create_url).filter((u): u is string => !!u))];
   return urls.map((url) => {
     const inputs = all.filter((d) => d.create_url === url);
-    const first = inputs[0]!;
-    const what = noun(plainLabel(first));
-    return { url, title: first.create_label ?? `Create ${an(what)} ${what}`, note: first.create_note ?? "", inputs };
+    return { url, title: makeTitle(inputs[0]!), note: inputs[0]!.create_note ?? "", inputs };
   });
 }
+
+/** What making an input is called: the manifest's own words, else "Create a token". */
+const makeTitle = (d: RawInput): string => {
+  const what = noun(plainLabel(d));
+  return d.create_label ?? `Create ${an(what)} ${what}`;
+};
+
+/** How an input with no page of its own is come by ("In Flighty on your iPhone, ..."): with a page, its step says it. */
+export const pagelessNote = (d: RawInput | undefined): string => (d?.create_url ? "" : (d?.create_note ?? "").trim());
 
 /** One key made on one page keeps the three steps it has always had: make it, its permissions, paste it. */
 export function loneKey(fields: readonly RawInput[], secrets: readonly RawInput[]): RawInput | undefined {
@@ -243,8 +250,6 @@ export interface InputsHandle {
   host(): string;
   testSays(): string;
   failSays(): string;
-  /** The manifest names permissions by level: the level is chosen in the step that gives them. */
-  perms: boolean;
 }
 
 export interface InputsProps {
@@ -289,13 +294,16 @@ interface Checked {
 /** Whether a way asks for anything at all. */
 export const asksAnything = (way: RawWay | undefined, secrets = true): boolean => !!(way?.fields?.length || (secrets && way?.secrets?.length));
 
+/** What to tick for each level, from the first input that says it (a key, or an app's own ID): "Can do" is then the inputs' own part. */
+export const permissionsOf = (inputs: readonly RawInput[]): RawInput["permissions"] => inputs.find((d) => d.permissions && Object.keys(d.permissions).length)?.permissions;
+
 /** What a sign-in asks for (6.5), in the spec's order. Draws nothing where the manifest asks for nothing. */
 export function Inputs(props: InputsProps): JSX.Element {
   const fields = () => props.way.fields ?? [];
   const secrets = () => (props.secrets === false ? [] : (props.way.secrets ?? []));
   const lone = createMemo(() => loneKey(fields(), secrets()));
   const steps = createMemo(() => stepsOf(fields(), secrets()));
-  const perms = createMemo(() => [...secrets(), ...fields()].find((d) => d.permissions && Object.keys(d.permissions).length)?.permissions);
+  const perms = createMemo(() => permissionsOf([...secrets(), ...fields()]));
   const order: Checked[] = [];
   const handles = new Map<string, SealedSecretFieldHandle>();
   const touched = new Set<string>();
@@ -492,6 +500,8 @@ export function Inputs(props: InputsProps): JSX.Element {
         <span class="um-int-k" id={kid}>
           {p.label ?? labelOf(d)}
         </span>
+        {/* Read before it is pasted, as a page's note is. Said over the permissions instead where it has those. */}
+        <Show when={d !== made() && pagelessNote(d)}>{(note) => <p class="um-int-say">{note()}</p>}</Show>
         <SealedSecretField
           name={`${plainLabel(d)} for ${props.name}`}
           placeholder={d.placeholder ?? (p.label ? plainLabel(d) : undefined)}
@@ -558,6 +568,11 @@ export function Inputs(props: InputsProps): JSX.Element {
     const p = perms();
     return p ? props.can("Give it these permissions", (l) => p[l] ?? []) : null;
   };
+
+  /** The key those permissions are for, where no page makes it: how it is made is said over them, so "it" is the key. */
+  const made = () => (steps().length || !perms() ? undefined : secrets().find((d) => d.permissions === perms() && pagelessNote(d)));
+  /** A field with no page says how it is come by in its hint. */
+  const hinted = (d: RawInput): RawInput => (pagelessNote(d) ? { ...d, hint: [pagelessNote(d), d.hint].filter(Boolean).join(" ") } : d);
 
   const leads = (d: RawInput) => !!props.first?.includes(d.name);
   const plain = () => fields().filter((d) => !d.create_url && !leads(d));
@@ -661,24 +676,31 @@ export function Inputs(props: InputsProps): JSX.Element {
     host: server,
     testSays: () => (lone() ? `Testing the ${keyWord()} with ${props.who}.` : server() ? `Signing in to ${server()}.` : `Testing the sign-in with ${props.who}.`),
     failSays: () => (lone() ? `${props.who} did not accept the ${keyWord()}.` : `${server() || props.who} did not accept that sign-in.`),
-    get perms() {
-      return !!perms();
-    },
   });
 
   const list = createMemo(() => stepItems());
   return (
     <Show when={fields().length || secrets().length}>
       <div class="um-int-group um-int-inputs" inert={props.busy || undefined}>
-        <For each={fields().filter(leads)}>{(d) => control(d)}</For>
+        <For each={fields().filter(leads)}>{(d) => control(hinted(d))}</For>
         {props.guide?.()}
-        <For each={plain()}>{(d) => control(d)}</For>
+        <For each={plain()}>{(d) => control(hinted(d))}</For>
         <Show when={steps().length}>
           <ol class={list().length === 1 ? "um-int-steps um-int-steps-1" : "um-int-steps"}>{list()}</ol>
         </Show>
-        {/* No steps here (the guide has the page, or the manifest names none): the level is chosen, and its permissions said,
-            under the fields and over the key. */}
-        <Show when={perms() && !steps().length}>{permsStep()}</Show>
+        {/* No steps here (the guide has the page, or the manifest names none: a server of the member's own): the level is
+            chosen, and its permissions said, under the fields and over the key. */}
+        <Show when={!steps().length && perms()}>
+          <Show when={made()}>
+            {(d) => (
+              <div class="um-int-f" data-k="make">
+                <span class="um-int-k">{makeTitle(d())}</span>
+                <p class="um-int-say">{pagelessNote(d())}</p>
+              </div>
+            )}
+          </Show>
+          {permsStep()}
+        </Show>
         <For each={loose()}>{(d) => control(d)}</For>
         <Show when={secrets().length && fixed().length}>
           <Fold summary="Server settings">

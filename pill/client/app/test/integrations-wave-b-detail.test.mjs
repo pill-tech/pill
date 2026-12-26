@@ -326,7 +326,7 @@ test("Can do says what the level lets it do: the way's words, else the level's p
   assert.ok(canDo("github", "admin")().says.includes("Delete repositories and packages"));
   assert.deepEqual(canDo("buildkite", "read_only")().says, ["Reads only"]);
   assert.deepEqual(canDo("buildkite", "standard")().says, ["Reads and makes changes"]);
-  assert.deepEqual(canDo("hetzner-cloud", "admin")().says, ["Also changes settings and members"]);
+  assert.deepEqual(canDo("hetzner-cloud", "admin")().says, ["Full access"]);
   // A level no longer offered lets it do nothing until it is raised.
   assert.deepEqual(canDo("vdirsyncer", "read_only")().says, []);
   assert.deepEqual(canDo("quarto", "read_only")().says, []);

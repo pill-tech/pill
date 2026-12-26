@@ -800,6 +800,7 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   color: var(--u-text-2);
   font: var(--u-t-ui);
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 /* Code in the sheet (a server's name) is in the face its links are in. `:where`: the large device code
    (`.um-int-code-v`) keeps its own size. */
@@ -1244,6 +1245,15 @@ html:not([data-u-at="phone"]) .um-int-setup-sheet.u-sheet-in {
   width: min(440px, calc(100% - 32px));
   max-height: min(800px, calc(100% - 64px));
 }
+/* As `.apd` (assistant.css): ui-sdk's hidden inputs, beside every segment, stay in the body that scrolls, and the frame
+   itself never scrolls: its head would slide away and leave a gap under its foot. */
+.um-int-setup-sheet.u-sheet-in {
+  overflow: hidden;
+  overflow: clip;
+}
+.um-int-setup-sheet > .u-sheet-b {
+  position: relative;
+}
 .um-int-setup-sheet > .u-sheet-h {
   min-height: 56px;
   padding-block: 14px;
@@ -1529,6 +1539,13 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-way {
   align-items: center;
   justify-content: space-between;
   gap: 6px 16px;
+}
+/* Three levels: the choice always stands under its line, so it never moves as a longer line comes with another level. */
+.um-int-f[data-k="can"][data-row="inline"][data-stack] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 8px;
 }
 .um-int-row-l {
   display: grid;

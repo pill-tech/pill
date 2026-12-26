@@ -32,15 +32,29 @@ const stub = new Proxy(function () {}, {
   construct: () => stub,
 });
 
+/** `{expr}` in JSX as `__lazy(() => expr)`: a branch a `Show` leaves out is never run, as in the app. */
+const lazyBraces = (ctx) => (file) => {
+  const f = ctx.factory;
+  const visit = (node) => {
+    const n = ts.visitEachChild(node, visit, ctx);
+    if (!ts.isJsxExpression(n) || !n.expression) return n;
+    const get = f.createArrowFunction(undefined, undefined, [], undefined, undefined, f.createParenthesizedExpression(n.expression));
+    return f.updateJsxExpression(n, f.createCallExpression(f.createIdentifier("__lazy"), undefined, [get]));
+  };
+  return ts.visitNode(file, visit);
+};
+
 /**
  * Imports `src/<rel>.tsx` with no page: its JSX draws nothing, every import is `stub` but those named in `real`. Each
  * element made is shown to `globalThis.__wbsSeen` where a test sets it (a control's own handlers, read as made; its
  * children as written, a list's row function among them).
- * `patch` changes the source before it is compiled; `tail` is added to the module's end.
+ * `patch` changes the source before it is compiled; `tail` is added to the module's end. `draws`: each element is kept
+ * as `{ t, p, kids }`, for `drawn` below to walk, what its JSX says in braces read only when asked, as Solid's is.
  */
-async function loadTsx(rel, real = {}, { patch = (s) => s, tail = "" } = {}) {
+async function loadTsx(rel, real = {}, { patch = (s) => s, tail = "", draws = false } = {}) {
   const js = ts.transpileModule(patch(source(`${rel}.tsx`)), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
+    transformers: draws ? { before: [lazyBraces] } : undefined,
   }).outputText;
   const deps = `__wbs_${Math.random().toString(36).slice(2)}`;
   globalThis[deps] = { real, stub };
@@ -52,7 +66,10 @@ async function loadTsx(rel, real = {}, { patch = (s) => s, tail = "" } = {}) {
     });
   assert.doesNotMatch(body, /^import\s/m, `an import of ${rel} was not stood in for`);
   const out = join(mkdtempSync(join(tmpdir(), "pill-wbs-")), `${rel.replaceAll("/", "__")}.mjs`);
-  writeFileSync(out, `const __h = (t, p, ...kids) => (globalThis.__wbsSeen?.(t, p, kids), null); const __F = () => null;\n${body}\n${tail}`);
+  const h = draws
+    ? "const __lazy = (get) => ({ __lazy: get }); const __F = Symbol.for('wbs.fragment'); const __h = (t, p, ...kids) => ({ t, p: p ?? {}, kids });"
+    : "const __h = (t, p, ...kids) => (globalThis.__wbsSeen?.(t, p, kids), null); const __F = () => null;";
+  writeFileSync(out, `${h}\n${body}\n${tail}`);
   return import(pathToFileURL(out).href);
 }
 
@@ -941,11 +958,13 @@ test("an app the member makes says what to tick by level, a step of its own righ
   assert.deepEqual(drawn(bare, { guided: true }), listed, "signed in before: no guide, the scopes still");
   // A way with no guide and no page (a member's own manifest) still has its level to choose, once.
   assert.deepEqual(drawn(bare), listed);
-  // A lone key: its page, the level and what to tick, then the key (Proxmox).
+  // A key made with its ID on one page: both in the first step, then what to tick (Proxmox).
   const proxmox = byId("proxmox").setup;
   const key = proxmox.secrets.find((d) => d.permissions);
   assert.ok(key.create_url, "Proxmox's secret names its page");
-  assert.deepEqual(drawn(proxmox), ["step", picks(key.permissions), "step", "step"]);
+  assert.deepEqual(drawn(proxmox), ["step", picks(key.permissions), "step"]);
+  // A lone key: its page, the level and what to tick, then the key.
+  assert.deepEqual(drawn({ ...proxmox, fields: [] }), ["step", picks(key.permissions), "step", "step"]);
   // Without any, no such step.
   assert.deepEqual(drawn({ ...zoom, fields: [{ ...field, permissions: undefined }] }), ["step"]);
   assert.deepEqual(drawn({ ...zoom, fields: [{ ...field, permissions: {} }] }), ["step"]);
@@ -953,9 +972,10 @@ test("an app the member makes says what to tick by level, a step of its own righ
   const from = KINDS.indexOf("export function RemoteKind");
   const remote = KINDS.slice(from, KINDS.indexOf("\nfunction ", from));
   assert.ok(from > 0 && remote.includes("Address you were sent to"), "the hosted server's own kind, whole");
-  assert.match(remote, /<Show when=\{!f\.perms\}>\{x\.Can\(\)\}<\/Show>/);
+  assert.match(remote, /<div class="um-int-can-wrap">\s*\{f\.can\(\)\}/);
   assert.doesNotMatch(remote, /\n\s+\{x\.Can\(\)\}/);
-  assert.match(KINDS, /perms: \[\.\.\.\(opts\.secrets === false \? \[\] : \(x\.way\.secrets \?\? \[\]\)\), \.\.\.\(x\.way\.fields \?\? \[\]\)\]\.some\(/);
+  assert.match(KINDS, /const perms = !!permissionsOf\(\[\.\.\.\(opts\.secrets === false \? \[\] : \(x\.way\.secrets \?\? \[\]\)\), \.\.\.\(x\.way\.fields \?\? \[\]\)\]\);/);
+  assert.match(KINDS, /can: \(\) => \(perms \? null : x\.Can\(\)\),/);
 });
 
 test("a page's address is offered only once it is whole and https, through fillUrl, in a new tab", () => {
@@ -1696,7 +1716,7 @@ test("a program's own browser sign-in that did not finish says so, never that th
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
 const FRAME_HOOK =
-  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close });\n";
+  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
 /**
@@ -2140,14 +2160,16 @@ const hubManifests = (id) => HUB.readCatalogAnswer({ entries: [hubSays(id)], nod
 const connected = (id) => C.toEntry(HUB.mergeManifests(BUNDLED_MANIFESTS, hubManifests(id))[0]);
 
 /**
- * A first sign-in of `entry` by `way`, tried once for each of `tries` (what is typed, the secrets, whether its check
- * passes), against a hub that keeps a profile to the account its files were written for, as `seeded_profile_update_ok`.
+ * A first sign-in of `entry` by `way`, tried once for each of `tries` (what is typed, the level picked, the secrets,
+ * whether its check passes), against a hub that keeps a profile to the account its files were written for, as `seeded_profile_update_ok`.
  */
 async function signFirst({ entry, way, tries, remove = REMOVES, listed = [] }) {
   const calls = [];
   const kept = new Map();
+  /** The level the hub holds each profile to. */
+  const levels = new Map();
   // What the hub locks is its own to know: never read from the entry under test.
-  const named = shipped(entry).raw.profiles.account_fields[way ?? ""];
+  const named = shipped(entry).raw.profiles?.account_fields?.[way ?? ""] ?? [];
   const e = connected(entry);
   let sheet;
   let n = 0;
@@ -2163,6 +2185,7 @@ async function signFirst({ entry, way, tries, remove = REMOVES, listed = [] }) {
     updateConnection: says("updateConnection", () => ok),
     profileAdd: says("profileAdd", (a) => {
       kept.set(`ipf_${++n}`, { provider: a.provider, name: a.name, fields: a.fields, secrets: {} });
+      levels.set(`ipf_${n}`, a.capability_tier);
       return { ok: true, output: { id: `ipf_${n}` } };
     }),
     profileUpdate: says("profileUpdate", (a) => {
@@ -2170,6 +2193,7 @@ async function signFirst({ entry, way, tries, remove = REMOVES, listed = [] }) {
       if (!p) return { ok: false, reason: "no such profile" };
       if ((a.provider && a.provider !== p.provider) || (a.fields && named.some((k) => p.fields[k] && a.fields[k] !== p.fields[k]))) return { ok: false, reason: OTHER_ACCOUNT };
       Object.assign(p, a.fields ? { fields: a.fields } : {});
+      if (a.capability_tier) levels.set(a.profile, a.capability_tier);
       return ok;
     }),
     profileSecretClear: says("profileSecretClear", () => ok),
@@ -2190,12 +2214,13 @@ async function signFirst({ entry, way, tries, remove = REMOVES, listed = [] }) {
           const typed = now;
           calls.length = 0;
           r.sheet.setValues(() => ({ ...typed.fields }));
+          if (typed.level) r.sheet.setLevel(typed.level);
           await r.settle();
           await r.sheet.run({ secrets: () => typed.secret, clear: () => {}, fail: () => "It did not sign in." });
           // A take-back begun meanwhile ends too.
           await new Promise((done) => setTimeout(done, 40));
           await r.settle();
-          seen.push({ names: calls.map((c) => c[0]), calls: [...calls], stage: r.sheet.stage(), why: r.sheet.why(), kept: structuredClone([...kept]) });
+          seen.push({ names: calls.map((c) => c[0]), calls: [...calls], stage: r.sheet.stage(), why: r.sheet.why(), shows: r.sheet.level(), levels: Object.fromEntries(levels), kept: structuredClone([...kept]) });
         }
       },
       { entry: e, profiles: listed, request: { remote: false, ...(way ? { provider: way } : {}) } },
@@ -2224,6 +2249,46 @@ test("a first sign-in whose address was mistyped, then put right: the profile ma
     assert.equal(made[1].slug, made[0].slug, `${entry}: and the same address`);
     assert.notEqual(then.stage, "failed", then.why);
   }
+});
+
+test("a level lowered after a failed first sign-in is the profile's before the next try signs in, never Admin under a sheet that says Read-only (Proxmox VE)", async () => {
+  const fields = { server: "https://pve.example.lan:8006", token_id: "pill@pve!agents" };
+  const secret = { token_secret: "11111111-2222-3333-4444-555555555555" };
+  const [first, lowered] = await signFirst({ entry: "proxmox", tries: [{ fields, secret }, { fields, secret, level: "read_only", good: true }] });
+  assert.deepEqual([first.stage, first.shows, first.levels], ["failed", "admin", { ipf_1: "admin" }], "made at the level the sheet starts at, and kept: its secret was handed over");
+  assert.deepEqual(writes(lowered), ["profileUpdate", "profileSecretSet", "profileTest"], "before its secret is handed over again");
+  assert.deepEqual(lowered.calls.find((c) => c[0] === "profileUpdate").slice(1), [{ profile: "ipf_1", capability_tier: "read_only" }], "the level alone: nothing else changed");
+  assert.deepEqual([lowered.shows, lowered.levels], ["read_only", { ipf_1: "read_only" }], "what the sheet says is what the profile is");
+  assert.notEqual(lowered.stage, "failed", lowered.why);
+  // Left as it was, nothing is written over it.
+  const [, same] = await signFirst({ entry: "proxmox", tries: [{ fields, secret }, { fields, secret, good: true }] });
+  assert.deepEqual([writes(same), same.levels], [["profileSecretSet", "profileTest"], { ipf_1: "admin" }]);
+  // A level and a value changed together are one update; a level changed again is written again.
+  const other = { ...fields, token_id: "pill@pve!other" };
+  const [, both, back] = await signFirst({ entry: "proxmox", tries: [{ fields, secret }, { fields: other, secret, level: "read_only" }, { fields: other, secret, level: "standard", good: true }] });
+  assert.deepEqual(both.calls.filter((c) => c[0] === "profileUpdate").map((c) => c[1]), [{ profile: "ipf_1", capability_tier: "read_only", fields: other }]);
+  assert.deepEqual(back.calls.filter((c) => c[0] === "profileUpdate").map((c) => c[1]), [{ profile: "ipf_1", capability_tier: "standard" }]);
+  assert.deepEqual(back.levels, { ipf_1: "standard" });
+});
+
+test("a lowered level the hub refuses ends the try there, and the next one sends it again", async () => {
+  const W = await load(`${DIR}/profileWrites`);
+  const sent = [];
+  let away = true;
+  const hub = {
+    forget: () => assert.fail("the same way in: no secret is forgotten"),
+    update: async (a) => (sent.push(a), away ? { ok: false, reason: "the hub is away" } : { ok: true, output: {} }),
+  };
+  const was = { way: "", name: "Personal", level: "admin", fields: { server: "https://pve.example.lan:8006" } };
+  const now = { ...was, level: "read_only" };
+  const first = await W.mendMade(hub, "ipf_1", was, now);
+  assert.deepEqual(first, { written: was, refused: { reason: "the hub is away" }, profile: "ipf_1" }, "still known as Admin");
+  away = false;
+  const next = await W.mendMade(hub, "ipf_1", first.written, now);
+  assert.deepEqual(next, { written: now, refused: null, profile: "ipf_1" });
+  assert.deepEqual(sent, [{ profile: "ipf_1", capability_tier: "read_only" }, { profile: "ipf_1", capability_tier: "read_only" }]);
+  await W.mendMade(hub, "ipf_1", next.written, now);
+  assert.equal(sent.length, 2, "written once, it is not written again");
 });
 
 test("another provider chosen after a failed first sign-in is a new profile too", async () => {
@@ -2365,7 +2430,7 @@ const SW = await loadTsx(
     patch: (src) => {
       const at = "\n  return (\n    <SheetShell\n      open={props.open()}\n";
       assert.equal(src.split(at).length, 2, "the Frame's return is where the rig reads the sheet");
-      return src.replace(at, `\n  globalThis.__wbsFrame?.({ stage, why, provider, pickWay, makeSetup, close, ours });\n${at.slice(1)}`);
+      return src.replace(at, `\n  globalThis.__wbsFrame?.({ stage, why, provider, pickWay, setLevel, makeSetup, close, ours });\n${at.slice(1)}`);
     },
     tail: "export { Frame as __Frame };",
   },
@@ -2567,6 +2632,22 @@ for (const [id, { manifest, key, session }] of Object.entries(APART)) {
       assert.equal(r.sheet.stage(), "done", r.sheet.why());
       assert.deepEqual(hub.profiles.map((p) => [p.provider, p.id === old.id]), [[session.id, false]]);
     });
+  });
+
+  test(`${id}: a level lowered with the other way chosen is the new profile's, asked first or made again on the hub's refusal`, async () => {
+    const silent = { ...manifest, auth: { ...manifest.auth, providers: manifest.auth.providers.map(({ aws_sso: _a, azure_device_code: _z, ...w }) => w) } };
+    for (const m of [manifest, silent])
+      await onSwitch(m, async (r, hub) => {
+        r.sheet.setLevel("standard");
+        hub.bad.add(key.id);
+        await r.start(key);
+        assert.deepEqual(hub.profiles.map((p) => p.capability_tier), ["standard"]);
+        if (m === silent) hub.refuse.update = `${m.name}'s profile ${hub.profiles[0].name} keeps the way it signs in: add another profile for the other way`;
+        r.sheet.setLevel("read_only");
+        await r.start(session);
+        assert.equal(r.sheet.stage(), "done", r.sheet.why());
+        assert.deepEqual(hub.profiles.map((p) => [p.provider, p.capability_tier]), [[session.id, "read_only"]]);
+      });
   });
 
   test(`${id}: a draft the hub does not remove is kept, said, and removed by the next try`, async () => {
@@ -2876,10 +2957,10 @@ test("a key with permissions by level always has its level to choose, whether or
   assert.equal(step.title, "Create an API token");
   assert.match(step.note, /Auditor, VM Admin and Datastore User start with PVE\.$/);
   assert.equal(C.fillUrl(step.url, { server: "https://pve.example.lan:8006" }), "https://pve.example.lan:8006/");
-  assert.equal(F.loneKey(pve.fields, pve.secrets)?.name, "token_secret");
+  assert.deepEqual(step.inputs.map((d) => d.name), ["token_id", "token_secret"], "made together, on one page");
   // A member's own manifest that names no page: the level and its permissions are drawn over the key.
   assert.deepEqual(F.stepsOf([], [{ name: "token", label: "Token", permissions: { read_only: ["Read"] } }]), []);
-  assert.match(FIELDS, /<Show when=\{perms\(\) && !steps\(\)\.length\}>\{permsStep\(\)\}<\/Show>\s*<For each=\{loose\(\)\}>/);
+  assert.match(FIELDS, /<Show when=\{!steps\(\)\.length && perms\(\)\}>[\s\S]{0,400}\{permsStep\(\)\}\s*<\/Show>\s*<For each=\{loose\(\)\}>/);
   assert.equal(FIELDS.match(/permsStep\(\)/g).length, 3, "in a lone key's steps, in any other's, and where there are none: never twice in one sheet");
 });
 
@@ -3265,4 +3346,263 @@ test("#57499: its look: a tone step on the sheet with no edge or shadow, its pil
     const touch = css.slice(css.indexOf(at), css.indexOf("}", css.indexOf(at)));
     for (const d of ["height: 44px;", "border-block: 4px solid transparent;", "border-radius: 18px / 22px;", "background-clip: padding-box;"]) assert.ok(css.includes(at) && touch.includes(d), `${at} ${d}`);
   }
+});
+
+// ------------------------------------------------------------------ the level is asked once (Proxmox VE's sheet asked for none)
+// The kinds themselves on Solid's real core, their JSX walked as the app would draw it (`Show` and `For` followed, the
+// sheet's own components run, the kit's controls named by their label), with the sheet's "Can do" noted wherever it
+// comes: how many times the level is asked, under which words, where, and what each level says.
+
+const DRAWS = { draws: true };
+const SHOW = Symbol("Show");
+const FOR = Symbol("For");
+const SOLID_DRAWN = { ...SOLID, Show: SHOW, For: FOR };
+const FIELDS_DRAWN = await loadTsx(`${DIR}/SetupFields`, { ...real, "solid-js": SOLID_DRAWN }, DRAWS);
+const API_DRAWN = { integrationRows: () => ({ connections: () => [], profiles: () => [] }), connectionOf: () => undefined, profilesOf: () => [], hubCallbackOrigin: () => "", telegramLack: () => "" };
+const drawnWith = { ...real, "solid-js": SOLID_DRAWN, "./SetupFields": FIELDS_DRAWN, "./api": API_DRAWN, "./localImport": await load(`${DIR}/localImport`), "../../kit": { phone: () => false } };
+const EXT_DRAWN = await loadTsx(`${DIR}/ExtensionPairSetup`, { ...drawnWith, "./api": { ...API_DRAWN, pairStep: () => ({}) } }, DRAWS);
+const KINDS_DRAWN = await loadTsx(`${DIR}/SetupKinds`, { ...drawnWith, "./ExtensionPairSetup": EXT_DRAWN }, DRAWS);
+
+const unlazy = (v) => (v && typeof v === "object" && "__lazy" in v ? unlazy(v.__lazy()) : v);
+
+/** The words written in a tree, as one line. */
+const words = (v) => {
+  const n = unlazy(v);
+  if (Array.isArray(n)) return n.map(words).join("");
+  return typeof n === "string" || typeof n === "number" ? String(n) : n && typeof n === "object" && n !== stub && n.kids ? words(n.kids) : "";
+};
+
+/**
+ * What a tree draws, in the order it is on the page: "Can do" as `{ can }`, a sentence or a control's hint as
+ * `{ say }`, a labelled control or a `data-k` as its name.
+ */
+function drawn(node, out = []) {
+  const n = unlazy(node);
+  if (n === stub || n === null || typeof n !== "object") return out;
+  if (Array.isArray(n)) return n.forEach((k) => drawn(k, out)), out;
+  if (n.can) return out.push(n), out;
+  const get = (k) => unlazy(n.p[k]);
+  // A lone child may be a function (`Show`'s, `For`'s row): given as written.
+  const kids = () => (n.kids.length === 1 ? unlazy(n.kids[0]) : n.kids);
+  if (n.t === SHOW) {
+    const when = get("when");
+    const body = when ? kids() : get("fallback");
+    return drawn(typeof body === "function" ? body(() => when) : body, out);
+  }
+  if (n.t === FOR) return [...(get("each") ?? [])].forEach((v, i) => drawn(kids()(v, () => i), out)), out;
+  if (typeof n.t === "function" && n.t !== stub) {
+    const props = Object.defineProperties({}, Object.fromEntries([...Object.keys(n.p).map((k) => [k, { get: () => get(k) }]), ["children", { get: kids }]]));
+    return drawn(n.t(props), out);
+  }
+  const name = typeof n.t === "string" ? get("data-k") : get("label");
+  if (typeof name === "string") out.push(name);
+  const say = n.t === "p" ? words(n.kids) : typeof n.t === "string" ? "" : get("hint");
+  if (say && typeof say === "string") out.push({ say });
+  const body = kids();
+  return drawn(typeof body === "function" ? null : body, out);
+}
+
+/** The ways of an entry as the sheet reads them (`wayOf`): what its `providers` share, and over it each one's own. */
+const waysOf = (e) => {
+  const { providers, providers_label: _l, legacy_provider: _p, ...shared } = e.setup;
+  return providers?.length ? providers.map((w) => ({ ...shared, ...w })) : [e.setup];
+};
+
+/** The sheet for one way of `entry`, not begun: what it draws. */
+function sheetOf(entry, way, { stage = "idle", again } = {}) {
+  const values = {};
+  const x = {
+    entry, way, again, provider: way.id ?? "", ways: entry.setup.providers ?? null, kind: S.kindOf(way),
+    request: {}, catalog: () => CAT, open: () => [], pick: () => {}, conn: () => undefined,
+    who: way.name ?? entry.name, vendor: entry.name, remote: false,
+    stage: () => stage, why: () => "", to: () => {}, level: () => C.defaultLevel(entry), gen: () => 0, live: () => true,
+    host: () => "m", hostName: () => "Mac Studio", machine: () => MAC, here: () => true,
+    values: () => values, setValue: (k, v) => void (values[k] = v),
+    now: () => 0, say: () => {}, after: () => {}, every: () => {}, use: () => {}, goTo: () => {},
+    words: (r, f) => r || f, toolWords: (r, f) => r || f, detailsOf: () => "", run: async () => {}, install: async () => "",
+    // As the sheet's own `Can` has it: nothing where no level is offered, nor on a second sign-in but in a key's own step.
+    Can: (p = {}) => (C.offeredLevels(entry).length && (!again || p.always) ? { can: p.label ?? "Can do", lines: p.lines } : null),
+  };
+  return SOLID.createRoot((dispose) => {
+    try {
+      return drawn(KINDS_DRAWN.KindBody({ x }));
+    } finally {
+      dispose();
+    }
+  });
+}
+const cansOf = (seen) => seen.filter((k) => k.can);
+/** The page's controls in order, its sentences left out. */
+const namesOf = (seen) => seen.filter((k) => !k.say).map((k) => k.can ?? k);
+/** What stands right before and after a sentence, and how many times it is said. */
+const around = (seen, say) => {
+  const at = seen.findIndex((k) => k.say === say);
+  const name = (k) => k?.say ?? k?.can ?? k;
+  return { times: seen.filter((k) => k.say === say).length, before: name(seen[at - 1]), after: name(seen[at + 1]) };
+};
+
+/** A plugin of the member's own: one key with permissions by level and no page to make it on, signed in by `flow`. */
+const PERMISSIONS = { read_only: ["Viewer"], standard: ["Editor"], admin: ["Owner"] };
+const ownPlugin = (setup, secret = {}) =>
+  C.toEntry({
+    ...BUNDLED_MANIFESTS.find((m) => m.folder === "proxmox"),
+    id: "example.own", name: "Own", folder: "own",
+    auth: { fields: [{ name: "server", label: "Server address", type: "url" }], secrets: [{ name: "key", label: "Key", permissions: PERMISSIONS, ...secret }], ...setup },
+  });
+/** Each kind that draws a way's own inputs, by what its manifest says. */
+const INPUT_KINDS = {
+  none: { flow: "none" },
+  "oauth_pkce, on the machine": { flow: "oauth_pkce" },
+  "oauth_pkce, a code pasted back": { flow: "oauth_pkce", login_stdin_code: true },
+  "oauth_pkce, by the hub": { flow: "oauth_pkce", hub_signin: true },
+  device_code: { flow: "device_code" },
+  api_key_guided: { flow: "api_key_guided" },
+  session_vault: { flow: "session_vault" },
+  remote_mcp_oauth: { flow: "remote_mcp_oauth" },
+};
+
+test("every shipped way asks for the level exactly once: never not at all, never twice", () => {
+  const asked = [];
+  const notAsked = [];
+  for (const m of BUNDLED_MANIFESTS) {
+    const e = C.toEntry(m);
+    if (!e || !C.offeredLevels(e).length) continue;
+    for (const way of waysOf(e)) {
+      const at = `${e.id}${way.id ? ` (${way.id})` : ""}, ${S.kindOf(way)}`;
+      const n = cansOf(sheetOf(e, way)).length;
+      const inputs = !!(way.fields?.length || way.secrets?.length);
+      // Two ask none by design: a tool only added makes no profile to hold to a level (one that makes a profile for
+      // its machine, or a vendor's server, does: Docker, Tailscale, CoinGecko), and one read from an app on the machine
+      // is read-only alone, which its own facts say.
+      const added = S.kindOf(way) === "none" && !inputs && e.tier !== "remote" && !C.eachMachine(e);
+      const none = added || !!way.local_secret_import;
+      if (way.local_secret_import) assert.deepEqual(C.offeredLevels(e), ["read_only"], `${at}: read from an app, it offers no other level`);
+      assert.equal(n, none ? 0 : 1, `${at}: the level is asked ${n} times`);
+      (none ? notAsked : asked).push(at);
+      if (none) assert.ok(!way.secrets?.some((d) => d.permissions), `${at}: permissions by level, and no level asked`);
+    }
+  }
+  assert.ok(asked.length > 100, `the walk reaches the catalog (${asked.length} asked, ${notAsked.length} not)`);
+  for (const id of ["proxmox", "docker", "tailscale", "coingecko"]) assert.ok(asked.some((a) => a.startsWith(`${id},`)), `${id} among them`);
+  assert.ok(notAsked.some((a) => a.startsWith("ffmpeg,")), "a tool only added is not");
+});
+
+test("Docker: nothing to sign in to, but a profile is made for its machine, so its level is asked, never Admin unseen", () => {
+  const e = byId("docker");
+  assert.deepEqual([S.kindOf(e.setup), !!e.setup.fields?.length, !!e.setup.secrets?.length, C.eachMachine(e)], ["none", false, false, true]);
+  assert.deepEqual(C.offeredLevels(e), ["read_only", "standard", "admin"]);
+  assert.equal(C.defaultLevel(e), "admin");
+  assert.deepEqual(cansOf(sheetOf(e, e.setup)).map((c) => c.can), ["Can do"]);
+  // The one fact both turn on: a profile made is a level asked.
+  const kind = KINDS.slice(KINDS.indexOf("function NoneKind"), KINDS.indexOf("function OauthKind"));
+  assert.match(kind, /noProfile: !makes,/);
+  assert.match(kind, /<Show when=\{makes\}>\{f\.can\(\)\}<\/Show>/);
+});
+
+test("Proxmox VE: its token is made before its ID is asked for, then the permissions to give it, with Proxmox's own roles", () => {
+  const e = byId("proxmox");
+  const seen = sheetOf(e, e.setup);
+  assert.deepEqual(namesOf(seen), ["Server address", "Certificate fingerprint (optional)", "Token ID", "token_secret", "Give it these permissions"]);
+  const [can] = cansOf(seen);
+  assert.deepEqual(can.lines("read_only"), ["Auditor role: view everything"]);
+  assert.deepEqual(can.lines("standard"), ["VM Admin role: manage VMs and containers", "Datastore User role: use storage and make backups"]);
+  assert.deepEqual(can.lines("admin"), ["Administrator role: full access"]);
+  // The page is the member's own server: named once its address is typed, and its note stands over the token's own fields.
+  const note = e.setup.fields.find((d) => d.name === "token_id").create_note;
+  assert.deepEqual(around(seen, note), { times: 1, before: "Type the server address above first.", after: "Token ID" });
+  assert.equal(C.defaultLevel(e), "admin", "the level it starts at is now shown, and can be lowered");
+});
+
+test("Proxmox VE signed in again: its level and that level's roles are still said, once", () => {
+  const e = byId("proxmox");
+  const again = { id: "ipf_pve", name: "Homelab", capability_tier: "standard", fields: {} };
+  const seen = sheetOf(e, e.setup, { again });
+  const cans = cansOf(seen);
+  assert.deepEqual(cans.map((c) => c.can), ["Give it these permissions"]);
+  assert.deepEqual(cans[0].lines(again.capability_tier), ["VM Admin role: manage VMs and containers", "Datastore User role: use storage and make backups"]);
+  assert.deepEqual(namesOf(seen), namesOf(sheetOf(e, e.setup)), "the same sheet as the first time");
+  // The sheet's own `Can` says the profile's level in words there, never a choice of another.
+  assert.match(SHEET, /<Show when=\{levels\.length > 1 && !again\} fallback=\{p\.raise \? <Rise \/> : <p class="um-int-v">\{levelWord\(level\(\)\)\}<\/p>\}>/);
+  assert.match(SHEET, /<Show when=\{levels\.length && \(!again \|\| p\.always \|\| p\.raise \|\| raiseConfirmed\(\)\)\}>/);
+  // A sign-in with no roles of its own asks nothing the second time.
+  const docker = byId("docker");
+  assert.deepEqual(cansOf(sheetOf(docker, docker.setup, { again })), []);
+});
+
+test("how a key is made is said where no page makes it: over its permissions, else under its label", () => {
+  const note = (d) => d.create_note;
+  // A plugin whose key has permissions and no page: a heading of its own right before them, so "it" is the key.
+  const pageless = ownPlugin({ flow: "api_key_guided" }, { label: "Token secret", create_note: "Under Settings, press New token." });
+  assert.deepEqual(around(sheetOf(pageless, pageless.setup), "Under Settings, press New token."), { times: 1, before: "make", after: "Give it these permissions" });
+  assert.match(FIELDS, /<span class="um-int-k">\{makeTitle\(d\(\)\)\}<\/span>/);
+  assert.equal(F.stepsOf([], [{ ...pageless.setup.secrets[0], create_url: "https://own.example.com" }])[0].title, "Create a token secret");
+  // Flighty's pasted token names no permissions: said in the key's own block, before its field.
+  for (const [id, name] of [["flighty", "token"]]) {
+    const e = byId(id);
+    const way = waysOf(e).find((w) => !w.local_secret_import && w.secrets?.some((d) => d.name === name));
+    const seen = sheetOf(e, way);
+    const said = around(seen, note(way.secrets.find((d) => d.name === name)));
+    assert.deepEqual([said.times, said.before], [1, name], id);
+    assert.ok(!seen.includes("make"), `${id}: no heading of its own`);
+  }
+  // Every shipped input that says how it is made says it once, page or none; where the way's numbered guide says its
+  // steps instead (a client of the member's own: Slack, Asana), the note is not said beside it.
+  let notes = 0;
+  const guides = [];
+  for (const m of BUNDLED_MANIFESTS) {
+    const e = C.toEntry(m);
+    if (!e) continue;
+    for (const way of waysOf(e)) {
+      // The kinds that draw what a way asks for; a one-click import asks for nothing.
+      if (way.local_secret_import || !["none", "oauth_pkce", "device_code", "api_key_guided", "session_vault", "remote_mcp_oauth"].includes(S.kindOf(way))) continue;
+      const inputs = [...(way.fields ?? []), ...(way.secrets ?? [])];
+      // Inputs made on one page share its step, which says the first one's note.
+      const firsts = inputs.filter((d, i) => d.create_note && (!d.create_url || inputs.findIndex((o) => o.create_url === d.create_url) === i));
+      const all = sheetOf(e, way).filter((k) => k.say).map((k) => k.say);
+      const guided = KINDS_DRAWN.showsInlineSetupGuide(e, way);
+      if (guided && firsts.length) guides.push(e.id);
+      for (const d of firsts) {
+        notes++;
+        assert.equal(all.filter((s) => s.includes(d.create_note.trim())).length, guided ? 0 : 1, `${e.id}${way.id ? ` (${way.id})` : ""}, ${d.name}`);
+      }
+    }
+  }
+  assert.ok(notes > 50, `the walk reaches the catalog's notes (${notes})`);
+  for (const id of ["asana", "slack", "google-workspace"]) assert.ok(guides.includes(id), `${id} is guided (${guides.join(", ")})`);
+  // A plugin's own field with no page says it in its hint, before what the hint says already.
+  const own = ownPlugin({ flow: "api_key_guided", fields: [{ name: "org", label: "Organization", create_note: "It is in your account's settings.", hint: "Ten digits." }] });
+  assert.ok(sheetOf(own, own.setup).some((k) => k.say === "It is in your account's settings. Ten digits."));
+  // With a page, the page's step says it, and the field under it does not say it again.
+  const paged = ownPlugin({ flow: "api_key_guided" }, { create_url: "https://own.example.com/keys", create_note: "Under Keys, press New." });
+  assert.equal(around(sheetOf(paged, paged.setup), "Under Keys, press New.").times, 1);
+});
+
+test("the sign-in sheet's frame never scrolls: the segments' hidden inputs stay in the body that does", () => {
+  const css = source("design/integrations.css");
+  assert.match(css, /\.um-int-setup-sheet\.u-sheet-in \{\s*overflow: hidden;\s*overflow: clip;\s*\}/);
+  assert.match(css, /\.um-int-setup-sheet > \.u-sheet-b \{\s*position: relative;\s*\}/);
+});
+
+test("three levels always stand under their line, so the choice never moves as the line changes; two and one keep the row", () => {
+  assert.match(SHEET, /data-k="can" data-row="inline" data-stack=\{levels\.length > 2 && !again \? "" : undefined\}/);
+  assert.match(source("design/integrations.css"), /\.um-int-f\[data-k="can"\]\[data-row="inline"\]\[data-stack\] \{\s*display: grid;/);
+});
+
+test("a plugin of the member's own: permissions by level are asked once in every kind that draws inputs, with a page for the key or none", () => {
+  for (const [kind, setup] of Object.entries(INPUT_KINDS))
+    for (const [page, secret] of Object.entries({ "no page": {}, "a page": { create_url: "https://own.example.com/keys" } })) {
+      const e = ownPlugin(setup, secret);
+      const cans = cansOf(sheetOf(e, e.setup));
+      assert.deepEqual(cans.map((c) => c.can), ["Give it these permissions"], `${kind}, ${page}`);
+      for (const [l, lines] of Object.entries(PERMISSIONS)) assert.deepEqual(cans[0].lines(l), lines, `${kind}, ${page}, ${l}`);
+      // The same key with no permissions named: the sheet's own "Can do", once.
+      const bare = ownPlugin(setup, { ...secret, permissions: undefined });
+      assert.deepEqual(cansOf(sheetOf(bare, bare.setup)).map((c) => c.can), ["Can do"], `${kind}, ${page}, no permissions named`);
+    }
+  // A browser's session brings its own secrets, so none is asked and the permissions are not the inputs' to draw.
+  const window = ownPlugin({ flow: "browser_session" });
+  assert.deepEqual(cansOf(sheetOf(window, window.setup)).map((c) => c.can), ["Can do"]);
+  // A code that ran out takes the inputs away: the sheet's own "Can do" stands alone.
+  const code = ownPlugin({ flow: "device_code" });
+  assert.deepEqual(cansOf(sheetOf(code, code.setup, { stage: "expired" })).map((c) => c.can), ["Can do"]);
 });

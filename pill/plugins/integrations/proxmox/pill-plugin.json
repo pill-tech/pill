@@ -12,7 +12,7 @@
   "about": "Clones, starts, snapshots or migrates VMs and containers on a homelab or cluster one of your machines reaches.",
   "tags": ["proxmox", "pve", "homelab", "virtualization", "vms", "lxc", "containers", "servers", "cloud-init"],
   "setup_url": "https://pve.proxmox.com/wiki/User_Management#pveum_tokens",
-  "setup_note": "In the Proxmox web interface, open Datacenter, Permissions, API Tokens and add a token for a user with the role this profile needs.",
+  "setup_note": "Signs in with an API token you create on your own Proxmox server.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",
@@ -79,25 +79,28 @@
         "type": "url",
         "env": "PVE_CLI_SERVER",
         "placeholder": "https://pve.example.lan:8006",
-        "hint": "The https:// address of any node in the cluster, with its port (8006 by default). The machine this profile runs on must reach it: on your LAN or tailnet."
+        "hint": "Any node in the cluster. The machine under Runs on must be able to reach it."
+      },
+      {
+        "name": "tls_fingerprint",
+        "label": "Certificate fingerprint",
+        "env": "PVE_CLI_TLS_FINGERPRINT",
+        "required": false,
+        "placeholder": "AB:CD:...:EF",
+        "hint": "Only for a self-signed certificate. In Proxmox, open the node, System, Certificates, then pve-ssl.pem.",
+        "pattern": "^(sha256:|SHA256:)?([0-9A-Fa-f]{2}:?){31}[0-9A-Fa-f]{2}$",
+        "code": true
       },
       {
         "name": "token_id",
         "label": "Token ID",
         "env": "PVE_CLI_TOKEN_ID",
+        "create_url": "https://{server}/",
+        "create_label": "Create an API token",
+        "create_note": "Datacenter, Permissions, API Tokens, Add: the secret is shown once. Then Permissions, Add, API Token Permission: give the token the roles in step 2, on the paths agents manage. Its user needs that access too. In Proxmox's Role menu, Auditor, VM Admin and Datastore User start with PVE.",
         "placeholder": "pill@pve!agents",
         "hint": "user@realm!tokenname, as Proxmox shows it.",
         "pattern": "^[^\\s@!]+@[^\\s@!]+![A-Za-z][A-Za-z0-9._-]*$",
-        "code": true
-      },
-      {
-        "name": "tls_fingerprint",
-        "label": "Certificate fingerprint (SHA-256)",
-        "env": "PVE_CLI_TLS_FINGERPRINT",
-        "required": false,
-        "placeholder": "AB:CD:...:EF",
-        "hint": "Only for a self-signed certificate: on the node, openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256. Leave it empty for a trusted certificate.",
-        "pattern": "^(sha256:|SHA256:)?([0-9A-Fa-f]{2}:?){31}[0-9A-Fa-f]{2}$",
         "code": true
       }
     ],
@@ -107,8 +110,6 @@
         "env": "PVE_CLI_TOKEN_SECRET",
         "label": "Token secret",
         "create_url": "https://{server}/",
-        "create_label": "Create an API token",
-        "create_note": "Datacenter, Permissions, API Tokens, Add: the secret is shown once. Grant the token's user (or the token, with Privilege Separation) a role on the paths agents manage. In Proxmox's Role menu, Auditor, VM Admin and Datastore User start with PVE.",
         "permissions": {
           "read_only": ["Auditor role: view everything"],
           "standard": ["VM Admin role: manage VMs and containers", "Datastore User role: use storage and make backups"],

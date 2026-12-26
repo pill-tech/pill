@@ -29,7 +29,7 @@ import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
 import { NOT_APPROVED, couldNotFinish, membersApp, pasteMissWords, remoteFinishWords, remoteStartWords } from "./remoteWords";
-import { Inputs, Wait, WayLine, an, asksAnything, clock, noun, openOut, secsLeft, useWay, waitsOn } from "./SetupFields";
+import { Inputs, Wait, WayLine, an, asksAnything, clock, noun, openOut, permissionsOf, secsLeft, useWay, waitsOn } from "./SetupFields";
 import type { InputsHandle } from "./SetupFields";
 import { ExtensionPairSetup } from "./ExtensionPairSetup";
 import { IMPORT_SOURCES, appOf, importsLocally, wayFits, waySystems } from "./localImport";
@@ -289,6 +289,8 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
   const way = !opts.guided ? x.way : wasConnected(x) ? madeAlready(unnoted(x.way), x.who) : underGuide(unnoted(x.way), steps);
   const first = opts.guide && (x.way.fields ?? []).filter((d) => steps.some((s) => new RegExp(`\\{${d.name}[.}]`).test(s.url ?? ""))).map((d) => d.name);
   const has = asksAnything(x.way, opts.secrets !== false);
+  /** The manifest names a key's (or an app's) permissions by level: "Can do" is drawn among the inputs. */
+  const perms = !!permissionsOf([...(opts.secrets === false ? [] : (x.way.secrets ?? [])), ...(x.way.fields ?? [])]);
   const el = () => (
     <Show when={has} fallback={opts.guide?.()}>
       <Inputs
@@ -314,8 +316,8 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
   return {
     el,
     has,
-    /** The manifest names a key's (or an app's) permissions by level: "Can do" is among the inputs. */
-    perms: [...(opts.secrets === false ? [] : (x.way.secrets ?? [])), ...(x.way.fields ?? [])].some((d) => d.permissions && Object.keys(d.permissions).length),
+    /** "Can do" after the inputs, only where they do not draw it themselves: asked once, never twice. */
+    can: () => (perms ? null : x.Can()),
     check: () => !form || form.check(),
     secrets: () => form?.secrets() ?? {},
     clear: () => form?.clear(),
@@ -332,11 +334,11 @@ function NoneKind(p: { x: Setup }): JSX.Element {
   const x = p.x;
   const name = x.entry.name;
   const hosted = x.entry.tier === "remote";
+  // An entry that keeps a machine for each profile (Docker, Tailscale) has one for this machine even with nothing to
+  // sign in to: the profile is what says it is on that machine. It goes by the machine's name, and is not asked.
+  const perOne = eachMachine(x.entry);
   const go = () => {
     if (!f.check()) return;
-    // An entry that keeps a machine for each profile (Docker, Tailscale) has one for this machine even with nothing to
-    // sign in to: the profile is what says it is on that machine. It goes by the machine's name, and is not asked.
-    const perOne = eachMachine(x.entry);
     // A vendor's hosted server with nothing to sign in to (CoinGecko, Kiwi) is still reached before it reads as
     // connected: a profile is made and tested (the hub's handshake: initialize, then its tools). One that does not
     // answer says so here, and what the sheet made is taken back (`run`'s `fell`): never left reading Connected.
@@ -350,7 +352,7 @@ function NoneKind(p: { x: Setup }): JSX.Element {
       return;
     }
     void x.run({
-      noProfile: !f.has && !perOne,
+      noProfile: !makes,
       noTest: !f.has,
       secrets: f.secrets,
       clear: f.clear,
@@ -360,6 +362,8 @@ function NoneKind(p: { x: Setup }): JSX.Element {
     });
   };
   const f = useInputs(x, { onEnter: go });
+  /** A profile is made, and it is held to a level: the level is asked. A tool only added has neither. */
+  const makes = hosted || perOne || f.has;
   x.use({
     fail: () => (hosted ? `${name} did not answer. Check it is up, then try again.` : `${name} could not be added to ${x.hostName()}.`),
     act: () => (working(x) ? null : { label: "Add", on: go }),
@@ -394,7 +398,7 @@ function NoneKind(p: { x: Setup }): JSX.Element {
         }
       />
       {f.el()}
-      <Show when={f.has}>{x.Can()}</Show>
+      <Show when={makes}>{f.can()}</Show>
       <Show when={working(x)}>
         <Wait>{hosted ? `Reaching ${name}.` : `Adding ${name} to ${x.hostName()}.`}</Wait>
       </Show>
@@ -439,7 +443,7 @@ function OauthKind(p: { x: Setup }): JSX.Element {
   return (
     <>
       {f.el()}
-      <Show when={working(x)} fallback={<Show when={!f.perms}>{x.Can()}</Show>}>
+      <Show when={working(x)} fallback={f.can()}>
         <Wait>{`Waiting for you to approve at ${at()}.`}</Wait>
       </Show>
     </>
@@ -571,7 +575,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
       fallback={
         <Show when={!behind()} fallback={<Note>This hub cannot finish this sign-in yet. Update Pill on it, then try again.</Note>}>
           {f.el()}
-          <Show when={!f.perms}>{x.Can()}</Show>
+          {f.can()}
         </Show>
       }
     >
@@ -931,7 +935,7 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
             <Show when={!ready() && (away() || (link && x.stage() !== "failed"))}>
               <p class="um-int-say">{link ? `Pill asks ${who} for a verification phrase, which you approve on its sign-in page.` : `${who} only accepts approval from the same network as ${x.hostName()}.`}</p>
             </Show>
-            {x.Can()}
+            {f.can()}
           </>
         }
       >
@@ -958,12 +962,11 @@ function KeyKind(p: { x: Setup }): JSX.Element {
   x.use({
     fail: f.failSays,
     act: () => (working(x) ? null : { label: f.has ? "Test and connect" : "Connect", on: test }),
-    ownLevel: () => f.perms,
   });
   return (
     <>
       {f.el()}
-      <Show when={working(x)} fallback={<Show when={!f.perms}>{x.Can()}</Show>}>
+      <Show when={working(x)} fallback={f.can()}>
         <Wait label="Testing">{f.testSays()}</Wait>
       </Show>
     </>
@@ -1112,7 +1115,7 @@ function VaultKind(p: { x: Setup }): JSX.Element {
         <Show when={offered()} fallback={<Note>{vaultCannot(x.entry.name, word)}</Note>}>
           <Facts facts={[{ k: VAULT_UNLOCKS.k, v: VAULT_UNLOCKS.v }]} />
         </Show>
-        {x.Can()}
+        {f.can()}
       </div>
       <Show when={working(x)}>
         <Wait label="Testing">{f.testSays()}</Wait>
@@ -1421,7 +1424,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
             <Redirects />
           </Show>
           <div class="um-int-can-wrap">
-            <Show when={!f.perms}>{x.Can()}</Show>
+            {f.can()}
             {/* A profile signed in again draws no Can do row, so nothing here for the line to qualify. */}
             <Show when={!cli && !x.again && toolAnnotationsReadOnly(x.way) && x.level() === "read_only"}>
               <p class="u-field-h um-int-ro-note">Sign-in may ask for write access. Pill blocks writes.</p>
@@ -1558,7 +1561,7 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
       </Show>
       {f.el()}
       <p class="um-int-say">{x.here() ? "A browser window opens here. Sign in as you would in any browser." : `A browser window opens on ${x.hostName()}'s screen. Sign in there as you would in any browser.`}</p>
-      {x.Can()}
+      {f.can()}
     </Show>
   );
 }
