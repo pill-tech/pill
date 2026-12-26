@@ -1078,6 +1078,42 @@ fn a_helper_whose_parent_cannot_be_told_approves_nothing() {
     }
 }
 
+/// A script a sandboxed thread left waiting stays waiting when a thread on
+/// the machine, or the owner, publishes the page again with it as it was:
+/// what they changed is approved, and nothing else. A script of their own in
+/// its place is theirs.
+#[test]
+fn publishing_a_page_again_approves_no_script_that_was_waiting_on_it() {
+    let mut w = World::new();
+    let owner = w.member();
+    let machine = pair(&mut w, owner.clone(), "Studio", 1);
+    let provider = cloud(&mut w);
+    let launch = w.project("Spring launch");
+    let boxed = w.thread(Some(&launch), "In a sandbox");
+    w.ok(owner.clone(), Command::ThreadSetTarget(ThreadSetTarget { thread: boxed.clone(), target: Some(ExecTarget::Sandbox { provider }), continue_with: None }));
+    let bare = w.thread(Some(&launch), "On the machine");
+    let (id, ..) = page_of(&w.ok(World::agent(&boxed), with_actions(&launch, 1, vec![action("waits", &machine, 1), action("other", &machine, 2)])));
+    assert!(!page(&w, &id).approves(&blob(1), &machine) && !page(&w, &id).approves(&blob(2), &machine));
+
+    for (by, other) in [(World::agent(&bare), 3), (owner.clone(), 4)] {
+        w.ok(by.clone(), with_actions(&launch, other, vec![action("waits", &machine, 1), action("other", &machine, other)]));
+        assert!(page(&w, &id).approves(&blob(other), &machine), "{by:?}: what it changed");
+        assert!(!page(&w, &id).approves(&blob(1), &machine), "{by:?}: what was waiting");
+        // Under another name it is the same script.
+        w.ok(by.clone(), with_actions(&launch, other, vec![action("renamed", &machine, 1), action("other", &machine, other)]));
+        assert!(!page(&w, &id).approves(&blob(1), &machine), "{by:?}: renamed");
+    }
+
+    w.ok(World::agent(&bare), with_actions(&launch, 5, vec![action("waits", &machine, 5), action("other", &machine, 4)]));
+    assert!(page(&w, &id).approves(&blob(5), &machine), "its own in its place");
+    assert!(page(&w, &id).approves(&blob(4), &machine), "approved before, still");
+
+    // The owner approves what waited by name.
+    w.ok(World::agent(&boxed), with_actions(&launch, 6, vec![action("waits", &machine, 6)]));
+    w.ok(owner, Command::SidebarPageActionApprove(SidebarPageActionApprove { page: id.clone(), action: "waits".into() }));
+    assert!(page(&w, &id).approves(&blob(6), &machine));
+}
+
 #[test]
 fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagnostics() {
     let mut w = World::new();

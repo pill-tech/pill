@@ -10,7 +10,9 @@
 //!   sent again. Either differing, nothing runs.
 //! - **Only a node's owner says what runs there.** A closure runs on a node
 //!   once that node's owner approved it: by publishing it (they or a thread
-//!   of theirs, with the workspace asking nothing first), or with
+//!   of theirs, with the workspace asking nothing first; never a thread kept
+//!   off the machine, in an Isolated VM, a cloud sandbox or an Agent-Managed
+//!   server, nor a script that was on the page unapproved), or with
 //!   `sidebar_page.action_approve`. Running a view approves nothing, and a
 //!   preflight never reaches a node for a closure not approved. Approvals
 //!   are kept with the page, so bringing back an earlier version asks
