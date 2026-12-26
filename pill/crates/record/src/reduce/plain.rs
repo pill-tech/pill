@@ -1105,6 +1105,9 @@ const JOB_CEILING_AFTER: &str = "Max job size after this";
 /// What an ask calls the member's own themes his yes deletes.
 const THEMES_REMOVED: &str = "Custom themes removed";
 
+/// And those it overwrites, another version given under the same id.
+const THEMES_CHANGED: &str = "Custom themes changed";
+
 /// The most one heavy job may be on a sandbox provider once `command` is
 /// made, where it sets or clears a Linux ceiling: its size, vCPUs and RAM
 /// hold together, so one cleared may leave a larger one, set before, to
@@ -1140,15 +1143,37 @@ pub(crate) fn job_ceilings_moved(row: &SandboxProvider, a: &pill_proto::command:
     !before.ends_with(&job_ceiling_now(row)) || !after_as_said
 }
 
-/// The member's own themes a change of his screens leaves out of the list
-/// it gives, by name: his yes deletes them, which the list it gives never
-/// says; and that the one in use goes, so his theme is Pill's own again.
-/// Weighed over what he has now. Where any of several members may answer
-/// ([`super::setting::screens_of`]), each one's after whose they are. None
-/// for a change that removes none, or that the reducer would refuse.
-fn themes_removed(ctx: &Ctx, command: &Command) -> R<Option<(String, String)>> {
-    let Command::MemberSetUiPrefs(a) = command else { return Ok(None) };
-    let Some(looks) = a.appearance.as_ref().filter(|looks| looks.custom_themes.is_some()) else { return Ok(None) };
+/// The themes of his own `member` would lose by his yes to a change of his
+/// screens, over what he has now: those its list leaves out, deleted, and
+/// those it gives another version of under the same id, overwritten. None
+/// of either for a change that gives no list, or that the reducer would
+/// refuse. What the ask says ([`themes_lost_words`]) and what his yes is
+/// held to (`setting::themes_unread`) are both this.
+pub(super) fn themes_lost<'a>(member: &'a Member, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> (Vec<&'a CustomTheme>, Vec<&'a CustomTheme>) {
+    let gives_a_list = a.appearance.as_ref().is_some_and(|looks| looks.custom_themes.is_some());
+    let held = member.ui_prefs.as_ref().and_then(|prefs| prefs.appearance.as_ref()).and_then(|looks| looks.custom_themes.as_deref()).unwrap_or_default();
+    if !gives_a_list || held.is_empty() {
+        return Default::default();
+    }
+    let Ok(kept) = pill_proto::ui_prefs::apply_patch(member.ui_prefs.as_ref(), a) else { return Default::default() };
+    let kept = kept.and_then(|prefs| prefs.appearance).and_then(|looks| looks.custom_themes).unwrap_or_default();
+    let (mut removed, mut changed) = (Vec::new(), Vec::new());
+    for theme in held {
+        match kept.iter().find(|to| to.id == theme.id) {
+            None => removed.push(theme),
+            Some(to) if to != theme => changed.push(theme),
+            Some(_) => {}
+        }
+    }
+    (removed, changed)
+}
+
+/// [`themes_lost`] as an ask's fields, by name, which the list a change
+/// gives never says; and that the one in use goes, so his theme is Pill's
+/// own again. Where any of several members may answer
+/// ([`super::setting::screens_of`]), each one's after whose they are.
+fn themes_lost_words(ctx: &Ctx, command: &Command) -> R<Vec<(String, String)>> {
+    let Command::MemberSetUiPrefs(a) = command else { return Ok(Vec::new()) };
     let asker = match &ctx.actor {
         Actor::Thread { thread } => ctx.get::<Thread>(thread.as_str())?,
         _ => None,
@@ -1158,39 +1183,36 @@ fn themes_removed(ctx: &Ctx, command: &Command) -> R<Option<(String, String)>> {
         (None, Actor::Member { member }) => ctx.get::<Member>(member.as_str())?.into_iter().collect(),
         _ => Vec::new(),
     };
-    let mut said = Vec::new();
+    let whose = |member: &Member, names: Vec<String>| if members.len() == 1 { names.join(", ") } else { format!("{}: {}", say_text(&member.name), names.join(", ")) };
+    let (mut removed, mut changed) = (Vec::new(), Vec::new());
     for member in &members {
-        let Some(held) = member.ui_prefs.as_ref().and_then(|prefs| prefs.appearance.as_ref()) else { continue };
-        let Ok(kept) = pill_proto::ui_prefs::apply_patch(member.ui_prefs.as_ref(), a) else { continue };
-        let kept = kept.and_then(|prefs| prefs.appearance).and_then(|looks| looks.custom_themes).unwrap_or_default();
+        let (gone, over) = themes_lost(member, a);
         // A `theme` the change gives is said as its own field.
-        let in_use = held.theme.as_deref().filter(|_| looks.theme.is_none()).and_then(|theme| theme.strip_prefix(pill_proto::ui_prefs::CUSTOM_THEME_PREFIX));
-        let gone: Vec<String> = held
-            .custom_themes
-            .iter()
-            .flatten()
-            .filter(|had| kept.iter().all(|theme| theme.id != had.id))
-            .map(|had| {
+        let in_use = match &a.appearance {
+            Some(looks) if looks.theme.is_none() => member.ui_prefs.as_ref().and_then(|prefs| prefs.appearance.as_ref()).and_then(|held| held.theme.as_deref()),
+            _ => None,
+        };
+        let in_use = in_use.and_then(|theme| theme.strip_prefix(pill_proto::ui_prefs::CUSTOM_THEME_PREFIX));
+        if !gone.is_empty() {
+            let names = gone.iter().map(|had| {
                 let name = say_text(&had.name);
                 if in_use == Some(had.id.as_str()) {
                     format!("{name} (in use, so the theme goes back to the default)")
                 } else {
                     name
                 }
-            })
-            .collect();
-        if gone.is_empty() {
-            continue;
+            });
+            removed.push(whose(member, names.collect()));
         }
-        said.push(if members.len() == 1 { gone.join(", ") } else { format!("{}: {}", say_text(&member.name), gone.join(", ")) });
-    }
-    if said.is_empty() {
-        return Ok(None);
+        if !over.is_empty() {
+            changed.push(whose(member, over.iter().map(|had| say_text(&had.name)).collect()));
+        }
     }
     // The ask is told back to who raised it: a contact's conversation hears
-    // that some go, never what the members call them.
-    let words = if asker.is_some_and(|row| row.contact_conversation()) { "every one the list leaves out".to_owned() } else { said.join(" / ") };
-    Ok(Some((THEMES_REMOVED.to_owned(), words)))
+    // that some go or change, never what the members call them.
+    let unnamed = asker.is_some_and(|row| row.contact_conversation());
+    let said = [(THEMES_REMOVED, removed, "every one the list leaves out"), (THEMES_CHANGED, changed, "every one the list gives anew")];
+    Ok(said.into_iter().filter(|(_, whose, _)| !whose.is_empty()).map(|(label, whose, kept_back)| (label.to_owned(), if unnamed { kept_back.to_owned() } else { whose.join(" / ") })).collect())
 }
 
 /// A sandbox provider's name, plugin and kept key, in words, each where
@@ -1301,7 +1323,7 @@ pub(crate) fn fields(ctx: &Ctx, command: &Command) -> R<Option<Vec<(String, Stri
         fields.insert(0, ("Becomes".to_owned(), switched.to_owned()));
     }
     fields.extend(job_ceiling_after(ctx, command, sight.as_ref())?);
-    fields.extend(themes_removed(ctx, command)?);
+    fields.extend(themes_lost_words(ctx, command)?);
     Ok(Some(fields))
 }
 
@@ -1385,9 +1407,10 @@ pub(crate) fn words(ctx: &Ctx, command: &Command) -> R<(String, String, String)>
     if let Some(ceiling) = job_ceiling_after(ctx, command, sight.as_ref())? {
         after = format!("{after}; {}", joined(&[ceiling]));
     }
-    // The member's own themes his yes would delete.
-    if let Some(removed) = themes_removed(ctx, command)? {
-        after = format!("{after}; {}", joined(&[removed]));
+    // The member's own themes his yes would delete or overwrite.
+    let lost = themes_lost_words(ctx, command)?;
+    if !lost.is_empty() {
+        after = format!("{after}; {}", joined(&lost));
     }
     // What is simply switched says so.
     if let Some(switched) = switched(command) {
@@ -2091,7 +2114,8 @@ mod tests {
     /// End to end, from the thread's own row: an ask a contact's
     /// conversation raises never names a skill to it, in its title or its
     /// fields; one of other work its audience reaches does. Nor what a member
-    /// calls the themes his yes would delete, only that some go.
+    /// calls the themes his yes would delete or overwrite, only that some
+    /// go or change.
     #[test]
     fn a_contacts_conversation_reads_no_skill_by_name_in_an_asks_words() {
         use crate::RecordStore;
@@ -2140,6 +2164,7 @@ mod tests {
         let looks = |themes: Value| -> Command { serde_json::from_value(serde_json::json!({ "name": "member.set_ui_prefs", "args": { "appearance": { "custom_themes": themes } } })).unwrap() };
         store.apply(&Envelope::new("c3".to_owned(), member.clone(), looks(serde_json::json!([{ "id": "maple", "name": "Maple dusk", "dark": side, "light": side }]))), 1_000).unwrap();
         let cleared = looks(serde_json::json!([]));
+        let anew = looks(serde_json::json!([{ "id": "maple", "name": "Birch", "dark": side, "light": side }]));
         let tag = |tier: Tier| AssistantSession {
             session_context: SessionContext::MessageAssistant,
             contact_id: ContactId::parse("ctc_01JD0000000000000000000001").unwrap(),
@@ -2163,6 +2188,9 @@ mod tests {
                     let removed = if sees { "Maple dusk" } else { "every one the list leaves out" };
                     assert_eq!(after, format!("Appearance: custom themes none; Custom themes removed: {removed}"), "{tier:?}");
                     assert_eq!(super::fields(ctx, &cleared)?.unwrap_or_default().last(), Some(&("Custom themes removed".to_owned(), removed.to_owned())), "{tier:?}");
+                    let (_, _, after) = words(ctx, &anew)?;
+                    let changed = if sees { "Maple dusk" } else { "every one the list gives anew" };
+                    assert!(after.ends_with(&format!("; Custom themes changed: {changed}")), "{tier:?}: {after}");
                     let fields = fields(ctx, &asked)?.unwrap_or_default();
                     assert!(fields.iter().all(|(_, value)| !value.contains("Tidy notes")), "{tier:?}: {fields:?}");
                 }

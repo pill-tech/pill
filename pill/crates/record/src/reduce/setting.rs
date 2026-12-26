@@ -16,6 +16,7 @@
 
 use pill_proto::command::*;
 use pill_proto::*;
+use rusqlite::OptionalExtension;
 use serde_json::json;
 
 use super::sight::Viewer;
@@ -4162,6 +4163,68 @@ fn ui_prefs_checked(ctx: &Ctx, row: &Thread, a: &pill_proto::ui_prefs::MemberSet
     why.map_or(Ok(()), invalid)
 }
 
+/// In an ask's `setting.asked`: the members' own themes it said a yes would
+/// delete or overwrite, by whose they are, each by its mark ([`theme_mark`]).
+/// Never shown: the ask itself may name none (a contact's conversation).
+const THEMES_SAID: &str = "themes";
+
+/// A theme as it is, whole: its name alone would not tell one repainted
+/// since.
+fn theme_mark(theme: &CustomTheme) -> String {
+    sha256_hex(&serde_json::to_vec(theme).unwrap_or_default())
+}
+
+/// What [`THEMES_SAID`] keeps for a change `row` asks for: of the members
+/// whose themes its words say ([`screens_of`]), those who would lose any.
+/// None for one that loses nobody any.
+fn themes_said(ctx: &Ctx, row: &Thread, command: &Command) -> R<Option<serde_json::Value>> {
+    let Command::MemberSetUiPrefs(a) = command else { return Ok(None) };
+    let mut said = serde_json::Map::new();
+    for member in screens_of(ctx, row)? {
+        let (removed, changed) = super::plain::themes_lost(&member, a);
+        let marks: Vec<String> = removed.into_iter().chain(changed).map(theme_mark).collect();
+        if !marks.is_empty() {
+            said.insert(member.id.to_string(), json!(marks));
+        }
+    }
+    Ok((!said.is_empty()).then(|| said.into()))
+}
+
+/// Whether a yes to a change of the screens of `member`, who gives it, would
+/// delete or overwrite a theme of his own the ask did not say of him, as it
+/// is now: one he made or edited since, or any of his where it said only
+/// another member's. Weighed theme by theme, never by his row's revision,
+/// which what he reads moves too. With nothing kept of what it said (asked
+/// before that was kept, or its `setting.asked` compacted away) it said none.
+fn themes_unread(ctx: &Ctx, ask: &Ask, member: Option<&MemberId>, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<bool> {
+    let Some(member) = member else { return Ok(false) };
+    let Some(row) = ctx.get::<Member>(member.as_str())? else { return Ok(false) };
+    let (removed, changed) = super::plain::themes_lost(&row, a);
+    if removed.is_empty() && changed.is_empty() {
+        return Ok(false);
+    }
+    let detail: Option<String> = match asking_thread(ask) {
+        Some(thread) => ctx
+            .conn
+            .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind = ? AND json_extract(detail, '$.ask') = ? ORDER BY seq DESC LIMIT 1")?
+            .query_row(rusqlite::params![RowKind::Thread.as_str(), thread.as_str(), EventKind::SettingAsked.as_str(), ask.id.as_str()], |r| r.get(0))
+            .optional()?,
+        None => None,
+    };
+    let detail: serde_json::Value = detail.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let said = detail[THEMES_SAID][member.as_str()].as_array().cloned().unwrap_or_default();
+    Ok(removed.into_iter().chain(changed).any(|theme| !said.contains(&json!(theme_mark(theme)))))
+}
+
+/// A change of a member's screens whose yes would take a theme of his own
+/// the ask never said ([`themes_unread`]): not made, and his screens left as
+/// they are. The thread is told no theme's name: it may be a contact's.
+fn themes_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
+    let note = "Your custom themes are not as they were when this was asked, so the change was not made. The thread will propose it again if it still applies.";
+    let told = "Your change to how the member's screens look was not made: it would have deleted or replaced a custom theme your request did not say. If your change still applies, propose it anew with member_set_ui_prefs, from the custom themes as they are now.".to_owned();
+    lapsed(ctx, ask, at, note, told, "themes-lapsed")
+}
+
 /// Whether a setting's ask title names the project it is in already
 /// (`plain::TITLES`: "Rename {}", "Change the memory of {}"): its subject
 /// is the project itself. Every other setting in another project names
@@ -5255,13 +5318,14 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         brief: Default::default(),
         blocks: Vec::new(),
     };
+    let themes = themes_said(ctx, &row, command)?;
     let out = super::ask::raise_checked(ctx, &raise)?;
     if let Output::Raised { ask } = &out {
-        ctx.emit(
-            EventKind::SettingAsked,
-            ctx::row_ref(&row),
-            json!({ "command": command.name(), "by": Actor::Thread { thread: thread.clone() }, "role": row.role, "ask": ask.id }),
-        );
+        let mut detail = json!({ "command": command.name(), "by": Actor::Thread { thread: thread.clone() }, "role": row.role, "ask": ask.id });
+        if let Some(themes) = themes {
+            detail[THEMES_SAID] = themes;
+        }
+        ctx.emit(EventKind::SettingAsked, ctx::row_ref(&row), detail);
     }
     Ok(out)
 }
@@ -6373,6 +6437,15 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
     if let (Command::DictationSetTranscription(_), false) = (&command, prechecked) {
         if dictation_drifted(ctx, &ask.parts[at].spec)? {
             return dictation_lapsed(ctx, ask, at);
+        }
+    }
+    // A list of the member's own themes, asked while he had those the ask
+    // says it deletes or overwrites: if his yes would take one it never
+    // said, the ask is closed, he is told why, and the thread told to
+    // propose it anew.
+    if let Command::MemberSetUiPrefs(update) = &command {
+        if themes_unread(ctx, ask, member.as_ref(), update)? {
+            return themes_lapsed(ctx, ask, at);
         }
     }
     // A change to a routine's programs, asked while they were as the ask

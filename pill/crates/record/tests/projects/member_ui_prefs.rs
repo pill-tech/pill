@@ -588,8 +588,9 @@ fn called(id: &str, name: &str) -> serde_json::Value {
 }
 
 /// A thread's shorter list of the member's own themes deletes those it
-/// leaves out: the ask names each, and says so when the one in use goes. A
-/// list that drops none, or a change of anything else, says nothing of it.
+/// leaves out: the ask names each, and says so when the one in use goes.
+/// One it gives another version of is named as changed. A list that does
+/// neither, or a change of anything else, says nothing of it.
 #[test]
 fn an_ask_names_the_custom_themes_a_yes_would_delete() {
     let path = temp_db("looks-removed");
@@ -608,8 +609,8 @@ fn an_ask_names_the_custom_themes_a_yes_would_delete() {
         (serde_json::json!({ "custom_themes": [called("new", "New")] }), Some("Forest, Ocean (in use, so the theme goes back to the default), Dusk")),
         (serde_json::json!({ "custom_themes": null, "theme": null }), Some("Forest, Ocean, Dusk")),
         (serde_json::json!({ "custom_themes": [] , "theme": "pill" }), Some("Forest, Ocean, Dusk")),
-        // None goes: one added, one renamed in place, another order, and no list at all.
-        (serde_json::json!({ "custom_themes": [dusk, called("ocean", "Deep ocean"), forest, called("new", "New")] }), None),
+        // None goes: one added, another order, and no list at all.
+        (serde_json::json!({ "custom_themes": [dusk, ocean, forest, called("new", "New")] }), None),
         (serde_json::json!({ "accent": "moss" }), None),
     ] {
         let (after, rows) = asked_after(&mut w, &worker, patch.clone());
@@ -620,6 +621,20 @@ fn an_ask_names_the_custom_themes_a_yes_would_delete() {
             }
             None => assert!(!after.contains("removed") && !rows.contains("removed"), "{patch}: {after} {rows}"),
         }
+        assert!(!after.contains("themes changed") && !rows.contains("themes changed"), "{patch}: {after} {rows}");
+    }
+
+    // Another name, or other colors alone, under an id he has: that theme is overwritten, and said by the name he knows.
+    let mut repainted = forest.clone();
+    repainted["dark"]["panel"] = "#334455".into();
+    for (themes, said) in [
+        (serde_json::json!([forest, called("ocean", "Deep ocean"), dusk]), "; Custom themes changed: Ocean"),
+        (serde_json::json!([repainted, ocean, dusk]), "; Custom themes changed: Forest"),
+        (serde_json::json!([repainted, ocean]), "; Custom themes removed: Dusk; Custom themes changed: Forest"),
+    ] {
+        let (after, rows) = asked_after(&mut w, &worker, serde_json::json!({ "custom_themes": themes }));
+        assert!(after.ends_with(said), "{after}");
+        assert!(rows.contains("Custom themes changed"), "{rows}");
     }
 
     // With nobody's word on the turn any member may answer: each one's own are named, with whose they are.
@@ -642,4 +657,162 @@ fn an_ask_says_an_empty_accent_goes_back_to_the_default() {
     w.ok(w.member(), looks(serde_json::json!({ "accent": "moss" })));
     assert_eq!(asked_after(&mut w, &worker, serde_json::json!({ "accent": "" })).0, "Appearance: accent back to the default");
     assert_eq!(asked_after(&mut w, &worker, serde_json::json!({ "accent": "", "code_wrap": true })).0, "Appearance: accent back to the default, code wrap on");
+}
+
+/// Raises a thread's change of the member's own themes.
+fn themes_asked(w: &mut World, thread: &ThreadId, themes: serde_json::Value) -> Ask {
+    let Output::Raised { ask } = w.ok(World::agent(thread), looks(serde_json::json!({ "custom_themes": themes }))).output else { panic!("asked of the member") };
+    *ask
+}
+
+fn say_yes(w: &mut World, who: &MemberId, ask: &Ask) -> Applied {
+    let answer = AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, note: String::new(), through: "web".into(), expect_rev: None };
+    w.ok(Actor::Member { member: who.clone() }, Command::AskAnswer(answer))
+}
+
+fn themes_of(w: &World, who: &MemberId) -> Vec<String> {
+    let row = w.store.find::<Member>(who.as_str()).unwrap().unwrap();
+    row.ui_prefs.and_then(|p| p.appearance).and_then(|a| a.custom_themes).unwrap_or_default().into_iter().map(|t| t.name).collect()
+}
+
+/// A yes that lapses: nothing of `who`'s prefs moves, the ask is closed
+/// saying why, and the thread that asked is told, with no theme's name.
+fn lapses(w: &mut World, who: &MemberId, thread: &ThreadId, ask: &Ask, why: &str) {
+    let before = w.store.find::<Member>(who.as_str()).unwrap().unwrap().ui_prefs;
+    let done = say_yes(w, who, ask);
+    assert!(events_of(&done.events, EventKind::SettingChanged).is_empty() && events_of(&done.events, EventKind::MemberUiPrefsSet).is_empty(), "{why}: {:?}", done.events);
+    assert_eq!(w.store.find::<Member>(who.as_str()).unwrap().unwrap().ui_prefs, before, "{why}: left as it was");
+    let kept = w.ask(&ask.id);
+    assert_eq!(kept.state, AskState::Withdrawn, "{why}");
+    assert!(serde_json::to_string(&kept).unwrap().contains("Your custom themes are not as they were when this was asked"), "{why}: {kept:?}");
+    let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    let told = serde_json::to_string(&row.queued).unwrap();
+    assert!(told.contains("was not made") && told.contains("member_set_ui_prefs"), "{why}: {told}");
+    for name in ["Forest", "Dusk", "Sand"] {
+        assert!(!told.contains(name), "{why}: tells `{name}`: {told}");
+    }
+}
+
+fn applies(w: &mut World, who: &MemberId, ask: &Ask, names: &[&str], why: &str) {
+    let done = say_yes(w, who, ask);
+    assert_eq!(events_of(&done.events, EventKind::SettingChanged).len(), 1, "{why}: {:?}", done.events);
+    assert_ne!(w.ask(&ask.id).state, AskState::Withdrawn, "{why}");
+    assert_eq!(themes_of(w, who), names, "{why}");
+}
+
+/// A yes never deletes a theme the ask did not say: one the member made
+/// while it waited lapses it. What he did since that costs him nothing
+/// unsaid does not: a theme deleted, another preference set, a release's
+/// news read.
+#[test]
+fn a_theme_made_while_an_ask_waits_is_never_deleted_by_its_yes() {
+    let mut w = World::new();
+    let owner = w.owner.clone();
+    let worker = w.thread(None, "Paint the app");
+    let (forest, ocean, dusk, new) = (called("forest", "Forest"), called("ocean", "Ocean"), called("dusk", "Dusk"), called("new", "New"));
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [forest] })));
+
+    // Only adds one, as asked; then he makes Dusk, and uses it.
+    let ask = themes_asked(&mut w, &worker, serde_json::json!([forest, new]));
+    w.ok(w.member(), looks(serde_json::json!({ "theme": "custom:dusk", "custom_themes": [forest, dusk] })));
+    lapses(&mut w, &owner, &worker, &ask, "Dusk made since");
+    assert_eq!(prefs(&w).unwrap().appearance.unwrap().theme.as_deref(), Some("custom:dusk"));
+
+    // One that said it deletes Forest, and never Dusk, made again since.
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [forest] })));
+    let ask = themes_asked(&mut w, &worker, serde_json::json!([]));
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [forest, dusk] })));
+    lapses(&mut w, &owner, &worker, &ask, "Forest was said, Dusk was not");
+
+    // Asked anew, it says both, and is made: other prefs set since are no change to them.
+    let ask = themes_asked(&mut w, &worker, serde_json::json!([new]));
+    let rev = me(&w).rev;
+    w.ok(w.member(), looks(serde_json::json!({ "accent": "moss" })));
+    w.ok(w.member(), hide(None, Some(true), None));
+    w.ok(w.member(), Command::MemberWhatsNewSeen(MemberWhatsNewSeen { version: "1.2.3".into() }));
+    assert!(me(&w).rev > rev, "his row moved on");
+    applies(&mut w, &owner, &ask, &["New"], "nothing of his themes moved");
+
+    // One it said is gone already: the yes costs him less than it said.
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [forest, ocean] })));
+    let ask = themes_asked(&mut w, &worker, serde_json::json!([new]));
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [ocean] })));
+    applies(&mut w, &owner, &ask, &["New"], "Forest deleted by him since");
+
+    // A change with no list never lapses for his themes.
+    let Output::Raised { ask } = w.ok(World::agent(&worker), looks(serde_json::json!({ "accent": "rust" }))).output else { panic!("asked") };
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [new, dusk] })));
+    applies(&mut w, &owner, &ask, &["New", "Dusk"], "an accent alone");
+}
+
+/// A theme given anew under an id he has is overwritten by the yes, as the
+/// ask said; one he edited while it waited, its name or its colors alone, is
+/// not the one it said, and lapses it.
+#[test]
+fn a_theme_edited_while_an_ask_waits_is_never_overwritten_by_its_yes() {
+    let mut w = World::new();
+    let owner = w.owner.clone();
+    let worker = w.thread(None, "Paint the app");
+    let forest = called("forest", "Forest");
+    let mut repainted = forest.clone();
+    repainted["light"]["text"] = "#223344".into();
+
+    let wanted = serde_json::json!([called("forest", "Pine")]);
+    for (edit, why) in [(&repainted, "repainted, its name kept"), (&called("forest", "Old forest"), "renamed")] {
+        w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [forest] })));
+        let ask = themes_asked(&mut w, &worker, wanted.clone());
+        assert!(serde_json::to_string(&ask).unwrap().contains("Custom themes changed: Forest"), "{ask:?}");
+        w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [edit] })));
+        lapses(&mut w, &owner, &worker, &ask, why);
+    }
+
+    // Given as he has it, so nothing was said of it; edited since, the yes would undo that.
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [forest] })));
+    let ask = themes_asked(&mut w, &worker, serde_json::json!([forest, called("new", "New")]));
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [repainted] })));
+    lapses(&mut w, &owner, &worker, &ask, "his edit since would be undone");
+
+    // Left as it was: overwritten, as the ask said.
+    let ask = themes_asked(&mut w, &worker, wanted);
+    applies(&mut w, &owner, &ask, &["Pine"], "as he read it");
+}
+
+/// An ask names no member, so any may answer: one whose own themes it did
+/// not say loses none by his yes. One whose themes it said is held to them.
+#[test]
+fn a_members_yes_never_deletes_themes_the_ask_said_only_of_another() {
+    let path = temp_db("looks-other-yes");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let owner = w.owner.clone();
+    let worker = w.thread(None, "Paint the app");
+    let bea: MemberId = IdGen::new().id(1_900_000_001_300);
+    another_member(&path, &bea, false);
+    let (forest, sand, new) = (called("forest", "Forest"), called("sand", "Sand"), called("new", "New"));
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [forest] })));
+
+    // Bea had none when it was asked, so it said only the owner's; Bea makes Sand, then answers.
+    let ask = themes_asked(&mut w, &worker, serde_json::json!([new]));
+    w.ok(Actor::Member { member: bea.clone() }, looks(serde_json::json!({ "custom_themes": [sand] })));
+    lapses(&mut w, &bea, &worker, &ask, "only Forest was said");
+    assert_eq!((themes_of(&w, &owner), themes_of(&w, &bea)), (vec!["Forest".to_owned()], vec!["Sand".to_owned()]));
+
+    // Asked anew it says both, each held to their own: Bea's yes moves Bea's alone.
+    let ask = themes_asked(&mut w, &worker, serde_json::json!([new]));
+    applies(&mut w, &bea, &ask, &["New"], "Sand was said of Bea");
+    assert_eq!(themes_of(&w, &owner), ["Forest"]);
+
+    // On the owner's word, asked for his approvals say so, it says his themes alone, though anyone may answer.
+    w.ok(Actor::Member { member: bea.clone() }, looks(serde_json::json!({ "custom_themes": [sand] })));
+    w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
+    let talk = w.thread(None, "Repaint it");
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: talk.clone(), text: "Keep only New".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    w.ok(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: talk.clone(), person_waiting: true, move_up_only_if_queued: false }));
+    let ask = themes_asked(&mut w, &talk, serde_json::json!([new]));
+    let said = serde_json::to_string(&ask).unwrap();
+    assert!(said.contains("Custom themes removed: Forest") && !said.contains("Sand"), "{said}");
+    let before = w.store.find::<Member>(bea.as_str()).unwrap().unwrap().ui_prefs;
+    let done = say_yes(&mut w, &bea, &ask);
+    assert!(events_of(&done.events, EventKind::MemberUiPrefsSet).is_empty(), "{:?}", done.events);
+    assert_eq!(w.store.find::<Member>(bea.as_str()).unwrap().unwrap().ui_prefs, before, "Sand is Bea's still");
+    assert_eq!(w.ask(&ask.id).state, AskState::Withdrawn);
 }
