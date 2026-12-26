@@ -343,6 +343,7 @@ stored!(
             row.lease_wait = None;
             row.turn_message = None;
             row.turn_unsaid = true;
+            row.turn_node = None;
             row.turn_reply_on = row.turn_binding(row.queued.first());
         }
     }

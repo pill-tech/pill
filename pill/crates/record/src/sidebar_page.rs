@@ -27,7 +27,6 @@
 //! project's wiki (`wiki.read`'s own rule, `wiki::scope_to_read`): seeing a
 //! project's sidebar is not always reading its wiki.
 
-use pill_proto::targets::{is_vm_target, leaves_node};
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
@@ -431,29 +430,41 @@ pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool>
 }
 
 /// Whether `node` is the sandbox or Agent-Managed server `row` lives on, and
-/// stays on: never a machine, nor one revoked. Not once a target, its own or
-/// one it inherits, takes it off it (or into an Isolated VM): its row still
-/// names it until the record takes a turn's placing elsewhere, so it may be
-/// there no longer.
+/// stays on: never a machine, nor one revoked. Not once its own target takes
+/// it off it ([`targets::moving_off`]; one it inherits never does), nor in an
+/// Isolated VM: its row still names it until the record takes a turn's
+/// placing elsewhere, so it may be there no longer. Nor for a helper its
+/// parent's harness runs ([`placed_on_its_node`]) once its parent is not on
+/// it.
 fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
-    if row.node.as_ref() != Some(node) {
+    if row.node.as_ref() != Some(node) || !ctx.get::<Node>(node.as_str())?.is_some_and(|n| !n.revoked && !n.is_machine()) {
         return Ok(false);
     }
-    let Some(on) = ctx.get::<Node>(node.as_str())?.filter(|n| !n.revoked && !n.is_machine()) else { return Ok(false) };
-    Ok(targets::placed_target(ctx, row)?.is_none_or(|target| !is_vm_target(&target) && !leaves_node(&target, node, on.sandbox.as_ref())))
+    if targets::moving_off(ctx, row)? || targets::placed_in_vm(ctx, row)? {
+        return Ok(false);
+    }
+    match helper_parent(row.parent.as_ref()) {
+        Some(helped) if !placed_on_its_node(row) => Ok(ctx.get::<Thread>(helped.as_str())?.is_some_and(|up| up.node.as_ref() == Some(node))),
+        _ => Ok(true),
+    }
+}
+
+/// Whether the hub itself placed `row`'s turn on the node its row names. Else
+/// a helper's is wherever its parent's harness runs it, and `Thread::node`
+/// may be from a turn before, or a machine it is in an Isolated VM of.
+fn placed_on_its_node(row: &Thread) -> bool {
+    row.node.is_some() && row.turn_node == row.node
 }
 
 /// Whether `row` helps a thread kept off the bare machine, and may run where
-/// that one does. A helper its parent's harness runs is wherever the parent
-/// is, whatever its role's target says, and its row may name no node, or a
-/// machine it ran on before: read from the nearest thread it helps that is
-/// kept. One the hub sent to a node of its own is there. A thread it helps
-/// that is not found, or a chain past [`HELPER_WALK_LIMIT`], is taken as
-/// kept.
+/// that one does: any but one the hub placed on its own node
+/// ([`placed_on_its_node`]), whatever its role's target says. Read from the
+/// nearest thread it helps that is kept. A thread it helps that is not found,
+/// or a chain past [`HELPER_WALK_LIMIT`], is taken as kept.
 fn helps_kept(ctx: &Ctx, row: &Thread) -> R<bool> {
     let mut at = row.clone();
     for _ in 0..HELPER_WALK_LIMIT {
-        if at.node.is_some() && at.helper_of_turn.is_none() {
+        if placed_on_its_node(&at) {
             return Ok(false);
         }
         let Some(helped) = helper_parent(at.parent.as_ref()) else { return Ok(false) };

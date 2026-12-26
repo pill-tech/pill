@@ -629,6 +629,7 @@ pub(crate) mod tests {
             sandbox_provider: None,
             turn_sandbox_provider: None,
             turn_sandbox_workspace: None,
+            turn_node: None,
             turn_routine: None,
             turn_routine_run: None,
             routine_runs: Default::default(),
