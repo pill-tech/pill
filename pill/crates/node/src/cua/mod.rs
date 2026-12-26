@@ -177,8 +177,102 @@ pub fn rewrite_sessions(tool: &str, thread: &ThreadId, hold: u64, arguments: &mu
 
 /// The versions of the tool protocol answered in.
 const VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
-/// How long one call of the driver's may take.
+/// The most one call of the driver's may take, whatever it asks for. The
+/// hub, and a place driving this machine from elsewhere, wait a little
+/// longer, so this node always gives up first.
 const CALL_WAIT: Duration = Duration::from_secs(600);
+/// How long a call that only reads ([`SNAPSHOT_TOOLS`]) may take.
+const SNAPSHOT_CALL_WAIT: Duration = Duration::from_secs(30);
+/// How long a single step may take, and a tool this node doesn't know.
+const ACTION_CALL_WAIT: Duration = Duration::from_secs(60);
+/// How long a batch, a wait, a page load or a download ([`LONG_TOOLS`]) may
+/// take: less than the 300 s Claude Code waits for a tool, so the agent
+/// reads why it ended instead of its own harness giving up.
+const LONG_CALL_WAIT: Duration = Duration::from_secs(240);
+/// What a call that says its own `timeout_ms` gets on top of it: the
+/// driver's own answer that the time is up comes first.
+const TIMEOUT_MARGIN: Duration = Duration::from_secs(15);
+/// How long a driver that says it is busy is asked again before anything is
+/// done about it: a cancelled call may still be letting go of a button or
+/// the focus, and the node's own short calls (a look at the permissions, a
+/// session's end) are soon over.
+const BUSY_GRACE: Duration = Duration::from_secs(2);
+/// How many times a busy driver is asked again within [`BUSY_GRACE`].
+const BUSY_ASKS: u32 = 8;
+
+/// The driver's tools that only read: a call of one may be sent again.
+const SNAPSHOT_TOOLS: [&str; 18] = [
+    "list_windows",
+    "list_apps",
+    "get_window_state",
+    "get_accessibility_tree",
+    "get_screen_size",
+    "get_desktop_state",
+    "get_cursor_position",
+    "clipboard_read",
+    "get_browser_state",
+    "health_report",
+    "check_permissions",
+    "get_config",
+    "get_session",
+    "get_recording_state",
+    "get_agent_cursor_state",
+    "get_guide",
+    "zoom",
+    "page",
+];
+
+/// The driver's tools that take long by nature.
+const LONG_TOOLS: [&str; 9] =
+    ["run_steps", "run_script", "replay_trajectory", "verify_state", "wait", "browser_prepare", "browser_navigate", "browser_download", "parse_visual_regions"];
+
+/// Whether the driver's tool `tool` only reads, however it is spelled.
+fn only_reads(tool: &str) -> bool {
+    SNAPSHOT_TOOLS.contains(&tool.trim().to_ascii_lowercase().as_str())
+}
+
+/// How long each kind of call is waited on.
+#[derive(Clone, Copy, Debug)]
+struct CallWaits {
+    snapshot: Duration,
+    action: Duration,
+    long: Duration,
+    most: Duration,
+    /// How long a busy driver has to be free again.
+    grace: Duration,
+}
+
+impl Default for CallWaits {
+    fn default() -> Self {
+        Self { snapshot: SNAPSHOT_CALL_WAIT, action: ACTION_CALL_WAIT, long: LONG_CALL_WAIT, most: CALL_WAIT, grace: BUSY_GRACE }
+    }
+}
+
+impl CallWaits {
+    /// How long a call of `tool` with `arguments` is waited on: its kind's
+    /// time, or longer when it says so itself (`timeout_ms`, or the sum of
+    /// its steps' for `run_steps`), up to the most any call may take.
+    fn call_wait_for(&self, tool: &str, arguments: &Value) -> Duration {
+        let tool = tool.trim().to_ascii_lowercase();
+        let base = if only_reads(&tool) {
+            self.snapshot
+        } else if LONG_TOOLS.contains(&tool.as_str()) {
+            self.long
+        } else {
+            self.action
+        };
+        let asked = |of: &Value| of.get("timeout_ms").and_then(|ms| ms.as_u64().or_else(|| ms.as_f64().map(|ms| ms as u64))).unwrap_or(0);
+        let mut ms = asked(arguments);
+        if tool == "run_steps" {
+            let steps = arguments.get("steps").and_then(Value::as_array).into_iter().flatten().map(asked).fold(0, u64::saturating_add);
+            ms = ms.max(steps);
+        }
+        if ms == 0 {
+            return base;
+        }
+        Duration::from_millis(ms).saturating_add(TIMEOUT_MARGIN).max(base).min(self.most)
+    }
+}
 /// How long the driver has to list its tools.
 const LIST_WAIT: Duration = Duration::from_secs(30);
 /// How long a live frame may take.
@@ -310,11 +404,20 @@ pub struct CuaRuntime {
     /// The permissions whose system question is being asked now: a second
     /// press waits for the first answer, never another blocked thread.
     requesting: Mutex<std::collections::HashSet<String>>,
-    /// Held (shared) by every call from before it takes the desktop until
-    /// it ends; taken whole by a restart the node makes by itself, which
-    /// is given up rather than wait. So a grant's restart never ends the
-    /// driver under a step, and a step never starts on a driver going away.
+    /// Held (shared) by every call that has the desktop, from before it
+    /// asks for the driver until the driver answered; taken whole by a
+    /// restart or a reset the node makes by itself, which is given up
+    /// rather than wait. So neither ends the driver under a step, and a
+    /// step never starts on a driver going away. A call still queued for
+    /// the desktop holds nothing: it never keeps a stuck driver from being
+    /// reset ([`Self::claim_reset`]).
     driver_gate: tokio::sync::RwLock<()>,
+    /// How long each kind of call is waited on.
+    call_waits: CallWaits,
+    /// The generation a call was last given up on before it answered (0:
+    /// none): the driver may still be at it, and refuse every other call
+    /// as busy.
+    abandoned_generation: AtomicU64,
     /// Remote computer use through the hub, as the calling place and as
     /// the machine driven ([`remote`]).
     remote: remote::RemoteCua,
@@ -500,6 +603,53 @@ fn text_of(result: &Value) -> Option<String> {
     result.get("content")?.as_array()?.iter().find_map(|part| part.get("text").and_then(Value::as_str)).map(|text| text.chars().take(300).collect())
 }
 
+/// Why the driver refused a call, having run none of it: it takes one at a
+/// time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Busy {
+    /// It is at another call.
+    InProgress,
+    /// A call that was cancelled has not ended yet.
+    Stopping,
+}
+
+/// The code of the driver's own refusals.
+const BUSY_CODE: i64 = -32000;
+
+/// Whether `answer` is the driver's refusal of a call while it is at
+/// another: the JSON-RPC error it gives before it runs anything, and that
+/// alone, for the call is sent again on its word. A tool's failed result is
+/// never one, whatever it says: the tool ran, and its text may be a script's
+/// or the screen's.
+fn busy_refusal(answer: &Result<Value, McpError>) -> Option<Busy> {
+    let Err(McpError::Server { code: BUSY_CODE, message }) = answer else { return None };
+    let said = message.trim().to_ascii_lowercase();
+    if said.starts_with("previous call still stopping") {
+        Some(Busy::Stopping)
+    } else if said.starts_with("a call is in progress") {
+        Some(Busy::InProgress)
+    } else {
+        None
+    }
+}
+
+/// What an agent is told after a reset: what it read before is gone.
+const RESET_SAID: &str = "The driver was reset so the desktop isn't left blocked: element tokens and browser targets and refs from before no longer work, and any recording has stopped.";
+
+/// What an agent is told of a call the driver gave no answer to within
+/// `wait`: whether the driver was `reset`, and what to do next.
+fn timed_out(tool: &str, arguments: &Value, wait: Duration, reset: bool, machine: &Machine) -> String {
+    let after = if reset { RESET_SAID } else { "The driver wasn't reset: another call is still using it." };
+    let next = if !only_reads(tool) {
+        "It may have taken effect: check the screen before you try again."
+    } else if actions::app_of(arguments).is_some() && arguments.get("pid").is_none() {
+        "The app may still be starting: wait a moment and try again, or target it by `pid`."
+    } else {
+        "Wait a moment and try again."
+    };
+    format!("{} gave no answer within {} seconds on {}. {after} {next}", tool.trim(), wait.as_secs().max(1), machine.words())
+}
+
 /// Ends when `stop` is bumped (or its sender goes).
 async fn stopped(mut stop: watch::Receiver<u64>) {
     let _ = stop.changed().await;
@@ -514,6 +664,10 @@ impl CuaRuntime {
 
     /// Computer use that looks at the OS permissions with `probe`.
     pub fn with_probe(config: DriverConfig, probe: Arc<dyn OsPermissionProbe>) -> Arc<Self> {
+        Self::with_waits(config, probe, CallWaits::default())
+    }
+
+    fn with_waits(config: DriverConfig, probe: Arc<dyn OsPermissionProbe>, call_waits: CallWaits) -> Arc<Self> {
         let tools_file = config.run_dir.join("cua-tools.json");
         Arc::new(Self {
             supervisor: CuaSupervisor::new(config),
@@ -545,6 +699,8 @@ impl CuaRuntime {
             asked_at: Mutex::new(None),
             requesting: Mutex::default(),
             driver_gate: tokio::sync::RwLock::new(()),
+            call_waits,
+            abandoned_generation: AtomicU64::new(0),
             remote: remote::RemoteCua::default(),
         })
     }
@@ -975,8 +1131,8 @@ impl CuaRuntime {
         if !self.status().permissions.restart_required() {
             return;
         }
-        // No call is under way or about to take the desktop, and none can
-        // start until the restart is done; else it waits for a later look.
+        // No call is on the driver, and none can reach it until the restart
+        // is done; else it waits for a later look.
         let Ok(_gate) = self.driver_gate.try_write() else { return };
         let summary = self.lease.summary();
         if summary.holder.is_some() || summary.queue_depth() > 0 {
@@ -997,6 +1153,7 @@ impl CuaRuntime {
         *locked(&self.tools) = None;
         self.look(false).await;
         let generation = self.supervisor.restart().await?;
+        self.abandoned_generation.store(0, Ordering::Release);
         tracing::info!(generation, "the computer-use driver was restarted");
         self.supervisor.probe(false).await;
         let _ = self.changed.send(());
@@ -1245,6 +1402,29 @@ impl CuaRuntime {
             tracing::info!(why, "the computer-use driver is stopped");
         }
         self.supervisor.stop().await;
+        self.abandoned_generation.store(0, Ordering::Release);
+    }
+
+    /// The driver's gate taken whole, to reset generation `generation`:
+    /// none while another call is on the driver, or once that generation is
+    /// gone. The caller lets go of its own hold of the gate first.
+    fn claim_reset(&self, generation: u64) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        self.driver_gate.try_write().ok().filter(|_| self.supervisor.generation() == generation)
+    }
+
+    /// [`Self::claim_reset`], while the call given up on in `generation` is
+    /// not known to be over: read with the gate held, for a call that ended
+    /// well meanwhile says it is.
+    fn claim_abandoned(&self, generation: u64) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        self.claim_reset(generation).filter(|_| self.abandoned_generation.load(Ordering::Acquire) == generation)
+    }
+
+    /// Stops a driver left stuck in a call nobody waits for: the next call
+    /// starts a new one.
+    async fn reset_driver(&self, gate: tokio::sync::RwLockWriteGuard<'_, ()>, why: &str) {
+        self.stop_driver(why).await;
+        drop(gate);
+        self.publish();
     }
 
     /// Stops the daemon as the node stops.
@@ -1542,9 +1722,6 @@ impl CuaRuntime {
             return tool_error(why);
         }
         let stop = self.stop_signal(thread);
-        // A restart for a grant waits for this call, and this call for one
-        // under way.
-        let _gate = self.driver_gate.read().await;
         // The desktop, once it is this thread's turn.
         let acquired = tokio::select! {
             acquired = self.lease.acquire(thread, now_ms(), |change| self.say_lease(change)) => Some(acquired),
@@ -1612,34 +1789,105 @@ impl CuaRuntime {
         if let Some(action) = &call.action {
             self.say_action(action);
         }
-        self.look_before_start().await;
-        let client = match self.supervisor.agent().await {
-            Ok((generation, client)) => {
-                locked(&self.sessions).entry(thread.clone()).or_default().extend(sessions.iter().map(|session| (generation, session.clone())));
-                for session in &sessions {
-                    self.apply_cursor(generation, session, &client).await;
+        let wait = self.call_waits.call_wait_for(&tool, &arguments);
+        // Reset for this call, which is then sent once more.
+        let mut again = false;
+        // Until when a busy driver is asked again.
+        let mut patience: Option<Instant> = None;
+        let answer = loop {
+            // A restart or a reset waits for this call, and this call for
+            // one under way.
+            let gate = self.driver_gate.read().await;
+            self.look_before_start().await;
+            let (generation, client) = match self.supervisor.agent().await {
+                Ok((generation, client)) => {
+                    locked(&self.sessions).entry(thread.clone()).or_default().extend(sessions.iter().map(|session| (generation, session.clone())));
+                    for session in &sessions {
+                        self.apply_cursor(generation, session, &client).await;
+                    }
+                    (generation, client)
                 }
-                client
-            }
-            Err(why) => {
-                // Turned off between the lease and the driver.
-                if self.off_now() {
-                    let (step, said) = off_refusal(&machine);
-                    call.end(CuaActionStatus::Failed, Some(step), Some(CuaErrorKind::Disabled));
+                Err(why) => {
+                    // Turned off between the lease and the driver.
+                    if self.off_now() {
+                        let (step, said) = off_refusal(&machine);
+                        call.end(CuaActionStatus::Failed, Some(step), Some(CuaErrorKind::Disabled));
+                        self.publish();
+                        return tool_error(said);
+                    }
+                    call.end(CuaActionStatus::Failed, Some(why.clone()), Some(CuaErrorKind::Unavailable));
                     self.publish();
-                    return tool_error(said);
+                    return tool_error(format!(
+                        "The computer-use driver on {} didn't start: {} Try once more; if it still doesn't start, it needs a restart. {}",
+                        machine.words(),
+                        sentence(&why),
+                        ask_guidance(&[], &machine)
+                    ));
                 }
-                call.end(CuaActionStatus::Failed, Some(why.clone()), Some(CuaErrorKind::Unavailable));
-                self.publish();
-                return tool_error(format!(
-                    "The computer-use driver on {} didn't start: {} Try once more; if it still doesn't start, it needs a restart. {}",
-                    machine.words(),
-                    sentence(&why),
-                    ask_guidance(&[], &machine)
-                ));
+            };
+            // Stopped, let go or turned off while it waited: never sent, not
+            // even to be cancelled at once.
+            if stop.has_changed().unwrap_or(true) || !self.lease.holds(thread) || self.off_now() {
+                break Err(McpError::Transport("cancelled".into()));
             }
+            let mut sent = Sent { abandoned: &self.abandoned_generation, generation, answered: false };
+            let answer = client.request_until("tools/call", json!({ "name": tool, "arguments": arguments }), wait, stopped(stop.clone())).await;
+            sent.answered = matches!(answer, Ok(_) | Err(McpError::Server { .. }));
+            drop(sent);
+            // It takes calls: whatever was given up on is over. Said before
+            // the gate is let go, so no reset misses it.
+            if answer.as_ref().is_ok_and(|result| !result.get("isError").and_then(Value::as_bool).unwrap_or(false)) {
+                let _ = self.abandoned_generation.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire);
+            }
+            drop(gate);
+            if let Some(busy) = busy_refusal(&answer) {
+                // At another of this node's calls: the agent's to wait for.
+                if busy == Busy::InProgress && self.driver_gate.try_write().is_err() {
+                    break answer;
+                }
+                // None of it was run, so whatever it does it may be sent
+                // again, until the driver had its time to be free.
+                let until = *patience.get_or_insert_with(|| Instant::now() + self.call_waits.grace);
+                if Instant::now() < until {
+                    tokio::select! {
+                        _ = tokio::time::sleep(self.call_waits.grace / BUSY_ASKS) => {}
+                        _ = stopped(stop.clone()) => {}
+                    }
+                    continue;
+                }
+                // Still at a call given up on: nothing of this node's waits
+                // for it, so the driver is reset. A call that only reads is
+                // then sent once more; one that acts is the agent's to send
+                // again, once it has looked.
+                let Some(gate) = self.claim_abandoned(generation) else { break answer };
+                let why = "clearing a wedged driver left busy by a cancelled call";
+                if only_reads(&tool) && !again {
+                    self.reset_driver(gate, why).await;
+                    again = true;
+                    patience = None;
+                    continue;
+                }
+                let said = format!("{} wasn't run on {}: the driver was still busy with an earlier call that was cancelled. {RESET_SAID} Check the screen, then try again.", tool.trim(), machine.words());
+                call.end(CuaActionStatus::Failed, Some(said.clone()), Some(CuaErrorKind::Other));
+                drop(call);
+                self.reset_driver(gate, why).await;
+                return tool_error(said);
+            }
+            if let Err(McpError::Timeout { wait, .. }) = &answer
+                && !self.off_now()
+            {
+                let gate = self.claim_reset(generation);
+                let said = timed_out(&tool, &arguments, *wait, gate.is_some(), &machine);
+                call.end(CuaActionStatus::Failed, Some(said.clone()), Some(CuaErrorKind::Other));
+                drop(call);
+                if let Some(gate) = gate {
+                    self.reset_driver(gate, "a computer-use call timed out").await;
+                }
+                return tool_error(said);
+            }
+            break answer;
         };
-        let answer = client.request_until("tools/call", json!({ "name": tool, "arguments": arguments }), CALL_WAIT, stopped(stop)).await;
+        let reset = again && answer.is_ok();
         let result = match answer {
             Ok(result) => {
                 // Where the agent works now: its live frames follow it.
@@ -1711,6 +1959,8 @@ impl CuaRuntime {
             }
         };
         drop(call);
+        // Reset on the way to this answer: what was lost with it is said.
+        let result = if reset { with_guidance(result, RESET_SAID.to_owned()) } else { result };
         if CuaActionKind::acts_for(&tool) {
             self.pip_wake.notify_one();
         }
@@ -1943,6 +2193,24 @@ impl Drop for CallGuard<'_> {
             self.end(CuaActionStatus::Stopped, Some("the call was cancelled".into()), Some(CuaErrorKind::Stopped));
         }
         self.runtime.lease.done_with_call(&self.thread);
+    }
+}
+
+/// One call sent to a generation of the driver: given up on before it
+/// answered (its time up, stopped, or dropped when the harness cancels it),
+/// the generation is marked, for the driver may still be at it.
+struct Sent<'a> {
+    abandoned: &'a AtomicU64,
+    generation: u64,
+    answered: bool,
+}
+
+impl Drop for Sent<'_> {
+    fn drop(&mut self) {
+        if !self.answered {
+            // Never over a later generation's: they only grow.
+            self.abandoned.fetch_max(self.generation, Ordering::AcqRel);
+        }
     }
 }
 

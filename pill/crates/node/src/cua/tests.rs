@@ -14,7 +14,7 @@ use pill_proto::ThreadId;
 use serde_json::{Value, json};
 
 use super::supervisor::DriverConfig;
-use super::{CuaHost, CuaRuntime, INSTRUCTIONS, locked};
+use super::{CallWaits, CuaHost, CuaRuntime, INSTRUCTIONS, locked};
 
 const MOCK: &str = r#"#!/usr/bin/env python3
 import sys, os, json, socket, signal, threading, base64, struct, time
@@ -40,6 +40,22 @@ elif args and args[0] == "mcp":
     # As the driver does: a session ended by `end_session` refuses every
     # later call but a few, until `start_session` takes it up again.
     ended = set()
+    # As cua-driver 0.81.1 does: one call at a time, any other refused with
+    # a JSON-RPC error while it runs, in other words once it was cancelled
+    # and has not ended. A `hang-<tool>` file in the log folder makes the
+    # next call of that tool hang (the file is taken, so a new driver's does
+    # not): for good, or, with an `unwinds` file, until that many seconds
+    # after it is cancelled. A `busy` file has every call refused.
+    hung = {}
+    def refused(i, why):
+        send({"jsonrpc": "2.0", "id": i, "error": {"code": -32000, "message": why + " No actions queued."}})
+    def cancelled(request):
+        if request is not None and hung.get("id") == request:
+            hung["stopping"] = True
+            unwinds = os.path.join(log, "unwinds")
+            if os.path.exists(unwinds):
+                with open(unwinds) as f:
+                    threading.Timer(float(f.read()), hung.clear).start()
     exempt = {"end_session", "start_session", "check_permissions", "health_report", "get_guide", "get_session", "list_sessions"}
     def send(o):
         with lock:
@@ -61,6 +77,16 @@ elif args and args[0] == "mcp":
                 f.write(name + "\n")
             with open(os.path.join(log, "calls.jsonl"), "a") as f:
                 f.write(json.dumps({"name": name, "arguments": p.get("arguments") or {}}) + "\n")
+            if hung.get("stopping"):
+                return refused(i, "Previous call still stopping.")
+            if hung or os.path.exists(os.path.join(log, "busy")):
+                return refused(i, "A call is in progress.")
+            with open(os.path.join(log, "ran.log"), "a") as f:
+                f.write(name + "\n")
+            if os.path.exists(os.path.join(log, "hang-" + name)):
+                hung["id"] = i
+                os.remove(os.path.join(log, "hang-" + name))
+                return
             session = (p.get("arguments") or {}).get("session")
             if name == "end_session":
                 ended.add(session)
@@ -86,6 +112,10 @@ elif args and args[0] == "mcp":
             elif name == "get_window_state" and "window_id" in (p.get("arguments") or {}):
                 a = p.get("arguments") or {}
                 r = {"content": [{"type": "text", "text": "window read"}], "structuredContent": {"pid": a.get("pid"), "window_id": a.get("window_id"), "snapshot_id": "s00000001"}}
+            elif name == "run_steps" and os.path.exists(os.path.join(log, "steps-fail")):
+                # Its steps ran, a check after them failed, and the window it
+                # observed shows the driver's own words.
+                r = {"content": [{"type": "text", "text": "step 2: expect did not hold: A call is in progress"}, {"type": "text", "text": "A call is in progress. No actions queued."}], "structuredContent": {"steps": [{"status": "ok"}, {"status": "error"}]}, "isError": True}
             elif name == "run_steps":
                 r = {"content": [{"type": "text", "text": "steps done"}], "structuredContent": {"steps": [{"status": "ok"}], "observe": {"pid": 5150, "window_id": 9, "app_name": "Notes"}}}
             elif name == "get_desktop_state":
@@ -105,6 +135,8 @@ elif args and args[0] == "mcp":
     for line in sys.stdin:
         m = json.loads(line)
         if m.get("id") is None:
+            if m.get("method") == "notifications/cancelled":
+                cancelled(m["params"].get("requestId"))
             continue
         threading.Thread(target=handle, args=(m,), daemon=True).start()
 "#;
@@ -160,6 +192,11 @@ impl Mock {
 
     fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.join("log/calls.log")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// How many calls of `tool` the stand-in took, not refused as busy.
+    fn ran(&self, tool: &str) -> usize {
+        std::fs::read_to_string(self.dir.join("log/ran.log")).unwrap_or_default().lines().filter(|ran| *ran == tool).count()
     }
 }
 
@@ -223,8 +260,13 @@ fn thread(n: u8) -> ThreadId {
 }
 
 async fn runtime(mock: &Mock) -> (Arc<CuaRuntime>, Arc<Recorded>) {
+    runtime_waiting(mock, CallWaits::default()).await
+}
+
+/// [`runtime`], its calls waited on for `waits`.
+async fn runtime_waiting(mock: &Mock, waits: CallWaits) -> (Arc<CuaRuntime>, Arc<Recorded>) {
     let recorded = Arc::new(Recorded::default());
-    let runtime = CuaRuntime::new(mock.config());
+    let runtime = CuaRuntime::with_waits(mock.config(), Arc::new(super::os_permissions::NoProbe), waits);
     runtime.set_host(Arc::new(Host(recorded.clone())));
     runtime.set_hub_speaks(true).await;
     recorded.running.lock().unwrap().extend([thread(1), thread(2)]);
@@ -1541,4 +1583,401 @@ async fn turned_off_mid_call_or_in_the_queue_is_refused_as_off() {
         asked_part(&said);
         assert_eq!(failures_of(&recorded, &thread).last().and_then(|(_, _, kind)| *kind), Some(CuaErrorKind::Disabled), "{thread}");
     }
+}
+
+/// How long a call is waited on: by what its tool does, or longer when it
+/// says so itself, never past the most any call may take.
+#[test]
+fn a_call_is_waited_on_for_as_long_as_its_kind_takes() {
+    let waits = CallWaits::default();
+    let secs = |tool: &str, arguments: Value| waits.call_wait_for(tool, &arguments).as_secs();
+    for tool in super::SNAPSHOT_TOOLS {
+        assert_eq!(secs(tool, json!({})), 30, "{tool}");
+    }
+    assert_eq!(secs(" List_Windows ", json!({ "app": "Notes" })), 30, "however it is spelled");
+    for tool in ["click", "type_text", "launch_app", "browser_click", "start_session", "clipboard_write", "a_newer_drivers_tool", ""] {
+        assert_eq!(secs(tool, json!({})), 60, "{tool}");
+    }
+    for tool in super::LONG_TOOLS {
+        assert_eq!(secs(tool, json!({})), 240, "{tool}");
+        assert!(!super::only_reads(tool), "{tool} is never sent twice");
+    }
+    // Its own time, with a margin for the driver to say it is up; never
+    // less than its kind's, never more than the most.
+    assert_eq!(secs("click", json!({ "timeout_ms": 90_000 })), 105);
+    assert_eq!(secs("click", json!({ "timeout_ms": 90_000.0 })), 105);
+    assert_eq!(secs("list_windows", json!({ "timeout_ms": 1_000 })), 30);
+    assert_eq!(secs("wait", json!({ "timeout_ms": 300_000 })), 315);
+    assert_eq!(secs("wait", json!({ "timeout_ms": 3_600_000 })), 600);
+    assert_eq!(secs("wait", json!({ "timeout_ms": u64::MAX })), 600);
+    for odd in [json!(0), json!(-5), json!("90000"), Value::Null] {
+        assert_eq!(secs("click", json!({ "timeout_ms": odd })), 60, "{odd}");
+    }
+    // A batch's steps add up; another tool's `steps` mean nothing here.
+    let steps = json!({ "steps": [{ "click": {}, "timeout_ms": 200_000 }, { "click": {} }, { "click": {}, "timeout_ms": 100_000 }] });
+    assert_eq!(secs("run_steps", steps.clone()), 315);
+    assert_eq!(secs("click", steps), 60);
+    assert_eq!(secs("run_steps", json!({ "timeout_ms": 400_000, "steps": [{ "timeout_ms": 1_000 }] })), 415);
+    assert_eq!(secs("run_steps", json!({ "steps": [{ "timeout_ms": u64::MAX }, { "timeout_ms": 5 }] })), 600);
+    assert_eq!(secs("run_steps", json!({ "steps": "none" })), 240);
+}
+
+/// Waits short enough for a test, the kinds still told apart.
+fn short_waits() -> CallWaits {
+    CallWaits { snapshot: Duration::from_millis(1000), action: Duration::from_millis(1500), long: Duration::from_secs(20), most: Duration::from_secs(20), grace: GRACE }
+}
+
+/// A busy driver's time to be free, short enough for a test.
+const GRACE: Duration = Duration::from_millis(600);
+
+/// The usual waits, but for a short grace.
+fn short_grace() -> CallWaits {
+    CallWaits { grace: GRACE, ..CallWaits::default() }
+}
+
+const IN_PROGRESS: &str = "A call is in progress. No actions queued.";
+const STOPPING: &str = "Previous call still stopping. No actions queued.";
+
+/// Has the stand-in hang at its next call of `tool`.
+fn hang(mock: &Mock, tool: &str) {
+    std::fs::write(mock.dir.join("log").join(format!("hang-{tool}")), "").unwrap();
+}
+
+/// A `list_windows` of thread 1's that the driver hangs at, cancelled by
+/// its harness once the driver has it.
+async fn cancel_a_hung_call(mock: &Mock, runtime: &Arc<CuaRuntime>) {
+    hang(mock, "list_windows");
+    let hung = {
+        let runtime = runtime.clone();
+        tokio::spawn(async move { runtime.call(&thread(1), json!({ "name": "list_windows", "arguments": { "app": "Notes" } })).await })
+    };
+    let taken = mock.dir.join("log/hang-list_windows");
+    for _ in 0..500 {
+        if !taken.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!taken.exists(), "the driver has the call");
+    hung.abort();
+    assert!(hung.await.unwrap_err().is_cancelled());
+}
+
+fn abandoned(runtime: &CuaRuntime) -> u64 {
+    runtime.abandoned_generation.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn count(mock: &Mock, tool: &str) -> usize {
+    mock.calls().iter().filter(|call| *call == tool).count()
+}
+
+/// A read the driver never answers ends at its own short time, and the
+/// stuck driver with it: the next call runs on a new one at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hung_call_times_out_and_the_stuck_driver_is_reset() {
+    let Some(mock) = Mock::new("hung") else { return };
+    let (runtime, recorded) = runtime_waiting(&mock, short_waits()).await;
+    hang(&mock, "list_windows");
+    let late = runtime.call(&thread(1), json!({ "name": "list_windows", "arguments": { "app": "Notes" } })).await;
+    assert_eq!(late["isError"], true);
+    let said = text(&late);
+    assert!(said.starts_with("list_windows gave no answer within 1 seconds on this machine. The driver was reset"), "{said}");
+    assert!(said.contains("target it by `pid`"), "{said}");
+    assert_eq!(failures_of(&recorded, &thread(1)).last().map(|(_, error, kind)| (error.clone(), *kind)), Some((Some(said), Some(pill_proto::cua::CuaErrorKind::Other))));
+    let serves = mock.serves();
+    assert_eq!(serves.len(), 1);
+    assert!(!alive(serves[0]["pid"].as_u64().unwrap()), "the stuck daemon ended");
+    assert!(!runtime.status().running);
+    assert!(!recorded.statuses.lock().unwrap().last().unwrap().running, "the hub is told");
+    assert_eq!(abandoned(&runtime), 0);
+    assert_eq!(runtime.lease.holder(), Some(thread(1)), "its hold of the desktop is kept");
+
+    let next = runtime.call(&thread(1), json!({ "name": "list_windows", "arguments": { "app": "Notes" } })).await;
+    assert_eq!(text(&next), "list_windows done", "{next}");
+    assert_eq!(runtime.status().generation, 2);
+
+    // A step that acts may have taken effect: said, and never sent again.
+    hang(&mock, "click");
+    let said = text(&runtime.call(&thread(1), json!({ "name": "click", "arguments": { "x": 1, "y": 2 } })).await);
+    assert!(said.contains("may have taken effect: check the screen"), "{said}");
+    assert_eq!(count(&mock, "click"), 1);
+}
+
+/// Another thread waiting its turn for the desktop is not on the driver: it
+/// never keeps a stuck one from being reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_in_the_queue_never_keeps_a_stuck_driver() {
+    let Some(mock) = Mock::new("hung-queue") else { return };
+    let (runtime, recorded) = runtime_waiting(&mock, short_waits()).await;
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "click", "arguments": {} })).await), "click done");
+    let queued = {
+        let runtime = runtime.clone();
+        tokio::spawn(async move { runtime.call(&thread(2), json!({ "name": "click", "arguments": {} })).await })
+    };
+    for _ in 0..200 {
+        if runtime.lease.summary().queue_depth() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(runtime.lease.summary().queued, [thread(2)]);
+    hang(&mock, "list_windows");
+    let said = text(&runtime.call(&thread(1), json!({ "name": "list_windows", "arguments": {} })).await);
+    assert!(said.contains("The driver was reset"), "{said}");
+    assert_eq!(runtime.lease.summary().queued, [thread(2)], "it waits on");
+    recorded.running.lock().unwrap().remove(&thread(1));
+    runtime.sweep();
+    assert_eq!(text(&queued.await.unwrap()), "click done");
+    assert_eq!(runtime.status().generation, 2);
+}
+
+/// Timed out while another of the thread's calls is on the driver: that one
+/// is left to end, and the driver with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timed_out_call_never_ends_the_driver_under_another() {
+    let Some(mock) = Mock::new("hung-shared") else { return };
+    let (runtime, _recorded) = runtime_waiting(&mock, short_waits()).await;
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "click", "arguments": {} })).await), "click done");
+    let other = runtime.driver_gate.read().await;
+    hang(&mock, "list_windows");
+    let said = text(&runtime.call(&thread(1), json!({ "name": "list_windows", "arguments": {} })).await);
+    assert!(said.contains("The driver wasn't reset: another call is still using it."), "{said}");
+    assert!(alive(mock.serves()[0]["pid"].as_u64().unwrap()));
+    assert_eq!(abandoned(&runtime), 1, "still to be cleared");
+    drop(other);
+    // The next call finds it busy, resets it and runs.
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "list_windows", "arguments": {} })).await), "list_windows done");
+    assert_eq!(runtime.status().generation, 2);
+}
+
+/// Only the driver's own JSON-RPC refusal is one: never a failed result, or
+/// another error, that only holds the same words.
+#[test]
+fn only_the_drivers_own_error_is_a_busy_refusal() {
+    use super::{Busy, busy_refusal, mcp::McpError};
+    let error = |code: i64, message: &str| -> Result<Value, McpError> { Err(McpError::Server { code, message: message.into() }) };
+    assert_eq!(busy_refusal(&error(-32000, IN_PROGRESS)), Some(Busy::InProgress));
+    assert_eq!(busy_refusal(&error(-32000, STOPPING)), Some(Busy::Stopping));
+    assert_eq!(busy_refusal(&error(-32000, &format!(" {}\n", STOPPING.to_uppercase()))), Some(Busy::Stopping));
+    assert_eq!(busy_refusal(&error(-32000, "no such element")), None);
+    for words in [IN_PROGRESS, STOPPING] {
+        assert_eq!(busy_refusal(&error(-32000, &format!("still on screen: {words}"))), None, "only at its start");
+        assert_eq!(busy_refusal(&error(-32603, words)), None, "another error's free text");
+        assert_eq!(busy_refusal(&Err(McpError::Transport(words.into()))), None);
+        for failed in [true, false] {
+            assert_eq!(busy_refusal(&Ok(json!({ "content": [{ "type": "text", "text": words }], "isError": failed }))), None, "the tool ran");
+        }
+    }
+}
+
+/// A batch that ran and then failed, with the driver's busy words in its
+/// result (a script's or the screen's), is never sent again nor taken for a
+/// stuck driver, whether or not a call was given up on before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_that_ran_is_never_sent_again_for_what_its_result_says() {
+    let Some(mock) = Mock::new("steps-say-busy") else { return };
+    let (runtime, _recorded) = runtime_waiting(&mock, short_grace()).await;
+    std::fs::write(mock.dir.join("log/steps-fail"), "").unwrap();
+    for (ran, given_up_on) in [(1, 0), (2, 1)] {
+        runtime.abandoned_generation.store(given_up_on, std::sync::atomic::Ordering::Release);
+        let failed = runtime.call(&thread(1), json!({ "name": "run_steps", "arguments": { "steps": [{ "click": {} }], "observe": {} } })).await;
+        assert_eq!(mock.ran("run_steps"), ran, "once each");
+        assert_eq!(count(&mock, "run_steps"), ran, "nor asked again");
+        assert_eq!(
+            failed,
+            json!({
+                "content": [{ "type": "text", "text": "step 2: expect did not hold: A call is in progress" }, { "type": "text", "text": IN_PROGRESS }],
+                "structuredContent": { "steps": [{ "status": "ok" }, { "status": "error" }] },
+                "isError": true,
+            }),
+            "the driver's own result"
+        );
+        assert_eq!(abandoned(&runtime), given_up_on);
+        assert_eq!(runtime.status().generation, 1);
+        assert!(alive(mock.serves()[0]["pid"].as_u64().unwrap()), "not reset");
+    }
+}
+
+/// A driver still stuck in a cancelled call after its grace is reset by the
+/// next read, which then runs, as one step in the thread's list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_after_a_cancelled_call_resets_the_stuck_driver_and_runs() {
+    let Some(mock) = Mock::new("cancelled-read") else { return };
+    let (runtime, recorded) = runtime_waiting(&mock, short_grace()).await;
+    cancel_a_hung_call(&mock, &runtime).await;
+    assert_eq!(abandoned(&runtime), 1);
+    let before = recorded.entries.lock().unwrap().len();
+    let began = std::time::Instant::now();
+    let next = runtime.call(&thread(1), json!({ "name": "list_windows", "arguments": { "app": "Notes" } })).await;
+    assert!(began.elapsed() >= GRACE, "it had its time to end the call");
+    assert_eq!(text(&next), "list_windows done", "{next}");
+    assert!(texts(&next).contains("any recording has stopped"), "what the reset lost is said: {next}");
+    assert_eq!(runtime.status().generation, 2);
+    assert_eq!(abandoned(&runtime), 0);
+    assert_eq!(mock.ran("list_windows"), 2, "the cancelled one, and one more");
+    let said: Vec<(String, CuaActionStatus)> = recorded.entries.lock().unwrap()[before..]
+        .iter()
+        .filter_map(|(_, key, _, entry)| match entry {
+            EntryBody::CuaAction { action } => Some((key.clone(), action.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said.iter().map(|(_, status)| *status).collect::<Vec<_>>(), [CuaActionStatus::Running, CuaActionStatus::Completed]);
+    assert_eq!(said[0].0, said[1].0, "one step, said in one place");
+}
+
+/// A step that acts resets the stuck driver too, but is left for the agent
+/// to send again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_step_after_a_cancelled_call_resets_the_stuck_driver_and_is_never_run() {
+    let Some(mock) = Mock::new("cancelled-act") else { return };
+    let (runtime, recorded) = runtime_waiting(&mock, short_grace()).await;
+    cancel_a_hung_call(&mock, &runtime).await;
+    let refused = runtime.call(&thread(1), json!({ "name": "click", "arguments": { "x": 1, "y": 2 } })).await;
+    assert_eq!(refused["isError"], true);
+    let said = text(&refused);
+    assert!(said.starts_with("click wasn't run on this machine: the driver was still busy with an earlier call that was cancelled. The driver was reset"), "{said}");
+    assert!(said.contains("browser targets and refs") && said.contains("any recording has stopped"), "{said}");
+    assert_eq!(mock.ran("click"), 0);
+    assert_eq!(failures_of(&recorded, &thread(1)).len(), 1);
+    assert!(!alive(mock.serves()[0]["pid"].as_u64().unwrap()));
+    assert_eq!(abandoned(&runtime), 0);
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "click", "arguments": { "x": 1, "y": 2 } })).await), "click done");
+    assert_eq!(runtime.status().generation, 2);
+}
+
+/// A cancelled call that ends within the grace (it lets go of a button, or
+/// the focus) costs nothing: the next call waits for it, runs once, and the
+/// driver is never reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_call_that_ends_in_time_never_costs_the_driver() {
+    let Some(mock) = Mock::new("unwinds") else { return };
+    let (runtime, _recorded) = runtime_waiting(&mock, CallWaits { grace: Duration::from_secs(8), ..CallWaits::default() }).await;
+    std::fs::write(mock.dir.join("log/unwinds"), "0.5").unwrap();
+    for tool in ["get_config", "click"] {
+        cancel_a_hung_call(&mock, &runtime).await;
+        assert_eq!(abandoned(&runtime), 1);
+        let next = runtime.call(&thread(1), json!({ "name": tool, "arguments": {} })).await;
+        assert_eq!(texts(&next), format!("{tool} done"), "{next}");
+        assert!(mock.calls().iter().filter(|call| *call == tool).count() > 1, "{tool} was refused first");
+        assert_eq!(mock.ran(tool), 1, "{tool} ran once");
+        assert_eq!(abandoned(&runtime), 0, "it is over");
+    }
+    assert_eq!(runtime.status().generation, 1);
+    assert!(alive(mock.serves()[0]["pid"].as_u64().unwrap()));
+}
+
+/// A driver busy with a call nobody gave up on is asked again for a while,
+/// and never reset: free in time, the call runs; else the agent reads the
+/// driver's own words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_busy_with_a_call_nobody_gave_up_on_is_never_reset() {
+    let Some(mock) = Mock::new("busy") else { return };
+    let (runtime, _recorded) = runtime_waiting(&mock, short_grace()).await;
+    let busy = mock.dir.join("log/busy");
+    std::fs::write(&busy, "").unwrap();
+    for tool in ["list_windows", "click"] {
+        let refused = runtime.call(&thread(1), json!({ "name": tool, "arguments": {} })).await;
+        assert_eq!((refused["isError"].as_bool(), text(&refused).as_str()), (Some(true), IN_PROGRESS));
+        assert_eq!(mock.ran(tool), 0);
+    }
+    // The node's own short call, soon over.
+    let waiting = {
+        let runtime = runtime.clone();
+        let before = mock.calls().len();
+        let task = tokio::spawn(async move { runtime.call(&thread(1), json!({ "name": "click", "arguments": {} })).await });
+        for _ in 0..500 {
+            if mock.calls().len() > before {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        task
+    };
+    std::fs::remove_file(&busy).unwrap();
+    assert_eq!(text(&waiting.await.unwrap()), "click done");
+    assert_eq!(mock.ran("click"), 1);
+    assert_eq!(runtime.status().generation, 1);
+    assert!(alive(mock.serves()[0]["pid"].as_u64().unwrap()));
+}
+
+/// While another call is on the driver it is never reset, whatever was
+/// given up on before; and once a call ended well, that is forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_another_call_uses_is_never_reset() {
+    let Some(mock) = Mock::new("busy-shared") else { return };
+    let (runtime, _recorded) = runtime_waiting(&mock, short_grace()).await;
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "click", "arguments": {} })).await), "click done");
+    // The mark is read with the gate held: gone, no reset is made.
+    assert!(runtime.claim_abandoned(1).is_none(), "nothing was given up on");
+    runtime.abandoned_generation.store(1, std::sync::atomic::Ordering::Release);
+    assert!(runtime.claim_abandoned(1).is_some());
+    assert!(runtime.claim_abandoned(2).is_none(), "another generation's");
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "click", "arguments": {} })).await), "click done");
+    assert_eq!(abandoned(&runtime), 0, "the driver took a call since: it is over");
+
+    // At another of the node's calls: refused at once, not asked again.
+    let busy = mock.dir.join("log/busy");
+    std::fs::write(&busy, "").unwrap();
+    let other = runtime.driver_gate.read().await;
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "list_windows", "arguments": {} })).await), IN_PROGRESS);
+    assert_eq!(count(&mock, "list_windows"), 1);
+    drop(other);
+    std::fs::remove_file(&busy).unwrap();
+
+    cancel_a_hung_call(&mock, &runtime).await;
+    let other = runtime.driver_gate.read().await;
+    for tool in ["list_windows", "click"] {
+        assert_eq!(text(&runtime.call(&thread(1), json!({ "name": tool, "arguments": {} })).await), STOPPING);
+    }
+    assert_eq!(runtime.status().generation, 1);
+    assert!(alive(mock.serves()[0]["pid"].as_u64().unwrap()), "never ended under another call");
+    drop(other);
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "list_windows", "arguments": {} })).await), "list_windows done");
+    assert_eq!(runtime.status().generation, 2);
+}
+
+/// Stopped by the member while it waits, for the driver's gate or for a
+/// busy driver: the step never reaches the driver.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_step_stopped_while_it_waits_is_never_sent() {
+    let Some(mock) = Mock::new("stop-waiting") else { return };
+    let (runtime, recorded) = runtime_waiting(&mock, CallWaits { grace: Duration::from_secs(60), ..CallWaits::default() }).await;
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "click", "arguments": {} })).await), "click done");
+    let typing = |runtime: &Arc<CuaRuntime>| {
+        let runtime = runtime.clone();
+        tokio::spawn(async move { runtime.call(&thread(1), json!({ "name": "type_text", "arguments": { "text": "hi" } })).await })
+    };
+    let ends_stopped = async |step: tokio::task::JoinHandle<Value>| {
+        let result = tokio::time::timeout(Duration::from_secs(5), step).await.expect("ended at once").unwrap();
+        assert_eq!(text(&result), "The person stopped this thread's computer use.");
+        assert_eq!(actions_of(&recorded, &thread(1)).last(), Some(&("type_text".to_owned(), CuaActionStatus::Stopped)));
+    };
+
+    let gate = runtime.driver_gate.write().await;
+    let step = typing(&runtime);
+    for _ in 0..500 {
+        if actions_of(&recorded, &thread(1)).last().is_some_and(|(tool, _)| tool == "type_text") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    runtime.control(CuaControl::StopThread { thread: thread(1) }).await.unwrap();
+    drop(gate);
+    ends_stopped(step).await;
+    assert_eq!(count(&mock, "type_text"), 0, "not even sent");
+
+    recorded.turns.lock().unwrap().insert(thread(1), 2);
+    cancel_a_hung_call(&mock, &runtime).await;
+    let step = typing(&runtime);
+    for _ in 0..500 {
+        if count(&mock, "type_text") > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    runtime.control(CuaControl::StopThread { thread: thread(1) }).await.unwrap();
+    ends_stopped(step).await;
+    assert_eq!(mock.ran("type_text"), 0);
+    assert_eq!(runtime.status().generation, 1);
 }

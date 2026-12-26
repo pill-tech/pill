@@ -29,8 +29,10 @@ type Reply = oneshot::Sender<Result<Value, McpError>>;
 pub enum McpError {
     /// The server answered with an error.
     Server { code: i64, message: String },
-    /// No answer: the server went away, or it took too long.
+    /// No answer: the server went away, or the wait was cancelled.
     Transport(String),
+    /// No answer to `method` within `wait`: the server may still be at it.
+    Timeout { method: String, wait: Duration },
 }
 
 impl std::fmt::Display for McpError {
@@ -38,6 +40,7 @@ impl std::fmt::Display for McpError {
         match self {
             McpError::Server { message, .. } => f.write_str(message),
             McpError::Transport(why) => f.write_str(why),
+            McpError::Timeout { method, wait } => write!(f, "the computer-use driver did not answer {method} within {} seconds", wait.as_secs().max(1)),
         }
     }
 }
@@ -185,7 +188,7 @@ impl McpClient {
             }
             _ = tokio::time::sleep(wait) => {
                 forget.reason = "timed out";
-                Err(McpError::Transport(format!("the computer-use driver did not answer {method} within {} seconds", wait.as_secs().max(1))))
+                Err(McpError::Timeout { method: method.to_owned(), wait })
             }
             _ = cancel => {
                 forget.reason = "stopped";
@@ -261,7 +264,9 @@ pub(crate) mod tests {
     async fn a_request_times_out_or_is_cancelled() {
         let client = fake_server(|_, _| None);
         let late = client.request("tools/call", json!({}), Duration::from_millis(50)).await;
-        assert!(matches!(late, Err(McpError::Transport(why)) if why.contains("did not answer")));
+        let late = late.unwrap_err();
+        assert_eq!(late, McpError::Timeout { method: "tools/call".into(), wait: Duration::from_millis(50) });
+        assert_eq!(late.to_string(), "the computer-use driver did not answer tools/call within 1 seconds");
         let cancelled = client.request_until("tools/call", json!({}), Duration::from_secs(5), async {}).await;
         assert_eq!(cancelled, Err(McpError::Transport("cancelled".into())));
     }
