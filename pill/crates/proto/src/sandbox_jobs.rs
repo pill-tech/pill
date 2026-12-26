@@ -225,7 +225,7 @@ pub struct JobSandbox {
     /// Base image; defaults are minimal, may lack libpq: install packages in `command` (`sudo -n` if not root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
-    /// Keep the sandbox after the job. Asked unless `ttl_s` bounds it.
+    /// Keep the sandbox after the job. Asked unless `ttl_s` bounds it and every provider it may run on destroys on TTL (custom plugins always ask).
     ///
     /// Its id is in the output.
     /// Run in again with `sandbox`; previewed with `sandbox_preview` and
@@ -248,7 +248,7 @@ pub struct JobSandbox {
     /// By name or id. Passed as `create --from`; refused where the provider keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// Seconds a new sandbox lives (600-28800).
+    /// Seconds a new sandbox lives (600-28800): >= `timeout_s` (default 3600) + 900s with `pull`. Unasked `keep` needs built-in providers that destroy on TTL.
     ///
     /// At least `timeout_s`, and the most a pull takes beside it when it
     /// brings files back.
@@ -257,7 +257,7 @@ pub struct JobSandbox {
     /// unasked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_s: Option<u32>,
-    /// Files to bring back once it exits 0.
+    /// Files to bring back once it exits 0 (runs before destroy; needs no `keep`; adds 900s to min `ttl_s`).
     ///
     /// The job fails if they cannot be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2208,6 +2208,35 @@ mod tests {
         assert!(JobSandbox { folder: Some("/System/Volumes".into()), ..JobSandbox::default() }.check().unwrap_err().contains("too broad"));
         for inside in ["/Volumes/External/pill", "/System/Volumes/Data/srv/app", "~/.codex"] {
             assert_eq!(JobSandbox { folder: Some(inside.into()), ..JobSandbox::default() }.check(), Ok(()), "{inside}");
+        }
+    }
+
+    /// What a model reads of `keep`, `ttl_s` and `pull` (the first paragraph
+    /// alone, at most 160 characters) says when a kept sandbox is asked, the
+    /// least time to live a job needs, and that a pull needs no `keep`.
+    #[test]
+    fn keep_ttl_and_pull_say_what_is_asked_and_the_least_time_to_live() {
+        let schema = serde_json::to_value(schemars::schema_for!(JobSandbox)).unwrap();
+        let first = |field: &str| {
+            let text = schema["properties"][field]["description"].as_str().unwrap_or_else(|| panic!("`{field}` has a description"));
+            let para: Vec<&str> = text.trim().lines().take_while(|line| !line.trim().is_empty()).collect();
+            para.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let pull_most = format!("{SANDBOX_PULL_MOST_S}s");
+        let lives = format!("{SANDBOX_TTL_LEAST_S}-{SANDBOX_TTL_MOST_S}");
+        let default = format!("`timeout_s` (default {SANDBOX_JOB_DEFAULT_S})");
+        let with_pull = format!("{pull_most} with `pull`");
+        let adds = format!("adds {pull_most} to min `ttl_s`");
+        for (field, says) in [
+            ("keep", vec!["Asked unless `ttl_s` bounds it", "every provider it may run on destroys on TTL", "custom plugins always ask"]),
+            ("ttl_s", vec![lives.as_str(), default.as_str(), with_pull.as_str(), "Unasked `keep` needs built-in providers that destroy on TTL"]),
+            ("pull", vec!["runs before destroy", "needs no `keep`", adds.as_str()]),
+        ] {
+            let text = first(field);
+            assert!(text.chars().count() <= 160 && !text.contains('…'), "{field}: {} chars: {text}", text.chars().count());
+            for said in says {
+                assert!(text.contains(said), "{field}: {said:?} in {text:?}");
+            }
         }
     }
 
